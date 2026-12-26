@@ -3930,6 +3930,65 @@ val _ =
          | _ => false
      end)
 
+(* Several assumptions name possible witnesses. Only the last one
+   discharges the other conjunct, and only if the simplifier has the
+   assumption in the goal, not just as a rewrite. *)
+local
+  val _ = new_constant ("names_w", ``:num -> num -> bool``)
+  val holds_def =
+    new_definition ("holds_w_def", ``holds_w (x:num) (y:num) <=> T``)
+  val ss = clasimpLib.clasimp_ss ()
+  val cs = clasetLib.the_claset ()
+  fun variable name i = mk_var (name ^ Int.toString i, numSyntax.num)
+  val others = List.tabulate
+    (30, fn i => ``names_w ^(variable "a" i) ^(variable "b" i)``)
+  val premise = ``names_w b 3``
+  val target = ``holds_w 3 b``
+  val conclusion = ``?x y. holds_w y x /\ names_w x y``
+  fun goal n = (List.take (others,n) @ [premise],conclusion)
+  fun prove term = Tactical.prove (term, Rewrite.REWRITE_TAC [holds_def])
+  val fact = prove ``names_w b 3 ==> holds_w 3 b``
+  fun solve again ({context_thms,recurse,...} : Traverse.simp_prover_ctxt) t =
+    if aconv t target then
+      Thm.MP fact (if again then Drule.EQT_ELIM (recurse premise)
+                   else Lib.first (aconv premise o concl) context_thms)
+    else raise mk_HOL_ERR "selftest" "solve" "another conclusion"
+  fun solver again = simpLib.add_safe_solver
+    {name="holds_w",solve=solve again} ss
+  val looper = simpLib.add_looper
+    ("holds_w", fn _ => fn (g as (asl,w)) =>
+       if aconv target w andalso boolSyntax.tmem premise asl then
+         Tactic.MATCH_MP_TAC fact g
+       else Tactical.NO_TAC g) ss
+  (* Rebuilding discharges the head assumption first. *)
+  val whole = prove
+    ``(names_w x 3 ==> r ==> s ==> t ==> holds_w 3 x) <=> T``
+  val guarded = Tactical.prove
+    (``(q = holds_w 3 b) ==> ((names_w b 3 ==> r ==> s ==> t ==> q) <=> T)``,
+     Tactical.THEN (Tactic.DISCH_TAC, Rewrite.ASM_REWRITE_TAC [holds_def]))
+  fun check_step (name,simpset,n) =
+    check ("CLARSIMP checks a later witness with " ^ name,
+           fn () => valid_closes (clasimpLib.CS_CLARSIMP_TAC cs simpset)
+                      (goal n))
+in
+val _ = List.app check_step
+  [("a safe solver reading the context",solver false,30),
+   ("a safe solver simplifying a premise",solver true,3),
+   ("a looper using the premise",looper,3),
+   ("a whole implication rule",simpLib.++ (ss,simpLib.rewrites [whole]),3),
+   ("a condition on the conclusion",
+    simpLib.++ (ss,simpLib.rewrites [guarded]),3)]
+val _ = check
+  ("CLARSIMP leaves the existential when none of the witnesses works",
+   fn () =>
+     case outcome (clasimpLib.CS_CLARSIMP_TAC cs (solver false))
+            (boolSyntax.T :: others,conclusion) of
+         Leaves [(left,w)] =>
+           aconv w conclusion andalso length left = length others andalso
+           List.all (fn a => boolSyntax.tmem a left) others
+       | _ => false)
+end
+
 (* A rule's statement read at a set the rule instantiates meets a term
    only where no other rewrite does.  IN_GSPEC_IFF does not read
    [1 IN ovr_s] as [ovr_s 1], which the rule about [x IN ovr_s] would

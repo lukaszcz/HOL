@@ -76,6 +76,13 @@ described in `../RESOURCE_BUDGETS.md`.
   `asm_full_simp` takes an assumption `?x. P x` apart, so it closes a
   conclusion whose witnesses its assumptions name, as above; of the other
   conjuncts it proves only equations between equal terms.
+  CLARSIMP also tries the safe simplifier on those conjuncts. After one
+  such goal remains unchanged it can simplify subsequent conclusions
+  without simplifying the same assumptions all over again. Solvers and
+  loopers still see the assumptions. A change or a possible rewrite of
+  the rebuilt implication calls for the full fixpoint; counted rewrites
+  and assumption controls always take the full path. The witness step
+  returns a proof of the whole existential or leaves it alone.
 - **Witnessed rewrites** (`witnessed_rules`).  A supplied rule whose
   right-hand side has a variable only its conditions bind is served by
   a reducer, in place of HOL4's rewrite to `T`, as Isabelle keeps it,

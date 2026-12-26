@@ -8386,6 +8386,189 @@ fun conclusion_simp_bound viewed
 fun safe_asm_full_simp_bound viewed state =
   bound_global_simp asm_full_simp_config true viewed state []
 
+(* The bottom-up reducer carries the rules it consults. *)
+exception bottom_up_context of thm list
+
+(* Even after the conclusion is simplified, the full fixpoint may rewrite
+   an implication built from it and some of the assumptions. Which
+   conclusions can such a rewrite inspect? For instance [p ==> p] needs
+   the conclusion to occur in an assumption. [T ==> p] and [F ==> p]
+   apply independently of the conclusion. An opaque procedure or
+   conversion may inspect any conclusion. *)
+local
+  datatype demand = Any | Repeated | Pattern of term
+
+  fun demand fixed conditions pattern =
+    let
+      fun schematic tm = is_var tm andalso not (HOLset.member (fixed,tm))
+      fun flexible tm = schematic (#1 (boolSyntax.strip_comb tm))
+      fun constant tm = aconv tm boolSyntax.T orelse aconv tm boolSyntax.F
+      fun ending (premises,last) =
+        if schematic last then
+          if List.exists (free_in last) conditions then SOME Any
+          else if List.exists (aconv last) premises then SOME Repeated
+          else if List.all constant premises then NONE
+          else SOME Any
+        else if flexible last then SOME Any
+        else SOME (Pattern last)
+      fun boolean tm = Lib.can (Type.match_type (type_of tm)) Type.bool
+    in
+      if boolSyntax.is_imp_only pattern then
+        ending (boolSyntax.strip_imp_only pattern)
+      else if flexible pattern andalso boolean pattern andalso
+              (not (is_comb pattern) orelse boolean (rand pattern)) then
+        SOME Any
+      else NONE
+    end
+
+  fun of_rule theorem =
+    let
+      fun read fixed conditions statement =
+        if boolSyntax.is_forall statement then
+          let
+            val (v,body) = boolSyntax.dest_forall statement
+            val fixed = if HOLset.member (fixed,v) then HOLset.delete (fixed,v)
+                        else fixed
+          in read fixed conditions body end
+        else if boolSyntax.is_imp_only statement then
+          read fixed (boolSyntax.lhand statement :: conditions)
+            (rand statement)
+        else if boolSyntax.is_eq statement then
+          demand fixed conditions (boolSyntax.lhs statement)
+        else NONE
+    in read (Term.FVL (hyp theorem) Term.empty_tmset) [] (concl theorem) end
+
+  fun of_sources sources =
+    List.mapPartial (of_rule o #2 o simpLib.source_rewrite) sources
+  val ambient = memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+    of_sources
+  val views = memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+    (List.mapPartial (of_rule o #2) o supplied_view_associations)
+
+  fun of_conversion ({cd={key,...},...} :
+                      {thypart:string option, cd:simpLib.convdata}) =
+    case key of
+        NONE => SOME Any
+      | SOME (fixed,pattern) =>
+          demand (Term.FVL fixed Term.empty_tmset) [pattern] pattern
+
+  fun of_fragment fragment =
+    let
+      val {convs,dprocs,has_extensions,...} = simpLib.dest_ssfrag fragment
+      fun named names = Lib.mem (simpLib.frag_name fragment) (map SOME names)
+      (* The invocation installs the procedures for order and arithmetic
+         literals and read statements. The case reducer takes PMATCH. *)
+      fun procedure reducer =
+        case #initial (Traverse.dest_reducer reducer) of
+            bottom_up_context rules => List.mapPartial of_rule rules
+          | bounded_membership_context => []
+          | _ =>
+              if named ["ORDER",linarithLib.linarith_fragment_name,
+                        read_statements_name,"patternMatchesSimp"]
+              then [] else [Any]
+    in
+      (* An extension may carry aliases not among the source handles.
+         The split looper has none; our own views are inspected below. *)
+      if has_extensions andalso
+         not (named ["split","CLASIMP_REWRITE_VIEWS",
+                     "SUPPLIED_REWRITE_VIEWS","SUPPLIED_REWRITE_PRECEDENCE"])
+      then [Any]
+      else List.mapPartial of_conversion convs @
+           List.concat (map procedure dprocs)
+    end
+
+  fun rebuilds ss viewed (BoundSimplification {additions,...}) assumptions =
+    let
+      val given = simpLib.prepare_rewrite_bundle ss
+        (map Thm.ASSUME assumptions)
+      val rules = simpLib.rewrite_bundle_rules given
+      fun aliases () =
+        let val {table,rewrites,...} = Susp.force additions
+        in views (lhs_view_table_entries table) @
+           List.mapPartial of_rule rewrites
+        end
+      val demands =
+        List.concat (map (of_sources o #2) rules) @
+        ambient (simpLib.rewrite_source_handles ss) @
+        List.concat (map of_fragment (simpLib.ssfrags_of ss)) @
+        (if viewed then aliases () else [])
+      fun meets conclusion Any = true
+        | meets conclusion Repeated =
+            List.exists (free_in conclusion) assumptions
+        | meets conclusion (Pattern pattern) =
+            Lib.can (ho_match_term [] Term.empty_tmset pattern) conclusion
+    in fn conclusion => List.exists (meets conclusion) demands end
+in
+(* Each witness may ask for a different conclusion from the very same
+   assumptions. Once a full simplification has left a goal unchanged,
+   only the conclusion needs another pass. Keep the assumptions in the
+   goal for the solvers and loopers. A change, or a possible rewrite
+   across the implication, calls for the full fixpoint again. *)
+fun safe_simp_conclusions viewed
+      (state as BoundSimplification
+         {rules=SuppliedRuleBinding {bundle,controls,counters,witnessed,...},
+          policy,...}) assumptions ctxt =
+  let
+    val ss = bound_simplification_simpset viewed state
+    val simplify = safe_asm_full_simp_bound viewed state
+    val stable = ref false
+    fun ordinary share goal =
+      (case simplify goal ctxt of
+           ([],validation) => SOME (validation [])
+         | ([same],_) =>
+             (stable := (share andalso boolSyntax.goal_eq goal same); NONE)
+         | _ => NONE)
+      handle HOL_ERR _ => NONE
+    val predicates = Susp.delay (fn () =>
+      applied_predicates (assumptions,boolSyntax.T))
+    val shared = Susp.delay (fn () =>
+      null controls andalso null counters andalso null witnessed andalso
+      not (counts_uses ss) andalso
+      not (Option.isSome (#limit (simpLib.dest_simpset ss))) andalso
+      not (List.exists (markerLib.is_directive o Thm.ASSUME) assumptions))
+    val rebuild = Susp.delay (fn () => rebuilds ss viewed state assumptions)
+    val alone = Susp.delay (fn () =>
+      let
+        (* The rules are installed. Supply their statements to the
+           solvers, without giving the rewrites another use. *)
+        val extra = map (fn (th,_) => BoundedRewrites.Ntimes th 0)
+          (simpLib.rewrite_bundle_rules bundle)
+      in
+        simplifying_goal ss
+          (simpLib.GEN_SIMP_TAC_CHILD_FIRST policy {safe=true}
+             (remembering_simpset ss) extra)
+      end)
+    fun keeps_abstraction term =
+      is_comb term andalso is_abs (rand term) andalso
+      #keep_abstraction policy term
+    fun try goal =
+      case Susp.force alone goal ctxt of
+          ([],validation) => SOME (validation [])
+        | ([next],_) =>
+            if boolSyntax.goal_eq goal next then
+              (case close_sums policy ss [] goal ctxt of
+                   ([],validation) => SOME (validation [])
+                 | _ => NONE)
+            else ordinary true goal
+        | _ => ordinary true goal
+  in
+    fn conclusion =>
+      let val goal = (assumptions,conclusion)
+      in
+        if not (Susp.force shared) orelse boolSyntax.is_imp_only conclusion
+           orelse holds_redex conclusion orelse
+           #written_out (pair_readings conclusion) orelse
+           Lib.can (HolKernel.find_term keeps_abstraction) conclusion orelse
+           not (List.all (fn p => boolSyntax.tmem p (Susp.force predicates))
+                  (applied_predicates ([],conclusion))) then
+          ordinary false goal
+        else if not (!stable) orelse Susp.force rebuild conclusion then
+          ordinary true goal
+        else try goal handle HOL_ERR _ => ordinary true goal
+      end
+  end
+end
+
 (* Inside the classical cascade the split between assumptions and
    conclusion is the cascade's own: its negation introduction strips a
    goal [~p] to [p |- F], and an implication rebuild re-forms [p ==> F]
@@ -9531,8 +9714,6 @@ fun iff_finaliser {thyname} deltas db =
    it; [remove_iff_bottom_up] retracts a declaration, as [remove_iff] does
    for [iff]. *)
 
-exception bottom_up_context
-
 (* A reducer rewriting with [rewrites] as the simplifier matches its own
    rewrites.  Isabelle's laws of this kind are higher-order patterns --
    [all_simps] reads a body as [P x] -- and a first-order matcher offers
@@ -9558,7 +9739,7 @@ fun ho_rewrite_reducer name rewrites =
   in
     Traverse.REDUCER
       {name = SOME name,
-       initial = bottom_up_context,
+       initial = bottom_up_context rewrites,
        addcontext = fn (context, _) => context,
        apply = fn _ => fn term =>
          case Ho_Net.lookup term (Susp.force net) of
@@ -11728,6 +11909,7 @@ type simplification_driver =
    simplify : tactic,
    commuted_simplify : tactic option,
    safe_simplify : tactic,
+   simp_conclusions : term list -> Context.t -> term -> thm option,
    search_simp : search_simplification,
    add_safe_simp : clasetLib.claset -> clasetLib.claset,
    written_out : term -> bool}
@@ -11741,6 +11923,7 @@ fun bound_simplification_driver viewed state : simplification_driver =
      if viewed then NONE
      else SOME (instance_simp_bound CommutedInstances viewed state),
    safe_simplify=safe_asm_full_simp_bound viewed state,
+   simp_conclusions=safe_simp_conclusions viewed state,
    search_simp=search_simplification_bound viewed state,
    add_safe_simp=add_safe_simp_wrapper_bound viewed state}
 
@@ -12379,7 +12562,8 @@ val CS_BESTSIMP_TAC = CS_search "CS_BESTSIMP_TAC" best_search
 (* An existential conclusion whose witnesses the assumptions name is
    closed: the conclusion is matched against the assumptions as a rule's
    existential condition is (see [contextual_witness]), and what no
-   assumption states at the witnesses is left to [simplify].  Isabelle's
+   assumption states at the witnesses is left to the simplifier, with
+   the same assumptions for all (see [safe_simp_conclusions]). Isabelle's
    clarsimp leaves such a goal for an unsafe [exI]:
    [MEM y (MAP f l) ==> ?x. y = f x /\ MEM x l], once [set_map] reads
    the hypothesis, is [MEM a l |- ?x. f a = f x /\ MEM x l].  A step
@@ -12427,29 +12611,23 @@ in
     end
 end
 
-fun close_by_assumption_witness budget (simplify : tactic)
+fun close_by_assumption_witness budget simp_conclusions
       (goal as (assumptions, _)) ctxt =
-  let
-    fun prove condition =
-      case simplify (assumptions, condition) ctxt of
-          ([], validation) => SOME (validation [])
-        | _ => NONE
-      handle HOL_ERR _ => NONE
-  in
-    if may_name_a_witness goal then
-      witnessed_by_assumptions budget {provable = K true, prove = prove} goal
-    else
-      raise ERR "close_by_assumption_witness"
-        "the assumptions name no witness"
-  end
+  if may_name_a_witness goal then
+    witnessed_by_assumptions budget
+      {provable = K true, prove = simp_conclusions assumptions ctxt} goal
+  else
+    raise ERR "close_by_assumption_witness"
+      "the assumptions name no witness"
 
 fun clarsimp_driver budget
-      ({safe_simplify,add_safe_simp,...} : simplification_driver) cs =
+      ({safe_simplify,simp_conclusions,add_safe_simp,...}
+         : simplification_driver) cs =
   let
     val clarify =
       NTactical.DETERM
         (classicalLib.CS_CLARIFY_TAC (add_safe_simp cs))
-    val close = close_by_assumption_witness budget safe_simplify
+    val close = close_by_assumption_witness budget simp_conclusions
     val script =
       Tactical.THEN
         (Tactical.THEN
