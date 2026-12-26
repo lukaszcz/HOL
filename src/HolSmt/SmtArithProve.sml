@@ -1356,17 +1356,19 @@ struct
         not (is_connective s) andalso is_atom s
       fun has_arithmetic p =
         arithmetic_atom p orelse SmtResource.exists_dag arithmetic_atom p
-      val (keep, omit) = List.partition has_arithmetic premises
+      val keep_flags = List.map has_arithmetic premises
+      fun kept items = List.mapPartial (fn (keep, item) =>
+        if keep then SOME item else NONE) (ListPair.zip (keep_flags, items))
+      val keep = kept premises
     in
-      if List.null omit orelse
+      if List.length keep = List.length premises orelse
          (List.null keep andalso not (has_arithmetic target)) then NONE
       else
         let
           val stronger = prove (boolSyntax.list_mk_imp (keep, target))
-          val conclusion = Drule.LIST_MP (List.map Thm.ASSUME keep) stronger
+          val (facts, close) = SmtNonlinearProve.implication_premises t
         in
-          SOME (List.foldr (fn (p, theorem) => Thm.DISCH p theorem)
-                  conclusion premises)
+          SOME (close (Drule.LIST_MP (kept facts) stronger))
         end
     end
     handle Feedback.HOL_ERR _ => NONE | Counterexample => NONE

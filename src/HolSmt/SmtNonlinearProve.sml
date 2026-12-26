@@ -960,6 +960,46 @@ struct
         end
     in fold end
 
+  val curry_implication = Drule.PART_MATCH boolSyntax.lhs
+    HolSmtTheory.AND_IMP_INTRO_SYM
+
+  (* Project the premises under one hypothesis so that applying and
+     discharging the projections does not compare the premises as trees. *)
+  fun implication_premises target =
+    let
+      val (premises, _) = boolSyntax.strip_imp_only target
+      fun anchor theorem =
+        let val result = Thm.concl theorem in
+          if Portable.pointer_eq (result, target) then theorem
+          else Thm.EQ_MP (SmtReplayTermBridge.nodewise_equality result target)
+            theorem
+        end
+    in
+      case premises of
+        [] => ([], anchor)
+      | first :: rest =>
+          let
+            val bundle = List.foldl (fn (p, acc) => boolSyntax.mk_conj (acc, p))
+              first rest
+            fun project [] theorem tail = theorem :: tail
+              | project (_ :: pending) theorem tail =
+                  let val (left, right) = Drule.CONJ_PAIR theorem in
+                    project pending left (right :: tail)
+                  end
+            fun curry (_, theorem) =
+              let
+                val source = Thm.concl theorem
+                val equation = curry_implication source
+              in
+                Thm.EQ_MP (SmtReplayTermBridge.exact_left source equation)
+                  theorem
+              end
+            (* Curry only the newly introduced conjunctions at the root. *)
+            fun close theorem =
+              anchor (List.foldl curry (Thm.DISCH bundle theorem) rest)
+          in (project rest (Thm.ASSUME bundle) [], close) end
+    end
+
   (* Present shared conjunctions as ordered distinct premises to a native
      proof method, then recover the original implications by projection. *)
   fun project_implications target =
@@ -972,16 +1012,16 @@ struct
           val repeated = ref false
           val collect = conjunct_folder seen (fn () => repeated := true)
             (fn acc => fn th => th :: acc)
-          val facts = List.foldl (fn (premise, facts) =>
-            collect facts (Thm.ASSUME premise)) [] premises
+          val (projections, close) = implication_premises target
+          val facts = List.foldl (fn (premise, facts) => collect facts premise)
+            [] projections
         in
           if !repeated then
             let
               val facts = List.rev facts
               val compact = boolSyntax.list_mk_imp (List.map Thm.concl facts,
                 conclusion)
-              fun restore theorem = List.foldr (fn (p, th) => Thm.DISCH p th)
-                (Drule.LIST_MP facts theorem) premises
+              fun restore theorem = close (Drule.LIST_MP facts theorem)
             in SOME (compact, restore) end
           else NONE
         end
@@ -1503,13 +1543,13 @@ struct
           val seen = SmtReplayCanon.new_pointer_table ()
           fun collect equations th = (check (Thm.concl th); th :: equations)
           val project = conjunct_folder seen (fn () => ()) collect
+          val (projections, close) = implication_premises tm
           val equations = List.rev (List.foldl (fn (p, acc) =>
-            project acc (Thm.ASSUME p)) [] antecedents)
+            project acc p) [] projections)
           val goal = boolSyntax.list_mk_imp (List.map Thm.concl equations,
             conclusion)
         in
-          List.foldr (fn (p, th) => Thm.DISCH p th)
-            (Drule.LIST_MP equations (ring goal)) antecedents
+          close (Drule.LIST_MP equations (ring goal))
         end
       else (List.app check antecedents; ring tm)
     end
