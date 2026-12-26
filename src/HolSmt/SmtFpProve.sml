@@ -616,8 +616,27 @@ struct
           else Conv.REWR_CONV law
       in Net.insert (lhs, rewrite) net end
 
-    val rewrites = List.foldl enter Net.empty
-      (mul_one_left :: smtfloatTheory.smtfp_mul_neg_neg :: value_rewrites)
+    val unconditional = List.foldl enter Net.empty
+      (smtfloatTheory.smtfp_mul_neg_neg :: idempotence_laws)
+    val identities = List.foldl enter Net.empty [mul_one, mul_one_left]
+
+    fun rewrite_value rules tm =
+      Lib.total (Lib.tryfind (fn rewrite => rewrite tm)) (Net.match tm rules)
+
+    fun follow tm NONE next = next tm
+      | follow _ (SOME first) next =
+        case next (boolSyntax.rhs (Thm.concl first)) of
+          NONE => SOME first
+        | SOME second => SOME (Thm.TRANS first second)
+
+    fun prove_normalized normalized =
+      let
+        val (left, right) =
+          boolSyntax.dest_eq (boolSyntax.rhs (Thm.concl normalized))
+      in
+        Thm.EQ_MP (Thm.SYM normalized)
+          (SmtReplayTermBridge.nodewise_equality left right)
+      end
   in
     (* The circuit methods receive the original goal when these laws do not
        make the two sides equal. *)
@@ -627,37 +646,51 @@ struct
         val _ = boolSyntax.is_eq equation orelse
           raise ERR "value_prove" "expected an equation"
         val order = SmtFpNormalize.operand_order ()
-        fun node tm =
-          let
-            val ordered = Option.map (fn rewrite => rewrite tm)
-              (order (boolSyntax.strip_comb tm))
-            val current = case ordered of NONE => tm
-              | SOME th => boolSyntax.rhs (Thm.concl th)
-            val value = Lib.total (Lib.tryfind (fn rewrite =>
-              rewrite current)) (Net.match current rewrites)
-          in
-            case value of
-              NONE => ordered
-            | SOME value =>
-                let
-                  val prefix = case ordered of NONE => value
-                    | SOME ordered => Thm.TRANS ordered value
-                in
-                  (* A value law removes operators. Revisit its result at
-                     the root, with the operands already normalized. *)
-                  SOME (case node (boolSyntax.rhs (Thm.concl value)) of
-                    NONE => prefix
-                  | SOME further => Thm.TRANS prefix further)
-                end
-          end
-        val normalized = case SmtReplayCanon.rewrite_shared
-            {whole = Lib.K NONE, node = node} equation of
-              SOME th => th
-            | NONE => raise ERR "value_prove" "no FP value rewrite applies"
-        val (left, right) =
-          boolSyntax.dest_eq (boolSyntax.rhs (Thm.concl normalized))
-        val proof = Thm.EQ_MP (Thm.SYM normalized)
-          (SmtReplayTermBridge.nodewise_equality left right)
+        val saw_multiplication = ref false
+        val canonical = SmtReplayCanon.new_pointer_table ()
+        fun inspect (head, [_, _, _]) =
+              if is_mul_const head then saw_multiplication := true else ()
+          | inspect _ = ()
+        fun unconditional_node tm =
+          if Option.isSome (SmtPointerTable.lookup canonical tm) then NONE
+          else
+            let
+              val application = boolSyntax.strip_comb tm
+              val _ = inspect application
+              val ordered = Option.map (fn rewrite => rewrite tm)
+                (order application)
+              val result = follow tm ordered (fn current =>
+                case rewrite_value unconditional current of
+                  NONE => NONE
+                | SOME reduced => follow current (SOME reduced)
+                    unconditional_node)
+              val normal = case result of NONE => tm
+                | SOME th => boolSyntax.rhs (Thm.concl th)
+              val _ = ignore (SmtPointerTable.mark canonical normal)
+            in result end
+        (* A conditional collapse can expose a new unconditional rewrite
+           at its parent. Reuse completed nodes and recheck changed ones. *)
+        fun conditional_node tm =
+          follow tm (unconditional_node tm) (rewrite_value identities)
+        fun normalize node =
+          SmtReplayCanon.rewrite_shared {whole = Lib.K NONE, node = node}
+        fun prove_with_identities source =
+          if !saw_multiplication then
+            (case normalize conditional_node source of
+               SOME normalized => prove_normalized normalized
+             | NONE => raise ERR "value_prove" "no FP identity applies")
+          else raise ERR "value_prove" "no FP multiplication"
+        (* Equality after unconditional rewrites needs no side conditions.
+           In particular, proving commutativity does not require evaluating
+           either multiplication operand as a candidate for the identity. *)
+        val proof = case normalize unconditional_node equation of
+            NONE => prove_with_identities equation
+          | SOME normalized =>
+              (prove_normalized normalized
+               handle Feedback.HOL_ERR _ =>
+                 Thm.EQ_MP (Thm.SYM normalized)
+                   (prove_with_identities
+                     (boolSyntax.rhs (Thm.concl normalized))))
       in
         List.foldr (fn (variable, th) => Thm.GEN variable th) proof variables
       end
