@@ -326,7 +326,7 @@ val _ =
          val (m2, store) = clasetMeta.new_meta {allow = [], ty = ty} store
          val store = the_store (clasetMeta.bind (m1, m2) store)
          fun type_in store = Term.type_of (clasetMeta.instantiate store m1)
-         val before = type_in store
+         val initial_type = type_in store
          val typed =
            the_store (clasetMeta.bind_ty (ty, numSyntax.num) store)
          (* The unknown read under its first type is the one bound now. *)
@@ -342,7 +342,7 @@ val _ =
              not (clasetMeta.occurs_unbound closed m1)
            end
        in
-         before = ty andalso type_in typed = numSyntax.num andalso
+         initial_type = ty andalso type_in typed = numSyntax.num andalso
          gives_five typed andalso type_in store = ty
        end)
 

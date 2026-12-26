@@ -472,7 +472,12 @@ fun depth_search level
         {source = SOME (source, active),
          states =
            seq.delay
-             (fn () => noted (#states (Portable.HOLSusp.force steps))),
+             (fn () =>
+                let
+                  val {states, passed_over = _} = Portable.HOLSusp.force steps
+                in
+                  noted states
+                end),
          passed_over =
            fn () =>
              let
