@@ -546,6 +546,10 @@ fun stated_crossed_with is_hole tm =
 val crossed_conv = crossed_conv_with (fn _ => false)
 fun crossed tm = crossed_with (fn _ => false) tm
 
+type crossed_goal = Abbrev.goal
+fun crossed_goal (assumptions, conclusion) =
+  (map crossed assumptions, crossed conclusion)
+
 fun no_fixed _ = NONE
 
 fun fromGoalTerm tm =
@@ -564,15 +568,14 @@ fun initialBranchMeasured checkpoint
          term_map = goal_terms,
          type_map = ref (Redblackmap.mkDict Type.compare), fixed = no_fixed}
     val _ = checkpoint ()
-    val conclusion' = from (crossed conclusion)
+    val conclusion' = from conclusion
     (* Isabelle's blast queues a subgoal's premises in order, the oldest
        first (blast.ML:1259, 1274); a HOL goal lists its assumptions the
        newest first. *)
     val formulas =
       mkGoal conclusion' ::
         List.rev
-          (mapMeasured checkpoint (fn formula => from (crossed formula))
-             assumptions)
+          (mapMeasured checkpoint from assumptions)
   in
     formulas
   end

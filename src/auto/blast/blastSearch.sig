@@ -153,7 +153,8 @@ sig
      one, since a formula opened first leaves less depth for the others.
      The statistics are those of the search that ended it. *)
   val searchGoalForReplay :
-    Context.t -> claset -> int -> goal -> (proof -> 'a) ->
+    Context.t -> claset -> int -> blastRule.crossed_goal ->
+    (proof -> 'a) ->
     {result : 'a option, statistics : statistics}
 
   (* Cooperative fixed-depth search.  stop is polled while translating and
@@ -199,8 +200,8 @@ sig
      trace is empty, and formulas are opened in both orders, as for
      searchGoalForReplay; only Isabelle's order charges the budget. *)
   val searchGoalResumableForReplay :
-    Context.t -> searchBudget.budget -> claset -> int -> goal ->
-    (proof -> 'a) -> 'a budget_outcome
+    Context.t -> searchBudget.budget -> claset -> int ->
+    blastRule.crossed_goal -> (proof -> 'a) -> 'a budget_outcome
   val debugGoal : Context.t -> claset -> int -> goal -> debug_result
 
   (* The port's search heuristics, exported for focused tests. *)

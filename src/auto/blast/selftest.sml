@@ -50,8 +50,13 @@ fun blast_fails tactic goal =
   not (Option.isSome (total (test_valid tactic) goal))
 
 (* Fixed-depth search and reconstruction as the tactics run them. *)
+fun search_for_replay ctxt cs depth goal =
+  blastSearch.searchGoalForReplay ctxt cs depth (blastRule.crossed_goal goal)
+fun resumable_search ctxt budget cs depth goal =
+  blastSearch.searchGoalResumableForReplay ctxt budget cs depth
+    (blastRule.crossed_goal goal)
 fun search_goal ctxt cs depth goal cont =
-  #result (blastSearch.searchGoalForReplay ctxt cs depth goal cont)
+  #result (search_for_replay ctxt cs depth goal cont)
 fun try_goal ctxt cs depth goal =
   search_goal ctxt cs depth goal (fn proof => proof)
 fun reconstruct ctxt goal proof =
@@ -821,7 +826,7 @@ val _ =
          val r = mk_var ("r", bool)
        in
          case blastRule.initialBranch (blastRule.newCache traceUtil.silent)
-                ([p, q], r) of
+                (blastRule.crossed_goal ([p, q], r)) of
              [Goal $ Skolem (rname, [], _), Skolem (pname, [], _),
               Skolem (qname, [], _)] =>
                pname <> qname andalso pname <> rname andalso
@@ -1109,7 +1114,7 @@ val _ =
          fun branches depth =
            #branches_created
              (#statistics
-                (blastSearch.searchGoalForReplay (Context.snapshot ())
+                (search_for_replay (Context.snapshot ())
                   cs depth goal (fn p => p)))
        in
          branches 5 = 12 andalso branches 8 = 87
@@ -1652,7 +1657,7 @@ val _ =
          val claset = clasetLib.the_claset ()
          fun run () =
            #statistics
-             (blastSearch.searchGoalForReplay
+             (search_for_replay
                (Context.snapshot ()) claset 0 goal
                 (fn proof => proof))
          val first = run ()
@@ -1678,7 +1683,7 @@ val _ =
          val px = mk_comb (p, x)
          val py = mk_comb (p, y)
          val report =
-           blastSearch.searchGoalForReplay
+           search_for_replay
              (Context.snapshot ()) clasetLib.empty_cs 0
              ([mk_eq (x, y), px], py) (fn proof => proof)
          val statistics = #statistics report
@@ -1724,7 +1729,7 @@ val _ =
                                      parameter_B``],
             ``(parameter_f:'a -> 'b) parameter_a IN parameter_B``)
          fun run rule =
-           blastSearch.searchGoalForReplay (Context.snapshot ())
+           search_for_replay (Context.snapshot ())
              (add_selims [("vimageE", rule)] clasetLib.empty_cs) 0 goal
              (fn proof => proof)
          val stated = run vimageE
@@ -1751,7 +1756,7 @@ val _ =
        let
          val p = mk_var ("instrument_safe_p", bool)
          val report =
-           blastSearch.searchGoalForReplay
+           search_for_replay
              (Context.snapshot ()) clasetLib.empty_cs 0
              ([], mk_imp (p, p)) (fn proof => proof)
          val statistics = #statistics report
@@ -1785,15 +1790,15 @@ val _ =
              {candidates = SOME 10000, applications = SOME 100,
               normalization = SOME 10000}
          val cutoff =
-           blastSearch.searchGoalResumableForReplay
+           resumable_search
              (Context.snapshot ()) limited clasetLib.empty_cs
              0 ([], mk_imp (p, p)) (fn proof => proof)
          val proved =
-           blastSearch.searchGoalResumableForReplay
+           resumable_search
              (Context.snapshot ()) ample clasetLib.empty_cs
              0 ([], mk_imp (p, p)) (fn proof => proof)
          val exhausted =
-           blastSearch.searchGoalResumableForReplay (Context.snapshot ())
+           resumable_search (Context.snapshot ())
              (searchBudget.unbounded ()) clasetLib.empty_cs
              0 ([], p) (fn proof => proof)
        in
@@ -1824,7 +1829,7 @@ val _ =
          val p = mk_var ("budgeted_blast_limit_p", bool)
          val goal = ([], mk_imp (p, p))
          fun run limits =
-           blastSearch.searchGoalResumableForReplay (Context.snapshot ())
+           resumable_search (Context.snapshot ())
              (searchBudget.create limits) clasetLib.empty_cs
              0 goal (fn proof => proof)
          val application =
@@ -1862,12 +1867,12 @@ val _ =
               normalization = SOME 10000}
          val large = searchBudget.unbounded ()
          val first =
-           blastSearch.searchGoalResumableForReplay
+           resumable_search
              (Context.snapshot ()) small clasetLib.empty_cs
              0 goal (fn proof => proof)
          val before_other = searchBudget.usage small
          val one_shot =
-           blastSearch.searchGoalResumableForReplay
+           resumable_search
              (Context.snapshot ()) large clasetLib.empty_cs
              0 ([], mk_imp (q, q)) (fn proof => proof)
          val after_other = searchBudget.usage small
@@ -1925,7 +1930,7 @@ val _ =
                      | _ => (count, outcome)
              val result =
                finish 20 0
-                 (blastSearch.searchGoalResumableForReplay ctxt budget cs 0
+                 (resumable_search ctxt budget cs 0
                     goal (fn proof => proof))
            in
              (result, searchBudget.usage budget)
@@ -1997,7 +2002,7 @@ val _ =
            add_intros
              [("exists", EXISTS_INTRO_THM)] clasetLib.empty_cs
          val report =
-           blastSearch.searchGoalForReplay (Context.snapshot ()) cs 0
+           search_for_replay (Context.snapshot ()) cs 0
              ([], mk_exists (x, mk_comb (p, x)))
              (fn proof => proof)
          val statistics = #statistics report
@@ -2205,7 +2210,7 @@ val _ =
      fn () =>
        let
          val report =
-           blastSearch.searchGoalForReplay
+           search_for_replay
              (Context.snapshot ()) clasetLib.empty_cs 0
              ([boolSyntax.T], boolSyntax.T) (fn proof => proof)
        in
@@ -2521,7 +2526,7 @@ val _ =
                search_goal (Context.snapshot ()) cs depth goal
                  (continuation ordinary_attempts)
              val stats =
-               blastSearch.searchGoalForReplay
+               search_for_replay
                  (Context.snapshot ()) cs depth goal
                  (continuation stats_attempts)
              val measured =
@@ -2585,7 +2590,7 @@ val _ =
                     the fresh consequent can independently be false. *)
                  val goal = ([mk_disj (query, witness)], consequent)
                  val stats =
-                   blastSearch.searchGoalForReplay
+                   search_for_replay
                      (Context.snapshot ()) cs 2 goal
                      (fn proof => proof)
                  val measured =
@@ -3507,7 +3512,7 @@ val _ =
             if !attempts = 1 then raise blastSearch.PROOF_FAILED
             else proof)
          val report =
-           blastSearch.searchGoalForReplay (Context.snapshot ()) cs 1
+           search_for_replay (Context.snapshot ()) cs 1
              ([p, q], mk_disj (p, q)) accept
          val statistics = #statistics report
        in
@@ -3533,7 +3538,7 @@ val _ =
          fun outcome depth goal =
            let
              val {result, statistics} =
-               blastSearch.searchGoalForReplay (Context.snapshot ()) cs
+               search_for_replay (Context.snapshot ()) cs
                  depth goal (fn proof => proof)
            in
              (Option.isSome result, #cut_by_depth statistics)
@@ -4055,7 +4060,7 @@ val _ =
             if !attempts = 1 then raise blastSearch.PROOF_FAILED
             else proof)
          val first =
-           blastSearch.searchGoalResumableForReplay
+           resumable_search
              (Context.snapshot ()) small cs 1 goal accept
          fun finish 0 _ = NONE
            | finish turns outcome =
@@ -4099,7 +4104,7 @@ val _ =
              {candidates = SOME 10000, applications = SOME 1,
               normalization = SOME 10000}
          val first =
-           blastSearch.searchGoalResumableForReplay
+           resumable_search
              (Context.snapshot ()) budget cs 1 goal
              (fn proof => proof)
          val other =
@@ -7313,7 +7318,7 @@ val _ =
              val _ =
                Lib.with_flag (Feedback.MESG_outstream, collect)
                  (fn () =>
-                    blastSearch.searchGoalForReplay
+                    search_for_replay
                       (HOLFlags.set_flagC
                          (traceUtil.flag blastRule.tracer, 1)
                          (Context.snapshot ()))
@@ -7447,6 +7452,38 @@ val _ =
            | _ => false
        end)
 
+(* The goal's own redexes are reduced by inference, once for all the depths
+   that a failing call tries. *)
+val _ =
+  test
+    ("BLAST reduces a goal once however many depths it tries",
+     fn () =>
+       let
+         val goal : Abbrev.goal =
+           ([``!n:num. step_p n ==> step_p (step_f n)``,
+             ``!n:num. step_q n ==> step_q (step_f n)``,
+             ``(step_p:num -> bool) (FST (a:num, b:num))``,
+             ``(step_q:num -> bool) (SND (a:num, b:num))``],
+            ``step_r:bool``)
+         fun inferences limit =
+           let
+             val _ = Count.counting_thms true
+             val _ = Count.reset_thm_count ()
+             val failed =
+               Lib.with_flag (tableauLib.depth_limit, limit)
+                 (blast_fails (tableauLib.BLAST_TAC [])) goal
+             val total = #total (Count.thm_count ())
+             val _ = Count.counting_thms false
+           in
+             if failed then SOME total else NONE
+           end
+         val _ = inferences 1
+       in
+         case (inferences 1, inferences 4) of
+             (SOME few, SOME more) => few = more
+           | _ => false
+       end)
+
 (* CS_BLAST_TAC searches with the claset it is given, in place of the
    context's: a goal the given rule proves, and the context's claset
    does not, is proved, and the facts the call hands it are used. *)
@@ -7513,7 +7550,7 @@ val _ =
                  {candidates = SOME units, applications = NONE,
                   normalization = NONE}
              val _ =
-               blastSearch.searchGoalResumableForReplay
+               resumable_search
                  (Context.snapshot ()) budget cs 1
                  ([], at ``0n`` conclusion) (fn proof => proof)
              (* The same statement as another theorem. *)

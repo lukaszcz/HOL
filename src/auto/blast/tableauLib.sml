@@ -282,11 +282,12 @@ fun run_depths given initial_depth next_depth goal ctxt =
           SOME tactic_result => (proof, tactic_result)
         | NONE => raise blastSearch.PROOF_FAILED
 
+    val crossed = blastRule.crossed_goal goal
     fun search NONE = NONE
       | search (SOME depth) =
           let
             val report =
-              blastSearch.searchGoalForReplay ctxt cs depth goal accept
+              blastSearch.searchGoalForReplay ctxt cs depth crossed accept
             val _ =
               case summary of
                   NONE => ()
@@ -330,20 +331,28 @@ fun CS_BLAST_DEPTH_NOTING_TAC failed cs depth =
 fun CS_BLAST_DEPTH_TAC cs depth goal ctxt =
   fixed_depth (Given cs) depth goal ctxt
 
-fun CS_BLAST_DEPTH_RESUMABLE budget base_cs depth goal ctxt =
+(* A tactic's search of the goal at a depth. *)
+fun resumable_search budget base_cs goal ctxt =
   let
     val cs = tableau_claset ctxt (Given base_cs)
+    val crossed = blastRule.crossed_goal goal
     fun accept proof =
       case blastReconstruct.reconstructWith ctxt goal proof of
           SOME tactic_result => tactic_result
         | NONE => raise blastSearch.PROOF_FAILED
   in
-    blastSearch.searchGoalResumableForReplay ctxt budget cs depth goal accept
+    fn depth =>
+      blastSearch.searchGoalResumableForReplay ctxt budget cs depth crossed
+        accept
   end
+
+fun CS_BLAST_DEPTH_RESUMABLE budget cs depth goal ctxt =
+  resumable_search budget cs goal ctxt depth
 
 (* A search the depth did not cut has tried all there is. *)
 fun CS_BLAST_DEEPER_RESUMABLE budget cs depth goal ctxt =
   let
+    val search_at = resumable_search budget cs goal ctxt
     fun search depth =
       let
         fun continue outcome =
@@ -360,7 +369,7 @@ fun CS_BLAST_DEEPER_RESUMABLE budget cs depth goal ctxt =
                    trail_assignments = trail_assignments,
                    resume = fn () => continue (resume ())}
       in
-        continue (CS_BLAST_DEPTH_RESUMABLE budget cs depth goal ctxt)
+        continue (search_at depth)
       end
   in
     search (depth + 1)

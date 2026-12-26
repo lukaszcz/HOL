@@ -2959,7 +2959,7 @@ fun searchGoalMeasured ctxt {debug, stop} claset depth goal cont =
             resumable = false, other_order = false, step = fn _ => ()}
            (blastRule.newCache trace_level) AbandonOwned
            (On {debug = debug, stop = stop, budget = NONE})
-           claset depth goal cont of
+           claset depth (blastRule.crossed_goal goal) cont of
         RunDone report => report
       | RunYielded _ => raise Fail "unbudgeted tableau yielded"
   end

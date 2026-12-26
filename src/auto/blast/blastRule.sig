@@ -68,13 +68,17 @@ sig
      A rule is spelt with its own variables as holes; a goal has none. *)
   val crossed_conv_with : (hol_term -> bool) -> Abbrev.conv
   val crossed_conv : Abbrev.conv
+  (* A goal in that spelling.  It takes inferences, and is the same for
+     every search of the goal. *)
+  type crossed_goal
+  val crossed_goal : goal -> crossed_goal
   (* The goal's free variables are translated once per search, to
      Skolems no rule copy renames: a rule whose hypotheses fix one meets
      it as the same term, in any premise or conclusion.  The goal comes
      first, then the assumptions the oldest first. *)
-  val initialBranch : cache -> goal -> pterm list
+  val initialBranch : cache -> crossed_goal -> pterm list
   val initialBranchMeasured :
-    (unit -> unit) -> cache -> goal -> pterm list
+    (unit -> unit) -> cache -> crossed_goal -> pterm list
 
   (* Conversion hooks are public for focused tests and diagnostics.  Normal
      clients acquire clauses through safeRules and unsafeRules. *)
