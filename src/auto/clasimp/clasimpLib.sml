@@ -11341,7 +11341,7 @@ fun otherwise_tried own_budget alternative primary goal ctxt =
    split goals are charged then too, as the goals can be more than any
    budget admits.  Such a reading has no deeper search: no proof is known
    that needs it there. *)
-fun auto_driver own_budget {deeper, searched, failures} {blast, depth}
+fun auto_driver budget {deeper, searched, failures} {blast, depth}
       (closing :
          {rest : tactic,
           allowance : Context.t -> searchBudget.budget} option)
@@ -11375,10 +11375,31 @@ fun auto_driver own_budget {deeper, searched, failures} {blast, depth}
        revisits a residue when solving another goal instantiates shared
        schematic variables.  HOL4 kernel subgoals cannot share
        metavariables, so one TRY per subgoal (from THEN) is equivalent. *)
-    fun complete simplification =
-      Tactical.EVERY
-        [normalize, simplification, Tactical.TRY initial_safe,
-         Tactical.TRY search, Tactical.TRY final_safe]
+    (* If a search spends the call's own budget, keep the simplification
+       and the safe steps already taken. Start no more work on this or
+       the remaining siblings. A different limit still escapes, as does
+       one that calls for a retry without growing chains. *)
+    fun complete simplification goal ctxt =
+      let
+        val refused = searchBudget.refused_since budget
+        val spent = ref false
+        fun attempt tactic current context =
+          if !spent then Tactical.ALL_TAC current context
+          else
+            Tactical.TRY tactic current context
+            handle exn as searchBudget.LimitReached limit =>
+              case refused () of
+                  SOME (searchBudget.LimitReached own) =>
+                    if limit = own then
+                      (spent := true;
+                       left_with true (Tactical.ALL_TAC current context) exn)
+                    else raise exn
+                | _ => raise exn
+      in
+        Tactical.EVERY
+          [normalize, simplification, attempt initial_safe, attempt search,
+           attempt final_safe] goal ctxt
+      end
     fun close_with rest simplification goal =
       let
         (* A goal the script does not change is the caller's to go on
@@ -11413,7 +11434,7 @@ fun auto_driver own_budget {deeper, searched, failures} {blast, depth}
     case commuted_simplify of
         NONE => plain
       | SOME commuted =>
-          otherwise_tried own_budget
+          otherwise_tried true
             (script
                (extensionality_with (#charge policy) (#heads inventory)
                   {first = commuted, after_pointwise = commuted,
@@ -11445,7 +11466,7 @@ fun callback_bound_rules _ ambient rules [] goal ctxt = (ambient,rules)
       in (ambient,rules) end
 
 (* The views of auto in one reading of the invocation's facts. *)
-fun auto_bound bounds deeper {closing} state cs =
+fun auto_bound bounds budget deeper {closing} state cs =
   let
     (* Both views search with the claset [cs] and leave many of the same
        goals. *)
@@ -11454,7 +11475,7 @@ fun auto_bound bounds deeper {closing} state cs =
        searched = ref ([] : (Abbrev.goal * (unit -> deeper_search)) list),
        failures = ref []}
     fun driver viewed closing =
-      auto_driver true searches bounds closing
+      auto_driver budget searches bounds closing
         (bound_simplification_driver viewed state) cs
   in
     case closing of
@@ -11467,7 +11488,7 @@ fun auto_bound bounds deeper {closing} state cs =
 
 (* AUTO_TAC's body for one call. *)
 fun auto_body bounds budget =
-  auto_bound bounds (deeper_searches budget)
+  auto_bound bounds budget (deeper_searches budget)
 
 (* [body] runs one reading; [closing] makes the allowance of one goal's
    search if the reading counts only where it closes the goal. *)

@@ -4097,6 +4097,25 @@ val _ =
          leaves clasimpLib.CLARSIMP_TAC [settled (fact 12)] []
        end)
 
+(* DIV_P has an arbitrary predicate. Search can spend the whole
+   normalization budget on its instances after stripping the goal. The
+   next tactic must still get the stripped goal, not the original one. *)
+val _ =
+  check
+    ("AUTO keeps the simplified goal when search spends its budget",
+     fn () =>
+       let
+         val goal = ([], concl arithmeticTheory.ADD_DIV_ADD_DIV)
+         val expected =
+           ([``0 < n``], ``(r + n * x) DIV n = x + r DIV n``)
+         val auto = clasimpLib.AUTO_TAC [arithmeticTheory.DIV_P]
+       in
+         case residual (Tactical.TRY auto) goal of
+             [] => true
+           | [left] => same_goal (left, expected)
+           | _ => false
+       end)
+
 (* Whichever decision procedures a simpset has, and in whatever order. *)
 val _ =
   check
