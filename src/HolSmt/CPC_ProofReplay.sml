@@ -19201,6 +19201,15 @@ local
           exact_result
             (conjunction_free_semantic_provenance reason term) theorem
         end
+      fun datatype_result prove =
+        let
+          val theorem = prove datatype_admit args
+          val provenance =
+            case located_args of
+              [located] => #provenance located
+            | _ => UnavailableProvenance
+                "datatype rule lacks its exact result argument"
+        in exact_result provenance theorem end
       (* Arithmetic relation rewrites construct both equality endpoints from
          their typed operands.  When the successful theorem contains no HOL
          conjunction at either endpoint, Atomic is exact: there is no erased
@@ -19908,16 +19917,8 @@ local
            | HDatatype => opaque ( replay_datatype datatype_admit args)
            | HDtSplit => opaque
                (replay_dt_split_with_admission datatype_admit args)
-           | HDtCycle => opaque (replay_dt_cycle datatype_admit args)
-           | HDatatypeEq =>
-               let
-                 val theorem = replay_datatype_eq datatype_admit args
-                 val provenance =
-                   case located_args of
-                     [located] => #provenance located
-                   | _ => UnavailableProvenance
-                       "datatype equality lacks its exact result argument"
-               in exact_result provenance theorem end
+           | HDtCycle => datatype_result replay_dt_cycle
+           | HDatatypeEq => datatype_result replay_datatype_eq
            | HResolution => occurrence_resolution_or_fallback ()
            | HBool => opaque ( replay_bool prems conclusion)
            | HArith => opaque ( replay_arith prems conclusion)
@@ -20599,7 +20600,7 @@ local
              Tactical.THEN
                (bossLib.FULL_SIMP_TAC (bossLib.srw_ss()) [],
                 intLib.ARITH_TAC)))
-      fun prove_hyp hyp =
+      fun prove_hyp remember hyp =
         SmtResource.or_else
           (fn () =>
             profile "CPC(remove_extra_hyps:canonical_assumption)"
@@ -20645,7 +20646,7 @@ local
         SmtResource.or_else
           (fn () =>
             profile "CPC(remove_extra_hyps:datatype)"
-            SmtDatatypeProve.datatype_consequence_prove
+            (SmtDatatypeProve.datatype_consequence_with_retry remember)
             (boolSyntax.mk_neg g :: asl, hyp))
           (fn () =>
             if Library.contains_conditional hyp then
@@ -20655,19 +20656,27 @@ local
               ("extra hypothesis is not a conditional " ^
                "arithmetic consequence")))))))
       fun remove_hyp (hyp, result) =
-        Drule.PROVE_HYP (prove_hyp hyp) result
-        handle Feedback.HOL_ERR holerr =>
-          (case retry hyp result of
-             SOME theorem => theorem
-           | NONE => raise ERR "remove_extra_hyps"
-            ("extra hypothesis is not one of the enumerated cvc5 semantic " ^
-             "bridges; hypothesis=" ^ Library.term_to_string hyp ^
-             "; attempted=[canonical assumption, opaque image finiteness, " ^
-             "array echo, " ^
-             "FP special values, " ^
-             "floor/ceiling negation, datatype normalization, conditional " ^
-             "arithmetic]; " ^
-             "underlying=" ^ Feedback.message_of holerr))
+        let
+          fun discharge remember =
+            let fun defer retry = remember (fn () => Option.map
+                  (fn th => Drule.PROVE_HYP th result) (retry ()))
+            in Drule.PROVE_HYP (prove_hyp defer hyp) result end
+          fun fallback _ =
+            case retry hyp result of
+              SOME theorem => SOME theorem
+            | NONE => raise ERR "remove_extra_hyps" "no additional bridge"
+        in
+          SmtDatatypeProve.with_metis_retry discharge fallback
+          handle Feedback.HOL_ERR holerr =>
+            raise ERR "remove_extra_hyps"
+              ("extra hypothesis is not one of the enumerated cvc5 semantic " ^
+               "bridges; hypothesis=" ^ Library.term_to_string hyp ^
+               "; attempted=[canonical assumption, opaque image finiteness, " ^
+               "array echo, " ^
+               "FP special values, " ^
+               "floor/ceiling negation, datatype normalization, conditional " ^
+               "arithmetic]; underlying=" ^ Feedback.message_of holerr)
+        end
     in
       HOLset.foldl remove_hyp thm bad_hyps
     end

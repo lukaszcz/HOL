@@ -676,7 +676,7 @@ local
     allowed_asserted_hyps : Term.term HOLset.set,
     assertion_projections : Thm.thm Termtab.table option ref,
     datatype_services : {admit : Term.term -> unit,
-      prove : Term.term -> Thm.thm},
+      prove : SmtDatatypeProve.metis_retry -> Term.term -> Thm.thm},
     (* keeps track of assumptions; (only) these may remain in the
        final theorem *)
     asserted_hyps : Term.term HOLset.set,
@@ -9006,17 +9006,17 @@ local
         (state_cache_thm state thm, thm)
       end)
 
-  val z3_th_lemma_datatype =
-    th_lemma_wrapper D1PerformanceCache "datatype" (fn (state, t) =>
-      let
-        (* E1(b): TypeBase-driven reconstruction is general for selected
-           registered datatype facts and fails loudly outside those shapes. *)
-        val thm = profile "th_lemma[datatype](2)"
-          (#prove (#datatype_services state)) t
-      in
-        (* cache 'thm' *)
-        (state_cache_thm state thm, thm)
-      end)
+  fun z3_th_lemma_datatype remember (args as (_,premises,_)) =
+    let
+      fun prove (state, target) =
+        let
+          fun defer retry = remember (fn () => Option.map (fn theorem =>
+            (state_cache_thm state theorem, Drule.LIST_MP premises theorem))
+            (retry ()))
+          val theorem = profile "th_lemma[datatype](2)"
+            (#prove (#datatype_services state) defer) target
+        in (state_cache_thm state theorem,theorem) end
+    in th_lemma_wrapper D1PerformanceCache "datatype" prove args end
 
   fun advanced_th_lemma_obligation_theory ({theory, ...}
       : th_lemma_metadata) =
@@ -9677,6 +9677,12 @@ local
     with_step_prover "th_lemma(step)" premises target state
       (fn () => handler (state, premises, target))
 
+  fun z3_datatype_th_lemma_step (args as (state, premises, target)) =
+    SmtDatatypeProve.with_metis_retry
+      (fn remember => z3_th_lemma_datatype remember args)
+      (SmtResource.budget_rung (fn () =>
+        (state, profile "th_lemma(step)" (SmtStepProve.prove premises) target)))
+
   fun zero_prems (state : state, proof : proof)
       (name : string)
       (z3_rule_fn : state * Term.term -> state * Thm.thm)
@@ -9937,7 +9943,7 @@ local
     | thm_of_proofterm (state_proof, TH_LEMMA_DATATYPE
         (metadata, pts, concl)) continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          (z3_th_lemma_step z3_th_lemma_datatype) (pts, concl) continuation []
+          z3_datatype_th_lemma_step (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_SEQ (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)

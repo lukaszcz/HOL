@@ -9,7 +9,28 @@ struct
 
   fun profile name f x = Profile.profile_with_exn_name name f x
 
-  val with_metis_limit = SmtResource.with_metis_limit
+  type metis_retry = (unit -> Thm.thm option) -> unit
+
+  (* A caller with another method saves only the blocked operation. Each
+     proof attempt owns the continuation and the rule's original error. *)
+  fun with_metis_retry prove fallback =
+    let
+      val deferred = ref NONE
+      val primary = ref NONE
+      fun first SmtResource.Budgeted =
+            (SmtResource.scoped_rung (fn error => raise error)
+              (fn () => SOME (prove (fn retry => deferred := SOME retry)))
+              SmtResource.Budgeted
+            handle error as Feedback.HOL_ERR _ =>
+              (primary := SOME error;
+               if Option.isSome (!deferred) then NONE else raise error))
+        | first SmtResource.Unbudgeted =
+            (case !deferred of NONE => NONE | SOME retry => retry ())
+    in
+      SmtResource.budget_ladder first [fallback]
+      handle error as Feedback.HOL_ERR _ =>
+        raise (Option.getOpt (!primary,error))
+    end
 
   fun unsupported t =
     raise ERR "datatype_prove"
@@ -43,7 +64,12 @@ struct
       in visit end
   in
 
-  fun subterms t = HolKernel.find_terms (fn _ => true) t
+  fun shared_subterms select t =
+    let
+      val found = ref []
+      fun collect tm = if select tm then found := tm :: !found else ()
+      val _ = SmtResource.app_dag collect t
+    in List.rev (!found) end
 
   (* The types of [subterms t], in the order a fold over that list adds
      them.  That list holds every occurrence of a shared subterm, so each
@@ -1005,7 +1031,7 @@ struct
       val enums = List.mapPartial (fn eq =>
         SOME (enum_equality eq) handle Feedback.HOL_ERR _ => NONE
           | Conv.UNCHANGED => NONE)
-        (HolKernel.find_terms boolSyntax.is_eq t)
+        (shared_subterms boolSyntax.is_eq t)
       fun ordinary () =
         let val thms = rewrites ()
         in if List.null thms then unsupported t
@@ -1017,9 +1043,6 @@ struct
       else (simpLib.SIMP_PROVE numLib.std_ss enums t
         handle Feedback.HOL_ERR _ => ordinary ())
     end
-
-  fun datatype_simp_prove t =
-    datatype_simp_with_rewrites (fn () => datatype_rewrite_thms t) true t
 
   fun nchotomy_for_term tm =
     let
@@ -1044,84 +1067,262 @@ struct
     let val ty = Term.type_of (boolSyntax.lhs tm)
     in ty <> Type.bool andalso has_constructors ty end
 
-  (* The equation turned so that its left side can be replaced by the right
-     one everywhere: a variable, or else a term that no constructor heads. *)
-  fun substitution th =
-    if not (datatype_equation (Thm.concl th)) then NONE
-    else
-      let
-        val (l,r) = boolSyntax.dest_eq (Thm.concl th)
-        val forward = not (HolKernel.free_in l r)
-        val backward = not (HolKernel.free_in r l)
-      in
-        if Term.is_var l andalso forward then SOME th
-        else if Term.is_var r andalso backward then SOME (Thm.SYM th)
-        else if not (constructor_headed l) andalso forward then SOME th
-        else if not (constructor_headed r) andalso backward then
-          SOME (Thm.SYM th)
-        else NONE
-      end
-
   exception Refuted of Thm.thm
 
-  (* Close the facts under simplification with the datatype rewrites, which
-     include injectivity and distinctness, and under substitution along
-     their equations.  Only a fact that a substitution changes is simplified
-     again. *)
-  fun saturate conv (facts, []) = facts
-    | saturate conv (facts, fact :: pending) =
+  fun simplify_facts conv facts =
+    let
+      fun collect (fact, rest) =
         let
-          val fact = Conv.CONV_RULE (Conv.QCONV conv) fact
           val tm = Thm.concl fact
           val _ = admit tm
         in
           if Term.aconv tm boolSyntax.F then raise Refuted fact
-          else if Term.aconv tm boolSyntax.T then
-            saturate conv (facts, pending)
+          else if Term.aconv tm boolSyntax.T then rest
           else if boolSyntax.is_conj tm then
-            saturate conv (facts,
-              Thm.CONJUNCT1 fact :: Thm.CONJUNCT2 fact :: pending)
-          else
-            case substitution fact of
-              NONE => saturate conv (fact :: facts, pending)
-            | SOME equation =>
-                let
-                  val l = boolSyntax.lhs (Thm.concl equation)
-                  fun occurs th = HolKernel.free_in l (Thm.concl th)
-                  fun replace th = Drule.SUBS [equation] th
-                  val (hit,miss) = List.partition occurs facts
-                in
-                  saturate conv (miss, List.map replace hit @
-                    List.map (fn th => if occurs th then replace th else th)
-                      pending)
-                end
+            collect (Thm.CONJUNCT1 fact, collect (Thm.CONJUNCT2 fact,rest))
+          else fact :: rest
         end
+      fun simplify (fact,rest) =
+        collect (Conv.CONV_RULE (Conv.QCONV conv) fact,rest)
+    in List.foldr simplify [] facts end
 
-  (* Saturate the newest [count] assumptions against the others. *)
-  fun saturate_tac conv count =
-    Tactical.POP_ASSUM_LIST (fn facts => fn goal =>
-      Tactical.MAP_EVERY Tactic.ASSUME_TAC
-        (List.rev (saturate conv
-          (List.drop (facts,count), List.take (facts,count)))) goal
-      handle Refuted falsity => Tactic.ACCEPT_TAC falsity goal)
+  (* A split is the only rewrite that replaces a value by a constructor
+     throughout the facts. Use its branch theorem only on affected facts. *)
+  fun branch_facts conv equation facts =
+    let
+      val left = boolSyntax.lhs (Thm.concl equation)
+      fun replace th =
+        if Library.exists_shared_subterm (Term.aconv left) (Thm.concl th)
+        then simplify_facts conv [Drule.SUBS [equation] th]
+        else [th]
+    in List.concat (List.map replace facts) end
 
-  (* Split on the term that [pick] selects from the facts and saturate each
-     branch with the constructor equation that it gets, until [pick] selects
-     none or [depth] splits were made; then [leaf]. *)
-  fun split_search conv pick leaf depth (goal as (facts,_)) =
-    case if depth = 0 then NONE else pick facts of
-      NONE => leaf goal
+  (* Equality classes over the terms already present in the facts. An edge
+     carries a proof of equality to its parent. Constructor equations remain
+     local to their fields, even when a recursive field is shared. *)
+  datatype value = Value of
+    {id : int, term : Term.term, parent : (value * Thm.thm) option ref,
+     rank : int ref}
+
+  fun value_id (Value {id,...}) = id
+  fun value_term (Value {term,...}) = term
+
+  fun close_facts conv inspected facts =
+    let
+      fun prime fact = boolSyntax.is_eq (Thm.concl fact)
+    in
+      if not (List.exists prime facts) then []
+      else
+        let
+          val leaves = ref (Redblackmap.mkDict Term.compare)
+          val apps = ref (Redblackmap.mkDict
+            (Lib.pair_compare (Int.compare, Int.compare)))
+          val memo = SmtReplayCanon.new_pointer_table ()
+          val nodes = ref []
+          val applications = ref []
+          val constructor_values = ref []
+          val edges = ref []
+          val next = ref 0
+          fun new term =
+            let val value = Value {id = !next, term = term, parent = ref NONE,
+                                   rank = ref 0}
+            in
+              next := !next + 1;
+              nodes := value :: !nodes;
+              if constructor_headed term then
+                constructor_values := value :: !constructor_values else ();
+              value
+            end
+          fun lookup table key make =
+            case Redblackmap.peek (!table, key) of
+              SOME value => value
+            | NONE =>
+                let val value = make ()
+                in table := Redblackmap.insert (!table, key, value); value end
+          fun import term = SmtPointerTable.memo memo term (fn () =>
+            if Term.is_comb term then
+              let
+                val (f,x) = Term.dest_comb term
+                val (f,x) = (import f, import x)
+              in
+                lookup apps (value_id f, value_id x) (fn () =>
+                  let val term = new term
+                  in applications := (term,f,x) :: !applications; term end)
+              end
+            else lookup leaves term (fn () => new term))
+          fun representative (value as Value {parent,...}) =
+            case !parent of
+              NONE => (value, NONE)
+            | SOME (p,bridge) =>
+                let
+                  val (root, path) = representative p
+                in case path of
+                  NONE => (root, SOME bridge)
+                | SOME th =>
+                    let val proof = Thm.TRANS bridge th
+                    in parent := SOME (root,proof); (root,SOME proof) end
+                end
+          fun root value = value_id (#1 (representative value))
+          fun left_path (NONE, th) = th
+            | left_path (SOME path, th) = Thm.TRANS (Thm.SYM path) th
+          fun right_path (th, NONE) = th
+            | right_path (th, SOME path) = Thm.TRANS th path
+          fun equality (left,right) =
+            right_path (Option.getOpt (#2 (representative left),
+              Thm.REFL (value_term left)),
+              Option.map Thm.SYM (#2 (representative right)))
+          fun merge left right theorem =
+            let
+              val (l as Value {parent=lp, rank=lr,...}, lpath) =
+                representative left
+              val (r as Value {parent=rp, rank=rr,...}, rpath) =
+                representative right
+            in
+              if value_id l = value_id r then ()
+              else
+                let val proof = right_path (left_path (lpath,theorem),rpath)
+                in
+                  edges := theorem :: !edges;
+                  if !lr < !rr then lp := SOME (r, proof)
+                  else (rp := SOME (l, Thm.SYM proof);
+                        if !lr = !rr then lr := !lr + 1 else ())
+                end
+            end
+          fun equation th =
+            let val (left,right) = boolSyntax.dest_eq (Thm.concl th)
+            in merge (import left) (import right) th end
+          val truth = import boolSyntax.T
+          val falsity = import boolSyntax.F
+          val fact_terms = ref Term.empty_tmset
+          val disequalities = ref []
+          fun record_fact fact =
+            let val tm = Thm.concl fact in
+              if HOLset.member (!fact_terms,tm) then ()
+              else
+                (fact_terms := HOLset.add (!fact_terms,tm);
+                 if boolSyntax.is_eq tm then equation fact
+                 else if boolSyntax.is_neg tm then
+                   let
+                     val atom = boolSyntax.dest_neg tm
+                     val () = if boolSyntax.is_eq atom then
+                       let val (left,right) = boolSyntax.dest_eq atom in
+                         disequalities :=
+                           (import left,import right,fact) :: !disequalities
+                       end
+                       else ()
+                   in merge (import atom) falsity (Drule.EQF_INTRO fact) end
+                 else merge (import tm) truth (Drule.EQT_INTRO fact))
+            end
+          val _ = List.app record_fact facts
+          val source_inspections = ref (List.mapPartial (fn value =>
+            Option.map (fn argument => (value,import argument))
+              (inspected (value_term value))) (!nodes))
+          fun close () =
+            let
+              val before_edges = !edges
+              val signatures = ref (Redblackmap.mkDict
+                (Lib.pair_compare (Int.compare, Int.compare)))
+              fun congruence (value,f,x) =
+                let val key = (root f,root x) in
+                  case Redblackmap.peek (!signatures,key) of
+                    NONE => signatures := Redblackmap.insert
+                      (!signatures,key,(value,f,x))
+                  | SOME (other,g,y) =>
+                      if root value = root other then ()
+                      else if key = (root g,root y) then
+                        merge value other
+                          (Thm.MK_COMB (equality (f,g),equality (x,y)))
+                      else signatures := Redblackmap.insert
+                        (!signatures,key,(value,f,x))
+                end
+              val _ = List.app congruence (List.rev (!applications))
+              val constructors = ref (Redblackmap.mkDict Int.compare)
+              fun constructor value =
+                let val key = root value in
+                  case Redblackmap.peek (!constructors,key) of
+                    NONE => constructors := Redblackmap.insert
+                      (!constructors,key,value)
+                  | SOME other => List.app record_fact
+                      (simplify_facts conv [equality (value,other)])
+                end
+              fun contradict (left,right,fact) =
+                if root left = root right then
+                  raise Refuted (Thm.MP (Thm.NOT_ELIM fact)
+                    (equality (left,right)))
+                else ()
+              fun expose (value,argument) =
+                case Redblackmap.peek (!constructors,root argument) of
+                  NONE => true
+                | SOME other =>
+                    let val tm = value_term value
+                        val bridge = Drule.SUBST_CONV
+                          [{redex=value_term argument,
+                            residue=equality (argument,other)}] tm tm
+                        val reduction = Conv.QCONV conv
+                          (boolSyntax.rhs (Thm.concl bridge))
+                    in equation (Thm.TRANS bridge reduction); false end
+              val _ = List.app constructor (!constructor_values)
+              val _ = source_inspections :=
+                List.filter expose (!source_inspections)
+              val _ = List.app contradict (!disequalities)
+              val _ = if root truth <> root falsity then () else
+                raise Refuted
+                  (Thm.EQ_MP (equality (truth,falsity)) boolTheory.TRUTH)
+            in
+              if Portable.pointer_eq (before_edges,!edges) then !edges
+              else close ()
+            end
+        in close () end
+    end
+
+  (* A split consumes inspections of its scrutinee and any comparison with
+     a constructor from the goal either simplifies or descends through that
+     constructor. The constructors from split equations cannot introduce
+     recursive comparisons of their own. Comparisons of finite types may
+     split new fields because those types strictly descend. *)
+  fun split_search conv pick leaf (split, introduced) facts =
+    case pick (split,introduced) (List.map Thm.concl facts) of
+      NONE => leaf facts
     | SOME term =>
-        Tactical.THEN
-          (profile "datatype(split)" Tactic.STRIP_ASSUME_TAC
-             (nchotomy_for_term term),
-           Tactical.THEN (saturate_tac conv 1,
-             split_search conv pick leaf (depth - 1))) goal
+        let
+          val split = HOLset.add (split, term)
+          fun branch choice =
+            let val tm = Thm.concl choice in
+              if boolSyntax.is_disj tm then
+                let
+                  val (left,right) = boolSyntax.dest_disj tm
+                  val right_proof = branch (Thm.ASSUME right)
+                  val left_proof = branch (Thm.ASSUME left)
+                in Thm.DISJ_CASES choice left_proof right_proof end
+              else if boolSyntax.is_exists tm then
+                let
+                  val (variable,body) = boolSyntax.dest_exists tm
+                  val fresh = Term.genvar (Term.type_of variable)
+                  val instance = Term.subst [{redex=variable,residue=fresh}]
+                    body
+                in Thm.CHOOSE (fresh,choice) (branch (Thm.ASSUME instance)) end
+              else
+                let
+                  val value = boolSyntax.rhs tm
+                  val replacement = {redex=term,residue=value}
+                  fun update (old,set) = HOLset.add
+                    (set,Term.subst [replacement] old)
+                  val introduced = HOLset.foldl update
+                    (HOLset.singleton Term.compare value) introduced
+                in
+                  split_search conv pick leaf (split,introduced)
+                    (branch_facts (conv term) choice facts)
+                  handle Refuted falsity => falsity
+                end
+            end
+        in branch (profile "datatype(split)" nchotomy_for_term term) end
 
   fun refute conv search t =
-    Tactical.TAC_PROOF (([],t),
-      Tactical.THEN (Tactic.CCONTR_TAC,
-        Tactical.THEN (saturate_tac conv 1, search)))
+    let
+      fun proof () = search (Term.empty_tmset,Term.empty_tmset)
+        (simplify_facts conv [Thm.ASSUME (boolSyntax.mk_neg t)])
+      val falsity = proof () handle Refuted th => th
+    in Thm.CCONTR t falsity end
 
   (* The rewrites are added to [ss] once: a split search simplifies many
      facts. *)
@@ -1134,13 +1335,28 @@ struct
      term no constructor heads, over the variables in [free]. *)
   fun splittable free tm =
     let val ty = Term.type_of tm in
-      ty <> Type.bool andalso has_constructors ty andalso
+      has_constructors ty andalso
       not (constructor_headed tm) andalso
-      List.all (fn v => HOLset.member (free,v)) (Term.free_vars tm)
+      HOLset.isSubset (SmtReplayImport.FVL_dag [tm] Term.empty_tmset,
+                       free)
     end
 
   fun free_set terms =
-    HOLset.fromList Term.compare (Term.free_varsl terms)
+    SmtReplayImport.FVL_dag terms Term.empty_tmset
+
+  (* Fewest constructors first, so that the branches stay few. *)
+  fun first_split terms =
+    let
+      fun measure tm = List.length (constructors_of (Term.type_of tm))
+      fun better (tm, best as (least, _)) =
+        let val here = measure tm
+        in if here < least then (here, tm) else best end
+    in
+      case terms of
+        [] => NONE
+      | first :: rest =>
+          SOME (#2 (List.foldl better (measure first, first) rest))
+    end
 
   (* The laws of the selectors and testers of [ty]. *)
   fun inspector_laws ty =
@@ -1174,19 +1390,35 @@ struct
       (add_thms laws (rewrites ()), List.mapPartial inspector laws)
     end
 
-  (* The term that the tester [fact] is about. *)
-  fun tested inspectors fact =
+  (* An introduced field can have a type absent from the source term. Add
+     its constructor laws on the first split at that type. *)
+  fun branch_conversion t thms =
     let
-      val atom = if boolSyntax.is_neg fact then boolSyntax.dest_neg fact
-        else fact
+      val defaults = simplification numLib.std_ss thms
+      val cache = ref (Redblackmap.fromList Type.compare
+        (List.map (fn ty => (ty,defaults)) (datatype_types t)))
     in
-      case Lib.total TypeBase.dest_case atom of
+      fn term =>
+        let val ty = Term.type_of term in
+          case Redblackmap.peek (!cache,ty) of
+            SOME conv => conv
+          | NONE =>
+              let
+                val laws = harvest_for_type ty @ inspector_laws ty
+                val conv = simplification numLib.std_ss (add_thms laws thms)
+              in cache := Redblackmap.insert (!cache,ty,conv); conv end
+        end
+    end
+
+  (* The argument of a datatype case expression, selector or tester. *)
+  fun inspected inspectors tm =
+    if not (Term.is_comb tm) then NONE
+    else
+      case Lib.total TypeBase.dest_case tm of
         SOME (_,scrutinee,_) => SOME scrutinee
       | NONE =>
-          if Term.is_comb atom andalso Term.type_of atom = Type.bool andalso
-             List.exists (Term.same_const (Term.rator atom)) inspectors
-          then SOME (Term.rand atom) else NONE
-    end
+          if List.exists (Term.same_const (Term.rator tm)) inspectors
+          then SOME (Term.rand tm) else NONE
 
   (* The size function for [ty]: its own one for a datatype, with those of
      the type arguments, and zero for anything else. *)
@@ -1206,91 +1438,196 @@ struct
           List.map (size_function o #1 o Type.dom_rng) arguments)
       end
 
-  (* Refute the equations among the facts together: take the sizes of both
-     sides of each, evaluate them on the constructors, and let arithmetic
-     find the contradiction, with the size of any other term as a variable.
-     Equations of a cycle add up to one that has no solution. *)
-  fun size_tac size_thms (facts, w) =
+  (* Eliminate a size variable only when a local equation defines it.
+     Normalize both sides after each checked substitution so repeated fields
+     accumulate coefficients instead of building repeated arithmetic terms. *)
+  fun eliminate_sizes facts =
     let
+      val normalize = simpLib.SIMP_CONV
+        (simpLib.++ (numLib.std_ss,numSimps.ARITH_NORM_ss))
+        [arithmeticTheory.ADD1, arithmeticTheory.LEFT_ADD_DISTRIB,
+         arithmeticTheory.RIGHT_ADD_DISTRIB]
+      fun linear tm =
+        Term.is_var tm orelse numSyntax.is_numeral tm orelse
+        (if numSyntax.is_plus tm then
+           let val (left,right) = numSyntax.dest_plus tm
+           in linear left andalso linear right end
+         else if numSyntax.is_mult tm then
+           let val (left,right) = numSyntax.dest_mult tm
+           in numSyntax.is_numeral left andalso Term.is_var right end
+         else false)
+      fun simplify th = Conv.CONV_RULE (Conv.QCONV normalize) th
+      fun elimination th =
+        let
+          val tm = Thm.concl th
+          fun solves (left,right) =
+            Term.is_var left andalso linear right andalso
+            not (HolKernel.free_in left right)
+        in
+          if not (boolSyntax.is_eq tm) then NONE
+          else
+            let val (left,right) = boolSyntax.dest_eq tm
+            in if solves (left,right) then SOME th
+               else if solves (right,left) then SOME (Thm.SYM th)
+               else NONE end
+        end
+      fun search pending =
+        let
+          fun pick saved [] = List.rev saved
+            | pick saved (fact :: rest) =
+                case elimination fact of
+                  NONE => pick (fact :: saved) rest
+                | SOME equation =>
+                    let
+                      val name = boolSyntax.lhs (Thm.concl equation)
+                      fun replace th =
+                        if HolKernel.free_in name (Thm.concl th) then
+                          simplify (Drule.SUBS [equation] th)
+                        else th
+                    in search (List.map replace (List.revAppend (saved,rest)))
+                    end
+        in pick [] pending end
+    in search (List.map simplify facts) end
+
+  (* The size equations are simultaneous. Name every size application and
+     evaluate each constructor at its root, adding a local arithmetic
+     equation that refers to the names of its field sizes. *)
+  fun size_refutation size_thms facts target =
+    let
+      val functions = List.mapPartial (fn th =>
+        Lib.total (#1 o boolSyntax.strip_comb o boolSyntax.lhs o
+          #2 o boolSyntax.strip_forall o Thm.concl) th) size_thms
+      val names = ref (Redblackmap.mkDict Term.compare)
+      val definitions = ref []
+      val sizes = ref (Redblackmap.mkDict Type.compare)
+      val evaluate = Conv.FIRST_CONV (List.map Conv.REWR_CONV size_thms)
+      fun function ty =
+        case Redblackmap.peek (!sizes,ty) of
+          SOME f => f
+        | NONE =>
+            let val f = size_function ty
+            in sizes := Redblackmap.insert (!sizes,ty,f); f end
+      fun abstract tm =
+        if not (Term.is_comb tm) then tm
+        else if List.exists (Term.same_const (#1 (boolSyntax.strip_comb tm)))
+                  functions then name tm
+        else if Term.is_abs (Term.rator tm) then name tm
+        else Term.mk_comb (abstract (Term.rator tm), abstract (Term.rand tm))
+      and name tm =
+        case Redblackmap.peek (!names,tm) of
+          SOME variable => variable
+        | NONE =>
+            let
+              val variable = Term.genvar numSyntax.num
+              val _ = names := Redblackmap.insert (!names,tm,variable)
+              val expansion =
+                if Term.is_abs (Term.rator tm) then SOME (Thm.BETA_CONV tm)
+                else if constructor_headed (Term.rand tm) then
+                  Lib.total evaluate tm else NONE
+              val _ = case expansion of
+                NONE => ()
+              | SOME th =>
+                  let val rhs = abstract (boolSyntax.rhs (Thm.concl th))
+                  in definitions := (boolSyntax.mk_eq (variable,rhs),th) ::
+                       !definitions end
+            in variable end
+      fun evaluate_root tm =
+        if constructor_headed (Term.rand tm) then Conv.QCONV evaluate tm
+        else Thm.REFL tm
+      val evaluated = ref false
       fun sized fact =
         let val tm = Thm.concl fact in
           if datatype_equation tm andalso
              datatype_owned_type (Term.type_of (boolSyntax.lhs tm))
           then
-            SOME (Conv.CONV_RULE
-              (simpLib.SIMP_CONV numLib.std_ss size_thms)
-              (Thm.AP_TERM
-                (size_function (Term.type_of (boolSyntax.lhs tm))) fact)
-              handle Conv.UNCHANGED => fact)
+            let
+              val (left,right) = boolSyntax.dest_eq tm
+              val f = function (Term.type_of left)
+              val l = evaluate_root (Term.mk_comb (f,left))
+              val r = evaluate_root (Term.mk_comb (f,right))
+              val () =
+                if constructor_headed left orelse constructor_headed right
+                then evaluated := true else ()
+              val th = Thm.TRANS (Thm.SYM l)
+                (Thm.TRANS (Thm.AP_TERM f fact) r)
+            in SOME (abstract (Thm.concl th),th) end
           else NONE
         end
-      val equations =
-        List.mapPartial (sized o Thm.ASSUME) facts
-      val _ = not (List.null equations) orelse unsupported w
-      val size_functions = List.mapPartial (fn th =>
-        Lib.total (#1 o boolSyntax.strip_comb o boolSyntax.lhs o
-          #2 o boolSyntax.strip_forall o Thm.concl) th) size_thms
-      fun sizes (tm, found) =
-        if Term.is_comb tm then
-          if List.exists (Term.same_const (#1 (boolSyntax.strip_comb tm)))
-               size_functions
-          then
-            if List.exists (Term.aconv tm o #redex) found then found
-            else {redex = tm, residue = Term.genvar numSyntax.num} :: found
-          else sizes (Term.rator tm, sizes (Term.rand tm, found))
-        else found
-      val variables =
-        List.foldl (fn (th, found) => sizes (Thm.concl th, found)) []
-          equations
-      val target = List.foldr
-        (fn (th, rest) =>
-           boolSyntax.mk_imp (Term.subst variables (Thm.concl th), rest))
-        boolSyntax.F equations
-      val _ = admit target
-      val instance = Thm.INST
-        (List.map (fn {redex,residue} =>
-           {redex = residue, residue = redex}) variables)
-        (SmtArithProve.prove target)
+      val equations = List.mapPartial sized facts
+      val _ = !evaluated orelse not (null (!definitions)) orelse
+        unsupported target
+      val constraints = equations @ !definitions
+      val premises = List.map #1 constraints
+      val reduced = eliminate_sizes (List.map Thm.ASSUME premises)
+      val _ = not (null reduced) orelse unsupported target
+      val goal = boolSyntax.list_mk_imp
+        (List.map Thm.concl reduced,boolSyntax.F)
+      val _ = admit goal
+      val refutation = List.foldl (fn (th,proof) => Thm.MP proof th)
+        (SmtArithProve.prove goal) reduced
+      val proof = Thm.INST (List.map (fn (tm,variable) =>
+        {redex=variable,residue=tm}) (Redblackmap.listItems (!names)))
+        (List.foldr (fn (premise,th) => Thm.DISCH premise th)
+          refutation premises)
     in
-      Tactic.ACCEPT_TAC
-        (List.foldl (fn (th, implication) => Thm.MP implication th)
-          instance equations) (facts, w)
+      List.foldl (fn ((_,th),implication) => Thm.MP implication th)
+        proof constraints
     end
 
-  (* Refute an equation that holds only of a cyclic value: the equations
-     that follow from the negated target, taken together.  A tester among
-     the facts gives the constructor of its argument.  A sequence, which is
-     a list, states its constructor as an append. *)
-  fun refute_cycle t =
+  (* The cycle rule may rely on a tester giving the constructor, or on
+     a list constructor expressed as an append in the native sequence sort. *)
+  fun refute_cycle rewrites t =
     let
       val (rewrites, inspectors) =
-        inspection_rewrites (fn () => datatype_rewrite_thms t) t
+        inspection_rewrites rewrites t
       val size_thms = datatype_size_thms t
       val conv = simplification numLib.std_ss (listTheory.APPEND :: rewrites)
-      val testers = List.length (List.filter
-        (fn tm => Option.isSome (tested inspectors tm))
-        (subterms t))
-      fun pick facts =
-        let val free = free_set facts in
-          List.find (splittable free)
-            (List.mapPartial (tested inspectors) facts)
+      val inspect = inspected inspectors
+      fun pick (split,introduced) facts =
+        let
+          val eqs = List.filter datatype_equation facts
+          val free = free_set facts
+          fun relevant tm = List.exists (SmtResource.exists_dag (Term.aconv tm))
+            eqs
+          fun source_constructor tm = constructor_headed tm andalso
+            not (HOLset.member (introduced,tm))
+          fun argument fact =
+            case Lib.total boolSyntax.dest_neg fact of
+              NONE => inspect fact
+            | SOME atom =>
+                if boolSyntax.is_eq atom then
+                  let val (left,right) = boolSyntax.dest_eq atom
+                  in if source_constructor left then SOME right
+                     else if source_constructor right then SOME left
+                     else NONE end
+                else inspect atom
+        in
+          first_split (List.filter
+            (fn tm => not (HOLset.member (split,tm)) andalso
+                      splittable free tm andalso relevant tm)
+            (List.mapPartial argument facts))
         end
-    in refute conv (split_search conv pick (size_tac size_thms) testers) t end
+      fun leaf facts =
+        size_refutation size_thms (close_facts conv inspect facts) t
+    in refute conv (split_search (fn _ => conv) pick leaf) t end
 
   (* A cycle below other connectives: prove the negation of each equation
      with one side inside the other, and simplify the target with these. *)
-  fun refute_cyclic_equations t =
+  fun refute_cyclic_equations rewrites t =
     let
       fun cyclic tm =
         datatype_equation tm andalso
         let val (l,r) = boolSyntax.dest_eq tm in
           not (Term.aconv l r) andalso
-          (HolKernel.free_in l r orelse HolKernel.free_in r l)
+          (SmtResource.exists_dag (Term.aconv l) r orelse
+           SmtResource.exists_dag (Term.aconv r) l)
         end
-      val equations = Lib.op_mk_set Term.aconv
-        (HolKernel.find_terms cyclic t)
+      val equations = ref Term.empty_tmset
+      val _ = SmtResource.app_dag (fn tm =>
+        if cyclic tm then equations := HOLset.add (!equations,tm) else ()) t
       val refuted = List.mapPartial (fn eq =>
-        Lib.total refute_cycle (boolSyntax.mk_neg eq)) equations
+        Lib.total (refute_cycle rewrites) (boolSyntax.mk_neg eq))
+        (HOLset.listItems (!equations))
     in
       if List.null refuted then unsupported t
       else case List.find (fn th => Term.aconv (Thm.concl th) t) refuted of
@@ -1298,136 +1635,139 @@ struct
       | NONE => simpLib.SIMP_PROVE boolSimps.bool_ss refuted t
     end
 
-  fun acyclicity_prove t =
+  fun acyclicity_with_rewrites rewrites t =
     (admit t;
-     refute_cycle t handle Feedback.HOL_ERR _ => refute_cyclic_equations t)
+     refute_cycle rewrites t
+     handle Feedback.HOL_ERR _ => refute_cyclic_equations rewrites t)
 
-  fun finite_type seen ty =
-    ty = Type.bool orelse
-    (has_constructors ty andalso
-     not (List.exists (Lib.equal ty) seen) andalso
-     List.all (fn constructor =>
-       List.all (finite_type (ty :: seen))
-         (#1 (boolSyntax.strip_fun (Term.type_of constructor))))
-       (constructors_of ty))
+  fun acyclicity_prove t =
+    let val facts = Susp.delay (fn () => datatype_rewrite_thms t)
+    in acyclicity_with_rewrites (fn () => Susp.force facts) t end
 
-  (* The terms among [facts] that a case split can decide something about:
-     the arguments of case expressions, selectors and testers, the terms
-     compared with a constructor term, and, of a type with finitely many
-     values, the variables compared with each other.  The second result
-     counts the case, selector, tester and constructor terms. *)
-  fun inspection inspectors facts =
+  fun finite_types () =
+    let
+      val cache = ref (Redblackmap.mkDict Type.compare)
+      fun finite seen ty =
+        case Redblackmap.peek (!cache,ty) of
+          SOME result => result
+        | NONE =>
+            if List.exists (Lib.equal ty) seen then false
+            else
+              let
+                val result = ty = Type.bool orelse
+                  (has_constructors ty andalso List.all (fn constructor =>
+                    List.all (finite (ty :: seen))
+                      (#1 (boolSyntax.strip_fun (Term.type_of constructor))))
+                    (constructors_of ty))
+              in cache := Redblackmap.insert (!cache,ty,result); result end
+    in finite [] end
+
+  (* Scan the current facts for live inspections and comparisons. A fresh
+     field can participate as soon as the enclosing constructor reduces. *)
+  fun inspection inspect finite (split,introduced) facts =
     let
       val free = free_set facts
       val seen = SmtReplayCanon.new_pointer_table ()
       val found = ref []
-      val sites = ref 0
+      val candidates = ref split
       fun add tm =
-        if splittable free tm andalso
-           not (List.exists (Term.aconv tm) (!found))
-        then found := tm :: !found else ()
-      fun site () = sites := !sites + 1
+        if not (HOLset.member (!candidates,tm)) andalso splittable free tm
+        then (candidates := HOLset.add (!candidates,tm); found := tm :: !found)
+        else ()
       fun compared (tm,other) =
-        if (constructor_headed other andalso
-            not (HolKernel.free_in tm other)) orelse
-           (Term.is_var tm andalso Term.is_var other andalso
-            finite_type [] (Term.type_of tm))
+        if constructor_headed other andalso
+           not (HOLset.member (introduced,other)) andalso
+           not (SmtResource.exists_dag (Term.aconv tm) other)
         then add tm else ()
-      fun note tm =
-        case Lib.total TypeBase.dest_case tm of
-          SOME (_,scrutinee,_) => (site (); add scrutinee)
+      fun note unit tm =
+        case inspect tm of
+          SOME arg => add arg
         | NONE =>
-            if boolSyntax.is_eq tm then
+            if not unit andalso boolSyntax.is_eq tm then
               let val (l,r) = boolSyntax.dest_eq tm
               in compared (l,r); compared (r,l) end
-            else if constructor_headed tm then site ()
-            else if Term.is_comb tm andalso
-                List.exists (Term.same_const (Term.rator tm)) inspectors
-            then (site (); add (Term.rand tm))
+            else if boolSyntax.is_neg tm andalso
+                    boolSyntax.is_eq (boolSyntax.dest_neg tm) then
+              let val (l,r) = boolSyntax.dest_eq (boolSyntax.dest_neg tm)
+              in
+                if finite (Term.type_of l) then
+                  (if Term.is_var l then add l else ();
+                   if Term.is_var r then add r else ())
+                else ()
+              end
             else ()
       fun walk tm =
         if not (SmtPointerTable.mark seen tm) then ()
-        else
-          (note tm;
+        else descend false tm
+      and descend unit tm =
+          (note unit tm;
            if Term.is_comb tm then
              (walk (Term.rator tm); walk (Term.rand tm))
            else if Term.is_abs tm then walk (Term.body tm)
            else ())
-      val _ = List.app walk facts
-    in (List.rev (!found), !sites) end
+      val _ = List.app (descend true) facts
+    in List.rev (!found) end
 
-  (* Fewest constructors first, so that the branches stay few. *)
-  fun first_split terms =
-    let
-      fun measure tm =
-        (List.length (constructors_of (Term.type_of tm)), Term.term_size tm)
-      val compare = Lib.pair_compare (Int.compare, Int.compare)
-      fun better (tm, best as (least, _)) =
-        let val here = measure tm
-        in if compare (here, least) = LESS then (here, tm) else best end
-    in
-      case terms of
-        [] => NONE
-      | first :: rest =>
-          SOME (#2 (List.foldl better (measure first, first) rest))
-    end
-
-  (* Exhaustiveness: case split until every branch of the negated target is
-     contradictory.  Each split removes its term from the branch and only the
-     facts about that term are simplified again; the number of splits of a
-     branch is bounded by the inspected and constructor terms of the target,
-     which makes the search finite, and the first branch that stays open ends
-     it. *)
-  fun exhaustiveness_with_rewrites rewrites fallback t =
+  fun exhaustiveness_on (thms,inspectors) fallback t =
     let
       val _ = admit t
-      val (thms, inspectors) = inspection_rewrites rewrites t
-      val (candidates, sites) = inspection inspectors [t]
-      val _ = not (List.null candidates) orelse unsupported t
+      val inspect = inspected inspectors
+      val finite = finite_types ()
+      val branch_conv = branch_conversion t thms
+      val closure_conv = simplification numLib.std_ss thms
       fun search ss =
-        let val conv = simplification ss thms
-        in
-          refute conv (split_search conv
-            (first_split o #1 o inspection inspectors)
-            (Tactical.THEN
-              (bossLib.FULL_SIMP_TAC ss thms, Tactical.NO_TAC))
-            (List.length candidates + sites)) t
-        end
+        let
+          fun pick state facts = first_split (inspection inspect finite
+            state facts)
+          fun leaf facts =
+            let val derived = close_facts closure_conv inspect facts
+                val rules = List.filter (not o datatype_equation o Thm.concl)
+                  (derived @ facts)
+                val _ = not (null rules) orelse unsupported t
+                val assumptions = List.map Thm.concl rules
+                val result = Tactical.TAC_PROOF ((assumptions,boolSyntax.F),
+                  Tactical.THEN (bossLib.FULL_SIMP_TAC ss thms,
+                    Tactical.NO_TAC))
+            in List.foldl (fn (th,proof) => Drule.PROVE_HYP th proof)
+                 result rules
+            end
+        in refute (simplification ss thms)
+             (split_search branch_conv pick leaf) t end
     in
-      (* [fallback] adds the exported rewrites to the one search. *)
       if fallback then with_exported_rewrites search
       else search numLib.std_ss
     end
 
   fun exhaustiveness_with_fallback fallback t =
-    exhaustiveness_with_rewrites (fn () => datatype_rewrite_thms t) fallback t
+    exhaustiveness_on (inspection_rewrites (fn () => datatype_rewrite_thms t) t)
+      fallback t
 
   fun exhaustiveness_prove t = exhaustiveness_with_fallback true t
 
-  datatype metis_mode = NoMetis | BoundedMetis | SharedMetis
-
-  fun metis_datatype_prove mode t =
+  fun metis_datatype_rung rewrites t budget =
     let
-      val _ = admit t
-      val thms = datatype_rewrite_thms t
+      val thms = rewrites ()
+      fun run target = SmtResource.metis_rung
+        (profile "datatype(metis)" (metisLib.METIS_PROVE thms)) target budget
       fun compact () =
         case named_datatype_operands t of
-           SOME (goal,restore) =>
-             let
-               val theorem = Thm.INST restore (profile "datatype(metis-compact)"
-                 (metisLib.METIS_PROVE thms) goal)
-             in
-               if Term.aconv (Thm.concl theorem) t then theorem
-               else raise Conv.UNCHANGED
-             end
-         | NONE => raise Conv.UNCHANGED
+          SOME (goal,restore) =>
+            if SmtResource.metis_admits goal then
+              Option.map (Thm.INST restore) (run goal)
+            else NONE
+        | NONE => NONE
     in
       if null thms then unsupported t
-      else if SmtResource.metis_admits t then
-        with_metis_limit (fn () => metisLib.METIS_PROVE thms t) ()
-      else if mode = SharedMetis then
-        (with_metis_limit compact () handle Conv.UNCHANGED => unsupported t)
-      else unsupported t
+      else if budget = SmtResource.Unbudgeted orelse SmtResource.metis_admits t
+      then run t
+      else
+        (* Naming hides the defining equations of the operands. A proof of
+           the abstracted goal restores to [t], but a decline leaves [t]
+           to the unrestricted pass. *)
+        case compact () handle Feedback.HOL_ERR _ => NONE
+                             | Conv.UNCHANGED => NONE of
+          SOME theorem => SOME theorem
+        | NONE => (SmtResource.budget_breached (); NONE)
     end
 
   fun datatype_fragment_admits t =
@@ -1479,7 +1819,8 @@ struct
         has_constructors (Term.type_of x) andalso
         List.all is_goal_var (Term.free_vars x)
       val compound =
-        List.filter candidate (List.mapPartial scrutinee (subterms t))
+        List.filter candidate
+          (List.mapPartial scrutinee (shared_subterms Term.is_comb t))
       fun inside x y = not (Term.aconv x y) andalso HolKernel.free_in x y
       val outermost = Lib.op_mk_set Term.aconv (List.filter
         (fn x => not (List.exists (inside x) compound)) compound)
@@ -1495,9 +1836,44 @@ struct
     in
       if Term.aconv (Thm.concl theorem) t then theorem else unsupported t
     end
+  (* A constructor with datatype fields in a refutation clause can be read
+     by size arithmetic before contextual simp substitutes those fields. *)
+  fun has_constructor_premise t =
+    let
+      val positive = SmtReplayCanon.new_pointer_table ()
+      val negative = SmtReplayCanon.new_pointer_table ()
+      fun has_fields tm = constructor_headed tm andalso
+        List.exists (datatype_owned_type o Term.type_of)
+          (#2 (boolSyntax.strip_comb tm))
+      fun visit holds tm =
+        SmtPointerTable.mark (if holds then positive else negative) tm andalso
+        (if boolSyntax.is_neg tm then visit (not holds) (boolSyntax.dest_neg tm)
+         else if holds andalso boolSyntax.is_conj tm then
+           let val (l,r) = boolSyntax.dest_conj tm
+           in visit true l orelse visit true r end
+         else if not holds andalso boolSyntax.is_disj tm then
+           let val (l,r) = boolSyntax.dest_disj tm
+           in visit false l orelse visit false r end
+         else if not holds andalso boolSyntax.is_imp_only tm then
+           let val (l,r) = boolSyntax.dest_imp_only tm
+           in visit true l orelse visit false r end
+         else if holds andalso datatype_equation tm then
+           let val (l,r) = boolSyntax.dest_eq tm
+           in has_fields l orelse has_fields r end
+         else false)
+    in visit false t end
+
+  datatype metis_mode = NoMetis | RetryMetis | DeferMetis of metis_retry
+
+  fun defer_datatype_metis remember run SmtResource.Budgeted =
+        (case run SmtResource.Budgeted of
+           SOME theorem => SOME theorem
+         | NONE => (remember (fn () => run SmtResource.Unbudgeted); NONE))
+    | defer_datatype_metis _ _ SmtResource.Unbudgeted = NONE
+
   (* METIS comes last: a rewrite or a size argument that proves the target
      is far cheaper than a failed search.  [further] rungs run before it. *)
-  fun direct_datatype_prove further mode t =
+  fun direct_datatype_prove further metis_mode t =
     let val _ = admit t
         val _ = profile "datatype(fragment-precondition)"
           require_datatype_fragment t
@@ -1506,31 +1882,46 @@ struct
            facts after a successful collection and retry failed collections. *)
         val collected = Susp.delay (fn () => datatype_rewrite_thms t)
         fun rewrites () = Susp.force collected
-        fun simplify fallback =
-          profile "datatype(simp)"
-            (datatype_simp_with_rewrites rewrites fallback) t
-          handle Feedback.HOL_ERR _ =>
-          profile "datatype(exhaustiveness)"
-            (exhaustiveness_with_rewrites rewrites fallback) t
+        fun simplify fallback = profile "datatype(simp)"
+          (datatype_simp_with_rewrites rewrites fallback) t
+        val inspection = Susp.delay (fn () => inspection_rewrites rewrites t)
+        fun exhaust () = profile "datatype(exhaustiveness)"
+          (exhaustiveness_on (Susp.force inspection) true) t
+        val inspect_first = Susp.delay (fn () =>
+          immediate andalso
+          let val (_,inspectors) = Susp.force inspection in
+            Library.exists_shared_subterm
+              (Option.isSome o inspected inspectors) t
+          end)
+        fun first () = simplify immediate handle error as Feedback.HOL_ERR _ =>
+          if Susp.force inspect_first then exhaust () else raise error
+        fun later () =
+          if Susp.force inspect_first then unsupported t
+          else if immediate then exhaust ()
+          else simplify true handle Feedback.HOL_ERR _ => exhaust ()
         fun rung prove = SmtResource.budget_rung prove
-        val metis =
-          case mode of NoMetis => []
-          | _ => [rung (fn () =>
-              profile "datatype(metis)" (metis_datatype_prove mode) t)]
+        fun metis budget = metis_datatype_rung rewrites t budget
+        val search = case metis_mode of
+            NoMetis => []
+          | RetryMetis => [metis]
+          | DeferMetis remember => [defer_datatype_metis remember metis]
+        val simplify = rung first
+        val size = rung (fn () => profile "datatype(acyclicity)"
+          (acyclicity_with_rewrites rewrites) t)
+        val (head,next) = if has_constructor_premise t then (size,simplify)
+                         else (simplify,size)
     in
-      SmtResource.budget_ladder (rung (fn () => simplify immediate))
-        (rung (fn () => profile "datatype(acyclicity)" acyclicity_prove t) ::
-         (if immediate then [] else [rung (fn () => simplify true)]) @
-         List.map (fn prove => rung (fn () => prove t)) further @ metis)
+      SmtResource.budget_ladder head
+        (next :: rung later ::
+         List.map (fn prove => rung (fn () => prove t)) further @ search)
       handle Feedback.HOL_ERR _ => unsupported t
     end
-  fun datatype_prove t = direct_datatype_prove [] SharedMetis t
+  fun datatype_prove t = direct_datatype_prove [] RetryMetis t
   (* Z3's datatype th-lemmas only: also generalize the lemma's outermost
      compound case scrutinees. *)
-  fun datatype_prove_generalizing t =
+  fun datatype_prove_generalizing mode t =
     direct_datatype_prove
-      [profile "datatype(generalized)" (generalized_exhaustiveness true)]
-      BoundedMetis t
+      [profile "datatype(generalized)" (generalized_exhaustiveness true)] mode t
   (* Rewrite replay meets many targets no datatype procedure proves; a
      METIS search on each of them spends its whole limit, and a later rewrite
      rung proves the target instead. *)
@@ -1540,29 +1931,30 @@ struct
   (* Establish a datatype consequence under its actual HOL assumptions.  The
      closed implication is proved from TypeBase facts and then instantiated
      with ASSUME, so callers never discard or manufacture hypotheses. *)
-  fun datatype_consequence_prove (assumptions, conclusion) =
+  fun consequence_with_retry remember (assumptions, conclusion) =
     let
       val _ = List.app admit (conclusion :: assumptions)
       val implication = List.foldr boolSyntax.mk_imp conclusion assumptions
       val _ = admit implication
-      val theorem = direct_datatype_prove [] BoundedMetis implication
-    in
-      List.foldl
+      fun discharge theorem = List.foldl
         (fn (assumption, thm) => Thm.MP thm (Thm.ASSUME assumption))
         theorem assumptions
+      val mode = DeferMetis (fn retry =>
+        remember (fn () => Option.map discharge (retry ())))
+    in
+      discharge (direct_datatype_prove [] mode implication)
     end
 
   in
     {prove=protect datatype_prove,
      prove_without_metis=protect datatype_prove_without_metis,
-     prove_generalizing=protect datatype_prove_generalizing,
-     simp=protect datatype_simp_prove,
+     generalizing_with_retry=fn remember =>
+       protect (datatype_prove_generalizing (DeferMetis remember)),
      exhaustiveness=protect exhaustiveness_prove,
      acyclicity=protect acyclicity_prove,
-     consequence=protect datatype_consequence_prove,
+     consequence_with_retry=fn remember =>
+       protect (consequence_with_retry remember),
      rewrites=protect datatype_rewrite_thms,
-     fragment=protect datatype_fragment_admits,
-     metis=protect (metis_datatype_prove SharedMetis),
      with_simpset=fn prove => protect (fn () =>
        with_exported_rewrites prove) ()}
   end
@@ -1606,8 +1998,6 @@ struct
     #acyclicity (checked_procedures admit) t
   fun datatype_prove_without_metis_with_admission admit t =
     #prove_without_metis (checked_procedures admit) t
-  fun datatype_prove_generalizing_with_admission admit t =
-    #prove_generalizing (checked_procedures admit) t
   (* Only the owner constructing the default check receives this prover.
      Caller-supplied admission continues to use the ordinary checked API.
      Retrying uses the same check for the named exhaustion proof; kernel
@@ -1615,7 +2005,7 @@ struct
   fun native_datatype_services () =
     let
       val admit = default_admission ()
-      fun prove t =
+      fun prove remember t =
         let
           fun retry () =
             (case named_datatype_operands t of
@@ -1626,14 +2016,15 @@ struct
             handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
         in
           SmtReplayArithmetic.with_native_source_limit admit [t]
-            (fn check => datatype_prove_generalizing_with_admission check t)
+            (fn check =>
+              #generalizing_with_retry (checked_procedures check) remember t)
             retry
         end
     in {admit=admit,prove=prove} end
 
-  fun datatype_consequence_prove (assumptions,conclusion) =
-    #consequence (checked_procedures (default_admission ()))
-      (assumptions,conclusion)
+  fun datatype_consequence_with_retry remember (assumptions,conclusion) =
+    #consequence_with_retry (checked_procedures (default_admission ()))
+      remember (assumptions,conclusion)
   fun datatype_rewrite_thms_with_admission admit t =
     #rewrites (checked_procedures admit) t
 
