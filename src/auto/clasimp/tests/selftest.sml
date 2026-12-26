@@ -5362,19 +5362,26 @@ val _ =
          tactic_fails (auto base) goal andalso valid_closes (auto ss) goal
        end)
 
+(* What a function returns, with the primitive inferences it makes. *)
+fun metered run =
+  let
+    val meter = Count.mk_meter ()
+    val result = run () handle e => (Count.counting_thms false; raise e)
+    val {prims, ...} = Count.read meter
+    val _ = Count.counting_thms false
+  in
+    (result, prims)
+  end
+
 (* The primitive inferences of a call, made once before so that what it
    leaves in memory does not count. *)
 fun inferences tactic goal =
   let
     fun run () =
       ignore (test_valid tactic goal) handle Feedback.HOL_ERR _ => ()
-    val _ = run ()
-    val meter = Count.mk_meter ()
-    val _ = run () handle e => (Count.counting_thms false; raise e)
-    val {prims, ...} = Count.read meter
-    val _ = Count.counting_thms false
   in
-    prims
+    run ();
+    #2 (metered run)
   end
 
 (* The inferences of a repeated failing CS_AUTO_TAC with these rules. *)
@@ -5464,15 +5471,13 @@ val _ =
                  (clasimpLib.clasimp_ss (),
                   simpLib.rewrites (transport_bridge :: rewrites))
              val tactic = clasimpLib.CS_FORCE_TAC cs ss
-             val meter = Count.mk_meter ()
-             val failed =
-               tactic_fails tactic
-                 ([``transport_r (n:num)``], ``transport_q (SUC n)``)
-               handle e => (Count.counting_thms false; raise e)
-             val {prims, ...} = Count.read meter
-             val _ = Count.counting_thms false
+             val (failed, cost) =
+               metered
+                 (fn () =>
+                    tactic_fails tactic
+                      ([``transport_r (n:num)``], ``transport_q (SUC n)``))
            in
-             failed andalso prims < 250000 andalso
+             failed andalso cost < 250000 andalso
              valid_closes tactic
                ([``transport_q (n:num)``], ``transport_r n``)
            end)
@@ -10252,7 +10257,8 @@ val _ =
 (* No rule for [later_q] fits a value the rule for [later_r] gives, and
    that rule would go on giving values without end.  FASTFORCE ends once
    its work budget is spent, which takes over a minute a call under
-   Moscow ML, so it is run under Poly/ML only. *)
+   Moscow ML, so it is run under Poly/ML only.  A call makes at most 65000
+   inferences; the time limit is only there to stop one without end. *)
 val ending_tactics =
   if Systeml.ML_SYSNAME = "mosml" then [classicalLib.FAST_TAC]
   else [classicalLib.FAST_TAC, clasimpLib.FASTFORCE_TAC]
@@ -10267,8 +10273,15 @@ val _ =
                fun ends rules =
                  List.all
                    (fn tactic =>
-                      terminates_within 10 (tactic rules)
-                        (assumptions, Parse.Term another_value))
+                      let
+                        val (ended, cost) =
+                          metered
+                            (fn () =>
+                               terminates_within 120 (tactic rules)
+                                 (assumptions, Parse.Term another_value))
+                      in
+                        ended andalso cost < 200000
+                      end)
                    ending_tactics
              in
                List.all ends [[step], [step, intro `later_q 1`]]
