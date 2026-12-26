@@ -606,12 +606,18 @@ Constants of the supported theories:
 The translation has SMT-LIB symbols for the basic operations on each
 supported type.  Many constants that their theories define by those
 operations, without recursion over data, are unfolded by their definitions
-in a second, so-called interpreted question: an oracle tactic asks it when
-the first answer is not `unsat`, a checked tactic after an `unknown` or `sat`
-answer.  The further questions of one call share one more time limit, and an
-oracle tactic keeps the first answer if a further question fails.  The first
-question leaves these constants uninterpreted, which is often easier for the
-solver and keeps their partial applications connected:
+in a further interpreted question. The first question leaves these constants
+uninterpreted, which is often easier for the solver and keeps their partial
+applications connected. An oracle tactic can ask the interpreted question
+after `sat`, `unknown` or a `HOL_ERR` in the first question. A checked tactic
+can ask it after `sat` or `unknown`. Applicable retries share one additional
+solver time limit. If asking an oracle retry raises `HOL_ERR` and the first
+question returned a result, that retry uses the first result. An error
+preparing a retry can still be reported if no question proves the goal.
+A solver's `unknown` is a result and can replace an earlier `sat` from the
+first question.
+
+The interpreted question covers these operations.
 
 - arithmetic: ABS_DIFF, CEILING_DIV, CEILING_MOD, DIV2, EVEN, MODEQ, ODD,
   PRE, bool_to_bit, num_case, measure, wellfounded, int_divides, SGN,
@@ -663,9 +669,16 @@ disjUNION, FUNSET, DFUNSET, SUM_FIN, setFST, setSND, setL and setR, and
 REST, partitions and countable by their definitions.  Sets of sets work with
 Z3 only, as cvc5 has no arrays indexed by sets.
 Z3's sets have no union, intersection or difference under an equation or an
-inclusion, so a Z3 tactic states these relations by membership too.  A
-cvc5 tactic whose first questions fail on a goal with set operations asks
-once more with every set as a function, so that one HOL type has one sort.
+inclusion, so a Z3 tactic states these relations by membership too.
+On a goal mentioning a `pred_set` constant, the cvc5 oracle can additionally
+try an interpreted question that rewrites set relations by membership.
+It skips this predicate retry if the first question returned `sat` and its
+translation covered the set operations natively, with no unmarked
+predicates or values sharing a set carrier. Predicates over unrelated
+carriers do not affect that decision. The native interpreted question is
+still available when it differs from the first. The checked cvc5 tactic's
+predicate retry is eligible after a primary `HOL_ERR` on a goal mentioning
+a `pred_set` constant.
 FINITE is inductive: apart from cvc5's finite sets it is uninterpreted, and
 the question states that the empty set is finite, how INSERT, UNION and
 DELETE preserve finiteness, and the corresponding implications for the

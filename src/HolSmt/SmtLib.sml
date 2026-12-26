@@ -3345,19 +3345,28 @@ local
       val arrays =
         function_arrays orelse
         List.exists combinSyntax.is_update_comb all_subterms
-      (* A first-order SMT predicate can have the HOL type of a set.
-         Native set operators alone do not account for such a predicate,
-         or for a distinct set-valued declaration or bound variable. *)
-      fun only_native_sets marked_sets =
+      (* Only predicate types used as set carriers can conflict with the
+         native Set encoding. A declared set operator is still opaque. *)
+      fun only_native_sets set_terms marked_sets =
         let
-          fun other_set tm =
-            type_contains pred_setSyntax.is_set_type (Term.type_of tm)
-            andalso not (Redblackset.member (marked_sets, tm))
+          val carrier_types = Redblackset.addList
+            (Redblackset.empty Type.compare, List.map Term.type_of set_terms)
+          fun children ty =
+            if Type.is_vartype ty then [] else #2 (Type.dest_type ty)
+          val has_carrier = Library.type_contains_pure_with children
+            (fn ty => Redblackset.member (carrier_types, ty))
+          fun unmarked_carrier tm =
+            has_carrier (Term.type_of tm) andalso
+            not (Redblackset.member (marked_sets, tm))
+          fun opaque_set_operator tm =
+            Term.is_const tm andalso
+            (#Thy (Term.dest_thy_const tm) = "pred_set" orelse
+             same_const tm pred_setSyntax.in_tm)
         in
-          not higher_order andalso
-          not (Redblackmap.existsi (fn ((tm,_),_) => other_set tm) tmdict)
-          andalso
-          not (List.exists (fn tm => Term.is_var tm andalso other_set tm)
+          not (Redblackmap.existsi
+            (fn ((tm,_),_) => opaque_set_operator tm orelse unmarked_carrier tm)
+            tmdict) andalso
+          not (List.exists (fn tm => Term.is_var tm andalso unmarked_carrier tm)
             all_subterms)
         end
     in
@@ -7296,7 +7305,7 @@ local
       generated_array_definitions = List.rev (!(generated_array_definitions ())),
       only_native_sets =
         if record_set_backend = CVC5NativeSet andalso null dropped then
-          fn () => only_native_sets marked_sets
+          fn () => only_native_sets set_terms marked_sets
         else Lib.K false,
       records = records, dropped = dropped}
   in
