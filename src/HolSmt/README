@@ -416,9 +416,11 @@ rewrite.  A changed compound is not traversed again; an unchanged compound is
 traversed once to find nested EVAL-reducible compounds.  Wholly unsupported or
 unchanged terms produce no rewrite and remain for the other checked replay
 procedures, which may fail closed.  String and regex replay specializes
-parametric transition theorems for the state in the proof and bounds
-concat-split refutation by literal length.  Sequence replay normalizes numeral
-spellings and searches append-boundary witnesses.
+parametric transition theorems for the state in the proof. String and sequence
+word equations share cancellation and length cuts. When these leave a split,
+search starts with a depth bound based on the equation system. A retry deepens
+the search under the caller's time budget. Sequence replay also normalizes
+numeral spellings and searches append-boundary witnesses.
 Set and bag replay harvests facts from operator-keyed tables whose keys are
 checked against every operator the translation can emit.
 An arithmetic step is evaluated at a few values of its variables before any

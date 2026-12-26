@@ -1219,17 +1219,33 @@ struct
      the String/regex context rather than in the replay target.  Such rules
      cannot be used reliably as ordinary simplifier rewrites because their
      range and loop parameters are not determined by the target subterm. *)
-  val contextual_forward_rules = [
-    smtstringz3Theory.aut_accept_loop_range_nth_at,
-    smtstringz3Theory.smt_in_loop_range_nth_at,
-    smtstringz3Theory.smt_in_power_range_nth_at
-  ]
-
   val contextual_index_rules = [
     smtstringz3Theory.aut_accept_loop_range_nth_at,
     smtstringz3Theory.smt_in_loop_range_nth_at,
     smtstringz3Theory.smt_in_power_range_nth_at
   ]
+
+  fun head term = #1 (boolSyntax.strip_comb term)
+
+  val contextual_forward_heads =
+    List.map
+      (head o #1 o boolSyntax.dest_imp o Thm.concl o Drule.SPEC_ALL)
+      (List.concat (List.map Drule.RES_CANON contextual_index_rules))
+
+  fun contextual_forward context =
+    let
+      fun candidate premise =
+        let val operator = head premise in
+          List.exists (fn schema =>
+            not (Term.is_const schema) orelse
+            Term.is_const operator andalso Term.same_const operator schema)
+            contextual_forward_heads
+        end
+    in
+      if List.exists candidate context then
+        Tactical.map_every Tactic.IMP_RES_TAC contextual_index_rules
+      else Tactical.ALL_TAC
+    end
 
   type contextual_index_cache = {
     entries : (Term.term * Thm.thm) list ref,
@@ -1380,60 +1396,57 @@ struct
         handle Feedback.HOL_ERR _ =>
           first_indexed_proof facts target
 
-  (* After [prove] failed: the equations between concatenations in the
-     assertion context, and the lengths they imply. *)
-  fun with_context_equations context target prove =
-    prove () handle failure as Feedback.HOL_ERR _ =>
-      (profile "string-contextual(word-equations)"
-        (SmtSeqEquations.contextual_prove context) target
-       handle Feedback.HOL_ERR _ => raise failure)
-
   (* Contextual rung: the recorded conclusion follows from the assertion
      context by simplification with the shared string-theory rule sets.
      Callers order this after the rewrite and theory rungs. *)
   fun string_contextual_with check_context index_metis index_cache
       context current_target =
     let
-      val _ = check_context context
       val positions = profile "string-contextual(positions)"
         (fn () =>
           distinct_numerals dest_seq_position_numeral current_target) ()
-      val index_facts = profile "string-contextual(index-facts)"
-        (fn () => List.concat (List.map (fn numeral =>
-          List.concat (List.map
-            (fn rule =>
-              cached_contextual_index_facts
-                index_cache index_metis context numeral rule)
-            contextual_index_rules)) positions)) ()
       val char_index_rewrites = [
         smtstringz3Theory.char_num_of_int,
         smtstringz3Theory.char_seq_unit_at,
         smtstringz3Theory.char_seq_unit_inv
       ]
-      val indexed_target = not (List.null positions)
     in
-      if indexed_target then profile "string-contextual(indexed-proof)"
-        (fn () =>
-          first_indexed_proof index_facts current_target) ()
-      else with_context_equations context current_target (fn () =>
-        Tactical.TAC_PROOF ((context, current_target),
-          Tactical.THEN
-            (Tactical.THEN
-               (Tactical.map_every Tactic.ASSUME_TAC index_facts,
-                Tactical.map_every Tactic.IMP_RES_TAC
-                  contextual_forward_rules),
-             Tactical.ORELSE
-               (bossLib.ASM_SIMP_TAC boolSimps.bool_ss
-                  char_index_rewrites,
-                Tactical.ORELSE
-                  (bossLib.ASM_SIMP_TAC
-                     (simpLib.++
-                       (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
-                     [smtstringz3Theory.char_word18_n2w_w2n],
-                   bossLib.ASM_SIMP_TAC
-                     (simpLib.++
-                       (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
-                     contextual_normalizations)))))
+      if not (List.null positions) then
+        let
+          val () = check_context context
+          val index_facts = profile "string-contextual(index-facts)"
+            (fn () => List.concat (List.map (fn numeral =>
+              List.concat (List.map
+                (fn rule =>
+                  cached_contextual_index_facts
+                    index_cache index_metis context numeral rule)
+                contextual_index_rules)) positions)) ()
+        in
+          profile "string-contextual(indexed-proof)"
+            (fn () => first_indexed_proof index_facts current_target) ()
+        end
+      else
+        let
+          val (context, equations) =
+            SmtSeqEquations.prepare_context context current_target
+          val () = check_context context
+        in
+          Tactical.TAC_PROOF ((context, current_target),
+            Tactical.THEN
+              (contextual_forward context,
+               Tactical.ORELSE
+                 (bossLib.ASM_SIMP_TAC boolSimps.bool_ss char_index_rewrites,
+                  Tactical.ORELSE
+                    (bossLib.ASM_SIMP_TAC
+                       (simpLib.++ (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
+                       [smtstringz3Theory.char_word18_n2w_w2n],
+                     bossLib.ASM_SIMP_TAC
+                       (simpLib.++ (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
+                       contextual_normalizations))))
+          handle failure as Feedback.HOL_ERR _ =>
+            (profile "string-contextual(word-equations)" equations ()
+             handle Feedback.HOL_ERR _ => raise failure)
+        end
     end
 
   fun string_contextual_with_admission (admission as {check,...})

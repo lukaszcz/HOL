@@ -26,6 +26,9 @@ sig
   val with_split : (Term.term -> Thm.thm) -> Term.term -> Thm.thm
   val prove : Term.term -> Thm.thm
 
-  val contextual_prove : Term.term list -> Term.term -> Thm.thm
+  (* Premises for contextual replay and its deferred equation procedure.
+     A premise can be dropped when its private variables can satisfy it. *)
+  val prepare_context : Term.term list -> Term.term ->
+    Term.term list * (unit -> Thm.thm)
 
 end
