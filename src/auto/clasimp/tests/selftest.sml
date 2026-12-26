@@ -1789,6 +1789,37 @@ val _ =
           ([], ``b IN (B : num set) ==> a IN B ==>
                  witnessed_f B = witnessed_g b``)])
 
+(* A condition that becomes [x = t] names [x] where the context names
+   nothing: [x IN {a}], also where the term has another left-hand side
+   below it, and an equation that is stated about a member. *)
+val _ =
+  let
+    val successor =
+      Tactical.prove
+        (``!A x y. y IN A /\ (x = SUC y) ==> witnessed_f A = witnessed_g x``,
+         Rewrite.REWRITE_TAC [witnessed_f_def, witnessed_g_def])
+  in
+    check
+      ("a variable is named by a condition that equates it",
+       fn () =>
+         List.all
+           (fn (rule, goal) =>
+              List.all (fn tactic => valid_closes (tactic [rule]) goal)
+                [clasimpLib.CLARSIMP_TAC, clasimpLib.AUTO_TAC,
+                 clasimpLib.FORCE_TAC])
+           [(witnessed_rule,
+             ([``(P : num -> bool) (witnessed_g a)``],
+              ``(P : num -> bool) (witnessed_f {a})``)),
+            (witnessed_rule,
+             ([``!z. (Q : num -> bool) z``,
+               ``(P : num -> bool) (witnessed_g (witnessed_g a))``],
+              ``(P : num -> bool) (witnessed_f {witnessed_f {a}})``)),
+            (successor,
+             ([``c IN (B : num set)``,
+               ``(P : num -> bool) (witnessed_g (SUC c))``],
+              ``(P : num -> bool) (witnessed_f B)``))])
+  end
+
 (* Such a rewrite that another rule undoes is not made: the simplifier
    turns [MAP f []] back to [[]], and a cited rule [g x] to [f s].  The
    rest of the goal is simplified all the same. *)
@@ -1820,7 +1851,30 @@ val _ =
               ``y IN witnessed_s``], ``r : bool``)]
            (clasimpLib.CLARSIMP_TAC [witnessed_rule, back])
            ([``(P : num -> bool) (witnessed_g y)``,
-             ``y IN witnessed_s``], ``r : bool``))
+             ``y IN witnessed_s``], ``r : bool``));
+    check
+      ("a rule applies to a set written out beside one that leads back",
+       fn () =>
+         List.all
+           (fn rules =>
+              List.all (valid_closes (clasimpLib.CLARSIMP_TAC rules))
+                [([``(P : num -> bool) (witnessed_g 3)``],
+                  ``(P : num -> bool) (witnessed_f {3})``),
+                 ([``(P : num -> bool) (witnessed_g x)``],
+                  ``(P : num -> bool) (witnessed_f {x})``),
+                 ([``(P : num -> bool) (witnessed_f {3})``],
+                  ``(P : num -> bool) (witnessed_g 3)``),
+                 ([``!x. (P : num -> bool) (witnessed_g x)``],
+                  ``(P : num -> bool) (witnessed_f {3})``),
+                 ([], ``witnessed_f {3} = witnessed_g 3``)])
+           [[witnessed_rule, back], [back, witnessed_rule]]);
+    check
+      ("a rule applies to the set of what a cited rule leaves",
+       fn () =>
+         valid_closes (clasimpLib.CLARSIMP_TAC [witnessed_rule, back])
+           ([``y IN (B : num set)``,
+             ``(P : num -> bool) (witnessed_g (witnessed_g y))``],
+            ``(P : num -> bool) (witnessed_f {witnessed_f B})``))
   end
 
 (* A rewrite left out does not keep another rule for the same term from

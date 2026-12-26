@@ -3917,10 +3917,18 @@ fun context_conjuncts theorems =
        else [theorem]) theorems)
 
 (* A condition named in full is discharged as Isabelle's solver does
-   it: by a context theorem it is, or one it instantiates, or conjunct
-   by conjunct. *)
+   it: by reflexivity, by a context theorem it is, or one it
+   instantiates, or conjunct by conjunct. *)
+fun reflexive condition =
+  let val (left, right) = boolSyntax.dest_eq condition
+  in
+    if Term.aconv left right then Thm.ALPHA left right
+    else raise ERR "reflexive" "the sides differ"
+  end
+
 fun discharge_from context condition =
   if Term.aconv condition boolSyntax.T then SOME boolTheory.TRUTH
+  else if Lib.can reflexive condition then SOME (reflexive condition)
   else
     case List.find (fn fact => Term.aconv (Thm.concl fact) condition)
            context of
@@ -3945,7 +3953,9 @@ fun discharge_from context condition =
    wrong name is dropped as soon as it shows.  A conjunct the context
    does not discharge, or no context theorem has the shape of, is
    simplified once, its variables still open, and the search goes on
-   with what that leaves.  The left-hand side rule fires only when one
+   with what that leaves.  Where the context names nothing, a conjunct
+   [x = t] names [x] as [t], as Isabelle's solver does by reflexivity.
+   The left-hand side rule fires only when one
    result survives: with several witnesses it cannot tell which the
    goal wants, and the eq_True variant, which matches the whole
    equation, chooses there. *)
@@ -3963,33 +3973,59 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
     (* A general context theorem may instantiate to any conjunct. *)
     val general =
       List.exists (boolSyntax.is_forall o Thm.concl) context
-    fun possible conjunct =
+    fun from_context conjunct =
       if not (free_in_any variables conjunct) then
         Option.isSome (discharge_from context conjunct)
       else
-        general orelse
         List.exists
           (Lib.can (Term.match_terml [] (fixed variables conjunct) conjunct) o
            Thm.concl)
           context
+    fun possible conjunct =
+      general andalso free_in_any variables conjunct orelse
+      from_context conjunct
+    (* The open variable that an equation is about, and its other side. *)
+    fun own_name variables conjunct =
+      let
+        val (left, right) = boolSyntax.dest_eq conjunct
+        fun names variable term =
+          boolSyntax.tmem variable variables andalso
+          not (Term.free_in variable term)
+      in
+        if names left right then left |-> right
+        else if names right left then right |-> left
+        else raise ERR "own_name" "no open variable is a side"
+      end
+    fun has_own_name conjunct = Lib.can (own_name variables) conjunct
     exception Impossible
-    fun reduce conjunct =
+    val conjuncts =
+      map (fn conjunct =>
+             (conjunct,
+              Portable.HOLSusp.delay (fn () =>
+                SOME (asking
+                        {limit = limit, stack = stack, context = context,
+                         is_open = free_in_any variables conjunct}
+                        conjunct (fn () => simplify stack conjunct))
+                handle HOL_ERR _ => NONE
+                     | Conv.UNCHANGED => NONE)))
+        (List.concat (map boolSyntax.strip_conj conditions))
+    fun parts reduction =
+      boolSyntax.strip_conj (boolSyntax.rhs (Thm.concl reduction))
+    fun when_all usable reduction =
+      if List.all usable (parts reduction) then reduction
+      else raise Impossible
+    fun reduce (conjunct, simplified) =
       if possible conjunct then Thm.REFL conjunct
       else
-        let
-          val reduction =
-            asking
-              {limit = limit, stack = stack, context = context,
-               is_open = free_in_any variables conjunct}
-              conjunct
-              (fn () => simplify stack conjunct)
-            handle HOL_ERR _ => raise Impossible
-                 | Conv.UNCHANGED => raise Impossible
-          val reduced = boolSyntax.rhs (Thm.concl reduction)
-        in
-          if List.all possible (boolSyntax.strip_conj reduced) then reduction
-          else raise Impossible
-        end
+        case Portable.HOLSusp.force simplified of
+            SOME reduction => when_all possible reduction
+          | NONE => raise Impossible
+    fun reduce_to_names (conjunct, simplified) =
+      if from_context conjunct then Thm.REFL conjunct
+      else
+        when_all (fn part => possible part orelse has_own_name part)
+          (Option.getOpt
+             (Portable.HOLSusp.force simplified, Thm.REFL conjunct))
     val wanted = if #fact rule then 1 else 2
     val found = ref ([] : thm list)
     exception Enough
@@ -4022,52 +4058,60 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
                theorem conditions)
         end
         handle HOL_ERR _ => ()
-    fun search theorem conditions reductions variables [] =
+    fun search _ theorem conditions reductions variables [] =
           finish theorem conditions reductions variables
-      | search theorem conditions reductions variables (conjunct :: rest) =
+      | search own theorem conditions reductions variables
+          (conjunct :: rest) =
           if not (free_in_any variables conjunct) then
             if Option.isSome (discharge_from context conjunct) then
-              search theorem conditions reductions variables rest
+              search own theorem conditions reductions variables rest
             else ()
           else
             let
               val pattern = Term.match_terml [] (fixed variables conjunct)
                               conjunct
+              fun named (subst, tysubst) =
+                let
+                  val step = Term.subst subst o Term.inst tysubst
+                  val instance = specialise (subst, tysubst)
+                in
+                  search own (instance theorem) (map step conditions)
+                    (map instance reductions)
+                    (List.filter
+                       (fn v => not (List.exists
+                          (fn {redex, ...} => Term.aconv redex v) subst))
+                       variables)
+                    (map step rest)
+                end
+                handle HOL_ERR _ => ()
               fun name assumption =
                 case Lib.total pattern (Thm.concl assumption) of
                     NONE => ()
-                  | SOME (subst, tysubst) =>
-                      let
-                        val step = Term.subst subst o Term.inst tysubst
-                        val instance = specialise (subst, tysubst)
-                      in
-                        search (instance theorem) (map step conditions)
-                          (map instance reductions)
-                          (List.filter
-                             (fn v => not (List.exists
-                                (fn {redex, ...} => Term.aconv redex v)
-                                subst))
-                             variables)
-                          (map step rest)
-                      end
-                      handle HOL_ERR _ => ()
+                  | SOME instantiation => named instantiation
             in
-              List.app name context
+              List.app name context;
+              if own andalso null (!found) then
+                case Lib.total (own_name variables) conjunct of
+                    SOME (name as {residue, ...}) =>
+                      if free_in_any variables residue then ()
+                      else named ([name], [])
+                  | NONE => ()
+              else ()
             end
-    val _ =
+    fun attempt own reduce =
       let
-        val reductions =
-          map reduce (List.concat (map boolSyntax.strip_conj conditions))
+        val reductions = map reduce conjuncts
+        val conjuncts = List.concat (map parts reductions)
       in
-        search
-          (specialise (instantiation, types) (#theorem rule))
-          conditions reductions variables
-          (List.concat
-             (map (boolSyntax.strip_conj o boolSyntax.rhs o Thm.concl)
-                reductions))
+        if own andalso not (List.exists has_own_name conjuncts) then ()
+        else
+          search own (specialise (instantiation, types) (#theorem rule))
+            conditions reductions variables conjuncts
       end
       handle Enough => ()
            | Impossible => ()
+    val _ = attempt false reduce
+    val _ = if null (!found) then attempt true reduce_to_names else ()
   in
     case !found of
         [theorem] => theorem

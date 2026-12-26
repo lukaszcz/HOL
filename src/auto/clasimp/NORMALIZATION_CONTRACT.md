@@ -54,7 +54,9 @@ described in `../RESOURCE_BUDGETS.md`.
   the conditions' conjuncts, one at a time, against the context
   theorems, each named conjunct being discharged from the context at
   once.  A conjunct no context theorem has the shape of is simplified
-  once, its variables still open.  The rule rewrites only when one
+  once, its variables still open.  Where the context names nothing, a
+  conjunct `x = t` whose other side has no such variable names `x` as
+  `t`, as reflexivity does in Isabelle.  The rule rewrites only when one
   witness remains; with several, the rewrite to `T` of the whole
   equation chooses.  The right-hand side is simplified at once, and the
   rewrite is not made where the left-hand side comes back in the result,
