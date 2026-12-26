@@ -8711,6 +8711,53 @@ val _ =
             classicalLib.BEST_TAC]
        end)
 
+val dead_fits_def =
+  new_definition ("dead_fits_def", ``dead_fits (m:num) (l:num) = F``)
+val dead_take_def =
+  new_definition ("dead_take_def", ``dead_take (m:num) (l:num) = m``)
+
+(* The fact splits the equation into the goal and [dead_fits] of either
+   side, which nothing proves, and applies to the goal again. *)
+val _ =
+  test
+    ("a search gives up a line with a goal that can get no step",
+     fn () =>
+       let
+         val fact =
+           Tactical.prove
+             (``!l m n. dead_fits m l /\ dead_fits n l ==>
+                        ((dead_take m l = dead_take n l) <=> (m = n))``,
+              Rewrite.REWRITE_TAC [dead_fits_def])
+       in
+         List.all
+           (fn tactic =>
+              fails_within 5000 (tactic [fact])
+                ([], ``(dead_take m l = dead_take n l) <=> (m = n)``))
+           [classicalLib.FAST_TAC, classicalLib.SLOW_TAC]
+       end)
+
+val _ = new_constant ("late_holds", ``:num -> (num -> bool) -> bool``)
+
+(* [?P 29] has a step only at the last value of [?P] that is tried. *)
+val _ =
+  test
+    ("a goal that gets its step from another goal's value is not given up",
+     fn () =>
+       let
+         val assumptions =
+           List.tabulate
+             (30, fn i =>
+                let val n = numSyntax.term_of_int i
+                in ``late_holds ^n (\x:num. x = ^n)`` end)
+       in
+         List.all
+           (fn tactic =>
+              closes_in_time (tactic [])
+                (assumptions, ``?n P. late_holds n P /\ P 29``))
+           [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+            classicalLib.BEST_TAC]
+       end)
+
 (* A proof the depth-first search finds on its first alternative, past the
    first work bound, while every frame on its path holds an alternative
    whose failing subtree is exponential: [fair_left] and [fair_right]

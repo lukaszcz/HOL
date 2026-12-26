@@ -311,6 +311,17 @@ fun settle_choices child frames =
    with a simplification among as many assumptions, take nearly that much,
    and all others at most four times what the search proper has.
 
+   A state with a goal that has no step whatever its unknowns become has no
+   proof, and the search may still go on for long at its other goals before
+   it comes to that one.  So a checked search looks now and then whether the
+   state it is at is such a one, as [hopeless] says.  It then finds the
+   lowest frame that was as hopeless, and gives up all that came of it.  A
+   goal that only waits for a value has a step at that value, so no proof is
+   lost.  A look tries the steps of every goal, so there is the first after
+   [first_look] steps, and the next when their number has doubled.  Where a
+   line was given up others like it are likely, and the next look comes
+   [first_look] steps later.
+
    A checked search is also fair.  A depth-first search follows its first
    alternative wherever it leads, and one that goes on for ever without
    growing hides every alternative after it, and every state put back:
@@ -381,15 +392,54 @@ val step_work = 50
 val first_due = 512
 val detour_share = 12
 val detour_allowance = 16384
+val first_look = 32
 
 (* What a depth search comes to: a solution, or the end of its turn. *)
 datatype progress_step = Solution of node | Pause
 
 (* [pausing] is told the work of each expansion, and says whether the search
    is to pause after it. *)
-fun depth_search level {checked, select, expand, waits, going, pausing}
-      initial =
+fun depth_search level
+      {checked, select, expand, waits, hopeless, going, pausing} initial =
   let
+    val steps = ref 0
+    val look_at = ref first_look
+    (* Whether a look at the state, if one is due, finds it hopeless. *)
+    fun without_hope node =
+      checked andalso (steps := !steps + 1; !steps >= !look_at) andalso
+      let val found = hopeless node
+      in
+        look_at := (if found then !steps + first_look else 2 * !steps);
+        found
+      end
+    (* The stack without the lowest frame whose source has no proof, and the
+       frames above that came of it.  What came of a state without a proof
+       has none either, so halving the stack finds the frame. *)
+    fun without_hopeless frames =
+      let
+        val sources =
+          Vector.fromList
+            (List.mapPartial
+               (fn {source, ...} : frame => Option.map #1 source)
+               (List.rev frames))
+        fun lowest low high found =
+          if low >= high then found
+          else
+            let
+              val middle = (low + high) div 2
+              val source = Vector.sub (sources, middle)
+            in
+              if hopeless source then lowest low middle (SOME source)
+              else lowest (middle + 1) high found
+            end
+      in
+        case lowest 0 (Vector.length sources) NONE of
+            NONE => frames
+          | SOME source =>
+              List.filter
+                (fn {ancestors, ...} : frame =>
+                   not (node_set_member source ancestors)) frames
+      end
     val no_ancestors = empty_node_set
     val alone = ref true
     val left_out = ref false
@@ -896,7 +946,14 @@ fun depth_search level {checked, select, expand, waits, going, pausing}
                           val work = clasetGoal.formula_size current
                           val bound_spent = #spent rounds >= #bound rounds
                         in
-                          if is_due run then
+                          if without_hope current
+                          then
+                            (traceUtil.trace level 2
+                               (fn () =>
+                                 "depth-solve gave up a line with a goal \
+                                 \that can get no step");
+                             depth run turn rounds (without_hopeless rest1))
+                          else if is_due run then
                             switch run (turn, rounds, stack ())
                           else case turn of
                               Alone =>
@@ -926,7 +983,7 @@ fun DEPTH_SOLVE level expand initial =
   seq.mapPartial (fn Solution node => SOME node | Pause => NONE)
     (depth_search level
        {checked = false, select = fn _ => 1,
-        waits = fn _ => fn _ => false,
+        waits = fn _ => fn _ => false, hopeless = fn _ => false,
         expand = fn _ => fn node =>
           {states = expand node, passed_over = nothing_passed_over},
         going = fn _ => true, pausing = fn _ => false} initial)
@@ -950,7 +1007,7 @@ val beside_share = 8
 val beside_after = 8
 
 fun CHECKED_DEPTH_SOLVE level
-      {select, select_beside, expand, waits, going} initial =
+      {select, select_beside, expand, waits, hopeless, going} initial =
   let
     fun search {select, going} =
       let
@@ -963,7 +1020,8 @@ fun CHECKED_DEPTH_SOLVE level
            seq.delay (fn () =>
              depth_search level
                {checked = true, select = select, expand = expand,
-                waits = waits, going = going, pausing = pausing} initial)}
+                waits = waits, hopeless = hopeless, going = going,
+                pausing = pausing} initial)}
       end
     val differed = ref false
     fun select_noting beside node =

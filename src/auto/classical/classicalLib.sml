@@ -287,6 +287,7 @@ fun depth_driver (meter as {going, both_orders, ...} : meter) step ctxt cs =
      select_beside = if both_orders then SOME closable_position else NONE,
      going = going,
      waits = fn pos => fn node => clasetStep.may_get_step_in cs (node, pos),
+     hopeless = clasetStep.hopeless_in (charging meter) ctxt cs,
      expand = fn pos => metered meter pos (fn node =>
        let val {steps, passed_over} =
              step (charging meter) ctxt cs (node, pos)

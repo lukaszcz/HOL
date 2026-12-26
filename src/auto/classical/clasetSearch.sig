@@ -24,6 +24,8 @@ sig
      the search is exhausted.  So are the states [passed_over] offers: the
      search asks for them when an expansion's [states] are exhausted, and
      takes them up by the number of [open_steps] that led to them.
+     [hopeless] says whether the state has a goal without a step at any
+     value of its unknowns; such a state is given up.
      [going] is told at each state, once there are two searches, whether
      the fair one is there, and says whether the one that is there may go
      on.  It must let one of the two do so.
@@ -36,6 +38,7 @@ sig
     {select : node -> int,
      select_beside : (node -> int) option,
      waits : int -> node -> bool,
+     hopeless : node -> bool,
      expand : int -> node ->
               {states : node seq.seq,
                passed_over :

@@ -57,6 +57,10 @@ sig
   (* Whether a value of its unknowns may give a goal that has no step one. *)
   val may_get_step_in :
     clasetLib.claset -> clasetGoal.node * int -> bool
+  (* Whether the node has a goal without a step at any value of its
+     unknowns, and so no proof. *)
+  val hopeless_in :
+    charges -> Context.t -> clasetLib.claset -> clasetGoal.node -> bool
   (* The steps of [slow_step_in] at the goal that decides soonest whether
      the node has a proof.  There are none where a goal has no step at any
      value of its unknowns.  [whole] says that no value gives the goal

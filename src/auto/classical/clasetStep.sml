@@ -3466,12 +3466,23 @@ fun may_get_step_in cs (input as (node, pos)) =
   end
 
 (* Whether the goal has a step or may get one. *)
-fun may_step_in ctxt cs (input as (node, pos)) =
+fun may_step_with derive ctxt cs (input as (node, pos)) =
   (clasetLib.has_wrappers cs andalso clasetGoal.has_unknowns node pos) orelse
+  may_get_step_in cs input orelse
   not (seq.null (safe_step_in ctxt cs input)) orelse
-  not (seq.null
-         (saturated_step_in listUtil.no_checkpoint ctxt Cut cs input)) orelse
-  may_get_step_in cs input
+  not (seq.null (saturated_step_in derive ctxt Cut cs input))
+
+fun may_step_in ctxt = may_step_with listUtil.no_checkpoint ctxt
+
+fun hopeless_in ({derive, taken} : charges) ctxt cs node =
+  not (Lib.all
+         (fn index =>
+            let val input = (node, index + 1)
+            in
+              taken input;
+              may_step_with derive ctxt cs input
+            end)
+         (List.tabulate (clasetGoal.goal_count node, Lib.I)))
 
 (* A wrapper may run the step at another node; what is passed over there
    is no step of this one.
