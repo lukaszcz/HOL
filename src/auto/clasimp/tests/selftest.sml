@@ -3772,6 +3772,17 @@ val _ =
          closes (clasimpLib.FORCE_TAC rules) ([shorter], goal)
        end)
 
+(* [depth] images of the set of the [x] with [body], each of the set of
+   the [x] that [member] says are in the one before. *)
+fun nested_images member depth body =
+  let
+    val body =
+      if depth = 1 then body
+      else member (nested_images member (depth - 1) body)
+  in
+    mk_comb (``IMAGE SUC``, pred_setSyntax.mk_set_spec (``x:num``, body))
+  end
+
 (* The simplifier charges each decision procedure for every term it is
    asked about, and FORCE_TAC's normalization budget is the smallest: a
    read statement must not be paid for where none waits. *)
@@ -3786,11 +3797,7 @@ val _ =
            Tactical.prove (statement, Rewrite.REWRITE_TAC [ovr_i_def])
          val image =
            settled ``!P. ovr_i (IMAGE SUC {x | P x}) ==> ovr_i {x | P x}``
-         fun image_of body =
-           mk_comb (``IMAGE SUC``, pred_setSyntax.mk_set_spec (``x:num``, body))
-         fun images 1 body = image_of body
-           | images n body =
-               image_of (mk_comb (images (n - 1) body, ``x:num``))
+         val images = nested_images (fn s => mk_comb (s, ``x:num``))
          fun holds set = mk_comb (``ovr_i``, set)
          fun proves (depth, set, body) =
            closes
@@ -3800,6 +3807,36 @@ val _ =
          List.all proves
            [(3, ``{x | x < 3n}``, ``x < 3n``),
             (6, ``ovr_t:num -> bool``, ``(ovr_t:num -> bool) x``)]
+       end)
+
+(* The first reading leaves a goal within the budget, and the next one,
+   with the rule's views, spends it. *)
+val _ =
+  check
+    ("what the first reading left stands if a later one spends the budget",
+     fn () =>
+       let
+         val ovr_z_def =
+           new_definition ("ovr_z_def", ``ovr_z (s:num -> bool) = T``)
+         fun settled statement =
+           Tactical.prove (statement, Rewrite.REWRITE_TAC [ovr_z_def])
+         val image =
+           settled ``!P. ovr_z (IMAGE SUC {x | P x}) ==> ovr_z {x | P x}``
+         fun fact depth =
+           mk_comb
+             (``ovr_z``,
+              nested_images (fn s => pred_setSyntax.mk_in (``x:num``, s))
+                depth ``x IN (ovr_t:num -> bool)``)
+         val goal = ``ovr_z ovr_t``
+         fun leaves tactic facts assumptions =
+           case Tactical.VALID (tactic (image :: facts)) (assumptions, goal)
+                  (Context.snapshot ()) of
+             ([(_ :: _, left)], _) => Term.aconv left goal
+           | _ => false
+       in
+         leaves clasimpLib.AUTO_TAC [settled (fact 9)] [] andalso
+         leaves clasimpLib.AUTO_TAC [] [fact 10] andalso
+         leaves clasimpLib.CLARSIMP_TAC [settled (fact 12)] []
        end)
 
 (* Whichever decision procedures a simpset has, and in whatever order. *)

@@ -959,6 +959,18 @@ in
   val cutting_growth = cutting_growth
   val answer_anywhere = answer_anywhere
 
+  (* [answer], where [error] ended what was to better it: a tactic of
+     Isabelle's gives what it has.  A spent budget is the caller's to see
+     unless the call has its own, and that is taken up again where a term
+     grew (see [cutting_growth_when_spent]). *)
+  fun left_with own_budget answer error =
+    case error of
+        HOL_ERR _ => answer
+      | searchBudget.LimitReached _ =>
+          if own_budget andalso current_growth () <> Met then answer
+          else raise error
+      | _ => raise error
+
   (* [run ()], which allocates the work budget it runs under, and if it
      spends that and met a growing term, [run ()] with such terms cut. *)
   fun cutting_growth_when_spent run =
@@ -6066,7 +6078,7 @@ type call_additions =
 
 datatype bound_simplification = BoundSimplification of
   {rules : supplied_rule_binding,policy : Traverse.child_first_policy,
-   checkpoint : (unit -> unit -> unit) option,
+   own_budget : bool,checkpoint : (unit -> unit -> unit) option,
    initial : simpLib.simpset,viewed : simpLib.simpset Susp.susp,
    written_out : (term -> bool) option,
    pairs : {initial : pair_rewrites Susp.susp,
@@ -6085,12 +6097,13 @@ fun simpset_rewrites ss =
    other supplied rules are installed again instead.  The views of an
    invocation's facts and its second reading ask for the same state,
    which is kept. *)
-fun bound_simplification_in checkpoint prepared provide_table early =
+fun bound_simplification_in budgeting prepared provide_table early =
   let
+    val {own_budget,checkpoint} = budgeting
     val supplied as SuppliedRuleBinding {rules,witnessed,...} =
       supplied_converse_rules early
     fun without_facts facts =
-      bound_simplification_in checkpoint prepared provide_table
+      bound_simplification_in budgeting prepared provide_table
         (supplied_converse_without facts early)
     val initial = if supplied_rules_empty supplied then prepared
       else install_supplied_rules supplied prepared
@@ -6131,7 +6144,7 @@ fun bound_simplification_in checkpoint prepared provide_table early =
         no_pair_rewrites
   in BoundSimplification
        {rules=supplied,policy=supplied_converse_policy early,
-        checkpoint=checkpoint,initial=initial,
+        own_budget=own_budget,checkpoint=checkpoint,initial=initial,
         viewed=viewed,
         pairs={initial=Susp.delay (fn () => pairs_of initial),
                viewed=Susp.delay (fn () => pairs_of (Susp.force viewed))},
@@ -6140,8 +6153,8 @@ fun bound_simplification_in checkpoint prepared provide_table early =
         without_facts=memoUtil.keyed_memo same_theorems without_facts}
   end
 
-fun make_bound_simplification checkpoint prepare_runtime provide_table early =
-  bound_simplification_in checkpoint
+fun make_bound_simplification budgeting prepare_runtime provide_table early =
+  bound_simplification_in budgeting
     (prepare_runtime (supplied_converse_decisions early)) provide_table early
 
 fun bound_simplification_simpset viewed (BoundSimplification data) =
@@ -6172,13 +6185,14 @@ fun bound_transports viewed (BoundSimplification data) ctxt =
 
 (* [make false] first; its residual goals continue with [make true] under
    the same bound occurrences, normalization callback and invocation
-   budget, and if that fails on any of them the raw result stands.
+   budget, and if that fails on any of them, or spends a budget of the
+   call's own, the raw result stands.
    With a [checkpoint] of the budget and of the uses that the call's counted
    rewrites have left, [make false] is tried without growing chains, and
    what that takes is given back where it was in vain.  If
    [make false] fails, [make true] runs on the goal, and the first error
    is reported if that fails too. *)
-fun raw_then_viewed checkpoint make goal ctxt =
+fun raw_then_viewed own_budget checkpoint make goal ctxt =
   let
     fun raw () = make false goal ctxt
     fun first NONE = raw ()
@@ -6195,7 +6209,7 @@ fun raw_then_viewed checkpoint make goal ctxt =
       Tactical.THEN
         ((fn _ => fn _ => answer),
          (fn current => fn context => make true current context)) goal ctxt
-      handle HOL_ERR _ => answer
+      handle error => left_with own_budget answer error
   in
     case initial of
         (SOME ([],validate),_) => ([],validate)
@@ -6208,14 +6222,15 @@ fun raw_then_viewed checkpoint make goal ctxt =
    [make true] from the start: the raw pass could take the equation apart
    before the rule's view meets it, and the goals it leaves are past the
    view's reach. *)
-fun deferred_view_tactic (BoundSimplification {written_out,checkpoint,...})
-      make (goal as (_,conclusion)) ctxt =
+fun deferred_view_tactic
+      (BoundSimplification {written_out,own_budget,checkpoint,...}) make
+      (goal as (_,conclusion)) ctxt =
   case written_out of
       SOME equation =>
         if Lib.can (HolKernel.find_term equation) conclusion then
           make true goal ctxt
-        else raw_then_viewed checkpoint make goal ctxt
-    | NONE => raw_then_viewed checkpoint make goal ctxt
+        else raw_then_viewed own_budget checkpoint make goal ctxt
+    | NONE => raw_then_viewed own_budget checkpoint make goal ctxt
 
 (* The same order of views where only a proof counts: the first goal that
    [make] leaves open ends the work.  [make] takes what is to close the
@@ -6880,7 +6895,7 @@ val counts_uses =
   memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
     (List.exists is_bounded o simpset_rewrites)
 
-fun prepare_bound_rules level runtime budget ambient
+fun prepare_bound_rules own_budget level runtime budget ambient
       (rules as SuppliedRuleBinding {counters,...}) =
   let
     val early =
@@ -6897,12 +6912,14 @@ fun prepare_bound_rules level runtime budget ambient
     val _ =
       trace_suspended_converses level (supplied_converse_suspended early)
     val working = working_simpset_of ambient
-  in make_bound_simplification checkpoint runtime
+  in make_bound_simplification
+       {own_budget=own_budget,checkpoint=checkpoint} runtime
        (fn () => working_view_table working) early end
 
-fun prepare_bound_simplification level runtime budget ss facts arguments =
+fun prepare_bound_simplification own_budget level runtime budget ss facts
+      arguments =
   let val (ambient,rules) = prepare_invocation_rules ss facts arguments
-  in prepare_bound_rules level runtime budget ambient rules end
+  in prepare_bound_rules own_budget level runtime budget ambient rules end
 
 (* A generic callback can pass its simpset to a CS tactic and discard its
    theorem list. Keep compiled supplied origins and facts scoped to that
@@ -7745,8 +7762,8 @@ fun cascade_safe_simp_bound viewed state =
 fun resolved_simp use arguments =
   markerLib.ABBRS_THEN (markerLib.LLABEL_RES_THEN use) arguments
 
-fun simp_state ctxt budget ss resolved =
-  prepare_bound_simplification (traceUtil.level_of tracer ctxt)
+fun simp_state own_budget ctxt budget ss resolved =
+  prepare_bound_simplification own_budget (traceUtil.level_of tracer ctxt)
     (budgeted_decisions ctxt budget) budget ss []
     resolved
 
@@ -7760,7 +7777,7 @@ fun standalone_simp name bound ss arguments =
     in
       resolved_simp
         (fn resolved => fn current => fn ctxt =>
-          simp_with_state bound (simp_state ctxt budget ss resolved)
+          simp_with_state bound (simp_state true ctxt budget ss resolved)
             resolved current ctxt) arguments goal
     end)
 
@@ -7928,7 +7945,8 @@ fun search_simp
       in
         {budget = budget, used = used, allow = allow,
          state = once_for_all
-                   (fn (ctxt, resolved) => simp_state ctxt budget ss resolved)}
+                   (fn (ctxt, resolved) =>
+                      simp_state false ctxt budget ss resolved)}
       end
     val growing = prepare ()
     (* The attempt that cuts growing terms has a budget of its own, as it has
@@ -9665,7 +9683,7 @@ fun process_clasimp_bound_args consumer own_budget budget runtime body
               (fn arguments => fn goal => fn ctxt =>
                 let
                   val bound =
-                    prepare_bound_simplification
+                    prepare_bound_simplification own_budget
                       (traceUtil.level_of tracer ctxt) runtime budget
                       (withhold_undone_clasimp_simps ctxt arguments ambient)
                       (fact_theorems environment) arguments
@@ -9689,7 +9707,8 @@ fun add_bound_fact_aliases [] state = state
         val {initial,viewed} = #pairs data
       in BoundSimplification
            {rules= #rules data,policy= #policy data,
-            checkpoint= #checkpoint data,initial=install (#initial data),
+            own_budget= #own_budget data,checkpoint= #checkpoint data,
+            initial=install (#initial data),
             viewed=Susp.delay (fn () => install (Susp.force (#viewed data))),
             pairs={initial=and_aliases initial,viewed=and_aliases viewed},
             written_out= #written_out data,
@@ -9897,8 +9916,13 @@ fun bound_fact_reading viewed consumer own_budget budget body base_cs facts
               | ((NONE,_),SOME answer) => answer
               | _ => result initial
           end
-      in case initial of (SOME ([],validate),_) => ([],validate)
-           | _ => improve () end
+      in
+        case initial of
+            (SOME ([],validate),_) => ([],validate)
+          | (SOME answer,_) =>
+              (improve () handle error => left_with own_budget answer error)
+          | _ => improve ()
+      end
 
 fun closing_allowance ctxt =
   case clasetLib.reading_budget ctxt of
@@ -10455,7 +10479,7 @@ fun CS_of_budget allocate safe_only body cs ss goal ctxt =
                     val (ambient,rules) = callback_bound_rules
                       (fact_theorems environment) ambient rules controls
                       goal ctxt
-                    val state = prepare_bound_rules
+                    val state = prepare_bound_rules true
                       (traceUtil.level_of tracer ctxt)
                       (budgeted_decisions ctxt budget) budget ambient rules
                   in active := SOME (budget,state); (budget,state) end
