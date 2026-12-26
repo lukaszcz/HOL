@@ -1820,6 +1820,31 @@ val _ =
               ``(P : num -> bool) (witnessed_f B)``))])
   end
 
+(* Cited with a bound, such a rule closes the equation it states. *)
+val _ =
+  check
+    ("a rule with a bound and a variable of its conditions rewrites",
+     fn () =>
+       List.all
+         (fn rule =>
+            List.all
+              (fn tactic =>
+                 valid_closes (tactic [rule])
+                   ([``y IN (B : num set)``],
+                    ``witnessed_f B = witnessed_g y``))
+              [clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()),
+               clasimpLib.CLARSIMP_TAC, clasimpLib.AUTO_TAC,
+               clasimpLib.FORCE_TAC, clasimpLib.FASTFORCE_TAC])
+         [BoundedRewrites.Once witnessed_rule,
+          BoundedRewrites.Ntimes witnessed_rule 2] andalso
+       List.all
+         (fn tactic =>
+            valid_closes (tactic [BoundedRewrites.Once witnessed_rule])
+              ([``y IN (B : num set)``],
+               ``(\z. witnessed_f B + z) = (\z. witnessed_g y + z)``))
+         [clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC,
+          clasimpLib.FASTFORCE_TAC])
+
 (* Such a rewrite that another rule undoes is not made: the simplifier
    turns [MAP f []] back to [[]], and a cited rule [g x] to [f s].  The
    rest of the goal is simplified all the same. *)

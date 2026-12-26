@@ -49,7 +49,8 @@ described in `../RESOURCE_BUDGETS.md`.
   against the context.
 - **Witnessed rewrites** (`witnessed_rules`).  A supplied rule whose
   right-hand side has a variable only its conditions bind is served by
-  a reducer, in place of HOL4's rewrite to `T`, as Isabelle keeps it: at
+  a reducer, in place of HOL4's rewrite to `T`, as Isabelle keeps it,
+  unless it is cited with a bound on its uses, which HOL4 counts: at
   an instance of the left-hand side the variable is named by matching
   the conditions' conjuncts, one at a time, against the context
   theorems, each named conjunct being discharged from the context at

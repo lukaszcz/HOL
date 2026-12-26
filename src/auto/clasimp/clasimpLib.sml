@@ -5582,9 +5582,11 @@ fun prepare_invocation_rules ss facts arguments =
       arguments
     val stripped = map strip_requirements arguments
     (* A rule the witnessed reducer serves is not also made into HOL4's
-       rewrites to T (see [witnessed_rules]). *)
-    val served =
-      map (fn theorem => (theorem, witnessed_rules theorem)) stripped
+       rewrites to T (see [witnessed_rules]).  The reducer does not count
+       the uses of a rule, so one with a bound on them stays a rewrite. *)
+    fun serve theorem =
+      if is_bounded theorem then [] else witnessed_rules theorem
+    val served = map (fn theorem => (theorem, serve theorem)) stripped
     val witnessed = List.concat (map #2 served)
     fun rewrite theorem =
       if null witnessed orelse not (is_bounded theorem) then theorem
