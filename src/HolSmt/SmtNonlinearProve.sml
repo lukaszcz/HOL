@@ -1463,14 +1463,12 @@ struct
       Thm.EQ_MP (Thm.SYM prepared) theorem
     end
 
-  (* [tm] with every dividend that contains a division itself replaced by a
-     variable, and the instantiation that restores [tm].  Division facts
-     hold for every dividend, and solvers state them about large ones. *)
-  fun generalise tm =
+  (* Division facts hold for every dividend. Try a variable in place of a
+     dividend that itself contains a division. *)
+  fun nested_dividends tm =
     let
       val contains = SmtReplayCanon.new_pointer_table ()
-      val dividends = ref (Redblackmap.mkDict
-        (SmtSkeletonProve.new_semantic_order ()))
+      val dividends = ref (HOLset.empty (SmtSkeletonProve.new_semantic_order ()))
       fun nested t =
         case SmtPointerTable.probe contains t of
           SmtPointerTable.Bound result => result
@@ -1485,37 +1483,21 @@ struct
       fun note t =
         case dest_division t of
           SOME (_, a, _) =>
-            if nested a andalso not (Option.isSome
-                 (Redblackmap.peek (!dividends, a))) then
-              dividends := Redblackmap.insert
-                (!dividends, a, Term.genvar intSyntax.int_ty)
-            else ()
+            if nested a then dividends := HOLset.add (!dividends, a) else ()
         | NONE => ()
       val () = SmtResource.app_dag note tm
-      fun variable t =
-        Option.map (fn fresh =>
-          SOME (Thm.ASSUME (boolSyntax.mk_eq (t, fresh))))
-          (Redblackmap.peek (!dividends, t))
     in
-      if Redblackmap.numItems (!dividends) = 0 then NONE
-      else
-        let val instance = Redblackmap.foldl (fn (residue, redex, rest) =>
-              {redex = redex, residue = residue} :: rest) [] (!dividends)
-        in
-          Option.map (fn equation => (instance, boolSyntax.rhs
-                        (Thm.concl equation)))
-            (SmtReplayCanon.rewrite_shared
-               {whole = variable, node = fn _ => NONE} tm)
-        end
+      HOLset.listItems (!dividends)
     end
 
   fun prove tm =
     ring_prove tm
     handle Feedback.HOL_ERR _ =>
-      case generalise tm of
-        NONE => refutation tm
-      | SOME (instance, general) =>
-          (Thm.INST instance (refutation general)
+      case nested_dividends tm of
+        [] => refutation tm
+      | dividends =>
+          (Library.prove_abstracting_atoms_with {native_fallback = false}
+             refutation dividends tm
            handle Feedback.HOL_ERR _ => refutation tm)
 
 end

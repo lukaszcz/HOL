@@ -307,9 +307,17 @@ struct
       handle NonAffine => NONE
     end
 
-  fun linear_decision t =
-    if Library.term_contains_real_ty t then RealField.REAL_ARITH t
-    else intLib.ARITH_PROVE t
+  fun exact_conclusion t theorem =
+    let val result = Thm.concl theorem in
+      if Portable.pointer_eq (result, t) then theorem
+      else Thm.EQ_MP (SmtReplayTermBridge.nodewise_equality result t) theorem
+    end
+    handle error as Feedback.HOL_ERR detail =>
+      if SmtResource.is_limit detail then theorem else raise error
+
+  fun linear_decision t = exact_conclusion t
+    (if Library.term_contains_real_ty t then RealField.REAL_ARITH t
+     else intLib.ARITH_PROVE t)
 
   fun arith_prove_linear t =
     let
@@ -540,7 +548,7 @@ struct
         else if small then intSimps.INT_ARITH_ss
         else guarded_arithmetic omit_unconditional_failure
     in
-      Tactical.TAC_PROOF (([], t),
+      exact_conclusion t (Tactical.TAC_PROOF (([], t),
         (* Proved unfolding normalizes the integer div/mod syntax. *)
         (* rewrite the `ediv` and `emod` symbols so that the arithmetic
            decision procedures can solve terms containing these functions *)
@@ -565,7 +573,7 @@ struct
         (* Bounded evaluation decides closed arithmetic subterms. *)
         >> TRY (Tactic.CONV_TAC profiled_ground_subterm_eval_conv)
         (* The final ARITH pass decides the remaining linear goal. *)
-        >> TRY (arith_tactic "6"))
+        >> TRY (arith_tactic "6")))
     end
 
   fun arith_prove_after_simp t =
@@ -587,7 +595,7 @@ struct
       if Term.aconv t t' then
         raise ERR "arith_prove_after_simp" "simplification made no progress"
       else
-        Thm.EQ_MP (Thm.SYM t_eq_t') (arith_prove_linear t')
+        exact_conclusion t (Thm.EQ_MP (Thm.SYM t_eq_t') (arith_prove_linear t'))
     end
 
   (* A false goal is declined before the rungs that search.  The goal is

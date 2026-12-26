@@ -2347,13 +2347,17 @@ struct
 
   (* Import a closed arithmetic proof through flat constructor names. Native
      INST then sees only the compact context and variable aliases, never the
-     expanded application DAG. Binder obligations retain their old worker. *)
-  fun prove_abstracting_atoms prove atoms target =
+     expanded application DAG. Callers may allow native instantiation for
+     obligations that exceed the graph's binder or type admission. *)
+  fun prove_abstracting_atoms_with {native_fallback} prove atoms target =
     let
       exception BinderObligation
       val maximum = case Int.maxInt of SOME n => n | NONE => 1073741823
       fun native () =
-        let
+        if not native_fallback then
+          raise Feedback.mk_HOL_ERR "Library" "prove_abstracting_atoms"
+            "the goal requires native abstraction"
+        else let
           val replacements = List.map
             (fn atom => (Term.genvar (Term.type_of atom), atom)) atoms
           val abstract = Term.subst (List.map (fn (variable,atom) =>
@@ -2492,6 +2496,9 @@ struct
                then native ()
                else raise Feedback.HOL_ERR error
     end
+
+  fun prove_abstracting_atoms prove atoms target =
+    prove_abstracting_atoms_with {native_fallback = true} prove atoms target
 
   fun arith_conditional_atoms tm =
     let
