@@ -954,6 +954,135 @@ in
     end
 end
 
+local
+  open Portable.HOLSusp
+
+  (* A condition that a rule's premise poses, for the tests of
+     witness_subgoaler_with.  [applied] has the variables it applies. *)
+  type condition =
+    {term : term, exists : bool, size : int susp, applied : term set susp}
+
+  fun read_condition term : condition =
+    let
+      fun is_applied subterm =
+        is_comb subterm andalso is_var (fst (strip_comb subterm))
+    in
+      {term = term, exists = boolSyntax.is_exists term,
+       size = delay (fn () => Term.term_size term),
+       applied =
+         delay
+           (fn () =>
+             HOLset.fromList Term.compare
+               (map (fst o strip_comb) (find_terms is_applied term)))}
+    end
+
+  (* Whether [bigger] is a larger instance of [smaller] that keeps the
+     variables [fixed]. *)
+  fun larger fixed (smaller : condition) (bigger : condition) =
+    #exists smaller andalso
+    force (#size smaller) < force (#size bigger) andalso
+    Lib.can (Term.match_terml [] (force fixed) (#term smaller))
+      (#term bigger)
+
+  (* Whether a condition is an instance of [earlier] that keeps the
+     variables [earlier] applies. *)
+  fun restates (earlier : condition) (condition : condition) =
+    #exists earlier andalso
+    Lib.can (Term.match_terml [] (force (#applied earlier)) (#term earlier))
+      (#term condition)
+
+  (* Whether a condition has a free variable that is not in [outer]. *)
+  fun opened outer ({term, exists, ...} : condition) =
+    exists andalso
+    List.exists (fn variable => not (HOLset.member (force outer, variable)))
+      (Term.free_vars term)
+
+  (* The conditions pending on [stack], the latest first, and what they say
+     of each other: a condition is larger than an earlier one ([grown]),
+     restates an earlier one ([restated]), or was opened under earlier ones
+     ([nested]).  [fixed] has the variables of the hypotheses of
+     [context_thms], and [outer] those of the outermost condition too. *)
+  datatype pending =
+    Pending of
+      {context_thms : thm list, stack : term list, conditions : condition list,
+       fixed : term set susp, outer : term set susp,
+       grown : bool susp, restated : bool susp, nested : bool susp,
+       older : pending option}
+
+  fun none_pending context_thms =
+    let
+      val fixed =
+        delay
+          (fn () =>
+            Term.FVL (List.concat (map Thm.hyp context_thms))
+              Term.empty_tmset)
+      val no = delay (fn () => false)
+    in
+      Pending
+        {context_thms = context_thms, stack = [], conditions = [],
+         fixed = fixed, outer = fixed, grown = no, restated = no,
+         nested = no, older = NONE}
+    end
+
+  fun add_pending stack
+        (older as Pending {context_thms, conditions, fixed, outer, grown,
+                           restated, nested, ...}) =
+    let
+      val condition = read_condition (hd stack)
+      val first = null conditions
+      fun or_older relates known =
+        delay (fn () => List.exists relates conditions orelse force known)
+    in
+      Pending
+        {context_thms = context_thms, stack = stack,
+         conditions = condition :: conditions, fixed = fixed,
+         outer =
+           if first then
+             delay (fn () => Term.FVL [#term condition] (force fixed))
+           else outer,
+         grown = or_older (fn earlier => larger fixed earlier condition) grown,
+         restated =
+           or_older (fn earlier => restates earlier condition) restated,
+         nested =
+           delay
+             (fn () =>
+               not first andalso (opened outer condition orelse force nested)),
+         older = SOME older}
+    end
+
+  (* A premise's conditions stay pending for all that is simplified under
+     it, so most of [stack] is in [known], what was read last. *)
+  fun read_pending known context_thms stack =
+    let
+      fun recall NONE _ = NONE
+        | recall (SOME (pending as Pending {stack, older, ...})) wanted =
+            if Portable.pointer_eq (stack, wanted) then SOME pending
+            else recall older wanted
+      val usable =
+        case known of
+            SOME (Pending {context_thms = thms, ...}) =>
+              if Portable.pointer_eq (thms, context_thms) then known else NONE
+          | NONE => NONE
+      fun read stack =
+        case recall usable stack of
+            SOME pending => pending
+          | NONE =>
+              if null stack then none_pending context_thms
+              else add_pending stack (read (tl stack))
+    in
+      read stack
+    end
+
+  (* [stack] without [term], sharing the part below it. *)
+  fun stack_without _ [] = []
+    | stack_without term (stack as condition :: older) =
+        let val rest = stack_without term older
+        in
+          if Term.aconv condition term then rest
+          else if Portable.pointer_eq (rest, older) then stack
+          else condition :: rest
+        end
+in
 fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
       : Traverse.subgoaler =
   let
@@ -972,20 +1101,9 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
        The variables of the goal's assumptions are fixed in the instance
        test: a condition about [g b] where one about [b] is pending is
        another condition, not a larger one. *)
-    fun regrows context_thms stack term =
-      boolSyntax.is_exists term andalso
-      let
-        val fixed = Term.FVL (List.concat (map Thm.hyp context_thms))
-                      Term.empty_tmset
-        fun larger smaller bigger =
-          boolSyntax.is_exists smaller andalso
-          Term.term_size smaller < Term.term_size bigger andalso
-          Lib.can (Term.match_terml [] fixed smaller) bigger
-        (* Cond_rewr puts the condition itself on the stack it hands on *)
-        val pending = List.filter (fn p => not (Term.aconv p term)) stack
-      in
-        grows_again larger pending term
-      end
+    fun regrows (Pending {fixed, conditions, grown, ...}) condition =
+      force grown andalso
+      List.exists (fn earlier => larger fixed earlier condition) conditions
     (* Simplifying an existential condition simplifies its conjuncts at
        the variable it binds, and a rule firing there brings a condition
        of its own about that variable: INJ_MAP_EQ's
@@ -1021,47 +1139,26 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
        predicates being variables, from [P1 x ==> C],
        [Q1 x y ==> P1 x], [Q2 y y' ==> Q1 x y] and
        [MEM z [w] ==> Q2 v w]: [Q2 y y'] restates no [Q1 x y]. *)
-    fun opened context_thms entries term =
-      boolSyntax.is_exists term andalso not (null entries) andalso
+    fun speculative (Pending {outer, conditions, nested, restated, ...})
+          condition =
+      force nested andalso force restated andalso
+      opened outer condition andalso
+      List.exists (fn earlier => restates earlier condition) conditions
+    val known = ref (NONE : pending option)
+    fun awaits_pending context_thms stack term =
+      boolSyntax.is_exists term andalso
       let
-        val outer =
-          Term.FVL (List.last entries :: List.concat (map Thm.hyp context_thms))
-            Term.empty_tmset
+        val condition = read_condition term
+        (* Cond_rewr puts the condition itself on the stack it hands on. *)
+        val pending =
+          read_pending (!known) context_thms (stack_without term stack)
       in
-        List.exists (fn variable => not (HOLset.member (outer, variable)))
-          (Term.free_vars term)
-      end
-    fun speculative context_thms stack term =
-      let
-        val pending = List.filter (fn p => not (Term.aconv p term)) stack
-        fun nested [] = false
-          | nested (condition :: older) =
-              opened context_thms older condition orelse nested older
-        fun applied subterm =
-          is_comb subterm andalso is_var (fst (strip_comb subterm))
-        fun restates condition restatement =
-          boolSyntax.is_exists condition andalso
-          let
-            val heads =
-              HOLset.fromList Term.compare
-                (map (fst o strip_comb) (find_terms applied condition))
-          in
-            Lib.can (Term.match_terml [] heads condition) restatement
-          end
-        fun restated [] = false
-          | restated (condition :: older) =
-              List.exists (fn earlier => restates earlier condition) older
-              orelse restated older
-      in
-        opened context_thms pending term andalso nested pending andalso
-        List.exists (fn condition => restates condition term) pending
-        andalso restated pending
+        known := SOME pending;
+        regrows pending condition orelse speculative pending condition
       end
     fun discharge (prover_ctxt as {recurse, context_thms, stack}
                      : Traverse.simp_prover_ctxt) term =
-      if regrows context_thms stack term orelse
-         speculative context_thms stack term
-      then
+      if awaits_pending context_thms stack term then
         case contextual_witness charge NONE context_thms term of
             SOME theorem => Drule.EQT_INTRO theorem
           | NONE =>
@@ -1112,6 +1209,7 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
 
 val witness_subgoaler : Traverse.subgoaler =
   witness_subgoaler_with (fn _ => ()) linarithLib.linarith_solver
+end
 
 fun witness_subgoaler_budgeted ctxt budget =
   witness_subgoaler_with (searchBudget.charge budget)
