@@ -425,10 +425,18 @@ struct
             Option.map back
               (profile "case-split"
                  (fn () => #split (congruence ()) budget) ())
+          val equations =
+            if strings orelse List.exists (fn theory => theory = Sequences)
+                                theories then
+              let val rung = SmtSeqEquations.split_rung normalised in
+                [fn budget => Option.map back
+                  (profile "word-equations:split" rung budget)]
+              end
+            else []
           val last =
             [split,
              fn budget => Option.map back
-               (profile "metis" (first_order normalised) budget)]
+               (profile "metis" (first_order normalised) budget)] @ equations
         in
           case search @ deferred_rungs deferred forms of
             [] => SmtResource.budget_ladder combined last

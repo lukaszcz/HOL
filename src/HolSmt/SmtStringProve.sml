@@ -331,12 +331,14 @@ struct
         (case Term.dest_thy_const (Term.rator u) of
            {Thy = "smtstring", Name = "smtstr_len", ...} => true
          | _ => false)
+      val lengths = ref Term.empty_tmset
+      val () =
+        SmtResource.app_dag (fn u =>
+          if is_length u then lengths := HOLset.add (!lengths, u) else ()) t
       val facts =
         List.map (fn length =>
             Thm.SPEC (Term.rand length) length_nonnegative)
-          (HOLset.listItems
-             (HOLset.addList (Term.empty_tmset,
-                HolKernel.find_terms is_length t)))
+          (HOLset.listItems (!lengths))
       val implication =
         arith_prove
           (boolSyntax.list_mk_imp (List.map Thm.concl facts, t))
@@ -741,12 +743,12 @@ struct
         raise ERR "symbolic_string_prove"
           "no supported symbolic string term"
       else
-        (* Equations between concatenations, by cancellation, lengths and
-           splitting. *)
+        (* Equations between concatenations, by cancellation and
+           lengths. *)
         SmtResource.or_else (fn () =>
         SmtResource.or_else (fn () =>
         profile "string-symbolic(1)(word-equations)"
-          SmtSeqEquations.prove t)
+          SmtSeqEquations.cancel_prove t)
           (fn () =>
          profile "string-symbolic(2)(parametric-seq)"
            replay_parametric_seq_prove t))
@@ -773,8 +775,11 @@ struct
                              (evaluate_closed_conv ground_eval_conv)),
                         bossLib.METIS_TAC symbolic_lemmas)))) ())) t)) t
 
-  fun symbolic_string_prove t =
-    symbolic_string_prove_with (with_string_budget "symbolic") t
+  val symbolic_string_core =
+    symbolic_string_prove_with (with_string_budget "symbolic")
+
+  val symbolic_string_prove =
+    SmtSeqEquations.with_split symbolic_string_core
 
   (* General automaton rules only.  Literal states and loop bounds are
      specialized from these at replay time below. *)
@@ -1215,17 +1220,33 @@ struct
      the String/regex context rather than in the replay target.  Such rules
      cannot be used reliably as ordinary simplifier rewrites because their
      range and loop parameters are not determined by the target subterm. *)
-  val contextual_forward_rules = [
-    smtstringz3Theory.aut_accept_loop_range_nth_at,
-    smtstringz3Theory.smt_in_loop_range_nth_at,
-    smtstringz3Theory.smt_in_power_range_nth_at
-  ]
-
   val contextual_index_rules = [
     smtstringz3Theory.aut_accept_loop_range_nth_at,
     smtstringz3Theory.smt_in_loop_range_nth_at,
     smtstringz3Theory.smt_in_power_range_nth_at
   ]
+
+  fun head term = #1 (boolSyntax.strip_comb term)
+
+  val contextual_forward_heads =
+    List.map
+      (head o #1 o boolSyntax.dest_imp o Thm.concl o Drule.SPEC_ALL)
+      (List.concat (List.map Drule.RES_CANON contextual_index_rules))
+
+  fun contextual_forward context =
+    let
+      fun candidate premise =
+        let val operator = head premise in
+          List.exists (fn schema =>
+            not (Term.is_const schema) orelse
+            Term.is_const operator andalso Term.same_const operator schema)
+            contextual_forward_heads
+        end
+    in
+      if List.exists candidate context then
+        Tactical.map_every Tactic.IMP_RES_TAC contextual_index_rules
+      else Tactical.ALL_TAC
+    end
 
   type contextual_index_cache = {
     entries : (Term.term * Thm.thm) list ref,
@@ -1376,63 +1397,57 @@ struct
         handle Feedback.HOL_ERR _ =>
           first_indexed_proof facts target
 
-  (* After [prove] failed: the equations between concatenations in the
-     assertion context, and the lengths they imply. *)
-  fun with_context_equations context target prove =
-    prove () handle failure as Feedback.HOL_ERR _ =>
-      (List.foldl (fn (hypothesis, theorem) =>
-           Thm.MP theorem (Thm.ASSUME hypothesis))
-         (profile "string-contextual(word-equations)" SmtSeqEquations.prove
-            (boolSyntax.list_mk_imp (context, target)))
-         context
-       handle Feedback.HOL_ERR _ => raise failure)
-
   (* Contextual rung: the recorded conclusion follows from the assertion
      context by simplification with the shared string-theory rule sets.
      Callers order this after the rewrite and theory rungs. *)
   fun string_contextual_with check_context index_metis index_cache
       context current_target =
     let
-      val _ = check_context context
       val positions = profile "string-contextual(positions)"
         (fn () =>
           distinct_numerals dest_seq_position_numeral current_target) ()
-      val index_facts = profile "string-contextual(index-facts)"
-        (fn () => List.concat (List.map (fn numeral =>
-          List.concat (List.map
-            (fn rule =>
-              cached_contextual_index_facts
-                index_cache index_metis context numeral rule)
-            contextual_index_rules)) positions)) ()
       val char_index_rewrites = [
         smtstringz3Theory.char_num_of_int,
         smtstringz3Theory.char_seq_unit_at,
         smtstringz3Theory.char_seq_unit_inv
       ]
-      val indexed_target = not (List.null positions)
     in
-      if indexed_target then profile "string-contextual(indexed-proof)"
-        (fn () =>
-          first_indexed_proof index_facts current_target) ()
-      else with_context_equations context current_target (fn () =>
-        Tactical.TAC_PROOF ((context, current_target),
-          Tactical.THEN
-            (Tactical.THEN
-               (Tactical.map_every Tactic.ASSUME_TAC index_facts,
-                Tactical.map_every Tactic.IMP_RES_TAC
-                  contextual_forward_rules),
-             Tactical.ORELSE
-               (bossLib.ASM_SIMP_TAC boolSimps.bool_ss
-                  char_index_rewrites,
-                Tactical.ORELSE
-                  (bossLib.ASM_SIMP_TAC
-                     (simpLib.++
-                       (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
-                     [smtstringz3Theory.char_word18_n2w_w2n],
-                   bossLib.ASM_SIMP_TAC
-                     (simpLib.++
-                       (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
-                     contextual_normalizations)))))
+      if not (List.null positions) then
+        let
+          val () = check_context context
+          val index_facts = profile "string-contextual(index-facts)"
+            (fn () => List.concat (List.map (fn numeral =>
+              List.concat (List.map
+                (fn rule =>
+                  cached_contextual_index_facts
+                    index_cache index_metis context numeral rule)
+                contextual_index_rules)) positions)) ()
+        in
+          profile "string-contextual(indexed-proof)"
+            (fn () => first_indexed_proof index_facts current_target) ()
+        end
+      else
+        let
+          val (context, equations) =
+            SmtSeqEquations.prepare_context context current_target
+          val () = check_context context
+        in
+          Tactical.TAC_PROOF ((context, current_target),
+            Tactical.THEN
+              (contextual_forward context,
+               Tactical.ORELSE
+                 (bossLib.ASM_SIMP_TAC boolSimps.bool_ss char_index_rewrites,
+                  Tactical.ORELSE
+                    (bossLib.ASM_SIMP_TAC
+                       (simpLib.++ (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
+                       [smtstringz3Theory.char_word18_n2w_w2n],
+                     bossLib.ASM_SIMP_TAC
+                       (simpLib.++ (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
+                       contextual_normalizations))))
+          handle failure as Feedback.HOL_ERR _ =>
+            (profile "string-contextual(word-equations)" equations ()
+             handle Feedback.HOL_ERR _ => raise failure)
+        end
     end
 
   fun string_contextual_with_admission (admission as {check,...})
@@ -1517,6 +1532,28 @@ struct
       rewrite_simp_prove t
     else closed_eval_prove t
 
+  (* The clauses that evaluate the Boolean connectives of a term whose
+     parts are evaluated *)
+  val connective_clauses =
+    Drule.CONJUNCTS boolTheory.NOT_CLAUSES @
+    List.concat (List.map (Drule.CONJUNCTS o Drule.SPEC_ALL)
+      [boolTheory.AND_CLAUSES, boolTheory.OR_CLAUSES,
+       boolTheory.IMP_CLAUSES, boolTheory.EQ_CLAUSES,
+       boolTheory.COND_CLAUSES])
+
+  (* The equal operands of a normalized proposition can be separate DAGs. *)
+  fun reflexive_connective t =
+    let
+      val (left, right) = boolSyntax.dest_eq t
+      val equality =
+        if Portable.pointer_eq (left, right) then Thm.REFL left
+        else SmtReplayTermBridge.nodewise_equality left right
+    in Drule.EQT_INTRO equality end
+
+  val connective_conv =
+    Conv.FIRST_CONV
+      (reflexive_connective :: List.map Conv.REWR_CONV connective_clauses)
+
   (* Every equation between strings in [t] in normal form, then the
      Boolean connectives: enough where only concatenation matters, with
      each shared subterm rewritten once. *)
@@ -1534,13 +1571,16 @@ struct
                {whole = fn _ => NONE, node = equation} t of
           SOME theorem => theorem
         | NONE => raise ERR "word_normalization_prove" "no equation"
+      val normal = boolSyntax.rhs (Thm.concl normalized)
+      val evaluated =
+        SmtReplayCanon.rewrite_shared
+          {whole = fn _ => NONE, node = Lib.total connective_conv} normal
     in
       Drule.EQT_ELIM
-        (Thm.TRANS normalized
-           (Rewrite.REWRITE_CONV [] (boolSyntax.rhs (Thm.concl normalized))))
+        (case evaluated of
+           SOME theorem => Thm.TRANS normalized theorem
+         | NONE => normalized)
     end
-    handle Conv.UNCHANGED =>
-      raise ERR "word_normalization_prove" "the equations differ"
 
   (* The ordering is intentional and mirrors `string_prove`: executable
      evaluation precedes the small, named normalization set above. *)
@@ -1639,7 +1679,7 @@ struct
 
   val string_rewrite_rung =
     rewrite_rung_with
-      (rewrite_symbolic symbolic_string_prove,
+      (rewrite_symbolic symbolic_string_core,
        rewrite_symbolic (symbolic_string_prove_with (fn prove => prove)))
 
   (* A literal piece of a concatenation can settle a containment. *)
@@ -1671,7 +1711,7 @@ struct
   fun search_string t =
     let
       fun symbolic () =
-        profile "string(3)(symbolic)" symbolic_string_prove t
+        profile "string(3)(symbolic)" symbolic_string_core t
     in
       if not (is_regex_goal t) then symbolic ()
       else SmtResource.or_else symbolic (fn () =>
@@ -1681,8 +1721,10 @@ struct
   fun string_prove_canonical arith_prove t =
     let val () = check_seq_type t in
       SmtResource.or_else (fn () =>
-      SmtResource.or_else (fn () => evaluate_string arith_prove t)
-        (fn () => search_string t))
+      SmtSeqEquations.with_split
+        (fn target =>
+          SmtResource.or_else (fn () => evaluate_string arith_prove target)
+            (fn () => search_string target)) t)
         (fn () =>
          (* terminal loud String/regex family boundary *)
          profile "string(5)(unsupported)" (unsupported "seq") t)

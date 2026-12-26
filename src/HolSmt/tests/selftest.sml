@@ -1273,6 +1273,14 @@ in
       [thm_Z3p_v4, thm_CVCp]),
     (``(x:int list) ++ y = z ++ w /\ LENGTH x = LENGTH z ==> (y = w)``,
       [thm_Z3p_v4]),
+    (``STRCAT s "b" = STRCAT "a" s ==> F``, [thm_Z3p_v4]),
+    (``(x:int list) ++ [a] = [b] ++ x ==> (a = b)``, [thm_Z3p_v4]),
+    (``LENGTH (x:int list) <= 2 /\ x ++ [1] = [2] ++ x ==> F``,
+      [thm_Z3p_v4]),
+    (``~((x:int list) ++ y = []) ==> 0 < LENGTH x \/ 0 < LENGTH y``,
+      [thm_Z3p_v4]),
+    (``LENGTH (z:int list) = LENGTH (x:int list) /\ LENGTH x = 3 /\
+       x ++ y = z ++ w ==> (y = w)``, [thm_Z3p_v4]),
 
     (* nonlinear arithmetic *)
 

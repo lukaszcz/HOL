@@ -2,12 +2,15 @@
 
 (* Equations between concatenations.  An equation is read as two lists of
    components, elements and unknown segments, and the common components at
-   both ends are cancelled.  The proof search refutes the negated goal: it
-   substitutes solved equations, asks arithmetic about the lengths, and
-   splits leading components whose lengths are unknown (Nielsen's method).
-   It ends: a system of equations is not split if it was split before on the
-   same branch, up to the names of the new unknowns, or if it has grown
-   larger than the one split first. *)
+   both ends are cancelled.  A proof refutes the negated goal in one of two
+   ways.  [cancel_prove] ends by itself: it substitutes solved equations,
+   cuts an equation where its leading components have provably equal
+   lengths, and asks arithmetic about the lengths.  [split_prove] also
+   splits leading components whose lengths are unknown (Nielsen's method)
+   and matches the elements of sides with the same segments.  A branch is
+   not split if its system of equations and facts about numbers was split
+   before on it, up to the names of the new unknowns: a goal that needs
+   such a system again is not proved. *)
 
 structure SmtSeqEquations :> SmtSeqEquations =
 struct
@@ -15,8 +18,6 @@ struct
   open HolKernel
 
   val ERR = Feedback.mk_HOL_ERR "SmtSeqEquations"
-
-  fun profile name f x = Profile.profile_with_exn_name name f x
 
   fun const thy name = Term.prim_mk_const {Thy = thy, Name = name}
 
@@ -65,6 +66,24 @@ struct
     stringSyntax.is_char_literal term orelse
     Term.aconv term boolSyntax.T orelse Term.aconv term boolSyntax.F
 
+  (* a solved element may leave one side of a comparison equal to the
+     other, which arithmetic does not decide *)
+  fun compares_with_itself equal term =
+    Term.is_comb term andalso Term.is_comb (Term.rator term) andalso
+    Library.is_number_type (Term.type_of (Term.rand term)) andalso
+    equal (Term.rand (Term.rator term), Term.rand term)
+
+  val comparison_refl =
+    List.map (fn theorem =>
+      let val specialised = Drule.SPEC_ALL theorem in
+        if boolSyntax.is_neg (Thm.concl specialised) then
+          Drule.EQF_INTRO specialised
+        else Drule.EQT_INTRO specialised
+      end)
+      [prim_recTheory.LESS_REFL, arithmeticTheory.LESS_EQ_REFL,
+       integerTheory.INT_LT_REFL, integerTheory.INT_LE_REFL,
+       realTheory.REAL_LT_REFL, realTheory.REAL_LE_REFL]
+
   fun rhs_of theorem = boolSyntax.rhs (Thm.concl theorem)
 
   fun rewr theorem = Conv.REWR_CONV theorem
@@ -101,6 +120,9 @@ struct
       val (antecedent, _) = boolSyntax.dest_imp body
     in Term.rand (Term.rator antecedent) end
 
+  val character_limit = numSyntax.term_of_int 196607
+  val character_ceiling = Arbnum.fromInt 196608
+
   val and_clean =
     Conv.TRY_CONV
       (Rewrite.GEN_REWRITE_CONV Lib.I Rewrite.empty_rewrites
@@ -134,23 +156,23 @@ struct
     else if listSyntax.is_nil term then []
     else [Segment term]
 
-  (* The list theorem [theorem] at [terms].  The variables are
-     instantiated together: [Drule.ISPECL] walks the terms put in before,
-     which may be shared, as trees. *)
-  fun at element_ty terms theorem =
-    let
-      val typed = Thm.INST_TYPE [Type.alpha |-> element_ty] theorem
-      val variables = #1 (boolSyntax.strip_forall (Thm.concl typed))
-    in
+  (* Instantiate all the variables together to keep the operands shared. *)
+  fun specialize terms theorem =
+    let val variables = #1 (boolSyntax.strip_forall (Thm.concl theorem)) in
       Thm.INST (ListPair.mapEq (op |->) (variables, terms))
-        (Drule.SPECL variables typed)
+        (Drule.SPECL variables theorem)
     end
+
+  fun at ty terms theorem =
+    specialize terms (Thm.INST_TYPE [Type.alpha |-> ty] theorem)
 
   (* |- t ++ rest = flat, for a flattened [rest]; [opaque] concatenations
      are kept as segments. *)
   fun append_to opaque (t, rest) =
     let val at = at (listSyntax.dest_list_type (Term.type_of t)) in
-    if listSyntax.is_cons t then
+    if listSyntax.is_nil rest andalso Lib.can listSyntax.dest_list t then
+      at [t] listTheory.APPEND_NIL
+    else if listSyntax.is_cons t then
       let
         val (head, tail) = listSyntax.dest_cons t
         val below = append_to opaque (tail, rest)
@@ -184,8 +206,9 @@ struct
   (* A shared concatenation is opened like any other term, unless writing
      the sides out would be much larger than they are as graphs.  Then the
      shared concatenations are segments of their own. *)
-  fun opaque_for sides =
+  fun shared_segments sides =
     let
+      val repeated = ref false
       val seen = SmtReplayCanon.new_pointer_table ()
       val shared = SmtReplayCanon.new_pointer_table ()
       val nodes = ref 0
@@ -200,7 +223,8 @@ struct
               ((case SmtPointerTable.probe shared t of
                   SmtPointerTable.Bound () => ()
                 | SmtPointerTable.Unbound place =>
-                    SmtPointerTable.settle shared place t ());
+                    (SmtPointerTable.settle shared place t ();
+                     repeated := true));
                n)
           | SmtPointerTable.Unbound place =>
               let
@@ -214,12 +238,15 @@ struct
         else 1
       val total = List.foldl (fn (t, n) => add (n, size t)) 0 sides
     in
-      if total <= 1000 + 4 * !nodes then (fn _ => false)
-      else fn t =>
-        case SmtPointerTable.probe shared t of
-          SmtPointerTable.Bound () => true
-        | SmtPointerTable.Unbound _ => false
+      if !repeated andalso total > 1000 + 4 * !nodes then
+        SOME (fn t =>
+          case SmtPointerTable.probe shared t of
+            SmtPointerTable.Bound () => true
+          | SmtPointerTable.Unbound _ => false)
+      else NONE
     end
+
+  fun opaque_for sides = Option.getOpt (shared_segments sides, fn _ => false)
 
   (* |- (l = []) <=> conjunction of [x = []] for the segments x, or F *)
   fun nil_conv equation =
@@ -228,9 +255,14 @@ struct
       else if listSyntax.is_nil l then
         Drule.EQT_INTRO (Thm.REFL l)
       else if listSyntax.is_append l then
-        Conv.THENC
-          (rewr (Thm.CONJUNCT2 listTheory.APPEND_eq_NIL),
-           Conv.THENC (Conv.RAND_CONV nil_conv, and_clean)) equation
+        let
+          val (a, b) = listSyntax.dest_append l
+          val empty = at (listSyntax.dest_list_type (Term.type_of l)) [a, b]
+            (Thm.CONJUNCT2 listTheory.APPEND_eq_NIL)
+        in
+          Thm.TRANS empty
+            (Conv.THENC (Conv.RAND_CONV nil_conv, and_clean) (rhs_of empty))
+        end
       else Thm.REFL equation
     end
 
@@ -238,9 +270,12 @@ struct
   fun end_conv t =
     if listSyntax.is_cons t then Conv.RAND_CONV end_conv t
     else if listSyntax.is_append t then
-      if listSyntax.is_nil (#2 (listSyntax.dest_append t)) then
-        rewr listTheory.APPEND_NIL t
-      else Conv.RAND_CONV end_conv t
+      let val (left, right) = listSyntax.dest_append t in
+        if listSyntax.is_nil right then
+          at (listSyntax.dest_list_type (Term.type_of t))
+            [left] listTheory.APPEND_NIL
+        else Conv.RAND_CONV end_conv t
+      end
     else Conv.ALL_CONV t
 
   fun distinct_literals (Element a, Element b) =
@@ -251,6 +286,180 @@ struct
   fun evaluate_distinct t =
     Conv.THENC (Conv.LAND_CONV computeLib.EVAL_CONV, and_clean) t
 
+  (* ------------------------------------------------------------------ *)
+  (* Elements with the same segments around them                         *)
+  (* ------------------------------------------------------------------ *)
+
+  fun sides th = boolSyntax.dest_eq (Thm.concl th)
+
+  (* Sorted terms without the ones that both lists have. *)
+  fun uncommon (a, b) =
+    let
+      val sort = Listsort.sort Term.compare
+      fun merge (x :: xs, y :: ys, l, r) =
+            (case Term.compare (x, y) of
+               LESS => merge (xs, y :: ys, x :: l, r)
+             | GREATER => merge (x :: xs, ys, l, y :: r)
+             | EQUAL => merge (xs, ys, l, r))
+        | merge (xs, ys, l, r) =
+            (List.revAppend (l, xs), List.revAppend (r, ys))
+    in
+      merge (sort a, sort b, [], [])
+    end
+
+  (* The elements left over if both sides have the same segments. *)
+  fun leftover (m, n) =
+    let
+      fun parts side =
+        List.foldr
+          (fn (Element e, (es, ss)) => (e :: es, ss)
+            | (Segment s, (es, ss)) => (es, s :: ss))
+          ([], []) side
+      val (e1, s1) = parts m
+      val (e2, s2) = parts n
+    in
+      case uncommon (s1, s2) of
+        ([], []) => SOME (uncommon (e1, e2))
+      | _ => NONE
+    end
+
+  (* |- a = b if the equality of the literals decides it *)
+  fun literal_equality (a, b) =
+    if is_literal_element a andalso is_literal_element b then
+      SOME (computeLib.EVAL_CONV (boolSyntax.mk_eq (a, b)))
+    else NONE
+
+  (* |- LENGTH (FILTER ($= e) (list of the components)) = n + sum.  An
+     element in [other] is assumed to differ from [e]; one of which nothing
+     is known counts as a segment of its own, [[h]]. *)
+  fun count element_ty other e side =
+    let
+      val at = at element_ty
+      val nil_tm = listSyntax.mk_nil element_ty
+      fun parts th = numSyntax.dest_plus (rhs_of th)
+      fun segment x (list, th) =
+        let val (n, s) = parts th in
+          Thm.MP
+            (at [e, x, list, n, s] HolSmtTheory.list_count_segment) th
+        end
+      fun miss different h (list, th) =
+        Thm.MP
+          (Thm.MP
+             (at [e, h, list, rhs_of th] HolSmtTheory.list_count_miss)
+             different) th
+      fun add (Segment x, (list, th)) =
+            (listSyntax.mk_append (x, list), segment x (list, th))
+        | add (Element h, (list, th)) =
+            let
+              val whole = listSyntax.mk_cons (h, list)
+              val th =
+                if Term.aconv h e then
+                  let val (n, s) = parts th in
+                    Conv.CONV_RULE
+                      (Conv.RAND_CONV
+                         (Conv.LAND_CONV reduceLib.SUC_CONV))
+                      (Thm.MP
+                         (at [e, list, n, s] HolSmtTheory.list_count_hit) th)
+                  end
+                else
+                  case literal_equality (e, h) of
+                    SOME different =>
+                      miss (Drule.EQF_ELIM different) h (list, th)
+                  | NONE =>
+                      if List.exists (Term.aconv h) other then
+                        miss
+                          (Thm.ASSUME
+                             (boolSyntax.mk_neg (boolSyntax.mk_eq (e, h))))
+                          h (list, th)
+                      else
+                        let
+                          val one = listSyntax.mk_list ([h], element_ty)
+                          val apart = Drule.ISPECL [h, list]
+                            rich_listTheory.CONS_APPEND
+                          val filter_length =
+                            Term.rator (boolSyntax.lhs (Thm.concl th))
+                          val filter =
+                            Term.rator (Term.rand
+                              (boolSyntax.lhs (Thm.concl th)))
+                        in
+                          Thm.TRANS
+                            (Thm.AP_TERM filter_length (Thm.AP_TERM filter apart))
+                            (segment one (list, th))
+                        end
+            in (whole, th) end
+    in
+      #2 (List.foldr add (nil_tm, at [e] HolSmtTheory.list_count_nil) side)
+    end
+
+  (* Treat lengths of opaque segments as arithmetic unknowns. *)
+  fun prove_lengths asked =
+    let
+      val found = ref Term.empty_tmset
+      val () =
+        SmtResource.app_dag (fn t =>
+          if listSyntax.is_length t then found := HOLset.add (!found, t)
+          else ()) asked
+      val names =
+        List.map (fn t => (t, Term.genvar numSyntax.num))
+          (HOLset.listItems (!found))
+      val question =
+        Term.subst (List.map (fn (t, v) => t |-> v) names) asked
+    in
+      Thm.INST (List.map (fn (t, v) => v |-> t) names)
+        (SmtArithProve.prove question)
+    end
+
+  (* |- F, for |- l = r between the lists of the components [m] and [n],
+     from the number of times [e] stands on each side, assuming that the
+     elements in [other] differ from it *)
+  fun by_count element_ty other e (m, n) equation =
+    let
+      val nil_count =
+        boolSyntax.lhs
+          (Thm.concl (at element_ty [e] HolSmtTheory.list_count_nil))
+      val filter = Term.rator (Term.rand nil_count)
+      val (l, _) = sides equation
+      val length = Term.rator (listSyntax.mk_length l)
+      val counted = Thm.AP_TERM length (Thm.AP_TERM filter equation)
+      val fact =
+        Thm.TRANS (Thm.SYM (count element_ty other e m))
+          (Thm.TRANS counted (count element_ty other e n))
+      val asked = boolSyntax.mk_imp (Thm.concl fact, boolSyntax.F)
+      val answer = prove_lengths asked
+    in
+      Thm.MP answer fact
+    end
+
+  (* The last element of a side apart from the components before it *)
+  fun snoc element_ty side =
+    case List.last side of
+      Element e =>
+        listSyntax.mk_append
+          (list_of element_ty (List.take (side, List.length side - 1)),
+           listSyntax.mk_list ([e], element_ty))
+    | Segment _ => raise ERR "snoc" "no last element"
+
+  (* |- (l = r) <=> F, for [equation] between the lists of [m] and [n], if
+     both have the same segments and the elements left over on the two
+     sides can't be the same ones. *)
+  fun different_elements element_ty (m, n) equation =
+    case leftover (m, n) of
+      NONE => NONE
+    | SOME ([], []) => NONE
+    | SOME (left, right) =>
+        if null left orelse null right orelse
+           List.all is_literal_element (left @ right)
+        then
+          let
+            val false_ =
+              by_count element_ty [] (List.hd (left @ right)) (m, n)
+                (Thm.ASSUME equation)
+          in
+            SOME (Drule.EQF_INTRO
+                    (Thm.NOT_INTRO (Thm.DISCH equation false_)))
+          end
+        else NONE
+
   (* |- (l = r) <=> nf, for the components [m] and [n] of two flattened
      sides without a common component at either end. *)
   fun decide opaque element_ty (m, n) =
@@ -260,7 +469,7 @@ struct
       val r = list n
       val equation = boolSyntax.mk_eq (l, r)
       fun swapped () =
-        let val swap = Conv.SYM_CONV equation
+        let val swap = at (Term.type_of l) [l, r] boolTheory.EQ_SYM_EQ
         in Thm.TRANS swap (decide opaque element_ty (n, m)) end
       val equality = Term.rator (Term.rator equation)
       fun occurs_in x side =
@@ -281,56 +490,56 @@ struct
               (Thm.AP_TERM equality (Drule.ISPEC x listTheory.APPEND_NIL),
                Thm.SYM (flatten opaque grouped))
           val lemma =
-            Drule.ISPECL [x, a, b] HolSmtTheory.list_eq_self_middle
+            at element_ty [x, a, b] HolSmtTheory.list_eq_self_middle
           val empty =
             Conv.THENC (Conv.BINOP_CONV nil_conv, and_clean) (rhs_of lemma)
         in Thm.TRANS sides (Thm.TRANS lemma empty) end
       (* The last element apart: |- (l = r) <=> nf by [list_snoc_11] *)
       fun last_apart () =
         let
-          fun snoc side =
-            case (List.last side, List.take (side, length side - 1)) of
-              (Element e, front) =>
-                listSyntax.mk_append
-                  (list front, listSyntax.mk_list ([e], element_ty))
-            | _ => raise ERR "decide" "no last element"
-          val sides =
+          fun apart side = flatten opaque (snoc element_ty side)
+          val both =
             Thm.MK_COMB
-              (Thm.AP_TERM equality (Thm.SYM (flatten opaque (snoc m))),
-               Thm.SYM (flatten opaque (snoc n)))
+              (Thm.AP_TERM equality (Thm.SYM (apart m)), Thm.SYM (apart n))
         in
-          Thm.TRANS sides
+          Thm.TRANS both
             (Conv.THENC
                (rewr HolSmtTheory.list_snoc_11,
                 Conv.THENC
                   (Conv.RAND_CONV computeLib.EVAL_CONV, and_clean))
-               (rhs_of sides))
+               (rhs_of both))
         end
       fun ordered () =
         if Term.compare (l, r) = GREATER then swapped ()
         else Conv.QCONV (Conv.BINOP_CONV end_conv) equation
+      fun otherwise () =
+        case (m, n) of
+          ([Segment x], _) =>
+            if occurs_in x n then self x n else ordered ()
+        | (_, [Segment y]) =>
+            if occurs_in y m then swapped () else ordered ()
+        | (first :: _, second :: _) =>
+            if distinct_literals (first, second) then
+              Conv.THENC
+                (rewr listTheory.CONS_11, evaluate_distinct) equation
+            else if distinct_literals (List.last m, List.last n) then
+              last_apart ()
+            else ordered ()
+        | _ => ordered ()
     in
       case (m, n) of
         ([], []) => Drule.EQT_INTRO (Thm.REFL l)
       | ([], _) => swapped ()
       | (_, []) => nil_conv equation
-      | ([Segment x], _) =>
-          if occurs_in x n then self x n else ordered ()
-      | (_, [Segment y]) =>
-          if occurs_in y m then swapped () else ordered ()
-      | (first :: _, second :: _) =>
-          if distinct_literals (first, second) then
-            Conv.THENC
-              (rewr listTheory.CONS_11, evaluate_distinct) equation
-          else if distinct_literals (List.last m, List.last n) then
-            last_apart ()
-          else ordered ()
+      | _ =>
+          case different_elements element_ty (m, n) equation of
+            SOME theorem => theorem
+          | NONE => otherwise ()
     end
 
   (* |- (lhs = rhs) <=> nf *)
-  fun eq_normal (lhs, rhs) =
+  fun flat_equation opaque (lhs, rhs) =
     let
-      val opaque = opaque_for [lhs, rhs]
       val element_ty = listSyntax.dest_list_type (Term.type_of lhs)
       val list = list_of element_ty
       val left = flatten opaque lhs
@@ -376,6 +585,22 @@ struct
       Thm.TRANS cancelled decided
     end
 
+  fun eq_normal (sides as (lhs, rhs)) =
+    case shared_segments [lhs, rhs] of
+      NONE => flat_equation (fn _ => false) sides
+    | SOME _ =>
+        (* The same large segment can have been built in separate DAGs.
+           Share it across the equation before comparing or cancelling it. *)
+        let
+          val graph = SmtReplayGraph.new ()
+          val scope = SmtReplayGraph.root_scope graph
+          val {bridge, ...} = SmtReplayGraph.import_uncapped graph scope
+            (boolSyntax.mk_eq sides)
+          val (left, right) = boolSyntax.dest_eq (rhs_of bridge)
+        in
+          Thm.TRANS bridge
+            (flat_equation (opaque_for [left, right]) (left, right))
+        end
 
   (* ------------------------------------------------------------------ *)
   (* Reading strings as lists                                            *)
@@ -384,15 +609,34 @@ struct
   (* What a branch of the search knows: [solved] rewrites a term to what it
      was found equal to, [bounds] holds [|- e <= 196607] for elements, and
      [every] the same for all elements of a segment. *)
+  type table = (Term.term, Thm.thm) Redblackmap.dict
+
+  datatype element_bound = AssumedBound of Thm.thm | RepBound of Thm.thm
+
+  (* [solved] may mention terms that were solved after it. *)
   type knowledge =
-    {solved : (Term.term * Thm.thm) list,
-     bounds : (Term.term * Thm.thm) list,
-     every : (Term.term * Thm.thm) list}
+    {solved : table, bounds : (Term.term, element_bound) Redblackmap.dict,
+     every : table}
 
-  val nothing : knowledge = {solved = [], bounds = [], every = []}
+  val empty_table : table = Redblackmap.mkDict Term.compare
 
-  fun lookup entries t =
-    Option.map #2 (List.find (fn (u, _) => Term.aconv u t) entries)
+  val nothing : knowledge =
+    {solved = empty_table, bounds = Redblackmap.mkDict Term.compare,
+     every = empty_table}
+
+  fun is_nothing ({solved, bounds, every} : knowledge) =
+    Redblackmap.numItems solved = 0 andalso
+    Redblackmap.numItems bounds = 0 andalso
+    Redblackmap.numItems every = 0
+
+  fun lookup table t = Redblackmap.peek (table, t)
+
+  fun memo table f t =
+    case SmtPointerTable.probe table t of
+      SmtPointerTable.Bound result => result
+    | SmtPointerTable.Unbound place =>
+        let val result = f t
+        in SmtPointerTable.settle table place t result; result end
 
   (* |- P h, for the bound [P], from |- h <= 196607, and back *)
   fun to_predicate h bound =
@@ -406,12 +650,12 @@ struct
   (* |- e <= 196607 *)
   fun bound_of (known : knowledge) e =
     case lookup (#bounds known) e of
-      SOME theorem => SOME theorem
+      SOME (AssumedBound theorem) => SOME theorem
+    | SOME (RepBound theorem) => SOME theorem
     | NONE =>
         if numSyntax.is_numeral e then
           Lib.total (fn () => Drule.EQT_ELIM (computeLib.EVAL_CONV
-            (numSyntax.mk_leq
-               (e, numSyntax.mk_numeral (Arbnum.fromInt 196607))))) ()
+            (numSyntax.mk_leq (e, character_limit)))) ()
         else
           case args_of seq_nth_i_tm 2 e of
             SOME [string, index] =>
@@ -423,67 +667,131 @@ struct
                   SOME (Drule.ISPEC c ord_bound)
               | _ => NONE
 
+  (* An explicit upper bound on a number to be read as a code point. *)
+  fun note_bound (th, known as {solved, bounds, every} : knowledge) =
+    let
+      val tm = Thm.concl th
+      fun save (e, upper, proof) =
+        let
+          val consequent = numSyntax.mk_leq (upper, character_limit)
+          val bounded =
+            if Term.aconv upper character_limit then proof
+            else Thm.MP
+              (specialize [e, upper, character_limit]
+                arithmeticTheory.LESS_EQ_TRANS)
+              (Thm.CONJ proof
+                (Drule.EQT_ELIM (computeLib.EVAL_CONV consequent)))
+        in
+          {solved = solved, every = every,
+           bounds = Redblackmap.insert (bounds, e, AssumedBound bounded)}
+        end
+    in
+      if numSyntax.is_leq tm then
+        let val (e, upper) = numSyntax.dest_leq tm in
+          if numSyntax.is_numeral upper andalso
+             Arbnum.< (numSyntax.dest_numeral upper, character_ceiling)
+          then save (e, upper, th) else known
+        end
+      else if numSyntax.is_less tm then
+        let val (e, strict) = numSyntax.dest_less tm in
+          if numSyntax.is_numeral strict andalso
+             Arbnum.<= (numSyntax.dest_numeral strict, character_ceiling)
+             andalso not (Term.aconv strict numSyntax.zero_tm) then
+            let
+              val expanded =
+                Conv.CONV_RULE (Conv.RAND_CONV numLib.num_CONV) th
+              val weak = Conv.CONV_RULE
+                (rewr arithmeticTheory.LT_SUC_LE) expanded
+              val (_, upper) = numSyntax.dest_leq (Thm.concl weak)
+            in save (e, upper, weak) end
+          else known
+        end
+      else known
+    end
+
   (* |- EVERY (\c. c <= 196607) l *)
-  fun every_of (known : knowledge) l =
-    case lookup (#every known) l of
-      SOME theorem => SOME theorem
-    | NONE =>
-        if listSyntax.is_nil l then
-          SOME (Drule.EQT_ELIM
-                  (Drule.ISPEC code_point_predicate every_nil))
-        else if listSyntax.is_cons l then
-          let val (h, t) = listSyntax.dest_cons l in
-            case (bound_of known h, every_of known t) of
-              (SOME first, SOME rest) =>
-                SOME (Thm.EQ_MP
-                  (Thm.SYM (Drule.ISPECL [code_point_predicate, h, t]
-                              every_cons))
-                  (Thm.CONJ (to_predicate h first) rest))
-            | _ => NONE
-          end
-        else if listSyntax.is_append l then
-          let val (a, b) = listSyntax.dest_append l in
-            case (every_of known a, every_of known b) of
-              (SOME first, SOME rest) =>
-                SOME (Thm.EQ_MP
-                  (Thm.SYM (Drule.ISPECL [code_point_predicate, a, b]
-                              listTheory.EVERY_APPEND))
-                  (Thm.CONJ first rest))
-            | _ => NONE
-          end
-        else
-          case args_of smtstr_rep_tm 1 l of
-            SOME [s] =>
-              SOME (Drule.ISPEC s smtstr_rep_bound)
-          | _ => NONE
+  fun every_of (known : knowledge) root =
+    let
+      val seen = Susp.delay SmtReplayCanon.new_pointer_table
+      fun read l =
+        if listSyntax.is_append l then memo (Susp.force seen) prove l
+        else prove l
+      and prove l =
+        case lookup (#every known) l of
+          SOME theorem => SOME theorem
+        | NONE =>
+            if listSyntax.is_nil l then
+              SOME (Drule.EQT_ELIM
+                      (Drule.ISPEC code_point_predicate every_nil))
+            else if listSyntax.is_cons l then
+              let val (h, t) = listSyntax.dest_cons l in
+                case (bound_of known h, read t) of
+                  (SOME first, SOME rest) =>
+                    SOME (Thm.EQ_MP
+                      (Thm.SYM
+                         (at numSyntax.num [code_point_predicate, h, t]
+                            every_cons))
+                      (Thm.CONJ (to_predicate h first) rest))
+                | _ => NONE
+              end
+            else if listSyntax.is_append l then
+              let val (a, b) = listSyntax.dest_append l in
+                case (read a, read b) of
+                  (SOME first, SOME rest) =>
+                    SOME (Thm.EQ_MP
+                      (Thm.SYM
+                         (at numSyntax.num [code_point_predicate, a, b]
+                            listTheory.EVERY_APPEND))
+                      (Thm.CONJ first rest))
+                | _ => NONE
+              end
+            else
+              case args_of smtstr_rep_tm 1 l of
+                SOME [s] =>
+                  SOME (Drule.ISPEC s smtstr_rep_bound)
+              | _ => NONE
+    in read root end
 
   (* What [|- EVERY P l] says about the parts of [l]. *)
-  fun note_every theorem (known : knowledge) =
+  fun note_every theorem known =
     let
-      val l = Term.rand (Thm.concl theorem)
-      val {solved, bounds, every} = known
-    in
-      if listSyntax.is_nil l then known
-      else if listSyntax.is_cons l then
+      val seen = Susp.delay SmtReplayCanon.new_pointer_table
+      fun note theorem (known : knowledge) =
         let
-          val (h, t) = listSyntax.dest_cons l
-          val (first, rest) = Drule.CONJ_PAIR (Thm.EQ_MP
-            (Drule.ISPECL [code_point_predicate, h, t] every_cons) theorem)
+          val l = Term.rand (Thm.concl theorem)
+          val {solved, bounds, every} = known
         in
-          note_every rest
-            {solved = solved, every = every,
-             bounds = (h, from_predicate first) :: bounds}
+          if listSyntax.is_nil l then known
+          else if listSyntax.is_cons l then
+            let
+              val (h, t) = listSyntax.dest_cons l
+              val (first, rest) = Drule.CONJ_PAIR (Thm.EQ_MP
+                (at numSyntax.num [code_point_predicate, h, t] every_cons)
+                theorem)
+            in
+              note rest
+                {solved = solved, every = every,
+                 bounds = Redblackmap.insert
+                   (bounds, h, RepBound (from_predicate first))}
+            end
+          else if listSyntax.is_append l then
+            let val table = Susp.force seen in
+              case SmtPointerTable.probe table l of
+                SmtPointerTable.Bound () => known
+              | SmtPointerTable.Unbound place =>
+                  let
+                    val (a, b) = listSyntax.dest_append l
+                    val (first, rest) = Drule.CONJ_PAIR (Thm.EQ_MP
+                      (at numSyntax.num [code_point_predicate, a, b]
+                         listTheory.EVERY_APPEND) theorem)
+                    val () = SmtPointerTable.settle table place l ()
+                  in note rest (note first known) end
+            end
+          else
+            {solved = solved, bounds = bounds,
+             every = Redblackmap.insert (every, l, theorem)}
         end
-      else if listSyntax.is_append l then
-        let
-          val (a, b) = listSyntax.dest_append l
-          val (first, rest) = Drule.CONJ_PAIR (Thm.EQ_MP
-            (Drule.ISPECL [code_point_predicate, a, b]
-               listTheory.EVERY_APPEND) theorem)
-        in note_every rest (note_every first known) end
-      else
-        {solved = solved, bounds = bounds, every = (l, theorem) :: every}
-    end
+    in note theorem known end
 
   fun el_conv t =
     let val (index, _) = listSyntax.dest_el t in
@@ -498,34 +806,87 @@ struct
               Conv.THENC (Conv.RAND_CONV (rewr listTheory.TL), el_conv))) t
     end
 
+  (* |- index < LENGTH l, for [i] the value of [index], if l starts with
+     more than i elements *)
+  fun below (index, i) l =
+    let
+      val (head, tail) = listSyntax.dest_cons l
+      val element_ty = Term.type_of head
+      val length = at element_ty [head, tail] length_cons
+      val rest = listSyntax.mk_length tail
+      fun less a = Term.mk_comb (numSyntax.less_tm, a)
+    in
+      if i = Arbnum.zero then
+        let val positive = Thm.SPEC rest prim_recTheory.LESS_0 in
+          Thm.EQ_MP (Thm.AP_TERM (less index) (Thm.SYM length)) positive
+        end
+      else
+        let
+          val successor = numLib.num_CONV index
+          val previous = numSyntax.dest_suc (rhs_of successor)
+          val inner = below (previous, Arbnum.less1 i) tail
+          val step = Thm.EQ_MP
+            (Thm.SYM (Drule.SPECL [previous, rest]
+               arithmeticTheory.LESS_MONO_EQ)) inner
+        in
+          Thm.EQ_MP
+            (Thm.MK_COMB
+               (Thm.AP_TERM numSyntax.less_tm (Thm.SYM successor),
+                Thm.SYM length)) step
+        end
+    end
+
   (* |- t = t', where strings are read as lists of code points, lengths of
      lists are sums, and solved terms are replaced.  Each shared subterm is
      rewritten once. *)
   fun tidy (known : knowledge) =
     let
       val reps = SmtReplayCanon.new_pointer_table ()
+      val order = Susp.delay SmtReplayTermBridge.new_term_order
+      fun equal (left, right) =
+        if Term.is_comb left andalso Term.is_comb right then
+          Susp.force order (left, right) = EQUAL
+        else Term.aconv left right
       val lengths = SmtReplayCanon.new_pointer_table ()
-      fun memo table f t =
-        case SmtPointerTable.probe table t of
-          SmtPointerTable.Bound result => result
-        | SmtPointerTable.Unbound place =>
-            let val result = f t
-            in SmtPointerTable.settle table place t result; result end
       fun join operator (first, second) =
         Thm.MK_COMB (Thm.AP_TERM operator first, second)
       fun operator_of t = Term.rator (Term.rator t)
 
-      (* |- smtstr_rep x = list *)
+      (* Only substitute inside solved values. An operator in a value can
+         refer back to the solved term indirectly: a head expression
+         [seq_nth_i s 0], for example, needs [smtstr_rep s] to evaluate. *)
+      val substitute : (Term.term -> Thm.thm option) ref =
+        ref (fn _ => NONE)
+      val values = ref empty_table
+
+      (* |- t = value, with every solved term replaced *)
+      fun solved_value t =
+        case lookup (#solved known) t of
+          NONE => NONE
+        | SOME theorem =>
+            case lookup (!values) t of
+              SOME value => SOME value
+            | NONE =>
+                let
+                  val value =
+                    case (!substitute) (rhs_of theorem) of
+                      NONE => theorem
+                    | SOME further => Thm.TRANS theorem further
+                in
+                  values := Redblackmap.insert (!values, t, value);
+                  SOME value
+                end
+
       fun rep x = memo reps rep_of x
       and rep_of x =
         let val term = Term.mk_comb (smtstr_rep_tm, x) in
-          case lookup (#solved known) term of
+          case solved_value term of
             SOME theorem => theorem
           | NONE =>
               case args_of smtstr_concat_tm 2 x of
                 SOME [a, b] =>
                   let
-                    val step = Drule.ISPECL [a, b] smtstr_rep_concat
+                    val step = specialize [a, b] smtstr_rep_concat
                   in
                     Thm.TRANS step
                       (join (operator_of (rhs_of step)) (rep a, rep b))
@@ -552,28 +913,36 @@ struct
                 else Thm.REFL term
             | _ => Thm.REFL term
 
-      (* |- LENGTH l = sum *)
-      fun length l = memo lengths length_of l
-      and length_of l =
-        if listSyntax.is_append l then
-          let
-            val (a, b) = listSyntax.dest_append l
-            val step = Drule.ISPECL [a, b] listTheory.LENGTH_APPEND
-          in
-            Thm.TRANS step
-              (join (operator_of (rhs_of step)) (length a, length b))
-          end
-        else if listSyntax.is_cons l then
-          let
-            val (h, t) = listSyntax.dest_cons l
-            val step = Drule.ISPECL [h, t] length_cons
-          in
-            Thm.TRANS step
-              (Thm.AP_TERM (Term.rator (rhs_of step)) (length t))
-          end
-        else if listSyntax.is_nil l then
-          rewr length_nil (listSyntax.mk_length l)
-        else Thm.REFL (listSyntax.mk_length l)
+      (* |- LENGTH l = sum.  A concatenation that is too large to write out
+         as a tree stays in one piece. *)
+      fun length top =
+        let
+          val keep = opaque_for [top]
+          fun walk l = memo lengths length_of l
+          and length_of l =
+            if listSyntax.is_append l andalso not (keep l) then
+              let
+                val (a, b) = listSyntax.dest_append l
+                val element_ty = listSyntax.dest_list_type (Term.type_of l)
+                val step = at element_ty [a, b] listTheory.LENGTH_APPEND
+              in
+                Thm.TRANS step
+                  (join (operator_of (rhs_of step)) (walk a, walk b))
+              end
+            else if listSyntax.is_cons l then
+              let
+                val (h, t) = listSyntax.dest_cons l
+                val step = at (Term.type_of h) [h, t] length_cons
+              in
+                Thm.TRANS step
+                  (Thm.AP_TERM (Term.rator (rhs_of step)) (walk t))
+              end
+            else if listSyntax.is_nil l then
+              rewr length_nil (listSyntax.mk_length l)
+            else Thm.REFL (listSyntax.mk_length l)
+        in
+          walk top
+        end
 
       fun changed theorem =
         if Term.aconv (boolSyntax.lhs (Thm.concl theorem)) (rhs_of theorem)
@@ -582,7 +951,7 @@ struct
       fun string_equation (a, b) =
         let
           val step = Thm.SYM
-            (Drule.ISPECL [a, b] smtstr_rep_11)
+            (specialize [a, b] smtstr_rep_11)
           val equality = operator_of (rhs_of step)
         in Thm.TRANS step (join equality (rep a, rep b)) end
 
@@ -601,12 +970,7 @@ struct
         let
           val list = rep string
           val l = rhs_of list
-          val (elements, _) = listSyntax.dest_list l
-          val i = numSyntax.dest_numeral index
-          val _ = Arbnum.< (i, Arbnum.fromInt (List.length elements)) orelse
-            raise ERR "nth" "index out of range"
-          val in_l = Drule.EQT_ELIM (computeLib.EVAL_CONV
-            (numSyntax.mk_less (index, listSyntax.mk_length l)))
+          val in_l = below (index, numSyntax.dest_numeral index) l
           val in_range = Thm.EQ_MP
             (Thm.AP_TERM (Term.rator (Thm.concl in_l))
                (Thm.AP_TERM (Term.rator (listSyntax.mk_length l))
@@ -640,6 +1004,8 @@ struct
               SOME (computeLib.EVAL_CONV t)
             else NONE
           end
+        else if compares_with_itself equal t then
+          Lib.total (Conv.FIRST_CONV (List.map rewr comparison_refl)) t
         else
           case args_of seq_eq_tm 2 t of
             SOME [a, b] =>
@@ -662,6 +1028,9 @@ struct
           | _ =>
           if listSyntax.is_length t then
             changed (length (listSyntax.dest_length t))
+          else if listSyntax.is_el t andalso
+                  numSyntax.is_numeral (#1 (listSyntax.dest_el t)) then
+            Lib.total el_conv t
           else if numSyntax.is_numeral t then NONE
           else if intSyntax.is_Num t andalso
                   intSyntax.is_int_literal (intSyntax.dest_Num t) then
@@ -669,9 +1038,26 @@ struct
           else if wordsSyntax.is_w2n t then Lib.total word_value t
           else NONE
 
-      val rewrite = SmtReplayCanon.rewrite_shared
-        {whole = fn t => Option.map SOME (lookup (#solved known) t),
-         node = node}
+      fun literal_list t =
+        listSyntax.is_nil t orelse
+        listSyntax.is_cons t andalso
+        let val (h, rest) = listSyntax.dest_cons t
+        in is_literal_element h andalso literal_list rest end
+
+      (* Under a binder nothing is replaced once something is known: the
+         bound variable may have the name of a solved one.  A list of
+         literals has nothing to replace, and walking a long one as a
+         shared term would cost the square of its length. *)
+      fun whole t =
+        if Term.is_abs t andalso not (is_nothing known) then SOME NONE
+        else
+          case solved_value t of
+            SOME theorem => SOME (SOME theorem)
+          | NONE => if literal_list t then SOME NONE else NONE
+      val () = substitute := SmtReplayCanon.rewrite_shared
+        {whole = whole, node = fn _ => NONE}
+      val rewrite =
+        SmtReplayCanon.rewrite_shared {whole = whole, node = node}
     in
       fn t => case rewrite t of SOME theorem => theorem | NONE => Thm.REFL t
     end
@@ -682,93 +1068,187 @@ struct
         boolSyntax.is_eq t andalso
         (is_list (boolSyntax.lhs t) orelse is_string (boolSyntax.lhs t))
         orelse raise ERR "normal_conv" "not an equation between sequences"
-      val read = tidy nothing t
-      val (l, r) = boolSyntax.dest_eq (rhs_of read)
+      val (lhs, rhs) = boolSyntax.dest_eq t
+      fun normalised () =
+        let
+          val read = tidy nothing t
+          val (l, r) = boolSyntax.dest_eq (rhs_of read)
+        in
+          Thm.TRANS read (eq_normal (l, r))
+        end
     in
-      Thm.TRANS read (eq_normal (l, r))
+      if Portable.pointer_eq (lhs, rhs) then Drule.EQT_INTRO (Thm.REFL lhs)
+      else normalised ()
     end
 
   (* ------------------------------------------------------------------ *)
-  (* The search                                                          *)
+  (* The proofs                                                          *)
   (* ------------------------------------------------------------------ *)
 
-  (* The facts of a branch, whose contradiction is sought. *)
+  datatype kind = Equation | Disequation | Literal | Pending
+
+  type fact =
+    {kind : kind, theorem : Thm.thm, variables : Term.term HOLset.set}
+
+  (* The facts of a branch, whose contradiction is sought.  [facts] has the
+     newest first.  [stated] finds the theorem of an equation, disequation
+     or literal by its conclusion; a theorem that was rewritten since stays
+     there, as it still holds. *)
   type state =
     {known : knowledge,
-     equations : Thm.thm list,   (* between lists, in normal form *)
-     disequations : Thm.thm list,
-     literals : Thm.thm list,
-     disjunctions : Thm.thm list}
+     stated : (Term.term, Thm.thm) Redblackmap.dict,
+     facts : fact list}
 
-  val start : state =
-    {known = nothing, equations = [], disequations = [], literals = [],
-     disjunctions = []}
+  fun start () : state =
+    let val order = Susp.delay SmtReplayTermBridge.new_term_order in
+      {known = nothing, facts = [],
+       stated = Redblackmap.mkDict (fn pair => Susp.force order pair)}
+    end
+
+  fun stated ({stated, ...} : state) t = Redblackmap.peek (stated, t)
+
+  fun negate t =
+    if boolSyntax.is_neg t then boolSyntax.dest_neg t
+    else boolSyntax.mk_neg t
 
   (* |- F, found while facts are added *)
   exception Closed of Thm.thm
-  (* a branch that no rule takes further *)
+  (* a branch that no rule takes further, and a branch that was split as
+     often as this pass of the search allows *)
   exception Open
-
-  fun with_equation th ({known, equations, disequations, literals,
-                         disjunctions} : state) : state =
-    {known = known, equations = equations @ [th],
-     disequations = disequations, literals = literals,
-     disjunctions = disjunctions}
-
-  fun with_disequation th ({known, equations, disequations, literals,
-                            disjunctions} : state) : state =
-    {known = known, equations = equations,
-     disequations = disequations @ [th], literals = literals,
-     disjunctions = disjunctions}
-
-  fun with_literal th ({known, equations, disequations, literals,
-                        disjunctions} : state) : state =
-    {known = known, equations = equations, disequations = disequations,
-     literals = literals @ [th], disjunctions = disjunctions}
-
-  fun with_disjunctions disjunctions ({known, equations, disequations,
-                                       literals, ...} : state) : state =
-    {known = known, equations = equations, disequations = disequations,
-     literals = literals, disjunctions = disjunctions}
+  exception Cut
 
   fun contradiction negative positive =
-    Thm.MP (Thm.NOT_ELIM negative) positive
+    let
+      val target = boolSyntax.dest_neg (Thm.concl negative)
+      val source = Thm.concl positive
+      val positive =
+        if Portable.pointer_eq (source, target) then positive
+        else Thm.EQ_MP (SmtReplayTermBridge.nodewise_equality source target)
+               positive
+    in
+      Thm.MP (Thm.NOT_ELIM negative) positive
+    end
+
+  fun of_kind kind (st : state) =
+    List.foldl (fn (fact, found) =>
+      if #kind fact = kind then #theorem fact :: found else found)
+      [] (#facts st)
+
+  fun with_facts facts ({known, stated, ...} : state) : state =
+    {known = known, stated = stated, facts = facts}
 
   fun is_atom t =
     not (listSyntax.is_cons t orelse listSyntax.is_nil t orelse
          listSyntax.is_append t)
 
+  (* Decompose facts known together. A proof of one shared conjunct suffices
+     for every occurrence of it. *)
+  fun conjunctive_facts theorem =
+    let
+      val seen = Susp.delay SmtReplayCanon.new_pointer_table
+      val negated = Susp.delay SmtReplayCanon.new_pointer_table
+      fun once seen tm next otherwise =
+        let val table = Susp.force seen in
+          case SmtPointerTable.probe table tm of
+            SmtPointerTable.Bound () => otherwise ()
+          | SmtPointerTable.Unbound place =>
+              (SmtPointerTable.settle table place tm (); next ())
+        end
+      fun collect [] facts = List.rev facts
+        | collect (th :: rest) facts =
+            let
+              val tm = Thm.concl th
+              fun skip () = collect rest facts
+            in
+              if boolSyntax.is_conj tm then
+                once seen tm (fn () =>
+                  collect (Thm.CONJUNCT1 th :: Thm.CONJUNCT2 th :: rest) facts)
+                  skip
+              else if boolSyntax.is_neg tm then
+                let
+                  val body = boolSyntax.dest_neg tm
+                  fun next theorem = once negated body (fn () =>
+                    collect (Conv.CONV_RULE (rewr theorem) th :: rest) facts)
+                    skip
+                in
+                  if boolSyntax.is_imp_only body then next boolTheory.NOT_IMP
+                  else if boolSyntax.is_disj body then next not_or
+                  else if boolSyntax.is_neg body then next not_not
+                  else collect rest (th :: facts)
+                end
+              else collect rest (th :: facts)
+            end
+    in collect [theorem] [] end
+
+  fun check_complement st theorem =
+    let val c = Thm.concl theorem in
+      case stated st (negate c) of
+        NONE => ()
+      | SOME other => raise Closed
+          (if boolSyntax.is_neg c then contradiction theorem other
+           else contradiction other theorem)
+    end
+
+  fun reflexivity (left, right) =
+    if Portable.pointer_eq (left, right) then SOME (Thm.REFL left)
+    else if Term.is_comb left andalso Term.is_comb right orelse
+            Term.is_abs left andalso Term.is_abs right then
+      Lib.total (SmtReplayTermBridge.nodewise_equality left) right
+    else if Term.aconv left right then SOME (Thm.REFL left)
+    else NONE
+
   fun add (st : state) theorem =
+    (* the parts of a conjunction first: rewriting the whole of a long one
+       at every level would be quadratic *)
+    if boolSyntax.is_conj (Thm.concl theorem) then
+      add_conjuncts st theorem
+    else
     let
       val th = Thm.EQ_MP (tidy (#known st) (Thm.concl theorem)) theorem
       val c = Thm.concl th
-      fun continue rule = add st (Conv.CONV_RULE rule th)
+      val () = check_complement st th
+
+      (* Earlier checks also cover facts kept with this exact conclusion. *)
+      fun keep kind theorem =
+        let
+          val conclusion = Thm.concl theorem
+          val () =
+            if Portable.pointer_eq (c, conclusion) then ()
+            else check_complement st theorem
+          val fact = {kind = kind, theorem = theorem,
+                      variables = variables_of conclusion}
+          val stated = Redblackmap.insert (#stated st, conclusion, theorem)
+        in
+          {known = #known st, stated = stated, facts = fact :: #facts st}
+        end
     in
       if Term.aconv c boolSyntax.F then raise Closed th
       else if Term.aconv c boolSyntax.T then st
       else if boolSyntax.is_conj c then
-        add (add st (Thm.CONJUNCT1 th)) (Thm.CONJUNCT2 th)
-      else if boolSyntax.is_disj c then
-        with_disjunctions (#disjunctions st @ [th]) st
-      else if boolSyntax.is_neg c then add_negation st th
-      else if boolSyntax.is_imp_only c then
-        continue (rewr boolTheory.IMP_DISJ_THM)
-      else if boolSyntax.is_cond c then continue (rewr boolTheory.COND_EXPAND)
+        add_conjuncts st th
+      else if boolSyntax.is_neg c then add_negation st keep th
+      else if boolSyntax.is_disj c orelse boolSyntax.is_imp_only c orelse
+              boolSyntax.is_cond c then keep Pending th
       else if boolSyntax.is_eq c then
         let val (a, b) = boolSyntax.dest_eq c in
-          if Term.type_of a = Type.bool then
-            continue (rewr boolTheory.EQ_EXPAND)
-          else if is_list a then add_equation st th
+          if is_list a then add_equation st keep th
+          else if Option.isSome (reflexivity (a, b)) then st
+          else if Term.type_of a = Type.bool then keep Pending th
           else if Term.is_var a andalso not (occurs a b) then
             solve st a th
           else if Term.is_var b andalso not (occurs b a) then
             solve st b (Thm.SYM th)
-          else add_literal st th
+          else keep Literal th
         end
-      else add_literal st th
+      else keep Literal th
     end
 
-  and add_negation st th =
+  and add_conjuncts st th =
+    List.foldl (fn (fact, st) => add st fact) st (conjunctive_facts th)
+
+  (* A disequation between lists is kept in normal form. *)
+  and add_negation st keep th =
     let
       val body = boolSyntax.dest_neg (Thm.concl th)
       fun continue rule = add st (Conv.CONV_RULE rule th)
@@ -776,47 +1256,40 @@ struct
       if Term.aconv body boolSyntax.T then
         raise Closed (contradiction th boolTheory.TRUTH)
       else if Term.aconv body boolSyntax.F then st
-      else if boolSyntax.is_neg body then continue (rewr not_not)
-      else if boolSyntax.is_disj body then continue (rewr not_or)
-      else if boolSyntax.is_conj body then continue (rewr not_and)
-      else if boolSyntax.is_imp_only body then
-        continue (rewr boolTheory.NOT_IMP)
-      else if boolSyntax.is_cond body then
-        continue (Conv.RAND_CONV (rewr boolTheory.COND_EXPAND))
-      else if boolSyntax.is_eq body andalso
-              Term.type_of (boolSyntax.lhs body) = Type.bool then
-        continue (rewr HolSmtTheory.not_iff_cases)
+      else if boolSyntax.is_neg body orelse boolSyntax.is_disj body orelse
+              boolSyntax.is_imp_only body then add_conjuncts st th
+      else if boolSyntax.is_conj body then keep Pending th
       else if is_list_equation body then
         let
           val (a, b) = boolSyntax.dest_eq body
           val normal = eq_normal (a, b)
           val nf = rhs_of normal
+          fun both_cons () =
+            listSyntax.is_cons a andalso listSyntax.is_cons b
         in
           if Term.aconv nf boolSyntax.T then
             raise Closed (contradiction th
               (Thm.EQ_MP (Thm.SYM normal) boolTheory.TRUTH))
           else if Term.aconv nf boolSyntax.F then st
-          else with_disequation th st
+          else if not (Option.isSome (reflexivity (nf, body))) then
+            add st
+              (Thm.EQ_MP (Thm.AP_TERM boolSyntax.negation normal) th)
+          else if both_cons () then
+            continue (Conv.RAND_CONV (rewr listTheory.CONS_11))
+          else keep Disequation th
         end
-      else add_literal st th
+      else if boolSyntax.is_eq body then
+        let val (a, b) = boolSyntax.dest_eq body in
+          case reflexivity (a, b) of
+            SOME positive => raise Closed (contradiction th positive)
+          | NONE => if Term.type_of a = Type.bool then keep Pending th
+                    else keep Literal th
+        end
+      else if boolSyntax.is_cond body then keep Pending th
+      else keep Literal th
     end
 
-  and add_literal (st : state) th =
-    let
-      val c = Thm.concl th
-      val negated =
-        if boolSyntax.is_neg c then boolSyntax.dest_neg c
-        else boolSyntax.mk_neg c
-    in
-      case List.find (Term.aconv negated o Thm.concl) (#literals st) of
-        SOME other =>
-          raise Closed
-            (if boolSyntax.is_neg c then contradiction th other
-             else contradiction other th)
-      | NONE => with_literal th st
-    end
-
-  and add_equation st th =
+  and add_equation st keep th =
     let
       val (l, r) = boolSyntax.dest_eq (Thm.concl th)
       val normal = eq_normal (l, r)
@@ -837,7 +1310,7 @@ struct
             | (m, n) =>
                 case (List.last m, List.last n) of
                   (Element _, Element _) => add_last st reduced (m, n)
-                | _ => with_equation reduced st
+                | _ => keep Equation reduced
         end
     end
 
@@ -846,66 +1319,91 @@ struct
     let
       val (l, r) = boolSyntax.dest_eq (Thm.concl th)
       val element_ty = listSyntax.dest_list_type (Term.type_of l)
-      fun snoc (side, components) =
-        case (List.last components,
-              List.take (components, List.length components - 1)) of
-          (Element e, front) =>
-            let
-              val apart = listSyntax.mk_append
-                (list_of element_ty front,
-                 listSyntax.mk_list ([e], element_ty))
-              val keep = opaque_for [side]
-            in
-              Thm.TRANS (flatten keep side) (Thm.SYM (flatten keep apart))
-            end
-        | _ => raise ERR "add_last" "no last element"
+      fun apart (side, components) =
+        let val keep = opaque_for [side] in
+          Thm.TRANS (flatten keep side)
+            (Thm.SYM (flatten keep (snoc element_ty components)))
+        end
       val equality = Term.rator (Term.rator (Thm.concl th))
-      val apart = Thm.EQ_MP
-        (Thm.MK_COMB (Thm.AP_TERM equality (snoc (l, m)), snoc (r, n))) th
+      val both = Thm.EQ_MP
+        (Thm.MK_COMB (Thm.AP_TERM equality (apart (l, m)), apart (r, n))) th
     in
-      add st (Conv.CONV_RULE (rewr HolSmtTheory.list_snoc_11) apart)
+      add st (Conv.CONV_RULE (rewr HolSmtTheory.list_snoc_11) both)
     end
 
-  (* [th] is |- v = e with v not in e: replace v everywhere. *)
+  (* [th] is |- v = e with v not in e: replace v.  The facts that mention
+     the variables of v are read again. *)
   and solve (st : state) v th =
     let
       val {solved, bounds, every} = #known st
-      val known = {solved = solved, bounds = bounds, every = every}
       val known =
-        case every_of known v of
+        {solved = Redblackmap.insert (solved, v, th), bounds = bounds,
+         every = every}
+      val known =
+        case every_of (#known st) v of
           SOME theorem =>
             note_every
               (Thm.EQ_MP (Thm.AP_TERM (Term.rator (Thm.concl theorem)) th)
                  theorem) known
         | NONE => known
-      val replace = tidy {solved = [(v, th)], bounds = #bounds known,
-                          every = #every known}
-      val solved =
-        (v, th) ::
-        List.map (fn (u, uth) =>
-                    (u, Thm.TRANS uth (replace (rhs_of uth))))
-          (#solved known)
-      val empty : state =
-        {known = {solved = solved, bounds = #bounds known,
-                  every = #every known},
-         equations = [], disequations = [], literals = [],
-         disjunctions = []}
+      val variables = variables_of v
+      fun affected (fact : fact) =
+        HOLset.isEmpty variables orelse
+        Option.isSome
+          (HOLset.find (fn x => HOLset.member (#variables fact, x))
+             variables)
+      val (again, others) = List.partition affected (#facts st)
     in
-      List.foldl (fn (fact, st) => add st fact) empty
-        (#equations st @ #disequations st @ #literals st @
-         #disjunctions st)
+      List.foldr (fn (fact, st) => add st (#theorem fact))
+        {known = known, stated = #stated st, facts = others} again
     end
 
-  fun extend st fact continue =
-    continue (add st fact) handle Closed theorem => theorem
+  fun extend ({known, stated, facts} : state) fact continue =
+    let
+      val incoming = conjunctive_facts fact
+      val known = List.foldl note_bound known incoming
+      val st = {known = known, stated = stated, facts = facts}
+    in
+      continue (List.foldl (fn (th, st) => add st th) st incoming)
+    end handle Closed theorem => theorem
+
+  fun uses assumption theorem =
+    List.exists (Term.aconv assumption) (Thm.hyp theorem)
+
+  (* Runs [continue] on the witness of an existential theorem. *)
+  fun choose existential continue =
+    let
+      val (v, body) = boolSyntax.dest_exists (Thm.concl existential)
+      val witness = Term.genvar (Term.type_of v)
+      val assumption = Term.subst [v |-> witness] body
+      val theorem = continue (Thm.ASSUME assumption)
+    in
+      if uses assumption theorem then
+        Thm.CHOOSE (witness, existential) theorem
+      else theorem
+    end
+
+  (* The second case is left out if the first proof does not need its own. *)
+  fun cases disjunction first second =
+    let
+      val (p, q) = boolSyntax.dest_disj (Thm.concl disjunction)
+      val left = first (Thm.ASSUME p)
+    in
+      if uses p left then
+        Thm.DISJ_CASES disjunction left (second (Thm.ASSUME q))
+      else left
+    end
+
+  fun components_of th =
+    let val (l, r) = sides th in (components l, components r) end
+
+  (* ---- Questions to arithmetic ------------------------------------- *)
 
   fun has_number t =
     SmtResource.exists_dag (Library.is_number_type o Term.type_of) t
 
-  fun sides th = boolSyntax.dest_eq (Thm.concl th)
-
   (* |- LENGTH a = LENGTH b, as sums *)
-  fun lengths_of st th =
+  fun lengths_of (st : state) th =
     let
       val (l, _) = sides th
       val length = Term.rator (listSyntax.mk_length l)
@@ -930,90 +1428,386 @@ struct
       else NONE
     end
 
-  (* |- goal, from the facts about numbers and lengths.  [refused] holds the
-     questions that arithmetic declined before. *)
-  fun arithmetic refused (st : state) goal =
+  (* The groups of [items] that share variables, directly or through other
+     items. *)
+  fun connected (variables : 'a -> Term.term HOLset.set) (items : 'a list) =
     let
-      val numeric =
-        List.filter (has_number o Thm.concl) (#literals st)
-      val nonzero = List.mapPartial nonzero_length (#disequations st)
-      fun has_element th =
-        let
-          val (l, r) = sides th
-          fun element (Element _) = true
-            | element (Segment _) = false
-        in
-          List.exists element (components l) orelse
-          List.exists element (components r)
-        end
+      val items = Vector.fromList items
+      val seen = Array.array (Vector.length items, false)
+      val holders =
+        Vector.foldli (fn (i, item, map) =>
+          HOLset.foldl (fn (v, map) =>
+            Redblackmap.update (map, v, fn found =>
+              i :: Option.getOpt (found, []))) map (variables item))
+          (Redblackmap.mkDict Term.compare) items
+      fun visit ([], _, group) = List.rev group
+        | visit (i :: rest, map, group) =
+            if Array.sub (seen, i) then visit (rest, map, group)
+            else
+              let
+                val item = Vector.sub (items, i)
+                val () = Array.update (seen, i, true)
+                val (rest, map) =
+                  HOLset.foldl (fn (v, (rest, map)) =>
+                    case Redblackmap.peek (map, v) of
+                      NONE => (rest, map)
+                    | SOME others =>
+                        (others @ rest, #1 (Redblackmap.remove (map, v))))
+                    (rest, map) (variables item)
+              in visit (rest, map, item :: group) end
     in
-      if Term.aconv goal boolSyntax.F andalso null numeric andalso
-         null nonzero andalso not (List.exists has_element (#equations st))
-      then NONE
-      else
-        let
-          val lengths = List.map (lengths_of st) (#equations st)
-          val about = goal :: List.map Thm.concl (lengths @ numeric)
-          val bounds =
-            List.mapPartial (fn (e, theorem) =>
-              if List.exists (occurs e) about then SOME theorem
-              else NONE) (#bounds (#known st))
-          val facts = lengths @ nonzero @ numeric @ bounds
-          val terms = goal :: List.map Thm.concl facts
-          val found =
-            List.foldl (fn (t, found) =>
-              HOLset.addList (found,
-                HolKernel.find_terms listSyntax.is_length t))
-              Term.empty_tmset terms
-          val names =
-            List.map (fn t => (t, Term.genvar numSyntax.num))
-              (HOLset.listItems found)
-          val abstract =
-            Term.subst (List.map (fn (t, v) => t |-> v) names)
-          val question = boolSyntax.list_mk_imp
-            (List.map (abstract o Thm.concl) facts, abstract goal)
-        in
-          if List.exists (Term.aconv
-               (boolSyntax.list_mk_imp (List.map Thm.concl facts, goal)))
-               (!refused)
-          then NONE
-          else
-            let
-              val answer = SmtArithProve.prove question
-              val instance = Thm.INST
-                (List.map (fn (t, v) => v |-> t) names) answer
-            in
-              SOME (List.foldl (fn (fact, th) => Thm.MP th fact)
-                      instance facts)
-            end
-            handle Feedback.HOL_ERR _ =>
-              (refused :=
-                 boolSyntax.list_mk_imp (List.map Thm.concl facts, goal)
-                 :: !refused;
-               NONE)
-        end
+      List.rev (Vector.foldli (fn (i, _, groups) =>
+        if Array.sub (seen, i) then groups
+        else visit ([i], holders, []) :: groups) [] items)
     end
 
-  (* A normalized disequation that is one of the equations. *)
-  fun disagreement (st : state) =
-    Lib.get_first (fn th =>
-      let
-        val (a, b) =
-          boolSyntax.dest_eq (boolSyntax.dest_neg (Thm.concl th))
-        val normal = eq_normal (a, b)
-        val nf = rhs_of normal
-      in
-        Option.map (fn same =>
-          contradiction th (Thm.EQ_MP (Thm.SYM normal) same))
-          (List.find (Term.aconv nf o Thm.concl) (#equations st))
-      end) (#disequations st)
+  (* Equal element counts give an all-zero solution. A side whose segments
+     occur only there can meet any other side with at least as many elements. *)
+  fun balanced equations =
+    let
+      fun segments side =
+        List.mapPartial (fn Segment s => SOME s | Element _ => NONE) side
+      fun elements side = List.length side - List.length (segments side)
+      fun count ((l, r), map) =
+        List.foldl (fn (s, map) =>
+          Redblackmap.update (map, s, fn n => Option.getOpt (n, 0) + 1))
+          map (segments l @ segments r)
+      fun round equations =
+        (* Equal offsets leave zero as a common length for every segment. *)
+        if List.all (fn (l, r) => elements l = elements r) equations then true
+        else
+          let
+            val occurrences =
+              List.foldl count (Redblackmap.mkDict Term.compare) equations
+            fun own s = Redblackmap.peek (occurrences, s) = SOME 1
+            fun meets (side, other) =
+              not (null (segments side)) andalso
+              List.all own (segments side) andalso
+              elements side <= elements other
+            val rest =
+              List.filter (fn (l, r) => not (meets (l, r) orelse meets (r, l)))
+                equations
+          in
+            List.length rest < List.length equations andalso round rest
+          end
+    in
+      round equations
+    end
 
-  (* |- LENGTH a = n for a segment a of an equation or disequation *)
+  (* A fact that arithmetic can read.  An [anchor] says something by itself
+     about a length or a number. *)
+  type numeric_fact =
+    {variables : Term.term HOLset.set, anchor : bool,
+     equation : (component list * component list) option,
+     provide : unit -> Thm.thm}
+
+  fun numeric_facts (st : state) =
+    List.mapPartial (fn {kind, theorem, variables} : fact =>
+      let
+        fun fact anchor equation provide =
+          SOME {variables = variables, anchor = anchor,
+                equation = equation, provide = provide} :
+          numeric_fact option
+      in
+        case kind of
+          Equation =>
+            fact false (SOME (components_of theorem))
+              (fn () => lengths_of st theorem)
+        | Disequation =>
+            Option.mapPartial (fn nonzero => fact true NONE (fn () => nonzero))
+              (nonzero_length theorem)
+        | Literal =>
+            if has_number (Thm.concl theorem) then
+              fact true NONE (fn () => theorem)
+            else NONE
+        | Pending => NONE
+      end) (List.rev (#facts st))
+
+  (* |- goal, from [facts] and the bounds of the elements that they
+     mention.  [refused] holds the questions that arithmetic declined. *)
+  fun ask refused (st : state) (facts : numeric_fact list) goal =
+    let
+      val variables =
+        List.foldl (fn (fact, found) =>
+          HOLset.union (found, #variables fact)) (variables_of goal) facts
+      val bounds =
+        (* Explicit bounds are already among the numeric premises. *)
+        Redblackmap.foldl (fn (e, bound, found) =>
+          case bound of
+            AssumedBound _ => found
+          | RepBound theorem =>
+              let val mentioned = variables_of e in
+                if not (HOLset.isEmpty mentioned) andalso
+                   HOLset.isSubset (mentioned, variables)
+                then theorem :: found else found
+              end) [] (#bounds (#known st))
+      val facts = List.map (fn fact => #provide fact ()) facts @ bounds
+      val asked =
+        boolSyntax.list_mk_imp (List.map Thm.concl facts, goal)
+    in
+      if HOLset.member (!refused, asked) then NONE
+      else
+        let
+          val instance = prove_lengths asked
+        in
+          SOME (List.foldl (fn (fact, th) => Thm.MP th fact) instance facts)
+        end
+        handle Feedback.HOL_ERR _ =>
+          (refused := HOLset.add (!refused, asked); NONE)
+    end
+
+  (* The facts that arithmetic can read, in groups that share variables, with
+     the variables of each group.  Computed once for a state, when first
+     asked for. *)
+  type numeric_groups =
+    (Term.term HOLset.set * numeric_fact list) list Susp.susp
+
+  fun numeric_groups (st : state) : numeric_groups =
+    Susp.delay (fn () =>
+      List.map (fn facts : numeric_fact list =>
+        (List.foldl (fn (fact, found) =>
+           HOLset.union (found, #variables fact)) Term.empty_varset facts,
+         facts))
+        (connected #variables (numeric_facts st)))
+
+  (* |- F, from the lengths and numbers of one group.  A group of equations
+     alone whose lengths plainly have a solution is not asked about. *)
+  fun refutation refused (st : state) (groups : numeric_groups) =
+    Lib.get_first (fn (_, facts : numeric_fact list) =>
+      if List.exists #anchor facts orelse
+         not (balanced (List.mapPartial #equation facts))
+      then ask refused st facts boolSyntax.F
+      else NONE)
+      (Susp.force groups)
+
+  (* |- goal, from the facts connected with its variables, if one of them
+     says something about a length or a number. *)
+  fun implied refused (st : state) (groups : numeric_groups) goal =
+    let
+      val variables = variables_of goal
+      fun shares (mentioned, _) =
+        Option.isSome
+          (HOLset.find (fn x => HOLset.member (mentioned, x)) variables)
+      val facts =
+        List.concat (List.map #2 (List.filter shares (Susp.force groups)))
+    in
+      if List.exists #anchor facts then ask refused st facts goal else NONE
+    end
+
+  (* ---- Cuts -------------------------------------------------------- *)
+
+  (* |- side = first ++ rest, for the first component of a side *)
+  fun apart_head side =
+    let val element_ty = listSyntax.dest_list_type (Term.type_of side) in
+      if listSyntax.is_cons side then
+        let val (head, rest) = listSyntax.dest_cons side in
+          at element_ty [head, rest] rich_listTheory.CONS_APPEND
+        end
+      else if listSyntax.is_append side then Thm.REFL side
+      else Thm.SYM (at element_ty [side] listTheory.APPEND_NIL)
+    end
+
+  (* |- l = r with the first components of l and r apart *)
+  fun apart_heads th =
+    let
+      val (l, r) = sides th
+      val equality = Term.rator (Term.rator (Thm.concl th))
+    in
+      Thm.EQ_MP
+        (Thm.MK_COMB (Thm.AP_TERM equality (apart_head l), apart_head r)) th
+    end
+
+  (* Two leading components of provably equal length are equal, and so are
+     the rests. *)
+  fun cut_of refused (st : state) groups th =
+    let
+      val (left, right) = sides th
+      val element_ty = listSyntax.dest_list_type (Term.type_of left)
+      fun leading t =
+        if listSyntax.is_cons t then
+          listSyntax.mk_list ([#1 (listSyntax.dest_cons t)], element_ty)
+        else if listSyntax.is_append t then #1 (listSyntax.dest_append t)
+        else t
+      val same = boolSyntax.mk_eq
+        (listSyntax.mk_length (leading left),
+         listSyntax.mk_length (leading right))
+      val read = tidy (#known st) same
+      val goal = rhs_of read
+      val equal =
+        if Term.aconv goal boolSyntax.T then SOME boolTheory.TRUTH
+        else if Term.aconv goal boolSyntax.F then NONE
+        else implied refused st groups goal
+    in
+      Option.map (fn equal =>
+        let
+          val apart = apart_heads th
+          val (l, r) = sides apart
+          val (x, rest_x) = listSyntax.dest_append l
+          val (y, rest_y) = listSyntax.dest_append r
+        in
+          Thm.EQ_MP
+            (Thm.MP (at element_ty [x, rest_x, y, rest_y] append_11_length)
+              (Thm.EQ_MP (Thm.SYM read) equal)) apart
+        end) equal
+    end
+
+  (* |- F or a split, for an equation whose sides have the same segments:
+     an element of one side left over equals one left over on the other.
+     [continue] takes the branches. *)
+  fun match_elements (st : state) continue th =
+    let
+      val (m, n) = components_of th
+    in
+      case leftover (m, n) of
+        SOME (e :: _, others as _ :: _) =>
+          let
+            val element_ty = Term.type_of e
+            fun differs r =
+              case literal_equality (e, r) of
+                SOME equality => Term.aconv (rhs_of equality) boolSyntax.F
+              | NONE => false
+            (* [others] is sorted *)
+            fun unique (a :: (rest as b :: _)) =
+                  if Term.aconv a b then unique rest else a :: unique rest
+              | unique short = short
+            val candidates = List.filter (not o differs) (unique others)
+            fun solvable (a, b) =
+              not (is_literal_element a) andalso not (occurs a b)
+            fun progress r = solvable (e, r) orelse solvable (r, e)
+          in
+            if not (List.all progress candidates) then NONE
+            else
+              let
+                val (l, r) = sides th
+                val equality = Term.rator (Term.rator (Thm.concl th))
+                val keep = opaque_for [l, r]
+                val flat = Thm.EQ_MP
+                  (Thm.MK_COMB
+                     (Thm.AP_TERM equality (flatten keep l), flatten keep r))
+                  th
+                (* the disjunction of e = r for the candidates r, or F *)
+                val refuted =
+                  by_count element_ty candidates e (m, n) flat
+                val choice =
+                  if null candidates then refuted
+                  else
+                    let
+                      val goal = boolSyntax.list_mk_disj
+                        (List.map (fn r => boolSyntax.mk_eq (e, r))
+                           candidates)
+                      (* |- ~d for each disjunct d of the goal *)
+                      fun parts th =
+                        if boolSyntax.is_disj
+                             (boolSyntax.dest_neg (Thm.concl th))
+                        then
+                          let
+                            val (p, q) = Drule.CONJ_PAIR
+                              (Conv.CONV_RULE (rewr not_or) th)
+                          in parts p @ parts q end
+                        else [th]
+                      val differ =
+                        parts (Thm.ASSUME (boolSyntax.mk_neg goal))
+                    in
+                      Thm.CCONTR goal
+                        (List.foldl (fn (different, theorem) =>
+                           Drule.PROVE_HYP different theorem)
+                           refuted differ)
+                    end
+                (* |- e = r *)
+                fun equate th =
+                  let
+                    val (a, b) = sides th
+                    val (v, th) =
+                      if solvable (a, b) andalso
+                         (Term.is_var a orelse not (Term.is_var b))
+                      then (a, th)
+                      else if solvable (b, a) then (b, Thm.SYM th)
+                      else (a, th)
+                  in
+                    continue (solve st v th) handle Closed theorem => theorem
+                  end
+                fun split choice =
+                  if boolSyntax.is_disj (Thm.concl choice) then
+                    cases choice equate split
+                  else equate choice
+              in
+                SOME (if null candidates then choice else split choice)
+              end
+          end
+      | _ => NONE
+    end
+
+  (* ---- Known lengths ----------------------------------------------- *)
+
+  (* The segments that an element access reaches, with the position of the
+     element within the segment. *)
+  fun accesses (st : state) =
+    let
+      val found = ref []
+      fun reach (Element _ :: rest, i) =
+            if i = Arbnum.zero then ()
+            else reach (rest, Arbnum.less1 i)
+        | reach (Segment x :: _, i) = found := (x, i) :: !found
+        | reach ([], _) = ()
+      fun note (list, index) =
+        if numSyntax.is_numeral index then
+          reach (components (rhs_of (flatten (opaque_for [list]) list)),
+                 numSyntax.dest_numeral index)
+        else ()
+      fun visit t =
+        if listSyntax.is_el t then
+          let val (index, list) = listSyntax.dest_el t
+          in note (list, index) end
+        else
+          case args_of seq_nth_i_tm 2 t of
+            SOME [string, index] =>
+              note
+                (rhs_of (tidy (#known st)
+                   (Term.mk_comb (smtstr_rep_tm, string))), index)
+          | _ => ()
+    in
+      List.app (fn fact : fact =>
+        SmtResource.app_dag visit (Thm.concl (#theorem fact))) (#facts st);
+      !found
+    end
+
+  (* The segments that stand against an element at an end of a
+     disequation. *)
+  fun against_elements (st : state) =
+    let
+      fun ends ([], _) = []
+        | ends (_, []) = []
+        | ends (Element _ :: _, Segment x :: _) = [x]
+        | ends (Segment x :: _, Element _ :: _) = [x]
+        | ends _ = []
+    in
+      List.concat (List.map (fn th =>
+        let
+          val (a, b) =
+            boolSyntax.dest_eq (boolSyntax.dest_neg (Thm.concl th))
+          val (m, n) = (components a, components b)
+        in ends (m, n) @ ends (List.rev m, List.rev n) end)
+        (of_kind Disequation st))
+    end
+
+  (* |- LENGTH a = n for a segment a that is empty, or whose elements an
+     access or a disequation needs *)
   fun known_length (st : state) =
     let
-      fun used a =
-        List.exists (occurs a o Thm.concl)
-          (#equations st @ #disequations st)
+      val needed = ref NONE
+      fun wanted () =
+        case !needed of
+          SOME found => found
+        | NONE =>
+            let val found = (accesses st, against_elements st)
+            in needed := SOME found; found end
+      fun used (a, n) =
+        n = Arbnum.zero orelse
+        let val (reached, against) = wanted () in
+          List.exists (fn (x, i) =>
+            Arbnum.< (i, n) andalso Term.aconv x a) reached orelse
+          List.exists (Term.aconv a) against
+        end
       fun read th =
         let val (l, r) = sides th in
           if intSyntax.is_injected l andalso intSyntax.is_injected r then
@@ -1024,118 +1818,262 @@ struct
               val a = listSyntax.dest_length l
               val n = numSyntax.dest_numeral r
             in
-              if is_atom a andalso used a andalso
-                 Arbnum.<= (n, Arbnum.fromInt 1000)
-              then SOME (a, n, th)
-              else NONE
+              if is_atom a andalso used (a, n) then SOME (a, n, th) else NONE
             end
         end
     in
       Lib.get_first (fn th => read th handle Feedback.HOL_ERR _ => NONE)
-        (#literals st)
+        (of_kind Literal st)
     end
 
-  (* Runs [continue] on the witness of an existential theorem. *)
-  fun choose existential continue =
+  (* |- LENGTH a = 0 for a segment a of a disequation whose length the
+     facts leave no choice *)
+  fun empty_segment refused (st : state) groups =
     let
-      val (v, body) = boolSyntax.dest_exists (Thm.concl existential)
-      val witness = Term.genvar (Term.type_of v)
-      val assumed = Thm.ASSUME (Term.subst [v |-> witness] body)
+      fun segments th =
+        let
+          val (a, b) =
+            boolSyntax.dest_eq (boolSyntax.dest_neg (Thm.concl th))
+        in
+          if is_list a then
+            List.mapPartial (fn Segment s => SOME s | Element _ => NONE)
+              (components a @ components b)
+          else []
+        end
+      fun empty a =
+        let
+          val length = listSyntax.mk_length a
+          val read = tidy (#known st)
+            (boolSyntax.mk_eq (length, numSyntax.zero_tm))
+        in
+          if not (is_atom a) then NONE
+          else
+            Option.map (fn zero => (a, Thm.EQ_MP (Thm.SYM read) zero))
+              (implied refused st groups (rhs_of read))
+        end
     in
-      Thm.CHOOSE (witness, existential) (continue assumed)
+      Lib.get_first empty
+        (List.concat (List.map segments (of_kind Disequation st)))
     end
 
-  fun cases disjunction first second =
-    let val (p, q) = boolSyntax.dest_disj (Thm.concl disjunction) in
-      Thm.DISJ_CASES disjunction (first (Thm.ASSUME p))
-        (second (Thm.ASSUME q))
-    end
+  (* ---- Splits ------------------------------------------------------ *)
 
-  (* The sides of the equations as components, with the unknowns that are
-     not [original] named by occurrence.  A segment is named only if it is
-     itself an unknown, so no shared concatenation is walked. *)
-  fun shape_of original equations =
+  (* The equations of groups of connected facts that can lead to a
+     contradiction: one with a disequation, a literal, or two elements to
+     compare. *)
+  fun splittable (st : state) =
     let
+      val facts =
+        List.filter (fn fact : fact => #kind fact <> Pending)
+          (List.rev (#facts st))
+      fun elements th =
+        let val (m, n) = components_of th in
+          List.length
+            (List.filter (fn Element _ => true | Segment _ => false) (m @ n))
+        end
+      fun candidates group =
+        let
+          val equations =
+            List.mapPartial (fn fact : fact =>
+              if #kind fact = Equation then SOME (#theorem fact) else NONE)
+              group
+        in
+          if List.length equations < List.length group orelse
+             List.foldl (fn (th, n) => n + elements th) 0 equations >= 2
+          then equations
+          else []
+        end
+    in
+      List.concat (List.map candidates (connected #variables facts))
+    end
+
+  (* The sides of the equations as components, and the literals about
+     numbers, with the unknowns that are not [original] named by
+     occurrence.  A segment is named only if it is itself an unknown, so no
+     shared concatenation is walked. *)
+  fun shape_of original equations literals =
+    let
+      fun new (unknowns, t) =
+        Term.mk_var
+          ("%" ^ Int.toString (Redblackmap.numItems unknowns), Term.type_of t)
       fun name (t, (unknowns, named)) =
         if not (Term.is_var t) orelse HOLset.member (original, t) then
           (unknowns, t :: named)
         else
-          case List.find (Term.aconv t o #1) unknowns of
-            SOME (_, known) => (unknowns, known :: named)
+          case Redblackmap.peek (unknowns, t) of
+            SOME known => (unknowns, known :: named)
           | NONE =>
-              let
-                val fresh = Term.mk_var
-                  ("%" ^ Int.toString (List.length unknowns), Term.type_of t)
-              in ((t, fresh) :: unknowns, fresh :: named) end
+              let val fresh = new (unknowns, t)
+              in (Redblackmap.insert (unknowns, t, fresh), fresh :: named) end
       fun name_all (side, (unknowns, sides)) =
         let val (unknowns, named) = List.foldl name (unknowns, []) side
         in (unknowns, List.rev named :: sides) end
-      fun names sides = List.rev (#2 (List.foldl name_all ([], []) sides))
+      fun names sides =
+        List.foldl name_all (Redblackmap.mkDict Term.compare, []) sides
       fun term (Element e) = e
         | term (Segment segment) = segment
       fun sides_of th =
-        let val (l, r) = boolSyntax.dest_eq (Thm.concl th)
-        in [List.map term (components l), List.map term (components r)] end
+        let val (m, n) = components_of th
+        in [List.map term m, List.map term n] end
       val compare = List.collate (List.collate Term.compare)
       val sorted =
         List.map #2
           (Listsort.sort (fn ((a, _), (b, _)) => compare (a, b))
              (List.map (fn th =>
-                let val sides = sides_of th in (names sides, sides) end)
+                let val sides = sides_of th
+                in (List.rev (#2 (names sides)), sides) end)
                 equations))
+      val (unknowns, named) = names (List.concat sorted)
+      val numbers = List.map Thm.concl literals
+      (* the unknowns that only literals have *)
+      val unknowns =
+        List.foldl (fn (literal, unknowns) =>
+          List.foldl (fn (v, unknowns) =>
+              if Term.is_var v andalso not (HOLset.member (original, v))
+              then #1 (name (v, (unknowns, [])))
+              else unknowns)
+            unknowns (HOLset.listItems (variables_of literal)))
+          unknowns (Listsort.sort Term.compare numbers)
+      val renamed = SmtReplayCanon.new_pointer_table ()
+      fun rename t = memo renamed rename_node t
+      and rename_node t =
+        if Term.is_comb t then
+          Term.mk_comb (rename (Term.rator t), rename (Term.rand t))
+        else if Term.is_var t then Option.getOpt (lookup unknowns t, t)
+        else t
     in
-      names (List.concat sorted)
+      (List.rev named, Listsort.sort Term.compare (List.map rename numbers))
     end
 
-  fun same_shape (a, b) =
-    ListPair.allEq (ListPair.allEq (fn (t, u) => Term.aconv t u)) (a, b)
+  fun same_shape ((sides, numbers), (sides', numbers')) =
+    ListPair.allEq (ListPair.allEq (fn (t, u) => Term.aconv t u))
+      (sides, sides') andalso
+    ListPair.allEq (fn (t, u) => Term.aconv t u) (numbers, numbers')
 
   fun size_of equations =
     List.foldl (fn (th, n) =>
-      let val (l, r) = sides th
-      in n + List.length (components l) + List.length (components r) end)
+      let val (m, k) = components_of th
+      in n + List.length m + List.length k end)
       0 equations
 
   type history =
     {original : Term.term HOLset.set,  (* the variables of the goal *)
-     refused : Term.term list ref,     (* what arithmetic declined *)
-     split_before : Term.term list list list, (* shapes split here *)
-     bound : int option}               (* the size first split *)
+     refused : Term.term HOLset.set ref, (* what arithmetic declined *)
+     split_before : (Term.term list list * Term.term list) list,
+     depth : int,                      (* splits on this branch *)
+     (* How often a branch may be split: [factor] times the size of the
+        system first split, set there. *)
+     factor : int,
+     limit : int option}
 
-  (* A concatenation that [opaque_for] kept whole.  The lengths and splits
-     of the search would write it out as a tree. *)
+  (* Prefer the equations whose sides are already flat. *)
   fun has_shared_segment th =
     let
-      val (l, r) = sides th
+      val (m, n) = components_of th
       fun shared (Segment t) = listSyntax.is_append t
         | shared (Element _) = false
     in
-      List.exists shared (components l) orelse
-      List.exists shared (components r)
+      List.exists shared m orelse List.exists shared n
     end
 
-  fun search (history as {refused, ...} : history) (st : state) =
+  (* The first Boolean case to consider and the state without it. *)
+  fun take_pending (st : state) =
     let
-      val again = search history
+      fun split (passed, (fact : fact) :: ahead) =
+            if #kind fact = Pending then
+              SOME (#theorem fact,
+                    with_facts (List.rev (List.revAppend (passed, ahead))) st)
+            else split (fact :: passed, ahead)
+        | split (_, []) = NONE
     in
-      case disagreement st of
+      split ([], List.rev (#facts st))
+    end
+
+  (* An equivalence can follow just by normalizing the sequence equations
+     on its sides, without considering any of the Boolean cases. *)
+  fun boolean_contradiction negative =
+    let
+      fun boolean_equation t =
+        boolSyntax.is_eq t andalso Term.type_of (boolSyntax.lhs t) = Type.bool
+      fun whole t =
+        if is_list_equation t then
+          SOME (SOME (eq_normal (boolSyntax.dest_eq t)))
+        else if boolean_equation t orelse boolSyntax.is_imp_only t orelse
+                boolSyntax.is_neg t orelse boolSyntax.is_conj t orelse
+                boolSyntax.is_disj t orelse boolSyntax.is_cond t then NONE
+        else SOME NONE
+      fun node t =
+        if boolSyntax.is_imp_only t then SOME (rewr boolTheory.IMP_DISJ_THM t)
+        else NONE
+    in
+      case Lib.total boolSyntax.dest_neg (Thm.concl negative) of
+        NONE => NONE
+      | SOME t =>
+          if boolean_equation t then
+            case SmtReplayCanon.rewrite_shared {whole = whole, node = node} t of
+              SOME normal =>
+                Option.map
+                  (fn same => contradiction negative
+                    (Thm.EQ_MP (Thm.SYM normal) same))
+                  (reflexivity (boolSyntax.dest_eq (rhs_of normal)))
+            | NONE => NONE
+          else NONE
+    end
+
+  (* The refutation of the facts of [st].  Without [history] the branch ends
+     where only case splits or matching elements are left, so it ends by
+     itself. *)
+  fun refute_state (refused, history : history option) (st : state) =
+    let
+      val again = refute_state (refused, history)
+      val groups = numeric_groups st
+    in
+      case refutation refused st groups of
         SOME theorem => theorem
       | NONE =>
-      if List.exists has_shared_segment (#equations st) then raise Open
-      else
-      case arithmetic refused st boolSyntax.F of
-        SOME theorem => theorem
+      case Lib.get_first (cut_of refused st groups) (of_kind Equation st) of
+        SOME cut => extend st cut again
       | NONE =>
-      case #disjunctions st of
-        disjunction :: rest =>
-          let val without = with_disjunctions rest st in
-            cases disjunction
-              (fn p => extend without p again)
-              (fn q => extend without q again)
-          end
-      | [] =>
       case known_length st of
         SOME found => split_length again st found
+      | NONE =>
+      case history of
+        NONE =>
+          (case Lib.get_first boolean_contradiction (of_kind Pending st) of
+             SOME theorem => theorem
+           | NONE => raise Open)
+      | SOME history =>
+          case take_pending st of
+            SOME (pending, without) => branch again without pending
+          | NONE => search history st
+    end
+
+  and branch again st th =
+    let
+      val c = Thm.concl th
+      fun rewrite rule = extend st (Conv.CONV_RULE rule th) again
+    in
+      if boolSyntax.is_disj c then
+        cases th (fn p => extend st p again) (fn q => extend st q again)
+      else if boolSyntax.is_eq c then rewrite (rewr boolTheory.EQ_EXPAND)
+      else if boolSyntax.is_imp_only c then rewrite (rewr boolTheory.IMP_DISJ_THM)
+      else if boolSyntax.is_cond c then rewrite (rewr boolTheory.COND_EXPAND)
+      else
+        let val body = boolSyntax.dest_neg c in
+          if boolSyntax.is_eq body then rewrite (rewr HolSmtTheory.not_iff_cases)
+          else if boolSyntax.is_conj body then rewrite (rewr not_and)
+          else rewrite (Conv.RAND_CONV (rewr boolTheory.COND_EXPAND))
+        end
+    end
+
+  and search (history as {refused, ...} : history) (st : state) =
+    let
+      val equations = of_kind Equation st
+    in
+      case Lib.get_first
+             (match_elements st (refute_state (refused, SOME history)))
+             (List.filter (not o has_shared_segment) equations) of
+        SOME theorem => theorem
       | NONE => split history st
     end
 
@@ -1156,33 +2094,49 @@ struct
               extend st (Thm.CONJUNCT1 both) again)))
       end
 
-  and split ({original, refused, split_before, bound} : history)
-        (st : state) =
+  and split ({original, refused, split_before, depth, factor, limit}
+               : history) (st : state) =
     let
-      val equations = #equations st
-      val _ = not (null equations) orelse raise Open
-      val size = size_of equations
-      val bound = Option.getOpt (bound, size)
-      val _ = size <= bound orelse raise Open
-      val shape = shape_of original equations
+      val (flat, shared) = List.partition (not o has_shared_segment)
+        (splittable st)
+      val equations = flat @ shared
+    in
+      if null equations then
+        (* nothing to split: a disequation may speak of segments that the
+           lengths leave empty *)
+        case empty_segment refused st (numeric_groups st) of
+          NONE => raise Open
+        | SOME (a, zero) =>
+            extend st
+              (Thm.EQ_MP (Drule.ISPEC a listTheory.LENGTH_NIL) zero)
+              (refute_state (refused, SOME
+                 {original = original, refused = refused,
+                  split_before = split_before, depth = depth,
+                  factor = factor, limit = limit}))
+      else
+    let
+      val limit = Option.getOpt (limit, factor * size_of equations)
+      val _ = depth < limit orelse raise Cut
+      val shape =
+        shape_of original (of_kind Equation st)
+          (List.filter (has_number o Thm.concl) (of_kind Literal st))
       val _ =
         not (List.exists (fn other => same_shape (shape, other)) split_before)
         orelse raise Open
-      val again = search
+      val again = refute_state (refused, SOME
         {original = original, refused = refused,
-         split_before = shape :: split_before, bound = SOME bound}
-      fun heads th =
-        let val (l, r) = sides th
-        in (List.hd (components l), List.hd (components r)) end
+         split_before = shape :: split_before, depth = depth + 1,
+         factor = factor, limit = SOME limit})
       fun element_head th =
-        case heads th of
-          (Element _, Segment x) => SOME x
-        | (Segment x, Element _) => SOME x
+        case components_of th of
+          (Element _ :: _, Segment x :: _) => SOME x
+        | (Segment x :: _, Element _ :: _) => SOME x
         | _ => NONE
     in
       case Lib.get_first element_head equations of
         SOME x => split_first again st x
-      | NONE => split_segments (refused, again) st (List.hd equations)
+      | NONE => split_segments again st (List.hd equations)
+    end
     end
 
   (* x = [] \/ x = h :: t *)
@@ -1193,41 +2147,23 @@ struct
          choose cons (fn inner =>
            choose inner (fn parts => extend st parts again)))
 
-  (* x ++ X = y ++ Y: by the lengths of x and y *)
-  and split_segments (refused, again) st th =
+  (* x ++ X = y ++ Y: one of x and y is a prefix of the other *)
+  and split_segments again st th =
     let
-      val (l, r) = sides th
-      val keep = opaque_for [l, r]
-      val equality = Term.rator (Term.rator (Thm.concl th))
-      val apart = Thm.EQ_MP
-        (Thm.MK_COMB
-           (Thm.AP_TERM equality (flatten keep l), flatten keep r)) th
+      val apart = apart_heads th
       val (left, right) = sides apart
       val (x, rest_x) = listSyntax.dest_append left
       val (y, rest_y) = listSyntax.dest_append right
-      val same_length = boolSyntax.mk_eq
-        (listSyntax.mk_length x, listSyntax.mk_length y)
+      fun branch existential =
+        choose existential (fn both =>
+          extend st (Thm.CONJUNCT1 both) (fn st =>
+            extend st (Thm.CONJUNCT2 both) again))
     in
-      case arithmetic refused st same_length of
-        SOME equal =>
-          extend st
-            (Thm.EQ_MP
-               (Thm.MP
-                  (Drule.ISPECL [x, rest_x, y, rest_y] append_11_length)
-                  equal) apart) again
-      | NONE =>
-          let
-            fun branch existential =
-              choose existential (fn both =>
-                extend st (Thm.CONJUNCT1 both) (fn st =>
-                  extend st (Thm.CONJUNCT2 both) again))
-          in
-            cases
-              (Thm.EQ_MP
-                 (Drule.ISPECL [x, rest_x, y, rest_y]
-                    append_eq_append) apart)
-              branch branch
-          end
+      cases
+        (Thm.EQ_MP
+           (at (listSyntax.dest_list_type (Term.type_of x))
+             [x, rest_x, y, rest_y] append_eq_append) apart)
+        branch branch
     end
 
   fun is_concatenation t =
@@ -1251,20 +2187,176 @@ struct
           else Option.getOpt (args_of seq_eq_tm 2 t, [])
       in List.exists is_concatenation sides end) goal
 
-  fun prove goal =
+  fun require_concatenation name goal =
+    if has_concatenation_equation goal then ()
+    else raise ERR name "no equation between concatenations"
+
+  (* |- goal, by refuting its negation *)
+  fun by_refutation goal refute =
+    Thm.CCONTR goal
+      (extend (start ()) (Thm.ASSUME (boolSyntax.mk_neg goal)) refute)
+
+  fun cancel_prove goal =
     let
-      val _ = has_concatenation_equation goal orelse
-        raise ERR "prove" "no equation between concatenations"
-      val negated = Thm.ASSUME (boolSyntax.mk_neg goal)
-      val history : history =
-        {original = variables_of goal,
-         refused = ref [], split_before = [], bound = NONE}
-      val refuted =
-        extend start negated (search history)
-        handle Open =>
-          raise ERR "prove" "the search ended without a contradiction"
+      val () = require_concatenation "cancel_prove" goal
     in
-      Thm.CCONTR goal refuted
+      by_refutation goal
+        (refute_state (ref (HOLset.empty Term.compare), NONE))
+      handle Open =>
+        raise ERR "cancel_prove" "no contradiction without splitting"
     end
+
+  fun timed_search goal =
+    let
+      val admit = Susp.delay (fn () => require_concatenation "split_prove" goal)
+      val original = Susp.delay (fn () => variables_of goal)
+      val next_factor = ref 1
+      fun pass refused factor =
+        by_refutation goal
+          (refute_state (refused, SOME
+             {original = Susp.force original, refused = refused,
+              split_before = [], depth = 0, factor = factor, limit = NONE}))
+      fun run () =
+        let
+          val refused = ref (HOLset.empty Term.compare)
+          fun deepen factor = pass refused factor
+            handle Cut => deepen (2 * factor)
+          fun breach message =
+            (SmtResource.budget_breached (); raise ERR "split_prove" message)
+        in
+          case SmtResource.current_budget () of
+            SmtResource.Unbudgeted => deepen (!next_factor)
+          | SmtResource.Budgeted =>
+              let
+                val budget = SmtResource.max_step_time_for "Sequence"
+                (* Release exceptions from the proof outside the clock's
+                   handler, so only this clock's expiry records a breach. *)
+                val outcome = SOME (SmtResource.within_cpu_time budget
+                  (Exn.capture (pass refused)) 1)
+                  handle Timeout.TIMEOUT _ => NONE
+              in
+                case outcome of
+                  SOME result =>
+                    (Exn.release result
+                     handle Cut => (next_factor := 2;
+                       breach "the search reached its first depth bound"))
+                | NONE => breach "the search reached its first time bound"
+              end
+        end
+        handle Open =>
+          raise ERR "split_prove" "the search ended without a contradiction"
+    in
+      fn () => (Susp.force admit; run ())
+    end
+
+  fun split_rung goal = SmtResource.budget_rung (timed_search goal)
+
+  fun split_prove goal = SmtResource.steering_rung_keep_error (timed_search goal)
+
+  fun with_split cheap goal =
+    cheap goal handle failure as Feedback.HOL_ERR _ =>
+      (split_prove goal handle Feedback.HOL_ERR _ => raise failure)
+
+  val prove = with_split cancel_prove
+
+  (* A side of distinct variables can take any value of the other side. *)
+  fun free_side side =
+    let
+      fun split term =
+        case args_of smtstr_concat_tm 2 term of
+          SOME [a, b] => SOME (a, b)
+        | _ => Lib.total listSyntax.dest_append term
+      fun collect t variables =
+        if Term.is_var t andalso not (HOLset.member (variables, t)) then
+          SOME (HOLset.add (variables, t))
+        else
+          case split t of
+            SOME (a, b) => Option.mapPartial (collect b) (collect a variables)
+          | NONE => NONE
+    in collect side Term.empty_varset end
+
+  fun context_equation t =
+    if is_list_equation t orelse boolSyntax.is_eq t andalso
+          is_string (boolSyntax.lhs t) then
+      SOME (boolSyntax.dest_eq t)
+    else
+      case args_of seq_eq_tm 2 t of
+        SOME [a, b] => SOME (a, b)
+      | _ => NONE
+
+  (* Each candidate is a set of variables that can satisfy this premise
+     independently, provided those variables occur in no other premise. *)
+  fun context_fact t =
+    let
+      fun variable t =
+        let val v = if boolSyntax.is_neg t then boolSyntax.dest_neg t else t
+        in if Term.is_var v then SOME v else NONE end
+    in
+      case context_equation t of
+        SOME (left, right) =>
+          let
+            val l = free_side left
+            val r = free_side right
+            val lv = case l of SOME v => v | NONE => variables_of left
+            val rv = case r of SOME v => v | NONE => variables_of right
+            val candidates =
+              if HOLset.isEmpty (HOLset.intersection (lv, rv)) then
+                List.mapPartial Lib.I [l, r] else []
+          in (t, HOLset.union (lv, rv), candidates) end
+      | NONE =>
+          if boolSyntax.is_disj t then
+            let val (a, b) = boolSyntax.dest_disj t in
+              case (variable a, variable b) of
+                (SOME p, SOME q) =>
+                  let val first = HOLset.singleton Term.compare p in
+                    (t, HOLset.add (first, q), [first])
+                  end
+              | _ => (t, variables_of t, [])
+            end
+          else
+            (case variable t of
+               SOME v =>
+                 let val vars = HOLset.singleton Term.compare v
+                 in (t, vars, [vars]) end
+             | NONE => (t, variables_of t, []))
+    end
+
+  fun prepare_context context target =
+    let
+      val facts = List.map context_fact context
+      val target_vars = variables_of target
+      fun distinct ((_, vars, _), (seen, shared)) =
+        (HOLset.union (seen, vars),
+         HOLset.union (shared, HOLset.intersection (seen, vars)))
+      val (_, shared) = List.foldl distinct (target_vars, Term.empty_varset)
+        facts
+      fun retain (t, vars, candidates) =
+        if List.exists (fn vs =>
+             HOLset.isEmpty (HOLset.intersection (vs, shared))) candidates
+        then NONE else SOME (t, vars)
+      val retained = List.mapPartial retain facts
+      fun prove_context () =
+        let
+          fun describe (is_goal, tm, vars) =
+            {is_goal = is_goal, term = tm, vars = vars,
+             concatenation = has_concatenation_equation tm}
+          val facts = describe (true, target, target_vars) ::
+            List.map (fn (tm, vars) => describe (false, tm, vars)) retained
+          fun relevant facts =
+            if List.exists #concatenation facts then
+              List.mapPartial (fn fact =>
+                if #is_goal fact then NONE else SOME (#term fact)) facts
+            else []
+          val selected = if List.exists #concatenation facts then
+              List.concat (List.map relevant (connected #vars facts))
+            else []
+          val () = if null selected then
+            raise ERR "contextual_prove" "no contributing premises" else ()
+          val theorem = prove (boolSyntax.list_mk_imp (selected, target))
+        in
+          List.foldl (fn (hypothesis, th) => Thm.MP th (Thm.ASSUME hypothesis))
+            theorem selected
+        end
+    in (List.map #1 retained, prove_context) end
 
 end
