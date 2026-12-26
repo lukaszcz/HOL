@@ -73,9 +73,10 @@ fun is_congruence tm =
     end
    handle HOL_ERR _ => false
 
-fun congrule_body th =
-  let val tm = concl th
-  in if is_forall tm then #2 (strip_forall tm) else tm end
+(* [strip_forall] copies the body even where it takes no quantifier off. *)
+fun strip_foralls tm = if is_forall tm then strip_forall tm else ([], tm)
+
+fun congrule_body th = #2 (strip_foralls (concl th))
 
 fun rel_of_congrule thm = let
   fun aux tm = if is_congruence tm then #1 (dest_binop tm)
@@ -280,7 +281,7 @@ let
               head combinator of the rhs is one of the subterms
               in the congruence (see subterms above) then it
               is a congruence condition *)
-            val (ho_vars,bdy1) = strip_forall condition
+            val (ho_vars,bdy1) = strip_foralls condition
             val (assums,bdy2,bare_result) = strip_imp_until_rel is_result bdy1
             fun discharge oper orig genv =
               let
