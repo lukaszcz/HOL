@@ -317,6 +317,9 @@ the total, so the second can overdraw it.
   left a goal, its charges are taken back, as are the uses it made of the
   call's counted rewrites, and it is made in full.  It is not tried where
   the simpset itself has a rewrite with a bound on its uses.
+  The first simplification of such a try leaves the witnessed rewrites
+  out.  Where one could have been tried and a goal is left, its charges
+  and uses are taken back in the same way, and it is made with them.
 - That budget's `Normalization` charge is the child-first policy charge
   for the whole invocation: mutual simplification, search wrappers,
   extensional steps, FORCE's initial simplification and target

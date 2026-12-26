@@ -91,6 +91,9 @@ described in `../RESOURCE_BUDGETS.md`.
   that is new since.
   In a reading that inserts the rule as an assumption, whose other
   rewrites are left out, the reducer still serves it.
+  The first simplification of a goal is tried without these rewrites
+  and made again with them where that leaves a goal and one was there to
+  be tried (`with_witnesses_last`).
 - **Assumption orientation** (`assumption_orientation_ss`).  Rules with
   hypotheses, as assumptions make, are oriented as Isabelle's
   `orient_rrule` orients them: one that is not a usable rewrite as

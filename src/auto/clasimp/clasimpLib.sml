@@ -537,10 +537,14 @@ fun within state value f =
      [Bound_kept] is the use of a rewrite with a bound: it is refused while
    any left-hand side is on trial (see [off_trial]), and may be granted
    where none is.
+     [Rules_out] is a witnessed rule that was not tried, in a
+   simplification that is made again with them (see
+   [witnesses_left_out]).
      So an answer is kept with what it met of these, and holds wherever
    the same ones of the sides it met are on trial, the same terms are
    being read if one of the readings decided, the same conditions are
-   being asked if one was refused, and chains are cut if one was.
+   being asked if one was refused, chains are cut if one was, and the
+   witnessed rules are left out if one was.
      [met] is a log, numbered and latest first: a question met what the
    log has gained since it was asked. *)
 datatype circumstance =
@@ -549,6 +553,7 @@ datatype circumstance =
   | Asked_at of int
   | Chain_cut
   | Bound_kept
+  | Rules_out
 (* Whether a rewrite's right-hand side holds an instance of its left:
    not, only under a conditional, a case or a connective, which may do
    away with it, or outright. *)
@@ -574,9 +579,23 @@ local
   fun current_growth () = Option.getOpt (ThreadLocal.get growth, Unmet)
   fun on_trial () =
     case current_growth () of Trying => true | Tried => true | _ => false
+  (* Whether the simplification tries the witnessed rules, and if not,
+     whether one was there to be tried. *)
+  datatype witnesses = Taken | Left | Missed
+  val witnesses : witnesses ThreadLocal.t = ThreadLocal.new ()
+  fun current_witnesses () =
+    Option.getOpt (ThreadLocal.get witnesses, Taken)
+  (* What gives back the work of the first simplification of a pass that
+     is tried, until that is made. *)
+  val first : (unit -> unit -> unit) option ThreadLocal.t =
+    ThreadLocal.new ()
+  fun current_first () = Option.join (ThreadLocal.get first)
   fun meet circumstance =
     (case (circumstance, current_growth ()) of
          (Chain_cut, Trying) => ThreadLocal.set (growth, Tried)
+       | _ => ();
+     case (circumstance, current_witnesses ()) of
+         (Rules_out, Left) => ThreadLocal.set (witnesses, Missed)
        | _ => ();
      ThreadLocal.set
        (met, (number_met () + 1, circumstance) :: current met))
@@ -594,6 +613,8 @@ local
     List.exists (fn Chain_cut => true | _ => false) circumstances
   fun meets_bound circumstances =
     List.exists (fn Bound_kept => true | _ => false) circumstances
+  fun meets_out circumstances =
+    List.exists (fn Rules_out => true | _ => false) circumstances
   (* A term the procedure is simplifying: the number of theorems in its
      context, the level it is at, and whether its guard is proved. *)
   type reading =
@@ -617,6 +638,7 @@ local
       outermost Asked_at (current asked) (questions_among since) @
       (if meets_cut since then [Chain_cut] else []) @
       (if meets_bound since then [Bound_kept] else []) @
+      (if meets_out since then [Rules_out] else []) @
       map Side (Lib.op_mk_set Term.aconv (sides_among since))
     end
   val read_at_definition = clasetMarkerTheory.ReadAt_def
@@ -656,17 +678,19 @@ local
        cut = meets_cut circumstances andalso cutting_growth (),
        trial = meets_cut circumstances andalso on_trial (),
        bound =
-         meets_bound circumstances andalso not (null (current trials))}
+         meets_bound circumstances andalso not (null (current trials)),
+       out =
+         meets_out circumstances andalso current_witnesses () <> Taken}
     end
   type state =
     {tried : term list, around : reading list, asking : question list,
-     cut : bool, trial : bool, bound : bool}
+     cut : bool, trial : bool, bound : bool, out : bool}
   fun same_state (state : state) (state' : state) =
     Lib.list_eq Term.aconv (#tried state) (#tried state') andalso
     Lib.list_eq same_reading (#around state) (#around state') andalso
     Lib.list_eq same_question (#asking state) (#asking state') andalso
     #cut state = #cut state' andalso #trial state = #trial state' andalso
-    #bound state = #bound state'
+    #bound state = #bound state' andalso #out state = #out state'
 in
   type 'a kept = {answer : 'a, circumstances : circumstance list,
                   state : state}
@@ -756,6 +780,11 @@ in
           (meet (Side side); true)
 
   fun trying side f = within trials (side :: current trials) f
+
+  (* Whether the witnessed rules, one of which is there to be tried, are
+     left out. *)
+  fun witnesses_left_out () =
+    current_witnesses () <> Taken andalso (meet Rules_out; true)
 
   fun is_off_trial () = (meet Bound_kept; null (current trials))
 
@@ -991,34 +1020,71 @@ in
       else Portable.finally leave attempt ()
     end
 
+  (* The outcome of [run ()], and whether that is a proof. *)
+  fun outcome run =
+    let
+      val result =
+        (SOME (run ()), NONE)
+        handle error as HOL_ERR _ => (NONE, SOME error)
+             | spent as searchBudget.LimitReached _ => (NONE, SOME spent)
+      fun answer () =
+        case result of
+            (_, SOME error) => raise error
+          | (answer, _) => valOf answer
+    in
+      (answer, case result of (SOME ([], _), _) => true | _ => false)
+    end
+
   (* [run ()] with growing chains cut, or NONE if one was cut and that left
      goals.  Such a chain mostly ends in nothing, and a proof may need
-     none. *)
-  fun without_growth run =
+     none.  [checkpoint] is for the first simplification (see
+     [with_witnesses_last]). *)
+  fun without_growth checkpoint run =
     let
       val outer = current_growth ()
+      val outer_first = current_first ()
+      fun leave () =
+        (ThreadLocal.set (growth, outer);
+         ThreadLocal.set (first, outer_first))
       fun attempt () =
         let
           val _ = ThreadLocal.set (growth, Trying)
-          val answer =
-            (SOME (run ()), NONE)
-            handle error as HOL_ERR _ => (NONE, SOME error)
-                 | spent as searchBudget.LimitReached _ => (NONE, SOME spent)
+          val _ = ThreadLocal.set (first, SOME checkpoint)
+          val (answer, proved) = outcome run
         in
-          case answer of
-              (SOME ([], validation), _) => SOME ([], validation)
-            | _ =>
-                if current_growth () = Tried then NONE
-                else
-                  case answer of
-                      (_, SOME error) => raise error
-                    | (result, _) => result
+          if not proved andalso current_growth () = Tried then NONE
+          else SOME (answer ())
         end
     in
       if cutting_growth () then SOME (run ())
-      else
-        Portable.finally (fn () => ThreadLocal.set (growth, outer)) attempt ()
+      else Portable.finally leave attempt ()
     end
+
+  (* [run ()], a goal's simplification.  The first one of a pass that is
+     tried leaves the witnessed rules out: other rewrites may prove the
+     goal, and those rules are tried at every term before them.  If it
+     leaves a goal and one was there to be tried, it is made again with
+     them. *)
+  fun with_witnesses_last run =
+    case current_first () of
+        NONE => run ()
+      | SOME checkpoint =>
+          let
+            val before_it = current_growth ()
+            val take_back = checkpoint ()
+            fun attempt () =
+              let val (answer, proved) = outcome run
+              in (answer, not proved andalso current_witnesses () = Missed) end
+            val _ = ThreadLocal.set (first, NONE)
+            val _ = ThreadLocal.set (witnesses, Left)
+            val (answer, in_vain) =
+              Portable.finally
+                (fn () => ThreadLocal.set (witnesses, Taken)) attempt ()
+          in
+            if in_vain then
+              (take_back (); ThreadLocal.set (growth, before_it); run ())
+            else answer ()
+          end
 
   (* The conditions of the rules at a term come between its refusal and
      the procedure, so each keeps its own refusals. *)
@@ -1457,8 +1523,10 @@ in
       Portable.finally
         (fn () => ThreadLocal.set (simplification, outer))
         (fn () =>
-           with_own_trials
-             (fn () => with_own_reading (fn () => tactic goal ctxt))) ()
+           with_witnesses_last
+             (fn () =>
+                with_own_trials
+                  (fn () => with_own_reading (fn () => tactic goal ctxt)))) ()
     end
 end
 
@@ -5213,6 +5281,7 @@ fun witnessed_reducer ss (rules : witnessed_rule list) =
          case Ho_Net.lookup term net of
              [] => raise no_witnessed_rule
            | candidates =>
+             if witnesses_left_out () then raise no_witnessed_rule else
              let
                val given =
                  case context of
@@ -6169,7 +6238,7 @@ fun raw_then_viewed own_budget checkpoint make goal ctxt =
       | first (SOME checkpoint) =
           let val take_back = checkpoint ()
           in
-            case without_growth raw of
+            case without_growth checkpoint raw of
                 SOME answer => answer
               | NONE => (take_back (); raw ())
           end

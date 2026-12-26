@@ -1893,6 +1893,36 @@ val _ =
               ``(P : num -> bool) (witnessed_f B)``))])
   end
 
+(* The rules are not tried at the terms of a goal that closes without
+   them.  With the second one, which undoes the first, each of the nested
+   sets would be written in as many ways as there are sets around it. *)
+val _ =
+  let
+    val back =
+      Tactical.prove
+        (``!x. witnessed_g x = witnessed_f {x}``,
+         Rewrite.REWRITE_TAC [witnessed_f_def, witnessed_g_def])
+    val nested =
+      funpow 48 (fn set => ``{witnessed_f ^set}``) ``B : num set``
+    val fact = ``(P : num -> bool) (witnessed_f ^nested)``
+    val conclusion = ``(Q : num -> bool) 1``
+    val goal =
+      ([``y IN (B : num set)``, boolSyntax.mk_disj (fact, conclusion),
+        boolSyntax.mk_imp (fact, ``(Q : num -> bool) (1 + 0)``)],
+       conclusion)
+  in
+    check
+      ("a goal that needs no witnessed rule is not searched with them first",
+       fn () =>
+         List.all
+           (fn rules =>
+              List.all (fn tactic => valid_closes (tactic rules) goal)
+                [clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()),
+                 clasimpLib.CLARSIMP_TAC, clasimpLib.AUTO_TAC,
+                 clasimpLib.FORCE_TAC, clasimpLib.FASTFORCE_TAC])
+           [[witnessed_rule], [witnessed_rule, back]])
+  end
+
 (* The context names a variable only at the types of the term rewritten:
    a fact about another type is no second witness. *)
 val _ =
