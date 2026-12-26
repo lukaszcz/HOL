@@ -673,10 +673,10 @@ inclusion, so a Z3 tactic states these relations by membership too.
 On a goal mentioning a `pred_set` constant, the cvc5 oracle can additionally
 try an interpreted question that rewrites set relations by membership.
 It skips this predicate retry if the first question returned `sat` and its
-translation covered the set operations natively. Set-typed values used
-outside a native set operation or predicates passed as values on the same
-carrier keep the retry eligible. A saturated predicate call with scalar
-arguments and result can coexist with the native set translation.
+translation covered the set operations natively. An argument that
+participates in the native set encoding and is passed to an ordinary
+function keeps the retry eligible. Independent predicates can coexist
+with native sets, including as arguments to higher-order functions.
 The native interpreted question is available when it differs from the
 first. The checked cvc5 tactic's predicate retry is eligible after a
 primary `HOL_ERR` on a goal mentioning a `pred_set` constant.

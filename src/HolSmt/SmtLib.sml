@@ -3345,16 +3345,10 @@ local
       val arrays =
         function_arrays orelse
         List.exists combinSyntax.is_update_comb all_subterms
-      (* Check value positions on the overlapping set carriers. A saturated
-         predicate's head has the type of a set without passing a set value. *)
-      fun only_native_sets set_terms marked_sets =
+      (* A marked set that reaches an ordinary argument position can need
+         the predicate encoding. Independent predicates have no set mark. *)
+      fun only_native_sets marked_sets =
         let
-          val carrier_types = Redblackset.addList
-            (Redblackset.empty Type.compare, List.map Term.type_of set_terms)
-          fun children ty =
-            if Type.is_vartype ty then [] else #2 (Type.dest_type ty)
-          val has_carrier = Library.type_contains_pure_with children
-            (fn ty => Redblackset.member (carrier_types, ty))
           fun marked tm = Redblackset.member (marked_sets, tm)
           fun opaque_set_operator tm =
             Term.is_const tm andalso
@@ -3367,7 +3361,7 @@ local
             if known_finite tm then false
             else if boolSyntax.is_forall tm orelse boolSyntax.is_exists tm
             then scan (Term.body (Term.rand tm))
-            else if Term.is_abs tm then scan (Term.body tm)
+            else if Term.is_abs tm then value false (Term.body tm)
             else if Term.is_comb tm then
               case collection_let_children tm of
                 SOME (body :: bindings) =>
@@ -3380,9 +3374,7 @@ local
                       (boolSyntax.is_cond tm andalso marked tm)
                   in scan head orelse List.exists (value native) args end
             else false)
-          and value native tm =
-            (has_carrier (Term.type_of tm) andalso
-             not (native andalso marked tm)) orelse scan tm
+          and value native tm = (not native andalso marked tm) orelse scan tm
         in
           not (Redblackmap.existsi
             (fn ((tm,_),_) => opaque_set_operator tm) tmdict) andalso
@@ -7324,7 +7316,7 @@ local
       generated_array_definitions = List.rev (!(generated_array_definitions ())),
       only_native_sets =
         if record_set_backend = CVC5NativeSet andalso null dropped then
-          fn () => only_native_sets set_terms marked_sets
+          fn () => only_native_sets marked_sets
         else Lib.K false,
       records = records, dropped = dropped}
   in
