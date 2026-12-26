@@ -136,6 +136,9 @@ numbers:
 - 1000000 (`normalization_limit`) for such a goal when it is simplified
   again, once, by a rule that comes after the others, when the search
   would come to a goal of half its success (`aesopRule.RLate`).
+  Where another rule made the goal from one that has this rule too, it
+  comes only when the search would come to a goal of a hundredth of its
+  success.
   `AESOP_SAFE_TAC` and `aesopRule.simp_rule` have no such rule and do it
   at once.
 - 1000000 (`whole_budgets`) for all simplifications of a call that take

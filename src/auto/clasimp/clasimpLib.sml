@@ -1227,22 +1227,26 @@ end
    short (see [keeping_answers_unless]). *)
 
 (* A table of answers for each of the 8 contexts most recently asked
-   about. *)
-fun answers_in_context () =
+   about, contexts being told apart by [same]. *)
+fun answers_in_context same =
   let
     val tables =
       memoUtil.answer_tables 8
         (fn (predicates, statements) => fn (predicates', statements') =>
            Lib.list_eq Term.aconv predicates predicates' andalso
-           memoUtil.same_statements statements statements')
+           same statements statements')
   in
     fn theorems => tables (goal_predicates (), theorems)
   end
 
-fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
+(* An answer is kept where finding it took [least] conditions or more,
+   itself among them. *)
+fun remembering_subgoaler {same, least} (subgoaler : Traverse.subgoaler)
     : Traverse.subgoaler =
   let
-    val tables = answers_in_context ()
+    val tables = answers_in_context same
+    (* How many conditions had no answer kept. *)
+    val sought = ref 0
     fun question term =
       case Lib.total boolSyntax.dest_eq term of
           SOME (left, right) =>
@@ -1288,35 +1292,77 @@ fun remembering_subgoaler (subgoaler : Traverse.subgoaler)
             Option.getOpt (Termtab.lookup (!table) asked, unanswered)
           fun under_these answers =
             Option.getOpt (Redblackmap.peek (answers, conditions), [])
+          val earlier = !sought
+          fun find () = (sought := earlier + 1; subgoaler prover term)
           fun keep answer =
-            let val answers = recorded ()
-            in
-              table :=
-                Termtab.update
-                  (asked,
-                   Redblackmap.insert
-                     (answers, conditions, answer :: under_these answers))
-                  (!table)
-            end
+            if !sought - earlier < least then ()
+            else
+              let val answers = recorded ()
+              in
+                table :=
+                  Termtab.update
+                    (asked,
+                     Redblackmap.insert
+                       (answers, conditions, answer :: under_these answers))
+                    (!table)
+              end
         in
           answered
             {usable = memoUtil.within_hypotheses context_thms,
              reuse = restated term, keep = keep}
-            (under_these (recorded ())) (fn () => subgoaler prover term)
+            (under_these (recorded ())) find
         end
+  end
+
+(* A goal that a search splits off has the assumptions of the goal before
+   it, and what was split off in front of them or behind them.  What two
+   goals have in common at the front is set aside first: it can be long. *)
+fun same_in_any_order statements statements' =
+  memoUtil.same_statements statements statements' orelse
+  let
+    fun apart (this :: rest, that :: rest') =
+          if Portable.pointer_eq (this, that) then apart (rest, rest')
+          else (this :: rest, that :: rest')
+      | apart both = both
+    val (own, others) = apart (statements, statements')
+    fun among those this =
+      List.exists
+        (fn that =>
+           Portable.pointer_eq (this, that) orelse
+           Term.aconv (Thm.concl this) (Thm.concl that))
+        those
+  in
+    length own = length others andalso
+    List.all (among others) own andalso List.all (among own) others
   end
 
 (* A search's simplification steps get the remembering subgoaler, one
    for each simpset they simplify with, which is the same simpset at
-   every step of a search. *)
+   every step of a search.  Without a subgoaler of its own a condition is
+   only simplified.  That is cheap for most conditions, but one can have
+   others within it to any depth, so only the answers that took the work
+   of sixteen conditions are kept: what an attempt that was cut short has
+   to do anew is then a small part of what it did.  A simpset that has no
+   solvers either is left so, for the simplifier to see that it does not
+   read the context. *)
 val remembering_simpset =
   memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
     (fn ss =>
-       case (#subgoaler (simpLib.traverseconfig_for_ss ss),
-             #limit (simpLib.dest_simpset ss)) of
-           (SOME subgoaler, NONE) =>
-             simpLib.set_subgoaler (remembering_subgoaler subgoaler) ss
-         | _ => ss)
+       let
+         val {subgoaler, solvers, ...} = simpLib.traverseconfig_for_ss ss
+         fun with_answers how subgoaler =
+           simpLib.set_subgoaler (remembering_subgoaler how subgoaler) ss
+       in
+         case (subgoaler, #limit (simpLib.dest_simpset ss)) of
+             (SOME subgoaler, NONE) =>
+               with_answers {same = memoUtil.same_statements, least = 1}
+                 subgoaler
+           | (NONE, NONE) =>
+               if null solvers then ss
+               else
+                 with_answers {same = same_in_any_order, least = 16} #recurse
+           | _ => ss
+       end)
 
 (* HOL4's COND_CONG simplifies both branches of a conditional as well as
    its condition.  A recursive equation whose right-hand side is a

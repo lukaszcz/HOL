@@ -5811,6 +5811,70 @@ val _ =
             (``long_simp_R (a:num)``,
              boolSyntax.mk_disj
                (``long_simp_S (a:num)``, long_simp_assumption 14))))
+
+(* The rules can be used before the assumption is simplified and after it.
+   The goal that they make before keeps that assumption. *)
+val long_simp_T1_def =
+  new_definition ("long_simp_T1_def", ``long_simp_T1 = T``)
+val long_simp_T2_def =
+  new_definition ("long_simp_T2_def", ``long_simp_T2 = T``)
+val long_simp_T3_def =
+  new_definition ("long_simp_T3_def", ``long_simp_T3 = T``)
+val long_simp_H_def =
+  new_definition
+    ("long_simp_H_def", ``long_simp_H (p:bool) (q:bool) = long_simp_T1``)
+val _ =
+  check
+    ("AESOP makes a long simplification once for a goal and what it became",
+     fn () =>
+       let
+         fun rule statement =
+           Tactical.prove
+             (statement,
+              Rewrite.REWRITE_TAC
+                [long_simp_T1_def, long_simp_T2_def, long_simp_T3_def])
+         val goal =
+           ([``long_simp_Q (a:num)``,
+             list_mk_comb
+               (``long_simp_H``,
+                [``long_simp_S (a:num)``, long_simp_assumption 14])],
+            ``long_simp_T3``)
+         val unfold =
+           Tactical.prove
+             (``!q. long_simp_H T q = long_simp_T1``,
+              Rewrite.REWRITE_TAC [long_simp_H_def])
+         fun search rules =
+           aesopLib.AESOP_TAC (clasetLib.Simp unfold :: simps @ rules)
+         val at_once =
+           search [clasetLib.Intro (rule ``long_simp_T1 ==> long_simp_T3``)]
+         val by_two =
+           search
+             [clasetLib.Dest (rule ``long_simp_T1 ==> long_simp_T2``),
+              clasetLib.Intro (rule ``long_simp_T2 ==> long_simp_T3``)]
+       in
+         closes_goal at_once goal andalso closes_goal by_two goal andalso
+         4 * cost by_two goal < 5 * cost at_once goal
+       end)
+
+(* The short attempt at the goal as a whole reads the first case.  What it
+   found out there serves that case, though the assumptions of the goal that
+   is split off are in another order. *)
+val _ =
+  check
+    ("AESOP goes on with a long simplification from where it was cut off",
+     fn () =>
+       let
+         fun goal cases =
+           (cases @ [``long_simp_Q (a:num)``],
+            boolSyntax.mk_disj
+              (``long_simp_S (a:num)``, long_simp_assumption 12))
+         val search = aesopLib.AESOP_TAC simps
+         val one = goal []
+         val two = goal [``case_1:bool \/ case_2``]
+       in
+         closes_goal search one andalso closes_goal search two andalso
+         10 * cost search two < 23 * cost search one
+       end)
 end
 
 (* The goals of a search share what its simplifications found out, but one

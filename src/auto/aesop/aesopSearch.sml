@@ -741,6 +741,33 @@ fun bounded_safe_phase ctxt level budget safe_cache
   handle SafeRappLimitReached limited =>
     BoundedSafeRappLimit limited
 
+(* Whether another rule made the goal from one that had, or still waits
+   for, the late rule [name]. *)
+fun left_before_late name tree id =
+  let
+    fun is_waiting (rule : aesopRule.rule) = #name rule = name
+    fun is_late rid = #rule (aesopTree.rapp tree rid) = name
+    fun left id =
+      case #parent (aesopTree.goal tree id) of
+          NONE => false
+        | SOME rid =>
+            let val parent = #parent (aesopTree.rapp tree rid)
+            in
+              not (is_late rid) andalso
+              (List.exists is_waiting
+                 (#unsafe_cursor (aesopTree.goal tree parent)) orelse
+               List.exists is_late (aesopTree.child_rapps tree parent) orelse
+               left parent)
+            end
+  in
+    left id
+  end
+
+(* A goal waits longest for a late rule that an earlier goal of its branch
+   has already.  What is left there gets the rules that made the branch as
+   well, and the late rule would mostly do the same work in both. *)
+val repeated_late_percent = 1
+
 fun unsafe_phase ctxt level budget cache
     (config as {max_rapps, ...} : aesop_config) id tree =
   let val goal = aesopTree.goal tree id
@@ -762,7 +789,11 @@ fun unsafe_phase ctxt level budget cache
           in
             if aesopTree.rule_is_for rule (aesopTree.child_node ctxt goal) then
               UnsafeContinue
-                (aesopTree.enqueue_goal_at percent id (left (due :: unsafe)))
+                (aesopTree.enqueue_goal_at
+                   (if left_before_late name tree id then
+                      repeated_late_percent
+                    else percent)
+                   id (left (due :: unsafe)))
             else unsafe_phase ctxt level budget cache config id (left unsafe)
           end
       | SOME (candidate, unsafe, postponed) =>
