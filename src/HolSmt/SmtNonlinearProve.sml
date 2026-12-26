@@ -843,7 +843,8 @@ struct
                 val substitutions = Redblackmap.foldl (fn (v, t, rest) =>
                   {redex = v, residue = t} :: rest) [] instance
               in
-                (Thm.TRANS congruence (Thm.INST substitutions local_proof),
+                (SmtReplayTermBridge.anchor_left t
+                   (Thm.TRANS congruence (Thm.INST substitutions local_proof)),
                  boolSyntax.rhs (Thm.concl local_proof), instance)
               end
             else leaf t
@@ -881,7 +882,8 @@ struct
           else SOME theorem
         end
     in
-      SmtReplayCanon.rewrite_shared {whole = fn _ => NONE, node = node} tm
+      SmtReplayCanon.new_shared_rewriter SmtReplayTermBridge.exact_left
+        {whole = fn _ => NONE, node = node} tm
     end
 
   fun normalise_rule atoms extra theorem =
@@ -924,52 +926,69 @@ struct
 
   val is_conditional = SmtResource.exists_dag boolSyntax.is_cond
 
-  fun add atoms (branch as {facts, literals, units, guards, cases} : branch)
-          theorem : branch =
+  (* Keep one checked projection of each conjunct of the shared formula. *)
+  fun fold_conjuncts seen visit state theorem =
+    let val t = Thm.concl theorem in
+      if not (SmtPointerTable.mark seen t) then state
+      else if boolSyntax.is_conj t then
+        let val (l, r) = Drule.CONJ_PAIR theorem in
+          fold_conjuncts seen visit (fold_conjuncts seen visit state l) r
+        end
+      else visit state theorem
+    end
+
+  fun add atoms branch theorem =
     let
-      val concl = Thm.concl theorem
-      fun rewritten equation =
-        add atoms branch (Thm.EQ_MP equation theorem)
-    in
-      if Term.aconv concl boolSyntax.T then branch
-      else if Term.aconv concl boolSyntax.F then raise Closed theorem
-      else if boolSyntax.is_conj concl then
-        let val (l, r) = Drule.CONJ_PAIR theorem
-        in add atoms (add atoms branch l) r end
-      else if boolSyntax.is_disj concl then
-        {facts = facts, literals = literals, units = units, guards = guards,
-         cases = theorem :: cases}
-      else case Lib.total connective_conv concl of
-        SOME equation => rewritten equation
-      | NONE =>
-        if is_conditional concl then
-          {facts = facts, literals = literals, units = units,
-           guards = theorem :: guards, cases = cases}
-        else case Lib.total disequation_conv concl of
-          SOME equation => rewritten equation
-        | NONE => case literal_facts atoms theorem of
-            SOME new =>
-              {facts = new @ facts, literals = theorem :: literals,
-               units = units, guards = guards, cases = cases}
+      val seen = Susp.delay SmtReplayCanon.new_pointer_table
+      fun formula branch theorem =
+        if boolSyntax.is_conj (Thm.concl theorem) then
+          fold_conjuncts (Susp.force seen) literal branch theorem
+        else literal branch theorem
+      and literal (branch as {facts, literals, units, guards, cases} : branch)
+                  theorem =
+        let
+          val concl = Thm.concl theorem
+          fun rewritten equation = formula branch (Thm.EQ_MP equation theorem)
+        in
+          if Term.aconv concl boolSyntax.T then branch
+          else if Term.aconv concl boolSyntax.F then raise Closed theorem
+          else if boolSyntax.is_disj concl then
+            {facts = facts, literals = literals, units = units, guards = guards,
+             cases = theorem :: cases}
+          else case Lib.total connective_conv concl of
+            SOME equation => rewritten equation
           | NONE =>
-            let
-              fun contradiction (negation, positive) =
-                raise Closed (Thm.MP (Thm.NOT_ELIM negation) positive)
-              fun complement unit =
-                let val other = Thm.concl unit in
-                  if boolSyntax.is_neg concl andalso
-                     Term.aconv other (boolSyntax.dest_neg concl)
-                  then contradiction (theorem, unit)
-                  else if boolSyntax.is_neg other andalso
-                          Term.aconv concl (boolSyntax.dest_neg other)
-                  then contradiction (unit, theorem)
-                  else ()
+            if is_conditional concl then
+              {facts = facts, literals = literals, units = units,
+               guards = theorem :: guards, cases = cases}
+            else case Lib.total disequation_conv concl of
+              SOME equation => rewritten equation
+            | NONE => case literal_facts atoms theorem of
+                SOME new =>
+                  {facts = new @ facts, literals = theorem :: literals,
+                   units = units, guards = guards, cases = cases}
+              | NONE =>
+                let
+                  fun contradiction (negation, positive) =
+                    raise Closed (Thm.MP (Thm.NOT_ELIM negation) positive)
+                  fun complement unit =
+                    let val other = Thm.concl unit in
+                      if boolSyntax.is_neg concl andalso
+                         Term.aconv other (boolSyntax.dest_neg concl)
+                      then contradiction (theorem, unit)
+                      else if boolSyntax.is_neg other andalso
+                              Term.aconv concl (boolSyntax.dest_neg other)
+                      then contradiction (unit, theorem)
+                      else ()
+                    end
+                  val () = List.app complement units
+                in
+                  {facts = facts, literals = literals, units = theorem :: units,
+                   guards = guards, cases = cases}
                 end
-              val () = List.app complement units
-            in
-              {facts = facts, literals = literals, units = theorem :: units,
-               guards = guards, cases = cases}
-            end
+        end
+    in
+      formula branch theorem
     end
 
   type division = Term.term * Term.term
@@ -1397,17 +1416,29 @@ struct
   fun ring_prove tm =
     let
       val (antecedents, conclusion) = boolSyntax.strip_imp_only tm
-      val sides = List.map (Term.type_of o boolSyntax.lhs)
-        (conclusion :: List.concat
-           (List.map boolSyntax.strip_conj antecedents))
-      fun all ty = List.all (fn t => t = ty) sides
-      fun ring prove =
-        if has_division tm then raise ERR "ring_prove" "division"
-        else prove tm
+      val ty = Term.type_of (#1 (boolSyntax.dest_eq conclusion))
+      val ring =
+        if ty = intSyntax.int_ty then intLib.INT_RING
+        else if ty = realSyntax.real_ty then RealField.REAL_RING
+        else raise ERR "ring_prove" "not an equation between numbers"
+      val _ = if has_division tm then raise ERR "ring_prove" "division" else ()
+      fun check t =
+        if Term.type_of (#1 (boolSyntax.dest_eq t)) = ty then ()
+        else raise ERR "ring_prove" "antecedent is not a ring equation"
     in
-      if all intSyntax.int_ty then ring intLib.INT_RING
-      else if all realSyntax.real_ty then ring RealField.REAL_RING
-      else raise ERR "ring_prove" "not equations between numbers"
+      if List.exists boolSyntax.is_conj antecedents then
+        let
+          val seen = SmtReplayCanon.new_pointer_table ()
+          fun collect equations th = (check (Thm.concl th); th :: equations)
+          val equations = List.rev (List.foldl (fn (p, acc) =>
+            fold_conjuncts seen collect acc (Thm.ASSUME p)) [] antecedents)
+          val goal = boolSyntax.list_mk_imp (List.map Thm.concl equations,
+            conclusion)
+        in
+          List.foldr (fn (p, th) => Thm.DISCH p th)
+            (Drule.LIST_MP equations (ring goal)) antecedents
+        end
+      else (List.app check antecedents; ring tm)
     end
 
   fun refutation tm =

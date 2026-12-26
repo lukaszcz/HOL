@@ -1027,8 +1027,19 @@ struct
       val last = if nonlinear then [sos] else []
       fun symbolic tm = SmtReplayCanon.is_euclidean_application tm andalso
         not (intSyntax.is_int_literal (Term.rand tm))
+      fun expensive_sharing () =
+        SmtResource.term_nodes_up_to arith_split_max_target_nodes t >
+          arith_split_max_target_nodes andalso
+        let val {tree_nodes, dag_nodes} = SmtResource.term_measure t in
+          tree_nodes - dag_nodes > arith_split_max_target_nodes
+        end
     in
-      if nonlinear orelse
+      if (nonlinear orelse Susp.force division) andalso expensive_sharing ()
+      then
+        (* The refuter's linear phase reads the shared facts directly. Put
+           the tree-based conversions later when unfolding would be costly. *)
+        SmtResource.budget_ladder refuter (linear :: (products @ last))
+      else if nonlinear orelse
          (Susp.force division andalso SmtResource.exists_dag symbolic t) then
         (* Try linear arithmetic first. Plain polynomials get a brief
            simplification pass. For conditional terms or symbolic division,

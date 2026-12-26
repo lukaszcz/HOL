@@ -423,10 +423,14 @@ the search under the caller's time budget. Sequence replay also normalizes
 numeral spellings and searches append-boundary witnesses.
 Set and bag replay harvests facts from operator-keyed tables whose keys are
 checked against every operator the translation can emit.
-An arithmetic step is evaluated at a few values of its variables before any
-search, and declined if it is false at one of them.  The method of
-SmtNonlinearProve comes before the linear procedures for products of
-variables, and after them for other steps with a division.
+Arithmetic replay can reject a goal using a sampled counterexample. Early
+linear trials can simplify plain polynomials or treat products and symbolic
+divisors as opaque. Direct product bounds can be tried before refutation.
+SmtNonlinearProve tests the available facts by linear arithmetic over
+monomials before deriving products or splitting branches. Its shared-term
+refutation can run before normalization that would unfold divisors or
+expand shared operands. The ladder can retry a method that exhausted its
+initial budget after the other methods decline.
 Definitions for translator-emitted operators are selected from the exact
 `EncodedSymbol` records of the current translation, never from constant
 names.  In particular, `bvcomp` replay unfolds its recorded definition and
