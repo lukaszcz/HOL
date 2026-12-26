@@ -4,7 +4,7 @@
 Theory HolSmt
 Ancestors[qualified]
   bool realax real intreal integer combin words integer_word rich_list
-  blast
+  blast divides option sum pair list string
 
   val op >> = Tactical.>>
 
@@ -2675,6 +2675,24 @@ Proof
     fs [integerTheory.INT_ABS] >> rw [] >> fs [] >> intLib.ARITH_TAC]
 QED
 
+(* A remainder is smaller than the divisor, so it is a word's value. *)
+Theorem w2i_i2w_int_rem[local]:
+  !s t : 'a word. t <> 0w ==>
+    (w2i (i2w (w2i s rem w2i t) : 'a word) = w2i s rem w2i t)
+Proof
+  rpt strip_tac >>
+  `w2i t <> 0` by simp [integer_wordTheory.w2i_eq_0] >>
+  qspec_then `w2i t` mp_tac integerTheory.INT_REMQUOT >> asm_rewrite_tac [] >>
+  disch_then (qspec_then `w2i s` strip_assume_tac) >>
+  qabbrev_tac `r = int_rem (w2i s) (w2i t)` >>
+  irule integer_wordTheory.w2i_i2w >>
+  assume_tac (Q.ISPEC `t:'a word` integer_wordTheory.w2i_ge) >>
+  assume_tac (Q.ISPEC `t:'a word` integer_wordTheory.w2i_le) >>
+  fs [integer_wordTheory.INT_MIN_def, integer_wordTheory.INT_MAX_def,
+      integerTheory.INT_ABS] >>
+  rw [] >> fs [] >> intLib.ARITH_TAC
+QED
+
 Theorem word_smod_rem[local]:
   !s t. t <> 0w ==>
         (integer_word$word_smod s t =
@@ -2685,16 +2703,9 @@ Proof
   simp [integer_wordTheory.word_smod_def, integer_wordTheory.word_rem] >>
   `w2i t <> 0` by simp [integer_wordTheory.w2i_eq_0] >>
   simp [int_mod_rem] >>
-  qspec_then `w2i t` mp_tac integerTheory.INT_REMQUOT >> asm_rewrite_tac [] >>
-  disch_then (qspec_then `w2i s` strip_assume_tac) >>
+  `w2i (i2w (w2i s rem w2i t) : 'a word) = w2i s rem w2i t`
+    by simp [w2i_i2w_int_rem] >>
   qabbrev_tac `r = int_rem (w2i s) (w2i t)` >>
-  `w2i (i2w r : 'a word) = r` by (
-     irule integer_wordTheory.w2i_i2w >>
-     assume_tac (Q.ISPEC `t:'a word` integer_wordTheory.w2i_ge) >>
-     assume_tac (Q.ISPEC `t:'a word` integer_wordTheory.w2i_le) >>
-     fs [integer_wordTheory.INT_MIN_def, integer_wordTheory.INT_MAX_def,
-         integerTheory.INT_ABS] >>
-     rw [] >> fs [] >> intLib.ARITH_TAC) >>
   `(i2w r = 0w :'a word) <=> (r = 0)` by
     metis_tac [integer_wordTheory.w2i_eq_0] >>
   simp [integer_wordTheory.w2i_lt_0, GSYM wordsTheory.word_msb_neg] >>
@@ -2703,6 +2714,63 @@ Proof
     CONV_TAC (LAND_CONV (RAND_CONV (LAND_CONV (REWR_CONV (SYM th)))))) >>
   ONCE_REWRITE_TAC [wordsTheory.WORD_ADD_COMM] >>
   REWRITE_TAC [integer_wordTheory.word_add_i2w]
+QED
+
+(* HOL's word_sdiv rounds toward minus infinity, so it is one less than
+   bvsdiv when the division is inexact and the operands' signs differ, which
+   is when bvsmod and bvsrem differ. *)
+Theorem int_div_quot[local]:
+  !a b :int. b <> 0 ==>
+        (a / b = a quot b - (if a % b = a rem b then 0 else 1))
+Proof
+  rpt strip_tac >>
+  `a = a / b * b + a % b` by metis_tac [integerTheory.INT_DIVISION] >>
+  `a = a quot b * b + a rem b` by metis_tac [integerTheory.INT_REMQUOT] >>
+  `a / b * b = (a quot b - (if a % b = a rem b then 0 else 1)) * b`
+    suffices_by metis_tac [integerTheory.INT_EQ_RMUL] >>
+  rw [integerTheory.INT_SUB_RZERO] >- (
+    `a / b * b + a rem b = a quot b * b + a rem b` by metis_tac [] >>
+    fs [integerTheory.INT_EQ_RADD]) >>
+  `a % b = a rem b + b` by (
+     mp_tac (Q.SPECL [`a`, `b`] int_mod_rem) >> metis_tac []) >>
+  `a / b * b + (a rem b + b) = a quot b * b + a rem b` by metis_tac [] >>
+  rewrite_tac [integerTheory.INT_SUB_RDISTRIB, integerTheory.INT_MUL_LID] >>
+  qabbrev_tac `x = a / b * b` >> qabbrev_tac `y = a quot b * b` >>
+  qabbrev_tac `r = a rem b` >>
+  qpat_x_assum `x + (r + b) = y + r` mp_tac >> intLib.ARITH_TAC
+QED
+
+Theorem word_sdiv_smt_bvsdiv:
+  !s t. integer_word$word_sdiv s t =
+          if t = 0w then integer_word$word_sdiv s 0w
+          else smt_bvsdiv s t -
+                 (if smt_bvsmod s t = word_rem s t then 0w else 1w)
+Proof
+  rpt gen_tac >> Cases_on `t = 0w` >- simp [] >>
+  `w2i t <> 0` by simp [integer_wordTheory.w2i_eq_0] >>
+  `word_rem s t = i2w (w2i s rem w2i t)`
+    by simp [integer_wordTheory.word_rem] >>
+  `smt_bvsmod s t = i2w (w2i s % w2i t)`
+    by simp [smt_bvsmod_def, integer_wordTheory.word_smod_def] >>
+  `w2i (i2w (w2i s % w2i t) : 'a word) = w2i s % w2i t` by (
+    irule integer_wordTheory.w2i_i2w >>
+    qspecl_then [`w2i s`, `w2i t`] mp_tac integerTheory.INT_MOD_BOUNDS >>
+    asm_rewrite_tac [] >>
+    assume_tac (Q.ISPEC `t:'a word` integer_wordTheory.w2i_ge) >>
+    assume_tac (Q.ISPEC `t:'a word` integer_wordTheory.w2i_le) >>
+    fs [integer_wordTheory.INT_MIN_def, integer_wordTheory.INT_MAX_def] >>
+    rw [] >> intLib.ARITH_TAC) >>
+  `smt_bvsdiv s t = i2w (w2i s quot w2i t)`
+    by simp [smt_bvsdiv_def, integer_wordTheory.word_quot] >>
+  `(smt_bvsmod s t = word_rem s t) <=> (w2i s % w2i t = w2i s rem w2i t)`
+    by metis_tac [w2i_i2w_int_rem] >>
+  asm_rewrite_tac [integer_wordTheory.word_sdiv_def] >>
+  qspecl_then [`w2i s`, `w2i t`] mp_tac int_div_quot >>
+  asm_rewrite_tac [] >> disch_then SUBST1_TAC >>
+  rw [integerTheory.INT_SUB_RZERO, wordsTheory.WORD_SUB_RZERO] >>
+  `i2w (-1) = -1w : 'a word` by simp [integer_wordTheory.i2w_def] >>
+  asm_rewrite_tac [integerTheory.int_sub, wordsTheory.word_sub_def,
+    GSYM integer_wordTheory.word_i2w_add]
 QED
 
 Theorem smt_bvsmod_smtlib:
@@ -4745,4 +4813,473 @@ Theorem not_iff_cases:
   !p q. ~(p <=> q) <=> (p /\ ~q) \/ (~p /\ q)
 Proof
   rpt Cases >> simp []
+QED
+
+(* Word operations that the translation has no symbol for, stated by the
+   operations it has (Library.word_definition_ss). *)
+
+open wordsTheory arithmeticTheory
+
+Theorem word_join_concat:
+  !(v:'a word) (w:'b word). word_join v w = (v @@ w) : ('a + 'b) word
+Proof
+  rewrite_tac [word_concat_def, w2w_id]
+QED
+
+Definition smt_reverse_bits_def:
+  (smt_reverse_bits (w:'a word) 0 = 0w) /\
+  (smt_reverse_bits w (SUC i) =
+     smt_reverse_bits w i || ((w >>> i) && 1w) << (dimindex(:'a) - 1 - i))
+End
+
+Theorem smt_reverse_bit[local]:
+  !(w:'a word) i j.
+    i < dimindex(:'a) /\ j < dimindex(:'a) ==>
+    ((((w >>> i) && 1w) << (dimindex(:'a) - 1 - i)) ' j <=>
+     (j = dimindex(:'a) - 1 - i) /\ w ' i)
+Proof
+  rpt strip_tac >> Cases_on `j = dimindex(:'a) - 1 - i` >>
+  asm_simp_tac (arith_ss ++ fcpLib.FCP_ss)
+    [word_lsl_def, word_and_def, word_lsr_def, word_index, DIMINDEX_GT_0]
+  >- simp [bitTheory.BIT0_ODD] >>
+  Cases_on `dimindex(:'a) <= i + (j + 1)` >> asm_simp_tac std_ss [] >>
+  `~BIT (i + (j + 1) - dimindex(:'a)) 1` suffices_by simp [] >>
+  irule bitTheory.NOT_BIT_GT_TWOEXP >>
+  simp [ONE_LT_EXP]
+QED
+
+Theorem smt_reverse_bits_bit:
+  !n (w:'a word) j.
+    n <= dimindex(:'a) /\ j < dimindex(:'a) ==>
+    ((smt_reverse_bits w n) ' j <=>
+     dimindex(:'a) - 1 - j < n /\ w ' (dimindex(:'a) - 1 - j))
+Proof
+  Induct >> rpt gen_tac >> strip_tac >>
+  asm_simp_tac std_ss [smt_reverse_bits_def, word_0,
+    prim_recTheory.NOT_LESS_0] >>
+  `n <= dimindex(:'a) /\ n < dimindex(:'a)` by decide_tac >>
+  asm_simp_tac std_ss [word_or_def, fcpTheory.FCP_BETA, smt_reverse_bit] >>
+  Cases_on `j = dimindex(:'a) - 1 - n` >| [
+    `dimindex(:'a) - 1 - j = n` by decide_tac >>
+    asm_simp_tac std_ss [prim_recTheory.LESS_SUC_REFL,
+      prim_recTheory.LESS_REFL] >>
+    Cases_on `w ' n` >> asm_simp_tac arith_ss [],
+    `(dimindex(:'a) - 1 - j < SUC n) <=> (dimindex(:'a) - 1 - j < n)`
+      by decide_tac >>
+    asm_simp_tac std_ss [] >>
+    Cases_on `w ' (dimindex(:'a) - 1 - j)` >> asm_simp_tac std_ss [] >>
+    decide_tac
+  ]
+QED
+
+Theorem word_reverse_bits:
+  !w:'a word. word_reverse w = smt_reverse_bits w (dimindex(:'a))
+Proof
+  rw [fcpTheory.CART_EQ, word_reverse_def, fcpTheory.FCP_BETA,
+      smt_reverse_bits_bit, DIMINDEX_GT_0]
+QED
+
+Theorem saturate_mul_word:
+  !a b:'a word.
+    FINITE univ(:'a) /\ (dimindex(:'b) = 2 * dimindex(:'a)) ==>
+    (saturate_mul a b =
+     if w2w (UINT_MAXw : 'a word) <+ (w2w a * w2w b : 'b word)
+     then UINT_MAXw else a * b)
+Proof
+  rpt strip_tac >>
+  assume_tac (Q.ISPEC `a:'a word` w2n_lt) >>
+  assume_tac (Q.ISPEC `b:'a word` w2n_lt) >>
+  `dimword(:'b) = dimword(:'a) * dimword(:'a)`
+    by asm_simp_tac std_ss [dimword_def, TIMES2, EXP_ADD] >>
+  `0 < dimword(:'a)` by rewrite_tac [ZERO_LT_dimword] >>
+  `w2n a * w2n b < dimword(:'b)`
+    by (asm_rewrite_tac [] >>
+        `?d. dimword(:'a) = SUC d` by (Cases_on `dimword(:'a)` >> fs []) >>
+        `w2n a <= d /\ w2n b <= d` by decide_tac >>
+        `w2n a * w2n b <= d * d` by (irule LESS_MONO_MULT2 >>
+           asm_rewrite_tac []) >>
+        asm_simp_tac std_ss [MULT_CLAUSES] >> decide_tac) >>
+  `dimword(:'a) <= dimword(:'b)`
+    by (asm_rewrite_tac [] >>
+        Cases_on `dimword(:'a)` >> fs [MULT_CLAUSES]) >>
+  `w2n (UINT_MAXw : 'a word) = dimword(:'a) - 1`
+    by (simp_tac std_ss [word_T_def, wordsTheory.UINT_MAX_def, w2n_n2w] >>
+        irule LESS_MOD >> decide_tac) >>
+  `w2n (w2w (UINT_MAXw : 'a word) : 'b word) = dimword(:'a) - 1`
+    by (simp_tac std_ss [Once w2w_def, w2n_n2w] >>
+        asm_rewrite_tac [] >> irule LESS_MOD >>
+        qpat_x_assum `dimword(:'b) = _` (fn th => rewrite_tac [GSYM th]) >>
+        decide_tac) >>
+  `w2n (w2w a * w2w b : 'b word) = w2n a * w2n b`
+    by (`w2n a < dimword(:'b) /\ w2n b < dimword(:'b)` by decide_tac >>
+        asm_simp_tac std_ss [w2w_def, word_mul_n2w, w2n_n2w, LESS_MOD]) >>
+  asm_rewrite_tac [saturate_mul_def, saturate_n2w_def, WORD_LO] >>
+  Cases_on `dimword(:'a) <= w2n a * w2n b`
+  >- (`dimword(:'a) - 1 < w2n a * w2n b` by decide_tac >>
+      asm_simp_tac bool_ss []) >>
+  `~(dimword(:'a) - 1 < w2n a * w2n b)` by decide_tac >>
+  asm_simp_tac bool_ss [word_mul_def]
+QED
+
+Theorem add_with_carry_word:
+  !x y:'a word c.
+    add_with_carry (x, y, c) =
+    (x + y + (if c then 1w else 0w),
+     (if c then ~x <=+ y else ~x <+ y),
+     (word_msb x <=> word_msb y) /\
+     (word_msb x <=/=> word_msb (x + y + (if c then 1w else 0w))))
+Proof
+  rpt gen_tac >> simp_tac std_ss [add_with_carry_def, LET_THM] >>
+   `w2n x < dimword(:'a) /\ w2n y < dimword(:'a)` by rw [w2n_lt] >>
+   `w2n (~x) = dimword(:'a) - 1 - w2n x` by
+     (Q.ISPEC_THEN `x` STRUCT_CASES_TAC ranged_word_nchotomy >>
+      asm_simp_tac std_ss [word_1comp_n2w, w2n_n2w, LESS_MOD] >>
+      `dimword(:'a) - 1 - n < dimword(:'a)` by decide_tac >>
+      asm_simp_tac std_ss [LESS_MOD]) >>
+   `n2w (w2n x + w2n y + if c then 1 else 0) =
+      x + y + (if c then 1w else 0w)` by
+     (Cases_on `c` >>
+      ASM_REWRITE_TAC [GSYM word_add_n2w, n2w_w2n, WORD_ADD_0]) >>
+   asm_simp_tac std_ss [w2n_n2w] >>
+   `!s. (s MOD dimword(:'a) <> s) <=> dimword(:'a) <= s` by
+     (rpt strip_tac >> Cases_on `s < dimword(:'a)` >> fs [] >>
+      `s MOD dimword(:'a) < dimword(:'a)` by rw [MOD_LESS, ZERO_LT_dimword] >>
+      decide_tac) >>
+   qpat_x_assum `n2w _ = _` (K ALL_TAC) >>
+   first_x_assum (fn th => REWRITE_TAC [th]) >>
+   Cases_on `c` >> rw [WORD_LO, WORD_LS]
+QED
+
+Theorem carry_DIV[local]:
+  !x a b:num. b <= a /\ a < x ==> ((a + (x - b)) DIV x = 1)
+Proof
+  rpt strip_tac >> `0 < x` by decide_tac >>
+  asm_simp_tac std_ss [DIV_EQ_X] >> decide_tac
+QED
+
+Theorem nzcv_word:
+  !a b:'a word.
+    nzcv a b =
+    (word_msb (a - b), a - b = 0w, b <=+ a,
+     (word_msb a <=/=> word_msb b) /\ (word_msb (a - b) <=/=> word_msb a))
+Proof
+  rpt gen_tac >> simp_tac std_ss [nzcv_def, LET_THM] >>
+  `n2w (w2n a + w2n (-b)) = a - b` by
+     REWRITE_TAC [word_sub_def, GSYM word_add_n2w, n2w_w2n] >>
+  asm_simp_tac std_ss [] >>
+  Cases_on `b = 0w` >- simp [WORD_0_LS] >>
+  assume_tac (Q.ISPEC `a:'a word` w2n_lt) >>
+  assume_tac (Q.ISPEC `b:'a word` w2n_lt) >>
+  `w2n b <> 0` by rw [w2n_eq_0] >>
+  `w2n (-b) = dimword(:'a) - w2n b` by
+     (rewrite_tac [word_2comp_def, w2n_n2w] >> irule LESS_MOD >>
+      decide_tac) >>
+  `BIT (dimindex(:'a)) (w2n a + (dimword(:'a) - w2n b)) <=>
+   w2n b <= w2n a` suffices_by simp [WORD_LS] >>
+  rewrite_tac [bitTheory.BIT_def, bitTheory.BITS_THM] >>
+  `SUC (dimindex(:'a)) - dimindex(:'a) = 1` by decide_tac >>
+  asm_rewrite_tac [GSYM dimword_def, EXP_1] >>
+  Cases_on `w2n b <= w2n a`
+  >- (`(w2n a + (dimword(:'a) - w2n b)) DIV dimword(:'a) = 1` by
+        (irule carry_DIV >> conj_tac >> first_assum ACCEPT_TAC) >>
+      asm_simp_tac arith_ss []) >>
+  `(w2n a + (dimword(:'a) - w2n b)) DIV dimword(:'a) = 0` by
+     (irule LESS_DIV_EQ_ZERO >> decide_tac) >>
+  asm_simp_tac arith_ss []
+QED
+
+Theorem word_rrx_word:
+  !c (w:'a word).
+    word_rrx (c, w) =
+    (word_lsb w, w >>> 1 || (if c then INT_MINw else 0w))
+Proof
+  rw [word_rrx_def, word_lsb_def, fcpTheory.CART_EQ, word_or_def,
+       word_lsr_def, word_L, word_0, fcpTheory.FCP_BETA] >>
+   Cases_on `i = dimindex (:'a) - 1` >> asm_simp_tac arith_ss [] >>
+   `i + 1 < dimindex (:'a)` by decide_tac >> asm_simp_tac std_ss []
+QED
+
+Theorem word_sign_extend_word:
+  !n (w:'a word).
+    word_sign_extend n w =
+    if n = 0 then (if word_lsb w then UINT_MAXw else 0w)
+    else if dimindex(:'a) <= n then w
+    else (w << (dimindex(:'a) - n)) >> (dimindex(:'a) - n)
+Proof
+  rpt gen_tac >>
+  `!j. j < dimindex(:'a) ==> (w ' j = BIT j (w2n w))` by
+    (rpt strip_tac >> qspec_then `w` (fn th => CONV_TAC (LAND_CONV
+       (ONCE_REWRITE_CONV [GSYM th]))) n2w_w2n >>
+     asm_simp_tac std_ss [word_index]) >>
+  `w2n w < 2 ** dimindex(:'a)` by rw [GSYM dimword_def, w2n_lt] >>
+  `!m. ~(m = 0) ==> (w2n w MOD 2 ** m = BITS (m - 1) 0 (w2n w))` by
+    (Cases >> rw [bitTheory.BITS_ZERO3, ADD1]) >>
+  rw [word_sign_extend_def, fcpTheory.CART_EQ, word_index, word_asr_def,
+      word_lsl_def, word_msb_def, word_lsb_def, word_T, fcpTheory.FCP_BETA,
+      word_0]
+  >- (asm_simp_tac std_ss [WORD_NEG_1_T, word_T, word_index,
+        bitTheory.BIT_EXP_SUB1] >>
+      asm_simp_tac std_ss [bitTheory.SIGN_EXTEND_def, LET_THM, EXP, MOD_1,
+        bitTheory.BIT_ZERO, SUB_0, bitTheory.BIT_EXP_SUB1])
+  >- asm_simp_tac std_ss [bitTheory.SIGN_EXTEND_def, LET_THM, EXP, MOD_1,
+       bitTheory.BIT_ZERO, SUB_0]
+  >- (`i < n /\ 0 + i <= n - 1` by decide_tac >>
+      `n <= dimindex(:'a) ==> i < n` by ASM_REWRITE_TAC [] >>
+      `BIT i (BITS (n - 1) 0 (w2n w)) = BIT i (w2n w)` by
+        (imp_res_tac bitTheory.BIT_OF_BITS_THM >> fs []) >>
+      asm_simp_tac std_ss [bitTheory.BIT_SIGN_EXTEND]) >>
+  `n < dimindex(:'a)` by decide_tac >>
+  `(dimindex(:'a) <= i + dimindex(:'a) - n) <=> ~(i < n)` by decide_tac >>
+  asm_simp_tac std_ss [bitTheory.BIT_SIGN_EXTEND,
+    bitTheory.BIT_OF_BITS_THM] >>
+  `n <= dimindex(:'a)` by decide_tac >>
+  asm_simp_tac std_ss [] >>
+  Cases_on `i < n` >> asm_simp_tac std_ss [] >>
+  `0 + i <= n - 1` by decide_tac >>
+  `BIT i (BITS (n - 1) 0 (w2n w)) = BIT i (w2n w)` by
+    (imp_res_tac bitTheory.BIT_OF_BITS_THM >> fs []) >>
+  asm_simp_tac std_ss []
+QED
+
+Theorem word_signed_bits_word:
+  !h l (w:'a word).
+    (h --- l) w =
+    if l <= MIN h (dimindex(:'a) - 1) then
+      (w << (dimindex(:'a) - 1 - MIN h (dimindex(:'a) - 1))) >>
+      (dimindex(:'a) - 1 - MIN h (dimindex(:'a) - 1) + l)
+    else 0w
+Proof
+  rpt gen_tac >> rw [word_signed_bits_def, fcpTheory.CART_EQ, word_asr_def,
+     word_lsl_def, word_msb_def, fcpTheory.FCP_BETA, word_0, DIMINDEX_GT_0] >>
+   qabbrev_tac `m = MIN h (dimindex (:'a) - 1)` >>
+   `0 < dimindex(:'a)` by rw [DIMINDEX_GT_0] >>
+   `m < dimindex(:'a)` by (simp [Abbr `m`, MIN_DEF] >> rw []) >>
+   `dimindex (:'a) - 1 - (dimindex (:'a) - (m + 1)) = m` by decide_tac >>
+   Cases_on `i + l <= m`
+   >- (`MIN (i + l) m = i + l` by rw [MIN_DEF] >>
+       `~(dimindex (:'a) <= i + (dimindex (:'a) - (m + 1) + l))`
+         by decide_tac >>
+       asm_simp_tac std_ss []) >>
+   `MIN (i + l) m = m` by rw [MIN_DEF] >>
+   `dimindex (:'a) <= i + (dimindex (:'a) - (m + 1) + l)` by decide_tac >>
+   asm_simp_tac std_ss []
+QED
+
+Theorem word_extract_high:
+  !h l (w:'a word).
+    dimindex(:'a) <= h ==>
+    (((h >< l) w : 'b word) = (dimindex(:'a) - 1 >< l) w)
+Proof
+  rw [word_extract_def] >>
+  `dimindex(:'a) - 1 < h` by (assume_tac DIMINDEX_GT_0 >> decide_tac) >>
+  imp_res_tac WORD_BITS_MIN_HIGH >> fs []
+QED
+
+Theorem word_bits_high:
+  !h l (w:'a word).
+    dimindex(:'a) <= h ==> ((h -- l) w = (dimindex(:'a) - 1 -- l) w)
+Proof
+  rw [] >>
+  `dimindex(:'a) - 1 < h` by (assume_tac DIMINDEX_GT_0 >> decide_tac) >>
+  imp_res_tac WORD_BITS_MIN_HIGH >> fs []
+QED
+
+Theorem word_extract_empty:
+  !h l (w:'a word). h < l ==> (((h >< l) w : 'b word) = 0w)
+Proof
+  rw [word_extract_def, WORD_BITS_ZERO, w2w_0]
+QED
+
+(* Number constants that the translation has no symbol for, stated by the
+   operations it has (SmtLib). *)
+
+Theorem MODEQ_MOD:
+  !n a b. MODEQ n a b <=> (a MOD n = b MOD n)
+Proof
+  Cases >| [
+    REWRITE_TAC [arithmeticTheory.MODEQ_DEF, arithmeticTheory.MULT_CLAUSES,
+      arithmeticTheory.ADD_CLAUSES, arithmeticTheory.MOD_0] >>
+    bossLib.simp [],
+    MATCH_MP_TAC arithmeticTheory.MODEQ_NONZERO_MODEQUALITY >>
+    REWRITE_TAC [prim_recTheory.LESS_0]
+  ]
+QED
+
+Theorem divides_MOD:
+  !a b. divides a b <=> (b MOD a = 0)
+Proof
+  Cases >| [
+    bossLib.simp [dividesTheory.ZERO_DIVIDES, arithmeticTheory.MOD_0],
+    GEN_TAC >> MATCH_MP_TAC dividesTheory.DIVIDES_MOD_0 >>
+    REWRITE_TAC [prim_recTheory.LESS_0]
+  ]
+QED
+
+(* Constants on options, sums, pairs, lists and characters that the
+   translation has no symbol for, stated by case analysis and by the
+   operations it has (SmtLib). *)
+
+Theorem IS_SOME_smt:
+  !x:'a option. IS_SOME x <=> ~(x = NONE)
+Proof
+  Cases >> REWRITE_TAC [optionTheory.IS_SOME_DEF, optionTheory.NOT_SOME_NONE]
+QED
+
+Theorem OPTION_ALL_smt:
+  !P (x:'a option). OPTION_ALL P x <=> option_CASE x T (\y. P y)
+Proof
+  gen_tac >> Cases >> bossLib.simp []
+QED
+
+Theorem OPTION_APPLY_smt:
+  !f (x:'a option). OPTION_APPLY f x =
+    option_CASE f NONE (\g:'a -> 'b. OPTION_MAP g x)
+Proof
+  Cases >> bossLib.simp []
+QED
+
+Theorem OPTION_BIND_smt:
+  !m (f:'a -> 'b option). OPTION_BIND m f = option_CASE m NONE (\x. f x)
+Proof
+  Cases >> bossLib.simp []
+QED
+
+Theorem OPTION_CHOICE_smt:
+  !m (n:'a option). OPTION_CHOICE m n = option_CASE m n (\x. SOME x)
+Proof
+  Cases >> bossLib.simp []
+QED
+
+Theorem OPTION_GUARD_smt:
+  !b. OPTION_GUARD b = if b then SOME () else NONE
+Proof
+  Cases >> bossLib.simp []
+QED
+
+Theorem OPTION_IGNORE_BIND_smt:
+  !m1 (m2:'b option).
+    OPTION_IGNORE_BIND (m1:'a option) m2 = option_CASE m1 NONE (\x. m2)
+Proof
+  Cases >> bossLib.simp []
+QED
+
+Theorem OPTION_JOIN_smt:
+  !x:'a option option. OPTION_JOIN x = option_CASE x NONE (\y. y)
+Proof
+  Cases >> bossLib.simp []
+QED
+
+Theorem OPTION_MAP_smt:
+  !(f:'a -> 'b) x. OPTION_MAP f x = option_CASE x NONE (\y. SOME (f y))
+Proof
+  gen_tac >> Cases >> bossLib.simp []
+QED
+
+Theorem OPTION_MAP2_smt:
+  !(f:'a -> 'b -> 'c) x y.
+    OPTION_MAP2 f x y =
+    option_CASE x NONE (\a. option_CASE y NONE (\b. SOME (f a b)))
+Proof
+  gen_tac >> Cases >> Cases >> bossLib.simp []
+QED
+
+Theorem OPTREL_smt:
+  !R (x:'a option) (y:'b option).
+    OPTREL R x y <=>
+    option_CASE x (y = NONE) (\a. option_CASE y F (\b. R a b))
+Proof
+  gen_tac >> Cases >> Cases >> bossLib.simp [optionTheory.OPTREL_def]
+QED
+
+Theorem ISL_smt:
+  !x:'a + 'b. ISL x <=> sum_CASE x (\a. T) (\b. F)
+Proof
+  Cases >> bossLib.simp []
+QED
+
+Theorem ISR_smt:
+  !x:'a + 'b. ISR x <=> sum_CASE x (\a. F) (\b. T)
+Proof
+  Cases >> bossLib.simp []
+QED
+
+Theorem SUM_ALL_smt:
+  !P Q (x:'a + 'b). SUM_ALL P Q x <=> sum_CASE x (\a. P a) (\b. Q b)
+Proof
+  gen_tac >> gen_tac >> Cases >> bossLib.simp []
+QED
+
+Theorem SUM_MAP_smt:
+  !(f:'a -> 'c) (g:'b -> 'd) x.
+    SUM_MAP f g x = sum_CASE x (\a. INL (f a)) (\b. INR (g b))
+Proof
+  gen_tac >> gen_tac >> Cases >> bossLib.simp []
+QED
+
+Theorem FORALL_UNCURRY_smt:
+  !f:'a -> 'b -> bool. (!) (UNCURRY f) <=> !a b. f a b
+Proof
+  gen_tac >> CONV_TAC (LAND_CONV (RAND_CONV (REWR_CONV (GSYM ETA_AX)))) >>
+  bossLib.simp [pairTheory.FORALL_PROD]
+QED
+
+Theorem EXISTS_UNCURRY_smt:
+  !f:'a -> 'b -> bool. (?) (UNCURRY f) <=> ?a b. f a b
+Proof
+  gen_tac >> CONV_TAC (LAND_CONV (RAND_CONV (REWR_CONV (GSYM ETA_AX)))) >>
+  bossLib.simp [pairTheory.EXISTS_PROD]
+QED
+
+Theorem LEX_smt:
+  !R1 R2 (p:'a # 'b) q.
+    (R1 LEX R2) p q <=>
+    R1 (FST p) (FST q) \/ (FST p = FST q) /\ R2 (SND p) (SND q)
+Proof
+  gen_tac >> gen_tac >> Cases >> Cases >> bossLib.simp [pairTheory.LEX_DEF]
+QED
+
+Theorem RPROD_smt:
+  !R1 R2 (p:'a # 'b) (q:'c # 'd).
+    (R1 ### R2) p q <=> R1 (FST p) (FST q) /\ R2 (SND p) (SND q)
+Proof
+  gen_tac >> gen_tac >> Cases >> Cases >> bossLib.simp [pairTheory.RPROD_DEF]
+QED
+
+Theorem oHD_smt:
+  !l:'a list. oHD l = list_CASE l NONE (\h t. SOME h)
+Proof
+  Cases >> bossLib.simp [listTheory.oHD_def]
+QED
+
+Theorem char_eq_ORD:
+  !c n. n < 256 ==>
+    ((c = CHR n) <=> (ORD c = n)) /\ ((CHR n = c) <=> (ORD c = n))
+Proof
+  bossLib.metis_tac [stringTheory.ORD_CHR_RWT, stringTheory.CHR_ORD]
+QED
+
+(* Membership in the sets that the option, sum and pair types give. *)
+
+Theorem IN_setFST_smt:
+  !(x:'a) (p:'a # 'b). x IN setFST p <=> (x = FST p)
+Proof
+  simp_tac bool_ss [pairTheory.setFST_def, IN_DEF] >> bossLib.simp []
+QED
+
+Theorem IN_setSND_smt:
+  !(x:'b) (p:'a # 'b). x IN setSND p <=> (x = SND p)
+Proof
+  simp_tac bool_ss [pairTheory.setSND_def, IN_DEF] >> bossLib.simp []
+QED
+
+Theorem IN_setL_smt:
+  !(x:'a) (s:'a + 'b). x IN setL s <=> sum_CASE s (\a. x = a) (\b. F)
+Proof
+  gen_tac >> Cases >> bossLib.simp [sumTheory.setL_def, IN_DEF]
+QED
+
+Theorem IN_setR_smt:
+  !(x:'b) (s:'a + 'b). x IN setR s <=> sum_CASE s (\a. F) (\b. x = b)
+Proof
+  gen_tac >> Cases >> bossLib.simp [sumTheory.setR_def, IN_DEF]
 QED

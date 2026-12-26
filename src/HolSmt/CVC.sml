@@ -210,7 +210,8 @@ structure CVC = struct
       (Lib.K is_sat_file)
 
   val CVC_SMT_Oracle =
-    SmtLib.with_native_int_bv cvc_smt_oracle_with SmtLib.CVC_SIMP_TAC
+    SmtLib.with_interpreted_question SmtLib.NativeSetAlgebra
+      cvc_smt_oracle_with SmtLib.CVC_SIMP_TAC
 
   fun proof_pre simp_tac goal =
     let
@@ -354,7 +355,8 @@ structure CVC = struct
 
   fun CVC_SMT_CPC_Prover goal =
     SolverSpec.with_retries
-      [SmtLib.interpreted_retry (cpc_prover "") checked_simp_tac,
+      [SmtLib.interpreted_retry SmtLib.NativeSetAlgebra (cpc_prover "")
+         checked_simp_tac,
        options_retry mentions_word "--solve-bv-as-int=sum ",
        options_retry (Lib.K true) "--decision=internal "]
       (cpc_prover "" checked_simp_tac) goal
