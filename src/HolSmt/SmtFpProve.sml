@@ -628,6 +628,19 @@ struct
     fun new_factor_evaluation () =
       let
         val values = SmtReplayCanon.new_pointer_table ()
+        val free_variables = SmtReplayCanon.new_pointer_table ()
+        (* The free variables of a shared application are independent of
+           which factor reaches it. Abstractions use the binder-aware check. *)
+        fun has_free_variables tm =
+          if Term.is_comb tm then
+            SmtPointerTable.memo free_variables tm (fn () =>
+              let val (operator, argument) = Term.dest_comb tm
+              in has_free_variables operator orelse has_free_variables argument
+              end)
+          else if Term.is_abs tm then
+            SmtPointerTable.memo free_variables tm (fn () =>
+              SmtReplayImport.has_free_variables_dag tm)
+          else Term.is_var tm
         val smtfp_constructor =
           Term.prim_mk_const {Thy = "smtfloat", Name = "SmtFp"}
         fun float_literal tm =
@@ -654,21 +667,21 @@ struct
                 (computeLib.CBV_CONV ground_eval_compset)) tm
             else NONE
           end
+        (* Anchor each changed node once, so a condition can use the
+           original factor without another comparison of its shared tree. *)
+        val reduce = SmtReplayCanon.new_shared_rewriter
+          SmtReplayTermBridge.exact_left {whole = Lib.K NONE, node = node}
       in fn factor =>
-        if SmtReplayImport.has_free_variables_dag factor then
+        if has_free_variables factor then
           raise ERR "fp_value_condition" "identity factor is symbolic"
         else
           let
-            val reduced = case SmtReplayCanon.rewrite_shared
-                {whole = Lib.K NONE, node = node} factor of
-                  NONE => Thm.REFL factor
-                | SOME theorem => theorem
+            val reduced = case reduce factor of
+                NONE => Thm.REFL factor
+              | SOME theorem => theorem
             val result = boolSyntax.rhs (Thm.concl reduced)
           in
-            (* Preserve the original factor in the condition theorem so MP
-               compares the shared premise without unfolding the factor. *)
-            if value result then
-              SmtReplayTermBridge.exact_left factor reduced
+            if value result then reduced
             else raise ERR "fp_value_condition" "identity factor is opaque"
           end
       end
