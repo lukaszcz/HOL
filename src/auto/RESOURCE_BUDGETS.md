@@ -264,9 +264,11 @@ the total, so the second can overdraw it.
   depth-first one has beside it (`clasetSearch`).  A proof of the first
   search therefore takes no more normalizations for what is tried beside
   it, and a call makes at most twice as many.  When the second account is
-  spent the first search goes on alone.  When the first is spent, the
-  others and the fair search beside the first one go on with what the
-  second still has.  The call ends when both are spent.
+  spent the first search goes on alone.  When the first is spent, its
+  search goes on in turn with the others, with what the second still has.
+  A search that has done less than 32768 units of work by then fails: its
+  few steps are dear, and the others need what is left.  The call ends
+  when both are spent.
   The first turn is 131072, and an expansion takes from it the size of the
   state and the number of the unknowns' values.  When the other readings
   have failed too, the searches stopped at the end of their turn go on

@@ -44,12 +44,11 @@ type meter =
    going : {fair : bool} -> bool, first : bool}
 
 (* [again] forgets the expansion the search is at, which is then made again
-   from its beginning.  [led] says that a depth-first search has had the
-   first account while a fair one was beside it. *)
+   from its beginning.  [done] is the work of its steps. *)
 type search =
   {reading : int, goal : goal, ctxt : Context.t, left : int ref,
    trace : trace ref, pending : int ref, again : unit -> unit,
-   led : bool ref, progress : progress ref}
+   done : int ref, progress : progress ref}
 
 (* [made] holds the normalizations while another account is in use, and
    [spent] the exception that refused one more. *)
@@ -138,7 +137,7 @@ fun is_second ctxt = Option.isSome (clasetLib.reading_budget ctxt)
 (* Goes on with a stopped search for one turn. *)
 fun advance (turns as {others, share, others_share, budget, since, ...}
                : turns)
-      (search as {reading, goal, ctxt, left, pending, again, led, progress,
+      (search as {reading, goal, ctxt, left, pending, again, done, progress,
                   ...} : search) =
   let
     val is_first = not (is_others turns)
@@ -159,8 +158,11 @@ fun advance (turns as {others, share, others_share, budget, since, ...}
                  (again ();
                   if not is_first then Stopped sequence
                   else if is_spent others then go_on sequence
-                  else if !led then Stopped sequence
+                  else if !done >= clasetSearch.first_bound then
+                    Stopped sequence
                   else
+                    (* Its steps are few and dear, and it would take from
+                       the others what they need to get as far. *)
                     Failed
                       (mk_HOL_ERR "searchTurns" "search"
                          "work budget spent"))
@@ -215,6 +217,7 @@ fun search (turns as {charge, first, others, budget, readings, searches,
         val second = is_second ctxt
         val beside = ref false
         val led = ref false
+        val done = ref 0
         val left = ref 0
         val trace = ref End
         (* Where the search stands in its own trace, and in those of the
@@ -232,6 +235,7 @@ fun search (turns as {charge, first, others, budget, readings, searches,
           else
             let
               val _ = charge work
+              val _ = done := !done + work
               val (own, earlier) = !place
               val (repeated, same) =
                 ListPair.unzip (List.mapPartial (follow work) earlier)
@@ -278,7 +282,7 @@ fun search (turns as {charge, first, others, budget, readings, searches,
            first = reading = 0}
         val made =
           {reading = reading, goal = goal, ctxt = ctxt, left = left,
-           trace = trace, pending = ref 0, again = again, led = led,
+           trace = trace, pending = ref 0, again = again, done = done,
            progress =
              ref (Stopped (seq.delay (fn () => engine meter goal ctxt)))}
       in

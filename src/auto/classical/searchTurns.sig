@@ -34,12 +34,13 @@ sig
      other searches, what the readings do between them, and the fair search
      beside the first one's depth-first search.  Once that account is spent,
      the first search goes on alone; if it fails, the next one goes on in
-     its place.  Once the first search has spent the limit, the others and
-     the fair search beside it go on, and the call ends when both accounts
-     are spent.  [budget] holds the count of the account in use.  For as
-     long as a reading's search repeats an earlier one's of the same goal,
-     it has back what it is charged for a step, but no more than the
-     earlier search was. *)
+     its place.  Once the first search has spent the limit, it goes on in
+     turn with the others, on what these have left, if it has done as much
+     work as a depth-first search does alone; if not, it fails.  The call
+     ends when both accounts are spent.  [budget] holds the count of the
+     account in use.  For as long as a reading's search repeats an earlier
+     one's of the same goal, it has back what it is charged for a step, but
+     no more than the earlier search was. *)
   val taking_turns :
     {charge : int -> unit, budget : searchBudget.budget} ->
     (turns -> tactic) -> tactic

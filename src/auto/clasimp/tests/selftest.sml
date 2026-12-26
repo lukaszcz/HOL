@@ -11403,8 +11403,8 @@ val _ =
      in_new_theory "partingReadingsFixture" readings_part_later)
 
 (* A rule for each of [steps] at each level of [path], and an assumption at
-   the end of that path. *)
-fun maze tactic steps path =
+   the end of that path.  With [cited] there are rules that do not help. *)
+fun maze tactic {cited} steps path =
   let
     fun define (name, tm) = new_definition (name ^ "_def", tm)
     fun constant ty name = Term.mk_const (name, ty)
@@ -11416,7 +11416,10 @@ fun maze tactic steps path =
              define (name, ``^(Term.mk_var (name, ``:num -> num``)) x = x``))
         steps @
       map (fn name => define (name, ``^(Term.mk_var (name, ``:num``)) = 0``))
-        places
+        places @
+      map (fn name =>
+             define (name, ``^(Term.mk_var (name, ``:num -> bool``)) x = T``))
+        ["maze_p", "maze_q"]
     val rule = opaque_rule definitions
     fun at n tm =
       Term.list_mk_comb
@@ -11434,9 +11437,14 @@ fun maze tactic steps path =
                               (at (n + 1) (step name x), at n x)))]))
         steps
     val zero = constant ``:num`` "maze_0"
+    val others =
+      if cited then
+        [rule `!x. maze_p x ==> maze_level maze_0 x`,
+         rule `!x. maze_q x /\ maze_p x ==> maze_q (maze_a x)`]
+      else []
   in
     closes_within (if Systeml.ML_SYSNAME = "mosml" then 120 else 20)
-      (tactic (List.concat (List.tabulate (levels, rules))))
+      (tactic (others @ List.concat (List.tabulate (levels, rules))))
       ([at levels (List.foldl (fn (name, tm) => step name tm) zero path)],
        at 0 zero)
   end
@@ -11447,7 +11455,8 @@ val _ =
     ("BESTSIMP_TAC proves a goal among some 3000 small states",
      in_new_theory "manyStatesFixture"
        (fn () =>
-          maze clasimpLib.BESTSIMP_TAC ["maze_a", "maze_b", "maze_c"]
+          maze clasimpLib.BESTSIMP_TAC {cited = false}
+            ["maze_a", "maze_b", "maze_c"]
             (List.tabulate (7, fn _ => "maze_c"))))
 
 (* The fair search finds the proof, when the depth-first search beside it
@@ -11457,9 +11466,20 @@ val _ =
     ("a fair search goes on where the depth-first one has spent its budget",
      in_new_theory "fairSearchFixture"
        (fn () =>
-          maze clasimpLib.FASTFORCE_TAC ["maze_a", "maze_b"]
+          maze clasimpLib.FASTFORCE_TAC {cited = false} ["maze_a", "maze_b"]
             (List.tabulate
                (11, fn n => if n mod 2 = 0 then "maze_a" else "maze_b"))))
+
+(* The first reading's search has to spend its own normalizations and then
+   go on.  The readings with the cited rules cannot find the proof with
+   what is left if they have to make all its steps again. *)
+val _ =
+  check
+    ("a search goes on where it has spent its budget",
+     in_new_theory "resumedSearchFixture"
+       (fn () =>
+          maze clasimpLib.BESTSIMP_TAC {cited = true} ["maze_a", "maze_b"]
+            (List.tabulate (12, fn _ => "maze_a"))))
 
 (* The first two rules lead from [again_g ?x] back to it, each time about
    a new unknown, which best-first search took for a new state. *)
