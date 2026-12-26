@@ -76,6 +76,7 @@ type translation = {
   bag_array_sorts :
     (Term.term * int -> (string list * string) option) option,
   generated_array_definitions : generated_array_definition list,
+  only_native_sets : unit -> bool,
   (* Built lazily.  Diagnostics and checked replay force this through
      [translation_records] and [translation_definitions], respectively. *)
   records : unit -> translation_record list,
@@ -2045,7 +2046,7 @@ local
       (string, index)
     end
 
-  fun dest_seq_extract_shape tm =
+  fun dest_seq_extract_shape_with equal tm =
     let
       val (invalid, empty, body) = boolSyntax.dest_cond tm
       val (count, drop) = listSyntax.dest_take body
@@ -2060,14 +2061,14 @@ local
         if listSyntax.is_nil empty andalso
            Type.compare (listSyntax.dest_nil empty,
              sequence_element_type sequence) = EQUAL andalso
-           Term.aconv invalid expected_invalid then ()
+           equal invalid expected_invalid then ()
         else raise ERR "dest_seq_extract_shape"
           "not a sequence extract"
     in
       (sequence, index, size)
     end
 
-  fun dest_seq_at_shape tm =
+  fun dest_seq_at_shape_with equal tm =
     let
       val (invalid, empty, body) = boolSyntax.dest_cond tm
       val (element, body_empty) = listSyntax.dest_cons body
@@ -2080,11 +2081,14 @@ local
         if listSyntax.is_nil empty andalso listSyntax.is_nil body_empty andalso
            Type.compare (listSyntax.dest_nil empty,
              sequence_element_type sequence) = EQUAL andalso
-           Term.aconv invalid expected_invalid then ()
+           equal invalid expected_invalid then ()
         else raise ERR "dest_seq_at_shape" "not a sequence at"
     in
       (sequence, index)
     end
+
+  val dest_seq_extract_shape = dest_seq_extract_shape_with Term.aconv
+  val dest_seq_at_shape = dest_seq_at_shape_with Term.aconv
 
   fun native_sequence_symbol tm rator rands =
     !(current_native_sequence_emission ()) andalso
@@ -2236,35 +2240,50 @@ local
      "smt_seq_replace", "smt_seq_replace_all", "smt_seq_update"] @
     z3_sequence_names
 
-  (* List types alone remain ordinary HOL datatypes: only a supported stock
-     list operation (or one of TASK_16's exact totalized-access shapes)
-     selects the Seq model.  This keeps unrelated recursive-list datatype
-     goals on their existing encoding while refusing partial TAKE/DROP/EL
-     terms that have no direct Seq counterpart. *)
-  fun native_sequence_subterms subterms =
+  (* This decision depends on presence, so repeated occurrences across
+     assumptions and the conclusion need only one visit. *)
+  fun sequence_subterms roots =
     let
+      val seen = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 4, initial = 1,
+         plateau = Array.maxLen}
+      fun collect [] acc = List.rev acc
+        | collect (tm :: rest) acc =
+            if not (SmtPointerTable.mark seen tm) then collect rest acc
+            else if Term.is_comb tm then
+              let val (operator, argument) = Term.dest_comb tm in
+                collect (operator :: argument :: rest) (tm :: acc)
+              end
+            else if Term.is_abs tm then
+              collect (Term.body tm :: rest) (tm :: acc)
+            else collect rest (tm :: acc)
+    in collect roots [] end
+
+  (* List types alone remain ordinary HOL datatypes: only a supported stock
+     list operation or an exact totalized access selects the Seq model. *)
+  fun native_sequence_query roots =
+    let
+      val subterms = sequence_subterms roots
+      val order = Susp.delay
+        (SmtReplayTermBridge.new_term_order_with_binder_order Term.compare)
+      fun equal left right = Portable.pointer_eq (left, right) orelse
+        Susp.force order (left, right) = EQUAL
       (* Both totalized shapes begin with a fully applied COND. *)
       fun conditional 0 tm = Term.same_const boolSyntax.conditional tm
         | conditional remaining tm = Term.is_comb tm andalso
             conditional (remaining - 1) (Term.rator tm)
       val totalized =
         List.filter (fn tm => conditional 3 tm andalso
-          (Lib.can dest_seq_extract_shape tm orelse
-           Lib.can dest_seq_at_shape tm)) subterms
-      fun membership terms =
-        let val index = Susp.delay (fn () =>
-          HOLset.addList (Term.empty_tmset, terms ()))
-        in fn tm => HOLset.member (Susp.force index, tm) end
-      val (is_totalized_part, is_totalized_whole) =
-        case totalized of
-          [] => (Lib.K false, Lib.K false)
-        | [whole] =>
-            let val parts = Susp.delay (fn () => Library.subterms whole)
-            in (fn tm => List.exists (Term.aconv tm) (Susp.force parts),
-                Term.aconv whole)
-            end
-        | _ => (membership (fn () => query_subterms totalized),
-                membership (fn () => totalized))
+          (Lib.can (dest_seq_extract_shape_with equal) tm orelse
+           Lib.can (dest_seq_at_shape_with equal) tm)) subterms
+      (* Only typed access constants are queried. Share the inventory across
+         all totalized expressions and compare constants structurally. *)
+      val totalized_constants = Susp.delay (fn () =>
+        List.foldl (fn (tm, constants) =>
+          if Term.is_const tm then HOLset.add (constants, tm) else constants)
+          Term.empty_tmset (sequence_subterms totalized))
+      fun is_totalized_part tm =
+        HOLset.member (Susp.force totalized_constants, tm)
       fun name tm =
         if Term.is_const tm then Lib.total constant_name tm else NONE
       fun supported tm =
@@ -2287,14 +2306,13 @@ local
             is_native_sequence_type (Term.type_of tm)) andalso
            native_sequence_signature
              (head = SOME ("HolSmt", "smt_seq_nth")) (Term.type_of tm))
-          orelse is_totalized_whole tm
         end
       fun has_unconverted_word_num tm = Term.is_comb tm andalso
         Term.same_const wordsSyntax.w2n_tm (Term.rator tm)
     in
       List.all supported subterms andalso
       not (List.exists has_unconverted_word_num subterms) andalso
-      List.exists selects_seq subterms
+      (not (null totalized) orelse List.exists selects_seq subterms)
     end
 
   val smt_rdiv_tm = Term.prim_mk_const {Thy="HolSmt", Name="smt_rdiv"}
@@ -3327,14 +3345,29 @@ local
       val arrays =
         function_arrays orelse
         List.exists combinSyntax.is_update_comb all_subterms
+      (* A first-order SMT predicate can have the HOL type of a set.
+         Native set operators alone do not account for such a predicate,
+         or for a distinct set-valued declaration or bound variable. *)
+      fun only_native_sets marked_sets =
+        let
+          fun other_set tm =
+            type_contains pred_setSyntax.is_set_type (Term.type_of tm)
+            andalso not (Redblackset.member (marked_sets, tm))
+        in
+          not higher_order andalso
+          not (Redblackmap.existsi (fn ((tm,_),_) => other_set tm) tmdict)
+          andalso
+          not (List.exists (fn tm => Term.is_var tm andalso other_set tm)
+            all_subterms)
+        end
     in
-      LogicFeatures {quantifiers = quantifiers,
+      (LogicFeatures {quantifiers = quantifiers,
         uninterpreted = uninterpreted,
         arrays = arrays, bitvectors = bitvectors, integers = integers,
         reals = reals, floating_point = floating_point, strings = strings,
         sequences = sequences, sets = sets, bags = bags,
         datatypes = datatypes, nonlinear = nonlinear,
-        higher_order = higher_order}
+        higher_order = higher_order}, only_native_sets)
     end
 
   (* This presence flag retains the legacy string type/operator scan,
@@ -7213,7 +7246,7 @@ local
     val smtlibs = smtlibs @ [negated]
     val (tydict, typed_terms) = acc
     val tmdict = Redblackmap.map (fn (_, (name,_)) => name) typed_terms
-    val features =
+    val (features, only_native_sets) =
       infer_features known_finite regime terms tydict tmdict
     (* QF_AX allows constants and free sorts, but no non-nullary UF. *)
     val has_nonnullary_uf = Redblackmap.existsi
@@ -7261,6 +7294,10 @@ local
           SOME recorded_sorts
         else NONE,
       generated_array_definitions = List.rev (!(generated_array_definitions ())),
+      only_native_sets =
+        if record_set_backend = CVC5NativeSet andalso null dropped then
+          fn () => only_native_sets marked_sets
+        else Lib.K false,
       records = records, dropped = dropped}
   in
     (translation,outbound_query_script
@@ -9092,7 +9129,7 @@ in
       fun inventory_of terms = Susp.delay (fn () => query_subterms terms)
       val inventory = inventory_of (concl :: asms)
       val sequence_emission = Susp.delay
-        (fn () => native_sequence_subterms (Susp.force inventory))
+        (fn () => native_sequence_query (concl :: asms))
       fun preflight inventory =
         case target of
           NONE => NONE
@@ -9539,10 +9576,13 @@ in
             val _ = remember_image bound (boolSyntax.rhs (Thm.concl theorem))
           in theorem end
         else Thm.REFL tm
-      (* Native array counts already use their Int representation. *)
+      (* Keep native literal counts after visiting their element payloads.
+         Array count reads already have an Int representation. *)
       fun body_image bound abstraction v tm =
-        if intSyntax.is_Num tm andalso Term.is_comb (Term.rand tm) andalso
-           Term.aconv (Term.rand (Term.rand tm)) v andalso
+        if ((dialect = Standard27 andalso is_bag_type abstraction andalso
+             is_parsed_bag_literal abstraction) orelse
+            (intSyntax.is_Num tm andalso Term.is_comb (Term.rand tm) andalso
+             Term.aconv (Term.rand (Term.rand tm)) v)) andalso
            HOLset.member (Susp.force bags, abstraction)
         then Thm.REFL tm
         else image bound tm
@@ -10679,12 +10719,13 @@ end
      is often much easier to solve (wide native conversions are not), and its
      unsat answer holds for the goal.  Otherwise it asks the interpreted
      question, with the conversions translated natively.  A solver with
-     native sets is asked once more, with every set as a function, if the
-     goal has sets: it refuses a goal that has one type both as a set and as
-     a function, and its set operators do not reach a set that is a value.
-     The further questions share one further time limit, and one that fails
-     leaves the first answer. *)
-  fun with_interpreted_question set_algebra oracle simp_tac goal =
+     native sets can also be asked with every set as a function.  This
+     reaches set values and predicates outside its native encoding.
+     A SAT answer from a translation that covers all sets natively does
+     not need that encoding change.  The further questions share one
+     further time limit, and one that fails leaves the first answer. *)
+  fun with_interpreted_oracle_question native_sets set_algebra oracle
+      simp_tac goal =
     let
       val first_answer = ref NONE
       fun first goal =
@@ -10693,9 +10734,15 @@ end
       fun question algebra =
         SolverSpec.prepared_retry
           {after = [SolverSpec.Sat, SolverSpec.Unknown, SolverSpec.Failed],
-           prepare = interpreted_query
-             (INTERPRET_SIMP_TAC algebra (NATIVE_INT_BV_SIMP_TAC simp_tac))
-             (simp_tac false),
+           prepare = fn goal =>
+             if algebra = PredicateSets andalso
+                (case !first_answer of
+                   SOME (SolverSpec.SAT _) => native_sets ()
+                 | _ => false)
+             then NONE
+             else interpreted_query
+               (INTERPRET_SIMP_TAC algebra (NATIVE_INT_BV_SIMP_TAC simp_tac))
+               (simp_tac false) goal,
            ask = fn (query, validation) => fn goal =>
              oracle (fn _ => fn _ => ([query], validation)) goal
              handle e as Feedback.HOL_ERR _ =>
@@ -10981,7 +11028,7 @@ end
     fun assertion_to_smt conversion (goal as (asms, concl)) =
       let
         val sequences =
-          native_sequence_subterms (query_subterms (concl :: asms))
+          native_sequence_query (concl :: asms)
         val convert = conversion sequences
       in
         Tactical.THEN

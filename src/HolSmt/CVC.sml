@@ -192,12 +192,13 @@ structure CVC = struct
     cvc_translation true goal
 
   (* cvc5, SMT-LIB file format, no proofs *)
-  fun cvc_smt_oracle_with simp_tac =
+  fun cvc_smt_oracle_observing_sets observe simp_tac =
     mk_CVC_fun "CVC_SMT_Oracle"
       (fn goal =>
         let
           val (goal, _) = SolverSpec.simplify simp_tac goal
-          val (_, strings) = goal_to_SmtLib_translation goal
+          val (translation, strings) = goal_to_SmtLib_translation goal
+          val _ = observe (#only_native_sets translation)
         in
           (arrays_exp strings, strings)
         end)
@@ -209,9 +210,15 @@ structure CVC = struct
         "--lang smt ")
       (Lib.K is_sat_file)
 
-  val CVC_SMT_Oracle =
-    SmtLib.with_interpreted_question SmtLib.NativeSetAlgebra
-      cvc_smt_oracle_with SmtLib.CVC_SIMP_TAC
+  fun CVC_SMT_Oracle goal =
+    let
+      val native_sets = ref (Lib.K false)
+      val oracle = cvc_smt_oracle_observing_sets
+        (fn selected => native_sets := selected)
+    in
+      SmtLib.with_interpreted_oracle_question (fn () => (!native_sets) ())
+        SmtLib.NativeSetAlgebra oracle SmtLib.CVC_SIMP_TAC goal
+    end
 
   fun proof_pre simp_tac goal =
     let
