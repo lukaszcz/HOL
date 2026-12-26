@@ -5810,6 +5810,92 @@ local
       | SOME result => result
     end
 
+  (* Evaluate neighbouring concrete inputs before lowering a word circuit.
+     Each pair of evaluations fixes the other inputs and changes one bit. *)
+  fun sample_bit_support source variables (owners : Fresh.owner list)
+      maximum =
+    let
+      val bool_variables = List.filter
+        (fn variable => Term.type_of variable = Type.bool) variables
+      val bools = List.map
+        (fn variable => Thm.ASSUME (boolSyntax.mk_eq (variable, boolSyntax.F)))
+        bool_variables
+      fun word_definition ({word, width, ...} : Fresh.owner, value) =
+        Thm.ASSUME (boolSyntax.mk_eq
+          (word, wordsSyntax.mk_word (value, Arbnum.fromLargeInt width)))
+      fun evaluate valuation =
+        let
+          val ground = Library.checked_definition_rewrite_conv
+            (List.map word_definition valuation @ bools) source
+          val result =
+            wordsLib.WORD_EVAL_CONV (boolSyntax.rhs (Thm.concl ground))
+          val value = boolSyntax.rhs (Thm.concl result)
+        in
+          if Term.aconv value boolSyntax.T then SOME true
+          else if Term.aconv value boolSyntax.F then SOME false
+          else NONE
+        end
+        handle Conv.UNCHANGED => NONE
+             | Feedback.HOL_ERR _ => NONE
+      datatype word_value = Zero | One | AllOnes
+      val corners = [Zero, One, AllOnes]
+      fun value Zero _ = Arbnum.zero
+        | value One _ = Arbnum.one
+        | value AllOnes ({width, ...} : Fresh.owner) =
+            Arbnum.- (Arbnum.pow (Arbnum.two, Arbnum.fromLargeInt width),
+              Arbnum.one)
+      val compare = Lib.pair_compare (Int.compare, IntInf.compare)
+      val seen = ref (Redblackset.empty compare)
+      exception Enough
+      fun add key =
+        (seen := Redblackset.add (!seen, key);
+         if Redblackset.numItems (!seen) > maximum then raise Enough else ())
+      fun test valuation =
+        case evaluate valuation of
+          NONE => ()
+        | SOME original =>
+            let
+              fun walk _ [] = ()
+                | walk prior ((owner as {width,id,...}, value) :: rest) =
+                    let
+                      fun flip bit weight =
+                        if bit = width then ()
+                        else
+                          (if Redblackset.member (!seen, (id, bit)) then ()
+                           else
+                             let
+                               val toggled = if Arbnum.mod
+                                 (Arbnum.div (value, weight), Arbnum.two) =
+                                   Arbnum.zero then Arbnum.+ (value, weight)
+                                 else Arbnum.- (value, weight)
+                             in
+                               case evaluate (List.revAppend (prior,
+                                   (owner, toggled) :: rest)) of
+                                 SOME after =>
+                                   if original <> after then add (id, bit)
+                                   else ()
+                               | NONE => ()
+                             end;
+                           flip (bit + 1) (Arbnum.times2 weight))
+                    in flip 0 Arbnum.one; walk ((owner,value) :: prior) rest end
+            in walk [] valuation end
+      fun sample common override = List.map
+        (fn owner : Fresh.owner =>
+           (owner, value (case override of
+              SOME (id, changed) => if #id owner = id then changed else common
+            | NONE => common) owner)) owners
+      fun variations common =
+        List.app (fn {id, ...} : Fresh.owner =>
+          List.app (fn changed =>
+            if changed = common then ()
+            else test (sample common (SOME (id, changed)))) corners) owners
+    in
+      (List.app (fn value => test (sample value NONE)) corners;
+       List.app variations corners;
+       false)
+      handle Enough => true
+    end
+
   (* A bit-only formula can depend on at most as many independent word bits
      as there are names to replace. After a failed placement, establish
      whether the other side needs more bits than any placement can supply.
@@ -5818,7 +5904,9 @@ local
      only eligible owners here, and the Boolean side contains no word input
      outside the names, so missing that bit makes universal equality
      impossible. *)
-  fun excessive_bit_support owners names target =
+  datatype support_check = Sampled | Exact
+
+  fun excessive_bit_support method owners names target =
     let
       val (left, right) = boolSyntax.dest_eq target
       fun contains_word term = SmtResource.exists_dag
@@ -5878,8 +5966,14 @@ local
                       (remaining - 1)
                 in bits 0 needed remaining end
         in
+          total > maximum andalso
           not (List.exists (fn name => HOLset.member (free, name)) names)
-          andalso count (maximum + 1) total source_owners
+          andalso
+          (case method of
+             Sampled =>
+               sample_bit_support source variables source_owners
+                 (List.length names)
+           | Exact => count (maximum + 1) total source_owners)
         end
     in
       List.all (fn {word, ...} : Fresh.owner => Term.is_var word) owners
@@ -5914,15 +6008,19 @@ local
         needed <= 1 orelse
         owners > 1 andalso enough_orders (owners - 1)
           ((needed - 1) div owners + 1)
-      val support = Vector.map (fn {target, names, ...} : claim =>
-        Susp.delay (fn () =>
-          enough_orders (List.length owners) (List.length names + 1)
-          andalso
-          Option.getOpt (SmtResource.try_cpu_slice initial_bit_slice
-            (fn () => profile "fresh-bits(support)"
-              (fn () => excessive_bit_support owners names target) ()) (),
-            false)))
+      fun support method target names =
+        Option.getOpt (SmtResource.try_cpu_slice initial_bit_slice
+          (fn () => profile "fresh-bits(support)"
+            (fn () => excessive_bit_support method owners names target) ()) (),
+          false)
+      val support_checks = Vector.map (fn {target, names, ...} : claim =>
+        {sample=Susp.delay (fn () => support Sampled target names),
+         exact=Susp.delay (fn () =>
+           enough_orders (List.length owners) (List.length names + 1)
+           andalso support Exact target names),
+         shared=Susp.delay (fn () => SmtFpProve.use_word_graph target)})
         claims_by_id
+      exception ImpossibleSupport
       val by_name = Vector.foldli
         (fn (id, claim, index) =>
            List.foldl (fn (name, index) =>
@@ -5942,12 +6040,21 @@ local
                val used = List.mapPartial
                  (fn name => Redblackmap.peek (proposal, name)) (#names claim)
              in
-               not (!misplaced andalso Susp.force (Vector.sub (support, id)))
-               andalso
-               (List.length used < List.length (#names claim) orelse
-                case check_claim state SmtResource.Initial claim used of
-                  Failed => (misplaced := true; false)
-                | _ => true)
+               let
+                 val {sample, exact, shared} = Vector.sub (support_checks, id)
+                 val complete = List.length used = List.length (#names claim)
+                 val impossible =
+                   ((!misplaced orelse
+                     (complete andalso Susp.force shared))
+                    andalso Susp.force sample) orelse
+                   (!misplaced andalso Susp.force exact)
+               in
+                 if impossible then raise ImpossibleSupport
+                 else not complete orelse
+                   (case check_claim state SmtResource.Initial claim used of
+                      Failed => (misplaced := true; false)
+                    | _ => true)
+               end
              end)
           (Redblackset.listItems (affected new))
       fun judge budget proposal =
@@ -5997,6 +6104,7 @@ local
       Option.map chosen (SmtResource.search_candidates
         (Time.+ (initial_bit_slice, initial_bit_slice))
         judge (candidates viable))
+      handle ImpossibleSupport => NONE
     end
 
   (* Install a proposal only in a compatible proof context. The same
