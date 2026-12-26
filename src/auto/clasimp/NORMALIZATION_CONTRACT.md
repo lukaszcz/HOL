@@ -56,8 +56,11 @@ described in `../RESOURCE_BUDGETS.md`.
   theorems, each named conjunct being discharged from the context at
   once.  A conjunct no context theorem has the shape of is simplified
   once, its variables still open.  Where the context names nothing, a
-  conjunct `x = t` whose other side has no such variable names `x` as
-  `t`, as reflexivity does in Isabelle.  The rule rewrites only when one
+  conjunct `x = t` whose other side does not have `x` names `x` as
+  `t`, and `g 0 = f 0` names `g` as `f`, as reflexivity does in
+  Isabelle.  A name that makes a condition such as `!m. m < n ==> f m =
+  g m` an equation of `f` with itself is not taken for the rewrite, which
+  would only unfold `f`.  The rule rewrites only when one
   witness remains; with several, the rewrite to `T` of the whole
   equation, in either orientation, chooses.  Where that equation leaves a
   variable of the conditions open and the context names nothing for it,

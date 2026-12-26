@@ -4078,10 +4078,17 @@ fun context_conjuncts theorems =
    it: by reflexivity, by a context theorem it is, or one it
    instantiates, or conjunct by conjunct. *)
 fun reflexive condition =
-  let val (left, right) = boolSyntax.dest_eq condition
+  let
+    val (left, right) = boolSyntax.dest_eq condition
+    fun applied term =
+      if Term.is_abs (fst (boolSyntax.strip_comb term)) then
+        Drule.LIST_BETA_CONV term
+      else Thm.REFL term
   in
     if Term.aconv left right then Thm.ALPHA left right
-    else raise ERR "reflexive" "the sides differ"
+    else
+      Thm.TRANS (applied left) (Thm.SYM (applied right))
+      handle HOL_ERR _ => raise ERR "reflexive" "the sides differ"
   end
 
 fun discharge_from context condition =
@@ -4112,7 +4119,8 @@ fun discharge_from context condition =
    does not discharge, or no context theorem has the shape of, is
    simplified once, its variables still open, and the search goes on
    with what that leaves.  Where the context names nothing, a conjunct
-   [x = t] names [x] as [t], as Isabelle's solver does by reflexivity.
+   [x = t] names [x] as [t], and [g 0 = f 0] names [g] as [f], as
+   Isabelle's solver does by reflexivity.
    The left-hand side rule fires only when one
    result survives: with several witnesses it cannot tell which the
    goal wants, and the eq_True variant, which matches the whole
@@ -4144,19 +4152,63 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
     fun possible conjunct =
       general andalso free_in_any variables conjunct orelse
       from_context conjunct
-    (* The open variable that an equation is about, and its other side. *)
+    (* The names that make the two sides of an equation the same, as in
+       [x = c] or [g 0 = f 0]; in [g 0 = c], [g] is constant. *)
     fun own_name variables conjunct =
       let
         val (left, right) = boolSyntax.dest_eq conjunct
-        fun names variable term =
-          boolSyntax.tmem variable variables andalso
-          not (Term.free_in variable term)
+        fun constant pattern term =
+          let val (function, arguments) = boolSyntax.strip_comb pattern
+          in
+            if boolSyntax.tmem function variables then
+              SOME ([function |->
+                     boolSyntax.list_mk_abs
+                       (map (Term.genvar o type_of) arguments, term)], [])
+            else NONE
+          end
+        fun names pattern term =
+          case List.filter (fn v => Term.free_in v pattern) variables of
+              [] => NONE
+            | named =>
+              if free_in_any named term then NONE
+              else
+                SOME (Term.match_terml [] (fixed variables pattern) pattern
+                        term)
+                handle HOL_ERR _ => constant pattern term
       in
-        if names left right then left |-> right
-        else if names right left then right |-> left
-        else raise ERR "own_name" "no open variable is a side"
+        case names left right of
+            SOME instantiation => instantiation
+          | NONE =>
+            case names right left of
+                SOME instantiation => instantiation
+              | NONE => raise ERR "own_name" "the sides stay different"
       end
     fun has_own_name conjunct = Lib.can (own_name variables) conjunct
+    (* [!m. m < n ==> (f m = g m)] holds for [f] as [g], which says
+       nothing of [f]: the rewrite would only unfold it, and hide it from
+       the equation around it. *)
+    fun says_nothing (stated, condition) =
+      let
+        fun sides term =
+          let val body = snd (boolSyntax.strip_forall term)
+          in
+            if boolSyntax.is_imp_only body then
+              sides (snd (boolSyntax.dest_imp body))
+            else boolSyntax.dest_eq body
+          end
+        fun one (stated, conjunct) =
+          let
+            val (left, right) = sides stated
+            val (left', right') = sides conjunct
+          in
+            Term.aconv left' right' andalso
+            not (is_var left) andalso not (is_var right)
+          end
+          handle HOL_ERR _ => false
+      in
+        ListPair.exists one
+          (boolSyntax.strip_conj stated, boolSyntax.strip_conj condition)
+      end
     exception Impossible
     val conjuncts =
       map (fn conjunct =>
@@ -4201,7 +4253,10 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
           SOME proof => proof
         | NONE => raise ERR "witnessed_rewrite" "undischarged"
     fun finish theorem conditions reductions variables =
-      if free_in_any variables (Thm.concl theorem) then ()
+      if free_in_any variables (Thm.concl theorem) orelse
+         not (#fact rule) andalso
+         ListPair.exists says_nothing (stated_conditions, conditions)
+      then ()
       else
         let
           val proofs =
@@ -4252,9 +4307,7 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
               List.app name context;
               if own andalso null (!found) then
                 case Lib.total (own_name variables) conjunct of
-                    SOME (name as {residue, ...}) =>
-                      if free_in_any variables residue then ()
-                      else named ([name], [])
+                    SOME instantiation => named instantiation
                   | NONE => ()
               else ()
             end

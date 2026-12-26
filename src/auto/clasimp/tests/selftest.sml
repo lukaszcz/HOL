@@ -2329,6 +2329,43 @@ val _ =
             (related_rule,
              ([``turned_r b c``], ``turned_f c = turned_s {a; b}``))]))
     tactics
+
+(* A condition about a function below a bound names the function by the
+   values it leaves.  Naming it as the function that the rule rewrites is
+   no use: that hides the equation from the rule. *)
+val recursion_rule =
+  Tactical.prove
+    (``!n g. (!m. m < n ==> (turned_f m = g m)) ==>
+             (turned_f n = if n = 0 then 0 else g (n - 1))``,
+     Tactical.EVERY
+       [Tactical.REPEAT Tactic.STRIP_TAC, Tactic.COND_CASES_TAC,
+        Rewrite.ASM_REWRITE_TAC [turned_f_def],
+        Tactical.FIRST_X_ASSUM
+          (Tactic.MP_TAC o Thm.SPEC ``n - 1n``),
+        bossLib.ASM_SIMP_TAC bossLib.arith_ss [turned_f_def]])
+val _ = new_definition ("turned_c_def", ``turned_c (n : num) = 0n``)
+val _ =
+  app (fn (name, tactic) =>
+    check
+      (name ^ " names a function that a condition compares with another",
+       fn () =>
+         List.all (fn (rule, goal) => valid_closes (tactic [rule]) goal)
+           [(below_rule,
+             ([``turned_f 0 = h 0``], ``turned_f 1 = turned_l h 1``)),
+            (below_rule,
+             ([``turned_f 0 = turned_c 0``],
+              ``turned_f 1 = turned_l turned_c 1``)),
+            (below_rule,
+             ([``turned_f 0 = 3``], ``turned_f 1 = turned_l (\x. 3) 1``)),
+            (below_rule,
+             ([``turned_f 0 = 0``,
+               ``(P : num -> bool) (turned_l (\x. 0) 1)``],
+              ``(P : num -> bool) (turned_f 1)``)),
+            (below_rule, ([], ``turned_f 1 = turned_l turned_f 1``)),
+            (below_rule, ([], ``turned_f n = turned_l turned_f n``)),
+            (below_rule, ([], ``turned_f 1 = turned_l (turned_l h) 1``)),
+            (recursion_rule, ([``turned_f 0 = 0``], ``turned_f 1 = 0``))]))
+    tactics
 end
 
 (* Naming three variables from ten members, under a further condition
