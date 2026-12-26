@@ -2,6 +2,25 @@
 
 structure SmtFpNormalize =
 struct
+  (* Choose names lazily, since a binder-free traversal needs no free-name
+     inventory. Equivalent scopes use identical names for the same depth. *)
+  fun binder_opener root =
+    let
+      val prefix = Susp.delay (fn () =>
+        let
+          val names = HOLset.foldl (fn (variable, names) =>
+            #1 (Term.dest_var variable) :: names) []
+            (SmtReplayImport.free_variables_dag root)
+          fun choose prefix =
+            if List.exists (String.isPrefix prefix) names then
+              choose (prefix ^ "_")
+            else prefix
+        in choose "$fp_bound_" end)
+    in fn depth => fn abstraction =>
+      Term.dest_abs (Term.rename_bvar
+        (Susp.force prefix ^ Int.toString depth) abstraction)
+    end
+
   local
     fun entry law =
       let

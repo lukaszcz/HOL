@@ -598,31 +598,107 @@ struct
       (Conv.RAND_CONV (Conv.LAND_CONV
         (Conv.REWR_CONV smtfloatTheory.smtfp_mul_comm))) mul_one
 
-    fun prove_condition _ premise =
-      (* The premise depends on the candidate identity factor alone.
-         Do not expand symbolic floating-point representations to test it. *)
-      if ground_eval_closed premise then
-        simpLib.SIMP_PROVE (bossLib.srw_ss())
-          [binary_ieeeTheory.float_value_def,
-           binary_ieeeTheory.float_to_real_def,
-           smtfloatTheory.canon_def, smtfloatTheory.smtfp_nan_pattern_def,
-           wordsTheory.UINT_MAX_def, wordsTheory.INT_MAX_def] premise
-      else raise ERR "fp_value_condition" "identity factor is symbolic"
-
-    fun value_rule law =
+    fun value_rule rewrite law =
       let
-        val concl = Thm.concl law
-        val (_, equation) = boolSyntax.strip_imp concl
+        val (_, equation) = boolSyntax.strip_imp (Thm.concl law)
         val (head, arguments) = boolSyntax.strip_comb (boolSyntax.lhs equation)
-        val rewrite =
-          if boolSyntax.is_imp concl then
-            Cond_rewr.COND_REWR_CONV ("fp-value", law) false prove_condition []
-          else Conv.REWR_CONV law
-      in (head, length arguments, rewrite) end
+      in (head, length arguments, rewrite law) end
 
-    val unconditional = List.map value_rule
-      (smtfloatTheory.smtfp_mul_neg_neg :: idempotence_laws)
-    val identities = List.map value_rule [mul_one, mul_one_left]
+    fun idempotent law =
+      let val rewrite = Conv.REWR_CONV law in
+        fn tm =>
+          let val (operator, right) = Term.dest_comb tm
+              val left = Term.rand operator
+          in
+            if Portable.pointer_eq (left, right) then rewrite tm
+            else
+              let val aligned = Thm.AP_TERM operator
+                    (SmtReplayTermBridge.nodewise_equality right left)
+              in Thm.TRANS aligned
+                   (rewrite (boolSyntax.rhs (Thm.concl aligned))) end
+          end
+      end
+
+    val unconditional =
+      value_rule Conv.REWR_CONV smtfloatTheory.smtfp_mul_neg_neg ::
+      List.map (value_rule idempotent) idempotence_laws
+
+    (* Evaluate bottom-up, feeding the evaluator compact values. An opaque
+       result is not handed back to it as part of a larger expression. *)
+    fun new_factor_evaluation () =
+      let
+        val values = SmtReplayCanon.new_pointer_table ()
+        val smtfp_constructor =
+          Term.prim_mk_const {Thy = "smtfloat", Name = "SmtFp"}
+        fun float_literal tm =
+          case Lib.total binary_ieeeSyntax.dest_floating_point tm of
+            SOME (sign, exponent, fraction) =>
+              List.all wordsSyntax.is_word_literal [sign, exponent, fraction]
+          | NONE => false
+        fun value tm = SmtPointerTable.memo values tm (fn () =>
+          Term.is_const tm orelse numSyntax.is_numeral tm orelse
+          wordsSyntax.is_word_literal tm orelse
+          binary_ieeeSyntax.is_ground_real tm orelse float_literal tm orelse
+          (case boolSyntax.strip_comb tm of
+             (head, args as _ :: _) =>
+               Term.is_const head andalso
+               (TypeBase.is_constructor head orelse
+                Term.same_const head smtfp_constructor) andalso
+               List.all value args
+           | _ => false))
+        fun node tm =
+          let val (head, arguments) = boolSyntax.strip_comb tm in
+            if Term.is_const head andalso List.all value arguments andalso
+               not (value tm) then
+              Lib.total (Conv.CHANGED_CONV
+                (computeLib.CBV_CONV ground_eval_compset)) tm
+            else NONE
+          end
+      in fn factor =>
+        if SmtReplayImport.has_free_variables_dag factor then
+          raise ERR "fp_value_condition" "identity factor is symbolic"
+        else
+          let
+            val reduced = case SmtReplayCanon.rewrite_shared
+                {whole = Lib.K NONE, node = node} factor of
+                  NONE => Thm.REFL factor
+                | SOME theorem => theorem
+            val result = boolSyntax.rhs (Thm.concl reduced)
+          in
+            if value result then reduced
+            else raise ERR "fp_value_condition" "identity factor is opaque"
+          end
+      end
+
+    fun new_identity_rules () =
+      let
+        val conditions = SmtReplayCanon.new_pointer_table ()
+        val evaluate = new_factor_evaluation ()
+        fun prove_condition _ premise =
+          let
+            val value_eq = Lib.fst (boolSyntax.dest_conj (Term.rand premise))
+            val representative =
+              binary_ieeeSyntax.dest_float_value (boolSyntax.lhs value_eq)
+            val factor = Term.rand representative
+            fun prove () =
+              let
+                val factor_eq = evaluate factor
+                val at_factor = Conv.LAND_CONV
+                  (Conv.RAND_CONV (Conv.RAND_CONV (Lib.K factor_eq)))
+                val reduced = Conv.RAND_CONV
+                  (Conv.BINOP_CONV at_factor) premise
+                val proof =
+                  ground_eval_prove (boolSyntax.rhs (Thm.concl reduced))
+              in Thm.EQ_MP (Thm.SYM reduced) proof end
+          in
+            case SmtPointerTable.memo conditions factor
+                   (fn () => Lib.total prove ()) of
+              SOME proof => proof
+            | NONE => raise ERR "fp_value_condition" "factor is not one"
+          end
+        fun conditional law =
+          Cond_rewr.COND_REWR_CONV ("fp-value", law) false prove_condition []
+      in List.map (value_rule conditional) [mul_one, mul_one_left] end
 
     (* Select producers by their head and arity before applying a rule.
        Circuit terms are not candidates for recursive pattern matching. *)
@@ -691,15 +767,22 @@ struct
        make the two sides equal. *)
     fun value_prove t =
       let
-        (* Opening binders traverses their body, even with no quantifier. *)
-        val (variables, equation) =
-          if boolSyntax.is_forall t then boolSyntax.strip_forall t else ([], t)
+        val open_binder = SmtFpNormalize.binder_opener t
+        fun strip depth tm =
+          if boolSyntax.is_forall tm then
+            let
+              val (variable, body) = open_binder depth (Term.rand tm)
+              val (rest, equation) = strip (depth+1) body
+            in (variable :: rest, equation) end
+          else ([], tm)
+        val (variables, equation) = strip 0 t
         val _ = boolSyntax.is_eq equation orelse
           raise ERR "value_prove" "expected an equation"
         val (left, right) = boolSyntax.dest_eq equation
         val _ = compatible_value_context (left, right) orelse
           raise ERR "value_prove" "the sides have different contexts"
         val order = SmtFpNormalize.operand_order ()
+        val identities = Susp.delay new_identity_rules
         val saw_multiplication = ref false
         val canonical = SmtReplayCanon.new_pointer_table ()
         fun inspect (head, [_, _, _]) =
@@ -726,9 +809,25 @@ struct
            at its parent. Reuse completed nodes and recheck changed ones. *)
         fun conditional_node tm =
           follow tm (unconditional_node tm) (fn current =>
-            rewrite_value identities (boolSyntax.strip_comb current) current)
+            rewrite_value (Susp.force identities)
+              (boolSyntax.strip_comb current) current)
+        (* Each opened scope owns its memo. The same source node can
+           acquire different bound names at different depths. *)
         fun normalize node =
-          SmtReplayCanon.rewrite_shared {whole = Lib.K NONE, node = node}
+          let
+            fun visit depth tm =
+              let
+                fun whole input =
+                  if Term.is_abs input then
+                    let
+                      val _ = SmtResource.term_children input
+                      val (variable, body) = open_binder depth input
+                    in SOME (Option.map (Thm.ABS variable)
+                         (visit (depth+1) body)) end
+                  else NONE
+              in SmtReplayCanon.rewrite_shared {whole = whole, node = node}
+                   tm end
+          in visit (length variables) end
         fun prove_with_identities source =
           if !saw_multiplication then
             (case normalize conditional_node source of
@@ -738,14 +837,19 @@ struct
         (* Equality after unconditional rewrites needs no side conditions.
            In particular, proving commutativity does not require evaluating
            either multiplication operand as a candidate for the identity. *)
-        val proof = case normalize unconditional_node equation of
-            NONE => prove_with_identities equation
-          | SOME normalized =>
-              (prove_normalized normalized
-               handle Feedback.HOL_ERR _ =>
-                 Thm.EQ_MP (Thm.SYM normalized)
-                   (prove_with_identities
-                     (boolSyntax.rhs (Thm.concl normalized))))
+        val proof =
+          if Portable.pointer_eq (left, right) then Thm.REFL left
+          else
+            case normalize unconditional_node equation of
+              NONE =>
+                (SmtReplayTermBridge.nodewise_equality left right
+                 handle Feedback.HOL_ERR _ => prove_with_identities equation)
+            | SOME normalized =>
+                (prove_normalized normalized
+                 handle Feedback.HOL_ERR _ =>
+                   Thm.EQ_MP (Thm.SYM normalized)
+                     (prove_with_identities
+                       (boolSyntax.rhs (Thm.concl normalized))))
       in
         List.foldr (fn (variable, th) => Thm.GEN variable th) proof variables
       end
@@ -919,6 +1023,8 @@ struct
       if not (has_fp_theory_term t) then
         unsupported t
       else
+      next_named_rung "value"
+        (profile "fp(4a)(value)" value_prove) t (fn () =>
       next_named_rung "proforma"
         (* E1(a): theorem-net instantiation is the checked procedure for the
            proved FP rewrite schemas.  Its final reflexive-lt fallback is a
@@ -936,9 +1042,7 @@ struct
         (* E1(b): the supplied arithmetic procedure is general for selected
            fp.to_real residues and fails loudly outside that family. *)
         (profile "fp(4)(to-real-arith)"
-          (to_real_arith_prove arith_prove)) t (fn () =>
-      next_named_rung "value"
-        (profile "fp(4a)(value)" value_prove) t later))))
+          (to_real_arith_prove arith_prove)) t later))))
     end
 
   fun fp_prove_with_word_prover word_prover arith_prove

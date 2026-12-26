@@ -9996,25 +9996,27 @@ end
   (* Explicit terminating postorder/revisit traversal.  Every admitted
      expansion is checked at the same boundary, and its RHS is recursively
      normalized before the parent is retried. *)
-  fun z3_assertion_conv normalize_leaf prove tm =
+  fun z3_assertion_conv_with_binders open_binder normalize_leaf prove tm =
   let
     (* The same shared input may occur in distinct LET pattern contexts. *)
     val memo = SmtPointerTable.new
-      {hint = fn (pending, term) =>
-         Word.xorb (Word.fromInt pending, SmtResource.pointer_code term),
+      {hint = fn (depth, pending, term) =>
+         Word.xorb (Word.fromInt (depth + pending),
+           SmtResource.pointer_code term),
        initial = 1, plateau = Array.maxLen}
-    fun same ((pending, term), (other, occurrence)) =
-      pending = other andalso Portable.pointer_eq (term, occurrence)
-    fun normalize pending input =
-      SmtPointerTable.memo_with same memo (pending, input)
-        (fn () => visit pending input)
-    and visit pending input =
+    fun same ((depth, pending, term), (other_depth, other, occurrence)) =
+      depth = other_depth andalso pending = other andalso
+      Portable.pointer_eq (term, occurrence)
+    fun normalize depth pending input =
+      SmtPointerTable.memo_with same memo (depth, pending, input)
+        (fn () => visit depth pending input)
+    and visit depth pending input =
       let
         val children =
           if Term.is_abs input then
-            let val (variable, body) = Term.dest_abs input
+            let val (variable, body) = open_binder depth input
             in Option.map (Thm.ABS variable)
-                 (normalize (Int.max (0,pending-1)) body) end
+                 (normalize (depth+1) (Int.max (0,pending-1)) body) end
           else
             let
               val (head, arguments) = boolSyntax.strip_comb input
@@ -10022,12 +10024,12 @@ end
                 roundtrip_argument_patterns pending input head arguments
               fun combine ((patterns,argument), application) =
                 Thm.MK_COMB (application,
-                  case normalize patterns argument of
+                  case normalize depth patterns argument of
                     SOME theorem => theorem
                   | NONE => Thm.REFL argument)
               fun first_change _ [] = NONE
                 | first_change prefix ((patterns,argument) :: rest) =
-                    case normalize patterns argument of
+                    case normalize depth patterns argument of
                       NONE => first_change (argument :: prefix) rest
                     | SOME theorem =>
                         let val function =
@@ -10062,7 +10064,7 @@ end
                      Int.toString old_measure ^ " -> " ^
                      Int.toString new_measure)
               in
-                SOME (case normalize pending rhs of
+                SOME (case normalize depth pending rhs of
                         NONE => step
                       | SOME theorem => Thm.TRANS step theorem)
               end
@@ -10075,8 +10077,11 @@ end
             | SOME expansion => Thm.TRANS theorem expansion)
       end
   in
-    case normalize 0 tm of NONE => Thm.REFL tm | SOME theorem => theorem
+    case normalize 0 0 tm of NONE => Thm.REFL tm | SOME theorem => theorem
   end
+
+  val z3_assertion_conv =
+    z3_assertion_conv_with_binders (Lib.K Term.dest_abs)
 
   local
     val last_indexof = holsmt_const "smt_seq_last_indexof"
@@ -10097,7 +10102,8 @@ end
         (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE convert),
          Tactic.CONV_TAC convert)
   in
-    val z3_assertion_roundtrip_conv_with = z3_assertion_conv (Lib.K NONE)
+    val z3_assertion_roundtrip_conv_with =
+      z3_assertion_conv (Lib.K NONE)
     val z3_assertion_roundtrip_total_conv =
       z3_assertion_roundtrip_conv_with prove_z3_roundtrip_expansion
     val Z3_ASSERTION_TO_SMT_TAC =
@@ -10108,7 +10114,7 @@ end
 
     fun Z3_CHECKED_SIMP_TAC compute_last_index =
       Tactical.THEN (SIMP_TAC true, assertion_to_smt (fn tm =>
-        z3_assertion_conv
+        z3_assertion_conv_with_binders (SmtFpNormalize.binder_opener tm)
           (normalize_checked_leaf compute_last_index
             (SmtFpNormalize.operand_order ()))
           prove_z3_roundtrip_expansion tm))
