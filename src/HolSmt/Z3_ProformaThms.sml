@@ -170,7 +170,7 @@ struct
           solver's congruence or rewrite step is reconstructed by direct
           instantiation of its checked semantic theorem. *)
        smtfloatReplayRoundingTheory.smtfp_sub_add_negate,
-       smtfloatTheory.smtfp_add_RNE_comm] @
+       smtfloatTheory.smtfp_add_comm] @
       (* Ground rewrites use reflexivity; symbolic comparisons contain
          equality/symmetry transport and an fp.eq atom. *)
       [smtfloatTheory.smtfp_equality_refl,
