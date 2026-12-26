@@ -1968,6 +1968,87 @@ val _ =
 
 val _ =
   test
+    ("a goal kept beside others reads what its own branch binds",
+     fn () =>
+       let
+         val (meta, store1) =
+           clasetMeta.new_meta {allow = [], ty = bool_ty} clasetMeta.empty
+         val (tymeta, store) = clasetMeta.new_tymeta store1
+         fun typed ty = Term.mk_var ("open_x", ty)
+         fun about ty =
+           mk_comb (Term.mk_var ("open_typed", ty --> bool_ty), typed ty)
+         val unread =
+           {goals =
+              [{params = [], asl = [], w = goal_p},
+               {params = [], asl = [], w = fixed},
+               {params = [], asl = [meta], w = fixed},
+               {params = [typed tymeta], asl = [], w = fixed},
+               {params = [], asl = [], w = about tymeta}],
+            store = store, level = 0}
+         val node = create_node unread
+         val _ = (clasetGoal.size node, clasetGoal.canonical_rendering node,
+                  clasetGoal.has_unknowns node 3)
+         fun without_first (value, ty) node =
+           clasetGoal.replace_goal node
+             {pos = 1, children = [],
+              store =
+                the_store (clasetMeta.bind_ty (tymeta, ty)
+                  (the_store (clasetMeta.bind (meta, value) store)))}
+         fun reads (branch as (value, ty)) =
+           let
+             val next = without_first branch node
+             val expected = without_first branch (create_node unread)
+             val rendered = rendered_goals next
+           in
+             ListPair.allEq (fn ((asl, w), (asl', w')) =>
+                 aconv_list asl asl' andalso aconv w w')
+               (rendered,
+                [([], fixed), ([value], fixed), ([], fixed),
+                 ([], about ty)]) andalso
+             clasetGoal.size next = clasetGoal.size expected andalso
+             clasetGoal.equal (next, expected) andalso
+             clasetGoal.compare_form
+               (clasetGoal.form next, clasetGoal.form expected) = EQUAL
+           end
+         val branches =
+           [(boolSyntax.T, bool_ty), (boolSyntax.F, Type.ind),
+            (boolSyntax.T, Type.ind)]
+       in
+         List.all reads (branches @ branches)
+       end)
+
+val _ =
+  test
+    ("a kept goal reads what an unknown is bound to after its type",
+     fn () =>
+       let
+         val (tymeta, store1) = clasetMeta.new_tymeta clasetMeta.empty
+         val (meta, store) =
+           clasetMeta.new_meta {allow = [], ty = tymeta} store1
+         fun about value =
+           mk_comb
+             (Term.mk_var ("open_typed", type_of value --> bool_ty), value)
+         fun closed w : clasetGoal.cgoal = {params = [], asl = [], w = w}
+         val node =
+           create_node
+             {goals = [closed goal_p, closed fixed, closed (about meta)],
+              store = store, level = 0}
+         fun without_first bound node =
+           clasetGoal.replace_goal node
+             {pos = 1, children = [],
+              store = the_store (bound (clasetGoal.store node))}
+         val typed = without_first (clasetMeta.bind_ty (tymeta, bool_ty)) node
+         val _ = clasetGoal.size typed
+         val valued =
+           without_first (clasetMeta.bind (meta, boolSyntax.T)) typed
+       in
+         case rendered_goals valued of
+             [([], w)] => aconv w (about boolSyntax.T)
+           | _ => false
+       end)
+
+val _ =
+  test
     ("unrender rejects a marker received only by a sibling goal",
      fn () =>
        let

@@ -36,6 +36,12 @@ type posed =
    goals :
      (term list * shape Portable.HOLSusp.susp) list Portable.HOLSusp.susp}
 
+(* A goal as it reads in a store: its assumptions and conclusion normalized,
+   and what is asked of these, each worked out when first asked for. *)
+type reading =
+  {formulas : goal, size : int Portable.HOLSusp.susp,
+   input : wrapper_input Portable.HOLSusp.susp}
+
 type leaving =
   {orders : unit -> bool, loose : int -> bool, loose_steps : int}
 
@@ -45,9 +51,8 @@ datatype node =
            store : store,
            replay : replay_script,
            size :
-             {total : int, parameters : int, changed : goal Inttab.table,
-              posed : posed Portable.HOLSusp.susp}
-               option ref,
+             {total : int, parameters : int,
+              posed : posed Portable.HOLSusp.susp} option ref,
            level : int,
            paths : int list list,
            (* For each goal, the claset whose safe rules had no step at
@@ -68,11 +73,14 @@ datatype node =
                  divided : bool} option} list,
            avoids : term HOLset.set,
            rendering : term option ref,
-           (* A rendering and its lookup spellings are pure functions of
-              the node's goals and store, and every rule query of an
-              expansion asks for both, so each is computed once per
-              position. *)
-           renders : (goal * wrapper_input option) Inttab.table ref,
+           (* For each goal, how it reads, once that was asked for.  A step
+              replaces one goal of many, so every node that keeps the goal
+              shares the entry, unless a binding since changes it
+              ([kept_readings]). *)
+           readings : reading option ref list,
+           (* The lookup spellings are a pure function of the node's goals
+              and store, and every rule query of an expansion asks for
+              them. *)
            spellings : spellings Inttab.table ref,
            written_forms : spellings Inttab.table ref,
            (* [undetermined_metas], a pure function of them too, asked for
@@ -145,62 +153,72 @@ fun goal_size (asl, w) =
    goal with many of them. *)
 val parameter_size = 2
 
-fun goals_size store renders goals =
+(* Most goals of a state have one list of parameters. *)
+fun parameter_count goals =
   let
-    val total = ref 0
-    val parameters = ref Term.empty_tmset
-    fun size_params params =
-      parameters := HOLset.addList (!parameters, params)
-    fun size_term tm =
-      let
-        val normalized = norm_term store tm
-      in
-        total := !total + term_size normalized;
-        normalized
-      end
-    val size_assumptions =
-      Lib.delta_map (fn asm =>
-        let val normalized = size_term asm
-        in
-          if Portable.pointer_eq (asm, normalized) then Lib.SAME
-          else Lib.DIFF normalized
-        end)
-    fun measure ({params, asl, w} : cgoal, (pos, changed)) =
-      let
-        val _ = size_params params
-        val w' = size_term w
-        val changed' =
-          case size_assumptions asl of
-              Lib.DIFF asl' => Inttab.update (pos, (asl', w')) changed
-            | Lib.SAME =>
-                if Portable.pointer_eq (w, w') then changed
-                else Inttab.update (pos, (asl, w')) changed
-      in
-        (pos + 1, changed')
-      end
-    fun reuse (goal as {params, asl, w} : cgoal, state as (pos, changed)) =
-      case Inttab.lookup renders pos of
-          NONE => measure (goal, state)
-        | SOME (rendered as (asl', w'), _) =>
-            let
-              val _ = size_params params
-              val amount = List.foldl (fn (asm, sum) => term_size asm + sum)
-                (term_size w') asl'
-              (* The size snapshot also serves later render cache misses. *)
-              val changed' =
-                if Portable.pointer_eq (w, w') andalso
-                   ListPair.allEq Portable.pointer_eq (asl, asl')
-                then changed
-                else Inttab.update (pos, rendered) changed
-            in
-              total := !total + amount;
-              (pos + 1, changed')
-            end
-    val one = if Inttab.is_empty renders then measure else reuse
-    val (_, changed) = List.foldl one (1, Inttab.empty) goals
+    fun add ({params, ...} : cgoal, (previous, found)) =
+      if Portable.pointer_eq (params, previous) then (previous, found)
+      else (params, HOLset.addList (found, params))
   in
-    {total = !total, parameters = HOLset.numItems (!parameters),
-     changed = changed}
+    HOLset.numItems (#2 (List.foldl add ([], Term.empty_tmset) goals))
+  end
+
+fun marked_types terms =
+  List.filter clasetMeta.is_tymeta
+    (List.concat (map type_vars_in_term terms))
+
+fun input_of (asl, w) : wrapper_input =
+  let
+    val terms = w :: asl
+    val frees = FVLset terms
+    val types = marked_types terms
+  in
+    {frees = frees, types = types,
+     needs_record =
+       not (null types) orelse
+       Option.isSome (HOLset.find clasetMeta.is_meta frees)}
+  end
+
+fun read store ({asl, w, ...} : cgoal) : reading =
+  let
+    fun normalized tm =
+      let val tm' = norm_term store tm
+      in
+        if Portable.pointer_eq (tm, tm') then Lib.SAME else Lib.DIFF tm'
+      end
+    val asl' =
+      case Lib.delta_map normalized asl of
+          Lib.SAME => asl
+        | Lib.DIFF changed => changed
+    val formulas = (asl', norm_term store w)
+  in
+    {formulas = formulas,
+     size = Portable.HOLSusp.delay (fn () => goal_size formulas),
+     input = Portable.HOLSusp.delay (fn () => input_of formulas)}
+  end
+
+fun not_read goals = map (fn _ => ref NONE) goals
+
+(* The entries of goals that go from a node of the store [old] to one of
+   [new], which has its bindings.  No unknown in a normalized goal has a
+   binding, so the goal reads the same while none of them gets one. *)
+fun kept_readings old new readings =
+  let
+    fun bound meta = Option.isSome (clasetMeta.term_residue new meta)
+    fun bound_type ty = Option.isSome (clasetMeta.type_residue new ty)
+    fun keeps ({input, ...} : reading) =
+      let val {frees, types, needs_record} = Portable.HOLSusp.force input
+      in
+        not needs_record orelse
+        not (List.exists bound_type types) andalso
+        not (Option.isSome (HOLset.find bound frees))
+      end
+    fun kept entry =
+      case !entry of
+          SOME reading => if keeps reading then entry else ref NONE
+        | NONE => ref NONE
+  in
+    if Portable.pointer_eq (old, new) then readings else map kept readings
   end
 
 fun cgoal_terms ({params, asl, w} : cgoal) = params @ (w :: asl)
@@ -255,11 +273,11 @@ fun register_fresh bound avoids store =
   end
 
 fun make_node (forms, redexes, tried, search, context) goals goal_count store
-              replay level paths safe_done untouched written avoids =
+              replay level paths safe_done readings untouched written avoids =
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
         size = ref NONE, level = level, paths = paths,
         safe_done = safe_done, untouched = untouched, avoids = avoids,
-        rendering = ref NONE, renders = ref Inttab.empty,
+        rendering = ref NONE, readings = readings,
         spellings = ref Inttab.empty, written_forms = ref Inttab.empty,
         undetermined = ref NONE, forms = forms, redexes = redexes,
         tried = tried, written = written, search = search, context = context}
@@ -299,7 +317,7 @@ fun create_avoiding fixed handed_over context {goals, store, level} =
     make_node (ref Termtab.empty, ref Termtab.empty, ref 0, NONE, context)
       goals count (register_params goals store) (clasetReplay.empty count)
       level
-      (root_paths goals) (not_safe_done goals)
+      (root_paths goals) (not_safe_done goals) (not_read goals)
       (map
          (fn {params, asl, ...} : cgoal =>
             {handed_over = unmentioned asl handed_over,
@@ -403,36 +421,60 @@ fun compare_assumptions (left, right) =
   if Portable.pointer_eq (left, right) then EQUAL
   else Lib.list_compare Term.compare (left, right)
 
-fun measured_goal changed pos ({asl, w, ...} : cgoal) =
-  Option.getOpt (Inttab.lookup changed pos, (asl, w))
+fun nth1 function_name =
+  clasetNorm.nth1 ("clasetGoal", function_name)
 
-fun pose changed goals : posed =
+fun goal_at (Node {goals, ...}) pos = nth1 "goal_at" goals pos
+
+fun entry_reading store (goal, entry) =
+  case !entry of
+      SOME reading => reading
+    | NONE =>
+        let
+          val reading = read store goal
+          val _ = entry := SOME reading
+        in
+          reading
+        end
+
+fun reading_at (node as Node {store, readings, ...}) pos =
+  entry_reading store (goal_at node pos, nth1 "reading_at" readings pos)
+
+fun all_readings (Node {goals, store, readings, ...}) =
+  ListPair.map (entry_reading store) (goals, readings)
+
+(* Unbound engine metavariables survive normalization as their marked
+   frees.  HOL4 tactics consequently see rigid variables, not holes. *)
+fun render node pos = #formulas (reading_at node pos)
+
+fun input_at node pos = Portable.HOLSusp.force (#input (reading_at node pos))
+
+fun render_goals node = map #formulas (all_readings node)
+
+fun pose goals : posed =
   let
-    fun measured () =
-      Lib.mapi (fn index => measured_goal changed (index + 1)) goals
     fun count ((asl, _), counts) =
       Redblackmap.update (counts, asl, fn NONE => 1 | SOME n => n + 1)
     fun pose_goal (asl, w) =
       (asl, Portable.HOLSusp.delay (fn () => shape_of w))
   in
     {assumptions =
-       List.foldl count (Redblackmap.mkDict compare_assumptions)
-         (measured ()),
-     goals =
-       Portable.HOLSusp.delay (fn () => map pose_goal (measured ()))}
+       List.foldl count (Redblackmap.mkDict compare_assumptions) goals,
+     goals = Portable.HOLSusp.delay (fn () => map pose_goal goals)}
   end
 
-fun sized (Node {size, goals, store, renders, ...}) =
+fun sized (node as Node {size, goals, ...}) =
   case !size of
       SOME computed => computed
     | NONE =>
         let
-          val {total, parameters, changed} =
-            goals_size store (!renders) goals
+          fun add ({size, ...} : reading, total) =
+            Portable.HOLSusp.force size + total
           val computed =
-            {total = total, parameters = parameters, changed = changed,
+            {total = List.foldl add 0 (all_readings node),
+             parameters = parameter_count goals,
              posed =
-               Portable.HOLSusp.delay (fn () => pose changed goals)}
+               Portable.HOLSusp.delay (fn () => pose (render_goals node))}
           val _ = size := SOME computed
         in
           computed
@@ -452,24 +494,24 @@ fun fresh_eigen node bound =
 
 fun set_store store'
   (node as Node {goals, goal_count, store, replay, level, paths, safe_done,
-                 untouched, avoids, forms, redexes, tried, written, search,
-                 context, ...}) =
+                 readings, untouched, avoids, forms, redexes, tried, written,
+                 search, context, ...}) =
   if Portable.pointer_eq (store, store') then node
   else
     make_node (forms, redexes, tried, search, context) goals goal_count
-      (register_params goals store') replay level paths safe_done untouched
-      written avoids
+      (register_params goals store') replay level paths safe_done
+      (kept_readings store store' readings) untouched written avoids
 
 fun set_level level'
   (Node {goals, goal_count, store, replay, size, paths, safe_done, untouched,
-         avoids, rendering, renders, spellings, written_forms, undetermined,
+         avoids, rendering, readings, spellings, written_forms, undetermined,
          forms, redexes, tried, written, search, context, ...}) =
   (* Goals and store are unchanged, so their cached derivatives remain
      valid. *)
   Node {goals = goals, goal_count = goal_count, store = store, replay = replay,
         size = size, level = level', paths = paths, safe_done = safe_done,
         untouched = untouched, avoids = avoids,
-        rendering = rendering, renders = renders,
+        rendering = rendering, readings = readings,
         spellings = spellings, written_forms = written_forms,
         undetermined = undetermined, forms = forms,
         redexes = redexes, tried = tried, written = written, search = search,
@@ -477,14 +519,14 @@ fun set_level level'
 
 fun record_step record
   (Node {goals, goal_count, store, replay, size, level, paths, safe_done,
-         untouched, avoids, rendering, renders, spellings, written_forms,
+         untouched, avoids, rendering, readings, spellings, written_forms,
          undetermined, forms, redexes, tried, written, search, context}) =
   Node
     {goals = goals, goal_count = goal_count, store = store,
      replay = clasetReplay.append replay record, size = size,
      level = level, paths = paths, safe_done = safe_done,
      untouched = untouched, avoids = avoids,
-     rendering = rendering, renders = renders, spellings = spellings,
+     rendering = rendering, readings = readings, spellings = spellings,
      written_forms = written_forms,
      undetermined = undetermined, forms = forms, redexes = redexes,
      tried = tried, written = written, search = search, context = context}
@@ -495,33 +537,29 @@ val leaving_nothing : leaving =
 (* Only a node without bookkeeping of its own yet is made one for a
    search. *)
 fun for_search
-  (Node {goals, goal_count, store, replay, level, paths, safe_done,
+  (Node {goals, goal_count, store, replay, level, paths, safe_done, readings,
          untouched, avoids, forms, redexes, tried, written, context, ...}) =
   make_node (forms, redexes, tried, SOME leaving_nothing, context) goals
-    goal_count store replay level paths safe_done untouched written avoids
+    goal_count store replay level paths safe_done readings untouched written
+    avoids
 
 fun is_search (Node {search, ...}) = Option.isSome search
 
 (* What the claset's safe rules have no step at may be so for the steps
    left out, so the node has goals of its own for [is_safe_done]. *)
 fun leaving_out leaving
-  (node as Node {goals, goal_count, store, replay, level, paths, untouched,
-                 avoids, forms, redexes, tried, written, search, context,
-                 ...}) =
+  (node as Node {goals, goal_count, store, replay, level, paths, readings,
+                 untouched, avoids, forms, redexes, tried, written, search,
+                 context, ...}) =
   case search of
       NONE => node
     | SOME _ =>
         make_node (forms, redexes, tried, SOME leaving, context) goals
-          goal_count store replay level paths (not_safe_done goals) untouched
-          written avoids
+          goal_count store replay level paths (not_safe_done goals) readings
+          untouched written avoids
 
 fun may_leave_out (Node {search = SOME {orders, ...}, ...}) = orders ()
   | may_leave_out _ = false
-
-fun nth1 function_name =
-  clasetNorm.nth1 ("clasetGoal", function_name)
-
-fun goal_at node pos = nth1 "goal_at" (goals node) pos
 
 fun safe_done_at (Node {safe_done, ...}) pos =
   nth1 "safe_done_at" safe_done pos
@@ -544,8 +582,8 @@ fun child_paths parent count =
     end
 
 fun replace_goal
-      (node as Node {safe_done, untouched, forms, redexes, tried, written,
-                     search, context, ...})
+      (node as Node {safe_done, readings, untouched, forms, redexes, tried,
+                     written, search, context, ...})
       {pos, children, store = store'} =
   let
     val old_goals = goals node
@@ -558,6 +596,9 @@ fun replace_goal
       (child_paths inherited_path children_count)
     val safe_done' = splice1 "replace_goal" safe_done pos
       (not_safe_done children)
+    val readings' =
+      kept_readings (store node) store'
+        (splice1 "replace_goal" readings pos (not_read children))
     val added =
       map (fn {asl, ...} : cgoal => new_assumptions old_asl asl) children
     val {handed_over, params = old_untouched, loose, offered} =
@@ -601,8 +642,8 @@ fun replace_goal
   in
     make_node (forms, redexes, tried, search, context) goals' count'
       (register_params register store')
-      (replay node) (level node) paths' safe_done' untouched' written'
-      avoids'
+      (replay node) (level node) paths' safe_done' readings' untouched'
+      written' avoids'
   end
 
 fun cons_assumption asm ({params, asl, w} : cgoal) =
@@ -675,22 +716,16 @@ fun encode_list values =
     (fn (value, rest) => mk_disj (mk_conj (T, value), rest))
     F values
 
-fun render_cgoal (Node {size, store, ...}) pos
-      (cgoal as {asl, w, ...} : cgoal) =
-  case !size of
-      SOME {changed, ...} => measured_goal changed pos cgoal
-    | NONE => (map (norm_term store) asl, norm_term store w)
-
 fun written_at (Node {written, ...}) pos =
   if null written then [] else nth1 "written_at" written pos
 
 (* The atoms as they stood decide which rules a goal meets
    ([written_spellings]), so goals apart in them are not one. *)
-fun canonical_cgoal node index (goal as {params, ...} : cgoal) =
+fun canonical_cgoal node index ({params, ...} : cgoal) =
   let
     val normalize = norm_term (store node)
     val params' = map normalize params
-    val (asl, w) = render_cgoal node (index + 1) goal
+    val (asl, w) = render node (index + 1)
     val shown = mk_conj (encode_list asl, mk_conj (T, w))
     val body =
       case written_at node (index + 1) of
@@ -775,22 +810,6 @@ fun compare_form (left : form, right : form) =
       | order => order
   end
 
-fun render_entry (node as Node {renders, ...}) pos =
-  case Inttab.lookup (!renders) pos of
-      SOME rendered => rendered
-    | NONE =>
-        let
-          (* Unbound engine metavariables survive normalization as their
-             marked frees.  HOL4 tactics consequently see rigid variables,
-             not holes. *)
-          val entry = (render_cgoal node pos (goal_at node pos), NONE)
-          val _ = renders := Inttab.update (pos, entry) (!renders)
-        in
-          entry
-        end
-
-fun render node pos = #1 (render_entry node pos)
-
 fun untouched_names (Node {untouched, ...}) pos =
   let
     val {handed_over, params, loose = _, offered = _} =
@@ -819,14 +838,14 @@ fun opened_offer (node as Node {untouched, ...}) pos =
    the goal, so the node keeps what was computed of its goals. *)
 fun noting note
   (Node {goals, goal_count, store, replay, size, level, paths, safe_done,
-         untouched, avoids, rendering, renders, spellings, written_forms,
+         untouched, avoids, rendering, readings, spellings, written_forms,
          undetermined, forms, redexes, tried, search, written, context}) pos =
   Node
     {goals = goals, goal_count = goal_count, store = store, replay = replay,
      size = size, level = level, paths = paths, safe_done = safe_done,
      untouched =
        splice1 "noting" untouched pos [note (nth1 "noting" untouched pos)],
-     avoids = avoids, rendering = rendering, renders = renders,
+     avoids = avoids, rendering = rendering, readings = readings,
      spellings = spellings, written_forms = written_forms,
      undetermined = undetermined, forms = forms, redexes = redexes,
      tried = tried, search = search, written = written, context = context}
@@ -875,19 +894,6 @@ fun loose_taken about (node as Node {search = SOME fields, untouched, ...})
 fun from_changed_goal ctxt node pos =
   let val {handed_over, params} = untouched_names node pos
   in from_goal_with (assumed_in ctxt) (fn _ => handed_over @ params) end
-
-fun render_goals (node as Node {renders, ...}) =
-  let
-    fun render index goal =
-      let val pos = index + 1
-      in
-        case Inttab.lookup (!renders) pos of
-            SOME (rendered, _) => rendered
-          | NONE => render_cgoal node pos goal
-      end
-  in
-    Lib.mapi render (goals node)
-  end
 
 (* [small] is [large] with some of its subterms replaced by one of their
    own subterms: a homeomorphic embedding.  A variable bound in [small]
@@ -1042,11 +1048,15 @@ fun split_redexes node pos =
 fun written_reading node pos =
   map (norm_term (store node)) (written_at node pos)
 
+(* A goal kept from step to step has one entry in [readings], so its two
+   renderings are mostly the same object. *)
 fun is_safe_done cs node pos =
   case !(safe_done_at node pos) of
       SOME (done, goal, written) =>
         Portable.pointer_eq (done, cs) andalso
-        goal_eq (render node pos) goal andalso
+        let val rendered = render node pos
+        in Portable.pointer_eq (rendered, goal) orelse goal_eq rendered goal
+        end andalso
         ListPair.allEq (uncurry aconv) (written_reading node pos, written)
     | NONE => false
 
@@ -1175,7 +1185,7 @@ fun without_written node pos {met_as_written} formula =
 
 fun update_written change {pos, count} (node as Node fields) =
   let
-    val {goals, goal_count, store, replay, level, paths, safe_done,
+    val {goals, goal_count, store, replay, level, paths, safe_done, readings,
          untouched, avoids, forms, redexes, tried, written, search, context,
          ...} = fields
     val inherited = if count = 0 then [] else written_at node pos
@@ -1194,7 +1204,7 @@ fun update_written change {pos, count} (node as Node fields) =
           List.drop (every, pos - 1 + count)
       in
         make_node (forms, redexes, tried, search, context) goals goal_count
-          store replay level paths safe_done untouched
+          store replay level paths safe_done readings untouched
           (if List.all null written' then [] else written') avoids
       end
   end
@@ -1442,38 +1452,13 @@ fun undetermined_metas
           metas
         end
 
-fun marked_types terms =
-  List.filter clasetMeta.is_tymeta
-    (List.concat (map type_vars_in_term terms))
-
-(* Each alternative from a rendered tactic checks the same input frees and
-   type markers. Share that scan across alternatives at the same position. *)
-fun wrapper_input (Node {renders, ...}) pos (rendered as (asl, w), cached) =
-  case cached of
-      SOME input => input
-    | NONE =>
-        let
-          val terms = w :: asl
-          val frees = FVLset terms
-          val types = marked_types terms
-          val input =
-            {frees = frees, types = types,
-             needs_record =
-               not (null types) orelse
-               Option.isSome (HOLset.find clasetMeta.is_meta frees)}
-          val _ =
-            renders := Inttab.update (pos, (rendered, SOME input)) (!renders)
-        in
-          input
-        end
-
 fun has_unknowns node pos =
-  #needs_record (wrapper_input node pos (render_entry node pos))
+  #needs_record (input_at node pos)
 
 fun occurs_elsewhere node pos meta =
   let
     fun occurs other =
-      let val {frees, ...} = wrapper_input node other (render_entry node other)
+      let val {frees, ...} = input_at node other
       in
         HOLset.member (frees, meta) orelse
         List.exists (free_in meta) (written_reading node other)
@@ -1495,17 +1480,13 @@ fun lift_child known params (asl, w) frees =
 
 fun lift_children node pos new_goals =
   let
-    val ((asl, w), cached) = render_entry node pos
     val {params, ...} = goal_at node pos
   in
     if null new_goals then []
     else
       let
-        val frees =
-          case cached of
-              SOME input => #frees input
-            | NONE => FVLset (w :: asl)
-        val lift = lift_child (Term.FVL params frees) params
+        val known = Term.FVL params (#frees (input_at node pos))
+        val lift = lift_child known params
       in
         map (fn child => lift child (goal_frees child)) new_goals
       end
@@ -1557,9 +1538,9 @@ in
    result that has both under one name has no proof and is refused. *)
 fun unrender ctxt node pos (result as (result_goals, _)) =
   let
-    val entry as ((asl, w), _) = render_entry node pos
+    val (asl, w) = render node pos
     val {frees = input_frees, types = received_types, needs_record} =
-      wrapper_input node pos entry
+      input_at node pos
     fun unknown_marker tm =
       clasetMeta.is_meta tm andalso not (HOLset.member (input_frees, tm))
     val {params, ...} = goal_at node pos
