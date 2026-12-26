@@ -991,6 +991,10 @@ struct
     let
       val nonlinear = Library.is_nonlinear t
       val division = Susp.delay (fn () => has_division t)
+      val conditions = Susp.delay (fn () => SmtResource.exists_dag
+        boolSyntax.is_cond t)
+      val simplify_first = nonlinear andalso not (Susp.force division) andalso
+        not (Susp.force conditions)
       val trial = SmtResource.max_split_query_time
       (* Give the preliminary tests on products one CPU clock tick. The
          ladder can retry either one after the other methods have declined. *)
@@ -998,7 +1002,12 @@ struct
                   else trial
       fun limited time name method =
         SmtResource.limited_rung time (profile name method) t
-      fun linear budget = SmtResource.limited_rung trial linear_rungs t budget
+      fun linear budget = SmtResource.limited_rung trial
+        (if simplify_first then arith_prove_linear else linear_rungs) t budget
+      fun preliminary budget =
+        if simplify_first then
+          limited brief "arith(3)(srw-normalize)" arith_prove_after_simp budget
+        else limited brief "arith(linear-opaque)" linear_decision budget
       fun on_shape time admits name method budget =
         if admits t then limited time name method budget
         else raise ERR "prove" "arithmetic method does not apply"
@@ -1021,19 +1030,18 @@ struct
     in
       if nonlinear orelse
          (Susp.force division andalso SmtResource.exists_dag symbolic t) then
-        (* First let linear arithmetic treat products and symbolic division
-           as opaque. Try the methods for them before the normalizing linear
-           rung expands products and unfolds divisions into conditionals. *)
+        (* Try linear arithmetic first. Plain polynomials get a brief
+           simplification pass. For conditional terms or symbolic division,
+           run the dedicated refuter before the case-splitting normalizer. *)
         let
           val (early, late) =
             if nonlinear andalso
                Library.is_nonlinear (#2 (boolSyntax.strip_imp_only t)) andalso
-               not (SmtResource.exists_dag boolSyntax.is_cond t) then
+               not (Susp.force conditions) then
               (products, [])
             else ([], products)
         in
-          SmtResource.budget_ladder
-            (limited brief "arith(linear-opaque)" linear_decision)
+          SmtResource.budget_ladder preliminary
             (early @ [refuter, linear] @ late @ last)
         end
       else if Susp.force division then
