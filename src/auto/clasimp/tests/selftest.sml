@@ -13099,27 +13099,50 @@ val _ =
 (* The last of four links is found by the deeper search of the tableau,
    which tries the wrong first link too.  Its budget lasts for that where
    a rule is charged for only when it is tried. *)
+fun with_links name body =
+  in_new_theory name (fn () =>
+    let
+      val related = new_definition
+        ("tr_r_def", ``tr_r (x:num) (y:num) = T``)
+      val transitive =
+        Tactical.prove
+          (``!x y z. tr_r x y ==> tr_r y z ==> tr_r x z``,
+           Rewrite.REWRITE_TAC [related])
+      val assumptions =
+        [``tr_r a b``, ``tr_r a w``, ``tr_r b c``, ``tr_r c d``,
+         ``tr_r d e``, ``(tr_u:num -> num -> bool) e z``,
+         ``(tr_q:num -> bool) z``]
+      val goal =
+        ``?x y. tr_r a x /\ (tr_u:num -> num -> bool) x y /\ tr_q y``
+    in
+      body (clasimpLib.AUTO_TAC [clasetLib.Intro transitive])
+        (assumptions, goal)
+    end)
+
 val _ =
   check
     ("AUTO_TAC follows four links beside a wrong one",
-     in_new_theory "linksFixture" (fn () =>
+     with_links "linksFixture" valid_closes)
+
+(* The five implications are tried before the existential. Giving each
+   a separate deeper search used up what the four links need. *)
+val _ =
+  check
+    ("AUTO_TAC follows four links beside open goals of one form",
+     with_links "linksBesideFixture" (fn tactic => fn (assumptions, goal) =>
        let
-         val related = new_definition
-           ("tr_r_def", ``tr_r (x:num) (y:num) = T``)
-         val transitive =
-           Tactical.prove
-             (``!x y z. tr_r x y ==> tr_r y z ==> tr_r x z``,
-              Rewrite.REWRITE_TAC [related])
-         val assumptions =
-           [``tr_r a b``, ``tr_r a w``, ``tr_r b c``, ``tr_r c d``,
-            ``tr_r d e``, ``(tr_u:num -> num -> bool) e z``,
-            ``(tr_q:num -> bool) z``]
-         val goal =
-           ``?x y. tr_r a x /\ (tr_u:num -> num -> bool) x y /\ tr_q y``
+         val chain = List.filter (not o aconv ``tr_r a w``) assumptions
+         fun variable name i = mk_var (name ^ Int.toString i, ``:num``)
+         fun part i =
+           let val p = variable "p" i
+           in (``tr_r ^p ^(variable "q" i)``, ``tr_r ^p ^(variable "r" i)``)
+           end
+         val parts = List.tabulate (5, part)
+         val target = boolSyntax.list_mk_conj
+           (goal :: map boolSyntax.mk_imp parts)
        in
-         valid_closes
-           (clasimpLib.AUTO_TAC [clasetLib.Intro transitive])
-           (assumptions, goal)
+         leaves (map (fn (a, w) => (a :: chain, w)) parts)
+           tactic (chain, target)
        end))
 
 (* With the implication as an assumption, the tableau refutes its premise

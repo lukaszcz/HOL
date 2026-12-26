@@ -284,11 +284,16 @@ the total, so the second can overdraw it.
   goals.  A goal met again is searched again if the tableau at AUTO's own
   depth did something else on it than before, as it does with a rule that
   has become usable, or if the search may now go on for longer than the
-  earlier one.  The calls of the parity corpus that leave goals open take
-  12% to 14% longer for it, and any call at most some 25 ms and what it has
-  earned.  Spending the part only ends the search for that goal, and
-  AUTO's second view of the goal goes on with it on what the call has
-  earned since.
+  earlier one.  With the same claset and the same search statistics at
+  AUTO's own depth, goals differing only by a renaming of free variables
+  share a deeper search if the first had at least the allowance of the
+  next.  The renaming fixes the variables of the rules' hypotheses.  A
+  proof is instantiated for each goal; otherwise the next turn resumes
+  the shared search where its last turn ended.  AUTO's second view goes
+  on with what the call has earned since.
+  Before sharing, calls of the parity corpus that left goals open took
+  12% to 14% longer for deepening, and any call at most some 25 ms and
+  what it had earned.
   Both 132000 and 29040 count what a call is charged, so they have to
   follow a change of the charges, or the searches go less far or cost
   more.  They were 150000 and 33000 when the price above was measured.

@@ -11156,6 +11156,39 @@ datatype deeper_search =
 
 fun ended () = Open ended
 
+(* The free variables that the rules' hypotheses fix. The rules' other
+   free variables are their parameters. *)
+fun variables_fixed_by claset =
+  List.foldl
+    (fn ((_, (_, theorem)), variables) =>
+       Term.FVL (Thm.hyp theorem) variables)
+    Term.empty_tmset (clasetLib.rules_of claset)
+
+(* Same types and assumption order, and a bijection on free variables.
+   Leave fixed variables alone and keep unknowns of an enclosing search
+   distinct from ordinary variables. *)
+fun goal_renaming fixed ((asl, w), (asl', w')) =
+  if length asl <> length asl' then NONE else
+  let
+    val pattern = boolSyntax.list_mk_conj (w :: asl)
+    val instance = boolSyntax.list_mk_conj (w' :: asl')
+    fun count term = HOLset.numItems (Term.FVL [term] Term.empty_tmset)
+    fun allowed {redex, residue} =
+      is_var residue andalso
+      clasetMeta.is_meta redex = clasetMeta.is_meta residue andalso
+      let val pinned = fixed ()
+      in
+        not (HOLset.member (pinned, redex)) andalso
+        not (HOLset.member (pinned, residue))
+      end
+  in
+    case Lib.total (Term.match_term pattern) instance of
+        SOME (rename, []) =>
+          if List.all allowed rename andalso count pattern = count instance
+          then SOME rename else NONE
+      | _ => NONE
+  end
+
 (* Runs searches one after the other, each on what the call that [call]
    is charged for has earned of [deeper_allowance] by now and has not
    spent, or on the part for [deeper_least] where that is more, so a goal
@@ -11193,8 +11226,11 @@ fun deeper_searches call =
     val start = #normalization (searchBudget.usage call)
     val spent = ref nothing
     val pool = ref deeper_pool
-    val met =
-      ref ([] : (Abbrev.goal * blastSearch.statistics * int) list)
+    val met = ref []
+    val fixed_by =
+      memoUtil.keyed_memo
+        (fn cs => fn cs' => Portable.pointer_eq (cs, cs'))
+        variables_fixed_by
     fun left () =
       minus
         (part (Int.min
@@ -11241,37 +11277,65 @@ fun deeper_searches call =
                 Open again
               end
       end
-    fun search goal statistics work =
+    (* The tableau sees the goal's free variables only as fresh Skolems.
+       Renamings therefore share one deeper search if the first goal had
+       at least the allowance of the second. Its continuation can be
+       called only once: each goal resumes the search where the last one
+       left it. The tableau closes its goal outright, so the renaming
+       alone takes a proof back to the goal that asks for it. *)
+    fun shared state rename =
+      let
+        fun next () =
+          case !state of
+              Closed _ => ()
+            | Open resume => (state := ended (); state := resume ())
+      in
+        case !state of
+            answer as Closed (goals, validate) =>
+              if null rename then answer
+              else Closed (goals, Thm.INST rename o validate)
+          | Open _ => Open (fn () => (next (); shared state rename))
+      end
+    fun search cs goal statistics work =
       let
         val earned = left ()
         val least = combine Int.min (part deeper_least, !pool)
         val given = combine Int.max (earned, least)
-        val candidates = #candidates given
-        fun repeats (goal', statistics', candidates') =
-          candidates <= candidates' andalso
-          statistics = statistics' andalso
+        fun repeats (goal', statistics', first, _, _) =
+          #candidates given <= #candidates (first : searchBudget.usage)
+          andalso statistics = statistics' andalso
           boolSyntax.goal_eq goal goal'
+        fun previous (goal', statistics', first, cs', state) =
+          if Portable.pointer_eq (cs, cs') andalso statistics = statistics'
+             andalso combine Int.max (given, first) = first then
+            Option.map (shared state)
+              (goal_renaming (fn () => fixed_by cs) (goal', goal))
+          else NONE
       in
         if List.exists repeats (!met) then ended ()
         else
-          let
-            val _ = met := (goal, statistics, candidates) :: !met
-            val budget =
-              searchBudget.create
-                {candidates = SOME (#candidates given),
-                 applications = SOME (#applications given),
-                 normalization = SOME (#normalization given)}
-          in
-            go_on budget earned (nothing, nothing)
-              (fn () => work budget)
-          end
+          case Lib.get_first previous (!met) of
+              SOME result => result
+            | NONE =>
+                let
+                  val budget =
+                    searchBudget.create
+                      {candidates = SOME (#candidates given),
+                       applications = SOME (#applications given),
+                       normalization = SOME (#normalization given)}
+                  val state = ref (go_on budget earned (nothing, nothing)
+                                     (fn () => work budget))
+                in
+                  met := (goal, statistics, given, cs, state) :: !met;
+                  shared state []
+                end
       end
     (* A search that its depth did not cut has tried all there is. *)
-    fun search_after goal (SOME statistics) work =
+    fun search_after cs goal (SOME statistics) work =
           if #cut_by_depth (statistics : blastSearch.statistics) then
-            search goal statistics work
+            search cs goal statistics work
           else ended ()
-      | search_after _ NONE _ = ended ()
+      | search_after _ _ NONE _ = ended ()
   in
     search_after
   end
@@ -11337,7 +11401,7 @@ fun staged_auto_search {tableau_tac, depth_tac} {deeper, searched, new_steps}
           case earlier of
               SOME (_, go_on) => go_on ()
             | NONE =>
-                search goal (!failed)
+                search tableau_cs goal (!failed)
                   (fn budget =>
                      tableauLib.CS_BLAST_DEEPER_RESUMABLE budget
                        tableau_cs blast goal ctxt)
