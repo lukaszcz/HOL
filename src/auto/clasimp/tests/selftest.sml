@@ -6172,6 +6172,38 @@ val _ =
          both - none < (one - none) + (other - none)
        end)
 
+(* Both rewrites bring a conjunction, but [way_z] is not made of what the
+   goal's [way_g] is. *)
+val _ =
+  check
+    ("a rule that rewriting cannot bring to the goal is not transported",
+     fn () =>
+       let
+         fun define name =
+           new_definition (name ^ "_def",
+             boolSyntax.mk_eq
+               (mk_comb (mk_var (name, ``:num -> bool``), ``n:num``),
+                ``n = 0``))
+         val definitions =
+           map define
+             ["way_g", "way_h", "way_i", "way_z", "way_u", "way_v", "way_k",
+              "way_l"]
+         fun prove statement =
+           Tactical.prove
+             (statement, simpLib.SIMP_TAC boolSimps.bool_ss definitions)
+         val ss =
+           simpLib.++
+             (clasimpLib.clasimp_ss (),
+              simpLib.rewrites
+                [prove ``!n. way_g n <=> way_h n /\ way_i n``,
+                 prove ``!n. way_z n <=> way_u n /\ way_v n``])
+         val goal = ([``transport_r (n:num)``], ``way_g (SUC n)``)
+         fun cost statement =
+           transport_cost ss goal ([("intro", prove statement)], [])
+       in
+         cost ``!n. way_k n ==> way_z n`` <= cost ``!n. way_k n ==> way_l n``
+       end)
+
 (* The simpset curries the first rule and writes its [?!x. transport_q x]
    as [$?! transport_q], as the search itself reads them. *)
 val _ =

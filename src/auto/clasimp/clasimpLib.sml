@@ -9464,9 +9464,12 @@ fun transport_rule_inventory consumer base_cs cs () =
     base_cs cs
 
 (* Only declarations connected to the goal's vocabulary need a new
-   normal-form view. Follow direct rewrite-head bridges as well: a rule
-   about P must remain eligible when the simpset presents the goal as Q. *)
-fun transport_candidates budget ss goals candidates =
+   normal-form view.  A rule about P is, too, where the simpset presents
+   the goal as Q and rewrites P to Q, in any number of steps; one about
+   what else those rewrites bring is not.  [simplified] says that [goals]
+   have what the simpset leaves of the goal, so that they are not
+   followed further. *)
+fun transport_candidates simplified budget ss goals candidates =
   let
     (* A constant is keyed by name alone, as [same_const] compares. *)
     fun key head =
@@ -9507,9 +9510,32 @@ fun transport_candidates budget ss goals candidates =
           List.foldl (fn (argument, state) =>
             fold_heads add argument state) state arguments
         end
-    fun root_head term =
-      let val (head, _) = strip_comb term
-      in if is_const head then SOME head else NONE end
+    fun head_of side =
+      let val (head, _) = strip_comb side
+      in if is_const head then SOME (key head) else NONE end
+    (* The heads of the statements that [side] joins by connectives and
+       quantifiers.  An equation has the head of its left side, or of the
+       right one if that is a variable. *)
+    fun stated_heads side =
+      if boolSyntax.is_forall side then
+        stated_heads (snd (boolSyntax.dest_forall side))
+      else if boolSyntax.is_exists side then
+        stated_heads (snd (boolSyntax.dest_exists side))
+      else if boolSyntax.is_neg side then
+        stated_heads (boolSyntax.dest_neg side)
+      else if boolSyntax.is_conj side orelse boolSyntax.is_disj side orelse
+              boolSyntax.is_imp side then
+        stated_heads (boolSyntax.lhand side) @ stated_heads (rand side)
+      else if boolSyntax.is_eq side then
+        case stated_heads (boolSyntax.lhand side) of
+            [] => stated_heads (rand side)
+          | heads => heads
+      else
+        case head_of side of
+            SOME head => [head]
+          | NONE => []
+    fun collect term heads = fold_heads HOLset.add term heads
+    (* The heads a rewrite takes away and those it brings. *)
     fun bridge theorem =
       let
         val _ = searchBudget.charge budget searchBudget.Candidate
@@ -9519,68 +9545,44 @@ fun transport_candidates budget ss goals candidates =
             (snd (boolSyntax.strip_forall (concl theorem)))
         val (left, right) = dest_eq body
       in
-        case (root_head left, root_head right) of
-            (SOME first, SOME second) => SOME (key first, key second)
-          | _ => NONE
+        case stated_heads left of
+            [] => NONE
+          | heads => SOME (heads, HOLset.listItems (collect right no_heads))
       end
       handle HOL_ERR _ => NONE
     val rewrites = simpset_rewrites ss
     val bridges = List.mapPartial bridge rewrites
-    fun collect term heads = fold_heads HOLset.add term heads
     fun collect_goal ((assumptions, target), heads) =
       List.foldl (fn (term, found) => collect term found)
         (collect target heads) assumptions
     val goal_heads = List.foldl collect_goal no_heads goals
-    fun sweep heads =
+    (* All that the links lead to from [heads]. *)
+    fun reached links heads =
       let
-        fun add ((left, right), (found, changed)) =
-          let
-            fun join head =
-              if HOLset.member (found, head) then (found, changed)
-              else (HOLset.add (found, head), true)
-          in
-            if HOLset.member (found, left) then join right
-            else if HOLset.member (found, right) then join left
-            else (found, changed)
-          end
-      in
-        List.foldl add (heads, false) bridges
-      end
-    fun indexed_growth heads =
-      let
-        fun link from target adjacency =
-          let val neighbors = getOpt (Redblackmap.peek (adjacency, from), [])
-          in Redblackmap.insert (adjacency, from, target :: neighbors) end
-        fun connect ((left, right), adjacency) =
-          if left = right orelse
-             (HOLset.member (heads, left) andalso HOLset.member (heads, right))
-          then adjacency
-          else link left right (link right left adjacency)
+        fun link ((from, to), adjacency) =
+          List.foldl (fn (head, adjacency) =>
+              Redblackmap.insert (adjacency, head,
+                to @ getOpt (Redblackmap.peek (adjacency, head), [])))
+            adjacency from
         val adjacency =
-          List.foldl connect (Redblackmap.mkDict head_compare) bridges
+          List.foldl link (Redblackmap.mkDict head_compare) links
         fun discover (head, result as (seen, pending)) =
           if HOLset.member (seen, head) then result
           else (HOLset.add (seen, head), head :: pending)
         fun visit [] seen = seen
           | visit (head :: rest) seen =
-              case Redblackmap.peek (adjacency, head) of
-                  NONE => visit rest seen
-                | SOME neighbors =>
-                    let
-                      val (seen', pending) =
-                        List.foldl discover (seen, rest) neighbors
-                    in visit pending seen' end
+              let
+                val (seen, pending) =
+                  List.foldl discover (seen, rest)
+                    (getOpt (Redblackmap.peek (adjacency, head), []))
+              in visit pending seen end
       in
         visit (HOLset.listItems heads) heads
       end
-    (* Sweep small closures without building an index of unrelated heads. *)
-    fun grow passes heads =
-      case sweep heads of
-          (heads, false) => heads
-        | (heads, true) =>
-            if passes = 1 then indexed_growth heads
-            else grow (passes - 1) heads
-    val relevant = grow 8 goal_heads
+    val presented =
+      if simplified then goal_heads else reached bridges goal_heads
+    val relevant =
+      reached (map (fn (left, right) => (right, left)) bridges) presented
     (* One relevant head suffices, regardless of its position. *)
     exception RelevantHead
     fun check_head ((), head) =
@@ -9611,7 +9613,7 @@ fun with_claset_transport own_budget budget viewed state get_candidates cs
               (SOME (goals, _), _) => goal :: goals
             | _ => [goal]
         val relevant =
-          transport_candidates budget
+          transport_candidates (Option.isSome (#1 initial)) budget
             (bound_simplification_simpset viewed state) sites candidates
       in
         case transport_claset_rules own_budget budget viewed state relevant
