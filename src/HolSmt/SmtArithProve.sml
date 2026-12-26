@@ -865,8 +865,9 @@ struct
               (evaluate true (Vector.length chosen) variable goal)
           end
 
-    (* Try one point with distinct values in the order suggested by premises
-       comparing variables.  The evaluator still checks the entire goal.
+    (* Try distinct values, ordered by premises that compare variables.
+       Variables without such premises still get values.  The evaluator
+       checks the entire goal.
        A type variable can be instantiated to [int]; unsupported ground
        types and operations remain unknown. *)
     fun ordered_counterexample goal =
@@ -886,44 +887,40 @@ struct
               else NONE
           | _ => NONE
         val edges = List.mapPartial edge (#1 (boolSyntax.strip_imp_only goal))
-      in
-        if List.null edges then false
-        else
+
+        fun neighbours graph v =
+          Option.getOpt (Redblackmap.peek (graph, v), [])
+        val graph = List.foldl (fn ((a, b), graph) =>
+            Redblackmap.insert (graph, a, b :: neighbours graph a))
+          (Redblackmap.mkDict Term.compare) edges
+        val seen = ref Term.empty_tmset
+        fun visit (v, ordered) =
+          if HOLset.member (!seen, v) then ordered
+          else (seen := HOLset.add (!seen, v);
+                v :: List.foldl visit ordered (neighbours graph v))
+        val variables = SmtReplayImport.free_variables_dag goal
+        val ordered = HOLset.foldl (fn (v, ordered) => visit (v, ordered))
+          [] variables
+        fun assign (v, (n, table)) =
           let
-            fun neighbours graph v =
-              Option.getOpt (Redblackmap.peek (graph, v), [])
-            val graph = List.foldl (fn ((a, b), graph) =>
-                Redblackmap.insert (graph, a, b :: neighbours graph a))
-              (Redblackmap.mkDict Term.compare) edges
-            val seen = ref Term.empty_tmset
-            fun visit (v, ordered) =
-              if HOLset.member (!seen, v) then ordered
-              else (seen := HOLset.add (!seen, v);
-                    v :: List.foldl visit ordered (neighbours graph v))
-            val variables = SmtReplayImport.free_variables_dag goal
-            val ordered = HOLset.foldl (fn (v, ordered) => visit (v, ordered))
-              [] variables
-            fun assign (v, (n, table)) =
-              let
-                val ty = Term.type_of v
-                val value =
-                  if ty = Type.bool then SOME (Truth true)
-                  else if SmtReplayCanon.is_arith_type ty orelse
-                          Type.is_vartype ty then
-                    SOME (Number (Arbrat.fromInt n))
-                  else NONE
-              in
-                (n + 1, Redblackmap.insert (table, v, value))
-              end
-            val (_, table) = List.foldl assign
-              (0, Redblackmap.mkDict Term.compare) ordered
-            fun variable v =
-              Vector.fromList [Option.join (Redblackmap.peek (table, v))]
+            val ty = Term.type_of v
+            val value =
+              if ty = Type.bool then SOME (Truth true)
+              else if SmtReplayCanon.is_arith_type ty orelse
+                      Type.is_vartype ty then
+                SOME (Number (Arbrat.fromInt n))
+              else NONE
           in
-            case Vector.sub (evaluate false 1 variable goal, 0) of
-              SOME (Truth false) => true
-            | _ => false
+            (n + 1, Redblackmap.insert (table, v, value))
           end
+        val (_, table) = List.foldl assign
+          (0, Redblackmap.mkDict Term.compare) ordered
+        fun variable v =
+          Vector.fromList [Option.join (Redblackmap.peek (table, v))]
+      in
+        case Vector.sub (evaluate false 1 variable goal, 0) of
+          SOME (Truth false) => true
+        | _ => false
       end
   end
 
