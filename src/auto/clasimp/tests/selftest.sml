@@ -11500,6 +11500,30 @@ val _ =
                List.all ends [[step], [step, intro `later_q 1`]]
              end)))
 
+(* The simplification of this goal never ends, and each reading comes to it
+   by the same steps.  The first spends its normalizations there; the later
+   ones have a quarter of theirs for it.  With all of them the call made
+   118000 inferences.  It makes 74000. *)
+val _ =
+  check
+    ("SLOWSIMP_TAC gives an endless simplification less the second time",
+     in_new_theory "swappingFixture"
+       (fn () =>
+          let
+            val left =
+              new_definition ("swap_f_def", ``swap_f (n:num) = n``)
+            val right =
+              new_definition ("swap_g_def", ``swap_g (n:num) = n``)
+            fun swap statement =
+              Tactical.prove (statement, Rewrite.REWRITE_TAC [left, right])
+            val swaps =
+              [swap ``!n. swap_f n = swap_g n``,
+               swap ``!n. swap_g n = swap_f n``]
+          in
+            inferences (clasimpLib.SLOWSIMP_TAC swaps)
+              ([], ``swap_f a = b``) < 90000
+          end))
+
 (* Two parts of the conclusion wait for the value that settles another
    goal.  FASTFORCE_TAC and SLOWSIMP_TAC look for such a proof early: when
    they waited until the search without such steps had done eight times as

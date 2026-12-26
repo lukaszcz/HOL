@@ -22,13 +22,17 @@ val leading_share = 4 * first_share
 (* A later reading often changes nothing for the goal at hand, and then its
    search repeats an earlier one step by step.  So as long as their steps
    have cost the same, its share runs out this many times as fast.  A
-   reading that parts from the others later still gets there. *)
+   reading that parts from the others later still gets there.  Where the
+   earlier search spent its account within one expansion, this one mostly
+   does so too, and has only this part of what is left for it. *)
 val repeating = 4
 
 (* The steps of a search, as far as it has gone: the work of each, and the
-   normalizations made before it since the last. *)
+   normalizations made before it since the last.  [Refused] is the end where
+   the account was spent within the next expansion. *)
 datatype trace =
     End
+  | Refused
   | Step of {work : int, normalizations : int, rest : trace ref}
 
 type proof = goal list * validation
@@ -63,12 +67,16 @@ fun is_spent ({spent, ...} : account) = Option.isSome (!spent)
    [readings] counts the readings of this run of the body; [searches] holds
    the searches of all runs, newest first.  [since] is what the budget had
    been charged at the last step of the search whose turn it is; [pending]
-   of a stopped search are the normalizations made since its last step. *)
+   of a stopped search are the normalizations made since its last step.
+   [held] are normalizations not made, which the budget has been charged so
+   that an expansion has only a part of what is left.  They are given back
+   when the expansion ends, but not where it needs more: the account is
+   spent then, as if they had been made. *)
 type turns =
   {charge : int -> unit, first : account, others : account,
    in_use : account ref, budget : searchBudget.budget, share : int ref,
    others_share : int ref, readings : int ref,
-   searches : search list ref, since : int ref}
+   searches : search list ref, since : int ref, held : int ref}
 
 fun normalizations budget = #normalization (searchBudget.usage budget)
 
@@ -96,24 +104,37 @@ fun are_spent ({first, others, ...} : turns) =
 
 (* A charge of this [kind] was refused with [limit].  Whether the call goes
    on, with the other account. *)
-fun goes_on_after (turns as {in_use, ...} : turns) kind limit =
+fun goes_on_after (turns as {in_use, held, ...} : turns) kind limit =
   kind = searchBudget.Normalization andalso
   (#spent (!in_use) := SOME limit;
+   held := 0;
    not (are_spent turns))
 
-fun use ({in_use, budget, since, ...} : turns) (account : account) =
+fun charge_unmade ({budget, since, ...} : turns) change =
+  (if change < 0 then
+     searchBudget.refund_many budget searchBudget.Normalization (~change)
+   else searchBudget.charge_many budget searchBudget.Normalization change;
+   since := !since + change)
+
+fun release (turns as {held, ...} : turns) =
+  (charge_unmade turns (~(!held)); held := 0)
+
+fun hold (turns as {budget, held, ...} : turns) =
+  case searchBudget.remaining budget searchBudget.Normalization of
+      SOME left =>
+        (held := left - left div repeating; charge_unmade turns (!held))
+    | NONE => ()
+
+fun use (turns as {in_use, budget, ...} : turns) (account : account) =
   if #made (!in_use) = #made account then ()
   else
     let
+      val _ = release turns
       val before_change = normalizations budget
       val change = !(#made account) - before_change
     in
       #made (!in_use) := before_change;
-      if change < 0 then
-        searchBudget.refund_many budget searchBudget.Normalization (~change)
-      else
-        searchBudget.charge_many budget searchBudget.Normalization change;
-      since := !since + change;
+      charge_unmade turns change;
       in_use := account
     end
 
@@ -176,6 +197,7 @@ fun advance (turns as {others, share, others_share, budget, since, ...}
                        else others_share);
              since := normalizations budget - !pending;
              progress := go_on sequence;
+             release turns;
              pending := normalizations budget - !since;
              if is_stopped search then
                report ctxt "search stopped for the other readings' turn"
@@ -192,19 +214,22 @@ fun follow work (same_goal, trace) =
         if done = work then
           SOME (if same_goal then normalizations else 0, (same_goal, rest))
         else NONE
-    | End => NONE
+    | _ => NONE
 
 (* Writes the step down unless the search made it before it was stopped. *)
 fun extend work normalizations trace =
   case !trace of
       Step {rest, ...} => rest
-    | End =>
+    | _ =>
         let val rest = ref End
         in
           trace := Step {work = work, normalizations = normalizations,
                          rest = rest};
           rest
         end
+
+fun is_refused (same_goal, trace) =
+  same_goal andalso (case !trace of Refused => true | _ => false)
 
 fun search (turns as {charge, first, others, budget, readings, searches,
                       since, ...} : turns) engine =
@@ -234,6 +259,7 @@ fun search (turns as {charge, first, others, budget, readings, searches,
           if !left <= 0 then raise ShareSpent
           else
             let
+              val _ = release turns
               val _ = charge work
               val _ = done := !done + work
               val (own, earlier) = !place
@@ -244,7 +270,7 @@ fun search (turns as {charge, first, others, budget, readings, searches,
               (* A step made a second time by this search stays charged. *)
               case !own of
                   Step _ => ()
-                | End =>
+                | _ =>
                     searchBudget.refund_many budget
                       searchBudget.Normalization
                       (Int.min (spent, List.foldl Int.max 0 repeated));
@@ -253,7 +279,12 @@ fun search (turns as {charge, first, others, budget, readings, searches,
               left :=
                 !left - (if List.null same then size else repeating * size)
             end
-        fun expanding cost = (expansion := !place; spend cost)
+        fun expanding cost =
+          (expansion := !place;
+           spend cost;
+           if not second andalso List.exists is_refused (#2 (!expansion))
+           then hold turns
+           else ())
         (* The expansion is made again from its beginning. *)
         fun stepping cost =
           spend cost
@@ -261,7 +292,7 @@ fun search (turns as {charge, first, others, budget, readings, searches,
         fun again () =
           let val (own, _) = !expansion
           in
-            own := End;
+            own := Refused;
             place := !expansion;
             since := normalizations budget
           end
@@ -323,7 +354,7 @@ fun taking_turns {charge, budget} body goal ctxt =
       {charge = charge, first = first, others = account (),
        in_use = ref first, budget = budget, share = ref first_share,
        others_share = ref (first_share div others_part),
-       readings = ref 0, searches = ref [], since = ref 0}
+       readings = ref 0, searches = ref [], since = ref 0, held = ref 0}
 
     fun run () =
       (readings := 0;

@@ -310,6 +310,12 @@ the total, so the second can overdraw it.
   turn until they differ, and until then it has the normalizations back
   that the earlier reading made too, so that there is more left for what it
   does otherwise.
+  An earlier search of the same goal may have spent its account within one
+  expansion, mostly by one simplification that goes on for ever.  A reading
+  that comes to that expansion by the same steps has a quarter of what is
+  left for it.  If that is not enough, its account counts as spent, as if
+  the expansion had had the rest too.  So a proof is given up in which a
+  later reading needs more than a quarter there; none is known.
   The call has a second budget for the work of all its searches, 2000000
   units: safe steps need not end, and they spend no normalization.  This
   one is shared, as calls that end by it would take twice as long

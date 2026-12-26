@@ -40,7 +40,10 @@ sig
      ends when both accounts are spent.  [budget] holds the count of the
      account in use.  For as long as a reading's search repeats an earlier
      one's of the same goal, it has back what it is charged for a step, but
-     no more than the earlier search was. *)
+     no more than the earlier search was.  Where the earlier one was stopped
+     by the limit within an expansion, this one has a quarter of what is
+     left for that expansion, and its account counts as spent if that is
+     not enough. *)
   val taking_turns :
     {charge : int -> unit, budget : searchBudget.budget} ->
     (turns -> tactic) -> tactic
