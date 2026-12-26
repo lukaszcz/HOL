@@ -291,9 +291,6 @@ sig
      has no limit of its own is to charge it.  A search the user asked
      for has none. *)
   val reading_budget : Context.t -> searchBudget.budget option
-  (* Charges that budget, if there is one, this many normalizations of
-     the simplifier. *)
-  val charge_reading_simplification : Context.t -> int -> unit
   (* [simplifying_in_reading budget f ctxt] is [f ctxt], whose
      normalizations are charged to [budget], and which also charges them
      to the budget of the reading and ends when that is spent.  A call

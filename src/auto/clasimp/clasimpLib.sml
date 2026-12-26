@@ -6793,9 +6793,9 @@ fun remembered_simplification simplify =
    for, where the search comes to that.  The [whole_budgets] of a call are
    what its long simplifications may use in all, but for those that prove
    their goal.  Once they are spent no goal can have its long
-   simplification, and the allowance is smaller.  In a second reading of
-   the goal every simplification that does not prove its goal charges the
-   budget of that reading.
+   simplification, and the allowance is smaller.  So a call ends without
+   charging the budget of a second reading, which would count twice what a
+   long simplification takes.
 
    Where it rewrites nothing, a simplification still takes [reading_units]
    for each atom and abstraction of the goal.  A goal for which twice that
@@ -6860,8 +6860,7 @@ fun search_simp {cascade, budgets, spent} ss arguments =
           in
             if units > goal_allowance then
               budgets := !budgets - (units - free)
-            else ();
-            clasetLib.charge_reading_simplification ctxt units
+            else ()
           end
         val outcome =
           keeping_answers_unless (isSome o refused)
@@ -6884,12 +6883,10 @@ fun search_simp {cascade, budgets, spent} ss arguments =
       end
     fun within units goal ctxt =
       cutting_growth_when_spent (fn () => attempt units goal ctxt)
-      handle limit as searchBudget.LimitReached _ =>
-        if clasetLib.reading_ended ctxt then raise limit
-        else
-          (spent ();
-           too_long := HOLset.add (!too_long, goal);
-           raise ERR "search_simp" "work budget spent without a proof")
+      handle searchBudget.LimitReached _ =>
+        (spent ();
+         too_long := HOLset.add (!too_long, goal);
+         raise ERR "search_simp" "work budget spent without a proof")
     fun allowance goal =
       if !budgets <= 0 then spent_allowance
       else

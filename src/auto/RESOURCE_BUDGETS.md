@@ -151,9 +151,9 @@ numbers:
 - 3000 (`spent_allowance`) in place of the 10000 once that total is spent.
 
 So a call spends at most 1000000 units on long simplifications that prove
-nothing.  The rest is bounded by the goals it comes to: 10000 for each
-before the total is spent and 3000 after, and 1000000 for each goal that
-a long simplification proves.
+nothing, in both readings of its facts together.  The rest is bounded by
+the goals it comes to: 10000 for each before the total is spent and 3000
+after, and 1000000 for each goal that a long simplification proves.
 
 A simplification that spends its units and met a growing term is made
 again with such terms cut, for as many units again.  Both count towards
@@ -206,9 +206,8 @@ the total, so the second can overdraw it.
     microseconds and counts for at least 16, so there are 600000 of them,
     and for more where the reading could otherwise make more than half of
     those the call may make: for 192 in FORCE_TAC.  They are charged
-    beside the budget of the call, or alone in AESOP_TAC, where the call
-    has none.  AESOP_TAC needs 495333 for a goal with 120 cited
-    implications between atoms.
+    beside the budget of the call.  AESOP_TAC charges none: its limits
+    above are for both readings together.
   A call that spends one of these limits, or its own budget, in the second
   reading loses only the proof that reading might have found: it answers
   as the first reading did, with the goals it left or with failure.  So a

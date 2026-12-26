@@ -5934,6 +5934,30 @@ val _ =
            (chained 3 :: ``~neg_asm_R`` :: map concl rules, chained 0)
        end)
 
+(* Only the second reading, which rewrites with both rules, has the proof,
+   and its simplifications take more than a second reading's budget
+   allows the tactics whose calls have one of their own. *)
+val _ =
+  check
+    ("AESOP_TAC rewrites in turn with two cited rules about pairs",
+     fn () =>
+       let
+         val (residues, _) =
+           aesopLib.AESOP_TAC
+             (map ASSUME
+                [``!P x y. pair_OP P /\ P (y : num, SUC x) ==> P (x, y)``,
+                 ``!P x y.
+                     pair_OQ P /\ P (y : num, x : num) ==> P (x, y)``])
+             ([``pair_OP (pair_R : num # num -> bool) : bool``,
+               ``pair_OQ (pair_R : num # num -> bool) : bool``,
+               ``(pair_R : num # num -> bool) (SUC pair_c, pair_d)``],
+              ``(pair_R : num # num -> bool) (pair_c, pair_d)``)
+             (Context.snapshot ())
+       in
+         List.null residues
+       end
+       handle HOL_ERR _ => false)
+
 (* The search reduces the goal it is given, so the simplifier's step is
    replayed on another goal than the one it was recorded on, and what it
    leaves holds a quantifier that contracts. *)

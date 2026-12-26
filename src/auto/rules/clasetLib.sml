@@ -2615,10 +2615,12 @@ fun INSERT_FACTS_TAC_BUDGETED budget facts =
    the classical engines the work of their steps and of the rules they try
    as applications (see [classicalLib.reading_charge]) and the tableau
    what it does.  The simplification does so too, beside the budget of the
-   call if there is one.  Each limit is about two seconds of the work that
-   charges it.  A normalization takes the simplifier some four
-   microseconds, and the tableau makes ten candidates or more to one of
-   its own.  RESOURCE_BUDGETS.md tells what proofs need. *)
+   call.  AESOP's has limits of its own for the whole call (see
+   [clasimpLib.search_simp]) and charges nothing here.  Each limit is about
+   two seconds of the work that charges it.  A normalization takes the
+   simplifier some four microseconds, and the tableau makes ten candidates
+   or more to one of its own.  RESOURCE_BUDGETS.md tells what proofs
+   need. *)
 val reading_normalizations = 9600000
 val reading_limits : searchBudget.limits =
   {candidates = SOME 70000000, applications = SOME 12000000,
@@ -2657,9 +2659,6 @@ fun charge_simplification weight ctxt units =
        searchBudget.charge_many budget searchBudget.Normalization
          (weight * units))
     (reading_budget ctxt)
-
-val charge_reading_simplification =
-  charge_simplification (simplifier_weight NONE)
 
 fun within_reading_budget ctxt =
   let val budget = searchBudget.create reading_limits
