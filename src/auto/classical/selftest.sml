@@ -8289,8 +8289,9 @@ val _ =
 (* Each of these goals has an equation for [x] and the unknown [y], which
    may come to hold [x], so [x] stays while another goal has [y].  Whether
    one has is asked of every goal after each step.  With all the other goals
-   gone through for the answer, this took 32 s.  Moscow ML needs a minute
-   and a half for so many goals, so it is given fewer. *)
+   gone through for the answer, 200 goals took seven times the processor
+   time they take with another premise in the equation's place.  The two are
+   compared, as a busy machine slows both. *)
 val _ = new_constant ("sh_K", ``:num -> bool``)
 val sh_R_def = new_definition ("sh_R_def", ``sh_R (x:num) (i:num) <=> T``)
 
@@ -8301,14 +8302,28 @@ val _ =
        let
          val rule =
            Tactical.prove (``!x i. sh_R x i``, Rewrite.REWRITE_TAC [sh_R_def])
-         fun conjunct i =
-           ``x = 0 ==> sh_K y ==> sh_R x ^(numSyntax.term_of_int i)``
-         val count = if Systeml.ML_SYSNAME = "mosml" then 200 else 350
-         val goals =
-           boolSyntax.list_mk_conj (List.tabulate (count, conjunct))
+         val tactic = classicalLib.FAST_TAC [clasetLib.Intro rule]
+         fun goal premise =
+           let
+             fun conjunct i =
+               ``^premise ==> sh_K y ==> sh_R x ^(numSyntax.term_of_int i)``
+             val goals =
+               boolSyntax.list_mk_conj (List.tabulate (200, conjunct))
+           in
+             ([], ``!x. ?y. ^goals``)
+           end
+         fun closing_time goal =
+           let
+             val timer = Timer.startCPUTimer ()
+             val (goals, _) = test_valid tactic goal
+             val {nongc = {usr, ...}, ...} = Timer.checkCPUTimes timer
+           in
+             if null goals then Time.toReal usr
+             else raise Fail "goals left"
+           end
        in
-         closes_in_time (classicalLib.FAST_TAC [clasetLib.Intro rule])
-           ([], ``!x. ?y. ^goals``)
+         closing_time (goal ``x = 0``) <=
+         3.0 * closing_time (goal ``sh_K x``)
        end)
 
 (* [set_former]: a theory gives the classical engines the reading of a
