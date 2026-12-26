@@ -3404,33 +3404,37 @@ fun layered_view_base add ({core, derivation, reads, ...} : view_base)
      reads = reads}
   end
 
-(* Whether views derived from two bases may differ beyond what changed
-   among their rewrites and keyed conversions ([keys]), and what the
-   procedures of either read of the rewrites ([reads]).  Where one has a
-   procedure that declares no reads, any change makes every entry stale,
-   so the derivations are compared as they are, and their cores are not
-   built. *)
-fun view_base_changes (old : view_base, new : view_base) =
+(* What the procedures of either base read of the rewrites, where they
+   all declare it. *)
+fun either_reads (old : view_base, new : view_base) : context_reads option =
   case (#reads old, #reads new) of
       (SOME old_reads, SOME new_reads) =>
+        SOME (fn theorem => old_reads theorem @ new_reads theorem)
+    | _ => NONE
+
+(* Whether views derived from two bases may differ beyond what changed
+   among their rewrites: by the keyed conversions that changed ([keys])
+   or in all ([rebuild]).  Where one has a procedure that declares no
+   reads, any change makes every entry stale, so the derivations are
+   compared as they are, and their cores are not built. *)
+fun view_base_changes (old : view_base, new : view_base) =
+  case either_reads (old, new) of
+      SOME _ =>
         let
-          val changes = simpLib.rewrite_context_changes
+          val {keys, rebuild, ...} = simpLib.rewrite_context_changes
             (Susp.force (#core old), Susp.force (#core new))
         in
-          {keys = #keys changes,
-           rebuild = #rebuild changes orelse
+          {keys = keys,
+           rebuild = rebuild orelse
              not (ListPair.allEq Portable.pointer_eq
                     (Susp.force (#procedures old),
-                     Susp.force (#procedures new))),
-           reads = SOME (fn theorem => old_reads theorem @ new_reads theorem)}
+                     Susp.force (#procedures new)))}
         end
-    | _ =>
+    | NONE =>
         let
-          val changes = simpLib.rewrite_context_changes
+          val {keys, rebuild, ...} = simpLib.rewrite_context_changes
             (Susp.force (#derivation old), Susp.force (#derivation new))
-        in
-          {keys = #keys changes, rebuild = #rebuild changes, reads = NONE}
-        end
+        in {keys = keys, rebuild = rebuild} end
 
 (* The private allowance of a view (RESOURCE_BUDGETS.md): each source
    may spend [view_allowance_steps] normalization steps, each also charged
@@ -3856,22 +3860,127 @@ fun rewrite_key theorem =
   (free_varsl (hyp theorem),
    boolSyntax.lhs (#2 (boolSyntax.strip_imp_only (concl theorem))))
 
+(* The constant a term with this key begins with. *)
+fun key_head (_,pattern) =
+  Option.map #Name
+    (Lib.total Term.dest_thy_constid (fst (strip_comb pattern)))
+
+(* The entry of an index for a source, if the source is the same. *)
+fun retained index source =
+  case Binarymap.peek (index,source) of
+      NONE => NONE
+    | SOME (entry : lhs_view_entry) =>
+        if simpLib.same_rewrite_source (source,#origin entry)
+        then SOME entry else NONE
+
+(* What changed among the rewrites since a table was made: the new
+   sources that keep the entry of one the table lost
+   ([pair_moved_sources]), the keys that the other changed rewrites
+   have themselves and through what the procedures of the bases read of
+   them, and whether these leave no entry of use ([all_stale]), as a key
+   without a head does, for it reaches every term. *)
+fun changed_rewrites base sources (LHSViewTable old) =
+  let
+    val index = Susp.force (#index old)
+    (* Append-mostly inventories share their unchanged suffix. *)
+    fun additions remaining added =
+      if Portable.pointer_eq (remaining,#sources old) then
+        SOME (rev added)
+      else case remaining of
+               [] => NONE
+             | source::rest => additions rest (source::added)
+    val shared_additions = additions sources []
+    val shared = Option.isSome shared_additions
+    val (added,removed,moved) =
+      (fn (added,removed) => pair_moved_sources added removed)
+      (case shared_additions of
+          SOME added =>
+            (* A shared suffix still has the last entry at
+               each old origin, including repeated origins. *)
+            (added, if Binarymap.numItems index =
+                       length (#sources old)
+                    then []
+                    else List.filter
+                      (not o Option.isSome o retained index)
+                      (#sources old))
+        | NONE =>
+            let
+              val new_index = List.foldl
+                (fn (source,index) =>
+                  Binarymap.insert (index,source,source))
+                (Binarymap.mkDict source_compare) sources
+              val added = List.filter
+                (not o Option.isSome o retained index) sources
+              val removed = List.filter
+                (fn source =>
+                  case Binarymap.peek (new_index,source) of
+                      NONE => true
+                    | SOME current =>
+                        not (simpLib.same_rewrite_source
+                          (source,current)))
+                (#sources old)
+            in (added,removed) end)
+    (* An inventory sharing the old one as its suffix keeps
+       the order of every retained source. *)
+    val reordered =
+      if shared andalso null moved then []
+      else
+        let
+          val unpaired = HOLset.addList (no_sources,added)
+          val pairs = List.foldl
+            (fn ((source,old),map) =>
+               Binarymap.insert (map,source,old))
+            (Binarymap.mkDict source_compare) moved
+          fun counterpart source =
+            if HOLset.member (unpaired,source) then NONE
+            else if null moved then SOME source
+            else SOME (Option.getOpt
+                   (Binarymap.peek (pairs,source),source))
+        in
+          reordered_sources (#sources old) sources counterpart
+        end
+    val moved =
+      if null reordered then moved
+      else
+        let
+          val set = HOLset.addList (no_sources,reordered)
+        in
+          List.filter
+            (fn (source,_) => not (HOLset.member (set,source)))
+            moved
+        end
+    val changed = added @ removed @ reordered
+    val rewrites = map (#2 o simpLib.source_rewrite) changed
+    val keys = map rewrite_key rewrites
+  in
+    case either_reads (Susp.force (#base old),Susp.force base) of
+        NONE =>
+          {moved = moved, keys = keys,
+           all_stale = not (null changed andalso null moved)}
+      | SOME reads =>
+          let
+            val keys = keys @ List.concat (map reads rewrites)
+          in
+            {moved = moved, keys = keys,
+             all_stale = not (List.all (Option.isSome o key_head) keys)}
+          end
+  end
+
+(* A table as another's predecessor. *)
+fun predecessor base sources table =
+  (table,Susp.delay (fn () => changed_rewrites base sources table))
+
 (* A table for [ss] that reuses [previous]'s entries for the sources whose
    footprint no changed rewrite key reaches: a key reaches a footprint
    term the simplifier's net would try it on.  A new source paired with
-   one the predecessor lost ([pair_moved_sources]) keeps that source's
-   entry and is no change.  A table is rederived whole when its base
-   changed otherwise ([view_base_changes]) or its abstraction positions
-   changed. *)
+   one the predecessor lost keeps that source's entry and is no change.
+   A table is rederived whole when its base changed otherwise
+   ([view_base_changes]) or its abstraction positions changed.  The
+   bases are compared last: that may build a simpset for each, which is
+   no use where every entry is stale already. *)
 fun update_lhs_view_table_with_positions previous base ss positions =
   let
     val sources = simpLib.rewrite_source_handles ss
-    fun retained index source =
-      case Binarymap.peek (index,source) of
-          NONE => NONE
-        | SOME entry =>
-            if simpLib.same_rewrite_source (source,#origin entry)
-            then SOME entry else NONE
     (* NONE when a key has no constant head: it reaches every term. *)
     fun affected heads keys =
       let
@@ -3883,17 +3992,16 @@ fun update_lhs_view_table_with_positions previous base ss positions =
              null (Ho_Net.lookup tm net)
           then found
           else HOLset.add (found,origin)
-        fun add ((_,pattern),SOME (names,found)) =
-              (case Lib.total Term.dest_thy_constid
-                      (fst (strip_comb pattern)) of
+        fun add (key,SOME (names,found)) =
+              (case key_head key of
                    NONE => NONE
-                 | SOME {Name,...} =>
-                     if Lib.mem Name names then SOME (names,found)
+                 | SOME name =>
+                     if Lib.mem name names then SOME (names,found)
                      else
-                       SOME (Name::names,
+                       SOME (name::names,
                              List.foldl reached found
                                (Option.getOpt
-                                  (Binarymap.peek (heads,Name),[]))))
+                                  (Binarymap.peek (heads,name),[]))))
           | add (_,NONE) = NONE
       in
         Option.map #2 (List.foldl add (SOME ([],no_sources)) keys)
@@ -3901,98 +4009,27 @@ fun update_lhs_view_table_with_positions previous base ss positions =
     val (old_index,dirty,moved) =
       case previous of
           NONE => (Binarymap.mkDict source_compare,NONE,[])
-        | SOME (LHSViewTable old) =>
+        | SOME (LHSViewTable old,changes) =>
             let
-              val index = Susp.force (#index old)
-              val context =
-                view_base_changes (Susp.force (#base old),Susp.force base)
-              (* Append-mostly inventories share their unchanged suffix. *)
-              fun additions remaining added =
-                if Portable.pointer_eq (remaining,#sources old) then
-                  SOME (rev added)
-                else case remaining of
-                         [] => NONE
-                       | source::rest => additions rest (source::added)
-              val shared_additions = additions sources []
-              val shared = Option.isSome shared_additions
-              val (added,removed,moved) =
-                (fn (added,removed) => pair_moved_sources added removed)
-                (case shared_additions of
-                    SOME added =>
-                      (* A shared suffix still has the last entry at
-                         each old origin, including repeated origins. *)
-                      (added, if Binarymap.numItems index =
-                                 length (#sources old)
-                              then []
-                              else List.filter
-                                (not o Option.isSome o retained index)
-                                (#sources old))
-                  | NONE =>
-                      let
-                        val new_index = List.foldl
-                          (fn (source,index) =>
-                            Binarymap.insert (index,source,source))
-                          (Binarymap.mkDict source_compare) sources
-                        val added = List.filter
-                          (not o Option.isSome o retained index) sources
-                        val removed = List.filter
-                          (fn source =>
-                            case Binarymap.peek (new_index,source) of
-                                NONE => true
-                              | SOME current =>
-                                  not (simpLib.same_rewrite_source
-                                    (source,current)))
-                          (#sources old)
-                      in (added,removed) end)
-              (* An inventory sharing the old one as its suffix keeps
-                 the order of every retained source. *)
-              val reordered =
-                if shared andalso null moved then []
-                else
-                  let
-                    val unpaired = HOLset.addList (no_sources,added)
-                    val pairs = List.foldl
-                      (fn ((source,old),map) =>
-                         Binarymap.insert (map,source,old))
-                      (Binarymap.mkDict source_compare) moved
-                    fun counterpart source =
-                      if HOLset.member (unpaired,source) then NONE
-                      else if null moved then SOME source
-                      else SOME (Option.getOpt
-                             (Binarymap.peek (pairs,source),source))
-                  in
-                    reordered_sources (#sources old) sources counterpart
-                  end
-              val moved =
-                if null reordered then moved
-                else
-                  let
-                    val set = HOLset.addList (no_sources,reordered)
-                  in
-                    List.filter
-                      (fn (source,_) => not (HOLset.member (set,source)))
-                      moved
-                  end
-              val changed = added @ removed @ reordered
-              val keys =
-                map (rewrite_key o #2 o simpLib.source_rewrite)
-                  changed @ #keys context @
-                (case #reads context of
-                     NONE => []
-                   | SOME reads =>
-                       List.concat
-                         (map (reads o #2 o simpLib.source_rewrite)
-                            changed))
-              val full = #rebuild context orelse
-                not (HOLset.equal (#positions old,positions)) orelse
-                (not (Option.isSome (#reads context)) andalso
-                 not (null keys andalso null moved))
+              val {moved,keys,all_stale} = Susp.force changes
+              fun reached () =
+                let
+                  val bases = (Susp.force (#base old),Susp.force base)
+                  val {keys=conversions,rebuild} = view_base_changes bases
+                in
+                  if rebuild then NONE
+                  else if null keys andalso null conversions then
+                    SOME no_sources
+                  else if Option.isSome (either_reads bases)
+                  then affected (Susp.force (#heads old)) (keys @ conversions)
+                  else NONE
+                end
               val selected =
-                if full then NONE
-                else if null keys then SOME no_sources
-                else affected (Susp.force (#heads old)) keys
+                if all_stale orelse
+                   not (HOLset.equal (#positions old,positions))
+                then NONE else reached ()
             in
-              (index,selected,moved)
+              (Susp.force (#index old),selected,moved)
             end
     val moved_from = List.foldl
       (fn ((source,old),map) => Binarymap.insert (map,source,old))
@@ -4035,7 +4072,8 @@ fun update_lhs_view_table previous base ss =
 (* The three most recent tables, keyed by simpset identity.  A new
    table's predecessor is a kept table whose source list is a suffix of
    the new one's, else the one with most reusable entries; ties go to
-   the fewest context changes.  A table holds views of every rewrite of
+   one with entries still of use, and then to the fewest context
+   changes.  A table holds views of every rewrite of
    its simpset, several megabytes; the predecessor chosen has been among
    the three most recent, and a hit has come from the two most recent,
    in the corpus and in runs of one goal's rules on other goals. *)
@@ -4049,28 +4087,30 @@ fun make_lhs_view_cache_of_base () =
         (* Several tables can share the same native inventory while their
            conversions or decision procedures differ. Break that tie by
            actual context changes before choosing a predecessor. *)
-        fun context_rank table =
-          let val changes =
-                view_base_changes (base_of table,Susp.force base)
-          in
-            (if #rebuild changes then 1 else 0,length (#keys changes))
-          end
+        fun context_rank (table,changes) =
+          if #all_stale (Susp.force changes) then (2,0)
+          else
+            let val {keys,rebuild} =
+                  view_base_changes (base_of table,Susp.force base)
+            in (if rebuild then 1 else 0,length keys) end
         val rank_compare = Lib.pair_compare (Int.compare,Int.compare)
         (* Only ties need context inspection, and one table can win many. *)
         val ranked = map
-          (fn table => (table, Susp.delay (fn () => context_rank table)))
+          (fn table =>
+             let val old = predecessor base sources table
+             in (old, Susp.delay (fn () => context_rank old)) end)
           prior
         fun prefer (candidate as (_, rank), old as (_, old_rank)) =
           if rank_compare (Susp.force rank, Susp.force old_rank) = LESS
           then candidate else old
         fun matching remaining = List.filter
-          (fn (LHSViewTable data, _) =>
+          (fn ((LHSViewTable data, _), _) =>
             Portable.pointer_eq (remaining,#sources data)) ranked
         fun suffix remaining =
           case matching remaining of
               first::rest => SOME (List.foldl prefer first rest)
             | [] => case remaining of [] => NONE | _::rest => suffix rest
-        fun score (candidate as (LHSViewTable data, _),(best,count)) =
+        fun score (candidate as ((LHSViewTable data, _), _),(best,count)) =
           let
             val index = Susp.force (#index data)
             val reused = List.foldl
@@ -5110,7 +5150,8 @@ fun make_supplied_view_cache_after () =
                        procedures = procedures, reads = reads}
                     end)
                 val next = update_lhs_view_table_with_positions
-                  (SOME ambient) base ss
+                  (SOME (predecessor base
+                     (simpLib.rewrite_source_handles ss) ambient)) base ss
                   (HOLset.union (positions,supplied))
                 val kept = List.take
                   (!adjusted,Int.min (1,length (!adjusted)))

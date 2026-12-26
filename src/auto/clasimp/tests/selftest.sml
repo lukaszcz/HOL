@@ -5870,6 +5870,37 @@ val _ =
          2 * call < 3 * tableau
        end)
 
+(* A new rewrite that decision procedures may read anywhere leaves no
+   view of the last simpset of use.  A call with it derives them again,
+   which costs about as much as five copies of the simpset, but makes no
+   copy to compare it with the simpsets before. *)
+val _ =
+  check
+    ("a call with a new simpset builds none to compare it with others",
+     fn () =>
+       let
+         val cs = add_sdests [("fact", transport_fact)] clasetLib.empty_cs
+         fun costs i =
+           let
+             val instance =
+               Thm.SPEC (numSyntax.term_of_int i) transport_bridge
+             val ss =
+               simpLib.++
+                 (clasimpLib.clasimp_ss (),
+                  simpLib.rewrites [transport_bridge, instance])
+             fun prims run = #2 (metered run)
+           in
+             (prims (fn () =>
+                valid_closes
+                  (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2} cs ss)
+                  ([``transport_q (n:num)``], ``transport_r (n:num)``)),
+              prims (fn () => simpLib.remove_ssfrags ["ORDER"] ss))
+           end
+       in
+         List.all (fn (call, copy) => 2 * call < 11 * copy)
+           (List.tabulate (4, costs))
+       end)
+
 (* Each of these rules leaves out a rewrite of its own.  Those of the first
    kind can share a simpset; one of the second is rewritten with all that
    the later ones leave out, so each needs a simpset of its own. *)
