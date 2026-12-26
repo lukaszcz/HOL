@@ -5768,7 +5768,8 @@ local
 
   val initial_bit_slice = SmtResource.max_bitblast_step_time
 
-  fun check_claim state initial_slice budget ({target, checked, ...} : claim)
+  fun check_claim state initial_slice budget on_failure
+      ({target, checked, ...} : claim)
       (assignments : Fresh.assignment list) =
     let
       val key = List.map (fn {owner, bit, ...} => (owner, bit)) assignments
@@ -5797,7 +5798,9 @@ local
              | SmtResource.Slice slice => bounded slice
              | SmtResource.Unlimited => Proven (valOf (prove ())))
             handle Feedback.HOL_ERR _ => Failed
-        in checked := Redblackmap.insert (!checked, key, result); result end
+          val () = checked := Redblackmap.insert (!checked, key, result)
+          val () = case result of Failed => on_failure () | _ => ()
+        in result end
     in
       case Redblackmap.peek (!checked, key) of
         NONE => run budget
@@ -5927,9 +5930,7 @@ local
      only eligible owners here, and the Boolean side contains no word input
      outside the names, so missing that bit makes universal equality
      impossible. *)
-  datatype support_check = Sampled | Exact
-
-  fun excessive_bit_support method owners names target =
+  fun bit_support owners names target =
     let
       val (left, right) = boolSyntax.dest_eq target
       fun contains_word term = SmtResource.exists_dag
@@ -5976,35 +5977,38 @@ local
                    | HolSatLib.SAT_satisfiable _ => witness ()
             end
             handle Conv.UNCHANGED => false
-          fun count _ _ [] = false
-            | count needed remaining
-                (({word, width, ...} : Fresh.owner) :: rest) =
-                let
-                  fun bits bit needed remaining =
-                    if needed = 0 then true
-                    else if remaining < needed then false
-                    else if bit = width then count needed remaining rest
-                    else bits (bit + 1)
-                      (if depends word width bit then needed - 1 else needed)
-                      (remaining - 1)
-                in bits 0 needed remaining end
+          val next_bit = ref (source_owners, 0, maximum + 1, total)
+          fun exact () =
+            let
+              val (rest, bit, needed, remaining) = !next_bit
+            in
+              if needed = 0 then true
+              else if remaining < needed then false
+              else
+                case rest of
+                  [] => false
+                | ({word, width, ...} : Fresh.owner) :: tail =>
+                    (next_bit :=
+                       (if bit = width then (tail, 0, needed, remaining)
+                        else (rest, bit + 1,
+                          if depends word width bit then needed - 1
+                          else needed, remaining - 1));
+                     exact ())
+            end
         in
-          total > maximum andalso
-          not (List.exists (fn name => HOLset.member (free, name)) names)
-          andalso
-          (case method of
-             Sampled =>
-               sample_bit_support source variables source_owners
-                 (List.length names)
-           | Exact => count (maximum + 1) total source_owners)
+          if total <= maximum orelse
+             List.exists (fn name => HOLset.member (free, name)) names then
+            NONE
+          else SOME {sample = fn () =>
+            sample_bit_support source variables source_owners
+              (List.length names), exact = exact}
         end
     in
-      List.all (fn {word, ...} : Fresh.owner => Term.is_var word) owners
-      andalso
-      ((not (contains_word right) andalso inspect left) orelse
-       (not (contains_word left) andalso inspect right))
+      if not (contains_word right) then inspect left
+      else if not (contains_word left) then inspect right
+      else NONE
     end
-    handle Feedback.HOL_ERR _ => false
+    handle Feedback.HOL_ERR _ => NONE
 
   (* A candidate must cover and prove every required rewrite. The indexed
      prefix check looks only at claims that gained a name in this block. *)
@@ -6015,7 +6019,8 @@ local
         {data=data, targets=List.rev targets,
          defined=HOLset.difference (#var_set state, #flexible_vars state),
          assertions=HOLset.listItems (#allowed_asserted_hyps state)}
-      val owner_widths = Vector.fromList (List.map #width owners)
+      val owners_by_id = Vector.fromList owners
+      fun owner_width id = #width (Vector.sub (owners_by_id, id))
       fun measure {target, names, owners} =
         (SmtResource.dag_nodes_up_to SmtResource.max_bv_replay_term_nodes
            target,
@@ -6035,33 +6040,62 @@ local
           ((needed - 1) div owners + 1)
       (* A speculative witness must cost much less than a full check. *)
       val brief_bit_slice = Time.fromMilliseconds 50
-      fun support slice method target names =
-        Option.getOpt (SmtResource.try_cpu_slice slice
-          (fn () => profile "fresh-bits(support)"
-            (fn () => excessive_bit_support method owners names target) ()) (),
-          false)
+      fun support slice work =
+        SmtResource.try_cpu_slice slice
+          (fn () => profile "fresh-bits(support)" work ()) ()
+      val variable_owners =
+        List.all (fn {word, ...} : Fresh.owner => Term.is_var word) owners
+      exception ImpossibleSupport
+      fun refute (SOME true) = raise ImpossibleSupport
+        | refute _ = ()
       val support_checks = Vector.fromList (List.map
         (fn ({target, names, ...} : claim, active) =>
            let
+             val num_active = Redblackset.numItems active
+             val checks = Susp.delay (fn () =>
+               if variable_owners then
+                 bit_support (List.map (fn id => Vector.sub (owners_by_id, id))
+                   (Redblackset.listItems active)) names target
+               else NONE)
              val sampled = ref false
              val sample = Susp.delay (fn () =>
-               (sampled := true; support brief_bit_slice Sampled target names))
-             val surplus = Susp.delay (fn () =>
-               Redblackset.numItems active > 1 andalso
-               Redblackset.foldl (fn (id, total) =>
-                 Vector.sub (owner_widths, id) + total) 0 active >
-                   IntInf.fromInt (List.length names))
-             val exact = Susp.delay (fn () =>
-               Susp.force surplus andalso
-               enough_orders (List.length owners) (List.length names + 1)
-               andalso support initial_bit_slice Exact target names)
+               (sampled := true;
+                case Susp.force checks of
+                  SOME {sample, ...} => refute (support brief_bit_slice sample)
+                | NONE => ()))
              val worth_sampling = Susp.delay (fn () =>
-               Susp.force surplus andalso SmtFpProve.use_word_graph target)
+               num_active > 1 andalso Option.isSome (Susp.force checks)
+               andalso SmtFpProve.use_word_graph target)
+             val failures = ref (0 : IntInf.int)
+             val next_stage = ref
+               (if enough_orders num_active (List.length names + 1)
+                then SOME (2 : IntInf.int, brief_bit_slice)
+                else NONE)
+             (* Charge a slice only after distinct checked failures. Double
+                both the interval and the next slice when a stage stops.
+                Completed bit checks stay available at the next stage. *)
+             fun failed () =
+               if not competing then ()
+               else
+                 (Susp.force sample;
+                  failures := !failures + 1;
+                  case !next_stage of
+                    SOME (threshold, slice) =>
+                      if !failures < threshold then ()
+                      else
+                        (case Susp.force checks of
+                           NONE => next_stage := NONE
+                         | SOME {exact, ...} =>
+                             (case support slice exact of
+                                SOME true => raise ImpossibleSupport
+                              | SOME false => next_stage := NONE
+                              | NONE => next_stage := SOME
+                                  (threshold * 2, Time.+ (slice, slice))))
+                  | NONE => ())
            in
-             {sample=sample, exact=exact, sampled=sampled,
-              declined=ref false, worth_sampling=worth_sampling}
+             {sample=sample, sampled=sampled, failed=failed,
+              worth_sampling=worth_sampling}
            end) ranked)
-      exception ImpossibleSupport
       val by_name = Vector.foldli
         (fn (id, claim, index) =>
            List.foldl (fn (name, index) =>
@@ -6079,7 +6113,7 @@ local
         let
           fun seek _ [] = false
             | seek by_width (({owner, ...} : Fresh.assignment) :: rest) =
-                let val width = Vector.sub (owner_widths, owner)
+                let val width = owner_width owner
                 in
                   case Redblackmap.peek (by_width, width) of
                     SOME other => owner <> other orelse seek by_width rest
@@ -6094,27 +6128,24 @@ local
                val claim = Vector.sub (claims_by_id, id)
                val used = List.mapPartial
                  (fn name => Redblackmap.peek (proposal, name)) (#names claim)
-               val {sample, exact, sampled, declined, worth_sampling} =
+               val {sample, sampled, failed, worth_sampling} =
                  Vector.sub (support_checks, id)
-               fun refute test =
-                 if Susp.force test then raise ImpossibleSupport else ()
                fun check slice =
-                 check_claim state slice SmtResource.Initial claim used
-               fun finish Failed = (declined := true; false)
-                 | finish _ = true
+                 check_claim state slice SmtResource.Initial failed claim used
+               fun viable_result Failed = false
+                 | viable_result _ = true
              in
                if List.length used < List.length (#names claim) then true
-               else if !declined andalso competing then
-                 (refute sample; refute exact; finish (check initial_bit_slice))
                else if !sampled orelse not (Susp.force worth_sampling)
                        orelse not (swappable used) then
-                 finish (check initial_bit_slice)
+                 viable_result (check initial_bit_slice)
                else
                  case check brief_bit_slice of
                    Proven _ => true
-                 | Failed => (refute sample; finish Failed)
+                 | Failed => false
                  | Stopped _ =>
-                     (refute sample; finish (check initial_bit_slice))
+                     (Susp.force sample;
+                      viable_result (check initial_bit_slice))
              end)
           (Redblackset.listItems (affected new))
       fun judge budget proposal =
@@ -6142,7 +6173,7 @@ local
                         Redblackmap.find (proposal, name)) (#names claim)
                     in
                       case check_claim state initial_bit_slice budget
-                             claim used of
+                             (fn () => ()) claim used of
                         Proven thm => each (claims, thm :: answers)
                       | Failed => SmtResource.Declined
                       | Stopped _ => SmtResource.Deferred
