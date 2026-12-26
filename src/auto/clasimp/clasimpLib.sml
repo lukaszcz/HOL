@@ -8994,8 +8994,10 @@ val last_depth_turn : force_slice =
    budget is spent, the classical engines end after a last turn of the
    depth search, and the tableau goes on alone.  A caller's budget is to
    bound all the work of the call, so the tableau then shares it, and there
-   is no last turn. *)
-fun force_search schedule {own_budget} budget cs search_cs goal ctxt =
+   is no last turn.
+     [vain] holds the goals on which the tableau has failed in this call,
+   with the claset [cs]. *)
+fun force_search schedule {own_budget} vain budget cs search_cs goal ctxt =
   let
     val {best, tableau, depth, blast_depth, classical_depth} =
       schedule
@@ -9012,6 +9014,9 @@ fun force_search schedule {own_budget} budget cs search_cs goal ctxt =
       if own_budget then searchBudget.create tableau_limits else budget
     (* the limit of the call that the classical engines ran into *)
     val spent = ref (NONE : exn option)
+    val tableau_goal = hd tableau_goals
+    fun tableau_failed () =
+      (vain := tableau_goal :: !vain; forceScheduler.Exhausted)
     val tableau_slice = ref tableau
     val tableau_current =
       ref
@@ -9063,7 +9068,9 @@ fun force_search schedule {own_budget} budget cs search_cs goal ctxt =
                 (kind, searchBudget.usage budget)
 
     fun tableau_turn () =
-      if blast_depth = 0 then forceScheduler.Exhausted
+      if blast_depth = 0 orelse
+         List.exists (boolSyntax.goal_eq tableau_goal) (!vain)
+      then forceScheduler.Exhausted
       else
         let
           val (turn, resume) =
@@ -9078,7 +9085,7 @@ fun force_search schedule {own_budget} budget cs search_cs goal ctxt =
                       (turn,
                        fn () =>
                          tableauLib.CS_BLAST_DEPTH_RESUMABLE turn
-                           cs blast_depth (hd tableau_goals) ctxt)
+                           cs blast_depth tableau_goal ctxt)
                   in
                     tableau_current := SOME current;
                     current
@@ -9091,8 +9098,7 @@ fun force_search schedule {own_budget} budget cs search_cs goal ctxt =
                   (goals,
                    tableau_validation o Portable.single o validation)
             | blastSearch.BudgetFinished {result = NONE, ...} =>
-                (tableau_current := NONE;
-                 forceScheduler.Exhausted)
+                tableau_failed ()
             | blastSearch.BudgetYielded {kind, resume, ...} =>
                 (if searchBudget.available tableau_budget kind then
                    (traceUtil.trace level 1
@@ -9103,9 +9109,7 @@ fun force_search schedule {own_budget} budget cs search_cs goal ctxt =
                     refill turn tableau_slice;
                     tableau_current := SOME (turn, resume);
                     forceScheduler.Yielded)
-                 else if own_budget then
-                   (tableau_current := NONE;
-                    forceScheduler.Exhausted)
+                 else if own_budget then tableau_failed ()
                  else (limit kind; forceScheduler.Exhausted))
         end
 
@@ -9197,7 +9201,7 @@ fun force_search schedule {own_budget} budget cs search_cs goal ctxt =
                                   "all FORCE search engines exhausted")
   end
 
-fun force_driver name own_budget budget
+fun force_driver name own_budget vain budget
       ({policy,ss,simplify,add_simp,written_out,...} :
         simplification_driver) cs =
   let
@@ -9221,7 +9225,7 @@ fun force_driver name own_budget budget
       NTactical.DETERM
         (classicalLib.CS_SAFE_TAC_BEFORE_SEARCH (SOME budget) search_cs)
     val search =
-      force_search schedule own_budget budget cs search_cs
+      force_search schedule own_budget vain budget cs search_cs
     val inventory = extensional_inventory ss
     val script =
       Tactical.EVERY
@@ -9237,9 +9241,19 @@ fun force_driver name own_budget budget
     must_close name script
   end
 
+(* The simplifier without its views, then with them.  The tableau does not
+   simplify, so it is not tried again on a goal it has failed on. *)
+fun force_readings name own_budget budget _ state cs =
+  let val vain = ref []
+  in
+    deferred_view_tactic state (fn viewed =>
+      force_driver name own_budget vain budget
+        (bound_simplification_driver viewed state) cs)
+  end
+
 fun CS_FORCE_TAC cs ss =
-  CS_of_with "CS_FORCE_TAC" force_budget false
-    (force_driver "CS_FORCE_TAC" {own_budget = true}) cs ss
+  CS_of_readings "CS_FORCE_TAC" force_budget false
+    (force_readings "CS_FORCE_TAC" {own_budget = true}) cs ss
 
 (* [engine] succeeds only by closing the goal. *)
 fun search_driver name engine
@@ -9403,10 +9417,6 @@ fun clarsimp_driver budget
 val CS_CLARSIMP_TAC =
   CS_of_with "CS_CLARSIMP_TAC" normalization_budget true clarsimp_driver
 
-fun force_bound own_budget budget viewed state =
-  force_driver "FORCE_TAC" own_budget budget
-    (bound_simplification_driver viewed state)
-
 fun search_bound name engine viewed state =
   search_driver name engine (bound_simplification_driver viewed state)
 
@@ -9499,8 +9509,7 @@ fun auto_depth name bounds =
 
 fun force name =
   public_bound_using_with name force_budget clasetLib.SearchFacts
-    (fn budget =>
-       deferred_bound_driver (force_bound {own_budget = true} budget))
+    (force_readings "FORCE_TAC" {own_budget = true})
 
 fun search name engine start arguments =
   searching_in_turns name
@@ -9535,7 +9544,7 @@ fun FORCE_TAC theorems = force "FORCE_TAC" in_context theorems
 
 fun FORCE_TAC_BUDGETED budget =
   public_bound_using_callers budget clasetLib.SearchFacts
-    (deferred_bound_driver (force_bound {own_budget = false} budget))
+    (force_readings "FORCE_TAC" {own_budget = false} budget)
     in_context
 
 val FASTFORCE_TAC = search "FASTFORCE_TAC" fast_search in_context

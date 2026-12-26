@@ -5568,6 +5568,38 @@ val _ =
          both - none < (one - none) + (other - none)
        end)
 
+(* FORCE tries the goal without the simpset's views and with them, which
+   the tableau does not use. *)
+val _ =
+  check
+    ("FORCE does not repeat a tableau search that found no proof",
+     fn () =>
+       let
+         val goal =
+           ([``!x:num. force_r x (force_f x) \/ force_r (force_f x) x``],
+            ``force_s (n:num) : bool``)
+         fun candidates search =
+           let
+             val budget =
+               searchBudget.create
+                 {candidates = NONE, applications = NONE,
+                  normalization = NONE}
+           in
+             search budget; #candidates (searchBudget.usage budget)
+           end
+         val tableau =
+           candidates (fn budget =>
+             ignore
+               (tableauLib.CS_BLAST_DEPTH_RESUMABLE budget
+                  (clasetLib.the_claset ()) 8 goal (Context.snapshot ())))
+         val call =
+           candidates (fn budget =>
+             ignore
+               (tactic_fails (clasimpLib.FORCE_TAC_BUDGETED budget []) goal))
+       in
+         2 * call < 3 * tableau
+       end)
+
 (* Each of these rules leaves out a rewrite of its own.  Those of the first
    kind can share a simpset; one of the second is rewritten with all that
    the later ones leave out, so each needs a simpset of its own. *)
