@@ -5495,8 +5495,9 @@ local
             rewrite_profile "rewrite(18)(word-graph)"
               (SmtResource.with_resource_step_time
                 "BitVector" "word-circuit-replay"
-                (SmtWordProve.word_decider_attempt "z3_rewrite(word-graph)"
-                  word_prover)) target
+                (SmtNonlinearAbstract.prove
+                  (SmtWordProve.word_decider_attempt
+                    "z3_rewrite(word-graph)" word_prover))) target
           val legacy =
             case arithmetic of
               NONE => rest

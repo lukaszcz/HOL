@@ -1719,6 +1719,34 @@ struct
       on_canonical_target (fn u =>
         (check_seq_type u; evaluate_string arith_prove u)) t)
 
+  val occurrence_names =
+    const_name_set
+      (smtstring_consts "smtstring"
+         ["smtstr_prefixof", "smtstr_suffixof", "smtstr_contains"])
+
+  (* Whether the conclusion of [t], under its quantifiers and premises,
+     states that one string occurs in another. *)
+  fun states_occurrence t =
+    let
+      fun occurs atom =
+        is_named_const occurrence_names (#1 (boolSyntax.strip_comb atom))
+      val (_, body) = boolSyntax.strip_forall t
+    in
+      case boolSyntax.strip_imp_only body of
+        (_ :: _, conclusion) => states_occurrence conclusion
+      | ([], conclusion) =>
+          case Lib.total boolSyntax.dest_eq conclusion of
+            SOME (left, right) =>
+              Term.aconv right boolSyntax.T andalso occurs left orelse
+              Term.aconv left boolSyntax.T andalso occurs right
+          | NONE => occurs conclusion
+    end
+
+  (* The search's lemmas alone, without its other methods. *)
+  fun string_step_lemmas t =
+    on_canonical_target (fn u =>
+      (check_seq_type u; prove_alias_metis symbolic_lemmas u)) t
+
   fun string_step_search t =
     SmtResource.steering_rung_keep_error (fn () =>
       on_canonical_target (fn u => (check_seq_type u; search_string u)) t)

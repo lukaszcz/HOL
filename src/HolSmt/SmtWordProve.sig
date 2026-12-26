@@ -6,6 +6,10 @@
 signature SmtWordProve =
 sig
 
+  (* Whether bit-blasting reads the operator, so that the equality of two of
+     its applications follows from that of their arguments. *)
+  val decides : Term.term -> bool
+
   (* some subterm has a word type *)
   val has_word_atom : Term.term -> bool
 
@@ -32,7 +36,8 @@ sig
      are then named.  It grows linearly in independent conditionals. *)
   val expose_conditionals : (Term.term -> Thm.thm) -> Term.term -> Thm.thm
 
-  (* Bit-blasting, first with concatenation payloads abstracted. *)
+  (* Bit-blasting, first with concatenation payloads abstracted, and with
+     products and quotients abstracted by [SmtNonlinearAbstract]. *)
   val prove : Term.term -> Thm.thm
 
 end

@@ -876,8 +876,136 @@ struct
       profile "arith(7)(nla)" (by_directions Library.nla_prove) t
     else raise ERR "prove" (Library.term_to_string t)
 
+  datatype reading = Decides | Partly | Unread
+
+  local
+    fun int name = Term.prim_mk_const {Thy = "integer", Name = name}
+    val injections =
+      [int "int_of_num",
+       Term.prim_mk_const {Thy = "realax", Name = "real_of_num"},
+       intrealSyntax.real_of_int_tm]
+    val linear =
+      let open numSyntax in
+        [plus_tm, minus_tm, less_tm, leq_tm, greater_tm, geq_tm, suc_tm,
+         pre_tm, min_tm, max_tm, numeral_tm, bit1_tm, bit2_tm]
+      end @
+      let open intSyntax in
+        [negate_tm, absval_tm, plus_tm, minus_tm, less_tm, leq_tm,
+         greater_tm, geq_tm, min_tm, max_tm, Num_tm]
+      end @
+      let open realSyntax in
+        [negate_tm, absval_tm, plus_tm, minus_tm, less_tm, leq_tm,
+         greater_tm, geq_tm, min_tm, max_tm]
+      end @ injections
+    val products =
+      [numSyntax.mult_tm, intSyntax.mult_tm, realSyntax.mult_tm]
+    (* the second operand is the divisor *)
+    val divisions =
+      [numSyntax.div_tm, numSyntax.mod_tm, intSyntax.div_tm,
+       intSyntax.mod_tm, intSyntax.quot_tm, intSyntax.rem_tm,
+       realSyntax.div_tm, int "ediv", int "emod",
+       SmtReplayCanon.smt_ediv_total_tm, SmtReplayCanon.smt_emod_total_tm,
+       SmtReplayCanon.smt_rdiv_tm]
+    val powers =
+      [numSyntax.exp_tm, intSyntax.exp_tm, realSyntax.exp_tm]
+    val zeros = [numSyntax.zero_tm, intSyntax.zero_tm, realSyntax.zero_tm]
+    val partial =
+      [numSyntax.even_tm, numSyntax.odd_tm, realSyntax.inv_tm,
+       realSyntax.NUM_FLOOR_tm, realSyntax.NUM_CEILING_tm,
+       intrealSyntax.INT_FLOOR_tm, intrealSyntax.INT_CEILING_tm,
+       intrealSyntax.is_int_tm]
+    fun among constants head =
+      List.exists (Term.same_const head) constants
+    val literal = SmtCongruence.literal_value
+    fun is_literal t = Option.isSome (literal t)
+    fun first_literal arguments =
+      case arguments of
+        a :: _ => is_literal a
+      | [] => false
+  in
+    fun reading t =
+      let val (head, arguments) = boolSyntax.strip_comb t in
+        if not (Term.is_const head) then Unread
+        else if among linear head then Decides
+        else if among products head then
+          if List.exists is_literal arguments then Decides else Partly
+        else if among divisions head then
+          (case arguments of
+             [_, divisor] =>
+               if List.exists (Term.aconv divisor) zeros then Unread
+               else if is_literal divisor then Decides
+               else Partly
+           | _ => Partly)
+        else if Term.same_const head intSyntax.divides_tm then
+          if first_literal arguments then Decides else Partly
+        else if among powers head then
+          (case arguments of
+             [base, exponent] =>
+               if not (is_literal exponent) then Unread
+               else if is_literal base then Decides
+               else Partly
+           | _ => Unread)
+        else if among partial head then Partly
+        else Unread
+      end
+  end
+
+  (* A truth value that the decision procedures take apart, or an atom of
+     theirs. *)
+  fun is_connective t =
+    Term.aconv t boolSyntax.T orelse Term.aconv t boolSyntax.F orelse
+    boolSyntax.is_neg t orelse boolSyntax.is_conj t orelse
+    boolSyntax.is_disj t orelse boolSyntax.is_imp_only t orelse
+    boolSyntax.is_forall t orelse boolSyntax.is_exists t orelse
+    boolSyntax.is_cond t orelse
+    (boolSyntax.is_eq t andalso
+     Term.type_of (boolSyntax.lhs t) = Type.bool)
+
+  fun is_atom t =
+    if boolSyntax.is_eq t then
+      Library.is_number_type (Term.type_of (boolSyntax.lhs t))
+    else reading t <> Unread
+
+  (* The largest truth values of [t] that are neither a connective nor an
+     arithmetic atom, those that are a premise of [t] or the negation of one
+     first.  [] if [t] has no arithmetic atom.  A value with a variable that
+     [t] binds is none of them. *)
+  fun other_atoms t =
+    let
+      val bound = ref Term.empty_tmset
+      val arithmetic = ref false
+      val found = ref []
+      val seen = ref (HOLset.empty Term.compare)
+      fun binds s =
+        not (HOLset.isEmpty (!bound)) andalso
+        List.exists (fn v => HOLset.member (!bound, v)) (Term.free_vars s)
+      fun add s =
+        if HOLset.member (!seen, s) orelse binds s then ()
+        else (seen := HOLset.add (!seen, s); found := s :: !found)
+      fun whole s =
+        if Term.is_abs s then
+          (bound := HOLset.add (!bound, #1 (Term.dest_abs s)); NONE)
+        else if Term.type_of s <> Type.bool orelse is_connective s then NONE
+        else if is_atom s then (arithmetic := true; NONE)
+        else (add s; NONE)
+      val _ =
+        SmtReplayCanon.rewrite_shared {whole = whole, node = fn _ => NONE} t
+      fun premises s =
+        case Lib.total boolSyntax.dest_imp_only s of
+          SOME (premise, rest) =>
+            Option.getOpt (Lib.total boolSyntax.dest_neg premise, premise)
+            :: premises rest
+        | NONE => []
+      val assumed = HOLset.fromList Term.compare (premises t)
+      val (units, others) =
+        List.partition (fn a => HOLset.member (assumed, a))
+          (List.rev (!found))
+    in
+      if !arithmetic then units @ others else []
+    end
+
   (* Returns a proof of `t` using arithmetic decision procedures. *)
-  fun prove t =
+  fun decide t =
     (* Exact instantiation decides the rdiv intro-cancel clause. *)
     profile "arith(1)(rdiv-intro-cancel)"
       (Library.exact_inst SMT_RDIV_INTRO_CANCEL_CLAUSE) t
@@ -898,5 +1026,36 @@ struct
        linear_rungs t
        handle failure as Feedback.HOL_ERR _ =>
          if has_division t then nonlinear_method t else raise failure)
+
+  (* [decide] on each case of [atoms]; it stops at the first case that it
+     declines. *)
+  fun by_cases atoms t =
+    if Term.aconv t boolSyntax.T then boolTheory.TRUTH
+    else
+      case atoms of
+        [] => decide t
+      | atom :: rest =>
+          let
+            fun branch value =
+              let
+                val assumed =
+                  Thm.ASSUME (boolSyntax.mk_eq (atom, value))
+                val equation =
+                  Conv.QCONV (Rewrite.REWRITE_CONV [assumed]) t
+              in
+                Thm.EQ_MP (Thm.SYM equation)
+                  (by_cases rest (boolSyntax.rhs (Thm.concl equation)))
+              end
+          in
+            Thm.DISJ_CASES (Thm.SPEC atom boolTheory.BOOL_CASES_AX)
+              (branch boolSyntax.T) (branch boolSyntax.F)
+          end
+
+  fun prove t =
+    decide t
+    handle failure as Feedback.HOL_ERR _ =>
+      case other_atoms t of
+        [] => raise failure
+      | atoms => by_cases atoms t
 
 end

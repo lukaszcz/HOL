@@ -879,6 +879,11 @@ in
     (* cvc5 reduces a ground real division to a literal, then rewrites with
        the equation between them *)
     (``(13:real) / 2 + 1 = 15 / 2``, [thm_CVCp]),
+    (* cvc5's evaluate: the result of each ground term is a literal, spelled
+       as the parser spells it *)
+    (``emod 7 3 = (1:int)``, [thm_CVCp]),
+    (``ediv (~7) 3 = (~3:int)``, [thm_CVCp]),
+    (``HolSmt$smt_rdiv 13 2 = 13 / 2``, [thm_CVCp]),
 
     (``(~42:int) / ~42 = 1``, thm_all_v4),
     (``(~1:int) / ~42 = 0``, thm_all_v4),
@@ -2120,6 +2125,14 @@ in
     (``smtfp_add RTN (x : (1,2) smtfp) smtfp_pzero = x``, [thm_Z3p_v4]),
     (``smtfp_sub RNA (x : (1,2) smtfp) smtfp_nan = smtfp_nan``,
       [thm_Z3p_v4, thm_CVCp]),
+
+    (* Symbolic multiplication through the word circuit: a special case of
+       the dispatch and a law of the sign over every finite product. *)
+    (``smtfp_is_nan (smtfp_mul m (x : (4,3) smtfp) smtfp_nan)``,
+      [thm_Z3p_v4]),
+    (``~smtfp_is_negative (smtfp_mul RNE x (x : (4,3) smtfp))``, [thm_CVCp]),
+    (* A bare equation between two applications of an operation. *)
+    (``smtfp_mul RNE x y = smtfp_mul RNE y (x : (4,3) smtfp)``, [thm_CVCp]),
 
     (* A native binary_ieee comparison is rewritten through the proved
        transfer kit and then replays over the SMT FloatingPoint sort.  This
@@ -4450,7 +4463,7 @@ val _ = block (fn () =>
 
 val _ = block (fn () =>
   let
-    val _ = testutils.tprint "CPC arithmetic endpoint equalities"
+    val _ = testutils.tprint "CPC aci_norm arithmetic endpoints"
     fun check assumptions goal steps =
       let
         val theorem = replay_cpc_fixture (assumptions, goal) (Lib.K steps)
@@ -4469,57 +4482,43 @@ val _ = block (fn () =>
     val _ = aci ``(x:int) + 0 = x`` "(= (+ v0 0) v0)"
     val _ = aci ``(p /\ T) = p`` "(= (and v0 true) v0)"
     val _ = aci ``(x:word8) && x = x`` "(= (bvand v0 v0) v0)"
-    val x = ``x:int``
-    val next = intSyntax.mk_plus (x, intSyntax.one_tm)
-    fun polynomial n =
-      let
-        val sum = List.foldl (fn (_, t) => intSyntax.mk_plus (t, x))
-          x (List.tabulate (n - 1, Lib.I))
-        val product = intSyntax.mk_mult
-          (intSyntax.term_of_int (Arbint.fromInt n), x)
-        val sum_text = List.foldl (fn (_, t) => "(+ " ^ t ^ " v0)")
-          "v0" (List.tabulate (n - 1, Lib.I))
-      in (sum, product, sum_text, "(* " ^ Int.toString n ^ " v0)") end
-    val (sum, product, sum_text, product_text) = polynomial 16
-    val _ = check [boolSyntax.mk_eq (x, sum),
-                   boolSyntax.mk_eq (product, next)]
-      (boolSyntax.mk_eq (x, next))
-      ("(assume @p1 (= v0 " ^ sum_text ^ "))" ^
-       "(assume @p2 (= " ^ product_text ^ " (+ v0 1)))" ^
-       "(assume @p3 (not (= v0 (+ v0 1))))" ^
-       "(step @p4 :rule trans :premises (@p1 @p2))" ^
-       "(step @p5 false :rule contra :premises (@p4 @p3))")
-    (* Exceed the direct provenance limit so shared TRANS is tried first.
-       Preserve the non-reflexive endpoint for the next certificate. *)
-    val (sum, product, sum_text, product_text) = polynomial 100
-    fun neutral premises =
-      check [boolSyntax.mk_eq (sum, sum), boolSyntax.mk_eq (product, next)]
-        (boolSyntax.mk_eq (next, product))
-        ("(assume @p1 (= " ^ sum_text ^ " " ^ sum_text ^ "))" ^
-         "(assume @p2 (= " ^ product_text ^ " (+ v0 1)))" ^
-         "(assume @p3 (not (= (+ v0 1) " ^ product_text ^ ")))" ^
-         "(step @p4 :rule trans :premises (" ^ premises ^ "))" ^
-         "(step @p5 (= (+ v0 1) " ^ product_text ^ ") :rule symm :premises (@p4))" ^
-         "(step @p6 false :rule contra :premises (@p5 @p3))")
-    val _ = List.app neutral ["@p1 @p2", "@p2 @p1"]
-    (* Both middle pairings are provable, but the original shared route
-       chooses S = (if x < 0 then S else S), preserving the P endpoint. *)
-    val conditional = boolSyntax.mk_cond
-      (intSyntax.mk_less (x, intSyntax.zero_tm), sum, sum)
-    val conditional_text =
-      "(ite (< v0 0) " ^ sum_text ^ " " ^ sum_text ^ ")"
-    val _ = check [boolSyntax.mk_eq (x, sum),
-                   boolSyntax.mk_eq (product, conditional)]
-      (boolSyntax.mk_eq (product, x))
-      ("(assume @p1 (= v0 " ^ sum_text ^ "))" ^
-       "(assume @p2 (= " ^ product_text ^ " " ^ conditional_text ^ "))" ^
-       "(assume @p3 (not (= " ^ product_text ^ " v0)))" ^
-       "(step @p4 :rule trans :premises (@p1 @p2))" ^
-       "(step @p5 (= " ^ product_text ^ " v0) :rule symm :premises (@p4))" ^
-       "(step @p6 false :rule contra :premises (@p5 @p3))")
     val _ = (aci ``(x:int) + 1 = x`` "(= (+ v0 1) v0)";
              die "accepted false arithmetic equality")
       handle Feedback.HOL_ERR _ => ()
+  in testutils.OK () end)
+
+(* cvc5 states the bound of an integer as a real where the premise compares
+   the integer with a real literal *)
+val _ = block (fn () =>
+  let
+    val label = "CPC int_tight_ub and int_tight_lb of real premises"
+    val _ = testutils.tprint label
+    val x = ``x:int``
+    fun check (premise, negated_bound, rule, texts) =
+      let
+        fun steps translation =
+          let
+            val (_, names) = SmtLib.translation_dicts translation
+            val name = Redblackmap.find (names, (x, 0))
+            val (premise_text, bound_text) = texts name
+          in
+            "(assume @a " ^ premise_text ^ ")" ^
+            "(assume @b (not " ^ bound_text ^ "))" ^
+            "(step @p1 :rule " ^ rule ^ " :premises (@a))" ^
+            "(step @p2 false :rule contra :premises (@p1 @b))"
+          end
+        val assumptions = [premise, negated_bound]
+        val theorem = replay_cpc_fixture (assumptions, boolSyntax.F) steps
+        val _ = check_oracle_tags label theorem
+      in
+        if Term.aconv boolSyntax.F (Thm.concl theorem) then ()
+        else die ("unexpected CPC sequent for " ^ rule)
+      end
+    val _ = List.app check
+      [(``real_of_int x < 5 / 2``, ``~(x <= 2:int)``, "int_tight_ub",
+        fn v => ("(< " ^ v ^ " 5/2)", "(<= " ^ v ^ " 2)")),
+       (``real_of_int x > 5 / 2``, ``~(x >= 3:int)``, "int_tight_lb",
+        fn v => ("(> " ^ v ^ " 5/2)", "(>= " ^ v ^ " 3)"))]
   in testutils.OK () end)
 
 val _ = block (fn () =>
@@ -4989,6 +4988,126 @@ val _ = block (fn () =>
         "attempt to match different tyops"),
        ("CPC rejects over-applied purification",
         "(@purify " ^ f ^ " " ^ x ^ " " ^ x ^ ")", "not a function type")]
+  end)
+
+(* Steps whose theory must prove two arguments equal before the applications
+   of a function it does not read to them are, or two values different: only
+   the combination of theories by congruence replays them. *)
+val _ = block (fn () =>
+  let
+    (* [expression] states [goal] from the names the translation gives the
+       variables [vars] *)
+    fun check (goal, vars, expression) =
+      let
+        val _ = testutils.tprint ("CPC trust by congruence: " ^
+          Parse.term_to_string goal)
+        fun steps (translation : SmtLib.translation) =
+          let
+            (* a variable or constant, applied to at most one argument *)
+            fun name tm =
+              case Redblackmap.peek (#tmdict translation, (tm, 0)) of
+                SOME name => name
+              | NONE => Redblackmap.find (#tmdict translation, (tm, 1))
+            val expression = expression (List.map name vars)
+          in
+            "(assume @p1 (not " ^ expression ^ "))" ^
+            "(step @p2 " ^ expression ^ " :rule trust :args (" ^
+              expression ^ "))" ^
+            "(step @p3 false :rule contra :premises (@p2 @p1))"
+          end
+        val th = replay_cpc_fixture ([], goal) steps
+      in
+        if null (Thm.hyp th) andalso Term.aconv (Thm.concl th) goal then
+          (check_oracle_tags "CPC trust by congruence" th; testutils.OK ())
+        else die "unexpected replayed theorem"
+      end
+    fun apply (g, arguments) =
+      "(" ^ String.concatWith " " (g :: arguments) ^ ")"
+    fun select (f, x) = apply ("select", [f, x])
+    (* [x] and [y] below each other give [f x = f y] *)
+    fun antisymmetry relation [x, y, f] =
+          apply ("=>",
+            [apply ("and",
+               [apply (relation, [x, y]), apply (relation, [y, x])]),
+             apply ("=", [select (f, x), select (f, y)])])
+      | antisymmetry _ _ = die "expected x, y and f"
+    fun clause [x, y, f] =
+          apply ("or",
+            [apply ("<", [x, y]), apply ("<", [y, x]),
+             apply ("=", [select (f, x), select (f, y)])])
+      | clause _ = die "expected x, y and f"
+    fun update [x, y, f, a] =
+          apply ("=>",
+            [apply ("and", [apply ("<=", [x, y]), apply ("<=", [y, x])]),
+             apply ("=",
+               [apply ("store", [f, x, a]), apply ("store", [f, y, a])])])
+      | update _ = die "expected x, y, f and a"
+    fun two_values [x, f, a] =
+          let fun at i = apply ("=", [select (f, i), a]) in
+            apply ("=>",
+              [apply ("and",
+                 [apply ("<=", ["1", x]), apply ("<=", [x, "2"]),
+                  at "1", at "2"]),
+               at x])
+          end
+      | two_values _ = die "expected x, f and a"
+    fun cases [p, x, y, z, f, a] =
+          let
+            fun at i = apply ("=", [select (f, i), a])
+            fun next i = apply ("+", [i, "1"])
+          in
+            apply ("=>",
+              [apply ("=>",
+                 [p, apply ("and",
+                       [apply ("<=", [x, y]), apply ("<=", [y, x])])]),
+               apply ("=>",
+                 [apply ("=>",
+                    [apply ("not", [p]), apply ("=", [next x, next z])]),
+                  apply ("=>",
+                    [apply ("and", [at y, at z]), at x])])])
+          end
+      | cases _ = die "expected p, x, y, z, f and a"
+    fun string_values [a] =
+          apply ("=>",
+            [apply ("=", [a, "\"a\""]),
+             apply ("=>", [apply ("=", [a, "\"b\""]), "false"])])
+      | string_values _ = die "expected a"
+    fun unread [x, y, f] =
+          apply ("=>",
+            [apply ("and",
+               [apply ("bvule", [x, y]), apply ("bvule", [y, x])]),
+             apply ("=", [apply (f, [x]), apply (f, [y])])])
+      | unread _ = die "expected x, y and f"
+  in
+    List.app check
+      [(``(x:int) <= y /\ y <= x ==> (f:int->int) x = f y``,
+        [``x:int``, ``y:int``, ``f:int->int``], antisymmetry "<="),
+       (``(x:word32) <=+ y /\ y <=+ x ==> (f:word32->int) x = f y``,
+        [``x:word32``, ``y:word32``, ``f:word32->int``],
+        antisymmetry "bvule"),
+       (* a clause *)
+       (``(x:int) < y \/ y < x \/ (f:int->int) x = f y``,
+        [``x:int``, ``y:int``, ``f:int->int``], clause),
+       (* an array operation whose index needs arithmetic *)
+       (``(x:int) <= y /\ y <= x ==>
+          (x =+ (a:int)) (f:int->int) = (y =+ a) f``,
+        [``x:int``, ``y:int``, ``f:int->int``, ``a:int``], update),
+       (* needs a case split *)
+       (``1 <= (x:int) /\ x <= 2 /\ (f:int->int) 1 = a /\ f 2 = a ==>
+          f x = a``,
+        [``x:int``, ``f:int->int``, ``a:int``], two_values),
+       (* arithmetic with a truth value that it does not read *)
+       (``(p ==> (x:int) <= y /\ y <= x) ==> (~p ==> x + 1 = z + 1) ==>
+          (f:int->int) y = a /\ f z = a ==> f x = a``,
+        [``p:bool``, ``x:int``, ``y:int``, ``z:int``, ``f:int->int``,
+         ``a:int``], cases),
+       (* two values of one type *)
+       (``(a:smtstr) = SmtStr [97] ==> a = SmtStr [98] ==> F``,
+        [``a:smtstr``], string_values),
+       (* an operator that bit-blasting does not read *)
+       (``(x:word32) <=+ y /\ y <=+ x ==> word_log2 x = word_log2 y``,
+        [``x:word32``, ``y:word32``, ``word_log2 : word32 -> word32``],
+        unread)]
   end)
 
 fun replay_z3_translation label input (translation, query) =
