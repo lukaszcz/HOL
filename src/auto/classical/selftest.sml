@@ -9491,6 +9491,27 @@ local
 in
 val _ =
   test
+    ("a contracted or shadowed binder does not disguise a self application",
+     fn () =>
+       let
+         fun guarded th =
+           not (Option.isSome (#opened (clasetRules.ext_info
+             {kind = clasetRules.Intro, safe = false, prio = NONE} th)))
+         val contract = Conv.CONV_RULE
+           (Conv.DEPTH_CONV (Conv.RAND_CONV Drule.ETA_CONV))
+         val shadowed = rule
+           ``!x. (!y. opened_a y ==> !y. opened_r x y) ==> !y. opened_r x y``
+         val two = rule
+           ``(opened_c ==> !x y. opened_r x y) ==> !x y. opened_r x y``
+         val useful = contract (rule ``opened_c ==> !x y. opened_r x y``)
+       in
+         List.all guarded [shadowed, contract shadowed, two, contract two]
+         andalso closes_in_time (classicalLib.FAST_TAC [clasetLib.Intro useful])
+           ([``opened_c``], ``!x y. opened_r x y``)
+       end)
+
+val _ =
+  test
     ("FAST_TAC opens an eta-contracted universal conclusion",
      fn () =>
        let

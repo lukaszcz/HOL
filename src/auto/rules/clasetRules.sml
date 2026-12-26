@@ -713,14 +713,24 @@ fun open_conclusion th =
         Thm.AP_TERM (rator tm)
           (Thm.SYM (Drule.ETA_CONV (mk_abs (v, mk_comb (pred, v)))))
       end
-    val expansion = if contracted concl then SOME (expand concl) else NONE
+    (* The last binder may be contracted even if the first is not. *)
+    fun expand_last tm =
+      if contracted tm then expand tm else Conv.BINDER_CONV expand_last tm
+    val expansion =
+      if contracted (#2 (strip_forall concl)) then SOME (expand_last concl)
+      else NONE
     val body = case expansion of NONE => concl | SOME eq => rhs (Thm.concl eq)
     val fresh = variants no_checkpoint fixed (#1 (strip_forall body))
     fun asks_again (stated as (names, conclusion)) (own, given) asked =
       if contracted asked then
         asks_again stated (own, given) (rhs (Thm.concl (expand asked)))
       else if is_forall asked then
-        let val (variables, body) = read_apart (strip_forall asked)
+        let
+          (* An inner binder may shadow a name in an antecedent. Test
+             dependence on the binder, not on its printed name. *)
+          val (bound, body) = dest_forall asked
+          val v = genvar (type_of bound)
+          val (variables, body) = read_apart ([v], subst [bound |-> v] body)
         in asks_again stated (variables @ own, given) body end
       else if is_conj asked then
         List.exists (asks_again stated (own, given)) (strip_conj asked)
