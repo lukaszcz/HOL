@@ -9318,8 +9318,9 @@ in
       hol_string_observers
 
   fun string_data_arguments (head, arguments) =
-    if observes_hol_string head orelse same_const head boolSyntax.equality then
-      []
+    if observes_hol_string head orelse List.exists (same_const head)
+      [boolSyntax.equality, boolSyntax.conditional, boolSyntax.let_tm]
+    then []
     else List.filter is_hol_string arguments
 
   fun has_string_data roots =
