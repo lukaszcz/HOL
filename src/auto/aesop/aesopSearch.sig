@@ -57,7 +57,8 @@ sig
   val safe_frontier : tree -> (gid * cgoal) list
 
   (* The goals that the first of the rules that is safe and applies makes
-     of the goal, or none if it does not split it. *)
+     of the goal, but for those that are closed at once, or none if it does
+     not split it. *)
   val safe_pieces :
     Context.t -> aesopRule.rule list -> Abbrev.goal -> Abbrev.goal list
 

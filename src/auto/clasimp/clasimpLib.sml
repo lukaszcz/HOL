@@ -8300,7 +8300,8 @@ fun remembered_simplification simplify =
    in vain, as it is where a goal stays as it was.  [in_vain] holds the
    parts of those goals: a first goal that has them all, a cited fact
    beside them say, has its whole budget only when the search comes to
-   it. *)
+   it.  A goal made only of such parts has the small allowance, as those of
+   a goal that was cut off have. *)
 fun goal_parts (asl, w) =
   let
     fun add (tm, parts) =
@@ -8404,20 +8405,28 @@ fun search_simp
           case outcome of
               Simplified ([], _) => NONE
             | _ => refused ()
-        val achieved =
+        val changed =
           case outcome of
               Simplified ([left], _) => goal_compare (left, goal) <> EQUAL
-            | Simplified (goals, _) => size_of goals < size_of [goal]
+            | Simplified _ => true
             | Unchanged _ => false
+        val achieved =
+          changed andalso
+          (case outcome of
+               Simplified (goals as _ :: _ :: _, _) =>
+                 size_of goals < size_of [goal]
+             | _ => true)
+        fun learn_rate () =
+          rate := Int.max (!rate, taken () div clasetGoal.goal_size goal)
         val _ =
           if isSome limit then count free
           else if taken () <= goal_allowance then ()
-          else if achieved then
-            rate :=
-              Int.max (!rate, taken () div clasetGoal.goal_size goal)
           else
-            (count (Int.min (free, goal_allowance));
-             in_vain := goal_parts goal :: !in_vain)
+            (if changed then learn_rate () else ();
+             if achieved then ()
+             else
+               (count (Int.min (free, goal_allowance));
+                in_vain := goal_parts goal :: !in_vain))
       in
         case (limit, outcome) of
             (SOME limit, _) => raise limit
@@ -8451,9 +8460,10 @@ fun search_simp
       let val parts = goal_parts goal
       in List.exists (fn cut => HOLset.isSubset (cut, parts)) goals end
     fun piece goal =
-      not (null (!cut_off)) andalso
-      let val parts = goal_parts goal
-      in List.exists (fn cut => HOLset.isSubset (parts, cut)) (!cut_off) end
+      let
+        val parts = goal_parts goal
+        fun within long = HOLset.isSubset (parts, long)
+      in List.exists within (!cut_off) orelse List.exists within (!in_vain) end
     fun allowance goal =
       if !left <= 0 then spent_allowance
       else if piece goal orelse has_all (!given_up) goal then goal_allowance

@@ -8,6 +8,7 @@ datatype rphase =
   | RSafe
   | RUnsafe of int
   | RLate of int
+  | RDue of int
 
 datatype rapply =
     EngineStep of searchBudget.charger -> clasetStep.step
@@ -670,6 +671,7 @@ fun unsafe_percent ({phase, ...} : rule) =
   case phase of
       RUnsafe percent => percent
     | RLate _ => 0
+    | RDue _ => 100
     | _ => raise ERR "unsafe_percent" "not an unsafe rule"
 
 (* Claset candidates and registered tactic rules share one ordering, so a

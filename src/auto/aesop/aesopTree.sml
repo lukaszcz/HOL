@@ -905,6 +905,7 @@ fun goal_with_cluster cluster_id (goal : goal) : goal =
 
 (* install_rapp range-checks the percentage first, in extend_priority. *)
 fun phase_probability aesopRule.RSafe = 100
+  | phase_probability (aesopRule.RDue _) = 100
   | phase_probability (aesopRule.RUnsafe percent) = percent
   | phase_probability _ =
       raise ERR "install_rapp" "only safe and unsafe rules create rapp nodes"
@@ -1055,7 +1056,12 @@ fun install_rapp parent_id
           "a rapp cannot be installed below a stuck goal"
     val rid = next_rid
     val child_store = clasetGoal.store node
-    val child_priority = extend_priority (#prio parent) phase
+    val child_priority =
+      case phase of
+          aesopRule.RDue _ =>
+            #prio parent -
+              Math.ln (Real.fromInt (Int.max (1, clasetGoal.goal_count node)))
+        | _ => extend_priority (#prio parent) phase
     val child_cgoals = clasetGoal.goals node
     val assigned =
       assigned_between (active_store parent) child_store

@@ -6123,6 +6123,106 @@ val _ =
             boolSyntax.list_mk_conj (each (at ``either``)))
        end)
 
+val value_step_def =
+  new_definition ("value_step_def", ``value_step (n:num) = SUC n``)
+val value_rel_def =
+  new_definition ("value_rel_def", ``value_rel (m:num) n = (n < 4)``)
+
+(* Three values for each of [count] variables. *)
+fun value_cases count =
+  List.tabulate (count, fn index =>
+    let val x = Term.mk_var ("x" ^ Int.toString index, numSyntax.num)
+    in
+      boolSyntax.list_mk_disj
+        (List.map
+          (fn n => boolSyntax.mk_eq (x, numSyntax.term_of_int n)) [0, 1, 2])
+    end)
+
+fun value_related index =
+  Term.subst
+    [{redex = ``x:num``,
+      residue = Term.mk_var ("x" ^ Int.toString index, numSyntax.num)}]
+    ``value_rel 0 (value_step x)``
+
+fun value_rules () =
+  clasetLib.Intro
+    (Tactical.prove
+       (``!m n. n < 4 ==> value_rel m n``,
+        Rewrite.REWRITE_TAC [value_rel_def])) ::
+  List.map
+    (fn n =>
+      clasetLib.Simp
+        (Conv.THENC
+          (Rewrite.REWRITE_CONV [value_step_def], bossLib.EVAL)
+          (Term.mk_comb (``value_step``, numSyntax.term_of_int n))))
+    [0, 1, 2]
+
+val _ =
+  check
+    ("AESOP completes a short proof beside a simplification into 243 goals",
+     fn () =>
+       let
+         fun holds statement =
+           Tactical.prove
+             (statement,
+              Rewrite.REWRITE_TAC
+                [many_cases_P_def, many_cases_Q_def, many_cases_S_def])
+       in
+         closes_goal
+           (aesopLib.AESOP_TAC
+             [clasetLib.Dest
+                (holds ``!x. many_cases_P x ==> many_cases_Q x``),
+              clasetLib.Dest
+                (holds ``!x. many_cases_Q x ==> many_cases_S x``)])
+           (value_cases 5 @ [``many_cases_P 5``], ``many_cases_S 5``)
+       end)
+
+(* The simplification closes what the rule leaves of a conjunct, but leaves
+   81 goals of the conjunct itself, more in all than AESOP may apply rules. *)
+val _ =
+  check
+    ("AESOP simplifies what a rule left once the goal before was simplified",
+     fn () =>
+       closes_goal (aesopLib.AESOP_TAC (value_rules ()))
+         (value_cases 4,
+          boolSyntax.list_mk_conj (List.tabulate (4, value_related))))
+
+(* The search does not leave a part of a goal for good when the whole goal's
+   simplification was long and in vain: the simplifier does the second
+   conjunct alone. *)
+val value_same_def =
+  new_definition ("value_same_def", ``value_same (n:num) = n``)
+val value_small_def =
+  new_definition ("value_small_def", ``value_small (n:num) = (n = 1)``)
+val value_known_def =
+  new_definition ("value_known_def", ``value_known (n:num) = (n = 2)``)
+val value_shown_def =
+  new_definition ("value_shown_def", ``value_shown n = value_known n``)
+
+val _ =
+  check
+    ("AESOP simplifies a conjunct of a goal that it simplified in vain",
+     fn () =>
+       let
+         val same =
+           Tactical.prove
+             (``!n. value_small n ==> (value_same n = n)``,
+              Rewrite.REWRITE_TAC [value_same_def])
+         val nested =
+           Lib.funpow 9 (fn tm => Term.mk_comb (``value_same``, tm)) ``y:num``
+       in
+         closes_goal
+           (aesopLib.AESOP_TAC
+             (clasetLib.Simp same :: clasetLib.Simp value_shown_def ::
+              value_rules ()))
+           (``value_known y`` :: value_cases 3,
+            boolSyntax.mk_conj
+              (value_related 0,
+               boolSyntax.mk_disj
+                 (``value_shown y``,
+                  Term.mk_comb (``value_small``, nested))))
+       end)
+
 val _ =
   check
     ("AESOP applies a safe rule to a formula that it opens a goal for",

@@ -6,13 +6,18 @@ sig
 
   (* [RLate percent]: an unsafe rule for which the goal waits.  It comes
      after the goal's other rules, when the search would come to a goal of
-     [percent] of this one's success, and is then a rule of success 100.
-     A goal does not wait for a [GuardedTactic] that is not for it. *)
+     [percent] of this one's success, and is then a rule [RDue percent].
+     A goal does not wait for a [GuardedTactic] that is not for it.
+     [RDue percent]: an unsafe rule of success 100, shared by the goals it
+     makes: each of [n] goals has an [n]th of the goal's success.  With the
+     whole of it for each, hundreds of them would come before a goal that
+     another rule left nearly proved. *)
   datatype rphase =
       RNorm of int
     | RSafe
     | RUnsafe of int
     | RLate of int
+    | RDue of int
 
   (* A step is applied with the charger of the search applying it: a
      budgeted session's budget, [searchBudget.free_charger] otherwise.

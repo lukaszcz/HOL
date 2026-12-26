@@ -146,22 +146,26 @@ numbers:
   422 simplifications on our goals that take 3000 units or more and end,
   75 take more than 10000, and no proof is lost when those are left for
   the late rule.
-- 10000 alone for a goal made only of parts of one that was cut off, and
-  for one that has all parts of a goal for which 1000000 was too little in
-  the same call: what it has beside them may contradict them.
+- 10000 alone for a goal made only of parts of one that was cut off, or
+  whose simplification took more than 10000 in vain.  The same for one that
+  has all parts of a goal for which 1000000 was too little in the same
+  call: what it has beside them may contradict them.
 - 1000000 (`normalization_limit`) at once for the first goal of a search,
   if its allowance was too little and the goals that the next safe step
-  splits it into would repeat the work: what they share needs more than
-  10000 alone, or one of them is split again.  Not where the goal has all
-  parts of one whose simplification took more than 10000 in vain in the
-  same call: that goal waits for the late rule.
+  splits it into, but for those that are closed at once, would repeat the
+  work: what they share needs more than 10000 alone, or one of them is
+  split again.  Not where the goal has all parts of one whose
+  simplification took more than 10000 in vain in the same call: that goal
+  waits for the late rule.
 - 1000000 for any other goal that was cut off when it is simplified
   again, once, by a rule that comes after the others, when the search
   would come to a goal of half its success (`aesopRule.RLate`).
-  Where another rule made the goal from one that has this rule too, it
-  comes only when the search would come to a goal of a hundredth of its
-  success.  A goal that still has all parts of one that was cut off waits
-  for this rule, unless the total below is spent.
+  Where another rule made the goal from one that still waits for this rule
+  too, it comes only when the search would come to a goal of a hundredth of
+  its success, or once the earlier goal has had the rule and is open.  A
+  goal that still has all parts of one that was cut off waits for this
+  rule, unless the total below is spent.  Each of `n` goals that the rule
+  makes has an `n`th of the success of the goal it was given.
   `AESOP_SAFE_TAC` and `aesopRule.simp_rule` have no such rule and do it
   at once.
 - 1000000 (`whole_budgets`) for all simplifications of a call that are cut

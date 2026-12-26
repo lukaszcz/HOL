@@ -297,6 +297,11 @@ fun forget_safe_scan (cache : safe_scan_cache) id =
 fun safe_pieces ctxt rules goal =
   let
     val node = clasetGoal.from_goal_in ctxt goal
+    fun closes piece (rule : aesopRule.rule) =
+      not (seq.null
+             (aesopTree.rule_results_in ctxt searchBudget.free_charger rule
+                (clasetGoal.from_goal_in ctxt piece)))
+    fun is_open piece = not (List.exists (closes piece) (aesopRule.closers ()))
     fun scan [] = []
       | scan (rule :: rest) =
           if #phase (rule : aesopRule.rule) <> aesopRule.RSafe then
@@ -308,7 +313,7 @@ fun safe_pieces ctxt rules goal =
                 SOME ((_, next), _) =>
                   if aesopTree.changed node next then
                     if clasetGoal.goal_count next > 1 then
-                      clasetGoal.render_goals next
+                      List.filter is_open (clasetGoal.render_goals next)
                     else []
                   else scan rest
               | NONE => scan rest
@@ -761,32 +766,52 @@ fun bounded_safe_phase ctxt level budget safe_cache
   handle SafeRappLimitReached limited =>
     BoundedSafeRappLimit limited
 
-(* Whether another rule made the goal from one that had, or still waits
-   for, the late rule [name]. *)
-fun left_before_late name tree id =
-  let
-    fun is_waiting (rule : aesopRule.rule) = #name rule = name
-    fun is_late rid = #rule (aesopTree.rapp tree rid) = name
-    fun left id =
-      case #parent (aesopTree.goal tree id) of
-          NONE => false
-        | SOME rid =>
-            let val parent = #parent (aesopTree.rapp tree rid)
-            in
-              not (is_late rid) andalso
-              (List.exists is_waiting
-                 (#unsafe_cursor (aesopTree.goal tree parent)) orelse
-               List.exists is_late (aesopTree.child_rapps tree parent) orelse
-               left parent)
-            end
-  in
-    left id
-  end
+(* Whether [holds] is true of a goal from which other rules than the late
+   rule [name] made the goal [id]. *)
+fun made_before_late name holds tree id =
+  case #parent (aesopTree.goal tree id) of
+      NONE => false
+    | SOME rid =>
+        let val {rule, parent, ...} = aesopTree.rapp tree rid
+        in
+          rule <> name andalso
+          (holds parent orelse made_before_late name holds tree parent)
+        end
 
-(* A goal waits longest for a late rule that an earlier goal of its branch
-   has already.  What is left there gets the rules that made the branch as
-   well, and the late rule would mostly do the same work in both. *)
+fun waits_for name tree id =
+  List.exists (fn rule : aesopRule.rule => #name rule = name)
+    (#unsafe_cursor (aesopTree.goal tree id))
+
+(* A goal waits longest for a late rule while an earlier goal of its branch
+   still waits for it.  What is left there gets the rules that made the
+   branch as well, and the late rule would mostly do the same work in
+   both. *)
 val repeated_late_percent = 1
+
+fun left_before_late name tree =
+  made_before_late name (waits_for name tree) tree
+
+(* The goal [id] has had the late rule [name] and is still open.  The goals
+   that other rules made of it need not wait for it any longer: the rule
+   may well close one of them, where here it left hundreds of goals. *)
+fun wait_no_longer name percent id tree =
+  let
+    fun is_due ({name = other, phase = aesopRule.RDue _, ...}
+                 : aesopRule.rule) = other = name
+      | is_due _ = false
+    fun is_left (goal : aesopTree.goal) =
+      #state goal = aesopTree.Unknown andalso
+      List.exists is_due (#unsafe_cursor goal) andalso
+      made_before_late name (fn earlier => earlier = id) tree (#id goal)
+      andalso not (left_before_late name tree (#id goal))
+  in
+    List.foldl
+      (fn (goal : aesopTree.goal, tree) =>
+        if is_left goal then
+          aesopTree.enqueue_goal_at percent (#id goal) tree
+        else tree)
+      tree (aesopTree.goals tree)
+  end
 
 fun unsafe_phase ctxt level budget cache
     (config as {max_rapps, ...} : aesop_config) id tree =
@@ -804,7 +829,7 @@ fun unsafe_phase ctxt level budget cache
                 {safe_done = #safe_done goal, unsafe_cursor = rules,
                  postponed = postponed} tree
             val due =
-              {name = name, phase = aesopRule.RUnsafe 100, apply = apply,
+              {name = name, phase = aesopRule.RDue percent, apply = apply,
                once = once}
           in
             if aesopTree.rule_is_for rule (aesopTree.child_node ctxt goal) then
@@ -858,12 +883,20 @@ fun unsafe_phase ctxt level budget cache
                 {safe_done = #safe_done goal,
                  unsafe_cursor = unsafe, postponed = postponed}
                 extended
-            val current = aesopTree.goal installed id
+            val is_open =
+              #state (aesopTree.goal installed id) = aesopTree.Unknown
+            val released =
+              case candidate of
+                  Rule {phase = aesopRule.RDue percent, name = late, ...} =>
+                    if is_open then
+                      wait_no_longer late percent id installed
+                    else installed
+                | _ => installed
             val queued =
-              if #state current = aesopTree.Unknown andalso
+              if is_open andalso
                  (not (null unsafe) orelse not (null postponed))
-              then aesopTree.enqueue_goal id installed
-              else installed
+              then aesopTree.enqueue_goal id released
+              else released
           in
             if skipped then UnsafeRappSkipped queued
             else UnsafeContinue queued
