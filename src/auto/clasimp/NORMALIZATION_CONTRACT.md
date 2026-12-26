@@ -38,7 +38,9 @@ described in `../RESOURCE_BUDGETS.md`.
   successor summand occurs and the ordinary call has no proof, the
   original goal may be tried without those conversions. This is a
   closing alternative after both readings of the facts, not a pass on
-  the residual goals. It keeps ignored assumptions out of the proof
+  the residual goals. An offset only in the result of a conditional
+  rewrite does not start it unless a sum occurs elsewhere in the goal,
+  facts or rules. It keeps ignored assumptions out of the proof
   and does not recompile counted rewrites. A supplied equation in the
   opposite direction, e.g. `ADD1`, can also close by safe simplification
   in the sum spelling before search (`preferred_sums`); failure restores

@@ -1831,6 +1831,29 @@ val _ =
             clasimpLib.AUTO_TAC]
        end)
 
+(* A conditional equation produces an offset. Nobody needs a sum:
+   [0 + 1] is evaluated either way. A second search here exhausted
+   the caller's allowance after the first had returned the reduction. *)
+val _ =
+  check
+    ("a conditional equation's result alone does not demand sums",
+     fn () =>
+       let
+         val f = new_definition ("offset_f_def", ``offset_f (x:num) = 0n``)
+         val g = new_definition ("offset_g_def", ``offset_g (x:num) = x``)
+         val step = Tactical.prove
+           (``!x. offset_opaque x ==>
+                  offset_f x = offset_g (offset_f (x + 1))``,
+            Rewrite.REWRITE_TAC [f, g])
+         val budget = searchBudget.create
+           {candidates = NONE, applications = NONE, normalization = SOME 3000}
+         val facts = [``offset_opaque 0``]
+       in
+         leaves [(facts, ``p /\ (Q (offset_g (offset_f 1)) : bool)``)]
+           (clasimpLib.CLARSIMP_TAC_BUDGETED budget [step])
+           (facts, ``p /\ (Q (offset_f 0) : bool)``)
+       end)
+
 (* If the proof by sums runs between the readings of the fact, it
    spends the allowance for assuming the implication. *)
 val _ =

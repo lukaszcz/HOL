@@ -8621,9 +8621,25 @@ fun sum_reading own_budget budget ss arguments make =
           markerLib.process_taclist_then_bind {arg = controls}
             (fn _ => fn _ => fn given => fn (_, w) =>
                make (keep_sums ss) (map concl given, w))
+    (* A conditional rewrite may produce an offset, e.g.
+       [R x ==> f x = g (f (x + 1))]. Where neither the goal nor a
+       fact or rule asks for a sum, running the whole search again for
+       that alone can spend the caller's budget on an unrelated goal. *)
+    fun has_sum tm = Lib.can (find_term numSyntax.is_plus) tm
+    fun asks th =
+      let
+        val statement = #2 (boolSyntax.strip_forall (concl th))
+        val (premises, body) = boolSyntax.strip_imp_only statement
+      in
+        if null premises orelse not (boolSyntax.is_eq body) then
+          has_sum statement
+        else has_sum (boolSyntax.lhs body) orelse List.exists has_sum premises
+      end
+    fun changes tm = Lib.can (find_term rewritten) tm
     fun other (asl, w) =
-      if (List.exists (Lib.can (find_term rewritten)) (w :: asl) orelse
-          List.exists (Lib.can (find_term rewritten) o concl) arguments)
+      if (List.exists changes (w :: asl) orelse
+          (List.exists (changes o concl) arguments andalso
+           (List.exists has_sum (w :: asl) orelse List.exists asks arguments)))
          andalso frag_present ss "SUCCESSOR" andalso not (counts_uses ss)
       then
         let
