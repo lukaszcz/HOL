@@ -2217,6 +2217,11 @@ in
     (* Z3 names the bits of a word only in a later mkbv rewrite. *)
     (``(x:word32) <=+ y /\ y <=+ x ==> x = y``, [thm_Z3p_v4]),
     (``(x:word16) <> 65535w ==> x <+ x + 1w``, [thm_Z3p_v4]),
+    (* Z3 gives no definition of its Boolean names for the bits of a
+       word. *)
+    (``(x:13 word) <+ y /\ y <+ z ==> x <+ z``, [thm_Z3p_v4]),
+    (``(x:word32) <= y \/ y <= x``, [thm_Z3p_v4]),
+    (``((x:word16) && 1w = 0w) \/ (x && 1w = 1w)``, [thm_Z3p_v4]),
 
     (* Both sides of a word rewrite can be Boolean. *)
     (``(x:word8) >>> 7 = 1w <=> x < 0w``, [thm_Z3p_v4]),
@@ -2235,7 +2240,7 @@ in
     (``(if c then (f:int->int) else g) a = 1 ==> c ==> f a = 1``,
       [thm_CVCp_ho]),
     (``(r:smt_fun_rec).smt_fun a b = 1 ==> r = q ==>
-       (q:smt_fun_rec).smt_fun a b = 1``, [thm_CVCp_ho]),
+       (q:smt_fun_rec).smt_fun a b = 1``, [thm_CVCp_ho, thm_Z3p_v4]),
 
     (* CPC congruence under a binder block: the kernel's binder lift. *)
     (``!(a:'a) b s. a <> b /\ b IN s ==>

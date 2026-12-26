@@ -663,6 +663,12 @@ local
       (rewrite_fp_grs_in context term
        handle Conv.UNCHANGED => rewrite_fp_alignment_in context term)
 
+  (* The proposal of [Z3_FreshDefinitions] that proves the rewrites, chosen
+     once per proof: its definitions and theorems, or none. *)
+  datatype proposed_bits =
+    Unsearched of Z3_Proof.proof
+  | Searched of (Term.term list * Thm.thm list) option
+
   type state = {
     (* The exact assertions emitted for the original goal.  An [asserted]
        proof node is admissible only when its parsed term is a member of this
@@ -700,6 +706,9 @@ local
     bit_decompositions : bit_decomposition list,
     (* Fresh names that [Z3_FreshDefinitions] has defined. *)
     fresh_bits : Term.term HOLset.set,
+    (* The definitions of the fresh Booleans that the proof states no link
+       for. *)
+    proposed_bits : proposed_bits ref,
     (* The packed words of the floating-point encoding and the definition of
        each of their Boolean bits, by name. *)
     fp_allocation :
@@ -741,6 +750,7 @@ local
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
       fresh_bits = #fresh_bits s,
+      proposed_bits = #proposed_bits s,
       fp_allocation = #fp_allocation s,
       listed_bit_schemas = #listed_bit_schemas s,
       translation_definitions = #translation_definitions s,
@@ -808,6 +818,7 @@ local
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
       fresh_bits = fresh_bits,
+      proposed_bits = #proposed_bits s,
       fp_allocation = #fp_allocation s,
       listed_bit_schemas = #listed_bit_schemas s,
       translation_definitions = #translation_definitions s,
@@ -847,6 +858,7 @@ local
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
       fresh_bits = #fresh_bits s,
+      proposed_bits = #proposed_bits s,
       fp_allocation = #fp_allocation s,
       listed_bit_schemas = #listed_bit_schemas s,
       translation_definitions = #translation_definitions s,
@@ -5630,13 +5642,203 @@ local
     in Thm.EQ_MP (Thm.SYM normalized) theorem end
 
   (* Proves [equation] from the definitions of the fresh bits in it. *)
-  fun bit_definition_prove state definitions equation =
-    SmtFpProve.definition_bitblast_prove_with
-      (fresh_word_prove state) definitions equation
+  fun bit_definition_prove_using blast state definitions equation =
+    blast (fresh_word_prove state) definitions equation
     handle HolSatLib.SAT_cex _ =>
         raise ERR "bit_definition_prove" "bit identity is false"
       | HolSatLib.SAT_satisfiable _ =>
         raise ERR "bit_definition_prove" "bit identity is false"
+
+  fun bit_definition_prove state =
+    bit_definition_prove_using SmtFpProve.definition_bitblast_prove_with
+      state
+
+  (* [state] with [definitions] of fresh bits and the theorems that they
+     prove. *)
+  fun define_bits (state : state, definitions, theorems) =
+    state_define_with_fresh_bits
+      (List.foldl (fn (theorem, state) => state_cache_thm state theorem)
+         state theorems)
+      definitions
+      (HOLset.addList
+         (#fresh_bits state, List.map boolSyntax.lhs definitions))
+
+  (* A rewrite that a proposal has to prove: its conclusion as replay meets
+     it, the variables without a definition, the definitions of the others,
+     and what the checks so far gave, by the definitions they used. *)
+  datatype check = Proven of Thm.thm | Refuted | Stopped
+
+  type claim = {
+    target : Term.term,
+    names : Term.term list,
+    known : Term.term list,
+    checked : (Term.term list, check) Redblackmap.dict ref
+  }
+
+  datatype verdict = Accepted of Thm.thm list | Rejected | Deferred
+
+  fun claim (state : state) rewrite : claim =
+    let
+      val target = boolSyntax.rhs
+        (Thm.concl (SmtReplayCanon.z3_rewrite_canon_conv rewrite))
+        handle Conv.UNCHANGED => rewrite
+      val variables = SmtReplayImport.free_variables_dag target
+    in
+      {target = target,
+       names = List.filter
+         (fn variable =>
+            Term.type_of variable = Type.bool andalso
+            HOLset.member (#flexible_vars state, variable))
+         (HOLset.listItems variables),
+       known = definitions_of state variables,
+       checked = ref (Redblackmap.mkDict (Lib.list_compare Term.compare))}
+    end
+
+  fun check_claim (state : state) budget definitions
+      ({target, known, checked, ...} : claim) =
+    let
+      fun run () =
+        let
+          val prove = SmtWordProve.bv_resource_prove_after_admission
+            "z3-fresh-bits"
+            (bit_definition_prove_using
+               SmtFpProve.definition_bitblast_uncapped_with state
+               (definitions @ known))
+          val result =
+            (case SmtResource.budget_rung (fn () => prove target) budget of
+               SOME theorem => Proven theorem
+             | NONE => Stopped)
+            handle Feedback.HOL_ERR _ => Refuted
+        in
+          checked := Redblackmap.insert (!checked, definitions, result);
+          result
+        end
+    in
+      case (Redblackmap.peek (!checked, definitions), budget) of
+        (NONE, _) => run ()
+      | (SOME Stopped, SmtResource.Unbudgeted) => run ()
+      | (SOME result, _) => result
+    end
+
+  (* The first proposal whose definitions prove the rewrites that it is
+     about, with those theorems.  A check that ran out of its budget puts
+     the proposal behind all others, to be checked without one. *)
+  fun choose_bits (state : state) proof =
+    let
+      val {rewrites, candidates} = Z3_FreshDefinitions.proposals
+        {proof = proof,
+         defined =
+           HOLset.difference (#var_set state, #flexible_vars state),
+         assertions = HOLset.listItems (#allowed_asserted_hyps state)}
+      fun size ({target, ...} : claim) = SmtResource.dag_nodes_up_to
+        SmtResource.max_bv_replay_term_nodes target
+      val claims = List.map Lib.snd (Listsort.sort
+        (fn ((i, _), (j, _)) => Int.compare (i, j))
+        (List.map (fn rewrite =>
+           let val found = claim state rewrite
+           in (size found, found) end) rewrites))
+      (* The definitions of [definitions] that are about [claim]. *)
+      fun assigned definitions =
+        let
+          val by_name = List.foldl
+            (fn (definition, index) => Redblackmap.insert
+               (index, boolSyntax.lhs definition, definition))
+            (Redblackmap.mkDict Term.compare) definitions
+        in
+          fn ({names, ...} : claim) =>
+            List.mapPartial (fn name => Redblackmap.peek (by_name, name))
+              names
+        end
+      (* A claim whose names all have definitions must not fail. *)
+      fun viable definitions =
+        let
+          val about = assigned definitions
+        in
+          List.all
+            (fn claim : claim =>
+               let val used = about claim
+               in
+                 List.length used < List.length (#names claim) orelse
+                 case check_claim state SmtResource.Budgeted used claim of
+                   Refuted => false
+                 | _ => true
+               end) claims
+        end
+      fun judge budget definitions =
+        let
+          val about = assigned definitions
+          fun each ([], theorems) = Accepted theorems
+            | each (claim :: others, theorems) =
+                case about claim of
+                  [] => each (others, theorems)
+                | used =>
+                    case check_claim state budget used claim of
+                      Proven theorem => each (others, theorem :: theorems)
+                    | Refuted => Rejected
+                    | Stopped => Deferred
+        in
+          each (claims, [])
+        end
+      fun retry [] = NONE
+        | retry (definitions :: others) =
+            case judge SmtResource.Unbudgeted definitions of
+              Accepted theorems => SOME (definitions, theorems)
+            | _ => retry others
+      fun search (proposals, deferred) =
+        case seq.cases proposals of
+          NONE => retry (List.rev deferred)
+        | SOME (definitions, others) =>
+            case judge SmtResource.Budgeted definitions of
+              Accepted theorems => SOME (definitions, theorems)
+            | Deferred => search (others, definitions :: deferred)
+            | Rejected => search (others, deferred)
+    in
+      if List.null claims then NONE
+      else search (candidates viable, [])
+    end
+
+  (* [state] with the chosen definitions, if the rewrite to [target] has a
+     Boolean without one and about words.  The flag tells whether [state]
+     changed. *)
+  fun with_proposed_bits (state : state) variables target =
+    let
+      fun undefined variable =
+        Term.type_of variable = Type.bool andalso
+        HOLset.member (#flexible_vars state, variable)
+      fun apply NONE = (state, false)
+        | apply (SOME (definitions, theorems)) =
+            let
+              fun defined definition = HOLset.member
+                (#fresh_bits state, boolSyntax.lhs definition)
+              val new = List.filter (not o defined) definitions
+              (* Another definition of one of the names would not be
+                 consistent with the theorems. *)
+              fun clashes definition =
+                not (HOLset.member
+                  (#flexible_vars state, boolSyntax.lhs definition)) andalso
+                not (HOLset.member (#definition_hyps state, definition))
+            in
+              if List.null new orelse List.exists clashes definitions
+              then (state, false)
+              else (define_bits (state, new, theorems), true)
+            end
+    in
+      if List.exists undefined variables andalso
+         SmtResource.exists_dag
+           (wordsSyntax.is_word_type o Term.type_of) target
+      then
+        case !(#proposed_bits state) of
+          Searched found => apply found
+        | Unsearched proof =>
+            let
+              val found = profile "fresh-bits(proposal)"
+                (choose_bits state) proof
+            in
+              #proposed_bits state := Searched found;
+              apply found
+            end
+      else (state, false)
+    end
 
   fun bv_rewrite_prove word_arithmetic rewrite_profile pre_bblast
       (state : state) =
@@ -7093,6 +7295,27 @@ local
       rewrite_all_distinct (l, r))
     handle Feedback.HOL_ERR _ =>
 
+    (* Booleans that stand for bits of a word, without a stated link.  This
+       comes before unification, which would let such a Boolean stand for
+       the other side of the first rewrite that it occurs in. *)
+    let
+      val free_vars = replay_free_variables t
+      val (state, chosen) =
+        with_proposed_bits state (HOLset.listItems free_vars) t
+      val _ = chosen orelse
+        raise ERR "z3_rewrite" "no proposed definition of a Boolean"
+      (* The choice may have proved [t] already. *)
+      val thm = rewrite_profile "bit-vectors" "rewrite(12a)(fresh-bits)"
+        (fn target =>
+           state_inst_cached_thm state target
+           handle Feedback.HOL_ERR _ =>
+             bit_definition_prove state (definitions_of state free_vars)
+               target) t
+    in
+      (state_define (state_cache_thm state thm) (Thm.hyp thm), thm)
+    end
+    handle Feedback.HOL_ERR _ =>
+
     (* Existing checked definitions normalize fresh proof names before the
        unifier is allowed to invent another definition for the same name. *)
     let
@@ -7129,10 +7352,38 @@ local
               in
                 Thm.EQ_MP (Thm.SYM normalization) theorem
               end
+        (* The same pair with equations turned round: unification pairs the
+           operands of an equation in the order in which they are written. *)
+        fun turned_unification (_, _, flexible) =
+          let
+            val (left, right) =
+              case !checked_normalization of
+                NONE => (l, r)
+              | SOME (_, normalized) => boolSyntax.dest_eq normalized
+            fun unify turned =
+              Thm.TRANS
+                (boolean_normalized_unification
+                  (left, boolSyntax.rhs (Thm.concl turned), flexible))
+                (Thm.SYM turned)
+            fun attempt [] = raise ORDINARY_DEFINITION_UNIFICATION_DECLINE
+              | attempt (turned :: others) =
+                  unify turned
+                  handle ORDINARY_DEFINITION_UNIFICATION_DECLINE =>
+                    attempt others
+            val theorem = attempt
+              (Z3_FreshDefinitions.turned_equations flexible (left, right))
+          in
+            case !checked_normalization of
+              NONE => theorem
+            | SOME (normalization, _) =>
+                Thm.EQ_MP (Thm.SYM normalization) theorem
+          end
         val thm = rewrite_profile "proof-local-definitions"
           "rewrite(14)(unification)"
           (fn () => gen_instantiation_with_expected_fallback
-            normalized_unification
+            (fn input => normalized_unification input
+               handle ORDINARY_DEFINITION_UNIFICATION_DECLINE =>
+                 turned_unification input)
             (l, r, #flexible_vars state)) ()
         val asl = Thm.hyp thm
         val old_definitions = #definition_hyps state
@@ -10262,9 +10513,7 @@ in
                   (SmtReplayImport.free_variables_dag equation)))
             equation
         in
-          state_define_with_fresh_bits (state_cache_thm state theorem) new
-            (HOLset.addList
-               (#fresh_bits state, List.map boolSyntax.lhs new))
+          define_bits (state, new, [theorem])
         end
         handle Feedback.HOL_ERR _ => state
     end
@@ -10297,6 +10546,7 @@ in
     var_set = proof_vars proof,
     bit_decompositions = proof_bit_decompositions proof,
     fresh_bits = Term.empty_tmset,
+    proposed_bits = ref (Unsearched proof),
     fp_allocation = allocate_fp_bits (proof_version proof)
       (proof_bit_decompositions proof) (proof_vars proof)
       allowed_asserted_hyps,
