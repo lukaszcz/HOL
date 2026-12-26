@@ -6059,6 +6059,37 @@ val _ =
          closes (boolSyntax.mk_conj (boolSyntax.T, disjunction))
        end)
 
+(* The conclusion's own theorem is cited, so the first goal of a search has
+   parts that a whole budget is spent on in vain.  The search ends at a goal
+   with all of them and an assumption that contradicts them, which a short
+   simplification closes. *)
+val reached_member_def =
+  new_definition ("reached_member_def", ``reached_member (e:num) (s:num) = F``)
+val reached_insert_def =
+  new_definition ("reached_insert_def", ``reached_insert (e:num) s = SUC s``)
+val reached_def = new_definition ("reached_def", ``reached (s:num) = T``)
+
+val _ =
+  check
+    ("AESOP simplifies a goal that contradicts one it gave up",
+     fn () =>
+       let
+         val induction =
+           Tactical.prove
+             (``!P. P 0 /\
+                    (!s. reached s /\ P s ==>
+                         !e. ~reached_member e s ==>
+                             P (reached_insert e s)) ==>
+                    !s. reached s ==> P s``,
+              Tactical.EVERY
+                [Rewrite.REWRITE_TAC
+                   [reached_member_def, reached_insert_def, reached_def],
+                 Tactic.GEN_TAC, Tactic.STRIP_TAC, numLib.INDUCT_TAC,
+                 Tactical.TRY Tactic.RES_TAC, Rewrite.ASM_REWRITE_TAC []])
+       in
+         closes_goal (aesopLib.AESOP_TAC [induction]) ([], concl induction)
+       end)
+
 val _ =
   check
     ("AESOP applies a safe rule to a formula that it opens a goal for",

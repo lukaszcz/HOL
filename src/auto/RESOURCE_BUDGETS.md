@@ -146,7 +146,9 @@ numbers:
   422 simplifications on our goals that take 3000 units or more and end,
   75 take more than 10000, and no proof is lost when those are left for
   the late rule.
-- 10000 alone for a goal made only of parts of one that was cut off.
+- 10000 alone for a goal made only of parts of one that was cut off, and
+  for one that has all parts of a goal for which 1000000 was too little in
+  the same call: what it has beside them may contradict them.
 - 1000000 (`normalization_limit`) at once for the first goal of a search,
   if its allowance was too little and the goals that the next safe step
   splits it into would repeat the work: what they share needs more than
@@ -159,11 +161,9 @@ numbers:
   Where another rule made the goal from one that has this rule too, it
   comes only when the search would come to a goal of a hundredth of its
   success.  A goal that still has all parts of one that was cut off waits
-  for this rule.
+  for this rule, unless the total below is spent.
   `AESOP_SAFE_TAC` and `aesopRule.simp_rule` have no such rule and do it
   at once.
-- Nothing for a goal that has all parts of one for which 1000000 was too
-  little in the same call.
 - 1000000 (`whole_budgets`) for all simplifications of a call that are cut
   off or in vain: they leave their goal as it was, or make several goals of
   it that are not smaller in all.  In the normalisation only what a

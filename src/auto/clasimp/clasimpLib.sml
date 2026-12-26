@@ -8287,8 +8287,10 @@ fun remembered_simplification simplify =
    the goals of the search.  One made of nothing else has the small
    allowance alone, or each remainder of a long conjunction would use as
    much in vain as the conjunction did.  One that still has them all waits
-   for its long simplification.  Where a whole budget was too little, it
-   gets none: [given_up] holds the parts of those goals.
+   for its long simplification.  Where a whole budget was too little, or
+   none is left, it gets none, and has the small allowance as well: what it
+   has beside those parts may contradict one of them.  [given_up] holds the
+   parts of the goals for which a whole budget was too little.
 
    A simplification that takes a goal apart does not normalise it, so a
    search makes it a step of its own: [apart] holds of those goals.  It does
@@ -8445,7 +8447,7 @@ fun search_simp
       in List.exists (fn cut => HOLset.isSubset (parts, cut)) (!cut_off) end
     fun allowance goal =
       if !left <= 0 then spent_allowance
-      else if piece goal then goal_allowance
+      else if piece goal orelse has_all (!given_up) goal then goal_allowance
       else
         Int.max (goal_allowance,
           Int.min (2 * !rate * clasetGoal.goal_size goal,
@@ -8499,10 +8501,16 @@ fun search_simp
             whole_if_repeated (fn () => leave_cut_off small goal)
       end
     fun simplify goal ctxt =
-      if has_all (!given_up) goal then (first := false; leave goal)
-      else if !first then simplify_first goal ctxt
-      else if has_all (!cut_off) goal then leave goal
-      else within {units = allowance goal, free = goal_allowance} goal ctxt
+      let val hopeless = has_all (!given_up) goal
+      in
+        if !first andalso not hopeless then simplify_first goal ctxt
+        else if not hopeless andalso !left > 0 andalso
+                has_all (!cut_off) goal
+        then leave goal
+        else
+          (first := false;
+           within {units = allowance goal, free = goal_allowance} goal ctxt)
+      end
     fun long goal =
       !left > 0 andalso HOLset.member (!too_long, goal) andalso
       not (has_all (!given_up) goal)
