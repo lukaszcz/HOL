@@ -229,8 +229,11 @@ structure Z3 = struct
       if version_is is_z3_414_version andalso arrays andalso
          one_of z3_414_affected_array_logics
       then widen "Z3 4.14.x array-logic compatibility widening to ALL"
-      else if floating_point andalso version_is rejects_unknown_fp_logic
-         andalso not (one_of z3_floating_point_logics)
+      (* No supported Z3 version recognizes the FP array logic names.
+         Older versions ignore them, while newer versions reject the sorts. *)
+      else if floating_point andalso
+              (arrays orelse version_is rejects_unknown_fp_logic) andalso
+              not (one_of z3_floating_point_logics)
       then widen "Z3 knows no logic of this name, widened to ALL"
       else NONE
     end
