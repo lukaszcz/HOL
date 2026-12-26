@@ -6061,6 +6061,40 @@ val _ =
          2 * again < first
        end)
 
+(* The simplifier answers a search of this goal alike without its views and
+   with them.  A second search tries the unsafe steps at the same goals
+   again: CS_AUTO_TAC then tries them 10 times and CS_FORCE_TAC 274 times,
+   and with one search 5 and 137 times. *)
+val _ =
+  new_constant ("step_r", ``:num -> num -> bool``)
+val _ =
+  check
+    ("a search that would take the steps of one that failed is not made",
+     fn () =>
+       let
+         val goal =
+           ([``!x. step_r 0 x ==> ?y. step_r x y``,
+             ``!x. step_r 1 x ==> ?y. step_r x y``], ``?z. step_r z 2``)
+         fun tried tactic =
+           let
+             val count = ref 0
+             fun counting step current = (count := !count + 1; step current)
+             val cs =
+               clasetLib.add_unsafe_wrapper ("counting", counting)
+                 (clasetLib.the_claset ())
+             val failed =
+               tactic_fails (tactic cs (clasimpLib.clasimp_ss ())) goal
+           in
+             if failed then SOME (!count) else NONE
+           end
+         fun at_most limit (SOME count) = 0 < count andalso count <= limit
+           | at_most _ NONE = false
+       in
+         at_most 7
+           (tried (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2})) andalso
+         at_most 200 (tried clasimpLib.CS_FORCE_TAC)
+       end)
+
 (* The inferences of a repeated failing CS_AUTO_TAC with these rules. *)
 fun transport_cost ss goal (sintros, sdests) =
   let

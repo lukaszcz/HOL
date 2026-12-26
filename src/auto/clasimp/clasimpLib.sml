@@ -7611,15 +7611,25 @@ fun cascade_safe_simp policy ss arguments =
    well as a result. *)
 datatype simplified = Simplified of goal list * validation | Unchanged of exn
 
+fun simplified simplify goal ctxt =
+  Simplified (simplify goal ctxt)
+  handle e as HOL_ERR _ => Unchanged e
+
+fun result_of (Simplified result) = result
+  | result_of (Unchanged e) = raise e
+
+fun same_simplified (Simplified (goals, _), Simplified (goals', _)) =
+      boolSyntax.goals_eq goals goals'
+  | same_simplified (Unchanged _, Unchanged _) = true
+  | same_simplified _ = false
+
 fun goal_compare ((asl, w), (asl', w')) =
   Lib.list_compare Term.compare (w :: asl, w' :: asl')
 
 fun remembered_simplification simplify =
   let
     val answers = ref (Redblackmap.mkDict goal_compare)
-    fun answer goal ctxt =
-      Simplified (simplify goal ctxt)
-      handle e as HOL_ERR _ => Unchanged e
+    val answer = simplified simplify
   in
     fn goal => fn ctxt =>
       let
@@ -7631,9 +7641,7 @@ fun remembered_simplification simplify =
             | NONE => answer goal ctxt
         val _ = answers := Redblackmap.insert (!answers, goal, (ctxt, outcome))
       in
-        case outcome of
-            Simplified result => result
-          | Unchanged e => raise e
+        result_of outcome
       end
   end
 
@@ -7917,10 +7925,61 @@ fun simp_wrapper (simplify, commuted) =
           NTactical.NORELSE
             (step, NTactical.NCHANGED (NTactical.LIFT commuted))))
 
-fun add_simp_wrapper_tactic (simplify, commuted) =
-  simp_wrapper
-    (remembered_simplification simplify,
-     remembered_simplification commuted)
+(* The simplifications of a search, as [simp_wrapper] takes them: [add]
+   gives a claset the wrapper.  [notes] holds what the search has asked and
+   been answered since [notes] was last emptied, newest first, and
+   [answers_alike] says whether these simplifications have the same
+   answers. *)
+type noted_simplification =
+  {commuted : bool,goal : goal,answer : simplified}
+type search_simplification =
+  {add : clasetLib.claset -> clasetLib.claset,
+   notes : noted_simplification list ref,
+   answers_alike : noted_simplification list -> Context.t -> bool}
+
+fun search_simplification (plain, commuted) : search_simplification =
+  let
+    val plain = remembered_simplification plain
+    val commuted = remembered_simplification commuted
+    fun answer is_commuted =
+      simplified (if is_commuted then commuted else plain)
+    val notes = ref []
+    fun noting is_commuted goal ctxt =
+      let val result = answer is_commuted goal ctxt
+      in
+        notes := {commuted=is_commuted,goal=goal,answer=result} :: !notes;
+        result_of result
+      end
+    fun answers_alike noted ctxt =
+      List.all
+        (fn {commuted, goal, answer=earlier} =>
+          same_simplified (earlier, answer commuted goal ctxt)) noted
+  in
+    {add=simp_wrapper (noting false, noting true),notes=notes,
+     answers_alike=answers_alike}
+  end
+
+(* Drivers that differ in their simplifications alone make the same search
+   of a goal one after the other, and [failures] holds the goals where one
+   has failed.  Where the next has the same answers from its simplifier as
+   that one had, its search would take the same steps, and fails without
+   taking them.  Its simplifier is asked in the order of that search, so
+   that up to the first answer that differs it does only what its own
+   search does. *)
+fun unless_repeated failures
+      ({notes,answers_alike,...} : search_simplification) search goal ctxt =
+  let
+    fun repeats (goal', noted) =
+      boolSyntax.goal_eq goal goal' andalso answers_alike noted ctxt
+  in
+    if List.exists repeats (!failures) then
+      raise ERR "unless_repeated" "the search has failed on this goal"
+    else
+      (notes := [];
+       search goal ctxt
+       handle e as HOL_ERR _ =>
+         (failures := (goal, List.rev (!notes)) :: !failures; raise e))
+  end
 
 fun add_safe_simp_wrapper_tactic simplify =
   let
@@ -7934,8 +7993,8 @@ fun add_safe_simp_wrapper_tactic simplify =
       ("safe_asm_full_simp_tac", wrapper)
   end
 
-fun add_simp_wrapper_bound viewed state =
-  add_simp_wrapper_tactic
+fun search_simplification_bound viewed state =
+  search_simplification
     (asm_full_simp_bound viewed state,
      instance_simp_bound CommutedInstances viewed state)
 
@@ -9939,8 +9998,10 @@ fun PAIRS_REDUCED_TAC (goal as (asl, w)) =
    it.
      [searched] holds the goals that have come to the deeper search with
    the same [tableau_cs], each with the way to go on with that search: the
-   tableau would do the same again on them. *)
-fun staged_auto_search {tableau_tac, depth_tac} {deeper, searched}
+   tableau would do the same again on them.  [new_steps] makes the
+   classical search fail where it would do the same again (see
+   [unless_repeated]). *)
+fun staged_auto_search {tableau_tac, depth_tac} {deeper, searched, new_steps}
       {blast, depth} tableau_cs classical_cs goal =
   let
     val earlier =
@@ -9969,11 +10030,13 @@ fun staged_auto_search {tableau_tac, depth_tac} {deeper, searched}
            (Tactical.THEN
               (PAIRS_REDUCED_TAC, tableau_tac failed tableau_cs blast))]
     val classical =
-      map
-        (fn bound =>
-          report "classical" bound
-            (depth_tac {dup = false} bound classical_cs))
-        (search_stages depth)
+      new_steps
+        (Tactical.FIRST
+           (map
+              (fn bound =>
+                report "classical" bound
+                  (depth_tac {dup = false} bound classical_cs))
+              (search_stages depth)))
     fun deepening goal ctxt =
       let
         val reached =
@@ -9993,7 +10056,7 @@ fun staged_auto_search {tableau_tac, depth_tac} {deeper, searched}
               (searched_with go_on; Tactical.NO_TAC goal ctxt)
       end
   in
-    Tactical.FIRST (tableau @ classical @ [deepening]) goal
+    Tactical.FIRST (tableau @ [classical, deepening]) goal
   end
 
 val auto_engines =
@@ -10020,7 +10083,7 @@ type simplification_driver =
    simplify : tactic,
    commuted_simplify : tactic option,
    safe_simplify : tactic,
-   add_simp : clasetLib.claset -> clasetLib.claset,
+   search_simp : search_simplification,
    add_safe_simp : clasetLib.claset -> clasetLib.claset,
    written_out : term -> bool}
 
@@ -10033,7 +10096,7 @@ fun bound_simplification_driver viewed state : simplification_driver =
      if viewed then NONE
      else SOME (instance_simp_bound CommutedInstances viewed state),
    safe_simplify=safe_asm_full_simp_bound viewed state,
-   add_simp=add_simp_wrapper_bound viewed state,
+   search_simp=search_simplification_bound viewed state,
    add_safe_simp=add_safe_simp_wrapper_bound viewed state}
 
 (* [primary]'s result, or where [primary] fails, [alternative]'s, whatever
@@ -10053,20 +10116,22 @@ fun otherwise_tried own_budget alternative primary goal ctxt =
    makes the allowance of one goal's search in a context; the steps that
    split goals are charged then too, as the goals can be more than any
    budget admits. *)
-fun auto_driver own_budget searches {blast, depth}
+fun auto_driver own_budget {deeper, searched, failures} {blast, depth}
       (closing :
          {rest : tactic,
           allowance : Context.t -> searchBudget.budget} option)
-      ({policy,ss,simplify,commuted_simplify,add_simp,add_safe_simp,
+      ({policy,ss,simplify,commuted_simplify,search_simp,add_safe_simp,
         written_out,...} : simplification_driver) cs =
   let
-    val search_cs = add_simp cs
+    val search_cs = #add search_simp cs
     val final_cs = add_safe_simp cs
     val initial_safe =
       NTactical.DETERM (classicalLib.CS_SAFE_TAC_BEFORE_SEARCH NONE cs)
     fun search_with engines =
-      staged_auto_search engines searches {blast = blast, depth = depth}
-        cs search_cs
+      staged_auto_search engines
+        {deeper = deeper, searched = searched,
+         new_steps = unless_repeated failures search_simp}
+        {blast = blast, depth = depth} cs search_cs
     val search =
       case closing of
           NONE => search_with auto_engines
@@ -10161,7 +10226,8 @@ fun auto_bound bounds deeper {closing} state cs =
        goals. *)
     val searches =
       {deeper = deeper,
-       searched = ref ([] : (Abbrev.goal * (unit -> deeper_search)) list)}
+       searched = ref ([] : (Abbrev.goal * (unit -> deeper_search)) list),
+       failures = ref []}
     fun driver viewed closing =
       auto_driver true searches bounds closing
         (bound_simplification_driver viewed state) cs
@@ -10493,8 +10559,8 @@ fun force_search schedule {own_budget} vain budget cs search_cs goal ctxt =
                                   "all FORCE search engines exhausted")
   end
 
-fun force_driver name own_budget vain budget
-      ({policy,ss,simplify,add_simp,written_out,...} :
+fun force_driver name own_budget {vain, failures} budget
+      ({policy,ss,simplify,search_simp,written_out,...} :
         simplification_driver) cs =
   let
     val schedule as
@@ -10505,7 +10571,7 @@ fun force_driver name own_budget vain budget
          valid_slice depth andalso blast_depth >= 0 andalso
          classical_depth >= 0 then ()
       else raise ERR name "invalid FORCE schedule"
-    val search_cs = add_simp cs
+    val search_cs = #add search_simp cs
     val clarify =
       NTactical.DETERM
         (classicalLib.CS_CLARIFY_TAC_BEFORE_SEARCH (SOME budget) cs)
@@ -10517,7 +10583,8 @@ fun force_driver name own_budget vain budget
       NTactical.DETERM
         (classicalLib.CS_SAFE_TAC_BEFORE_SEARCH (SOME budget) search_cs)
     val search =
-      force_search schedule own_budget vain budget cs search_cs
+      unless_repeated failures search_simp
+        (force_search schedule own_budget vain budget cs search_cs)
     val inventory = extensional_inventory ss
     val script =
       Tactical.EVERY
@@ -10536,10 +10603,10 @@ fun force_driver name own_budget vain budget
 (* The simplifier without its views, then with them.  The tableau does not
    simplify, so it is not tried again on a goal it has failed on. *)
 fun force_readings name own_budget budget _ state cs =
-  let val vain = ref []
+  let val earlier = {vain = ref [], failures = ref []}
   in
     deferred_view_tactic state (fn viewed =>
-      force_driver name own_budget vain budget
+      force_driver name own_budget earlier budget
         (bound_simplification_driver viewed state) cs)
   end
 
@@ -10549,7 +10616,7 @@ fun CS_FORCE_TAC cs ss =
 
 (* [engine] succeeds only by closing the goal. *)
 fun search_driver name engine
-      ({policy,ss,add_simp,written_out,...} : simplification_driver) cs =
+      ({policy,ss,search_simp,written_out,...} : simplification_driver) cs =
   let
     val clarify =
       NTactical.DETERM (classicalLib.CS_CLARIFY_TAC_BEFORE_SEARCH NONE cs)
@@ -10559,7 +10626,7 @@ fun search_driver name engine
       [Tactical.TRY clarify,
        Tactical.TRY
          (extensional_normalize_with (#charge policy) inventory written_out),
-       engine (add_simp cs)]
+       engine (#add search_simp cs)]
   end
 
 (* The readings of a call -- without and with the simplifier's views, then
