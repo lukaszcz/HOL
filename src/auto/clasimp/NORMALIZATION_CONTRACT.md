@@ -54,8 +54,9 @@ described in `../RESOURCE_BUDGETS.md`.
   an instance of the left-hand side the variable is named by matching
   the conditions' conjuncts, one at a time, against the context
   theorems, each named conjunct being discharged from the context at
-  once.  A conjunct no context theorem has the shape of is simplified
-  once, its variables still open.  Where the context names nothing, a
+  once.  The type variables of the term are fixed in that.  A conjunct
+  no context theorem has the shape of is simplified once, its variables
+  still open.  Where the context names nothing, a
   conjunct `x = t` whose other side does not have `x` names `x` as
   `t`, and `g 0 = f 0` names `g` as `f`, as reflexivity does in
   Isabelle.  A name that makes a condition such as `!m. m < n ==> f m =

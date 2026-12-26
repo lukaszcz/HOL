@@ -1893,6 +1893,39 @@ val _ =
               ``(P : num -> bool) (witnessed_f B)``))])
   end
 
+(* The context names a variable only at the types of the term rewritten:
+   a fact about another type is no second witness. *)
+val _ =
+  let
+    val typed_w_def = new_definition ("typed_w_def", ``typed_w = (ARB : 'a)``)
+    val typed_v_def =
+      new_definition ("typed_v_def", ``typed_v (x : 'b) = (ARB : 'a)``)
+    val _ =
+      new_definition ("typed_l_def", ``typed_l (x : 'b) (y : 'a) = T``)
+    val rule =
+      Tactical.prove
+        (``!(x : 'b) (y : 'a). typed_l x y ==> typed_w = (typed_v x : 'a)``,
+         Rewrite.REWRITE_TAC [typed_w_def, typed_v_def])
+    val named =
+      [``typed_l (b : num) (y : 'c)``,
+       ``(P : 'c -> bool) (typed_v (b : num))``]
+    val other = ``typed_l (a : num) (m : num)``
+  in
+    check
+      ("the context names a variable at the types of the goal",
+       fn () =>
+         List.all
+           (fn assumptions =>
+              List.all
+                (fn tactic =>
+                   valid_closes (tactic [rule])
+                     (assumptions, ``(P : 'c -> bool) typed_w``))
+                [clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()),
+                 clasimpLib.CLARSIMP_TAC, clasimpLib.AUTO_TAC,
+                 clasimpLib.FORCE_TAC, clasimpLib.FASTFORCE_TAC])
+           [other :: named, named @ [other]])
+  end
+
 (* Cited with a bound, such a rule closes the equation it states. *)
 val _ =
   check

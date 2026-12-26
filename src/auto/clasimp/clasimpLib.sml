@@ -4170,7 +4170,7 @@ fun marker_skip theorem =
    theorem they are, or else with the simplifier's solver. *)
 type witnessed_rule =
   {theorem : thm, conditions : term list, left : term,
-   witnessed : term list, fact : bool}
+   witnessed : term list, open_types : hol_type list, fact : bool}
 
 (* The statement's shape decides before any inference is spent: a
    right-hand side with a variable the left-hand side lacks. *)
@@ -4207,7 +4207,18 @@ fun witnessed_rules theorem : witnessed_rule list =
             (conditions @ [fst (boolSyntax.dest_imp (Thm.concl theorem))])
         else (theorem, conditions)
       end
+    fun types_of terms =
+      Lib.op_mk_set (Lib.curry (op =))
+        (List.concat (map Term.type_vars_in_term terms))
     val (stated, conditions) = canon theorem []
+    val fresh_types =
+      map (fn ty => ty |-> Type.gen_tyvar ())
+        (Lib.set_diff (types_of (Thm.concl stated :: conditions))
+           (types_of (Thm.hyp theorem)))
+    val stated = Thm.INST_TYPE fresh_types stated
+    val conditions = map (Term.inst fresh_types) conditions
+    fun open_types left =
+      Lib.set_diff (map #residue fresh_types) (Term.type_vars_in_term left)
     val fixed = Term.FVL (Thm.hyp theorem) Term.empty_tmset
     val variables =
       HOLset.listItems
@@ -4235,7 +4246,8 @@ fun witnessed_rules theorem : witnessed_rule list =
           fun fact theorem =
             {theorem = theorem, conditions = conditions,
              left = Thm.concl theorem,
-             witnessed = open_in [Thm.concl theorem], fact = true}
+             witnessed = open_in [Thm.concl theorem],
+             open_types = open_types (Thm.concl theorem), fact = true}
           val bound = Term.FVL [left] Term.empty_tmset
           val in_right =
             List.filter
@@ -4250,7 +4262,8 @@ fun witnessed_rules theorem : witnessed_rule list =
           then []
           else
             [{theorem = renamed, conditions = conditions, left = left,
-              witnessed = open_in [left], fact = false},
+              witnessed = open_in [left], open_types = open_types left,
+              fact = false},
              fact renamed, fact (Thm.SYM renamed)]
         end
   end
@@ -4330,6 +4343,15 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
       HOLset.difference (Term.FVL [conjunct] Term.empty_tmset,
                          HOLset.fromList Term.compare variables)
     fun specialise (subst, tysubst) = Thm.INST subst o Thm.INST_TYPE tysubst
+    (* A name may have a type that the rule's left-hand side leaves open,
+       but the types in [term] are the goal's. *)
+    val open_types =
+      if null (#open_types rule) then []
+      else Lib.set_diff (#open_types rule) (Term.type_vars_in_term term)
+    fun matching variables pattern =
+      Term.match_terml
+        (Lib.set_diff (Term.type_vars_in_term pattern) open_types)
+        (fixed variables pattern) pattern
     (* A general context theorem may instantiate to any conjunct. *)
     val general =
       List.exists (boolSyntax.is_forall o Thm.concl) context
@@ -4338,8 +4360,7 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
         Option.isSome (discharge_from context conjunct)
       else
         List.exists
-          (Lib.can (Term.match_terml [] (fixed variables conjunct) conjunct) o
-           Thm.concl)
+          (Lib.can (matching variables conjunct) o Thm.concl)
           context
     fun possible conjunct =
       general andalso free_in_any variables conjunct orelse
@@ -4364,8 +4385,7 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
             | named =>
               if free_in_any named term then NONE
               else
-                SOME (Term.match_terml [] (fixed variables pattern) pattern
-                        term)
+                SOME (matching variables pattern term)
                 handle HOL_ERR _ => constant pattern term
       in
         case names left right of
@@ -4474,8 +4494,7 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
             else ()
           else
             let
-              val pattern = Term.match_terml [] (fixed variables conjunct)
-                              conjunct
+              val pattern = matching variables conjunct
               fun named (subst, tysubst) =
                 let
                   val step = Term.subst subst o Term.inst tysubst
@@ -4486,7 +4505,7 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
                     (List.filter
                        (fn v => not (List.exists
                           (fn {redex, ...} => Term.aconv redex v) subst))
-                       variables)
+                       (map (Term.inst tysubst) variables))
                     (map step rest)
                 end
                 handle HOL_ERR _ => ()
