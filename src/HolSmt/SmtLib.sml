@@ -9193,11 +9193,7 @@ in
 
   fun atom_needs_num_transfer atom =
     (Term.is_var atom andalso type_mentions_num (Term.type_of atom)) orelse
-    is_num_transfer_const atom orelse
-    (* A natural equality is arithmetic even when its operands contain no
-       variables or arithmetic heads, as with conditional numerals. *)
-    (same_const atom boolSyntax.equality andalso
-     same_type (Lib.fst (Type.dom_rng (Term.type_of atom)), numSyntax.num))
+    is_num_transfer_const atom
 
   fun goal_entangles_num_and_word (asms, concl) =
     List.exists Library.term_entangles_num_and_word (concl :: asms)
@@ -9381,6 +9377,8 @@ in
       val bags = Susp.delay (fn () => query_bag_terms dialect false goal)
       val ground = ref Term.empty_tmset
       val has_bound_image = ref false
+      val selector_facts = ref empty_thmset
+      val lower = simpLib.SIMP_CONV pureSimps.pure_ss num_transfer_rewrites
       fun arithmetic tm =
         same_type (Term.type_of tm, numSyntax.num) andalso
         (numSyntax.is_numeral tm orelse
@@ -9404,9 +9402,7 @@ in
             val theorem = Thm.SYM (Thm.SPEC tm integerTheory.NUM_OF_INT)
             val theorem =
               if numSyntax.is_numeral tm then theorem
-              else Conv.RIGHT_CONV_RULE (Conv.RAND_CONV
-                (simpLib.SIMP_CONV pureSimps.pure_ss num_transfer_rewrites))
-                theorem
+              else Conv.RIGHT_CONV_RULE (Conv.RAND_CONV lower) theorem
             val _ = remember_image bound (boolSyntax.rhs (Thm.concl theorem))
           in theorem end
         else Thm.REFL tm
@@ -9417,15 +9413,59 @@ in
            HOLset.member (Susp.force bags, abstraction)
         then Thm.REFL tm
         else image bound tm
-      fun consumer tm =
-        let val (head, arguments) = boolSyntax.strip_comb tm in
-          if boolSyntax.is_eq tm orelse pred_setSyntax.is_insert tm orelse
+      val arithmetic_cache = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 4, initial = 31,
+         plateau = Array.maxLen}
+      fun arithmetic_operand tm =
+        SmtPointerTable.memo arithmetic_cache tm (fn () =>
+          if boolSyntax.is_cond tm then
+            let val (_, left, right) = boolSyntax.dest_cond tm
+            in arithmetic_operand left andalso arithmetic_operand right end
+          else arithmetic tm)
+
+      (* A selector still has its HOL field sort in the datatype. Relate
+         that field to its integer view when arithmetic reads it. *)
+      fun selector_roundtrip bound tm =
+        case parser_datatype_case tm of
+          SOME (ParserSelector _) =>
+            let
+              val variables = List.filter (fn v => HOLset.member (bound, v))
+                (Term.free_vars tm)
+              val fact = List.foldr (fn (v, th) => Thm.GEN v th)
+                (Thm.SPEC tm integerTheory.NUM_OF_INT) variables
+            in selector_facts := HOLset.add (!selector_facts, fact) end
+        | _ => ()
+
+      fun data_term bound tm =
+        let
+          val (head, arguments) = boolSyntax.strip_comb tm
+          fun image_arguments () = List.foldl (fn (argument, theorem) =>
+            Thm.MK_COMB (theorem, image bound argument))
+            (Thm.REFL head) arguments
+        in
+          if boolSyntax.is_eq tm then
+            let val (left, right) = boolSyntax.dest_eq tm in
+              if not entangled andalso
+                 same_type (Term.type_of left, numSyntax.num) andalso
+                 arithmetic_operand left andalso arithmetic_operand right
+              then lower tm
+              else image_arguments ()
+            end
+          else if pred_setSyntax.is_insert tm orelse
              same_const head stringSyntax.chr_tm orelse
              (Term.is_const head andalso TypeBase.is_constructor head andalso
               not (Lib.mem (#Thy (Term.dest_thy_const head))
                      ["num", "smtstring"]))
-          then SOME (head, arguments)
-          else NONE
+          then image_arguments ()
+          else
+            (case arguments of
+               [argument] =>
+                 if same_const head int_of_num_tm orelse
+                    same_const head intSyntax.int_injection
+                 then selector_roundtrip bound argument
+                 else ()
+             | _ => ();
+             Thm.REFL tm)
         end
       fun under_binders bound =
         let
@@ -9442,12 +9482,7 @@ in
               in Thm.ABS v (Conv.RIGHT_CONV_RULE (body_image inner tm v)
                 (under_binders inner body)) end
             else if Term.is_comb tm then
-              Conv.THENC (Conv.COMB_CONV visit, fn rebuilt =>
-                case consumer rebuilt of
-                  SOME (head, arguments) => List.foldl (fn (argument, theorem) =>
-                    Thm.MK_COMB (theorem, image bound argument))
-                    (Thm.REFL head) arguments
-                | NONE => Thm.REFL rebuilt) tm
+              Conv.THENC (Conv.COMB_CONV visit, data_term bound) tm
             else Thm.REFL tm)
         in visit end
       val data = under_binders Term.empty_varset
@@ -9459,10 +9494,11 @@ in
           val facts = List.map (fn argument =>
             Thm.SPEC argument integerTheory.INT_OF_NUM)
             (HOLset.listItems (!ground))
-        in Tactical.MAP_EVERY Tactic.ASSUME_TAC
-          (if !has_bound_image then integerTheory.INT_OF_NUM :: facts
-           else facts)
-          goal end
+          val facts =
+            HOLset.listItems (!selector_facts) @
+            (if !has_bound_image then integerTheory.INT_OF_NUM :: facts
+             else facts)
+        in Tactical.MAP_EVERY Tactic.ASSUME_TAC facts goal end
     in
       Tactical.THEN
         (Tactical.THEN

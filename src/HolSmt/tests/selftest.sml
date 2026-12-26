@@ -2300,6 +2300,8 @@ in
 
     (``(x = y) <=> (x.employed = y.employed) /\ (x.age = y.age)``,
       [(*thm_AUTO,*) thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
+    (``x.employed = y.employed /\ x.age + 1 = y.age + 1 ==> x = y``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 
     (* predicates on sets, which the interpreted question states by
        membership.  cvc5 has no arrays indexed by sets. *)
