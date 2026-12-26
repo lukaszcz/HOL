@@ -1245,6 +1245,13 @@ in
     (* string steps with free variables, whose literal parts are evaluated *)
     (``STRLEN (STRCAT x "ab") = STRLEN x + 2``, [thm_Z3p_v4, thm_CVCp]),
     (``IS_SUBLIST (STRCAT "ab" x) "a"``, [thm_Z3p_v4, thm_CVCp]),
+    (* equations between concatenations *)
+    (``STRCAT (STRCAT "<" s) ">" = STRCAT (STRCAT "<" t) ">" /\
+       STRLEN s = 2 ==> STRLEN t = 2``, [thm_Z3p_v4, thm_CVCp]),
+    (``(x:int list) ++ [1] ++ y = x ++ z ==> (z = [1] ++ y)``,
+      [thm_Z3p_v4, thm_CVCp]),
+    (``(x:int list) ++ y = z ++ w /\ LENGTH x = LENGTH z ==> (y = w)``,
+      [thm_Z3p_v4]),
 
     (* nonlinear arithmetic *)
 

@@ -7227,6 +7227,13 @@ local
                     (state_cache_thm state thm, thm)
                   end)
                 (fn () =>
+                  (* Equations between concatenations of strings, before
+                     the rungs below search on their constructors. *)
+                  (state, rewrite_profile "strings/regex"
+                    "rewrite(6a)(word-equations)"
+                    SmtStringProve.word_normalization_prove t)
+                  handle Feedback.HOL_ERR _ =>
+
                   (* E1(a): canonicalization decides polynomial normal
                      forms. *)
                   (state, rewrite_profile "polynomial-normal-form"
@@ -9347,8 +9354,12 @@ local
         z3_th_lemma_native_seq args
       else
         case (SmtResource.or_else
-          (fn () => SOME (SmtStringProve.replay_parametric_seq_prove target))
-          (fn () => NONE)) of
+          (fn () => SOME (profile "th_lemma_seq(word-equations)"
+             SmtSeqEquations.prove target))
+          (fn () => SmtResource.or_else
+             (fn () =>
+                SOME (SmtStringProve.replay_parametric_seq_prove target))
+             (fn () => NONE))) of
           SOME theorem => (state, Drule.LIST_MP thms theorem)
         | NONE => string_route ()
     end

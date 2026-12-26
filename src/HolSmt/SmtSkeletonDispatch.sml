@@ -66,53 +66,6 @@ struct
     handle Conv.UNCHANGED => SmtSkeletonProve.Unable
          | SmtFpGraph.Declined _ => SmtSkeletonProve.Unable
 
-  (* Inspect small affine comparisons as well as native variable
-     comparisons. Rewrites often put both variables on the left. *)
-  fun affine_difference limit left right =
-    let
-      val remaining = ref limit
-      exception NonAffine
-      fun add variable weight (offset, coefficients) =
-        let
-          val previous = Option.getOpt (Redblackmap.peek
-            (coefficients, variable), Arbint.zero)
-        in (offset, Redblackmap.insert (coefficients, variable,
-              Arbint.+ (weight, previous))) end
-      fun atom sign term (state as (offset, coefficients)) =
-        let
-          val _ = remaining := !remaining - 1
-          val _ = if !remaining < 0 then raise NonAffine else ()
-          fun add_children (left,right) =
-            atom sign right (atom sign left state)
-          fun scale (left,right) =
-            if intSyntax.is_int_literal left then
-              atom (Arbint.* (sign,intSyntax.int_of_term left)) right state
-            else if intSyntax.is_int_literal right then
-              atom (Arbint.* (sign,intSyntax.int_of_term right)) left state
-            else raise NonAffine
-        in
-          if Term.is_var term then add term sign state
-          else if intSyntax.is_int_literal term then
-            (Arbint.+ (offset, Arbint.* (sign,intSyntax.int_of_term term)),
-             coefficients)
-          else if intSyntax.is_plus term then
-            add_children (intSyntax.dest_plus term)
-          else if intSyntax.is_minus term then
-            let val (left,right) = intSyntax.dest_minus term in
-              atom (Arbint.~ sign) right (atom sign left state)
-            end
-          else if intSyntax.is_negated term then
-            atom (Arbint.~ sign) (intSyntax.dest_negated term) state
-          else if intSyntax.is_mult term then
-            scale (intSyntax.dest_mult term)
-          else raise NonAffine
-        end
-      val start = (Arbint.zero, Redblackmap.mkDict Term.compare)
-    in
-      SOME (atom (Arbint.~ Arbint.one) right (atom Arbint.one left start))
-      handle NonAffine => NONE
-    end
-
   (* The arithmetic worker tries to prove an atom or its negation with
      no premises. A free integer with a nonzero coefficient can move the
      difference to either side of zero. Equality can also hold exactly
@@ -121,7 +74,7 @@ struct
   fun variable_comparison atom =
     let
       fun varies equality (left,right) =
-        case affine_difference 64 left right of
+        case SmtArithProve.affine_difference 64 left right of
           NONE => false
         | SOME (offset,coefficients) =>
             let val step = Redblackmap.foldl
