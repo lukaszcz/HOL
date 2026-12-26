@@ -3647,11 +3647,16 @@ type 'a dependency_index =
 type arithmetic_data =
   {facts : thm list,splits : thm list,generation : int}
 
+(* The premise that a claset rule's view keeps whole, and the one that the
+   claset's own form of the rule does. *)
+type rule_exemptions =
+  {view : clasetRules.spine_exemption,stored : clasetRules.spine_exemption}
+
 (* A claset rule's view in a table's simpset, NONE if it has none there,
    with the work of the conversion.  The footprints of the views are in
    [heads], under their numbers. *)
 type kept_transport =
-  {number : int,theorem : thm,exemption : clasetRules.spine_exemption,
+  {number : int,theorem : thm,exemptions : rule_exemptions,
    view : thm option,spent : searchBudget.usage}
 type transport_table =
   {data : arithmetic_data,count : int,
@@ -3982,24 +3987,24 @@ fun kept_transports _ _ NONE = {find=fn _ => NONE,keep=NONE}
             | NONE => no_transports data
         val reached = reached_origins no_numbers (#heads start) keys
         val net = reading_net keys
-        fun find (theorem,exemption) =
+        fun find (theorem,exemptions) =
           case reached of
               NONE => NONE
             | SOME reached =>
                 List.find
                   (fn (kept : kept_transport) =>
-                    #exemption kept = exemption andalso
+                    #exemptions kept = exemptions andalso
                     same_statement (#theorem kept,theorem) andalso
                     not (HOLset.member (reached,#number kept)))
                   (Termtab.lookup_list (#views start) (concl theorem))
         val table = ref start
-        fun keep footprint (theorem,exemption) (view,spent) =
+        fun keep footprint (theorem,exemptions) (view,spent) =
           if List.exists (not o null o Lib.C Ho_Net.lookup net) footprint
           then ()
           else
             let
               val {data,count,views,heads} = !table
-              val kept = {number=count,theorem=theorem,exemption=exemption,
+              val kept = {number=count,theorem=theorem,exemptions=exemptions,
                           view=view,spent=spent}
               val next = {data=data,count=count+1,
                           views=Termtab.cons_list (concl theorem,kept) views,
@@ -8621,6 +8626,26 @@ fun charge_usage budget
    searchBudget.charge_many budget searchBudget.Application applications;
    searchBudget.charge_many budget searchBudget.Normalization normalization)
 
+fun rule_exemptions source : rule_exemptions =
+  {view = clasetLib.transport_rule_exemption source,
+   stored = clasetLib.stored_rule_exemption source}
+
+(* Whether a rule's view states what the claset has the rule as.  The
+   rule's conjoined premises are curried there but for the one [exemption]
+   names, and the search reads terms up to [clasetNorm.reduce_conv], so
+   [?!x. P x] as [$?! P].  With a view that differs only so, the goal would
+   be searched again with the same rules. *)
+fun restates exemption theorem view =
+  let
+    fun result conversion term =
+      boolSyntax.rhs (concl (Conv.QCONV conversion term))
+    val reduced = result clasetNorm.reduce_conv
+    val curried = result (curry_premises_except exemption)
+  in
+    aconv (concl view) (concl theorem) orelse
+    aconv (reduced (concl view)) (reduced (curried (concl theorem)))
+  end
+
 type transported_rule =
   {index : int, source : clasetLib.transport_rule, theorem : thm,
    excluded : int HOLset.set, needed : int HOLset.set}
@@ -8784,12 +8809,19 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
              HOLset.equal (excluded, left_out)) others
       then others
       else map (stated_needs (stated_effects ss (entries_at left_out))) others
-    fun derived normalize (theorem, exemption) =
-      SOME
-        (Conv.CONV_RULE
-           (finish_rule_normal_form policy (curry_premises_except exemption)
-              normalize)
-           theorem)
+    fun derived normalize (theorem, exemptions : rule_exemptions) =
+      let
+        val derived =
+          Conv.CONV_RULE
+            (finish_rule_normal_form policy
+               (curry_premises_except (#view exemptions)) normalize)
+            theorem
+      in
+        if aconv (concl derived) boolSyntax.T orelse
+           restates (#stored exemptions) theorem derived
+        then NONE
+        else SOME derived
+      end
       handle HOL_ERR _ => NONE
            | Conv.UNCHANGED => NONE
            | e => if #exhausted allowance e then NONE else raise e
@@ -8823,7 +8855,7 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
       end
     fun ordinary_view ({index, source, theorem, ...} : transported_rule) =
       let
-        val rule = (theorem, clasetLib.transport_rule_exemption source)
+        val rule = (theorem, rule_exemptions source)
         val view =
           case find rule of
               SOME {view, spent, ...} => (charge_usage budget spent; view)
@@ -8868,7 +8900,7 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
                      else observed)
                 val view =
                   derived normalize
-                    (theorem, clasetLib.transport_rule_exemption source)
+                    (theorem, rule_exemptions source)
                   handle e as searchBudget.LimitReached _ =>
                     if settled () then raise e else NONE
               in
@@ -8887,22 +8919,19 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
           in rounds others views end
     fun add ((_, (_, _, NONE)), state) = state
       | add ((_, (source, theorem, SOME derived)), state as (added, from)) =
-          (if aconv (concl derived) (concl theorem) orelse
-              aconv (concl derived) boolSyntax.T then state
-           else
-             case clasetLib.prepare_transported_rule source derived of
-                 NONE => state
-               | SOME admit =>
-                   if not (support_preserved theorem derived) then state
-                   else
-                     let
-                       val current = Option.getOpt (added, cs)
-                       val (name, index) = transport_name current from
-                     in
-                       searchBudget.charge budget searchBudget.Application;
-                       (* A fresh name permits duplicate conclusions. *)
-                       (SOME (admit name current), index)
-                     end)
+          (case clasetLib.prepare_transported_rule source derived of
+               NONE => state
+             | SOME admit =>
+                 if not (support_preserved theorem derived) then state
+                 else
+                   let
+                     val current = Option.getOpt (added, cs)
+                     val (name, index) = transport_name current from
+                   in
+                     searchBudget.charge budget searchBudget.Application;
+                     (* A fresh name permits duplicate conclusions. *)
+                     (SOME (admit name current), index)
+                   end)
           handle HOL_ERR _ => state
     val derived =
       Listsort.sort (fn ((i, _), (j, _)) => Int.compare (i, j))

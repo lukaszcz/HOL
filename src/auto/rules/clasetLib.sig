@@ -217,6 +217,8 @@ sig
   val transport_rules :
     {safe_only : bool} -> claset -> claset -> transport_rule list
   val transport_rule_theorem : transport_rule -> thm
+  (* The premise the rule's canonical form keeps whole. *)
+  val stored_rule_exemption : transport_rule -> clasetRules.spine_exemption
   (* The premise a view of the rule keeps whole.  A safe rule's view
      keeps the one its canonical form keeps (clasetRules.exemption_of):
      split, a conjoined major premise would be consumed one conjunct at

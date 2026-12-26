@@ -6037,6 +6037,34 @@ val _ =
          both - none < (one - none) + (other - none)
        end)
 
+(* The simpset curries the first rule and writes its [?!x. transport_q x]
+   as [$?! transport_q], as the search itself reads them. *)
+val _ =
+  check
+    ("a rule the simpset only spells differently costs no second search",
+     fn () =>
+       let
+         fun rule statement =
+           Tactical.prove
+             (statement,
+              Tactical.THEN
+                (Rewrite.REWRITE_TAC [transport_p_def, transport_s_def],
+                 BasicProvers.PROVE_TAC []))
+         val conjoined =
+           rule ``!n. (?!x. transport_q x) /\ transport_s n ==> transport_p n``
+         val curried =
+           rule ``!n. $?! transport_q ==> transport_s n ==> transport_p n``
+         val goal =
+           ([``!x:num. force_r x (force_f x) \/ force_r (force_f x) x``],
+            ``transport_p (n:num)``)
+         val cost = transport_cost (clasimpLib.clasimp_ss ()) goal
+         val none = cost ([], [])
+         val one = cost ([("intro", curried)], [])
+         val other = cost ([("intro", conjoined)], [])
+       in
+         10 * (other - one) < one - none
+       end)
+
 (* FORCE tries the goal without the simpset's views and with them, which
    the tableau does not use. *)
 val _ =
