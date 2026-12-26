@@ -11380,47 +11380,95 @@ Proof
   metis_tac [smtfp_add_circuit_RTN_pzero]
 QED
 
-Theorem smtfp_add_RNE_finite_comm[local]:
-  float_value (smtfp_rep (x : ('t,'w) smtfp)) = Float r /\
-  float_value (smtfp_rep y) = Float s ==>
-  smtfp_add RNE x y = smtfp_add RNE y x
+Theorem float_infinity_sign_unique[local]:
+  float_value x = Infinity /\ float_value y = Infinity /\
+  x.Sign = y.Sign ==> (x : ('t,'w) float) = y
 Proof
-  strip_tac >>
-  mp_tac (Q.SPECL
-    [`roundTiesToEven`, `smtfp_rep x`, `smtfp_rep y`, `r`, `s`]
-    (INST_TYPE [alpha |-> ``:'t``, beta |-> ``:'w``]
-      binary_ieeeTheory.float_add_finite)) >>
-  impl_tac >- asm_rewrite_tac [] >>
-  strip_tac >>
-  mp_tac (Q.SPECL
-    [`roundTiesToEven`, `smtfp_rep y`, `smtfp_rep x`, `s`, `r`]
-    (INST_TYPE [alpha |-> ``:'t``, beta |-> ``:'w``]
-      binary_ieeeTheory.float_add_finite)) >>
-  impl_tac >- asm_rewrite_tac [] >> strip_tac >>
-  Cases_on `(smtfp_rep x).Sign = (smtfp_rep y).Sign` >>
-  fs [smtfp_add_def, smt_float_add_def, to_binary_rounding_def,
-      canon_def, realTheory.REAL_ADD_COMM,
-      AC boolTheory.CONJ_ASSOC boolTheory.CONJ_COMM]
+  rw [binary_ieeeTheory.float_component_equality,
+      binary_ieeeTheory.float_value_def] >>
+  gvs [AllCaseEqs ()]
 QED
 
-Theorem smtfp_add_RNE_comm:
-  2 <= dimindex (:'w) ==>
-  smtfp_add RNE (x : ('t,'w) smtfp) y = smtfp_add RNE y x
+Theorem canon_some_qnan[local]:
+  canon (float_some_qnan op : ('t,'w) float) = canon float_canon_qnan
 Proof
-  strip_tac >>
+  simp [canon_def, binary_ieeeTheory.some_nan_properties]
+QED
+
+Theorem smtfp_add_comm:
+  smtfp_add mode (x : ('t,'w) smtfp) y = smtfp_add mode y x
+Proof
+  Cases_on `(smtfp_rep x).Sign = (smtfp_rep y).Sign` >>
+  `((smtfp_rep y).Sign = (smtfp_rep x).Sign) =
+   ((smtfp_rep x).Sign = (smtfp_rep y).Sign)` by simp [EQ_SYM_EQ] >>
+  Cases_on `to_binary_rounding mode` >>
   Cases_on `float_value (smtfp_rep x)` >>
   Cases_on `float_value (smtfp_rep y)` >>
-  FIRST_PROVE
-    [metis_tac [smtfp_add_RNE_finite_comm],
-     (Cases_on `(smtfp_rep x).Exponent = -1w` >>
-      Cases_on `(smtfp_rep x).Significand = 0w` >>
-      Cases_on `(smtfp_rep y).Exponent = -1w` >>
-      Cases_on `(smtfp_rep y).Significand = 0w` >>
-      Cases_on `(smtfp_rep x).Sign = (smtfp_rep y).Sign` >>
-      fs [smtfp_add_circuit_correspondence,
-          smtfp_addsub_circuit_def,
-          smtfp_circuit_infinity_def,
-          binary_ieeeTheory.float_value_def])]
+  gvs [smtfp_add_def, smt_float_add_def, binary_ieeeTheory.float_add_def,
+       canon_some_qnan, realTheory.REAL_ADD_COMM,
+       AC boolTheory.CONJ_ASSOC boolTheory.CONJ_COMM] >>
+  metis_tac [float_infinity_sign_unique, smtfp_rep_11]
+QED
+
+Theorem smtfp_mul_comm:
+  smtfp_mul mode (x : ('t,'w) smtfp) y = smtfp_mul mode y x
+Proof
+  Cases_on `(smtfp_rep x).Sign = (smtfp_rep y).Sign` >>
+  `((smtfp_rep y).Sign = (smtfp_rep x).Sign) =
+   ((smtfp_rep x).Sign = (smtfp_rep y).Sign)` by simp [EQ_SYM_EQ] >>
+  Cases_on `to_binary_rounding mode` >>
+  Cases_on `float_value (smtfp_rep x)` >>
+  Cases_on `float_value (smtfp_rep y)` >>
+  simp [smtfp_mul_def, smt_float_mul_def, binary_ieeeTheory.float_mul_def,
+        canon_some_qnan, realTheory.REAL_MUL_COMM] >>
+  rw [canon_some_qnan]
+QED
+
+Theorem smtfp_fma_comm:
+  smtfp_fma mode (x : ('t,'w) smtfp) y z = smtfp_fma mode y x z
+Proof
+  `word_xor (smtfp_rep x).Sign (smtfp_rep y).Sign =
+   word_xor (smtfp_rep y).Sign (smtfp_rep x).Sign` by
+    simp [wordsTheory.WORD_XOR_COMM] >>
+  Cases_on `to_binary_rounding mode` >>
+  simp [smtfp_fma_def, smt_float_fma_def, binary_ieeeTheory.float_mul_add_def,
+        realTheory.REAL_MUL_COMM] >>
+  rw [] >> gvs [canon_some_qnan, realTheory.REAL_MUL_COMM]
+QED
+
+Theorem smtfp_float_value_negate_cases:
+  float_value (float_negate x) =
+  case float_value x of
+    Float r => Float (-r)
+  | Infinity => Infinity
+  | NaN => NaN
+Proof
+  Cases_on `float_value x` >> simp [binary_ieeeTheory.float_negate] >>
+  fs [binary_ieeeTheory.float_value_def,
+      binary_ieeeTheory.float_negate_def, AllCaseEqs ()]
+QED
+
+Theorem smtfp_rep_neg[local]:
+  smtfp_rep (smtfp_neg x) = canon (float_negate (smtfp_rep x))
+Proof
+  simp [smtfp_neg_def]
+QED
+
+Theorem smtfp_mul_neg_neg:
+  smtfp_mul mode (smtfp_neg (x : ('t,'w) smtfp)) (smtfp_neg y) =
+  smtfp_mul mode x y
+Proof
+  rewrite_tac [smtfp_mul_def, smtfp_rep_neg] >>
+  `!(s : word1) t. (~s = ~t) <=> (s = t)` by
+    wordsLib.WORD_DECIDE_TAC >>
+  Cases_on `to_binary_rounding mode` >>
+  Cases_on `float_value (smtfp_rep x)` >>
+  Cases_on `float_value (smtfp_rep y)` >>
+  simp [smt_float_mul_def, canon_def, binary_ieeeTheory.float_is_nan_def,
+        binary_ieeeTheory.float_mul_def, binary_ieeeTheory.float_components,
+        binary_ieeeTheory.some_nan_properties, smtfp_float_value_negate_cases,
+        realTheory.REAL_NEG_MUL2] >>
+  rw [] >> gvs [binary_ieeeTheory.float_values]
 QED
 
 Theorem smtfp_add_circuit_RNE_comm:
@@ -11429,7 +11477,7 @@ Theorem smtfp_add_circuit_RNE_comm:
   SND (smtfp_addsub_circuit F RNE y x)
 Proof
   simp [GSYM smtfp_add_circuit_correspondence,
-        smtfp_add_RNE_comm]
+        smtfp_add_comm]
 QED
 
 Theorem smtfp_sub_circuit_correspondence:
