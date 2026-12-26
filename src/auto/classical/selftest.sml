@@ -6886,6 +6886,37 @@ val _ =
 
 val _ =
   test
+    ("a contradiction replays with the unknown and offset on opposite sides",
+     fn () =>
+       let
+         val (i, store) =
+           clasetMeta.new_meta {allow = [], ty = numSyntax.num}
+             clasetMeta.empty
+         val known = ``P (a + 7n) : bool``
+         val wanted = ``P (^i + a) : bool``
+         val target = ``q:bool``
+         fun closes (p, n) =
+           let
+             val asl = [p, boolSyntax.mk_neg n]
+             val node = create_node
+               {goals = [{params = [], asl = asl, w = target}],
+                store = store, level = 0}
+           in
+             case seq.cases (clasetStep.blast_contradiction_step (node, 1)) of
+                 SOME (result as (_, next), _) =>
+                   let val norm = clasetMeta.norm (clasetGoal.store next)
+                   in
+                     Term.aconv (norm i) ``7n`` andalso
+                     valid_open_replay (map norm asl, target) result
+                   end
+               | NONE => false
+           end
+       in
+         closes (known, wanted) andalso closes (wanted, known)
+       end)
+
+val _ =
+  test
     ("unifying contradiction resumes with the older negative",
      fn () =>
        let

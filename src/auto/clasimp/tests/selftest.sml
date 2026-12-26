@@ -6540,6 +6540,26 @@ val _ =
          tactic_fails (auto base) goal andalso valid_closes (auto ss) goal
        end)
 
+(* Opening the first link leaves [~P (?i + a)] after AC ordering,
+   alongside [P (a + 7)]. If the contradiction cannot settle [?i],
+   the search starts opening the remaining links in every order. *)
+val _ =
+  check
+    ("SLOWSIMP settles the offset before following the remaining links",
+     fn () =>
+       let
+         val facts =
+           [``P (7 + a : num) : bool``,
+            ``!n. P (a + n : num) ==> Q1 n``,
+            ``!n:num. Q1 n ==> Q2 n``, ``!n:num. Q2 n ==> Q3 n``,
+            ``!n:num. Q3 n ==> Q4 n``]
+         val goal = ``?n:num. Q4 n : bool``
+         val tactic = clasimpLib.SLOWSIMP_TAC []
+       in
+         valid_closes tactic (facts, goal) andalso
+         valid_closes tactic (rev facts, goal)
+       end)
+
 (* What a function returns, with the primitive inferences it makes. *)
 fun metered run =
   let

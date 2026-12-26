@@ -2364,12 +2364,13 @@ fun contradiction_direct {w, major, positive, candidate, created}
   let
     fun validation [] =
           let
-            val normalized_major =
-              clasetReplay.read_as_negation (normalize_term store major)
+            val negative = normalize_term store major
+            val normalized_major = clasetReplay.read_as_negation negative
             val normalized_positive = normalize_term store positive
-            val negative_thm = assumption_thm major normalized_major
+            val negative_thm = assumption_thm negative normalized_major
             val positive_thm =
-              assumption_thm candidate normalized_positive
+              assumption_thm (normalize_term store candidate)
+                normalized_positive
             val false_thm = MP (NOT_ELIM negative_thm) positive_thm
           in
             Drule.CONTR (normalize_term store w) false_thm
@@ -2432,6 +2433,32 @@ fun unifying_contradiction_results (node, pos) =
                       candidate_pos <> major_pos andalso
                       aconv normalized_positive
                         (normalize_term major_store candidate)
+                    (* AC simplification can put an unknown first and a
+                       numeral last. In [~P (?i + a), P (a + 7)] the
+                       contradiction then waits for a sibling to find
+                       the seven. Try the other spelling only after the
+                       ordinary match fails, and only for this closing:
+                       making it a general unification step would cut off
+                       the unsafe rules that can supply other values. *)
+                    fun unify pair =
+                      clasetUnify.unify major_store unify_config pair
+                    fun match candidate =
+                      case unify (positive, candidate) of
+                          result as SOME _ => result
+                        | NONE =>
+                            if not (clasetGoal.has_unknowns node pos) then NONE
+                            else if clasetNorm.has_unknown_summand
+                                      normalized_positive then
+                              Option.mapPartial
+                                (fn other => unify (positive, other))
+                                (clasetNorm.exchange_offsets candidate)
+                            else if clasetNorm.has_unknown_summand candidate
+                            then
+                              Option.mapPartial
+                                (fn other => unify (other, candidate))
+                                (clasetNorm.exchange_offsets
+                                   normalized_positive)
+                            else NONE
                     val stores =
                       case List.find exact
                              (List.rev (Lib.enumerate 1 asl)) of
@@ -2445,8 +2472,7 @@ fun unifying_contradiction_results (node, pos) =
                                   Option.map
                                     (fn store =>
                                       (positive_pos, candidate, store))
-                                    (clasetUnify.unify major_store
-                                      unify_config (positive, candidate)))
+                                    (match candidate))
                               asl
 
                     fun make (positive_pos, candidate, store) =

@@ -471,6 +471,23 @@ local
     else raise Conv.UNCHANGED
 in
   val gather_conv = Conv.QCONV (Conv.DEPTH_CONV (Conv.CHANGED_CONV gather))
+
+  (* Exchanging an offset needs no new replay instruction: [gather_conv]
+     puts it last in either spelling, also after further instantiation. *)
+  fun numeral_sum tm =
+    numSyntax.is_plus tm andalso
+    let val (l, r) = numSyntax.dest_plus tm
+    in numSyntax.is_numeral l orelse numSyntax.is_numeral r end
+  fun exchange_offsets tm =
+    let
+      fun swap sum =
+        if numeral_sum sum then Conv.REWR_CONV exchanged sum
+        else raise mk_HOL_ERR "clasetNorm" "swap" "not an offset"
+    in
+      if can (find_term numeral_sum) tm then
+        SOME (rhs (concl (Conv.ONCE_DEPTH_CONV swap tm)))
+      else NONE
+    end
 end
 
 (* A term with what it reads as in each spelling a comparison comes to,
@@ -521,8 +538,9 @@ fun restating (target : readings) (conclusion : readings) =
     fun reads_pair (side : readings) =
       Portable.HOLSusp.force (#reads_pair side)
     fun has test (side : readings) = Lib.can (find_term test) (#term side)
-    fun sum_meets_successor (sum, successor) =
-      has numSyntax.is_suc successor andalso has numSyntax.is_plus sum
+    fun sum_meets_offset (sum, offset) =
+      (has numSyntax.is_suc offset orelse has numeral_sum offset) andalso
+      has numSyntax.is_plus sum
   in
     if aconv (#term conclusion) (#term target) then
       SOME (restate_as (#term target))
@@ -556,8 +574,8 @@ fun restating (target : readings) (conclusion : readings) =
                        | NONE =>
                            (* A sum and a pair may occur together: gather
                               after normalizing the pair and memberships. *)
-                           if sum_meets_successor (target, conclusion) orelse
-                              sum_meets_successor (conclusion, target) then
+                           if sum_meets_offset (target, conclusion) orelse
+                              sum_meets_offset (conclusion, target) then
                              carry (fn side : readings => #gathered side)
                            else NONE
                    end)
