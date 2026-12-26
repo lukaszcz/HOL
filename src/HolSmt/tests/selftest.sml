@@ -1264,6 +1264,14 @@ in
       [thm_Z3p_v4, thm_CVCp]),
     (``(x:int list) ++ y = z ++ w /\ LENGTH x = LENGTH z ==> (y = w)``,
       [thm_Z3p_v4]),
+    (``STRCAT s "b" = STRCAT "a" s ==> F``, [thm_Z3p_v4]),
+    (``(x:int list) ++ [a] = [b] ++ x ==> (a = b)``, [thm_Z3p_v4]),
+    (``LENGTH (x:int list) <= 2 /\ x ++ [1] = [2] ++ x ==> F``,
+      [thm_Z3p_v4]),
+    (``~((x:int list) ++ y = []) ==> 0 < LENGTH x \/ 0 < LENGTH y``,
+      [thm_Z3p_v4]),
+    (``LENGTH (z:int list) = LENGTH (x:int list) /\ LENGTH x = 3 /\
+       x ++ y = z ++ w ==> (y = w)``, [thm_Z3p_v4]),
 
     (* nonlinear arithmetic *)
 
@@ -2818,6 +2826,10 @@ val _ = bossLib.Hol_datatype
   `smt_cyc = SmtCycLeaf | SmtCycNode of smt_cyc => 'a => smt_cyc`
 val _ = bossLib.Hol_datatype
   `smt_seven = SmtS1 | SmtS2 | SmtS3 | SmtS4 | SmtS5 | SmtS6 | SmtS7`
+val _ = bossLib.Hol_datatype
+  `smt_wrapped_bool = SmtWrappedBool of bool`
+val _ = bossLib.Hol_datatype
+  `smt_outer_bool = SmtOuterBool of smt_wrapped_bool`
 
 val proved_goals = [
   (* A definition that mentions no num goes to Z3 as an assertion; held_f
@@ -2865,8 +2877,12 @@ val proved_goals = [
   ([z3, cvc], ([],
      ``~((x:'a smt_cyc) = SmtCycNode y n z /\ y = SmtCycNode z m x)``)),
   ([z3], ([], ``~((x:num list) = a::y /\ y = b::x)``)),
-  (* Eight variables over seven values: the exhaustive case analysis takes
-     thousands of splits. *)
+  ([z3, cvc], ([],
+     ``~((case (x:num smt_cyc) of
+            SmtCycLeaf => SmtCycLeaf | SmtCycNode l _ _ => l) = x /\
+          x = SmtCycNode y n z)``)),
+  ([z3, cvc], ([], ``~((x:smt_outer_bool) <> y /\ y <> z /\ x <> z)``)),
+  (* Eight variables over seven values. *)
   ([z3, cvc], ([],
      ``~ALL_DISTINCT [x1:smt_seven; x2; x3; x4; x5; x6; x7; x8]``))]
 
