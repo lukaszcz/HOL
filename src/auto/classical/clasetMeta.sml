@@ -574,6 +574,65 @@ fun shared_norm store =
          else substitute_expanded substitution tm)
   end
 
+(* The variables that [norm store tm] may have free, their types not yet
+   instantiated, and whether it may lack some of them.  Each binding is
+   followed once: where bindings mention one another twice, the term they
+   make is exponential in their number.  Only a reduction loses a variable,
+   and a residue is normal when it is bound, so that takes a bound
+   metavariable that is applied, or a redex in [tm]. *)
+fun reachable store =
+  let
+    val binding = ordinary_binding store
+    val memo = ref (Redblackmap.mkDict string_compare)
+    fun reducible tm =
+      if is_comb tm then
+        let val (operator, operand) = dest_comb tm
+        in
+          is_abs operator orelse
+          is_var operator andalso Option.isSome (binding operator) orelse
+          reducible operator orelse reducible operand
+        end
+      else is_abs tm andalso reducible (#2 (dest_abs tm))
+    fun reach tm =
+      let
+        fun add (variable, (found, reduces)) =
+          case binding variable of
+              NONE => (HOLset.add (found, variable), reduces)
+            | SOME (name, _, residue) =>
+                let val (found', reduces') = follow name residue
+                in (HOLset.union (found, found'), reduces orelse reduces') end
+      in
+        List.foldl add (empty_tmset, reducible tm) (free_vars tm)
+      end
+    and follow name residue =
+      case Redblackmap.peek (!memo, name) of
+          SOME known => known
+        | NONE =>
+            let
+              val known = reach residue
+              val _ = memo := Redblackmap.insert (!memo, name, known)
+            in
+              known
+            end
+  in
+    reach
+  end
+
+(* Whether [test], which must not depend on whether a variable's type is
+   instantiated, holds of every free variable of [norm store tm]. *)
+fun every_variable store =
+  let
+    val reach = reachable store
+    val normalize = shared_norm store
+  in
+    fn test => fn tm =>
+      let val (variables, reduces) = reach tm
+      in
+        not (Option.isSome (HOLset.find (not o test) variables)) orelse
+        reduces andalso List.all test (free_vars (normalize tm))
+      end
+  end
+
 fun insert_meta store (m, metas) =
   case meta_name m of
     SOME name =>
@@ -581,18 +640,27 @@ fun insert_meta store (m, metas) =
       else metas
   | NONE => metas
 
-fun collect_metas store tm =
+fun collect_metas store variables =
   Redblackmap.listItems' (List.foldl (insert_meta store)
-    (Redblackmap.mkDict string_compare) (free_vars tm))
+    (Redblackmap.mkDict string_compare) variables)
 
 fun has_term_metas (store : store) =
   Redblackmap.numItems (#metas store) <> 0
 
 fun metas_of_normalized store tm =
-  if has_term_metas store then collect_metas store tm else []
+  if has_term_metas store then collect_metas store (free_vars tm) else []
 
 fun metas_of store tm =
-  if has_term_metas store then collect_metas store (norm store tm) else []
+  if not (has_term_metas store) then []
+  else if unbound store tm then metas_of_normalized store (norm store tm)
+  else
+    let val (variables, reduces) = reachable store tm
+    in
+      if reduces then metas_of_normalized store (norm store tm)
+      else
+        collect_metas store
+          (map (inst_types store) (HOLset.listItems variables))
+    end
 
 fun occurs_unbound store tm =
   has_term_metas store andalso
@@ -634,20 +702,19 @@ fun allowed store meta = allowance store (valOf (meta_name meta))
 
 fun respect_allows store bindings =
   let
-    val normalize = shared_norm store
+    val every_variable = every_variable store
   in
     List.all
       (fn (name, residue) =>
-        normalized_allowed store name (normalize residue))
+        every_variable (eigen_allowed store (allowance store name)) residue)
       bindings
   end
 
 fun may_be (store : store) meta eigen =
   let
-    val normalize = shared_norm store
+    val lacks_meta = every_variable store (not o same_meta meta)
     fun permits (name, residue) =
-      not (List.exists (same_meta meta)
-             (metas_of_normalized store (normalize residue))) orelse
+      lacks_meta residue orelse
       term_allowed store name eigen
   in
     admits store meta eigen andalso

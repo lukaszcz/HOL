@@ -9956,6 +9956,43 @@ val _ =
          closes_in_time (classicalLib.SLOW_BEST_TAC rules) goal
        end)
 
+(* Each unknown of the chain is bound to a term that has the next one
+   twice, so the first stands for a term exponential in their number.
+   Whether that may have the eigenvariable [z] is asked without writing
+   the term out.  Nothing proves [P z]. *)
+val _ =
+  let
+    val definitions =
+      [new_definition ("chained_def",
+         ``chained (n : num) (x : num) = T``),
+       new_definition ("doubled_def", ``doubled (x : num) (y : num) = 0n``),
+       new_definition ("shown_def", ``shown (x : num) (y : num) = T``),
+       new_definition ("shows_def", ``shows (x : num) = x``)]
+    fun rule goal =
+      clasetLib.Intro
+        (Tactical.prove (goal, Rewrite.REWRITE_TAC definitions))
+    val rules =
+      [rule ``!x. chained 0 x``,
+       rule ``!n x. chained n x ==> chained (SUC n) (doubled x x)``,
+       rule ``!x. shown (shows x) x``]
+    val length = funpow 26 numSyntax.mk_suc ``0n``
+    val goal =
+      ([], ``?x. chained ^length x /\
+                 ?u : num. !z. ?v w. shown w v /\ (z = v) /\ P z``)
+    val limit = if Systeml.ML_SYSNAME = "mosml" then 30.0 else 1.0
+    fun fails_soon tactic =
+      let val timer = Timer.startCPUTimer ()
+      in
+        not (Lib.can (test_valid (tactic rules)) goal) andalso
+        Time.< (#usr (Timer.checkCPUTimer timer), Time.fromReal limit)
+      end
+  in
+    test
+      ("a search does not write out a term that its unknowns share",
+       fn () =>
+         List.all fails_soon [classicalLib.FAST_TAC, classicalLib.BEST_TAC])
+  end
+
 (* The search of the first reading spends its normalizations.  That of the
    second makes as many as there are for it and fails, so that nothing is
    refused; the readings were run again and again after that. *)
