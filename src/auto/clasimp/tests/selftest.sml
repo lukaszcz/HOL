@@ -1926,6 +1926,68 @@ val _ =
            [other :: named, named @ [other]])
   end
 
+(* A rule may leave a larger instance of its left-hand side.  It is not
+   applied to that one without end, but as often as a conditional in it
+   asks for. *)
+val _ =
+  let
+    val definitions =
+      [new_definition ("growing_c_def", ``growing_c (k : num) = T``),
+       new_definition ("growing_f_def", ``growing_f (n : num) = 0n``),
+       new_definition ("growing_g_def", ``growing_g n = SUC n``),
+       new_definition ("growing_p_def", ``growing_p (n : num) = T``),
+       new_definition
+         ("growing_h_def", ``growing_h (k : num) (n : num) = 0n``)]
+    fun rule statement =
+      Tactical.prove
+        (statement,
+         Rewrite.REWRITE_TAC
+           (pairTheory.SND :: boolTheory.COND_ID :: definitions))
+    val c = ``growing_c e``
+    val dropped =
+      ([rule ``!n k. growing_c k ==>
+                growing_f n = SND (growing_f (growing_g n), growing_h k n)``],
+       ([c, ``(P : num -> bool) (growing_h e a)``],
+        ``(P : num -> bool) (growing_f a)``))
+    val ended =
+      ([rule ``!n k. growing_c k ==>
+                growing_f n =
+                  if growing_p n then growing_h k n
+                  else growing_f (growing_g n)``],
+       ([c, ``~growing_p a``, ``growing_p (growing_g a)``,
+         ``(P : num -> bool) (growing_h e (growing_g a))``],
+        ``(P : num -> bool) (growing_f a)``))
+    val recursion =
+      rule ``!n k. growing_c k ==>
+                   growing_f n = growing_h k (growing_f (growing_g n))``
+    val twice = ``(P : num -> bool) (growing_h e (growing_h e 0))``
+    val assumed =
+      ([recursion],
+       ([c, ``growing_f (growing_g (growing_g a)) = 0``, twice],
+        ``(P : num -> bool) (growing_f a)``))
+    val cited =
+      ([recursion, rule ``growing_f (growing_g (growing_g 1)) = 0``],
+       ([c, twice],
+        ``(P : num -> bool) (growing_f 1)``))
+    val argument =
+      ([recursion],
+       ([c, ``growing_g (growing_g a) = b``, ``growing_f b = 0``, twice],
+        ``(P : num -> bool) (growing_f a)``))
+    val tactics =
+      [clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()),
+       clasimpLib.CLARSIMP_TAC, clasimpLib.AUTO_TAC, clasimpLib.FORCE_TAC,
+       clasimpLib.FASTFORCE_TAC]
+    fun closed (rules, goal) =
+      List.all (fn tactic => valid_closes (tactic rules) goal) tactics
+  in
+    check ("a rule is not applied to its own growing results without end",
+           fn () => closed dropped);
+    check ("a rule follows a growing recursion that a conditional ends",
+           fn () => closed ended);
+    check ("a rule follows a growing recursion that another rewrite ends",
+           fn () => List.all closed [assumed, cited, argument])
+  end
+
 (* Cited with a bound, such a rule closes the equation it states. *)
 val _ =
   check

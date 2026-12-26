@@ -407,6 +407,20 @@ fun contextual_witness charge =
    term already, and in full only if that leaves a goal and cut one (see
    without_growth). *)
 
+(* [bigger] applies the operator of [smaller] to arguments that hold
+   the arguments of [smaller], each in its place. *)
+fun holds_arguments smaller bigger =
+  let
+    val (operator, arguments) = strip_comb smaller
+    val (operator', arguments') = strip_comb bigger
+  in
+    (same_const operator operator' orelse aconv operator operator') andalso
+    Term.term_size smaller < Term.term_size bigger andalso
+    ListPair.allEq (fn (argument, argument') =>
+                      Term.free_in argument argument')
+      (arguments, arguments')
+  end
+
 (* [larger smaller bigger] on some earlier entry of [pending], latest
    first, for [term] and already for one of the entries. *)
 fun grows_again larger pending term =
@@ -534,6 +548,10 @@ datatype circumstance =
   | Asked_at of int
   | Chain_cut
   | Bound_kept
+(* Whether a rewrite's right-hand side holds an instance of its left:
+   not, only under a conditional, a case or a connective, which may do
+   away with it, or outright. *)
+datatype regrowth = Never | Guarded | Outright
 local
   val trials : term list ThreadLocal.t = ThreadLocal.new ()
   val rewriting : term list ThreadLocal.t = ThreadLocal.new ()
@@ -604,19 +622,6 @@ local
   val read_at_constant =
     #1 (strip_comb (boolSyntax.lhs
           (Thm.concl (Drule.SPEC_ALL read_at_definition))))
-  (* [bigger] applies the operator of [smaller] to arguments that hold
-     the arguments of [smaller], each in its place. *)
-  fun holds_arguments smaller bigger =
-    let
-      val (operator, arguments) = strip_comb smaller
-      val (operator', arguments') = strip_comb bigger
-    in
-      (same_const operator operator' orelse aconv operator operator') andalso
-      Term.term_size smaller < Term.term_size bigger andalso
-      ListPair.allEq (fn (argument, argument') =>
-                        Term.free_in argument argument')
-        (arguments, arguments')
-    end
   fun cutting_growth () = on_trial () orelse current_growth () = Cut
   (* Whether to refuse a term that grows again. *)
   fun growth_is_cut () =
@@ -729,6 +734,25 @@ in
 
   fun is_on_trial side =
     (meet (Side side); boolSyntax.tmem side (current trials))
+
+  (* Whether not to follow a rule from [side] to [term], a larger instance
+     of its left-hand side that it has made.  Where a conditional or the
+     like may end the growth, or another rewrite, it is followed until the
+     call's work budget is spent. *)
+  fun grows_for_ever _ Never _ = false
+    | grows_for_ever may_be_ended Outright (side, term) =
+        not (may_be_ended side term) orelse cuts_growth ()
+    | grows_for_ever _ Guarded _ = cuts_growth ()
+  and cuts_growth () = growth_is_cut () andalso (meet Chain_cut; true)
+
+  (* Whether a term is such an instance of a side on trial. *)
+  fun regrows_on_trial may_be_ended regrowth term =
+    regrowth <> Never andalso
+    case List.find (fn side => holds_arguments side term) (current trials) of
+        NONE => false
+      | SOME side =>
+          grows_for_ever may_be_ended regrowth (side, term) andalso
+          (meet (Side side); true)
 
   fun trying side f = within trials (side :: current trials) f
 
@@ -4297,7 +4321,8 @@ fun marker_skip theorem =
    theorem they are, or else with the simplifier's solver. *)
 type witnessed_rule =
   {theorem : thm, conditions : term list, left : term,
-   witnessed : term list, open_types : hol_type list, fact : bool}
+   witnessed : term list, open_types : hol_type list, regrowth : regrowth,
+   fact : bool}
 
 (* The statement's shape decides before any inference is spent: a
    right-hand side with a variable the left-hand side lacks. *)
@@ -4322,7 +4347,38 @@ fun may_be_witnessed theorem =
           end
   end
 
-(* The rewrite and its eq_True variant, or nothing. *)
+(* How a term holds an [instance]. *)
+fun regrowth_in instance =
+  let
+    fun both (Outright, _) = Outright
+      | both (_, Outright) = Outright
+      | both (Never, Never) = Never
+      | both _ = Guarded
+    fun guarded Outright = Guarded
+      | guarded found = found
+    fun within term =
+      if instance term then Outright
+      else if boolSyntax.is_conj term orelse boolSyntax.is_disj term orelse
+              boolSyntax.is_imp_only term
+      then guarded (parts term)
+      else
+        case Lib.total TypeBase.dest_case term of
+            SOME (_, scrutinee, branches) =>
+              List.foldl
+                (fn ((_, branch), found) =>
+                   both (guarded (within branch), found))
+                (within scrutinee) branches
+          | NONE => parts term
+    and parts term =
+      if is_comb term then both (within (rator term), within (rand term))
+      else if is_abs term then within (#2 (dest_abs term))
+      else Never
+  in within end
+
+(* The rewrite and its eq_True variant, or nothing.  If the conditions
+   say nothing of the left-hand side, the rewrite holds for every
+   instance of that side once the context names the rest, those that its
+   own right-hand side makes among them: that is its [regrowth]. *)
 fun witnessed_rules theorem : witnessed_rule list =
   if not (may_be_witnessed theorem) then [] else
   let
@@ -4374,7 +4430,8 @@ fun witnessed_rules theorem : witnessed_rule list =
             {theorem = theorem, conditions = conditions,
              left = Thm.concl theorem,
              witnessed = open_in [Thm.concl theorem],
-             open_types = open_types (Thm.concl theorem), fact = true}
+             open_types = open_types (Thm.concl theorem),
+             regrowth = Never, fact = true}
           val bound = Term.FVL [left] Term.empty_tmset
           val in_right =
             List.filter
@@ -4390,6 +4447,18 @@ fun witnessed_rules theorem : witnessed_rule list =
           else
             [{theorem = renamed, conditions = conditions, left = left,
               witnessed = open_in [left], open_types = open_types left,
+              regrowth =
+                if HOLset.isEmpty
+                     (HOLset.intersection
+                        (HOLset.difference (bound, fixed),
+                         Term.FVL conditions Term.empty_tmset))
+                then
+                  regrowth_in
+                    (Lib.can
+                       (Term.match_terml (types_of (Thm.hyp theorem)) fixed
+                          left))
+                    right
+                else Never,
               fact = false},
              fact renamed, fact (Thm.SYM renamed)]
         end
@@ -4732,9 +4801,15 @@ val no_witnessed_rule = ERR "witnessed_reducer" "no rule"
    right-hand side is simplified at once, and the rewrite is made, with
    that result, only where the left-hand side is not in it.  Meanwhile
    the left-hand side is on trial, and is not rewritten again: that would
-   only try all its rules once more.  The variables in [unnamed] may
-   stand for anything, so the result must not have them. *)
-fun settled simplify (theorem, unnamed) =
+   only try all its rules once more.  The rule may leave a larger
+   instance of that side, and would leave a larger one still of that:
+   with [QUOTIENT R abs rep] in the context, [INL a] becomes
+   [INL (abs (rep a))].  Such an instance counts as the left-hand side
+   itself where the rule grows without end (see [grows_for_ever]).  The
+   variables in [unnamed] may stand for anything, so the result must not
+   have them. *)
+fun settled may_be_ended simplify (rule : witnessed_rule)
+      (theorem, unnamed) =
   let
     val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
     val result =
@@ -4742,8 +4817,14 @@ fun settled simplify (theorem, unnamed) =
       handle HOL_ERR _ => theorem
            | Conv.UNCHANGED => theorem
   in
-    if Term.free_in left (boolSyntax.rhs (Thm.concl result)) then
-      raise ERR "settled" "the rewrite is undone"
+    if Term.free_in left (boolSyntax.rhs (Thm.concl result)) orelse
+       #regrowth rule <> Never andalso
+       (case Lib.total (find_term (holds_arguments left))
+               (boolSyntax.rhs (Thm.concl result)) of
+            NONE => false
+          | SOME larger =>
+              grows_for_ever may_be_ended (#regrowth rule) (left, larger))
+    then raise ERR "settled" "the rewrite is undone"
     else if free_in_any unnamed (Thm.concl result) then
       raise ERR "settled" "a variable is left without a name"
     else result
@@ -4815,9 +4896,180 @@ fun remembered_rewrites () =
             end
   end
 
-(* The context is split into conjuncts only where a rule applies. *)
-fun witnessed_reducer (rules : witnessed_rule list) =
+(* The term that a rewrite with this statement rewrites. *)
+fun rewritten_term statement =
   let
+    val (_, body) =
+      boolSyntax.strip_imp_only (#2 (boolSyntax.strip_forall statement))
+  in
+    case Lib.total boolSyntax.dest_eq body of
+        SOME (left, _) => left
+      | NONE =>
+          Option.getOpt (Lib.total boolSyntax.dest_neg body, body)
+  end
+
+(* Terms that rewrites apply to, with the variables a theorem leaves
+   schematic. *)
+type rewritten_terms = (term * term HOLset.set) clasetNet.net
+
+fun add_rewritten theorem (term, terms : rewritten_terms) : rewritten_terms =
+  let
+    val schematic =
+      HOLset.difference
+        (Term.FVL [term] Term.empty_tmset,
+         Term.FVL (Thm.hyp theorem) Term.empty_tmset)
+  in
+    clasetNet.insert ({pat = term, patvars = schematic}, (term, schematic))
+      terms
+  end
+
+val rewritten_terms_of_sources =
+  memoized_source_fold
+    (fn (theorem, terms) =>
+       List.foldl (add_rewritten theorem) terms
+         (map rewritten_term
+            (boolSyntax.strip_conj
+               (#2 (boolSyntax.strip_forall (Thm.concl theorem))))))
+    clasetNet.empty
+
+(* A context's equation may be used from right to left. *)
+fun add_context_theorem (theorem, terms) =
+  let
+    val left = rewritten_term (Thm.concl theorem)
+    val statement =
+      #2 (boolSyntax.strip_imp_only
+            (#2 (boolSyntax.strip_forall (Thm.concl theorem))))
+  in
+    List.foldl (add_rewritten theorem) terms
+      (left ::
+       (case Lib.total boolSyntax.rhs statement of
+            SOME right => [right]
+          | NONE => []))
+  end
+
+(* The steps by which a [rule] may have led from [side] to [term], a
+   larger instance of its left-hand side, each as the two terms it goes
+   between and the variables that stand for anything in them: what [term]
+   has beyond [side], since arguments are simplified on the way, and what
+   the rule itself states. *)
+fun growing_steps (rule : witnessed_rule) (side, term) =
+  let
+    val (operator, arguments) = boolSyntax.strip_comb side
+    val variables = map (Term.genvar o type_of) arguments
+    fun grown (larger, (argument, v)) = Term.subst [argument |-> v] larger
+    val added =
+      {variables = variables,
+       from = Term.list_mk_comb (operator, variables),
+       to =
+         Term.list_mk_comb
+           (operator,
+            ListPair.map grown
+              (#2 (boolSyntax.strip_comb term),
+               ListPair.zip (arguments, variables)))}
+    val (left, right) = boolSyntax.dest_eq (Thm.concl (#theorem rule))
+    fun stated instance =
+      let
+        val (names, types) = Term.match_term instance term
+        val left = Term.inst types left
+        val variables = Term.free_vars left
+        val witnesses =
+          List.filter
+            (fn {redex, ...} => not (boolSyntax.tmem redex variables)) names
+      in
+        {variables = variables, from = left,
+         to = Term.subst witnesses (Term.inst types instance)}
+      end
+  in
+    added ::
+    List.mapPartial (Lib.total stated)
+      (find_terms (Lib.can (Term.match_term left)) right)
+  end
+
+(* Whether another rewrite may end the growth of a [rule] that has led from
+   [side] to [term].  Such a rewrite applies to what a step leaves for some
+   terms in the place of its variables, but not for all: a rewrite that
+   always applies has not ended the growth so far.  Unification finds the
+   terms from which one more step comes to where it applies, from them
+   the terms from which two do, and so on, until [term] is one or there
+   are none left.  A step takes from a pattern what it adds to a term, so
+   this ends where a pattern comes back, or only grows by variables that it
+   has twice. *)
+fun may_be_ended (terms : rewritten_terms) rule side term =
+  let
+    val in_term = Term.FVL [term] Term.empty_tmset
+    fun unknown v = Term.is_genvar v andalso not (HOLset.member (in_term, v))
+    val fixed = List.filter (not o unknown) o free_varsl
+    fun is_instance pattern instance =
+      Lib.can
+        (Term.match_terml (Term.type_vars_in_term pattern)
+           (HOLset.fromList Term.compare (fixed [pattern])) pattern)
+        instance
+    fun unify left right =
+      Lib.total
+        (Unify.simp_unify_terms (fixed [left, right]) left) right
+    fun fresh variables =
+      Term.subst (map (fn v => v |-> Term.genvar (type_of v)) variables)
+    fun ended_by {variables, from, to} =
+      let
+        (* The terms that a step leads from to instances of [pattern], as
+           [part] of its result. *)
+        fun led_from part pattern =
+          let val renamed = fresh variables
+          in
+            Option.map (fn env => Term.subst env (renamed from))
+              (unify (renamed part) pattern)
+          end
+        fun reached earlier pattern =
+          is_instance pattern term orelse
+          not (List.exists (fn other => is_instance other pattern) earlier)
+          andalso
+          case led_from to pattern of
+              NONE => false
+            | SOME previous =>
+                (Term.term_size previous < Term.term_size pattern orelse
+                 Term.term_size previous <= Term.term_size term) andalso
+                reached (pattern :: earlier) previous
+        fun ends part (rewritten, schematic) =
+          let
+            fun head term = #1 (boolSyntax.strip_comb term)
+            val instantiate =
+              Term.inst
+                (Type.match_type (type_of (head rewritten))
+                   (type_of (head part)))
+            val pattern =
+              fresh (map instantiate (HOLset.listItems schematic))
+                (instantiate rewritten)
+          in
+            not (is_instance pattern part) andalso
+            case led_from part pattern of
+                NONE => false
+              | SOME previous => reached [] previous
+          end
+          handle HOL_ERR _ => false
+        val schematic = HOLset.fromList Term.compare variables
+        fun in_part part =
+          not (is_var part) andalso free_in_any variables part andalso
+          (List.exists (ends part)
+             (clasetNet.unify {q = part, qvars = schematic} terms) orelse
+           (if is_comb part then
+              in_part (rator part) orelse in_part (rand part)
+            else in_part (#2 (dest_abs part))))
+      in
+        in_part to
+      end
+  in
+    List.exists ended_by (growing_steps rule (side, term))
+  end
+
+(* The context is split into conjuncts only where a rule applies. *)
+fun witnessed_reducer ss (rules : witnessed_rule list) =
+  let
+    val rewritten =
+      Susp.delay (fn () =>
+        List.foldl (fn (rule, terms) =>
+                      add_rewritten (#theorem rule) (#left rule, terms))
+          (rewritten_terms_of_sources (#1 (simpLib.rewrite_sources ss [])))
+          rules)
     val net =
       List.foldl
         (fn (rule, net) =>
@@ -4848,8 +5100,18 @@ fun witnessed_reducer (rules : witnessed_rule list) =
                  let
                    val tried = is_on_trial term
                    val theorems = context_conjuncts given
+                   val others =
+                     Susp.delay (fn () =>
+                       List.foldl add_context_theorem (Susp.force rewritten)
+                         theorems)
+                   fun may_end rule side term =
+                     may_be_ended (Susp.force others) rule side term
                    fun attempt (rule : witnessed_rule) =
-                     if tried andalso not (#fact rule) then NONE
+                     if not (#fact rule) andalso
+                        (tried orelse
+                         regrows_on_trial (may_end rule) (#regrowth rule)
+                           term)
+                     then NONE
                      else
                        let
                          val rewrite =
@@ -4860,7 +5122,9 @@ fun witnessed_reducer (rules : witnessed_rule list) =
                        in
                          SOME (if #fact rule then
                                  Drule.EQT_INTRO (fst rewrite)
-                               else settled (conv stack) rewrite)
+                               else
+                                 settled (may_end rule) (conv stack) rule
+                                   rewrite)
                        end
                        handle HOL_ERR _ => NONE
                  in
@@ -4877,7 +5141,8 @@ fun with_witnessed_rewrites ss [] = ss
   | with_witnessed_rewrites ss rules =
       simpLib.++
         (ss, simpLib.named_merge_ss "WITNESSED"
-               [simpLib.dproc_ss (witnessed_reducer rules), off_trial_ss])
+               [simpLib.dproc_ss (witnessed_reducer ss rules),
+                off_trial_ss])
 
 fun is_bounded theorem =
   case BoundedRewrites.dest_tagged_rewrite theorem of
@@ -6559,16 +6824,6 @@ val membership_heads_of_sources =
     fun body term =
       if boolSyntax.is_forall term then #2 (boolSyntax.strip_forall term)
       else term
-    fun subject term =
-      let
-        val (_, statement) = boolSyntax.strip_imp_only (body term)
-      in
-        case Lib.total boolSyntax.dest_eq statement of
-            SOME (left, _) => left
-          | NONE =>
-              Option.getOpt (Lib.total boolSyntax.dest_neg statement,
-                             statement)
-      end
     fun head_of term =
       let
         val (_, set) = pred_setSyntax.dest_in term
@@ -6582,7 +6837,7 @@ val membership_heads_of_sources =
           SOME {Thy, Name, ...} => Binaryset.add (heads, (Thy, Name))
         | NONE => heads
     fun record_reading (term, heads) =
-      record (subject term, heads) handle HOL_ERR _ => heads
+      record (rewritten_term term, heads) handle HOL_ERR _ => heads
     fun readings term =
       boolSyntax.strip_conj (body term) handle HOL_ERR _ => [term]
     fun scan (theorem, heads) =

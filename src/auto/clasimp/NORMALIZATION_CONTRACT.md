@@ -69,7 +69,13 @@ described in `../RESOURCE_BUDGETS.md`.
   right-hand side is simplified at once, and the
   rewrite is not made where the left-hand side comes back in the result,
   as it would be made again without end, nor where a variable that the
-  conditions say nothing of is left in it.  Meanwhile the left-hand side is
+  conditions say nothing of is left in it.  If the conditions say
+  nothing of the left-hand side, a larger instance of that side counts
+  as the side itself: the rule would make a larger one still of it.
+  Where something may end this, it does so once the call's work budget
+  is spent: a conditional, a case or a connective that the rule has the
+  instance under, or another rewrite that applies to a term the rule may
+  still come to (`may_be_ended`).  Meanwhile the left-hand side is
   on trial and is not rewritten, and a cited rewrite with a bound on its
   uses waits until nothing is on trial.  What the rules make of a term is kept
   for the same context and side conditions, and serves again wherever the
