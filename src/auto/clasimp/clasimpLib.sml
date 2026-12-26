@@ -3198,42 +3198,21 @@ fun literal_type tm =
    the order axioms among its context theorems give, and from the facts
    the top-level conjuncts of the others state.  A theorem with an
    order axiom can give a context for any relation, as can one whose
-   relation is loose: each of those reaches every term.  An equation or
-   its negation joins the chains of every relation on its type, and so
-   reaches the literals of that type, where the procedure has an order to
-   decide them in; a relation inside it can be the one that literals of
-   the type it relates are decided in.  A fact [R a b] reaches the
-   literals of the contexts it can be a fact of -- [R] itself, its
-   strict part, its reflexive closure, the strict part of that, and the
-   relation a strict or reflexive spelling is of -- and the equations of
-   [R]'s domain, which antisymmetry decides.
+   relation is loose: each of those reaches every term.  Any other fact
+   counts only where the procedure has an order to decide a literal in.
+   There an equation or its negation joins the chains of every relation on
+   its type, and [R a b] those of [R], of its strict part and of its
+   reflexive closure, and antisymmetry decides equations by it.  So a fact
+   reaches the literals of the type it relates; a relation inside it can
+   be the one that literals of the type that one relates are decided in.
    A conjunct that is no binary application states no fact.  The
    procedure leaves linarith's relations to it (see add_ambient_order),
    so a conjunct naming orders only of those is not read at all. *)
 local
-  val strord = prim_mk_const {Thy = "relation", Name = "STRORD"}
-  val reflexive_closure = prim_mk_const {Thy = "relation", Name = "RC"}
   val every = Matching ([], mk_var ("x", bool))
-  val mk_icomb = boolSyntax.mk_icomb
   fun binary atom =
     let val (operator, right) = dest_comb atom
     in (rator operator, rand operator, right) end
-  fun spelt_of relation =
-    relation ::
-    (case Lib.total dest_comb relation of
-         SOME (wrapper, inner) =>
-           if same_const wrapper strord orelse
-              same_const wrapper reflexive_closure
-           then spelt_of inner
-           else []
-       | NONE => [])
-  fun spellings relation =
-    relation ::
-    List.mapPartial
-      (fn wrap => Lib.total wrap relation)
-      [fn r => mk_icomb (strord, r),
-       fn r => mk_icomb (reflexive_closure, r),
-       fn r => mk_icomb (strord, mk_icomb (reflexive_closure, r))]
   fun fact_reads theorem =
     let
       val fixed = free_varsl (hyp theorem)
@@ -3245,30 +3224,16 @@ local
         case Lib.total binary atom of
             NONE => SOME []
           | SOME (relation, left, right) =>
-              if is_const relation andalso
-                 same_const relation boolSyntax.equality
-              then SOME (map Literals
-                     (type_of left ::
-                      List.mapPartial literal_type
-                        (find_terms (null o type_vars_in_term) atom)))
-              else if not (is_const relation) andalso loose relation
+              if not (is_const relation) andalso loose relation
               then NONE
               else if type_of left <> type_of right then
                 if null (type_vars_in_term relation) then SOME []
                 else NONE
               else
-                let
-                  val domain = type_of left
-                  val x = genvar domain
-                  val y = genvar domain
-                  val relations =
-                    List.concat (map spellings (spelt_of relation))
-                in
-                  SOME
-                    (map (fn key => Matching (fixed, key))
-                       (boolSyntax.mk_eq (x, y) ::
-                        map (fn r => list_mk_comb (r, [x, y])) relations))
-                end
+                SOME (map Literals
+                  (type_of left ::
+                   List.mapPartial literal_type
+                     (find_terms (null o type_vars_in_term) atom)))
       fun conjunct_keys term =
         if boolSyntax.is_conj term then
           case conjunct_keys (rand (rator term)) of
@@ -3759,11 +3724,12 @@ type rule_exemptions =
   {view : clasetRules.spine_exemption,stored : clasetRules.spine_exemption}
 
 (* A claset rule's view in a table's simpset, NONE if it has none there,
-   with the work of the conversion.  The footprints of the views are in
+   with the work of the conversion and the number of simpsets without some
+   rewrites that were built for it.  The footprints of the views are in
    [dependencies], under their numbers. *)
 type kept_transport =
   {number : int,theorem : thm,exemptions : rule_exemptions,
-   view : thm option,spent : searchBudget.usage}
+   view : thm option,spent : searchBudget.usage,round : int}
 type transport_table =
   {data : arithmetic_data,count : int,
    views : kept_transport list Termtab.table,
@@ -4111,13 +4077,17 @@ fun same_arithmetic (left : arithmetic_data) (right : arithmetic_data) =
    of: those the rewrites apply to and those that the procedures with these
    [reads] answer anew.  NONE when that may be any
    term: a procedure declares no reads, or a rewrite may be a fact to the
-   linear-arithmetic procedure, which [reads] leave out and which takes no
-   statement over free variables from the context without hypotheses. *)
+   linear-arithmetic procedure, which [reads] leave out and which takes from
+   the context no statement without a relation it reads, and none over free
+   variables without hypotheses. *)
 fun rewrites_reach NONE _ = NONE
   | rewrites_reach (SOME (reads : context_reads)) theorems =
       let
         fun fact theorem =
-          not (null (hyp theorem)) orelse null (free_vars (concl theorem))
+          (not (null (hyp theorem)) orelse
+           null (free_vars (concl theorem))) andalso
+          Lib.can (HolKernel.find_term linarithDecomp.is_relevant)
+            (concl theorem)
         val rewrites = map Drule.SPEC_ALL theorems
       in
         if List.exists fact rewrites then NONE
@@ -4156,13 +4126,13 @@ fun kept_transports _ _ NONE = {find=fn _ => NONE,keep=NONE}
                     not (HOLset.member (reached,#number kept)))
                   (Termtab.lookup_list (#views start) (concl theorem))
         val table = ref start
-        fun keep footprint (theorem,exemptions) (view,spent) =
+        fun keep footprint (theorem,exemptions) (view,spent,round) =
           if touched footprint then ()
           else
             let
               val {data,count,views,dependencies} = !table
               val kept = {number=count,theorem=theorem,exemptions=exemptions,
-                          view=view,spent=spent}
+                          view=view,spent=spent,round=round}
               val next = {data=data,count=count+1,
                           views=Termtab.cons_list (concl theorem,kept) views,
                           dependencies=
@@ -9204,9 +9174,11 @@ val rebuild_allowance_steps = 50000
    simpsets too.  Nothing is kept from it, as a call that left out views
    for want of units would fail where it has to raise LimitReached.
 
-   The views of the rules that leave nothing out are kept with the LHS
-   views, and a call that finds one is charged for the conversion, so that
-   what it can do does not depend on the calls before it. *)
+   The views are kept with the LHS views.  What a rule leaves out follows
+   from its statement, so a call that finds its view needs no simpset
+   without that.  It is charged for the conversion, and for as many
+   simpsets as were built for it, so that what it can do does not depend on
+   the calls before it. *)
 fun transport_claset_rules _ _ _ _ [] _ _ = NONE
   | transport_claset_rules own_budget budget viewed state rules cs ctxt =
   let
@@ -9238,46 +9210,43 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
     val no_entries = HOLset.empty Int.compare
     fun disjoint (left, right) =
       HOLset.isEmpty (HOLset.intersection (left, right))
-    fun rule_body theorem =
-      boolSyntax.strip_imp_only (concl (Drule.SPEC_ALL theorem))
-    fun equation theorem = boolSyntax.dest_eq (#2 (rule_body theorem))
-    (* The same raw fragment entries the history filter reads, indexed
-       once for all the rules by statement and by the two directions of
-       their equations, each by its position in the fragments. *)
+    fun rule_body statement =
+      boolSyntax.strip_imp_only (#2 (boolSyntax.strip_forall statement))
+    (* The raw fragment entries that the history filter reads, each at its
+       position in the fragments, with the statement and the sides of an
+       equation. *)
     val entries = Vector.fromList (simpset_rewrite_readers ss)
-    val (statements, directions) =
-      let
-        fun cons key entry table =
-          Redblackmap.insert
-            (table, key,
-             entry :: Option.getOpt (Redblackmap.peek (table, key), []))
-        fun add (position, (_, rewrite, _), (statements, directions)) =
-          (cons (concl rewrite) position statements,
-           case Lib.total equation rewrite of
-               SOME (left, right) =>
-                 cons (left, right) position
-                   (cons (right, left) position directions)
-             | NONE => directions)
-      in
-        Vector.foldli add
-          (Redblackmap.mkDict Term.compare,
-           Redblackmap.mkDict (Lib.pair_compare (Term.compare, Term.compare)))
-          entries
-      end
+    val stated = Susp.delay (fn () =>
+      Vector.foldri
+        (fn (position, (_, rewrite, _), found) =>
+           let val statement = concl rewrite
+           in
+             (position, statement,
+              Lib.total boolSyntax.dest_eq (#2 (rule_body statement)))
+             :: found
+           end)
+        [] entries)
     (* The rewrites a rule leaves out of the simpset it is transported
        in: its own statement, and an equation of which the rule is one
        direction. *)
     fun excluded_by theorem =
       let
-        val (premises, result) = rule_body theorem
-        fun found table key =
-          Option.getOpt (Redblackmap.peek (table, key), [])
-      in
-        List.foldl (fn (premise, excluded) =>
-            HOLset.addList (excluded, found directions (result, premise)))
-          (HOLset.addList (no_entries, found statements (concl theorem)))
-          premises
-      end
+        val statement = concl theorem
+        val (premises, result) = rule_body statement
+        fun is_direction (left, right) =
+          let
+            fun from (premise, conclusion) =
+              aconv conclusion result andalso
+              List.exists (aconv premise) premises
+          in from (left, right) orelse from (right, left) end
+        fun left_out ((position, stated, equation), excluded) =
+          if aconv stated statement orelse
+             (case equation of
+                  SOME sides => is_direction sides
+                | NONE => false)
+          then HOLset.add (excluded, position)
+          else excluded
+      in List.foldl left_out no_entries (Susp.force stated) end
     fun affords_rebuild () =
       Option.getOpt (Option.map (fn units => units > 0) (spare ()), true)
       andalso
@@ -9285,6 +9254,14 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
           (rebuild_steps_per_rewrite * Vector.length entries);
         true)
        handle searchBudget.LimitReached _ => false)
+    (* Whether the call affords the simpsets of the first [n] rounds. *)
+    val charged_rounds = ref 0
+    fun affords_rounds n =
+      !charged_rounds >= n orelse
+      affords_rebuild () andalso
+      (charged_rounds := !charged_rounds + 1; affords_rounds n)
+    fun spares steps =
+      Option.getOpt (Option.map (fn units => steps <= units) (spare ()), true)
     fun renew_allowance () =
       case spare () of
           NONE => #renew allowance ()
@@ -9297,20 +9274,96 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
         fun keep (_, rewrite) =
           not (List.exists (Lib.curry Portable.pointer_eq rewrite) rewrites)
       in simpLib.filter_rewrites_preserving_controls keep ss end)
+    val {find, keep} = bound_transports viewed state ctxt
     fun candidate (index, source) =
       (searchBudget.charge budget searchBudget.Candidate;
-       let val theorem = clasetLib.transport_rule_theorem source
+       let
+         val theorem = clasetLib.transport_rule_theorem source
+         val kept = find (theorem, rule_exemptions source)
        in
-         SOME {index = index, source = source, theorem = theorem,
-               excluded = excluded_by theorem, needed = no_entries}
+         SOME ({index = index, source = source, theorem = theorem,
+                excluded =
+                  if Option.isSome kept then no_entries
+                  else excluded_by theorem,
+                needed = no_entries}, kept)
        end
        handle HOL_ERR _ => NONE)
-    val candidates : transported_rule list =
+    val candidates : (transported_rule * kept_transport option) list =
       List.mapPartial candidate
         (ListPair.zip (List.tabulate (length rules, fn i => i), rules))
     val (ordinary, others) =
-      List.partition (fn {excluded, ...} => HOLset.isEmpty excluded)
+      List.partition
+        (fn (_, SOME {round, ...}) => round = 0
+          | ({excluded, ...}, NONE) => HOLset.isEmpty excluded)
         candidates
+    fun viewed_rule ({index, source, theorem, ...} : transported_rule) view =
+      (index, (source, theorem, view))
+    fun with_exclusions ({index, source, theorem, ...} : transported_rule) =
+      {index = index, source = source, theorem = theorem,
+       excluded = excluded_by theorem, needed = no_entries}
+    fun use_kept (rule, {view, spent, ...} : kept_transport) =
+      (charge_usage budget spent; viewed_rule rule view)
+    fun derived normalize (theorem, exemptions : rule_exemptions) =
+      let
+        val derived =
+          Conv.CONV_RULE
+            (finish_rule_normal_form policy
+               (curry_premises_except (#view exemptions)) normalize)
+            theorem
+      in
+        if aconv (concl derived) boolSyntax.T orelse
+           restates (#stored exemptions) theorem derived
+        then NONE
+        else SOME derived
+      end
+      handle HOL_ERR _ => NONE
+           | Conv.UNCHANGED => NONE
+           | e => if #exhausted allowance e then NONE else raise e
+    val offered = ref empty_tmset
+    fun offer term = offered := HOLset.add (!offered, term)
+    (* The view of a rule, and how to keep it for later calls. *)
+    fun converted normalize rule =
+      let
+        val before_it = searchBudget.usage budget
+        val _ = offered := empty_tmset
+        val (view, anywhere) =
+          answer_anywhere (fn () => derived normalize rule)
+        fun store round =
+          case keep of
+              SOME keep =>
+                if anywhere then
+                  keep (HOLset.listItems (!offered)) rule
+                    (view,
+                     usage_between before_it (searchBudget.usage budget),
+                     round)
+                else ()
+            | NONE => ()
+      in (view, store) end
+    val normalize_ordinary = Susp.delay (fn () =>
+      let
+        val prepare =
+          if Option.isSome keep then
+            simpLib.prepare_child_first_observed offer
+          else simpLib.prepare_child_first
+      in #normalize (prepare policy ss) [] end)
+    fun ordinary_view (rule, SOME kept) = use_kept (rule, kept)
+      | ordinary_view (rule as {source, theorem, ...}, NONE) =
+          let
+            val _ = #renew allowance ()
+            val (view, store) =
+              converted (Susp.force normalize_ordinary)
+                (theorem, rule_exemptions source)
+          in store 0; viewed_rule rule view end
+    (* A kept view that took more than the call can spare is left to the
+       rounds, whose allowance ends its conversion. *)
+    fun use_spared ((rule, SOME (kept : kept_transport)), (views, others)) =
+          if spares (#normalization (#spent kept)) andalso
+             affords_rounds (#round kept)
+          then (use_kept (rule, kept) :: views, others)
+          else (views, with_exclusions rule :: others)
+      | use_spared ((rule, NONE), (views, others)) = (views, rule :: others)
+    val (views, others) =
+      List.foldr use_spared (map ordinary_view ordinary, []) others
     val left_out =
       List.foldl (fn ({excluded, ...} : transported_rule, all) =>
           HOLset.union (all, excluded)) no_entries others
@@ -9328,58 +9381,6 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
              HOLset.equal (excluded, left_out)) others
       then others
       else map (stated_needs (stated_effects ss (entries_at left_out))) others
-    fun derived normalize (theorem, exemptions : rule_exemptions) =
-      let
-        val derived =
-          Conv.CONV_RULE
-            (finish_rule_normal_form policy
-               (curry_premises_except (#view exemptions)) normalize)
-            theorem
-      in
-        if aconv (concl derived) boolSyntax.T orelse
-           restates (#stored exemptions) theorem derived
-        then NONE
-        else SOME derived
-      end
-      handle HOL_ERR _ => NONE
-           | Conv.UNCHANGED => NONE
-           | e => if #exhausted allowance e then NONE else raise e
-    val {find, keep} = bound_transports viewed state ctxt
-    val offered = ref empty_tmset
-    val normalize_ordinary = Susp.delay (fn () =>
-      let
-        val prepare =
-          if Option.isSome keep then
-            simpLib.prepare_child_first_observed
-              (fn term => offered := HOLset.add (!offered, term))
-          else simpLib.prepare_child_first
-      in #normalize (prepare policy ss) [] end)
-    fun convert_ordinary rule =
-      let
-        val before_it = searchBudget.usage budget
-        val _ = offered := empty_tmset
-        val _ = #renew allowance ()
-        val (view, anywhere) =
-          answer_anywhere (fn () =>
-            derived (Susp.force normalize_ordinary) rule)
-      in
-        case keep of
-            SOME keep =>
-              if anywhere then
-                keep (HOLset.listItems (!offered)) rule
-                  (view, usage_between before_it (searchBudget.usage budget))
-              else ()
-          | NONE => ();
-        view
-      end
-    fun ordinary_view ({index, source, theorem, ...} : transported_rule) =
-      let
-        val rule = (theorem, rule_exemptions source)
-        val view =
-          case find rule of
-              SOME {view, spent, ...} => (charge_usage budget spent; view)
-            | NONE => convert_ordinary rule
-      in (index, (source, theorem, view)) end
     (* The first rule always joins, so a round settles one at least. *)
     fun join (rule as {excluded, needed, ...} : transported_rule,
               (joined, out, kept, others)) =
@@ -9387,8 +9388,8 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
         (rule :: joined, HOLset.union (out, excluded),
          HOLset.union (kept, needed), others)
       else (joined, out, kept, rule :: others)
-    fun rounds [] views = views
-      | rounds rules views =
+    fun rounds _ [] views = views
+      | rounds round rules views =
           let
             val (joined, out, _, others) =
               List.foldl join ([], no_entries, no_entries, []) rules
@@ -9396,18 +9397,24 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
               rewrite_effects ss (reduced out) (entries_at out))
             val reached = ref no_entries
             fun observe term =
-              reached := HOLset.addList (!reached, Susp.force effects term)
+              (offer term;
+               reached := HOLset.addList (!reached, Susp.force effects term))
             fun normalizer prepare =
               Susp.delay (fn () =>
                 #normalize (prepare policy (reduced out)) [])
-            val exact = normalizer simpLib.prepare_child_first
+            val exact =
+              normalizer
+                (if Option.isSome keep then
+                   simpLib.prepare_child_first_observed offer
+                 else simpLib.prepare_child_first)
             val observed =
               normalizer (simpLib.prepare_child_first_observed observe)
-            fun convert ({index, source, theorem, excluded, needed}
+            fun convert (rule as {index, source, theorem, excluded, needed}
                            : transported_rule, (views, others)) =
               let
                 val take_back = searchBudget.checkpoint budget
                 val _ = reached := no_entries
+                val whole = spares view_allowance_steps
                 val _ = renew_allowance ()
                 fun all_needed () =
                   HOLset.union
@@ -9417,14 +9424,14 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
                   Susp.force
                     (if HOLset.isSubset (out, excluded) then exact
                      else observed)
-                val view =
-                  derived normalize
-                    (theorem, rule_exemptions source)
+                val (view, store) =
+                  converted normalize (theorem, rule_exemptions source)
                   handle e as searchBudget.LimitReached _ =>
-                    if settled () then raise e else NONE
+                    if settled () then raise e else (NONE, fn _ => ())
               in
                 if settled () then
-                  ((index, (source, theorem, view)) :: views, others)
+                  (if whole then store round else ();
+                   (viewed_rule rule view :: views, others))
                 else
                   (take_back ();
                    (views,
@@ -9432,10 +9439,10 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
                      excluded = excluded, needed = all_needed ()} :: others))
               end
             val (views, others) =
-              if affords_rebuild () then
+              if affords_rounds round then
                 List.foldl convert (views, others) joined
               else (views, others)
-          in rounds others views end
+          in rounds (round + 1) others views end
     fun add ((_, (_, _, NONE)), state) = state
       | add ((_, (source, theorem, SOME derived)), state as (added, from)) =
           (case clasetLib.prepare_transported_rule source derived of
@@ -9454,7 +9461,7 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
           handle HOL_ERR _ => state
     val derived =
       Listsort.sort (fn ((i, _), (j, _)) => Int.compare (i, j))
-        (rounds others (map ordinary_view ordinary))
+        (rounds 1 others views)
   in
     #1 (List.foldl add (NONE, 0) derived)
   end

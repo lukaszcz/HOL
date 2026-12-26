@@ -6098,6 +6098,91 @@ val _ =
          2 * again < first
        end)
 
+val _ = List.app (fn name => new_constant (name, ``:num``))
+  ["kept_d", "kept_e"]
+val kept_le_def =
+  new_definition ("kept_le_def", ``kept_le (x:num) (y:num) = T``)
+val kept_half =
+  Tactical.prove
+    (``!x. kept_r x <=> kept_p (x + 1)``,
+     Rewrite.REWRITE_TAC [kept_p_def, kept_r_def])
+
+(* The kept views where what is cited may reach them. *)
+val _ =
+  let
+    val saved = Context.snapshot ()
+    fun declare rules =
+      List.app
+        (fn (i, rule) =>
+          clasetLib.temp_add_rule
+            {kind = clasetRules.Intro, safe = true, prio = NONE}
+            ("kept_" ^ Int.toString i, rule))
+        (Lib.enumerate 0 rules)
+    fun with_rules rules (name, test) =
+      Portable.finally (fn () => Context.restore saved)
+        (fn () => (declare (rules ()); check (name, test))) ()
+    fun fact term =
+      Tactical.prove (term, Rewrite.REWRITE_TAC [kept_le_def, kept_p_def])
+  in
+    with_rules
+      (fn () =>
+        [Tactical.prove
+           (``relation$WeakOrder kept_le ==> kept_r x ==>
+              kept_p (if kept_le kept_c kept_e then x else SUC x)``,
+            Rewrite.REWRITE_TAC [kept_p_def, kept_r_def])])
+      ("transported rules follow the facts of an order they assume",
+       fn () =>
+         let
+           val facts =
+             [fact ``kept_le kept_c kept_d``, fact ``kept_le kept_d kept_e``]
+           val goal =
+             (``relation$WeakOrder kept_le`` :: #1 kept_goal, #2 kept_goal)
+           fun fails () = tactic_fails (clasimpLib.FORCE_TAC []) goal
+           fun proves () = valid_closes (clasimpLib.FORCE_TAC facts) goal
+         in
+           fails () andalso proves () andalso proves () andalso fails ()
+         end);
+    (* An implication between closed statements is neither an arithmetic
+       fact nor one of an order. *)
+    with_rules
+      (fn () =>
+        List.tabulate (20, fn i =>
+          kept_rule
+            (Lib.funpow 50 (fn sum => ``0 + ^sum``)
+               ``x + SUC ^(numSyntax.term_of_int i)``)))
+      ("a cited implication leaves the converted claset rules in use",
+       fn () =>
+         let
+           val implication = fact ``kept_r 0 ==> kept_p 1``
+           fun cost () =
+             #2 (metered (fn () =>
+               tactic_fails (clasimpLib.FORCE_TAC [implication]) kept_goal))
+           val first = cost ()
+           val again = cost ()
+         in
+           2 * again < first
+         end)
+  end
+
+(* A rule that is one direction of a rewrite is converted with a simpset
+   that leaves the rewrite out.  A call that finds its view builds none. *)
+val _ =
+  check
+    ("a call builds no simpset for a rule that a call before it converted",
+     fn () =>
+       let
+         val ss =
+           simpLib.++ (clasimpLib.clasimp_ss (), simpLib.rewrites [kept_half])
+         fun cost rules =
+           inferences
+             (clasimpLib.CS_FORCE_TAC
+                (add_sdests rules clasetLib.empty_cs) ss) kept_goal
+         val direction =
+           #1 (Thm.EQ_IMP_RULE (Drule.SPEC_ALL kept_half))
+       in
+         cost [("kept_half", direction)] < 4 * cost []
+       end)
+
 (* The simplifier answers a search of this goal alike without its views and
    with them.  A second search tries the unsafe steps at the same goals
    again: CS_AUTO_TAC then tries them 10 times and CS_FORCE_TAC 274 times,
@@ -6132,12 +6217,21 @@ val _ =
          at_most 200 (tried clasimpLib.CS_FORCE_TAC)
        end)
 
+fun transport_auto ss (sintros, sdests) =
+  clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2}
+    (add_sdests sdests (add_sintros sintros clasetLib.empty_cs)) ss
+
 (* The inferences of a repeated failing CS_AUTO_TAC with these rules. *)
-fun transport_cost ss goal (sintros, sdests) =
+fun transport_cost ss goal rules = inferences (transport_auto ss rules) goal
+
+(* Those of its first call with these rewrites, which finds no view that
+   an earlier call has kept with its simpset. *)
+fun first_transport_cost rewrites goal rules =
   let
-    val cs = add_sdests sdests (add_sintros sintros clasetLib.empty_cs)
+    val ss =
+      simpLib.++ (clasimpLib.clasimp_ss (), simpLib.rewrites rewrites)
   in
-    inferences (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2} cs ss) goal
+    #2 (metered (fn () => tactic_fails (transport_auto ss rules) goal))
   end
 
 val transport_intro =
@@ -6156,13 +6250,10 @@ val _ =
     ("the two directions of an equivalence share one transport simpset",
      fn () =>
        let
-         val ss =
-           simpLib.++
-             (clasimpLib.clasimp_ss (), simpLib.rewrites [transport_bridge])
          val goal =
            ([``transport_r (n:num)``],
             ``transport_p (n:num) \/ transport_r (SUC n)``)
-         val cost = transport_cost ss goal
+         val cost = first_transport_cost [transport_bridge] goal
          val none = cost ([], [])
          val one = cost ([("intro", transport_intro)], [])
          val other = cost ([], [("dest", transport_dest)])
@@ -6431,8 +6522,6 @@ val _ =
                define (name ^ "_def",
                  ``^predicate n <=> transport_p (n + ^number)``)
              end)
-         val ss =
-           simpLib.++ (clasimpLib.clasimp_ss (), simpLib.rewrites predicates)
          fun intro definition =
            Drule.GEN_ALL
              (#2 (Thm.EQ_IMP_RULE (Drule.SPEC_ALL definition)))
@@ -6440,7 +6529,7 @@ val _ =
            Lib.mapi (fn i => fn definition =>
              ("own_" ^ Int.toString i, intro definition)) predicates
          val goal = ([``transport_r (n:num)``], ``transport_p (n:num)``)
-         val cost = transport_cost ss goal
+         val cost = first_transport_cost predicates goal
          val none = cost ([], [])
          val one = cost ([hd rules], []) - none
          val all = cost (rules, []) - none

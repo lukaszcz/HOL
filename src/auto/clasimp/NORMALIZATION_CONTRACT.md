@@ -168,10 +168,10 @@ described in `../RESOURCE_BUDGETS.md`.
   literal facts; search consumers declare implications as unsafe `Dest`
   rules from lazy schematic views and insert the rest; tableau consumers
   also get a safe introduction view of plain facts with loose types.
-  A claset rule's view that needs no rewrite of the simpset left out is
-  kept with the LHS views (`kept_transports`), beside the work it took,
-  which each call that uses it is charged; a call whose own rewrites or
-  [arith] facts may change it derives it anew.
+  A claset rule's view is kept with the LHS views (`kept_transports`),
+  beside the work it took, simpsets built without some rewrites
+  included; each call that uses it is charged for that.  A call whose
+  own rewrites or [arith] facts may change it derives it anew.
   Linarith inserts literal facts.  Order matches theorem views at
   relation sites.
 
