@@ -1224,8 +1224,8 @@ struct
           SOME (List.foldr (fn (p, theorem) => Thm.DISCH p theorem)
                   conclusion premises)
         end
-        handle Feedback.HOL_ERR _ => NONE | Counterexample => NONE
     end
+    handle Feedback.HOL_ERR _ => NONE | Counterexample => NONE
 
   fun prove t =
     let

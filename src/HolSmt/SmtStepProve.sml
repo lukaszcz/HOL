@@ -463,7 +463,9 @@ struct
   fun prove_closed target =
     let
       val (theories, string_atoms) = theories_of target
-      val {lemmas, search} = SmtStringProve.step_searches ()
+      val string_steps = Susp.delay SmtStringProve.step_searches
+      fun lemmas t = #lemmas (Susp.force string_steps) t
+      fun search t = #search (Susp.force string_steps) t
       val (deferred, first) =
         List.partition
           (fn theory => string_atoms andalso theory = Arithmetic) theories

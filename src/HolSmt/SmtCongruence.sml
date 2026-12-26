@@ -532,7 +532,9 @@ struct
               val result =
                 (let val outcome = decide facts instances
                  in fn () => outcome end)
-                handle error as Feedback.HOL_ERR _ => (fn () => raise error)
+                handle error as Feedback.HOL_ERR detail =>
+                  if SmtResource.is_limit detail then raise error
+                  else fn () => raise error
             in
               first := SOME result; result ()
             end
