@@ -665,7 +665,10 @@ struct
                 | SOME theorem => theorem
             val result = boolSyntax.rhs (Thm.concl reduced)
           in
-            if value result then reduced
+            (* Preserve the original factor in the condition theorem so MP
+               compares the shared premise without unfolding the factor. *)
+            if value result then
+              SmtReplayTermBridge.exact_left factor reduced
             else raise ERR "fp_value_condition" "identity factor is opaque"
           end
       end
