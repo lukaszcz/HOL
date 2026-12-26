@@ -289,6 +289,10 @@ the total, so the second can overdraw it.
   condition may be about a larger set each time.  A call whose own
   budget ends after it met such a chain is run once more, on a new
   budget, with the chain cut after its first larger set.
+  Each goal's simplification without the simpset's views is first tried
+  with such chains cut at the first larger set.  Where that cut one and
+  left a goal, its charges are taken back and it is made in full.  It is
+  not tried where a rewrite with a bound on its uses is in force.
 - That budget's `Normalization` charge is the child-first policy charge
   for the whole invocation: mutual simplification, search wrappers,
   extensional steps, FORCE's initial simplification and target

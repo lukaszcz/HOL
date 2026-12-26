@@ -401,7 +401,11 @@ fun contextual_witness charge =
    read, as with a condition that regrows (see witness_subgoaler_with),
    and a larger one while two are pending is not.  Only a term with no
    smaller argument counts as larger: a rule may well recurse on a list
-   while its set grows. *)
+   while its set grows.
+   Most proofs need no such chain, and following one is dear.  So a pass
+   without the simpset's views first runs with them cut, at the second
+   term already, and in full only if that leaves a goal and cut one (see
+   without_growth). *)
 
 (* [larger smaller bigger] on some earlier entry of [pending], latest
    first, for [term] and already for one of the entries. *)
@@ -506,8 +510,9 @@ fun within state value f =
    [read_at]).  An answer with such a refusal behind it need not be the
    one after the reading, unless the question itself began the reading.
      A call that spent its budget is run again with growing chains of
-   readings cut, and an answer with such a cut behind it is one of that
-   run alone.
+   readings cut, and more are cut in a pass that is made again in full
+   where goals are left (see [without_growth]).  An answer with such a cut
+   behind it is one of runs that cut the same alone.
      [Refused_at n] is such a refusal by the reading that has [n] others
    around it.
      A witnessed rule's condition is refused where it is being asked
@@ -541,9 +546,21 @@ local
     case current met of
         [] => 0
       | (number, _) :: _ => number
+  (* Growing chains (see read_at) are followed, and none or one was met; or
+     they are cut, in a run that is the last one ([Cut]) or in one that is
+     made again without cuts, where none or one was cut (see
+     [without_growth]). *)
+  datatype growth = Unmet | Met | Cut | Trying | Tried
+  val growth : growth ThreadLocal.t = ThreadLocal.new ()
+  fun current_growth () = Option.getOpt (ThreadLocal.get growth, Unmet)
+  fun on_trial () =
+    case current_growth () of Trying => true | Tried => true | _ => false
   fun meet circumstance =
-    ThreadLocal.set
-      (met, (number_met () + 1, circumstance) :: current met)
+    (case (circumstance, current_growth ()) of
+         (Chain_cut, Trying) => ThreadLocal.set (growth, Tried)
+       | _ => ();
+     ThreadLocal.set
+       (met, (number_met () + 1, circumstance) :: current met))
   fun sides_among circumstances =
     List.mapPartial (fn Side side => SOME side | _ => NONE) circumstances
   fun refusals_among circumstances =
@@ -600,12 +617,10 @@ local
                         Term.free_in argument argument')
         (arguments, arguments')
     end
-  datatype growth = Unmet | Met | Cut
-  val growth : growth ThreadLocal.t = ThreadLocal.new ()
-  fun current_growth () = Option.getOpt (ThreadLocal.get growth, Unmet)
+  fun cutting_growth () = on_trial () orelse current_growth () = Cut
   (* Whether to refuse a term that grows again. *)
   fun growth_is_cut () =
-    current_growth () = Cut orelse (ThreadLocal.set (growth, Met); false)
+    cutting_growth () orelse (ThreadLocal.set (growth, Met); false)
   val refused = ERR "read_at" "other rewrites come first"
   val nothing_to_read =
     ERR "read_statement_reducer" "no read statement meets the term"
@@ -632,18 +647,20 @@ local
        asking =
          if null (questions_among circumstances) then []
          else current asked,
-       cut = meets_cut circumstances andalso current_growth () = Cut,
+       cut = meets_cut circumstances andalso cutting_growth (),
+       trial = meets_cut circumstances andalso on_trial (),
        bound =
          meets_bound circumstances andalso not (null (current trials))}
     end
   type state =
     {tried : term list, around : reading list, asking : question list,
-     cut : bool, bound : bool}
+     cut : bool, trial : bool, bound : bool}
   fun same_state (state : state) (state' : state) =
     Lib.list_eq Term.aconv (#tried state) (#tried state') andalso
     Lib.list_eq same_reading (#around state) (#around state') andalso
     Lib.list_eq same_question (#asking state) (#asking state') andalso
-    #cut state = #cut state' andalso #bound state = #bound state'
+    #cut state = #cut state' andalso #trial state = #trial state' andalso
+    #bound state = #bound state'
 in
   type 'a kept = {answer : 'a, circumstances : circumstance list,
                   state : state}
@@ -759,6 +776,21 @@ in
   fun is_read_at term =
     is_comb term andalso same_const (rator term) read_at_constant
 
+  fun admitted_readings () =
+    List.mapPartial
+      (fn {term, admitted, ...} : reading =>
+         if admitted then SOME term else NONE)
+      (current readings)
+
+  (* Of the same constant or variable, and larger: the simplifier may turn
+     what is read into a term that no longer holds the one before. *)
+  fun larger_at_head term instance =
+    let fun head term = #1 (boolSyntax.strip_comb term)
+    in
+      Term.aconv (head term) (head instance) andalso
+      Term.term_size term < Term.term_size instance
+    end
+
   (* The terms still waiting for the procedure contain the one being
      simplified, so a refusal drops those that are no larger.  The parts
      of a term the procedure has are simplified already: what refusing one
@@ -810,6 +842,13 @@ in
                   (current failures)) of
             SOME {circumstances, ...} => app meet circumstances
           | NONE => meet (Refused_at position)
+      fun grows term =
+        let val pending = admitted_readings ()
+        in
+          grows_again holds_arguments pending term orelse
+          on_trial () andalso
+          List.exists (fn earlier => larger_at_head earlier term) pending
+        end
     in
       if repeats_rule then raise refused
       else
@@ -821,18 +860,13 @@ in
             (case find_reading (Term.free_in instance) of
                  SOME (_, position) => refuse_part position
                | NONE =>
-                   if grows_again holds_arguments
-                        (List.mapPartial
-                           (fn {term, admitted, ...} : reading =>
-                              if admitted then SOME term else NONE)
-                           (current readings)) instance andalso
-                      growth_is_cut ()
-                   then meet Chain_cut
+                   if grows instance andalso growth_is_cut () then
+                     meet Chain_cut
                    else note ();
              raise refused)
     end
 
-  fun cutting_growth () = current_growth () = Cut
+  val cutting_growth = cutting_growth
 
   (* [run ()], which allocates the work budget it runs under, and if it
      spends that and met a growing term, [run ()] with such terms cut. *)
@@ -850,7 +884,37 @@ in
              (ThreadLocal.set (growth, Cut); run ())
            else raise spent)
     in
-      if outer = Cut then run () else Portable.finally leave attempt ()
+      if cutting_growth () then run ()
+      else Portable.finally leave attempt ()
+    end
+
+  (* [run ()] with growing chains cut, or NONE if one was cut and that left
+     goals.  Such a chain mostly ends in nothing, and a proof may need
+     none. *)
+  fun without_growth run =
+    let
+      val outer = current_growth ()
+      fun attempt () =
+        let
+          val _ = ThreadLocal.set (growth, Trying)
+          val answer =
+            (SOME (run ()), NONE)
+            handle error as HOL_ERR _ => (NONE, SOME error)
+                 | spent as searchBudget.LimitReached _ => (NONE, SOME spent)
+        in
+          case answer of
+              (SOME ([], validation), _) => SOME ([], validation)
+            | _ =>
+                if current_growth () = Tried then NONE
+                else
+                  case answer of
+                      (_, SOME error) => raise error
+                    | (result, _) => result
+        end
+    in
+      if cutting_growth () then SOME (run ())
+      else
+        Portable.finally (fn () => ThreadLocal.set (growth, outer)) attempt ()
     end
 
   (* The conditions of the rules at a term come between its refusal and
@@ -5110,6 +5174,7 @@ fun supplied_written_out ss (SuppliedRuleBinding {originals,...}) =
 
 datatype bound_simplification = BoundSimplification of
   {rules : supplied_rule_binding,policy : Traverse.child_first_policy,
+   checkpoint : (unit -> unit -> unit) option,
    initial : simpLib.simpset,viewed : simpLib.simpset Susp.susp,
    written_out : (term -> bool) option,
    without_facts : thm list -> bound_simplification}
@@ -5127,12 +5192,12 @@ fun simpset_rewrites ss =
    other supplied rules are installed again instead.  The views of an
    invocation's facts and its second reading ask for the same state,
    which is kept. *)
-fun bound_simplification_in prepared provide_table early =
+fun bound_simplification_in checkpoint prepared provide_table early =
   let
     val supplied as SuppliedRuleBinding {rules,...} =
       supplied_converse_rules early
     fun without_facts facts =
-      bound_simplification_in prepared provide_table
+      bound_simplification_in checkpoint prepared provide_table
         (supplied_converse_without facts early)
     val initial = if supplied_rules_empty supplied then prepared
       else install_supplied_rules supplied prepared
@@ -5155,15 +5220,16 @@ fun bound_simplification_in prepared provide_table early =
                 (simpLib.rewrite_views originals))
       in add_supplied_views binding ordered end
   in BoundSimplification
-       {rules=supplied,policy=supplied_converse_policy early,initial=initial,
+       {rules=supplied,policy=supplied_converse_policy early,
+        checkpoint=checkpoint,initial=initial,
         viewed=Susp.delay viewed,
         written_out=supplied_written_out prepared supplied,
         without_facts=memoUtil.keyed_memo same_theorems without_facts}
   end
 
-fun make_bound_simplification prepare_runtime provide_table early =
-  bound_simplification_in (prepare_runtime (supplied_converse_working early))
-    provide_table early
+fun make_bound_simplification checkpoint prepare_runtime provide_table early =
+  bound_simplification_in checkpoint
+    (prepare_runtime (supplied_converse_working early)) provide_table early
 
 fun bound_simplification_simpset viewed (BoundSimplification data) =
   if viewed then Susp.force (#viewed data) else #initial data
@@ -5173,12 +5239,23 @@ fun bound_written_out (BoundSimplification data) = #written_out data
 
 (* [make false] first; its residual goals continue with [make true] under
    the same bound occurrences, normalization callback and invocation
-   budget, and if that fails on any of them the raw result stands.  If
+   budget, and if that fails on any of them the raw result stands.
+   With a [checkpoint] of the budget, [make false] is tried without growing
+   chains, and what that takes is given back where it was in vain.  If
    [make false] fails, [make true] runs on the goal, and the first error
    is reported if that fails too. *)
-fun raw_then_viewed make goal ctxt =
+fun raw_then_viewed checkpoint make goal ctxt =
   let
-    val initial = (SOME (make false goal ctxt),NONE)
+    fun raw () = make false goal ctxt
+    fun first NONE = raw ()
+      | first (SOME checkpoint) =
+          let val take_back = checkpoint ()
+          in
+            case without_growth raw of
+                SOME answer => answer
+              | NONE => (take_back (); raw ())
+          end
+    val initial = (SOME (first checkpoint),NONE)
       handle error as HOL_ERR _ => (NONE,SOME error)
     fun continue answer =
       Tactical.THEN
@@ -5197,14 +5274,14 @@ fun raw_then_viewed make goal ctxt =
    [make true] from the start: the raw pass could take the equation apart
    before the rule's view meets it, and the goals it leaves are past the
    view's reach. *)
-fun deferred_view_tactic (BoundSimplification {written_out,...}) make
-      (goal as (_,conclusion)) ctxt =
+fun deferred_view_tactic (BoundSimplification {written_out,checkpoint,...})
+      make (goal as (_,conclusion)) ctxt =
   case written_out of
       SOME equation =>
         if Lib.can (HolKernel.find_term equation) conclusion then
           make true goal ctxt
-        else raw_then_viewed make goal ctxt
-    | NONE => raw_then_viewed make goal ctxt
+        else raw_then_viewed checkpoint make goal ctxt
+    | NONE => raw_then_viewed checkpoint make goal ctxt
 
 (* The same order of views where only a proof counts: the first goal that
    [make] leaves open ends the work.  [make] takes what is to close the
@@ -5864,18 +5941,29 @@ fun prepare_invocation_rules ss facts arguments =
        witnessed=witnessed}
   in (ambient,rules) end
 
-fun prepare_bound_rules level runtime charge ambient rules =
+(* Whether the simpset has a rewrite whose uses are counted: a pass that is
+   made again would find them used up. *)
+val counts_uses =
+  memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+    (List.exists is_bounded o simpset_rewrites)
+
+fun prepare_bound_rules level runtime budget ambient
+      (rules as SuppliedRuleBinding {originals,...}) =
   let
-    val early = bound_converses charge ambient rules
+    val early =
+      bound_converses (charge_normalization budget) ambient rules
+    val checkpoint =
+      if List.exists is_bounded originals orelse counts_uses ambient then NONE
+      else SOME (fn () => searchBudget.checkpoint budget)
     val _ =
       trace_suspended_converses level (supplied_converse_suspended early)
     val working = working_simpset_of ambient
-  in make_bound_simplification runtime
+  in make_bound_simplification checkpoint runtime
        (fn () => working_view_table working) early end
 
-fun prepare_bound_simplification level runtime charge ss facts arguments =
+fun prepare_bound_simplification level runtime budget ss facts arguments =
   let val (ambient,rules) = prepare_invocation_rules ss facts arguments
-  in prepare_bound_rules level runtime charge ambient rules end
+  in prepare_bound_rules level runtime budget ambient rules end
 
 (* A generic callback can pass its simpset to a CS tactic and discard its
    theorem list. Keep compiled supplied origins and facts scoped to that
@@ -6720,7 +6808,7 @@ fun resolved_simp use arguments =
 
 fun simp_state ctxt budget ss resolved =
   prepare_bound_simplification (traceUtil.level_of tracer ctxt)
-    (budgeted_decisions ctxt budget) (charge_normalization budget) ss []
+    (budgeted_decisions ctxt budget) budget ss []
     resolved
 
 fun simp_with_state bound state resolved goal ctxt =
@@ -8354,8 +8442,7 @@ fun process_clasimp_bound_args consumer own_budget budget runtime body
                 let
                   val bound =
                     prepare_bound_simplification
-                      (traceUtil.level_of tracer ctxt) runtime
-                      (charge_normalization budget)
+                      (traceUtil.level_of tracer ctxt) runtime budget
                       (withhold_undone_clasimp_simps ctxt arguments ambient)
                       (fact_theorems environment) arguments
                 in body bound cs environment goal ctxt end)
@@ -8374,7 +8461,7 @@ fun add_bound_fact_aliases [] state = state
           (simpLib.rewrite_views aliases))
       in BoundSimplification
            {rules= #rules data,policy= #policy data,
-            initial=install (#initial data),
+            checkpoint= #checkpoint data,initial=install (#initial data),
             viewed=Susp.delay (fn () => install (Susp.force (#viewed data))),
             written_out= #written_out data,
             without_facts=
@@ -9128,8 +9215,7 @@ fun CS_of_budget allocate safe_only body cs ss goal ctxt =
                       goal ctxt
                     val state = prepare_bound_rules
                       (traceUtil.level_of tracer ctxt)
-                      (budgeted_decisions ctxt budget)
-                      (charge_normalization budget) ambient rules
+                      (budgeted_decisions ctxt budget) budget ambient rules
                   in active := SOME (budget,state); (budget,state) end
           in bound_fact_views true consumer true budget (run budget)
                base_cs

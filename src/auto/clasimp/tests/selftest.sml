@@ -3475,6 +3475,34 @@ val _ =
             clasimpLib.FASTFORCE_TAC, clasimpLib.CLARSIMP_TAC]
        end)
 
+(* The assumption proves the condition of the rule's first use, or the goal
+   itself.  A further use would ask for a larger set each time. *)
+val _ =
+  check
+    ("a rule read at a set grows no term where a proof needs none",
+     fn () =>
+       let
+         val ovr_j_def =
+           new_definition ("ovr_j_def", ``ovr_j (s:num -> bool) = T``)
+         fun settled statement =
+           Tactical.prove (statement, Rewrite.REWRITE_TAC [ovr_j_def])
+         val nested =
+           settled ``!P. ovr_j (ovr_k {x | P x}) ==> ovr_j {x | P x}``
+         val image =
+           settled ``!P. ovr_j (IMAGE SUC {x | P x}) ==> ovr_j {x | P x}``
+         val conclusion = ``ovr_j {x | x < 3n}``
+         fun cheap (rule, assumption) =
+           case charged
+                  (fn budget => clasimpLib.CLARSIMP_TAC_BUDGETED budget [rule])
+                  (SOME 10000) ([assumption], conclusion) of
+               (Leaves [], _) => true
+             | _ => false
+       in
+         List.all cheap
+           [(nested, conclusion), (nested, ``ovr_j (ovr_k {x | x < 3n})``),
+            (image, ``ovr_j (IMAGE SUC {x | x < 3n})``)]
+       end)
+
 val _ =
   check
     ("an equation's condition read at a set grows until a fact proves it",

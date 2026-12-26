@@ -75,7 +75,8 @@ described in `../RESOURCE_BUDGETS.md`.
   left-hand sides that it came to are on trial as they were.  An answer
   that a reading outside it cut short, by refusing a term that was being
   read, serves only within the same readings, and one behind a cut chain
-  of readings only while chains are being cut.  A condition of such a
+  of readings only while chains are being cut in the same way.  A
+  condition of such a
   rule counts for the simplifier's limit on nested conditions and is
   refused while the same one is being asked; an answer behind such a
   refusal serves only below the same conditions.  One that is to name a
