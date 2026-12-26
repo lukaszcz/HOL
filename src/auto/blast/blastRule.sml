@@ -55,13 +55,17 @@ type offer = {rules : template seq.seq, copy : template -> tableau_rule}
 fun templatePattern (({pattern, ...} : tableau_rule, _) : template) = pattern
 
 (* [shape] is the formula's shape when the entry was made
-   ([freeze_shape]).  An entry with pseudo-rules also keeps the formula
-   and unknowns they were made from, which those rules hold. *)
+   ([freeze_shape]).  Pseudo-rules hold the formula and the unknowns they
+   were made from, so an entry with any keeps the rules of the formula it
+   was last asked for, and [remake] gives those of another formula of the
+   shape.  A branch that takes one assumption apart again and again asks
+   for the shape with new unknowns each time. *)
 type entry =
   {safe : bool,
    shape : pterm,
-   pseudo : {formula : pterm, vars : var list} option,
-   rules : templates}
+   size : int,
+   last : {formula : pterm, vars : var list, rules : template seq.seq} ref,
+   remake : ((unit -> unit) -> pterm -> template seq.seq) option}
 
 (* A formula's rules depend on its shape alone: the claset is asked
    about the formula with its assigned unknowns followed and its
@@ -85,7 +89,7 @@ val cache_key_compare = Int.compare
    such formulas apart.  It also tells whether those nodes hold an
    unknown, and a formula it does not read to the end may hold one.
    Measured, the walks below poll at each node they visit. *)
-val shape_hash_nodes = 8
+val shape_hash_nodes = 64
 
 fun shape_hash measured checkpoint safe formula =
   let
@@ -968,7 +972,7 @@ fun insert_entry (Cache {contents, recent, ...}) key entry =
   let
     val _ = recent := SOME entry
     val {entries, older, templates} = !contents
-    val size = 1 + #size (#rules (entry : entry))
+    val size = 1 + #size (entry : entry)
     val (entries, older, templates) =
       if templates + size > cache_capacity then
         (Redblackmap.mkDict cache_key_compare, entries, 0)
@@ -1012,13 +1016,11 @@ fun has_pseudo_rules safe formula =
   (isSome (proto_imp (rand formula)) orelse
    isSome (dest_forall_body (rand formula)))
 
-(* A hit is an entry made at the formula's shape.  Pseudo-rules hold
-   the formula they were made from, so an entry with them is the
-   formula's only while the formula and unknowns are the ones it was
-   made from.  A formula without unknowns is its own shape, so the entry
-   last made or hit is the formula's if its shape is the formula itself.
-   Measured lookup polls once for every visited member of the bucket,
-   and as it reads the formula. *)
+(* A hit is an entry made at the formula's shape.  A formula without
+   unknowns is its own shape, so the entry last made or hit is the
+   formula's if its shape is the formula itself.  Measured lookup polls
+   once for every visited member of the bucket, and as it reads the
+   formula. *)
 fun cachedWith measured checkpoint
       (cache as Cache {contents, absent, recent, hits, ...}) safe vars
       formula =
@@ -1030,15 +1032,24 @@ fun cachedWith measured checkpoint
       ListPair.allEq (fn pair => (poll (); op = pair)) (left, right)
     fun same_formula (safe', shape) =
       safe' = safe andalso same_shape measured checkpoint (shape, formula)
-    fun matches ({safe = safe', shape, pseudo, ...} : entry) =
-      (poll ();
-       same_formula (safe', shape) andalso
-       (case pseudo of
-            NONE => true
-          | SOME {formula = made_from, vars = made_with} =>
-              same_vars (made_with, vars) andalso equal (made_from, formula)))
-    fun hit (entry : entry) =
-      (hits := !hits + 1; recent := SOME entry; Cached (#rules entry))
+    fun matches ({safe = safe', shape, ...} : entry) =
+      (poll (); same_formula (safe', shape))
+    fun rules_of ({last, remake = NONE, ...} : entry) = #rules (!last)
+      | rules_of {last, remake = SOME remake, ...} =
+          let val {formula = made_from, vars = made_with, rules} = !last
+          in
+            if same_vars (made_with, vars) andalso equal (made_from, formula)
+            then rules
+            else
+              let val rules = remake checkpoint formula
+              in
+                last := {formula = formula, vars = vars, rules = rules};
+                rules
+              end
+          end
+    fun hit entry =
+      (hits := !hits + 1; recent := SOME entry;
+       Cached {rules = rules_of entry, size = #size entry})
     fun lookup () =
       let
         val (key, unknown) = shape_hash measured checkpoint safe formula
@@ -1058,9 +1069,8 @@ fun cachedWith measured checkpoint
   in
     case !recent of
         SOME (entry as {safe = safe', shape, ...}) =>
-          if safe' = safe andalso Portable.pointer_eq (shape, formula) andalso
-             matches entry
-          then hit entry
+          if safe' = safe andalso Portable.pointer_eq (shape, formula) then
+            hit entry
           else lookup ()
       | NONE => lookup ()
   end
@@ -2218,44 +2228,39 @@ fun acquireWith (monitor as {candidate, checkpoint, ...}) measured
             if measured then
               appMeasured checkpoint (fn _ => candidate ()) tagged
             else ()
-          fun pseudo () =
-            if safe then
-              map template (pseudoRulesMeasured checkpoint cache formula)
-            else []
-          val templates =
+          fun converted items =
             if measured then
-              let
-                fun weight_at_most_one ({weight, ...} : clasetRules.tag, _) =
-                  weight <= 1
-                val (early, late) =
-                  partitionMeasured checkpoint weight_at_most_one tagged
-                val early_rules = mapPartialMeasured checkpoint convert early
-                val late_rules = mapPartialMeasured checkpoint convert late
-                val _ = checkpoint ()
-              in
-                seq.fromList
-                  (appendMeasured checkpoint early_rules
-                     (appendMeasured checkpoint (pseudo ()) late_rules))
-              end
-            else
-              let
-                (* Candidates are sorted by weight, and the pseudo-rules go
-                   between weight classes. *)
-                fun stream items tail = streamWith convert items tail
-                fun split [] = ([], [])
-                  | split (items as (item as (tag, _)) :: rest) =
-                      if #weight (tag : clasetRules.tag) <= 1 then
-                        let val (early, late) = split rest
-                        in (item :: early, late) end
-                      else ([], items)
-                val (early, late) = split tagged
-              in
-                stream early
+              seq.fromList (mapPartialMeasured checkpoint convert items)
+            else streamWith convert items seq.empty
+          (* Candidates are sorted by weight, and the pseudo-rules go
+             between the weight classes. *)
+          fun around_pseudo () =
+            let
+              fun weight_at_most_one ({weight, ...} : clasetRules.tag, _) =
+                weight <= 1
+              val (early, late) =
+                partitionMeasured checkpoint weight_at_most_one tagged
+              val early = converted early
+              val late = converted late
+            in
+              fn checkpoint => fn formula =>
+                seq.append early
                   (seq.delay
                      (fn () =>
-                        List.foldr (fn (rule, rest) => seq.cons rule rest)
-                          (stream late seq.empty) (pseudo ())))
-              end
+                        seq.append
+                          (seq.fromList
+                             (map template
+                                (pseudoRulesMeasured checkpoint cache
+                                   formula)))
+                          late))
+            end
+          val remake =
+            if has_pseudo_rules safe formula then SOME (around_pseudo ())
+            else NONE
+          val templates =
+            case remake of
+                NONE => converted tagged
+              | SOME remake => remake checkpoint formula
           val (templates, size) =
             if safe orelse not (seq.null templates) then
               (templates, length tagged)
@@ -2269,12 +2274,10 @@ fun acquireWith (monitor as {candidate, checkpoint, ...}) measured
               remember_absent cache key (safe, shape)
             else
               insert_entry cache key
-                {safe = safe, shape = shape,
-                 pseudo =
-                   if has_pseudo_rules safe formula then
-                     SOME {formula = formula, vars = vars}
-                   else NONE,
-                 rules = acquired}
+                {safe = safe, shape = shape, size = size,
+                 last =
+                   ref {formula = formula, vars = vars, rules = templates},
+                 remake = remake}
         in
           use_templates acquired
         end
