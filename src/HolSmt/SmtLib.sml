@@ -3345,8 +3345,8 @@ local
       val arrays =
         function_arrays orelse
         List.exists combinSyntax.is_update_comb all_subterms
-      (* Only predicate types used as set carriers can conflict with the
-         native Set encoding. A declared set operator is still opaque. *)
+      (* Check value positions on the overlapping set carriers. A saturated
+         predicate's head has the type of a set without passing a set value. *)
       fun only_native_sets set_terms marked_sets =
         let
           val carrier_types = Redblackset.addList
@@ -3355,19 +3355,38 @@ local
             if Type.is_vartype ty then [] else #2 (Type.dest_type ty)
           val has_carrier = Library.type_contains_pure_with children
             (fn ty => Redblackset.member (carrier_types, ty))
-          fun unmarked_carrier tm =
-            has_carrier (Term.type_of tm) andalso
-            not (Redblackset.member (marked_sets, tm))
+          fun marked tm = Redblackset.member (marked_sets, tm)
           fun opaque_set_operator tm =
             Term.is_const tm andalso
             (#Thy (Term.dest_thy_const tm) = "pred_set" orelse
              same_const tm pred_setSyntax.in_tm)
+          val seen = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4, initial = 31,
+             plateau = Array.maxLen}
+          fun scan tm = SmtPointerTable.memo seen tm (fn () =>
+            if known_finite tm then false
+            else if boolSyntax.is_forall tm orelse boolSyntax.is_exists tm
+            then scan (Term.body (Term.rand tm))
+            else if Term.is_abs tm then scan (Term.body tm)
+            else if Term.is_comb tm then
+              case collection_let_children tm of
+                SOME (body :: bindings) =>
+                  scan body orelse List.exists (value true) bindings
+              | _ =>
+                  let
+                    val (head, args) = boolSyntax.strip_comb tm
+                    val native = is_native_set_head head orelse
+                      same_const head boolSyntax.equality orelse
+                      (boolSyntax.is_cond tm andalso marked tm)
+                  in scan head orelse List.exists (value native) args end
+            else false)
+          and value native tm =
+            (has_carrier (Term.type_of tm) andalso
+             not (native andalso marked tm)) orelse scan tm
         in
           not (Redblackmap.existsi
-            (fn ((tm,_),_) => opaque_set_operator tm orelse unmarked_carrier tm)
-            tmdict) andalso
-          not (List.exists (fn tm => Term.is_var tm andalso unmarked_carrier tm)
-            all_subterms)
+            (fn ((tm,_),_) => opaque_set_operator tm) tmdict) andalso
+          not (List.exists scan terms)
         end
     in
       (LogicFeatures {quantifiers = quantifiers,

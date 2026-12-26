@@ -673,12 +673,13 @@ inclusion, so a Z3 tactic states these relations by membership too.
 On a goal mentioning a `pred_set` constant, the cvc5 oracle can additionally
 try an interpreted question that rewrites set relations by membership.
 It skips this predicate retry if the first question returned `sat` and its
-translation covered the set operations natively, with no unmarked
-predicates or values sharing a set carrier. Predicates over unrelated
-carriers do not affect that decision. The native interpreted question is
-still available when it differs from the first. The checked cvc5 tactic's
-predicate retry is eligible after a primary `HOL_ERR` on a goal mentioning
-a `pred_set` constant.
+translation covered the set operations natively. Set-typed values used
+outside a native set operation or predicates passed as values on the same
+carrier keep the retry eligible. A saturated predicate call with scalar
+arguments and result can coexist with the native set translation.
+The native interpreted question is available when it differs from the
+first. The checked cvc5 tactic's predicate retry is eligible after a
+primary `HOL_ERR` on a goal mentioning a `pred_set` constant.
 FINITE is inductive: apart from cvc5's finite sets it is uninterpreted, and
 the question states that the empty set is finite, how INSERT, UNION and
 DELETE preserve finiteness, and the corresponding implications for the
