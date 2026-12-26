@@ -28,7 +28,8 @@ sig
     | CloseAssume of {assumption : int}
     | CloseContradiction of {negative : int, positive : int}
     | SafeRule of
-        {rule : tableau_rule, updated : bool, major : int option}
+        {rule : tableau_rule, updated : bool, duplicate : bool,
+         major : int option}
     | DeferGoal
     | UnsafeRule of
         {rule : tableau_rule, updated : bool, duplicate : bool,

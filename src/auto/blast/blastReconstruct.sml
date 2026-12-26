@@ -225,8 +225,8 @@ fun perform ctxt goal
                  clasetMeta.empty current ctxt)
         | blastSearch.DeferGoal =>
             close current (clasetReplay.GOAL_NEGATION_TAC current ctxt)
-        | blastSearch.SafeRule {rule, major, ...} =>
-            apply_rule false major rule current
+        | blastSearch.SafeRule {rule, duplicate, major, ...} =>
+            apply_rule duplicate major rule current
         | blastSearch.UnsafeRule {rule, duplicate, major, ...} =>
             apply_rule duplicate major rule current
 

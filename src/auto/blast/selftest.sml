@@ -2238,7 +2238,7 @@ fun script_view (proof : blastSearch.proof) =
       | step (blastSearch.CloseContradiction {negative, positive}) =
           "contradiction:" ^ Int.toString negative ^ ":" ^
           Int.toString positive
-      | step (blastSearch.SafeRule {rule, updated, major}) =
+      | step (blastSearch.SafeRule {rule, updated, major, ...}) =
           "safe:" ^ Bool.toString updated ^ ":" ^ origin (#origin rule) ^
           ":" ^ option major ^ ":" ^ hidden rule
       | step blastSearch.DeferGoal = "defer"
@@ -8287,6 +8287,42 @@ val _ =
          solves asms andalso solves (List.rev asms)
        end)
 
+(* The equation comes out of another formula only after the safe rule has
+   taken [first_p a], in the one order or in the other. *)
+val _ = Theory.new_constant ("first_e", ``:num -> bool``)
+val first_u_def =
+  new_definition ("first_u_def", ``first_u (x:num) y <=> (x = y)``)
+
+val _ =
+  List.app
+    (fn (name, asms) =>
+       test
+         ("BLAST_TAC substitutes in an assumption that a safe rule took, " ^
+          name,
+          fn () =>
+            let
+              fun safe (goal, definition) =
+                clasetLib.SDest
+                  (Tactical.prove (goal, Rewrite.REWRITE_TAC [definition]))
+              val rules =
+                map safe
+                  [(``!x. first_p x ==> first_q x``, first_q_def),
+                   (``!x y. first_u x y ==> (x = y)``, first_u_def)]
+              fun solves asms =
+                blast_solves (tableauLib.BLAST_TAC rules)
+                  (asms, ``first_p b``)
+            in
+              solves asms andalso solves (List.rev asms)
+            end))
+    [("the equation in a conjunction",
+      [``(a:num = b) /\ first_e a``, ``first_p a``]),
+     ("two equations", [``c = (b:num)``, ``(a:num) = c``, ``first_p a``]),
+     ("the equation after an implication",
+      [``first_e a ==> (a:num = b)``, ``first_e a``, ``first_p a``]),
+     ("the equation in a disjunction",
+      [``(a:num = b) \/ (b = a)``, ``first_p a``]),
+     ("the equation from a rule", [``first_u a b``, ``first_p a``])]
+
 (* A safe rule that gives back the assumption it opens doesn't open it
    again.  The assumption stays for unsafe rules and to close a branch. *)
 val _ = Theory.new_constant ("again_s", ``:num -> num -> bool``)
@@ -8341,3 +8377,58 @@ val _ =
            [[again_back, again_on], [again_on, again_back],
             [again_on, back_too, again_back]]
        end)
+
+(* A safe rule takes the assumption it opens from the branch, but what it
+   asks for beside may need that assumption: the rule below meets both its
+   premises with [twice_s a a]. *)
+val twice_p_def = new_definition ("twice_p_def", ``twice_p (x:num) <=> T``)
+val twice_q_def = new_definition ("twice_q_def", ``twice_q (x:num) <=> T``)
+val twice_s_def =
+  new_definition ("twice_s_def", ``twice_s (x:num) y <=> (x = y)``)
+
+val _ =
+  test
+    ("BLAST_TAC meets a safe rule's second premise with the same assumption",
+     fn () =>
+       let
+         val unsafe =
+           Tactical.prove
+             (``!x. twice_p x ==> twice_s x x``,
+              Rewrite.REWRITE_TAC [twice_s_def])
+         val safe =
+           Tactical.prove
+             (``!x y z. twice_s x y ==> twice_s y z ==> twice_q z``,
+              Rewrite.REWRITE_TAC [twice_q_def])
+       in
+         blast_solves
+           (tableauLib.BLAST_TAC
+              [clasetLib.Dest unsafe, clasetLib.SDest safe])
+           ([``twice_p a``], ``twice_q a``)
+       end)
+
+(* Here the assumption is needed on the way to the premise that the rule
+   asks for, and on the branch the rule goes on with. *)
+val _ = Theory.new_constant ("beside_g", ``:num -> bool``)
+val _ = Theory.new_constant ("beside_h", ``:num -> bool``)
+
+val _ =
+  List.app
+    (fn (name, asms) =>
+       test
+         ("BLAST_TAC uses an assumption that a safe rule took, " ^ name,
+          fn () =>
+            let
+              val rule =
+                Tactical.prove
+                  (``!x. beside_h x ==> beside_g x ==> beside_g x``,
+                   Tactical.REPEAT Tactic.STRIP_TAC THEN
+                   Rewrite.ASM_REWRITE_TAC [])
+            in
+              blast_solves (tableauLib.BLAST_TAC [clasetLib.SDest rule])
+                (asms, ``F``)
+            end))
+    [("for what the rule asks",
+      [``beside_h a ==> beside_g a``, ``~beside_g a``, ``beside_h a``]),
+     ("after the rule",
+      [``~beside_g a``, ``beside_h b ==> beside_g a``, ``beside_h a``,
+       ``beside_h b``])]
