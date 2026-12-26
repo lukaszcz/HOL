@@ -549,6 +549,26 @@ fun candidate_classes candidates =
     (List.rev safe0, List.rev safep, List.rev forwards, List.rev unsafe)
   end
 
+(* The claset's basic rules that take a connective apart into several
+   goals. *)
+val connective_rules =
+  map concl
+    [boolTheory.AND_INTRO_THM, boolTheory.IMP_ANTISYM_AX,
+     boolTheory.OR_ELIM_THM, clasetSeedTheory.IMP_CELIM_THM,
+     clasetSeedTheory.IFF_CELIM_THM]
+
+(* Sets apart those of them that no other rule follows, which leaves the
+   order as it is. *)
+fun divide_connective_rules candidates =
+  let
+    fun is_connective ({declaration = {thm, ...}, ...} : candidate) =
+      List.exists (aconv (concl thm)) connective_rules
+    fun place (candidate, (declared, connective)) =
+      if null declared andalso is_connective candidate then
+        ([], candidate :: connective)
+      else (candidate :: declared, connective)
+  in List.foldr place ([], []) candidates end
+
 fun unsafe_percent ({phase, ...} : rule) =
   case phase of
       RUnsafe percent => percent
@@ -583,7 +603,7 @@ fun claset_rules_core
     val (safe0_candidates, safep_candidates, forward_candidates,
          unsafe_candidates) = candidate_classes candidates
     val safe0 = map (candidate_rule mode) safe0_candidates
-    val safep = map (candidate_rule mode) safep_candidates
+    val (declared, connective) = divide_connective_rules safep_candidates
     val forwards = map (candidate_rule mode) forward_candidates
     val unsafe_claset = map (candidate_rule mode) unsafe_candidates
     val norm_declarations =
@@ -592,14 +612,20 @@ fun claset_rules_core
     val (simp_norm, simp_others) = List.partition is_norm simp
     val (simp_safe, simp_unsafe) =
       List.partition (fn rule => #phase rule = RSafe) simp_others
+    (* A simplification that makes several goals does the work of the basic
+       rules that split a connective, and of the splits below, so it comes
+       before them.  It comes after the other rules of the claset: one of
+       these may need the formula that it takes apart. *)
     val splits = split_rules ctxt
     val (norm_tactics, safe_tactics, unsafe_tactics) =
       tactic_rules_for (assumptions, conclusion)
     val safe =
-      {closers = closers () @ simp_safe,
+      {closers = closers (),
        safe0_claset = safe0,
        safe_forward = forwards,
-       safep_claset = safep,
+       safep_claset =
+         map (candidate_rule mode) declared @ simp_safe @
+         map (candidate_rule mode) connective,
        conclusion_splits = #conclusion splits,
        assumption_splits = #assumption splits @ safe_tactics}
   in

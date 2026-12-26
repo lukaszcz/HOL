@@ -6026,6 +6026,38 @@ val _ =
          closes_goal search (goal 3) andalso closes_goal search (goal 6)
          andalso cost search (goal 6) < 6 * cost search (goal 3)
        end)
+val _ =
+  check
+    ("AESOP applies a safe rule to a disjunction before simplifying it",
+     fn () =>
+       let
+         fun holds statement =
+           Tactical.prove
+             (statement,
+              Rewrite.REWRITE_TAC
+                [many_cases_P_def, many_cases_Q_def, many_cases_S_def])
+         val destruction =
+           holds ``!x. many_cases_P x \/ many_cases_Q x ==> many_cases_S x``
+         val elimination =
+           holds ``!x p. many_cases_P x \/ many_cases_Q x ==>
+                         (many_cases_S x ==> p) ==> p``
+         val two_cases =
+           holds ``!x p. many_cases_P x \/ many_cases_Q x ==>
+                         (many_cases_S x ==> p) ==>
+                         (many_cases_S x /\ many_cases_P x ==> p) ==> p``
+         val disjunction = ``many_cases_P 0 \/ many_cases_Q 0``
+         fun closes formula =
+           List.all
+             (fn rule =>
+               closes_goal (aesopLib.AESOP_TAC [rule])
+                 ([formula], ``many_cases_S 0``))
+             [clasetLib.SDest destruction, clasetLib.SElim elimination,
+              clasetLib.SElim two_cases]
+       in
+         closes disjunction andalso
+         (* The simplifier changes this one, and splits it as well. *)
+         closes (boolSyntax.mk_conj (boolSyntax.T, disjunction))
+       end)
 
 val _ =
   check
