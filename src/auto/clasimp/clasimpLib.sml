@@ -3972,10 +3972,11 @@ fun marker_skip theorem =
    with an assumption.  HOL4's rule maker instead closes [x] in the
    condition and makes the equation, in both orientations, a rewrite to
    T, so the rule never rewrites [F A].  The reducer below serves both
-   of Isabelle's rules in place of HOL4's: on an instance of a left-hand
-   side it matches the conditions naming the remaining variables against
-   the context, and discharges the instantiated conditions with the
-   context theorem they are, or else with the simplifier's solver. *)
+   of Isabelle's rules in place of HOL4's, the equation in both
+   orientations as HOL4 does: on an instance of a left-hand side it
+   matches the conditions naming the remaining variables against the
+   context, and discharges the instantiated conditions with the context
+   theorem they are, or else with the simplifier's solver. *)
 type witnessed_rule =
   {theorem : thm, conditions : term list, left : term,
    witnessed : term list, fact : bool}
@@ -4040,6 +4041,10 @@ fun witnessed_rules theorem : witnessed_rule list =
         NONE => []
       | SOME (left, right) =>
         let
+          fun fact theorem =
+            {theorem = theorem, conditions = conditions,
+             left = Thm.concl theorem,
+             witnessed = open_in [Thm.concl theorem], fact = true}
           val bound = Term.FVL [left] Term.empty_tmset
           val in_right =
             List.filter
@@ -4055,9 +4060,7 @@ fun witnessed_rules theorem : witnessed_rule list =
           else
             [{theorem = renamed, conditions = conditions, left = left,
               witnessed = open_in [left], fact = false},
-             {theorem = renamed, conditions = conditions,
-              left = Thm.concl renamed,
-              witnessed = open_in [Thm.concl renamed], fact = true}]
+             fact renamed, fact (Thm.SYM renamed)]
         end
   end
   handle HOL_ERR _ => []
@@ -4113,14 +4116,16 @@ fun discharge_from context condition =
    The left-hand side rule fires only when one
    result survives: with several witnesses it cannot tell which the
    goal wants, and the eq_True variant, which matches the whole
-   equation, chooses there. *)
+   equation, chooses there.  Where the context names nothing for a
+   variable that the equation does not have, the conditions may still
+   hold for some value, as [?x. x IN {a; b}] does. *)
 fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
       context term =
   let
     val (instantiation, types) = Term.match_term (#left rule) term
     val instantiate = Term.subst instantiation o Term.inst types
     val variables = map instantiate (#witnessed rule)
-    val conditions = map instantiate (#conditions rule)
+    val stated_conditions = map instantiate (#conditions rule)
     fun fixed variables conjunct =
       HOLset.difference (Term.FVL [conjunct] Term.empty_tmset,
                          HOLset.fromList Term.compare variables)
@@ -4163,7 +4168,7 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
                         conjunct (fn () => simplify stack conjunct))
                 handle HOL_ERR _ => NONE
                      | Conv.UNCHANGED => NONE)))
-        (List.concat (map boolSyntax.strip_conj conditions))
+        (List.concat (map boolSyntax.strip_conj stated_conditions))
     fun parts reduction =
       boolSyntax.strip_conj (boolSyntax.rhs (Thm.concl reduction))
     fun when_all usable reduction =
@@ -4261,16 +4266,67 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
         if own andalso not (List.exists has_own_name conjuncts) then ()
         else
           search own (specialise (instantiation, types) (#theorem rule))
-            conditions reductions variables conjuncts
+            stated_conditions reductions variables conjuncts
       end
       handle Enough => ()
            | Impossible => ()
     val _ = attempt false reduce
     val _ = if null (!found) then attempt true reduce_to_names else ()
+    fun closed_holds (conjunct, simplified) =
+      free_in_any variables conjunct orelse
+      from_context conjunct orelse
+      (case Portable.HOLSusp.force simplified of
+           SOME reduction => List.all from_context (parts reduction)
+         | NONE => false)
+    (* The conditions hold for some value of the variables, by
+       simplification or by one that the context names and
+       simplification proves the rest at.  Those without a variable
+       have to hold by themselves, which is known by now. *)
+    fun for_some_value () =
+      let
+        val conditions = boolSyntax.list_mk_conj stated_conditions
+        val statement = boolSyntax.list_mk_exists (variables, conditions)
+        fun simplified term =
+          simplify stack term
+          handle Conv.UNCHANGED => Thm.REFL term
+        fun prove_closed term =
+          Lib.total (Drule.EQT_ELIM o simplified) term
+        val _ =
+          if List.all closed_holds conjuncts then ()
+          else raise ERR "witnessed_rewrite" "a condition does not hold"
+        val reduction =
+          asking {limit = limit, stack = stack, context = context,
+                  is_open = true}
+            statement (fn () => simplified statement)
+        val reduced = boolSyntax.rhs (Thm.concl reduction)
+        val proof =
+          if Term.aconv reduced boolSyntax.T then boolTheory.TRUTH
+          else
+            case contextual_witness (fn _ => ()) (SOME prove_closed) context
+                   reduced of
+                SOME theorem => theorem
+              | NONE => raise ERR "witnessed_rewrite" "no witness"
+        fun choose [] =
+              List.foldl (fn (proof, theorem) => Drule.PROVE_HYP proof theorem)
+                (specialise (instantiation, types) (#theorem rule))
+                (Drule.CONJ_LIST (length stated_conditions)
+                   (Thm.ASSUME conditions))
+          | choose (variable :: rest) =
+              Thm.CHOOSE
+                (variable,
+                 Thm.ASSUME
+                   (boolSyntax.list_mk_exists (variable :: rest, conditions)))
+                (choose rest)
+      in
+        Drule.PROVE_HYP (Thm.EQ_MP (Thm.SYM reduction) proof)
+          (choose variables)
+      end
   in
     case !found of
         [theorem] => theorem
-      | [] => raise ERR "witnessed_rewrite" "no witness"
+      | [] =>
+          if #fact rule andalso not (null variables) then for_some_value ()
+          else raise ERR "witnessed_rewrite" "no witness"
       | _ => raise ERR "witnessed_rewrite" "several witnesses"
   end
 

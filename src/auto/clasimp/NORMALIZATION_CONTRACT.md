@@ -59,7 +59,10 @@ described in `../RESOURCE_BUDGETS.md`.
   conjunct `x = t` whose other side has no such variable names `x` as
   `t`, as reflexivity does in Isabelle.  The rule rewrites only when one
   witness remains; with several, the rewrite to `T` of the whole
-  equation chooses.  The right-hand side is simplified at once, and the
+  equation, in either orientation, chooses.  Where that equation leaves a
+  variable of the conditions open and the context names nothing for it,
+  the conditions may hold for some value by simplification.  The
+  right-hand side is simplified at once, and the
   rewrite is not made where the left-hand side comes back in the result,
   as it would be made again without end.  Meanwhile the left-hand side is
   on trial and is not rewritten, and a cited rewrite with a bound on its

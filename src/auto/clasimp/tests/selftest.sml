@@ -2287,6 +2287,50 @@ val _ =
          [clasimpLib.CLARSIMP_TAC_BUDGETED, clasimpLib.FORCE_TAC_BUDGETED])
 end
 
+(* An equation that a rule with such a variable states is read either way
+   round.  Its condition may also leave a variable open that the equation
+   does not have, and hold by simplification alone. *)
+local
+  val turned_f_def =
+    new_definition ("turned_f_def", ``turned_f (n : num) = 0n``)
+  val turned_l_def =
+    new_definition ("turned_l_def",
+      ``turned_l (g : num -> num) (n : num) = 0n``)
+  val turned_s_def =
+    new_definition ("turned_s_def", ``turned_s (A : num set) = 0n``)
+  val turned_r_def =
+    new_definition ("turned_r_def", ``turned_r (x : num) (y : num) = T``)
+  val definitions = [turned_f_def, turned_l_def, turned_s_def]
+  val below_rule =
+    Tactical.prove
+      (``!n g. (!m. m < n ==> (turned_f m = g m)) ==>
+               (turned_f n = turned_l g n)``,
+       Rewrite.REWRITE_TAC definitions)
+  val related_rule =
+    Tactical.prove
+      (``!A x y. x IN A /\ turned_r x y ==> (turned_s A = turned_f y)``,
+       Rewrite.REWRITE_TAC definitions)
+  val tactics =
+    [("clarsimp", clasimpLib.CLARSIMP_TAC),
+     ("asm_full_simp",
+      clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())),
+     ("auto", clasimpLib.AUTO_TAC)]
+in
+val _ =
+  app (fn (name, tactic) =>
+    check
+      (name ^ " reads a witnessed rule's equation either way round",
+       fn () =>
+         List.all (fn (rule, goal) => valid_closes (tactic [rule]) goal)
+           [(below_rule, ([], ``?g. turned_f 0 = turned_l g 0``)),
+            (below_rule, ([], ``?g. turned_l g 0 = turned_f 0``)),
+            (related_rule,
+             ([``turned_r b c``], ``turned_s {a; b} = turned_f c``)),
+            (related_rule,
+             ([``turned_r b c``], ``turned_f c = turned_s {a; b}``))]))
+    tactics
+end
+
 (* Naming three variables from ten members, under a further condition
    nothing discharges, is a search over the members, not a proof
    attempt for each of the thousand namings: the call comes back within
