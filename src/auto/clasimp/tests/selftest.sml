@@ -4112,8 +4112,9 @@ val _ =
             (6, ``ovr_t:num -> bool``, ``(ovr_t:num -> bool) x``)]
        end)
 
-(* The first reading leaves a goal within the budget, and the next one,
-   with the rule's views, spends it. *)
+(* With a selection of assumptions, there is no preliminary proof by
+   predicate readings. The first reading leaves a goal within the budget,
+   and the next one, with the rule's views, spends it. *)
 val _ =
   check
     ("what the first reading left stands if a later one spends the budget",
@@ -4131,8 +4132,10 @@ val _ =
               nested_images (fn s => pred_setSyntax.mk_in (``x:num``, s))
                 depth ``x IN (ovr_t:num -> bool)``)
          val goal = ``ovr_z ovr_t``
+         val select = markerLib.IgnAsm [QUOTE "ovr_k _ = _"]
          fun leaves tactic facts assumptions =
-           case Tactical.VALID (tactic (image :: facts)) (assumptions, goal)
+           case Tactical.VALID (tactic (select :: image :: facts))
+                  (assumptions, goal)
                   (Context.snapshot ()) of
              ([(_ :: _, left)], _) => Term.aconv left goal
            | _ => false
@@ -4261,6 +4264,76 @@ val _ =
                            ovr_n (h::t) {x | P x}``
        in
          closes (simp [base, step]) ([], ``ovr_n [5; 4; 3; 2; 1] ovr_t``)
+       end)
+
+(* A chain ends in a fact written with membership throughout. The
+   variable in the growing list is common to the rule and fact but
+   occurs nowhere in the conclusion. *)
+val _ =
+  check
+    ("a conditional reading meets a fact at the end of a growing list",
+     fn () =>
+       let
+         val holds_def = new_definition
+           ("ovr_holds_def", ``ovr_holds (l:num list) (s:num -> bool) = T``)
+         fun prove statement =
+           Tactical.prove (statement, Rewrite.REWRITE_TAC [holds_def])
+         val step = prove
+           ``!l P. ovr_holds (a::l) (ovr_k {x | P x}) ==>
+                   ovr_holds l {x | P x}``
+         fun grow 0 l s = ``ovr_holds ^l ^s``
+           | grow n l s =
+               grow (n - 1) ``(a:num)::^l`` ``ovr_k {x | x IN ^s}``
+         val fact = grow 16 ``l:num list`` ``ovr_t:num -> bool``
+         val target = ``ovr_holds l ovr_t``
+         fun proves tactic =
+           closes (tactic [step]) ([fact], target) andalso
+           closes (tactic [step, prove fact]) ([], target)
+         fun clarsimp rules budget =
+           clasimpLib.CLARSIMP_TAC_BUDGETED budget rules
+         fun kept rules =
+           case charged (clarsimp rules) (SOME 10000) ([fact], target) of
+               (Leaves [], _) => false
+             | _ => true
+       in
+         List.all proves [simp, clasimpLib.AUTO_TAC, clasimpLib.CLARSIMP_TAC,
+                          clasimpLib.FORCE_TAC, clasimpLib.FASTFORCE_TAC]
+         andalso kept [markerLib.NoAsms, step]
+         andalso kept [markerLib.IgnAsm [QUOTE "ovr_holds _ _"], step]
+         andalso kept [BoundedRewrites.Once step]
+         andalso (case replayed_charge (clarsimp [step]) ([fact], target) of
+                      SOME (Leaves [], _) => true
+                    | _ => false)
+       end)
+
+(* The final fact and the rule state the same predicate. The question
+   instead uses its name under a supplied equation, in a disjunction. *)
+val _ =
+  check
+    ("a conditional reading can close a disjunct under a supplied equation",
+     fn () =>
+       let
+         val d = new_definition ("ovr_first_def",
+                                 ``ovr_first (s:num -> bool) = T``)
+         val e = new_definition ("ovr_next_def",
+                                 ``ovr_next (s:num -> bool) = T``)
+         fun prove statement =
+           Tactical.prove (statement, Rewrite.REWRITE_TAC [d, e])
+         val rule = prove
+           ``!P. ovr_first (IMAGE SUC {x | P x}) ==> ovr_first {x | P x}``
+         val rename = prove ``ovr_first s = ovr_next s``
+         fun member s = pred_setSyntax.mk_in (``x:num``, s)
+         val set = nested_images member 9 ``x IN (ovr_t:num -> bool)``
+         val fact = prove ``ovr_first ^set``
+         val rules = [clasetLib.Simp rename, rule, fact]
+         val goal = ([], ``ovr_next ovr_t \/ p``)
+         fun proves tactic =
+           case charged (fn units => tactic units rules) (SOME 30000) goal of
+               (Leaves [], _) => true
+             | _ => false
+       in
+         List.all proves [clasimpLib.CLARSIMP_TAC_BUDGETED,
+                          clasimpLib.FORCE_TAC_BUDGETED]
        end)
 
 (* The procedure is asked while the outer goal's term is being read, and

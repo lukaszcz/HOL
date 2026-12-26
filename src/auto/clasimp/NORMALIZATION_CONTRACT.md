@@ -33,6 +33,18 @@ described in `../RESOURCE_BUDGETS.md`.
   `weaken_cond_congruence`).  The condition is simplified; the branches
   are left to the case split (`split_ss`), so a recursive equation
   whose right-hand side is a conditional does not unfold without end.
+- **Conditional predicate readings** (`with_read_conditions`). Where a
+  supplied rewrite has a conditional reading at a set, a closing trial
+  reads membership as application and builders as predicates throughout
+  the rule, the conclusion and the available facts. This lets a premise
+  meet a fact expressed in the other notation, even at the end of a
+  chain. The trial uses literal facts (shared free variables stay fixed),
+  and also their readings under the supplied unconditional equations.
+  The pure simplifier uses the call's conditional depth. A final step
+  to truth must be an installed rewrite. The trial uses the same share
+  and checkpoint as a trial of witnessed rewrites. A failed trial gives
+  the budget back and leaves no new goals or rules. Assumption controls,
+  requirements, bounded rewrites and simpset limits preclude the trial.
 - **Conditional witness subgoaler** (`witness_subgoaler`, and the
   budgeted instance a budgeted public tactic installs).  After the
   traversal's own recursion, a side condition left existentially

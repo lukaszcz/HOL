@@ -8440,15 +8440,133 @@ fun close_by_parts_of_assumption budget goal (_ : Context.t) =
       {provable = boolSyntax.is_eq, prove = reflexive} goal
   end
 
+(* A conditional rewrite may read a set builder on its left but ask
+   about it as a builder again in its premise.  Each step of a chain
+   then has to rediscover the reading, and a fact stated of the set
+   may never meet a premise stated of the builder.  Try the predicate
+   spelling throughout, on the conclusion alone.  The facts, too, are
+   read that way, not themselves simplified with the growing rules.
+   No residual goal in this spelling is returned. *)
+fun read_throughout charge ss rules equations (goal as (asl, w)) ctxt =
+  let
+    val policy = Traverse.charge_only charge
+    val pure =
+      case #cond_depth (simpLib.traverseconfig_for_ss ss) of
+          SOME n => simpLib.set_cond_depth n pureSimps.pure_ss
+        | NONE => pureSimps.pure_ss
+    val apply = Conv.REWR_CONV pred_setTheory.SPECIFICATION
+    val abstract = Conv.HO_REWR_CONV pred_setTheory.GSPEC_ETA
+    fun shorten tm =
+      if is_abs tm then Drule.ETA_CONV tm
+      else if is_comb tm andalso is_abs (rator tm) then Thm.BETA_CONV tm
+      else raise Conv.UNCHANGED
+    fun step tm =
+      (charge ();
+       if pred_setSyntax.is_in tm then
+         Conv.THENC (apply, Conv.TRY_CONV shorten) tm
+       else if pred_setSyntax.is_set_spec tm then
+         Conv.THENC (abstract, Conv.TRY_CONV shorten) tm
+       else shorten tm)
+    val read = Conv.QCONV (Conv.DEPTH_CONV step)
+    val normalize = #normalize (simpLib.prepare_child_first policy pure)
+    val facts = map (Conv.CONV_RULE read) (map Thm.ASSUME asl @ rules)
+    (* Keep the facts as stated as well as under the call's equations:
+       an equation can rename the predicate the goal asks about. *)
+    val facts =
+      if null equations then facts
+      else facts @ map (Conv.CONV_RULE (normalize equations)) facts
+    val initial = read w
+    val view = boolSyntax.rhs (concl initial)
+    (* Keep free variables fixed, also where a premise alone mentions
+       one. A quantified variable remains a parameter of the rewrite. *)
+    val stated = map (Thm.ASSUME o concl) facts
+    val result = Thm.TRANS initial (normalize stated view)
+    val left = boolSyntax.rhs (concl result)
+    (* The reading may have closed a part, e.g. one disjunct. Use a
+       closing rewrite only if the simpset has it, not a new bool_ss. *)
+    fun closing source =
+      let
+        val _ = charge ()
+        val (_, rule) = simpLib.source_rewrite source
+      in
+        if boolSyntax.is_eq (concl rule) andalso
+           aconv (boolSyntax.rhs (concl rule)) boolSyntax.T then
+          Lib.total (Conv.REWR_CONV rule) left
+        else NONE
+      end
+    val answer = Drule.EQT_ELIM
+      (if aconv left boolSyntax.T orelse aconv left view then result
+       else case Lib.get_first closing (simpLib.rewrite_source_handles ss) of
+                SOME th => Thm.TRANS result th
+              | NONE => result)
+    val proof = List.foldl (fn (f, th) => Drule.PROVE_HYP f th) answer facts
+    val allowed = asl @ List.concat (map hyp rules)
+  in
+    if List.all (fn h => boolSyntax.tmem h allowed) (hyp proof) then
+      Tactic.ACCEPT_TAC proof goal ctxt
+    else raise ERR "read_throughout" "instantiated a hypothesis"
+  end
+
+(* Only try this where the simpset actually offered a conditional
+   reading. Use the same share and checkpoint as for witnessed rewrites.
+   A fact's schematic view may have renamed a variable it shares with
+   another fact but not with the goal. Take their literal statements. *)
+fun with_read_conditions views
+      (BoundSimplification {rules = SuppliedRuleBinding data, initial,
+                            checkpoint, policy, ...}) step goal ctxt =
+  let
+    fun conditional source =
+      case #1 (boolSyntax.strip_imp_only
+                 (concl (#2 (simpLib.source_rewrite source)))) of
+          guard :: _ :: _ => is_read_at guard
+        | _ => false
+    fun trial {mark, within_share} =
+      let
+        val take_back = mark ()
+        fun read () =
+          let
+            val supplied = views ()
+            fun literal (th, _) =
+              case List.find (fn (view : clasetFacts.view) =>
+                                same_statement (th, #theorem view)) supplied of
+                  SOME view => #source view
+                | NONE => th
+            val rules = List.filter (not o null o #2) (#rules data)
+            fun equations (th, sources) =
+              if boolSyntax.is_eq (snd (boolSyntax.strip_forall (concl th)))
+              then List.filter (boolSyntax.is_eq o concl)
+                     (map (#2 o simpLib.source_rewrite) sources)
+              else []
+          in
+            read_throughout (#charge policy) initial (map literal rules)
+              (List.concat (map equations rules)) goal ctxt
+          end
+        val (answer, proof) = outcome (fn () => within_share read)
+      in
+        if proof then answer () else (take_back (); step goal ctxt)
+      end
+  in
+    case checkpoint of
+        NONE => step goal ctxt
+      | SOME saved =>
+          if null (#controls data) andalso null (#counters data) andalso
+             List.exists (List.exists conditional o #2) (#rules data) andalso
+             not (Option.isSome (#limit (simpLib.dest_simpset initial)))
+          then trial saved
+          else step goal ctxt
+  end
+
 fun standalone_simp name bound ss arguments =
   failing_when_spent name (fn goal =>
     let val budget = normalization_budget ()
     in
       resolved_simp
         (fn resolved => fn current => fn ctxt =>
-          simp_with_state (bound budget)
-            (simp_state true ctxt budget ss resolved)
-            resolved current ctxt) arguments goal
+          let val state = simp_state true ctxt budget ss resolved
+          in
+            with_read_conditions (fn () => []) state
+              (simp_with_state (bound budget) state resolved) current ctxt
+          end) arguments goal
     end)
 
 val asm_full_simp =
@@ -10770,7 +10888,11 @@ fun process_clasimp_bound_args consumer own_budget budget runtime body
                       (traceUtil.level_of tracer ctxt) runtime budget
                       (withhold_undone_clasimp_simps ctxt arguments ambient)
                       (fact_theorems environment) arguments
-                in body bound cs environment goal ctxt end)
+                in
+                  with_read_conditions
+                    (fn () => clasetFacts.schematic_views environment) bound
+                    (body bound cs environment) goal ctxt
+                end)
               (controls @ fact_theorems environment @ supplied)
         | NONE => raise ERR "process_clasimp_bound_args"
             "simpset was not installed")
