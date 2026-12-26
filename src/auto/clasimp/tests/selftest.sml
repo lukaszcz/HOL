@@ -10650,6 +10650,54 @@ val _ =
                List.all ends [[step], [step, intro `later_q 1`]]
              end)))
 
+(* Two parts of the conclusion wait for the value that settles another
+   goal.  FASTFORCE_TAC and SLOWSIMP_TAC look for such a proof early: when
+   they waited until the search without such steps had done eight times as
+   much, they made 4500 and 2900 inferences.  They make 1400. *)
+val _ =
+  let
+    val goal =
+      ([``!A (x:num). x IN A ==> (stuck_f A = (stuck_g x : num))``,
+        ``!A (x:num). x IN A ==> (stuck_d A = (stuck_e x : num))``,
+        ``(stuck_r : num -> num -> bool) (stuck_g (y:num)) (stuck_e y)``,
+        ``(y:num) IN B``],
+       ``(stuck_r : num -> num -> bool) (stuck_f (B : num -> bool))
+           (stuck_d B)``)
+    fun early (name, tactic) =
+      check
+        (name ^ " rewrites two parts with assumptions early",
+         fn () =>
+           valid_closes tactic goal andalso inferences tactic goal < 2100)
+  in
+    List.app early
+      [("FASTFORCE_TAC", clasimpLib.FASTFORCE_TAC []),
+       ("SLOWSIMP_TAC", clasimpLib.SLOWSIMP_TAC [])]
+  end
+
+(* The search is through after a few steps, as no rule is about [p].  The
+   search among the values that the rules give without end stops soon after
+   it: with an allowance that did not depend on the first search it made
+   270000 inferences.  It makes 6600. *)
+val _ =
+  check
+    ("FASTFORCE_TAC and SLOWSIMP_TAC fail soon where no rule helps",
+     in_new_theory "detourAllowanceFixture"
+       (fn () =>
+         let
+           val definitions =
+             [new_definition ("counted_def", ``counted (n:num) = T``)]
+           val rules =
+             map (clasetLib.Intro o opaque_rule definitions)
+               [`counted 0`, `!n. counted n ==> counted (SUC n)`]
+           val goal = ([], ``?x. (p : num -> bool) x /\ counted x``)
+         in
+           List.all
+             (fn tactic =>
+                tactic_fails (tactic rules) goal andalso
+                inferences (tactic rules) goal < 20000)
+             [clasimpLib.FASTFORCE_TAC, clasimpLib.SLOWSIMP_TAC]
+         end))
+
 (* The second of BESTSIMP_TAC's two searches reads every goal of a state,
    and its share of the work counts them.  When it counted states, it did
    thirty times its share here, and the proof took 435000 inferences.  It
