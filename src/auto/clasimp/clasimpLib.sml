@@ -11814,7 +11814,7 @@ fun bound_fact_views viewed consumer own_budget budget body base_cs
     val facts = clasetFacts.facts environment
     fun reading_as closing facts state =
       bound_fact_reading viewed consumer own_budget budget
-        (body {closing=closing}) base_cs facts state cs environment
+        (body {closing=closing,facts=facts}) base_cs facts state cs environment
     (* The readings after the first are taken only where they close the
        goal, see [clasetLib.closing_retry].  Each goal they search has an
        allowance, as no limit of the search's own ends it: safe rules can
@@ -12246,12 +12246,17 @@ fun allowed_tableau allowance failed cs depth goal ctxt =
     | blastSearch.BudgetYielded {kind, usage, ...} =>
         raise searchBudget.LimitReached (kind, usage)
 
-(* Simplification keeps successors for recursive definitions. The tableau
-   can match [P (a + n)] against [P (a + 2)], but not against the [P (SUC
-   (SUC a))] this leaves. After the ordinary tableau has failed, try the
-   offsets at the same depth, within the share for a witnessed proof.
-   Neither a failure nor the changed spelling reaches the deeper search. *)
-fun offset_tableau budget (BoundSimplification state) cs depth
+(* Two readings the ordinary tableau can miss:
+   - Simplification keeps successors for recursive definitions. The tableau
+     can match [P (a + n)] against [P (a + 2)], but not against the [P (SUC
+     (SUC a))] this leaves.
+   - A polymorphic implication cited as a fact is a destruction rule. Its
+     first premise may be known only at a type given by another rule, not
+     the goal. Working backwards from the conclusion can find that type.
+     As in BLAST, use the schematic view as an unsafe introduction.
+   Try these at the original depth, sharing the allowance for a witnessed
+   proof. Neither a failure nor a changed reading reaches deeper search. *)
+fun retry_tableau budget implications (BoundSimplification state) cs depth
       (goal as (asl,w)) ctxt =
   let
     val SuppliedRuleBinding data = #rules state
@@ -12260,29 +12265,47 @@ fun offset_tableau budget (BoundSimplification state) cs depth
       (searchBudget.charge budget searchBudget.Normalization;
        if numSyntax.is_suc tm then clasetNorm.successor_offset tm
        else raise Conv.UNCHANGED)
-    fun attempt () =
+    fun offsets () =
+      has numSyntax.is_suc andalso
+      has (fn t => numSyntax.is_plus t andalso not (has_offset t)) andalso
+      frag_present (#initial state) "SUCCESSOR"
+    fun add (view : clasetFacts.view, (current,from)) =
+      let
+        val (name,index) = transport_name current from
+        val _ = searchBudget.charge budget searchBudget.Application
+        val intro = {kind=clasetRules.Intro,safe=false,prio=NONE}
+      in
+        (clasetLib.add_derived_rule intro (name,#theorem view) current, index)
+      end
+    fun backwards goal ctxt =
+      let val (extended,_) = List.foldl add (cs,0) implications
+      in allowed_tableau budget (ref NONE) extended depth goal ctxt end
+    fun sums goal ctxt =
       Tactical.THEN
         (formulas_reduced (Lib.can (find_term numSyntax.is_suc))
            (fn _ => Conv.DEPTH_CONV gather),
          allowed_tableau budget (ref NONE) cs depth) goal ctxt
     fun fail () = Tactical.NO_TAC goal ctxt
+    fun trial saved tactic = try_proof saved (fn () => tactic goal ctxt) fail
   in
     case #checkpoint state of
         NONE => fail ()
       | SOME saved =>
-          if #own_budget state andalso null (#controls data) andalso
-             null (#counters data) andalso has numSyntax.is_suc andalso
-             has (fn t => numSyntax.is_plus t andalso not (has_offset t))
-             andalso frag_present (#initial state) "SUCCESSOR" then
-            try_proof saved attempt fail
-          else fail ()
+          if not (#own_budget state) orelse not (null (#controls data)) orelse
+             not (null (#counters data)) then fail ()
+          else
+            case (offsets (), null implications) of
+                (false,true) => fail ()
+              | (true,true) => trial saved sums
+              | (false,false) => trial saved backwards
+              | (true,false) => trial saved (Tactical.ORELSE (sums,backwards))
   end
 
-fun auto_engines budget state =
+fun auto_engines budget implications state =
   {tableau_tac = fn failed => fn cs => fn depth =>
      Tactical.ORELSE
        (tableauLib.CS_BLAST_DEPTH_NOTING_TAC failed cs depth,
-        offset_tableau budget state cs depth),
+        retry_tableau budget implications state cs depth),
    depth_tac = fn config => fn bound => fn cs =>
      NTactical.DETERM (classicalLib.CS_DEPTH_SOLVE_TAC config bound cs)}
 
@@ -12356,7 +12379,8 @@ fun keeping_progress own_budget budget script goal ctxt =
    split goals are charged then too, as the goals can be more than any
    budget admits.  Such a reading has no deeper search: no proof is known
    that needs it there. *)
-fun auto_driver budget state {deeper, searched, failures} {blast, depth}
+fun auto_driver budget implications state {deeper, searched, failures}
+      {blast, depth}
       (closing :
          {rest : tactic,
           allowance : Context.t -> searchBudget.budget} option)
@@ -12374,7 +12398,8 @@ fun auto_driver budget state {deeper, searched, failures} {blast, depth}
         {blast = blast, depth = depth} cs search_cs
     val search =
       case closing of
-          NONE => search_with (auto_engines budget state) (SOME deeper)
+          NONE => search_with (auto_engines budget implications state)
+                    (SOME deeper)
         | SOME {allowance, ...} =>
             fn goal => fn ctxt =>
               search_with (allowed_engines (allowance ctxt)) NONE goal ctxt
@@ -12461,8 +12486,14 @@ fun callback_bound_rules _ ambient rules [] goal ctxt = (ambient,rules)
       in (ambient,rules) end
 
 (* The views of auto in one reading of the invocation's facts. *)
-fun auto_bound bounds budget deeper {closing} state cs =
+fun auto_bound bounds budget deeper {closing,facts} state cs =
   let
+    fun polymorphic fact =
+      if clasetFacts.has_schematic_types fact then
+        clasetFacts.implication_rule_view fact
+      else NONE
+    val implications =
+      if Option.isSome closing then [] else List.mapPartial polymorphic facts
     (* Both views search with the claset [cs] and leave many of the same
        goals. *)
     val searches =
@@ -12470,7 +12501,7 @@ fun auto_bound bounds budget deeper {closing} state cs =
        searched = ref ([] : (Abbrev.goal * (unit -> deeper_search)) list),
        failures = ref []}
     fun driver viewed closing =
-      auto_driver budget state searches bounds closing
+      auto_driver budget implications state searches bounds closing
         (bound_simplification_driver viewed state) cs
   in
     case closing of

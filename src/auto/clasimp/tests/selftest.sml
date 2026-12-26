@@ -6714,6 +6714,36 @@ val _ =
          valid_closes tactic (rev facts, goal)
        end)
 
+(* The goal names no sets. The rules for its two propositions are where
+   the tableau learns the instance of the polymorphic subset theorem. *)
+val _ =
+  check
+    ("AUTO reads finiteness of a subset back through a cited rule",
+     fn () =>
+       let
+         val _ = new_constant ("upper_bound_set", ``:num list -> bool``)
+         val _ = new_constant ("lower_bound_set", ``:num list -> bool``)
+         val bounds = new_definition
+           ("bounded_above_def",
+            ``bounded_above = (FINITE upper_bound_set /\
+                                lower_bound_set SUBSET upper_bound_set)``)
+         val small = new_definition
+           ("finite_below_def", ``finite_below = FINITE lower_bound_set``)
+         fun intro statement = clasetLib.Intro
+           (Tactical.prove
+              (statement,
+               Tactical.EVERY
+                 [Rewrite.REWRITE_TAC [bounds, small], Tactic.STRIP_TAC,
+                  Rewrite.ASM_REWRITE_TAC []]))
+         val rules =
+           [SUBSET_FINITE, intro ``bounded_above ==> FINITE upper_bound_set``,
+            intro ``bounded_above ==> lower_bound_set SUBSET upper_bound_set``,
+            intro ``FINITE lower_bound_set ==> finite_below``]
+       in
+         valid_closes (clasimpLib.AUTO_TAC rules)
+           ([], ``bounded_above ==> finite_below``)
+       end)
+
 (* What a function returns, with the primitive inferences it makes. *)
 fun metered run =
   let

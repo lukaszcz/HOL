@@ -369,11 +369,14 @@ the total, so the second can overdraw it.
   close an existential with the witnesses its assumptions give. As for
   CLARSIMP, a remaining conjunct can be proved by safe simplification at
   the witness. That simplification comes out of the same share.
-  AUTO also uses them when a sum meets a successor and the first tableau
-  has failed. It tries the successor as an offset at the original depth,
-  charging normalization for the conversion and the call's budget for
-  the tableau. Neither trial can leave subgoals: on a miss it returns
-  its charges and the usual search continues on the original goal.
+  AUTO uses one such share after the first tableau fails. When a sum
+  meets a successor, it tries the successor as an offset. Where a cited
+  implication has loose type variables, the tableau can also take it
+  backwards as an unsafe introduction. Both use the original depth,
+  charging normalization for the conversion, applications for installing
+  rules and the call's budget for the tableau. No subgoals escape: on
+  a miss the trial returns its charges and the usual search continues
+  on the original goal.
 - That budget's `Normalization` charge is the child-first policy charge
   for the whole invocation: mutual simplification, search wrappers,
   extensional steps, FORCE's initial simplification and target
