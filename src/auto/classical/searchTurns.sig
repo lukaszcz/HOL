@@ -14,17 +14,32 @@ sig
      and fails, so that [body] goes on to its next reading.  When [body]
      has failed, the searches that were stopped go on in turn, each from
      where it stopped and with twice the share, until one finds a proof or
-     all have ended.  [body] is run again only to use a proof: it must make
-     the same searches again up to there, and each is answered by what is
-     known of it.  A search that ends within the first share runs as it
-     would alone.  While the steps of a reading cost just what those of an
-     earlier one did, its share buys a quarter of the work.
+     all have ended.  The first search still open has turns eight times as
+     long as the others', up to a bound that the proofs known of first
+     searches do not reach, so that these cost little more than if the
+     readings followed one another.  Then the others catch up, and from
+     there on all turns are as long.  [body] is run again only to use a
+     proof: it must make the same searches again up to there, and each is
+     answered by what is known of it.  A search that ends within the first
+     share runs as it would alone.  While the steps of a reading cost just
+     what those of an earlier one did, its share buys a quarter of the
+     work.
 
      [charge] is told of the work of all the searches before they do it,
      and an exception it raises ends the call.  [budget] is the one their
-     normalizations are charged to.  For as long as a reading's search
-     repeats an earlier one's of the same goal, it has back what it is
-     charged for a step, but no more than the earlier search was. *)
+     normalizations are charged to, and these have two accounts, each with
+     the limit of [budget].  The first search still open has what it would
+     have if the readings followed one another: the limit, less what the
+     readings before it took.  All else is charged to the other account: the
+     other searches, what the readings do between them, and the fair search
+     beside the first one's depth-first search.  Once that account is spent,
+     the first search goes on alone; if it fails, the next one goes on in
+     its place.  Once the first search has spent the limit, the others and
+     the fair search beside it go on, and the call ends when both accounts
+     are spent.  [budget] holds the count of the account in use.  For as
+     long as a reading's search repeats an earlier one's of the same goal,
+     it has back what it is charged for a step, but no more than the
+     earlier search was. *)
   val taking_turns :
     {charge : int -> unit, budget : searchBudget.budget} ->
     (turns -> tactic) -> tactic
@@ -39,9 +54,13 @@ sig
      before it, and [#stepping meter] with that of each safe step in it:
      safe steps may go on for ever.  Both may raise an exception to stop
      the search there: forced once more, the engine's sequence must go on
-     with that expansion, from its beginning.  Each application to [turns]
+     with that expansion, from its beginning.  [#going meter] is for the
+     fair search of a depth-first engine (see
+     [clasetSearch.CHECKED_DEPTH_SOLVE]).  Each application to [turns]
      and [engine] is a reading, whose searches the tactic makes for the
      goals it is applied to. *)
-  type meter = {expanding : cost -> unit, stepping : cost -> unit}
+  type meter =
+    {expanding : cost -> unit, stepping : cost -> unit,
+     going : {fair : bool} -> bool}
   val search : turns -> (meter -> NTactical.ntactic) -> tactic
 end

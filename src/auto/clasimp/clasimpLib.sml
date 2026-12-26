@@ -9259,7 +9259,8 @@ fun search_driver name engine
 (* The readings of a call -- without and with the simplifier's views, then
    with facts or rules in other forms, then with the facts assumed -- are
    each tried when those before have failed, and a search need not end.  So
-   their searches take turns, on the one budget of the call.
+   their searches take turns, and what is done beside the first has as many
+   normalizations again for itself (see [searchTurns]).
 
    A search can go on for ever and simplify next to nothing: a safe step
    may restate its goal, or give an unknown a larger value each time.  So

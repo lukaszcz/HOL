@@ -248,22 +248,39 @@ the total, so the second can overdraw it.
   searches, printed before and after that change, were 0.88 of the
   former ones, so both numbers were multiplied by 0.88.
   The searches of FASTFORCE, SLOWSIMP and BESTSIMP, one for each reading
-  of the goal and the facts, take turns on the one budget of the call
-  (`searchTurns`).  A turn is 98304, and an expansion takes from it the
-  size of the state and the number of the unknowns' values.  When the
-  other readings have failed too, the searches stopped at the end of their
-  turn go on where they were, with twice that each round.  A search whose
+  of the goal and the facts, take turns (`searchTurns`).  There are two
+  accounts, each with the normalizations of the call.  One is for the first
+  reading whose search is still open: it has what the readings before it
+  have left, as if the readings followed one another.  All else is
+  charged to the other: the later readings, and the fair search that a
+  depth-first one has beside it (`clasetSearch`).  A proof of the first
+  search therefore takes no more normalizations for what is tried beside
+  it, and a call makes at most twice as many.  When the second account is
+  spent the first search goes on alone.  When the first is spent, the
+  others and the fair search beside the first one go on with what the
+  second still has.  The call ends when both are spent.
+  The first turn is 131072, and an expansion takes from it the size of the
+  state and the number of the unknowns' values.  When the other readings
+  have failed too, the searches stopped at the end of their turn go on
+  where they were, with twice that each round.  This is for the first
+  reading still open; the others have an eighth of its turns up to its turn
+  of 524288.  Then they alone go on until theirs are as long, and all have
+  the same from there on.  The dearest proofs known of a first reading take
+  570000, all its turns together, and with equal turns they took up to 1.6
+  times as long as when the readings followed one another.  A search whose
   steps have cost the same as an earlier reading's gets a quarter of each
-  turn until they differ, and until then the call has the normalizations
-  back that the earlier reading made too: a proof of a large goal should
-  not cost more because another reading had a turn.
+  turn until they differ, and until then it has the normalizations back
+  that the earlier reading made too, so that there is more left for what it
+  does otherwise.
   The call has a second budget for the work of all its searches, 2000000
-  units: safe steps need not end, and they spend no normalization.  The
-  work of an expansion is 50 units, the size of the goal it is at, the
-  number of the unknowns' values and the number of goals
-  (`classicalLib.cost_at`).  Of the safe steps in it, as many as the size
-  of the state are 50 units each and take nothing from the turn; those
-  after them count as an expansion does.  AUTO's and CLARSIMP's safe
+  units: safe steps need not end, and they spend no normalization.  This
+  one is shared, as calls that end by it would take twice as long
+  otherwise.  So a first search that needs more work than the others leave
+  it is still cut short.  The work of an expansion is 50 units, the size
+  of the goal it is at, the number of the unknowns' values and the number
+  of goals (`classicalLib.cost_at`).  Of the safe steps in it, as many as
+  the size of the state are 50 units each and take nothing from the turn;
+  those after them count as an expansion does.  AUTO's and CLARSIMP's safe
   steps are not charged so.
   A rule about a set builder is also read at other sets, and its
   condition may be about a larger set each time.  A call whose own

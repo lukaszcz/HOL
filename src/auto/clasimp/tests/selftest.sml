@@ -10401,8 +10401,10 @@ val _ =
 (* No rule for [later_q] fits a value the rule for [later_r] gives, and
    that rule would go on giving values without end.  FASTFORCE ends once
    its work budget is spent, which takes over a minute a call under
-   Moscow ML, so it is run under Poly/ML only.  A call makes at most 65000
-   inferences; the time limit is only there to stop one without end. *)
+   Moscow ML, so it is run under Poly/ML only.  A call makes at most 80000
+   inferences, as the fair search goes on with a second account of
+   normalizations; the time limit is only there to stop one without
+   end. *)
 val ending_tactics =
   if Systeml.ML_SYSNAME = "mosml" then [classicalLib.FAST_TAC]
   else [classicalLib.FAST_TAC, clasimpLib.FASTFORCE_TAC]
@@ -10820,6 +10822,97 @@ val _ =
     ("a reading that repeats another's steps does not use up the budget",
      in_new_theory "repeatingReadingsFixture" repeating_readings)
 
+(* The first reading's depth-first search proves the goals, but each of its
+   steps simplifies the large assumptions, so it needs most of the call's
+   normalizations.  The other readings simplify them too, and so does the
+   fair search that begins beside it, at states it has left.  The second
+   goal has these assumptions only after its first step, and needs more
+   work.  In the third the assumption is larger, so that the depth-first
+   search spends its normalizations before it has a proof, and the fair
+   search finds one with those that the others have left.  With the rule
+   for [large_r] there are more readings, and they spend these too: the
+   call fails. *)
+fun large_assumptions () =
+  let
+    val definitions =
+      map new_definition
+        [("large_p_def", ``large_p (x:num) = T``),
+         ("large_q_def", ``large_q (x:num) = T``),
+         ("large_s_def", ``large_s (x:num) = x``),
+         ("large_g_def", ``large_g (x:num) = T``),
+         ("large_h_def", ``large_h (x:num) = T``),
+         ("large_r_def", ``large_r (x:num) = T``),
+         ("large_t_def", ``large_t (x:num) = T``),
+         ("large_zero_def", ``large_zero = 0``),
+         ("large_next_def", ``large_next (n:num) = n``),
+         ("large_left_def", ``large_left (x:num) = x``),
+         ("large_right_def", ``large_right (x:num) = x``),
+         ("large_tree_def", ``large_tree (n:num) (x:num) = T``)]
+    val rule = opaque_rule definitions
+    val facts =
+      [clasetLib.Elim
+         (rule `!x c. large_p x ==>
+                      (large_q (large_s (large_s (large_s (large_s
+                         (large_s x))))) ==> c) ==> c`),
+       clasetLib.Simp (rule `!x. large_s x = x`),
+       clasetLib.Simp (rule `!x. large_tree large_zero x = T`),
+       clasetLib.Simp
+         (rule `!n x. large_tree (large_next n) x <=>
+                      large_tree n (large_left x) /\
+                      large_tree n (large_right x)`)]
+    fun num name = Term.mk_var (name, numSyntax.num)
+    fun numbered name i = num (name ^ Int.toString i)
+    (* It takes 2 ** [levels] rewrites to simplify it to T. *)
+    fun large levels x =
+      let
+        val level =
+          Lib.funpow levels (fn n => Term.mk_comb (``large_next``, n))
+            ``large_zero``
+      in
+        Term.list_mk_comb (``large_tree``, [level, x])
+      end
+    fun parts count = List.tabulate (count, numbered "x")
+    fun premises count =
+      map (fn x => Term.mk_comb (``large_p``, x)) (parts count)
+    fun conclusion count =
+      boolSyntax.list_mk_conj
+        (map (fn x => Term.mk_comb (``large_q``, x)) (parts count) @
+         [``large_g w``])
+    fun late levels =
+      rule
+        [ANTIQUOTE
+           (boolSyntax.list_mk_forall
+              ([num "x", Term.mk_var ("c", Type.bool)],
+               boolSyntax.list_mk_imp
+                 ([``large_h x``,
+                   boolSyntax.list_mk_imp
+                     ([large levels (num "h"), ``large_g x``], ``c:bool``)],
+                  ``c:bool``)))]
+    (* [facts] with that rule after the one for the parts. *)
+    fun with_late levels =
+      hd facts :: clasetLib.Elim (late levels) :: tl facts
+  in
+    closes (clasimpLib.FASTFORCE_TAC facts)
+      (List.tabulate (2, large 6 o numbered "h") @
+       ``large_g (large_s w)`` :: premises 14, conclusion 14) andalso
+    closes (clasimpLib.FASTFORCE_TAC (with_late 6))
+      (``large_h w`` :: premises 24, conclusion 24) andalso
+    closes (clasimpLib.FASTFORCE_TAC (with_late 9))
+      (``large_h w`` :: premises 6, conclusion 6) andalso
+    (case outcome
+            (clasimpLib.FASTFORCE_TAC
+               (rule `!x. large_r (x + 0) ==> large_t x` ::
+                with_late 9))
+            (``large_h w`` :: premises 14, conclusion 14) of
+         Fails _ => true
+       | _ => false)
+  end
+
+val _ =
+  check
+    ("what is tried beside a search takes nothing from its budget",
+     in_new_theory "largeAssumptionsFixture" large_assumptions)
+
 (* The simplifier reads the rule for [parting_c] at a variable only in the
    reading with its views.  Up to there the two readings make the same
    steps, and then the first goes on for ever with the last rule.
@@ -10855,15 +10948,14 @@ val _ =
     ("a reading that parts from an endless one only later has its turn",
      in_new_theory "partingReadingsFixture" readings_part_later)
 
-(* Three rules at each of seven levels, of which only the last leads on to
-   the assumption: BESTSIMP_TAC simplifies some 3000 small states before it
-   comes to that one. *)
-fun many_small_states () =
+(* A rule for each of [steps] at each level of [path], and an assumption at
+   the end of that path. *)
+fun maze tactic steps path =
   let
     fun define (name, tm) = new_definition (name ^ "_def", tm)
     fun constant ty name = Term.mk_const (name, ty)
-    val steps = ["maze_a", "maze_b", "maze_c"]
-    val places = List.tabulate (8, fn n => "maze_" ^ Int.toString n)
+    val levels = length path
+    val places = List.tabulate (levels + 1, fn n => "maze_" ^ Int.toString n)
     val definitions =
       new_definition ("maze_level_def", ``maze_level (n:num) (x:num) = T``) ::
       map (fn name =>
@@ -10890,14 +10982,30 @@ fun many_small_states () =
     val zero = constant ``:num`` "maze_0"
   in
     closes_within (if Systeml.ML_SYSNAME = "mosml" then 120 else 20)
-      (clasimpLib.BESTSIMP_TAC (List.concat (List.tabulate (7, rules))))
-      ([at 7 (Lib.funpow 7 (step "maze_c") zero)], at 0 zero)
+      (tactic (List.concat (List.tabulate (levels, rules))))
+      ([at levels (List.foldl (fn (name, tm) => step name tm) zero path)],
+       at 0 zero)
   end
 
+(* The last rule of each level leads to the assumption. *)
 val _ =
   check
     ("BESTSIMP_TAC proves a goal among some 3000 small states",
-     in_new_theory "manyStatesFixture" many_small_states)
+     in_new_theory "manyStatesFixture"
+       (fn () =>
+          maze clasimpLib.BESTSIMP_TAC ["maze_a", "maze_b", "maze_c"]
+            (List.tabulate (7, fn _ => "maze_c"))))
+
+(* The fair search finds the proof, when the depth-first search beside it
+   has spent the normalizations it has for itself. *)
+val _ =
+  check
+    ("a fair search goes on where the depth-first one has spent its budget",
+     in_new_theory "fairSearchFixture"
+       (fn () =>
+          maze clasimpLib.FASTFORCE_TAC ["maze_a", "maze_b"]
+            (List.tabulate
+               (11, fn n => if n mod 2 = 0 then "maze_a" else "maze_b"))))
 
 (* The first two rules lead from [again_g ?x] back to it, each time about
    a new unknown, which best-first search took for a new state. *)

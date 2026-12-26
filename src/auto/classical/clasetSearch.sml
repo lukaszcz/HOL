@@ -326,18 +326,21 @@ fun settle_choices child frames =
    its path run first, under ever larger bounds, and their tasks multiply.
    So the depth-first search runs alone up to [first_bound], and past it
    goes on beside the fair search of all it had left.  They take turns,
-   the fair search first, the two turns of a pair of equal work, the
-   first bound's at first, doubling with each pair; a turn ends with the
-   expansion that spends it.  Counting the first bound to each, the
-   other has then spent at most twice what the search finding a proof
-   has, and a state more each turn, so the proof costs at most three
-   times what that search would spend alone.  A search that finds its
-   proof within the first bound is the depth-first search it was, and
-   one the fair search finds within its first turn is the fair search it
-   was.  Either search exhausted has seen the whole tree, unless steps were
-   left out as told below.  The proofs that the depth-first search finds
-   for goals of the corpus take at most 23161 (list_L8999; the next most,
-   2581), and [first_bound] is above that.
+   the fair search first.  A turn of the depth-first search is as much
+   work as it has done, and one of the fair search is a sixteenth of that;
+   a turn ends with the expansion that spends it.  Together the turns of
+   the fair search are then an eighth of the other's work.  For most
+   proofs are the depth-first search's, and one it finds a little past the
+   first bound should not cost much more for the fair search.  Once the
+   depth-first search has done [leading_work], a turn of the fair search
+   is half of that, so that a proof that needs much of it is found too.
+   The dearest proof known of a depth-first search takes 380000.
+   Either search exhausted has seen the whole tree, unless steps were left
+   out as told below.  From the time that there are two, [going] is told at
+   each state which of them is there, and may refuse one, so that the other
+   goes on alone.  The proofs that the depth-first search finds for goals
+   of the corpus take at most 23161 (list_L8999; the next most, 2581), and
+   [first_bound] is above that.
 
    [expand] may leave steps out that the depth-first search reaches in
    another order.  It asks before it does, and the fair search says no: a
@@ -351,12 +354,14 @@ fun settle_choices child frames =
    fair search could start again from.
      Two numbers steer the turns of such a search.  No proof depends on
    either alone, as each of the two searches still gets any work in time.
-   [left_out_bound] takes the place of [first_bound], so that the fair
-   search begins before a tactic that also simplifies has spent its budget
-   on such a line.  [left_out_share] is how much of the fair search's work
-   the depth-first search gets: where there is no proof it is exhausted
-   first, and the fair search beside it adds only a third. *)
+   [left_out_bound] takes the place of [first_bound] and is the fair
+   search's first turn, so that it begins before a tactic that also
+   simplifies has spent its budget on such a line.  [left_out_share] is how
+   much of the fair search's work the depth-first search gets: where there
+   is no proof it is exhausted first, and the fair search beside it adds
+   only a third. *)
 val first_bound = 32768
+val leading_work = 16 * first_bound
 val left_out_bound = 4096
 val left_out_share = 3
 val first_allowance = 16
@@ -364,7 +369,7 @@ val step_work = 50
 val first_due = 4096
 val detour_allowance = 16384
 
-fun depth_search level {checked, select, expand, waits} initial =
+fun depth_search level {checked, select, expand, waits, going} initial =
   let
     val no_ancestors = empty_node_set
     val alone = ref true
@@ -497,10 +502,10 @@ fun depth_search level {checked, select, expand, waits} initial =
 
     (* Past the first bound the depth-first search and the fair one take
        turns: [fair] says which runs, [left] is the work left of its turn,
-       [slice] the work of this pair of turns, and [waiting] holds the
-       other search's rounds and stack. *)
+       [work] what the depth-first search has done with its last turn, and
+       [waiting] holds the other search's rounds and stack. *)
     type turns =
-      {fair : bool, left : int, slice : int,
+      {fair : bool, left : int, work : int,
        waiting : rounds * frame list}
     datatype turn = Alone | Turn of turns
     fun is_fair Alone = false
@@ -511,8 +516,8 @@ fun depth_search level {checked, select, expand, waits} initial =
        ancestors = no_ancestors, rebound = fn _ => false, resumed = false,
        stuck = NONE, parent = NONE}
     fun worked _ Alone = Alone
-      | worked work (Turn {fair, left, slice, waiting}) =
-          Turn {fair = fair, left = left - work, slice = slice,
+      | worked more (Turn {fair, left, work, waiting}) =
+          Turn {fair = fair, left = left - more, work = work,
                 waiting = waiting}
 
     (* The search proper and the detour, the search from its stuck states
@@ -558,8 +563,19 @@ fun depth_search level {checked, select, expand, waits} initial =
 
     (* Whether the search that runs has left steps out. *)
     fun left_steps_out ({detour, ...} : run) = !left_out andalso not detour
-    fun first_slice run =
-      if left_steps_out run then left_out_bound else first_bound
+    (* The fair search's turn after the depth-first one's [work]. *)
+    fun fair_turn run work =
+      if left_steps_out run then work div left_out_share
+      else if work < leading_work then work div 16
+      else work div 2
+    (* The turns, if [going] refuses the search that is there.  It is asked
+       about the only search too where another one waits, as what they do
+       may be charged differently; but that one goes on. *)
+    fun refused ({other, ...} : run) Alone =
+          (if is_idle other then () else ignore (going {fair = false});
+           NONE)
+      | refused _ (Turn (turns as {fair, ...})) =
+          if going {fair = fair} then NONE else SOME turns
     fun frame_for ({detour, ...} : run) turn source parent opened frames =
       expansion_frame
         (if detour orelse is_fair turn then fn () => false
@@ -596,31 +612,29 @@ fun depth_search level {checked, select, expand, waits} initial =
     (* [rounds] and [held] are what the depth-first search has left. *)
     and begin_fair run rounds held =
           let
-            val slice = first_slice run
-            val fair_rounds =
+            val (work, fair_rounds) =
               if left_steps_out run then
-                set_aside (task (slice div 4) [] []) [initial_frame ()]
-              else set_aside rounds (List.rev held)
+                (left_out_share * left_out_bound,
+                 set_aside (task (left_out_bound div 4) [] [])
+                   [initial_frame ()])
+              else (first_bound, set_aside rounds (List.rev held))
           in
             traceUtil.trace level 2
               (fn () => "depth-solve began a fair search beside itself");
             if #detour run then () else alone := false;
             depth run
-              (Turn {fair = true, left = slice, slice = slice,
+              (Turn {fair = true, left = fair_turn run work, work = work,
                      waiting = (rounds, held)})
               fair_rounds []
           end
-    and take_turn run ({fair, slice, waiting = (other, stack), ...} : turns)
+    and take_turn run ({fair, work, waiting = (other, stack), ...} : turns)
           rounds held =
           let
-            val next_slice = if fair then slice else 2 * slice
-            val left =
-              if fair andalso left_steps_out run then
-                left_out_share * next_slice
-              else next_slice
+            val (left, work) =
+              if fair then (work, 2 * work) else (fair_turn run work, work)
           in
             depth run
-              (Turn {fair = not fair, left = left, slice = next_slice,
+              (Turn {fair = not fair, left = left, work = work,
                      waiting = (rounds, held)})
               other stack
           end
@@ -628,6 +642,9 @@ fun depth_search level {checked, select, expand, waits} initial =
       | step run turn rounds ((frame : frame) :: rest) =
           seq.delay
             (fn () =>
+              case refused run turn of
+                  SOME turns => take_turn run turns rounds (frame :: rest)
+                | NONE =>
               case seq.cases (#states frame) of
                   NONE =>
                     let
@@ -781,8 +798,10 @@ fun depth_search level {checked, select, expand, waits} initial =
                             switch run (turn, rounds, held ())
                           else case turn of
                               Alone =>
-                                if #spent rounds >= first_slice run then
-                                  begin_fair run rounds (held ())
+                                if #spent rounds >=
+                                   (if left_steps_out run then left_out_bound
+                                    else first_bound)
+                                then begin_fair run rounds (held ())
                                 else expand turn work
                             | Turn turns =>
                                 if #left turns <= 0 then
@@ -808,10 +827,12 @@ fun DEPTH_SOLVE level expand =
   depth_search level
     {checked = false, select = fn _ => 1, waits = fn _ => fn _ => false,
      expand = fn _ => fn _ => fn node =>
-       {states = expand node, passed_over = nothing_passed_over}}
-fun CHECKED_DEPTH_SOLVE level {select, expand, waits} =
+       {states = expand node, passed_over = nothing_passed_over},
+     going = fn _ => true}
+fun CHECKED_DEPTH_SOLVE level {select, expand, waits, going} =
   depth_search level
-    {checked = true, select = select, expand = expand, waits = waits}
+    {checked = true, select = select, expand = expand, waits = waits,
+     going = going}
 
 val split_satisfied = Lib.partition
 

@@ -26,7 +26,10 @@ sig
      takes them up by the number of [open_steps] that led to them.
      [expand] asks its first argument whether it may leave out steps that
      other orders of the steps it offers come to as well, and only where
-     it has such steps. *)
+     it has such steps.
+     [going] is told at each state, once there are two searches, whether
+     the fair one is there, and says whether the one that is there may go
+     on.  It must let one of the two do so. *)
   val CHECKED_DEPTH_SOLVE :
     traceUtil.level ->
     {select : node -> int,
@@ -35,7 +38,8 @@ sig
               {states : node seq.seq,
                passed_over :
                  unit -> {valued : node seq.seq,
-                          open_steps : node seq.seq}}} ->
+                          open_steps : node seq.seq}},
+     going : {fair : bool} -> bool} ->
     expansion
   val BEST_FIRST : traceUtil.level -> (node -> bool) -> expansion -> expansion
   (* As BEST_FIRST by [expand], beside which, once it has done some work, a

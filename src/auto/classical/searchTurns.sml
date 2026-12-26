@@ -3,12 +3,21 @@ struct
 
 open Abbrev HolKernel
 
-(* So a depth search has gone up to its first bound, and its fair search
-   has had as much again, before another reading begins.  Often the fair
-   search finds a proof as soon as it begins.  The bound is on the size of
-   the states expanded; the last third is for the values of their unknowns
-   and for safe steps. *)
-val first_share = 3 * clasetSearch.first_bound
+(* So a depth search has gone well past its first bound, and the fair search
+   beside it has had its first turn, before another reading begins, which
+   costs more than its turn: each has to take in the rules and facts.  The
+   bound is on the size of the states expanded; the rest is for the values
+   of their unknowns and for safe steps. *)
+val first_share = 4 * clasetSearch.first_bound
+
+(* Most proofs are the first reading's, and they should not cost much more
+   for what the others do.  So the others' turns are this part of the first
+   search's, up to the turn of [leading_share].  The dearest proofs known
+   of a first search take 570000, which is within that turn.  From then on,
+   or once the first search has spent its normalizations, the others catch
+   up and have turns as long. *)
+val others_part = 8
+val leading_share = 4 * first_share
 
 (* A later reading often changes nothing for the goal at hand, and then its
    search repeats an earlier one step by step.  So as long as their steps
@@ -30,19 +39,37 @@ datatype progress =
   | Stopped of proof seq.seq
 
 type cost = {work : int, size : int}
-type meter = {expanding : cost -> unit, stepping : cost -> unit}
+type meter =
+  {expanding : cost -> unit, stepping : cost -> unit,
+   going : {fair : bool} -> bool}
 
+(* [again] forgets the expansion the search is at, which is then made again
+   from its beginning.  [led] says that a depth-first search has had the
+   first account while a fair one was beside it. *)
 type search =
   {reading : int, goal : goal, ctxt : Context.t, left : int ref,
-   trace : trace ref, pending : int ref, progress : progress ref}
+   trace : trace ref, pending : int ref, again : unit -> unit,
+   led : bool ref, progress : progress ref}
 
-(* [readings] counts the readings of this run of the body; [searches] holds
+(* [made] holds the normalizations while another account is in use, and
+   [spent] the exception that refused one more. *)
+type account = {made : int ref, spent : exn option ref}
+
+fun is_spent ({spent, ...} : account) = Option.isSome (!spent)
+
+(* [first] is the account of the first search still open, and [others] that
+   of all else; the budget holds the normalizations of the one [in_use].
+   When [first] is spent, [others] is there for all.  A turn of the search
+   that has [first] is a [share], one of the others an [others_share].
+   [readings] counts the readings of this run of the body; [searches] holds
    the searches of all runs, newest first.  [since] is what the budget had
    been charged at the last step of the search whose turn it is; [pending]
    of a stopped search are the normalizations made since its last step. *)
 type turns =
-  {charge : int -> unit, budget : searchBudget.budget, share : int ref,
-   readings : int ref, searches : search list ref, since : int ref}
+  {charge : int -> unit, first : account, others : account,
+   in_use : account ref, budget : searchBudget.budget, share : int ref,
+   others_share : int ref, readings : int ref,
+   searches : search list ref, since : int ref}
 
 fun normalizations budget = #normalization (searchBudget.usage budget)
 
@@ -57,32 +84,102 @@ fun is_stopped (search : search) =
 fun is_proved (search : search) =
   case !(#progress search) of Proved _ => true | _ => false
 
-(* Goes on with a stopped search for one share. *)
-fun advance ({share, budget, since, ...} : turns)
-      (search as {goal, ctxt, left, pending, progress, ...} : search) =
-  case !progress of
-      Stopped sequence =>
-        (left := !share;
-         since := normalizations budget - !pending;
-         progress :=
-           (Proved
-              (clasetLib.simplifying_in_reading budget
-                 (NTactical.DETERM (fn _ => fn _ => sequence) goal) ctxt)
-            handle ShareSpent => Stopped sequence
-                 | error as HOL_ERR _ => Failed error
-                 | spent as searchBudget.LimitReached _ =>
-                     (* A second reading has a budget of its own, and the
-                        others go on without it. *)
-                     if clasetLib.reading_ended ctxt then
-                       Failed
-                         (mk_HOL_ERR "searchTurns" "search"
-                            "work budget of the reading spent")
-                     else raise spent);
-         pending := normalizations budget - !since;
-         if is_stopped search then
-           report ctxt "search stopped for the other readings' turn"
-         else ())
-    | _ => ()
+fun is_exhausted budget =
+  case #normalization (searchBudget.limits budget) of
+      SOME limit => normalizations budget >= limit
+    | NONE => false
+
+fun is_others ({others, in_use, ...} : turns) =
+  #made (!in_use) = #made others
+
+fun are_spent ({first, others, ...} : turns) =
+  is_spent first andalso is_spent others
+
+(* A charge of this [kind] was refused with [limit].  Whether the call goes
+   on, with the other account. *)
+fun goes_on_after (turns as {in_use, ...} : turns) kind limit =
+  kind = searchBudget.Normalization andalso
+  (#spent (!in_use) := SOME limit;
+   not (are_spent turns))
+
+fun use ({in_use, budget, since, ...} : turns) (account : account) =
+  if #made (!in_use) = #made account then ()
+  else
+    let
+      val before_change = normalizations budget
+      val change = !(#made account) - before_change
+    in
+      #made (!in_use) := before_change;
+      if change < 0 then
+        searchBudget.refund_many budget searchBudget.Normalization (~change)
+      else
+        searchBudget.charge_many budget searchBudget.Normalization change;
+      since := !since + change;
+      in_use := account
+    end
+
+(* Whether the search of a reading has the first account: it is the first
+   one still open. *)
+fun is_leading ({first, searches, ...} : turns) reading =
+  not (is_spent first) andalso
+  not (List.exists
+         (fn earlier : search =>
+            is_stopped earlier andalso #reading earlier < reading)
+         (!searches))
+
+(* The account of what is done for a reading. *)
+fun account_for (turns as {first, others, ...} : turns) reading =
+  if is_leading turns reading then first else others
+
+(* What a second reading of the goal makes is counted as a whole, so all of
+   it goes to the account in use when that reading begins. *)
+fun is_second ctxt = Option.isSome (clasetLib.reading_budget ctxt)
+
+(* Goes on with a stopped search for one turn. *)
+fun advance (turns as {others, share, others_share, budget, since, ...}
+               : turns)
+      (search as {reading, goal, ctxt, left, pending, again, led, progress,
+                  ...} : search) =
+  let
+    val is_first = not (is_others turns)
+    fun go_on sequence =
+      Proved
+        (clasetLib.simplifying_in_reading budget
+           (NTactical.DETERM (fn _ => fn _ => sequence) goal) ctxt)
+      handle ShareSpent => Stopped sequence
+           | error as HOL_ERR _ => Failed error
+           | limit as searchBudget.LimitReached (kind, _) =>
+               (* A second reading has a budget of its own, and the
+                  others go on without it. *)
+               if clasetLib.reading_ended ctxt then
+                 Failed
+                   (mk_HOL_ERR "searchTurns" "search"
+                      "work budget of the reading spent")
+               else if goes_on_after turns kind limit then
+                 (again ();
+                  if not is_first then Stopped sequence
+                  else if is_spent others then go_on sequence
+                  else if !led then Stopped sequence
+                  else
+                    Failed
+                      (mk_HOL_ERR "searchTurns" "search"
+                         "work budget spent"))
+               else raise limit
+  in
+    case !progress of
+        Stopped sequence =>
+          if not is_first andalso is_spent others then ()
+          else
+            (left := !(if is_leading turns reading then share
+                       else others_share);
+             since := normalizations budget - !pending;
+             progress := go_on sequence;
+             pending := normalizations budget - !since;
+             if is_stopped search then
+               report ctxt "search stopped for the other readings' turn"
+             else ())
+      | _ => ()
+  end
 
 (* The rest of the trace after a step of this [work].  [follow] takes a
    search's trace with whether the search is for the goal at hand, and also
@@ -107,14 +204,17 @@ fun extend work normalizations trace =
           rest
         end
 
-fun search (turns as {charge, budget, readings, searches, since, ...}
-              : turns) engine =
+fun search (turns as {charge, first, others, budget, readings, searches,
+                      since, ...} : turns) engine =
   let
     val reading = !readings
     val _ = readings := reading + 1
 
     fun start goal ctxt =
       let
+        val second = is_second ctxt
+        val beside = ref false
+        val led = ref false
         val left = ref 0
         val trace = ref End
         (* Where the search stands in its own trace, and in those of the
@@ -132,9 +232,9 @@ fun search (turns as {charge, budget, readings, searches, since, ...}
           else
             let
               val _ = charge work
-              val (own, others) = !place
+              val (own, earlier) = !place
               val (repeated, same) =
-                ListPair.unzip (List.mapPartial (follow work) others)
+                ListPair.unzip (List.mapPartial (follow work) earlier)
               val spent = normalizations budget - !since
             in
               (* A step made a second time by this search stays charged. *)
@@ -154,14 +254,35 @@ fun search (turns as {charge, budget, readings, searches, since, ...}
         fun stepping cost =
           spend cost
           handle ShareSpent => (place := !expansion; raise ShareSpent)
-        val meter = {expanding = expanding, stepping = stepping}
+        fun again () =
+          let val (own, _) = !expansion
+          in
+            own := End;
+            place := !expansion;
+            since := normalizations budget
+          end
+        (* A depth-first search that has spent the first account leaves
+           the other one to the fair search beside it. *)
+        fun going {fair} =
+          second orelse
+          let val leading = is_leading turns reading
+          in
+            if fair then beside := true else ();
+            if leading andalso !beside then led := true else ();
+            use turns (if leading andalso not fair then first else others);
+            if fair then not (leading andalso is_spent others)
+            else leading orelse not (!led andalso is_spent first)
+          end
+        val meter =
+          {expanding = expanding, stepping = stepping, going = going}
         val made =
           {reading = reading, goal = goal, ctxt = ctxt, left = left,
-           trace = trace, pending = ref 0,
+           trace = trace, pending = ref 0, again = again, led = led,
            progress =
              ref (Stopped (seq.delay (fn () => engine meter goal ctxt)))}
       in
         searches := made :: !searches;
+        if second then () else use turns (account_for turns reading);
         advance turns made;
         made
       end
@@ -175,7 +296,11 @@ fun search (turns as {charge, budget, readings, searches, since, ...}
           case List.find same (!searches) of
               SOME made => made
             | NONE => start goal ctxt
+        (* What comes next is this reading's if the goal is proved, and the
+           next one's if not. *)
+        val next = if is_proved made then reading else reading + 1
       in
+        if is_second ctxt then () else use turns (account_for turns next);
         case !(#progress made) of
             Proved proof => proof
           | Failed error => raise error
@@ -186,11 +311,24 @@ fun search (turns as {charge, budget, readings, searches, since, ...}
 
 fun taking_turns {charge, budget} body goal ctxt =
   let
-    val turns as {share, readings, searches, ...} : turns =
-      {charge = charge, budget = budget, share = ref first_share,
+    fun account () : account = {made = ref 0, spent = ref NONE}
+    val first = account ()
+    val turns as {others, share, others_share, readings, searches, ...}
+          : turns =
+      {charge = charge, first = first, others = account (),
+       in_use = ref first, budget = budget, share = ref first_share,
+       others_share = ref (first_share div others_part),
        readings = ref 0, searches = ref [], since = ref 0}
 
-    fun run () = (readings := 0; body turns goal ctxt)
+    fun run () =
+      (readings := 0;
+       use turns (account_for turns 0);
+       body turns goal ctxt
+       handle limit as searchBudget.LimitReached (kind, _) =>
+         if is_others turns andalso goes_on_after turns kind limit then
+           raise mk_HOL_ERR "searchTurns" "taking_turns"
+             "work budget spent"
+         else raise limit)
 
     (* The body failed with [error] where the first search without a proof
        may only have been stopped; the reason is that search's own. *)
@@ -202,18 +340,48 @@ fun taking_turns {charge, budget} body goal ctxt =
                  Failed reason => reason
                | _ => error)
 
-    fun go_on error =
+    (* [cut] says that the last run of the body may have left out readings,
+       as the account they were charged to was spent.  When the searches
+       before those have failed, there is room for them. *)
+    fun is_cut () =
+      is_others turns andalso (is_spent others orelse is_exhausted budget)
+
+    (* Sets the turns of the next round, and gives the searches that have
+       one: all, or those that are catching up with the first. *)
+    fun next_round stopped =
+      if is_spent first then
+        (others_share := 2 * !others_share;
+         stopped)
+      else if !share < leading_share then
+        (share := 2 * !share;
+         others_share := !share div others_part;
+         stopped)
+      else if !others_share < !share then
+        (others_share := 2 * !others_share;
+         List.filter (not o is_leading turns o #reading) stopped)
+      else
+        (share := 2 * !share;
+         others_share := !share;
+         stopped)
+
+    fun attempt () =
+      run () handle error as HOL_ERR _ => go_on (is_cut ()) error
+    and go_on cut error =
       case List.filter is_stopped (List.rev (!searches)) of
-          [] => raise error
-        | stopped => (share := 2 * !share; turn error stopped)
-    and turn error [] = go_on (failure error)
-      | turn error (search :: rest) =
-          (advance turns search;
+          [] => if cut then attempt () else raise error
+        | stopped =>
+            if are_spent turns then raise error
+            else turn cut error (next_round stopped)
+    and turn cut error [] = go_on cut (failure error)
+      | turn cut error ((search : search) :: rest) =
+          (use turns (account_for turns (#reading search));
+           advance turns search;
            if is_proved search then
-             run () handle error as HOL_ERR _ => turn error rest
-           else turn error rest)
+             run () handle error as HOL_ERR _ => turn (is_cut ()) error rest
+           else turn cut error rest)
   in
-    run () handle error as HOL_ERR _ => go_on error
+    attempt ()
+    handle error as HOL_ERR _ => raise getOpt (!(#spent first), error)
   end
 
 end

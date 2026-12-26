@@ -230,14 +230,19 @@ fun solve search goal ctxt =
    keeps a frontier makes all the states an expansion leads to at once, and
    a rule with a function unknown can lead to very many: [reaching] is
    called for each of them.  A depth-first search calls it for the state it
-   goes back to, each time it looks there for a further alternative. *)
+   goes back to, each time it looks there for a further alternative.
+   [going] is told at each state, once a depth-first search has a fair one
+   beside it, whether it is the fair one that is there, and says whether
+   that may go on. *)
 type meter =
   {expanding : clasetGoal.node * int -> unit,
    stepping : clasetGoal.node * int -> unit,
-   reaching : clasetGoal.node * int -> unit}
+   reaching : clasetGoal.node * int -> unit,
+   going : {fair : bool} -> bool}
 
 val unmetered : meter =
-  {expanding = ignore, stepping = ignore, reaching = ignore}
+  {expanding = ignore, stepping = ignore, reaching = ignore,
+   going = fn _ => true}
 
 fun metered ({expanding, ...} : meter) pos expand node =
   (expanding (node, pos); expand node)
@@ -270,9 +275,9 @@ fun metered_returns ({reaching, ...} : meter) input =
 fun charging ({stepping, ...} : meter) =
   {derive = listUtil.no_checkpoint, taken = stepping} : clasetStep.charges
 
-fun depth_driver meter step ctxt cs =
+fun depth_driver (meter as {going, ...} : meter) step ctxt cs =
   clasetSearch.CHECKED_DEPTH_SOLVE (classical_level ctxt)
-    {select = settled_position,
+    {select = settled_position, going = going,
      waits = fn pos => fn node => clasetStep.may_get_step_in cs (node, pos),
      expand = fn leave_out => fn pos => metered meter pos (fn node =>
        let val {steps, passed_over} =
@@ -346,7 +351,8 @@ fun cost_at (node, pos) : searchTurns.cost =
    as the state's size, and a large goal needs them all.  These are charged
    as steps only.  Those that come after them are likely not to end, and
    are charged their whole cost. *)
-fun charging_cost ({expanding, stepping} : searchTurns.meter) : meter =
+fun charging_cost ({expanding, stepping, going} : searchTurns.meter)
+      : meter =
   let
     val expected = ref 0
     fun expand (input as (node, _)) =
@@ -357,7 +363,7 @@ fun charging_cost ({expanding, stepping} : searchTurns.meter) : meter =
          stepping {work = clasetSearch.step_work, size = 0})
       else stepping (cost_at input)
   in
-    {expanding = expand, stepping = step, reaching = ignore}
+    {expanding = expand, stepping = step, reaching = ignore, going = going}
   end
 
 (* A search in a second reading of the goal charges the budget of that
@@ -395,7 +401,10 @@ fun weighed_meter_in {weight, look} ctxt : meter =
   let
     val charge = reading_charge weight ctxt
     val step = charge (fn input => look + search_work input)
-  in {expanding = step, stepping = step, reaching = charge search_work} end
+  in
+    {expanding = step, stepping = step, reaching = charge search_work,
+     going = #going unmetered}
+  end
 
 val meter_in = weighed_meter_in {weight = 3, look = 0}
 
@@ -488,10 +497,12 @@ fun CS_SLOW_BEST_TAC cs goal ctxt =
     (best_driver (meter_in ctxt) clasetStep.slow_step_in_with ctxt cs)
     goal ctxt
 
-fun both ({expanding, stepping, reaching} : meter) (other : meter) : meter =
+fun both ({expanding, stepping, reaching, going} : meter)
+      (other : meter) : meter =
   {expanding = fn input => (expanding input; #expanding other input),
    stepping = fn input => (stepping input; #stepping other input),
-   reaching = fn input => (reaching input; #reaching other input)}
+   reaching = fn input => (reaching input; #reaching other input),
+   going = fn side => going side andalso #going other side}
 
 fun in_turns engine turns cs =
   searchTurns.search turns
