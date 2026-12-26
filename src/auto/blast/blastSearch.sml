@@ -130,8 +130,10 @@ type assumption_model = (assumption_token * pterm) list
    within the depth that this leaves of the branch's [lim].  All that comes
    from one formula shares its [turns], how often a formula of them was
    opened so.  They are not taken back when the search is, as they decide
-   nothing but which formula is opened first. *)
-type account = {spent : int, turns : int ref}
+   nothing but which formula is opened first.
+     A formula also has the terms that [safe] rules opened on the way to it
+   without a new unknown. *)
+type account = {spent : int, turns : int ref, safe : pterm list}
 
 datatype tracked_formula =
   Tracked of
@@ -162,12 +164,22 @@ fun accountOf (Tracked {account, ...}) = account
 fun spentOn formula = #spent (accountOf formula)
 fun turnsOf formula = !(#turns (accountOf formula))
 
-val untouched : account = {spent = 0, turns = ref 0}
+val untouched : account = {spent = 0, turns = ref 0, safe = []}
 
 (* The account of what an opened formula adds. *)
-fun chargeTo ({spent, turns} : account) : account =
-  if spent = 0 then {spent = 1, turns = ref 1}
-  else (turns := !turns + 1; {spent = spent + 1, turns = turns})
+fun chargeTo ({spent, turns, safe} : account) : account =
+  let
+    val turns =
+      if spent = 0 then ref 1 else (turns := !turns + 1; turns)
+  in {spent = spent + 1, turns = turns, safe = safe} end
+
+(* The account of what a safe rule makes of [formula]. *)
+fun safelyOpened brings_unknown formula : account =
+  let val {spent, turns, safe} = accountOf formula
+  in
+    {spent = spent, turns = turns,
+     safe = if brings_unknown then [] else trackedTerm formula :: safe}
+  end
 
 fun withTrackedTerm term (Tracked {token, opened, account, ...}) =
   Tracked {term = term, token = token, opened = opened, account = account}
@@ -1727,6 +1739,16 @@ fun runGoal {trace_level, keep_history, resumable, other_order, step}
         lengthMeasured (fn () => checkpointAt mark) values
       else List.length values
 
+    (* Whether safe rules have opened the same formula on the way to this
+       one.  What it gave is on the branch, so they would go on for ever. *)
+    fun cameBack mark formula =
+      let val checkpoint = fn () => checkpointAt mark
+      in
+        existsMeasured checkpoint (fn earlier =>
+            aconvMeasured checkpoint (earlier, trackedTerm formula))
+          (#safe (accountOf formula))
+      end
+
     (* The same literals and the same queue, read through what the unknowns
        are bound to, with the same formulas to duplicate, and with no less
        spent on any of them in the first.  A branch that meets a state of
@@ -2114,15 +2136,19 @@ fun runGoal {trace_level, keep_history, resumable, other_order, step}
               val formula =
                 withTrackedTerm (normAt mark (trackedTerm formula)) formula
               val {rules, copy} = safeRulesFor vars (trackedTerm formula)
+              val rules =
+                if not (seq.null rules) andalso cameBack mark formula then
+                  seq.empty
+                else rules
               val rule_count = ruleCountAt mark rules
 
               val spent = spentOn formula
 
-              fun child assumptionsFor negated (vars', lim')
+              fun child assumptionsFor negated account (vars', lim')
                     (premise, hidden) =
                 let
                   val (tracked, introduced) =
-                    premiseChild mark (accountOf formula) (premise, hidden)
+                    premiseChild mark account (premise, hidden)
                   val joined = joinMdAt mark md tracked
                   val child_assumptions = assumptionsFor introduced
                 in
@@ -2202,12 +2228,18 @@ fun runGoal {trace_level, keep_history, resumable, other_order, step}
                           val assumptionsFor =
                             childAssumptions safeChildOrigin variant false
                               formula assumptions
+                          val brings_unknown =
+                            updated orelse
+                            not (sameVarsWith (fn () => checkpointAt mark)
+                                   (vars0, vars'))
                           val negated = shareForPremises prems' (fn () =>
                             (negGoalsAt mark ((safe, unsafe) :: pairs),
                              mapNegLitsAt mark lits))
                           val children =
                             premiseBranches variant
-                              (child assumptionsFor negated (vars', limit))
+                              (child assumptionsFor negated
+                                 (safelyOpened brings_unknown formula)
+                                 (vars', limit))
                               brs prems'
                           val count = lengthAt mark prems'
                           val _ =

@@ -8286,3 +8286,37 @@ val _ =
        in
          solves asms andalso solves (List.rev asms)
        end)
+
+(* A safe rule that gives back the assumption it opens doesn't open it
+   again.  The assumption stays for unsafe rules and to close a branch. *)
+val _ = Theory.new_constant ("again_s", ``:num -> num -> bool``)
+val _ = Theory.new_constant ("again_r", ``:num -> num -> bool``)
+val again_t_def = new_definition ("again_t_def", ``again_t (x:num) <=> T``)
+
+val _ =
+  List.app
+    (fn (name, asms, conclusion) =>
+       test
+         ("BLAST_TAC ends a safe rule that gives its fact back, " ^ name,
+          fn () =>
+            let
+              val back =
+                Tactical.prove
+                  (``!x y. again_s x y ==> again_s x y \/ again_r y y``,
+                   Tactical.REPEAT Tactic.STRIP_TAC THEN
+                   Rewrite.ASM_REWRITE_TAC [])
+              val unsafe =
+                Tactical.prove
+                  (``!x y. again_s x y ==> again_t x``,
+                   Rewrite.REWRITE_TAC [again_t_def])
+              val rules = [clasetLib.SDest back, clasetLib.Dest unsafe]
+            in
+              autoTestTimeout.apply (Time.fromSeconds 10)
+                (blast_solves (tableauLib.BLAST_TAC rules)) (asms, conclusion)
+              handle autoTestTimeout.TIMEOUT _ => false
+            end))
+    [("and opens the next fact", [``p /\ q``, ``again_s c c``], ``q:bool``),
+     ("and tries unsafe rules on it",
+      [``~again_r c c``, ``again_s c c``], ``again_t c``),
+     ("and closes with it",
+      [``~again_r c c``, ``!x. ~again_s x x``, ``again_s c c``], ``F``)]
