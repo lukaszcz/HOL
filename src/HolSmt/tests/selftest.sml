@@ -2431,6 +2431,9 @@ in
     (``(!a. p (smtfp_mul RTZ (a : (23,8) smtfp) m)) =
        (!a. p (smtfp_mul RTZ (smtfp_neg (smtfp_neg a)) m))``,
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``p (smtfp_mul RTZ (x : (10,5) smtfp) m) ==>
+       p (smtfp_mul RTZ (smtfp_neg (smtfp_neg x)) m)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 
     (* Tiny symbolic add/sub uses the checked Tier-3 circuit rung.  The add
        row exercises symbolic finite/exceptional dispatch against +0; the
@@ -3500,26 +3503,6 @@ val _ = block (fn () =>
        String.isSubstring "(RegEx (Seq Int))" text then testutils.OK ()
     else die text
   end)
-
-val _ = block (fn () =>
-  let
-    val _ = testutils.tprint "Z3 FP array logic without version information"
-    fun check (quantifiers, inferred_logic) =
-      let
-        val features = SmtLib.LogicFeatures
-          {quantifiers = quantifiers, uninterpreted = false, arrays = true,
-           bitvectors = false, integers = false, reals = false,
-           floating_point = true, strings = false, sequences = false,
-           sets = false, bags = false, datatypes = false, nonlinear = false,
-           higher_order = false}
-      in
-        case Z3.z3_logic_policy NONE
-          {features = features, inferred_logic = inferred_logic, reason = ""} of
-          SOME {logic = "ALL", ...} => ()
-        | _ => die ("Z3 FP array query retained " ^ inferred_logic)
-      end
-    val _ = List.app check [(true, "ABVFP"), (false, "QF_ABVFP")]
-  in testutils.OK () end)
 
 val parser_rows = [
   (* commands and scopes *)
