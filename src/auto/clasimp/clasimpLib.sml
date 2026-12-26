@@ -8734,6 +8734,14 @@ fun read_throughout charge ss rules equations (goal as (asl, w)) ctxt =
     else raise ERR "read_throughout" "instantiated a hypothesis"
   end
 
+(* Only a closed proof can replace the ordinary tactic. Return the
+   share and any counted uses if the trial did not find one. *)
+fun try_proof {mark,within_share} trial otherwise =
+  let
+    val restore = mark ()
+    val (answer,proof) = outcome (fn () => within_share trial)
+  in if proof then answer () else (restore (); otherwise ()) end
+
 (* Only try this where the simpset actually offered a conditional
    reading. Use the same share and checkpoint as for witnessed rewrites.
    A fact's schematic view may have renamed a variable it shares with
@@ -8747,9 +8755,8 @@ fun with_read_conditions views
                  (concl (#2 (simpLib.source_rewrite source)))) of
           guard :: _ :: _ => is_read_at guard
         | _ => false
-    fun trial {mark, within_share} =
+    fun trial saved =
       let
-        val take_back = mark ()
         fun read () =
           let
             val supplied = views ()
@@ -8768,10 +8775,7 @@ fun with_read_conditions views
             read_throughout (#charge policy) initial (map literal rules)
               (List.concat (map equations rules)) goal ctxt
           end
-        val (answer, proof) = outcome (fn () => within_share read)
-      in
-        if proof then answer () else (take_back (); step goal ctxt)
-      end
+      in try_proof saved read (fn () => step goal ctxt) end
   in
     case checkpoint of
         NONE => step goal ctxt
@@ -11171,18 +11175,14 @@ fun preferred_sums ambient arguments prepare (BoundSimplification state)
   in
     case #checkpoint state of
         NONE => step goal ctxt
-      | SOME {mark, within_share} =>
+      | SOME saved =>
           if #own_budget state andalso List.exists reverses arguments andalso
              null (#controls data) andalso null (#counters data) andalso
              frag_present ambient "SUCCESSOR" then
-            let
-              val restore = mark ()
-              fun go () = safe_asm_full_simp_bound false
-                (prepare (keep_sums ambient)) goal ctxt
-              val (answer, proof) = outcome (fn () => within_share go)
-            in
-              if proof then answer () else (restore (); step goal ctxt)
-            end
+            try_proof saved
+              (fn () => safe_asm_full_simp_bound false
+                (prepare (keep_sums ambient)) goal ctxt)
+              (fn () => step goal ctxt)
           else step goal ctxt
   end
 
@@ -12482,7 +12482,7 @@ fun CS_FORCE_TAC cs ss =
     (force_readings "CS_FORCE_TAC" {own_budget = true}) cs ss
 
 (* [engine] succeeds only by closing the goal. *)
-fun search_driver name engine
+fun search_driver name engine named
       ({policy,ss,search_simp,written_out,...} : simplification_driver) cs =
   let
     val clarify =
@@ -12519,7 +12519,7 @@ fun search_driver name engine
       [Tactical.TRY clarify,
        Tactical.TRY
          (extensional_normalize_with (#charge policy) inventory written_out),
-       finish]
+       named finish]
   end
 
 (* The readings of a call -- without and with the simplifier's views, then
@@ -12549,20 +12549,6 @@ fun searching_in_turns name body =
             budget = budget}
            (fn turns => body turns budget) goal ctxt
        end)
-
-fun CS_search name engine cs ss =
-  searching_in_turns name
-    (fn turns => fn budget =>
-       CS_of_budget (fn () => budget) false
-         (viewed_reading (fn _ => search_driver name (engine turns))) cs ss)
-
-val fast_search = classicalLib.CS_FAST_TAC_IN_TURNS
-val slow_search = classicalLib.CS_SLOW_TAC_IN_TURNS
-val best_search = classicalLib.CS_BEST_TAC_IN_TURNS
-
-val CS_FASTFORCE_TAC = CS_search "CS_FASTFORCE_TAC" fast_search
-val CS_SLOWSIMP_TAC = CS_search "CS_SLOWSIMP_TAC" slow_search
-val CS_BESTSIMP_TAC = CS_search "CS_BESTSIMP_TAC" best_search
 
 (* An existential conclusion whose witnesses the assumptions name is
    closed: the conclusion is matched against the assumptions as a rule's
@@ -12645,8 +12631,27 @@ fun clarsimp_driver budget
 val CS_CLARSIMP_TAC =
   CS_of_with "CS_CLARSIMP_TAC" normalization_budget true clarsimp_driver
 
-fun search_bound name engine viewed state =
-  search_driver name engine (bound_simplification_driver viewed state)
+(* Before searching, try the witnesses the assumptions already give.
+   No simplification is needed to prove [?x. P x /\ Q x] from [P c]
+   and [Q c]. Opening the existential first would simplify the same
+   assumptions again for each conjunct, with an unknown in place of [c]. *)
+fun search_bound budget name engine viewed
+      (state as BoundSimplification
+         {checkpoint,rules=SuppliedRuleBinding data,...}) =
+  let
+    fun named finish goal ctxt =
+      case checkpoint of
+          NONE => finish goal ctxt
+        | SOME saved =>
+            if null (#controls data) andalso null (#counters data) andalso
+               may_name_a_witness goal then
+              try_proof saved
+                (fn () => close_by_parts_of_assumption budget goal ctxt)
+                (fn () => finish goal ctxt)
+            else finish goal ctxt
+  in
+    search_driver name engine named (bound_simplification_driver viewed state)
+  end
 
 fun clarsimp_bound budget viewed state =
   clarsimp_driver budget (bound_simplification_driver viewed state)
@@ -12673,6 +12678,21 @@ fun restore_normalized_target target validation theorems =
 (* Public entry points request certified views only for an open raw pass. *)
 fun deferred_bound_driver make _ state cs =
   deferred_view_tactic state (fn viewed => make viewed state cs)
+
+fun CS_search name engine cs ss =
+  searching_in_turns name
+    (fn turns => fn budget =>
+       CS_of_budget (fn () => budget) false
+         (fn _ => deferred_bound_driver
+           (search_bound budget name (engine turns))) cs ss)
+
+val fast_search = classicalLib.CS_FAST_TAC_IN_TURNS
+val slow_search = classicalLib.CS_SLOW_TAC_IN_TURNS
+val best_search = classicalLib.CS_BEST_TAC_IN_TURNS
+
+val CS_FASTFORCE_TAC = CS_search "CS_FASTFORCE_TAC" fast_search
+val CS_SLOWSIMP_TAC = CS_search "CS_SLOWSIMP_TAC" slow_search
+val CS_BESTSIMP_TAC = CS_search "CS_BESTSIMP_TAC" best_search
 
 (* [start] gives the claset and the simpset the call runs with, from the
    context it is applied in: the context's own for the context entries,
@@ -12745,8 +12765,8 @@ fun search name engine start arguments =
   searching_in_turns name
     (fn turns => fn budget =>
        public_bound_using_checked true budget clasetLib.SearchFacts
-         (deferred_bound_driver (search_bound name (engine turns))) start
-         arguments)
+         (deferred_bound_driver (search_bound budget name (engine turns)))
+         start arguments)
 
 fun clarsimp name =
   public_bound_using_with name normalization_budget clasetLib.SafeFacts

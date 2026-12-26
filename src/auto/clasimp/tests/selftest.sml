@@ -6720,6 +6720,26 @@ fun inferences tactic goal =
     #2 (metered run)
   end
 
+(* Doubling the unrelated assumptions should cost a scan of the new
+   assumptions, not a simplification of each against all the others. *)
+val _ =
+  check
+    ("FASTFORCE matches one witness for both conjuncts before simplifying",
+     fn () =>
+       let
+         fun idle i = mk_var ("idle" ^ Int.toString i, numSyntax.num)
+         fun goal n =
+           (List.tabulate (n, fn i => ``G ^(idle i):bool``) @
+            [``P (t + 1n):bool``, ``P (c + t:num):bool``, ``Q (c:num):bool``],
+            ``?n:num. P (n + t) /\ Q n``)
+         val fast = clasimpLib.FASTFORCE_TAC []
+       in
+         valid_closes fast (goal 100) andalso
+         inferences fast (goal 100) < 3 * inferences fast (goal 50) andalso
+         tactic_fails fast
+           ([``P (a:num):bool``, ``Q (b:num):bool``], ``?x:num. P x /\ Q x``)
+       end)
+
 (* A call keeps what it made of the claset's rules beside the simpset it
    made it for.  Each of these rules speaks of the goal only once its
    conclusion is simplified, with something that one call has and the calls
