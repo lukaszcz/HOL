@@ -69,8 +69,9 @@ struct
   (* Rewrites a term to |- tm = new, or NONE, with no theorem built where
      nothing changes.  [whole] may settle a node without its parts; otherwise
      [node] takes it once its parts, the head and arguments of an
-     application, are rewritten.  Each shared node is rewritten once. *)
-  fun rewrite_shared {whole, node} tm =
+     application, are rewritten. Each result is finished at memo insertion.
+     All roots passed to the returned conversion share this traversal. *)
+  fun new_shared_rewriter finish {whole, node} =
     let
       val seen = new_pointer_table ()
       fun visit tm =
@@ -78,10 +79,10 @@ struct
           SmtPointerTable.Bound result => result
         | SmtPointerTable.Unbound place =>
             let
-              val result =
-                case whole tm of
+              val rewritten = case whole tm of
                   SOME result => result
                 | NONE => rebuild tm
+              val result = Option.map (fn th => finish tm th) rewritten
             in SmtPointerTable.settle seen place tm result; result end
       and rebuild tm =
         if Term.is_abs tm then
@@ -113,8 +114,11 @@ struct
           end
         else NONE
     in
-      visit tm
+      visit
     end
+
+  fun rewrite_shared rules tm =
+    new_shared_rewriter (Lib.K Lib.I) rules tm
 
   local
     val word_add = wordsLib.WORD_ADD_CANON_CONV

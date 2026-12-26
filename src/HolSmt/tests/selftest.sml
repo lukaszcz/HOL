@@ -2671,7 +2671,16 @@ in
       "(set-logic ALL)(declare-const i Int)\
       \(assert (= i (seq.last_indexof \
       \(seq.++ (seq.unit 1) (seq.unit 2) (seq.unit 1)) (seq.unit 1))))\
-      \(assert (not (= i 2)))(check-sat)", [thm_Z3p])
+      \(assert (not (= i 2)))(check-sat)", [thm_Z3p]),
+
+    (``smtfp_mul m (x : (4,3) smtfp) y = smtfp_mul m y x``,
+      [thm_Z3p, thm_CVCp]),
+    (``smtfp_mul RTP (x : (23,8) smtfp) y = smtfp_mul RTP y x``,
+      [thm_Z3p, thm_CVCp]),
+    (``smtfp_fma RNE (x : (10,5) smtfp) y z = smtfp_fma RNE y x z``,
+      [thm_Z3p, thm_CVCp]),
+    (``(!a. smtfp_is_nan (smtfp_mul RTZ (a : (23,8) smtfp) m)) =
+       (!z. smtfp_is_nan (smtfp_mul RTZ m z))``, [thm_Z3p, thm_CVCp])
   ]  (* tests *)
 end
 
@@ -5339,124 +5348,30 @@ val _ = block (fn () =>
         "(@purify " ^ f ^ " " ^ x ^ " " ^ x ^ ")", "not a function type")]
   end)
 
-(* Steps whose theory must prove two arguments equal before the applications
-   of a function it does not read to them are, or two values different: only
-   the combination of theories by congruence replays them. *)
+(* Congruence across arithmetic, word and string solver steps. *)
 val _ = block (fn () =>
   let
-    (* [expression] states [goal] from the names the translation gives the
-       variables [vars] *)
-    fun check (goal, vars, expression) =
-      let
-        val _ = testutils.tprint ("CPC trust by congruence: " ^
-          Parse.term_to_string goal)
-        fun steps (translation : SmtLib.translation) =
-          let
-            (* a variable or constant, applied to at most one argument *)
-            fun name tm =
-              case Redblackmap.peek (#tmdict translation, (tm, 0)) of
-                SOME name => name
-              | NONE => Redblackmap.find (#tmdict translation, (tm, 1))
-            val expression = expression (List.map name vars)
-          in
-            "(assume @p1 (not " ^ expression ^ "))" ^
-            "(step @p2 " ^ expression ^ " :rule trust :args (" ^
-              expression ^ "))" ^
-            "(step @p3 false :rule contra :premises (@p2 @p1))"
-          end
-        val th = replay_cpc_fixture ([], goal) steps
-      in
-        if null (Thm.hyp th) andalso Term.aconv (Thm.concl th) goal then
-          (check_oracle_tags "CPC trust by congruence" th; testutils.OK ())
-        else die "unexpected replayed theorem"
-      end
-    fun apply (g, arguments) =
-      "(" ^ String.concatWith " " (g :: arguments) ^ ")"
-    fun select (f, x) = apply ("select", [f, x])
-    (* [x] and [y] below each other give [f x = f y] *)
-    fun antisymmetry relation [x, y, f] =
-          apply ("=>",
-            [apply ("and",
-               [apply (relation, [x, y]), apply (relation, [y, x])]),
-             apply ("=", [select (f, x), select (f, y)])])
-      | antisymmetry _ _ = die "expected x, y and f"
-    fun clause [x, y, f] =
-          apply ("or",
-            [apply ("<", [x, y]), apply ("<", [y, x]),
-             apply ("=", [select (f, x), select (f, y)])])
-      | clause _ = die "expected x, y and f"
-    fun update [x, y, f, a] =
-          apply ("=>",
-            [apply ("and", [apply ("<=", [x, y]), apply ("<=", [y, x])]),
-             apply ("=",
-               [apply ("store", [f, x, a]), apply ("store", [f, y, a])])])
-      | update _ = die "expected x, y, f and a"
-    fun two_values [x, f, a] =
-          let fun at i = apply ("=", [select (f, i), a]) in
-            apply ("=>",
-              [apply ("and",
-                 [apply ("<=", ["1", x]), apply ("<=", [x, "2"]),
-                  at "1", at "2"]),
-               at x])
-          end
-      | two_values _ = die "expected x, f and a"
-    fun cases [p, x, y, z, f, a] =
-          let
-            fun at i = apply ("=", [select (f, i), a])
-            fun next i = apply ("+", [i, "1"])
-          in
-            apply ("=>",
-              [apply ("=>",
-                 [p, apply ("and",
-                       [apply ("<=", [x, y]), apply ("<=", [y, x])])]),
-               apply ("=>",
-                 [apply ("=>",
-                    [apply ("not", [p]), apply ("=", [next x, next z])]),
-                  apply ("=>",
-                    [apply ("and", [at y, at z]), at x])])])
-          end
-      | cases _ = die "expected p, x, y, z, f and a"
-    fun string_values [a] =
-          apply ("=>",
-            [apply ("=", [a, "\"a\""]),
-             apply ("=>", [apply ("=", [a, "\"b\""]), "false"])])
-      | string_values _ = die "expected a"
-    fun unread [x, y, f] =
-          apply ("=>",
-            [apply ("and",
-               [apply ("bvule", [x, y]), apply ("bvule", [y, x])]),
-             apply ("=", [apply (f, [x]), apply (f, [y])])])
-      | unread _ = die "expected x, y and f"
+    fun check solver = List.app (fn goal => proves solver ([], goal))
   in
-    List.app check
-      [(``(x:int) <= y /\ y <= x ==> (f:int->int) x = f y``,
-        [``x:int``, ``y:int``, ``f:int->int``], antisymmetry "<="),
-       (``(x:word32) <=+ y /\ y <=+ x ==> (f:word32->int) x = f y``,
-        [``x:word32``, ``y:word32``, ``f:word32->int``],
-        antisymmetry "bvule"),
-       (* a clause *)
-       (``(x:int) < y \/ y < x \/ (f:int->int) x = f y``,
-        [``x:int``, ``y:int``, ``f:int->int``], clause),
-       (* an array operation whose index needs arithmetic *)
-       (``(x:int) <= y /\ y <= x ==>
+    check cvc
+      [``(x:int) <= y /\ y <= x ==> (f:int->int) x = f y``,
+       ``(x:int) <= y ==> y <= x ==>
+          ((f:int->bool) x = f y) \/ ((g:int->bool) a = g b)``,
+       ``(x:int) <= y ==> y <= x ==>
+          ((g:int->bool) x = g y) \/ ((f:int->bool) a = f b)``,
+       ``(x:int) < y \/ y < x \/ (f:int->int) x = f y``,
+       ``(x:int) <= y /\ y <= x ==>
           (x =+ (a:int)) (f:int->int) = (y =+ a) f``,
-        [``x:int``, ``y:int``, ``f:int->int``, ``a:int``], update),
-       (* needs a case split *)
-       (``1 <= (x:int) /\ x <= 2 /\ (f:int->int) 1 = a /\ f 2 = a ==>
+       ``1 <= (x:int) /\ x <= 2 /\ (f:int->int) 1 = a /\ f 2 = a ==>
           f x = a``,
-        [``x:int``, ``f:int->int``, ``a:int``], two_values),
-       (* arithmetic with a truth value that it does not read *)
-       (``(p ==> (x:int) <= y /\ y <= x) ==> (~p ==> x + 1 = z + 1) ==>
+       ``(p ==> (x:int) <= y /\ y <= x) ==> (~p ==> x + 1 = z + 1) ==>
           (f:int->int) y = a /\ f z = a ==> f x = a``,
-        [``p:bool``, ``x:int``, ``y:int``, ``z:int``, ``f:int->int``,
-         ``a:int``], cases),
-       (* two values of one type *)
-       (``(a:smtstr) = SmtStr [97] ==> a = SmtStr [98] ==> F``,
-        [``a:smtstr``], string_values),
-       (* an operator that bit-blasting does not read *)
-       (``(x:word32) <=+ y /\ y <=+ x ==> word_log2 x = word_log2 y``,
-        [``x:word32``, ``y:word32``, ``word_log2 : word32 -> word32``],
-        unread)]
+       ``~((x:word32) <+ y) /\ ~(y <+ x) ==> (f:word32->int) x = f y``,
+       ``(a:smtstr) = SmtStr [97] ==> a = SmtStr [98] ==> F``];
+    check z3
+      [``(p ==> (x:word8) <=+ y /\ y <=+ x) ==> (~p ==> x + 1w = z + 1w) ==>
+          (f:word8->int) y = a /\ f z = a ==> f x = a``,
+       ``(x:word32) <=+ y /\ y <=+ x ==> word_log2 x = word_log2 y``]
   end)
 
 fun replay_z3_translation label input (translation, query) =

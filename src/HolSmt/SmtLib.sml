@@ -10841,45 +10841,58 @@ end
   (* Explicit terminating postorder/revisit traversal.  Every admitted
      expansion is checked at the same boundary, and its RHS is recursively
      normalized before the parent is retried. *)
-  fun z3_assertion_conv sequences normalize_leaf prove tm =
+  fun z3_assertion_conv sequences open_binder normalize_leaf prove tm =
   let
-    fun changed theorem =
-      let val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl theorem)
-      in not (Term.aconv lhs rhs) end
-    (* A string literal is translated as one constant, and the list under
-       ALL_DISTINCT as the arguments of [distinct].  Neither is a sequence
-       of the query. *)
-    fun normalize pending input =
+    (* Shared subterms can occur below different binders or LET patterns. *)
+    fun new_memo () = SmtPointerTable.new
+      {hint = fn (depth, pending, term) =>
+         Word.xorb (Word.fromInt (depth + pending),
+           SmtResource.pointer_code term),
+       initial = 1, plateau = Array.maxLen}
+    val memo = new_memo ()
+    (* The list under ALL_DISTINCT denotes the arguments of [distinct].
+       Its spine can also occur as an ordinary sequence elsewhere. *)
+    val distinct_memo = Susp.delay new_memo
+    fun same ((depth, pending, term), (other_depth, other, occurrence)) =
+      depth = other_depth andalso pending = other andalso
+      Portable.pointer_eq (term, occurrence)
+    fun normalize depth pending input =
+      SmtPointerTable.memo_with same memo (depth, pending, input)
+        (fn () => visit depth pending input)
+    and visit depth pending input =
+      (* A string literal is translated as one constant. *)
       if Lib.can native_string_literal input then NONE
       else if listSyntax.is_all_distinct input andalso
               Lib.can listSyntax.dest_list
                 (listSyntax.dest_all_distinct input) then
         Option.map (Thm.AP_TERM (Term.rator input))
-          (normalize_elements (Term.rand input))
+          (normalize_elements depth (Term.rand input))
       else
-        normalize_term pending input
-    and normalize_elements list =
-      if listSyntax.is_nil list then NONE
-      else
-        let
-          val (element, tail) = listSyntax.dest_cons list
-          val cons = Term.rator (Term.rator list)
-        in
-          case (normalize 0 element, normalize_elements tail) of
-            (NONE, NONE) => NONE
-          | (first, rest) =>
-              SOME (Thm.MK_COMB
-                (Thm.MK_COMB (Thm.REFL cons,
-                   Option.getOpt (first, Thm.REFL element)),
-                 Option.getOpt (rest, Thm.REFL tail)))
-        end
-    and normalize_term pending input =
+        normalize_term depth pending input
+    and normalize_elements depth list =
+      SmtPointerTable.memo_with same (Susp.force distinct_memo) (depth, 0, list)
+        (fn () =>
+          if listSyntax.is_nil list then NONE
+          else
+            let
+              val (element, tail) = listSyntax.dest_cons list
+              val cons = Term.rator (Term.rator list)
+            in
+              case (normalize depth 0 element, normalize_elements depth tail) of
+                (NONE, NONE) => NONE
+              | (first, rest) =>
+                  SOME (Thm.MK_COMB
+                    (Thm.MK_COMB (Thm.REFL cons,
+                       Option.getOpt (first, Thm.REFL element)),
+                     Option.getOpt (rest, Thm.REFL tail)))
+            end)
+    and normalize_term depth pending input =
       let
         val children =
           if Term.is_abs input then
-            let val (variable, body) = Term.dest_abs input
+            let val (variable, body) = open_binder depth input
             in Option.map (Thm.ABS variable)
-                 (normalize (Int.max (0,pending-1)) body) end
+                 (normalize (depth+1) (Int.max (0,pending-1)) body) end
           else
             let
               val (head, arguments) = boolSyntax.strip_comb input
@@ -10887,12 +10900,12 @@ end
                 roundtrip_argument_patterns pending input head arguments
               fun combine ((patterns,argument), application) =
                 Thm.MK_COMB (application,
-                  case normalize patterns argument of
+                  case normalize depth patterns argument of
                     SOME theorem => theorem
                   | NONE => Thm.REFL argument)
               fun first_change _ [] = NONE
                 | first_change prefix ((patterns,argument) :: rest) =
-                    case normalize patterns argument of
+                    case normalize depth patterns argument of
                       NONE => first_change (argument :: prefix) rest
                     | SOME theorem =>
                         let val function =
@@ -10927,7 +10940,7 @@ end
                      Int.toString old_measure ^ " -> " ^
                      Int.toString new_measure)
               in
-                SOME (case normalize pending rhs of
+                SOME (case normalize depth pending rhs of
                         NONE => step
                       | SOME theorem => Thm.TRANS step theorem)
               end
@@ -10935,82 +10948,52 @@ end
         case children of
           NONE => root
         | SOME theorem =>
-            if changed theorem then
-              SOME (case root of
-                      NONE => theorem
-                    | SOME expansion => Thm.TRANS theorem expansion)
-            else
-              SOME (case root of NONE => Thm.REFL current
-                               | SOME expansion => expansion)
+            SOME (case root of
+              NONE => theorem
+            | SOME expansion => Thm.TRANS theorem expansion)
       end
   in
-    case normalize 0 tm of NONE => Thm.REFL tm | SOME theorem => theorem
+    case normalize 0 0 tm of NONE => Thm.REFL tm | SOME theorem => theorem
   end
 
   local
-    val commutativity = smtfloatTheory.smtfp_add_RNE_comm
-    val (_, equation) = boolSyntax.dest_imp (Thm.concl commutativity)
-    val (source, _) = boolSyntax.dest_eq equation
-    val add = smtfloat_const "smtfp_add"
-    val rne = smtfloat_const "RNE"
     val last_indexof = holsmt_const "smt_seq_last_indexof"
-    val width_limit =
-      Arbnum.fromInt SmtResource.max_fp_arithmetic_circuit_width
 
-    fun wide tm =
-      case Lib.total (smtfp_format o Term.type_of) tm of
-        SOME (exponent, significand) =>
-          Arbnum.compare (Arbnum.+ (exponent, significand), width_limit)
-            <> LESS
-      | NONE => false
-
-    (* For formats whose symbolic arithmetic is outside the replay circuit
-       bound, canonicalize RNE addition before Z3 bit-blasts it. The law
-       concerns SMT values, including NaN and signed zero. *)
-    fun normalize_checked_leaf compute_last_index tm =
+    fun normalize_checked_leaf compute_last_index order tm =
       case boolSyntax.strip_comb tm of
-        (head, [rounding, left, right]) =>
-          if Term.same_const head add andalso
-             Term.aconv rounding rne andalso
-             wide tm andalso Term.compare (left, right) = GREATER
-          then
-            let
-              val law = Drule.INST_TY_TERM
-                (Term.match_term source tm) commutativity
-              val (condition, _) = boolSyntax.dest_imp (Thm.concl law)
-            in
-              SOME (Thm.MP law
-                (Drule.EQT_ELIM (computeLib.EVAL_CONV condition)))
-            end
-          else NONE
-      | (head, [_, _]) =>
+        (head, [_, _]) =>
           (* Some Z3 rewriters compute the last index incorrectly. *)
           if Term.same_const head last_indexof then
             (SOME (compute_last_index tm)
              handle Conv.UNCHANGED => NONE)
           else NONE
-      | _ => NONE
+      | application => Option.map (fn rewrite => rewrite tm)
+          (order application)
 
-    fun assertion_to_smt normalize_leaf (goal as (asms, concl)) =
+    fun assertion_to_smt conversion (goal as (asms, concl)) =
       let
         val sequences =
           native_sequence_subterms (query_subterms (concl :: asms))
-        val convert = z3_assertion_conv sequences normalize_leaf
-          prove_z3_roundtrip_expansion
+        val convert = conversion sequences
       in
         Tactical.THEN
           (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE convert),
            Tactic.CONV_TAC convert) goal
       end
   in
-    val Z3_ASSERTION_TO_SMT_TAC = assertion_to_smt (Lib.K NONE)
+    val Z3_ASSERTION_TO_SMT_TAC = assertion_to_smt (fn sequences =>
+      z3_assertion_conv sequences (Lib.K Term.dest_abs) (Lib.K NONE)
+        prove_z3_roundtrip_expansion)
 
     fun Z3_SIMP_TAC simp_let =
       Tactical.THEN (SIMP_TAC simp_let, Z3_ASSERTION_TO_SMT_TAC)
 
     fun Z3_CHECKED_SIMP_TAC compute_last_index =
-      Tactical.THEN (SIMP_TAC true,
-        assertion_to_smt (normalize_checked_leaf compute_last_index))
+      Tactical.THEN (SIMP_TAC true, assertion_to_smt (fn sequences => fn tm =>
+        z3_assertion_conv sequences (SmtFpNormalize.binder_opener tm)
+          (normalize_checked_leaf compute_last_index
+            (SmtFpNormalize.operand_order ()))
+          prove_z3_roundtrip_expansion tm))
 
   end
 
