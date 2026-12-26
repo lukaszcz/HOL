@@ -307,6 +307,10 @@ struct
       handle NonAffine => NONE
     end
 
+  fun linear_decision t =
+    if Library.term_contains_real_ty t then RealField.REAL_ARITH t
+    else intLib.ARITH_PROVE t
+
   fun arith_prove_linear t =
     let
       fun profile_tactic name tac goal ctxt =
@@ -325,10 +329,6 @@ struct
             intLib.ARITH_TAC goal
       fun arith_opaque_conditionals (goal as (_, term)) ctxt =
         let
-          fun prove abstract =
-            if Library.term_contains_real_ty abstract
-            then RealField.REAL_ARITH abstract
-            else intLib.ARITH_PROVE abstract
           fun attempt target =
             let
               val atoms =
@@ -338,7 +338,8 @@ struct
               case atoms of
                 [] => NONE
               | _ => SOME (profile "arith-linear(opaque-conditionals)"
-                  (Library.prove_abstracting_atoms prove atoms) target)
+                  (Library.prove_abstracting_atoms linear_decision atoms)
+                  target)
             end
           val result =
             if SmtResource.contains boolSyntax.is_cond term then
@@ -589,9 +590,6 @@ struct
         Thm.EQ_MP (Thm.SYM t_eq_t') (arith_prove_linear t')
     end
 
-  val ediv_tm = Term.prim_mk_const {Thy = "integer", Name = "ediv"}
-  val emod_tm = Term.prim_mk_const {Thy = "integer", Name = "emod"}
-
   (* A false goal is declined before the rungs that search.  The goal is
      evaluated at a few values of its variables; the values only filter, and
      never enter a proof. *)
@@ -617,8 +615,33 @@ struct
                          else Arbrat.ceil q)
       end
     fun emod (a, b) = Arbrat.- (a, Arbrat.* (b, ediv (a, b)))
+    (* A sample is only a filter.  Skip powers when the estimated bit
+       length of the numerator or denominator exceeds this budget. *)
+    val sample_power_bits = Arbnum.fromInt 4096
     fun power (a, n) =
-      if n = 0 then Arbrat.one else Arbrat.* (a, power (a, n - 1))
+      let
+        val numerator = Arbint.toNat (Arbint.abs (Arbrat.numerator a))
+        val denominator = Arbrat.denominator a
+        fun step (base, exponent, result) =
+          let
+            val (half, parity) = Arbnum.divmod (exponent, Arbnum.two)
+            val result = if parity = Arbnum.zero then result
+                         else Arbrat.* (result, base)
+          in
+            if half = Arbnum.zero then result
+            else step (Arbrat.* (base, base), half, result)
+          end
+        fun bits value = Arbnum.+ (Arbnum.log2 value, Arbnum.one)
+      in
+        if n = Arbnum.zero then Arbrat.one
+        else if numerator = Arbnum.zero then Arbrat.zero
+        else if numerator = Arbnum.one andalso denominator = Arbnum.one then
+          if Arbnum.mod (n, Arbnum.two) = Arbnum.zero then Arbrat.one else a
+        else if Arbnum.> (Arbnum.* (bits numerator, n), sample_power_bits)
+             orelse Arbnum.> (Arbnum.* (bits denominator, n), sample_power_bits)
+        then raise No_value
+        else step (a, n, Arbrat.one)
+      end
 
     val binary_operators =
       [(intSyntax.plus_tm, fn (a, b) =>
@@ -637,9 +660,9 @@ struct
           Number (quotient (number a, number b))),
        (SmtReplayCanon.smt_rdiv_tm, fn (a, b) =>
           Number (quotient (number a, number b))),
-       (ediv_tm, fn (a, b) =>
+       (SmtReplayCanon.ediv_tm, fn (a, b) =>
           Number (ediv (number a, number b))),
-       (emod_tm, fn (a, b) =>
+       (SmtReplayCanon.emod_tm, fn (a, b) =>
           Number (emod (number a, number b))),
        (SmtReplayCanon.smt_ediv_total_tm, fn (a, b) =>
           if is_zero (number b) then Number zero
@@ -754,7 +777,7 @@ struct
                   (case Lib.total numSyntax.dest_numeral b of
                      SOME n =>
                        map1 (unary (fn v =>
-                         Number (power (number v, Arbnum.toInt n))))
+                         Number (power (number v, n))))
                          (value a)
                    | NONE => undefined)
                 else
@@ -800,54 +823,42 @@ struct
     (* A point of distinct values, then assignments of 0, 1, -1 and 2 to
        [variables]: all of them if they are few, otherwise the constant ones,
        those that vary one variable, and a fixed pseudo-random selection. *)
-    fun points variables =
+    fun points count =
       let
-        val values = [0, 1, ~1, 2]
-        val count = List.length variables
-        val distinct = List.tabulate (count, fn i => i + 2)
-        fun all 0 = [[]]
-          | all n =
-              let val rest = all (n - 1) in
-                List.concat (List.map (fn v =>
-                  List.map (fn point => v :: point) rest) values)
-              end
-        fun constant v = List.tabulate (count, fn _ => v)
-        fun single i v =
-          List.tabulate (count, fn j => if i = j then v else 0)
-        (* a linear congruential sequence; its low bits are poor *)
+        val values = Vector.fromList [0, 1, ~1, 2]
+        fun distinct i = i + 2
+        fun constant v _ = v
+        fun exhaustive point i =
+          Vector.sub (values, point div (if count - i = 2 then 4 else 1) mod 4)
+        fun single point i =
+          if i = point div 3 then Vector.sub (values, 1 + point mod 3) else 0
+        (* A linear congruential sequence, discarding the poor low bits. *)
         fun mixed 0 _ = []
           | mixed n seed =
               let
-                fun next (_, (state, point)) =
-                  let val state = (state * 75 + 74) mod 65537 in
-                    (state, List.nth (values, state div 64 mod 4) :: point)
-                  end
-                val (seed, point) =
-                  List.foldl next (seed, []) variables
+                fun draw (0, state, point) = (state, Vector.fromList point)
+                  | draw (left, state, point) =
+                      let
+                        val state = (state * 75 + 74) mod 65537
+                        val value = Vector.sub (values, state div 64 mod 4)
+                      in draw (left - 1, state, value :: point) end
+                val (seed, point) = draw (count, seed, [])
               in
-                point :: mixed (n - 1) seed
+                (fn i => Vector.sub (point, i)) :: mixed (n - 1) seed
               end
-        val chosen =
-          if count <= 2 then distinct :: all count
-          else
-            let
-              val regular =
-                distinct :: List.map constant values @
-                List.concat (List.tabulate (count, fn i =>
-                  List.map (single i) (List.tl values)))
-              val room = number_of_points - List.length regular
-            in
-              if room <= 0 then List.take (regular, number_of_points)
-              else regular @ mixed room 1
-            end
-        fun assign (variable, n) =
-          (variable,
-           if Term.type_of variable = Type.bool then Truth (n mod 2 <> 0)
-           else Number (Arbrat.fromInt n))
       in
-        List.map (fn point =>
-          List.map assign (ListPair.zip (variables, point)))
-          chosen
+        Vector.fromList (distinct ::
+          (if count <= 2 then
+             List.tabulate (case count of 0 => 1 | 1 => 4 | _ => 16, exhaustive)
+           else
+             let
+               val room = number_of_points - 1 - Vector.length values
+               val singles = Int.min (room, 3 * Int.min (count, room))
+             in
+               Vector.foldr (fn (v, rest) => constant v :: rest)
+                 (List.tabulate (singles, single) @ mixed (room - singles) 1)
+                 values
+             end))
       end
   in
     fun false_at_a_point goal =
@@ -855,11 +866,20 @@ struct
         NONE => false
       | SOME variables =>
           let
-            val chosen = Vector.fromList (points variables)
+            val chosen = points (List.length variables)
+            val (_, indices) = List.foldl (fn (v, (i, table)) =>
+              (i + 1, Redblackmap.insert (table, v, i)))
+              (0, Redblackmap.mkDict Term.compare) variables
             fun variable v =
-              Vector.map (fn point =>
-                Option.map #2
-                  (List.find (fn (w, _) => Term.term_eq v w) point)) chosen
+              let
+                val i = Redblackmap.find (indices, v)
+                val boolean = Term.type_of v = Type.bool
+                fun value point =
+                  let val n = point i in
+                    SOME (if boolean then Truth (n mod 2 <> 0)
+                          else Number (Arbrat.fromInt n))
+                  end
+              in Vector.map value chosen end
           in
             Vector.exists (fn SOME (Truth false) => true | _ => false)
               (evaluate true (Vector.length chosen) variable goal)
@@ -924,16 +944,8 @@ struct
       end
   end
 
-  val division_operators =
-    [ediv_tm, emod_tm, SmtReplayCanon.smt_ediv_total_tm,
-     SmtReplayCanon.smt_emod_total_tm]
-
-  fun is_division tm =
-    case boolSyntax.strip_comb tm of
-      (f, [_, _]) => List.exists (Term.same_const f) division_operators
-    | _ => false
-
-  val has_division = SmtResource.exists_dag is_division
+  val has_division =
+    SmtResource.exists_dag SmtReplayCanon.is_euclidean_application
 
   (* An equivalence is proved as two implications, up to the first that
      [prover] declines. *)
@@ -956,9 +968,6 @@ struct
       raise Counterexample
     else ()
 
-  fun nonlinear_method t =
-    profile "arith(nonlinear)" (by_directions SmtNonlinearProve.prove) t
-
   fun linear_rungs t =
     (* Proved normalization followed by linear arithmetic.
        A failed diagnostic classification must not skip this rung. *)
@@ -969,20 +978,96 @@ struct
     handle Feedback.HOL_ERR _ =>
     (* The nested procedure decides linear int/real arithmetic. *)
     profile "arith(4)(linear)" arith_prove_linear t
-    handle Feedback.HOL_ERR _ =>
-    (* This handles general matched nonlinear integer products. *)
-    profile "arith(5)(integer-product-bounds)" int_product_prove t
-    handle Feedback.HOL_ERR _ =>
-    (* This handles the real zero-factor clause family. *)
-    profile "arith(6)(real-zero-factor)" real_zero_factor_clause_prove t
 
-  (* SOS certificate search, which is expensive on goals that the other
-     rungs handle; it fails loudly at its boundary. *)
-  fun nla_rung t =
-    if Library.is_nonlinear t andalso
-       not (Library.contains_nonpolynomial_arithmetic t) then
-      profile "arith(7)(nla)" (by_directions Library.nla_prove) t
-    else raise ERR "prove" (Library.term_to_string t)
+  val has_int_product = SmtResource.exists_dag (fn t =>
+    intSyntax.is_mult t andalso
+    let val (a, b) = intSyntax.dest_mult t in
+      not (intSyntax.is_int_literal a orelse intSyntax.is_int_literal b)
+    end)
+
+  (* Try the ordinary arithmetic methods before the exact nonlinear
+     refuter.  A timed search resumes only if the other methods decline. *)
+  fun arithmetic_search t =
+    let
+      val nonlinear = Library.is_nonlinear t
+      val division = Susp.delay (fn () => has_division t)
+      val trial = SmtResource.max_split_query_time
+      (* Give the preliminary tests on products one CPU clock tick. The
+         ladder can retry either one after the other methods have declined. *)
+      val brief = if nonlinear then Time.fromReal SmtThreadClock.tick
+                  else trial
+      fun limited time name method =
+        SmtResource.limited_rung time (profile name method) t
+      fun linear budget = SmtResource.limited_rung trial linear_rungs t budget
+      fun on_shape time admits name method budget =
+        if admits t then limited time name method budget
+        else raise ERR "prove" "arithmetic method does not apply"
+      val product = on_shape brief has_int_product
+        "arith(5)(integer-product-bounds)" int_product_prove
+      val real_factor = on_shape brief Library.term_contains_real_ty
+        "arith(6)(real-zero-factor)" real_zero_factor_clause_prove
+      fun refuter budget =
+        let
+          val time = if Susp.force division then
+            SmtResource.max_step_time_for "Arithmetic" else trial
+        in limited time "arith(nonlinear)" SmtNonlinearProve.prove budget end
+      val sos = on_shape trial
+        (not o Library.contains_nonpolynomial_arithmetic)
+        "arith(7)(nla)" Library.nla_prove
+      val products = if nonlinear then [product, real_factor] else []
+      val last = if nonlinear then [sos] else []
+      fun symbolic tm = SmtReplayCanon.is_euclidean_application tm andalso
+        not (intSyntax.is_int_literal (Term.rand tm))
+    in
+      if nonlinear orelse
+         (Susp.force division andalso SmtResource.exists_dag symbolic t) then
+        (* First let linear arithmetic treat products and symbolic division
+           as opaque. Try the methods for them before the normalizing linear
+           rung expands products and unfolds divisions into conditionals. *)
+        let
+          val (early, late) =
+            if nonlinear andalso
+               Library.is_nonlinear (#2 (boolSyntax.strip_imp_only t)) andalso
+               not (SmtResource.exists_dag boolSyntax.is_cond t) then
+              (products, [])
+            else ([], products)
+        in
+          SmtResource.budget_ladder
+            (limited brief "arith(linear-opaque)" linear_decision)
+            (early @ [refuter, linear] @ late @ last)
+        end
+      else if Susp.force division then
+        SmtResource.budget_ladder linear [refuter]
+      else linear_rungs t
+    end
+
+  (* Keep a power opaque on the first pass when its degree alone would
+     exceed the normalizer's node budget.  If treating it as an arbitrary
+     value does not suffice, the original goal gets the full ladder. *)
+  fun search t =
+    let
+      val budget = Arbnum.fromInt ground_subterm_eval_max_nodes
+      val powers = ref []
+      fun collect tm =
+        if Term.is_comb tm andalso Term.is_comb (Term.rator tm) then
+          let val head = Term.rator (Term.rator tm) in
+            if Term.same_const head intSyntax.exp_tm orelse
+               Term.same_const head realSyntax.exp_tm orelse
+               Term.same_const head numSyntax.exp_tm then
+              (case Lib.total numSyntax.dest_numeral (Term.rand tm) of
+                 SOME n => if Arbnum.> (n, budget) then powers := tm :: !powers
+                           else ()
+               | NONE => ())
+            else ()
+          end
+        else ()
+      val () = SmtResource.app_dag collect t
+    in
+      case !powers of
+        [] => arithmetic_search t
+      | atoms => (Library.prove_abstracting_atoms arithmetic_search atoms t
+          handle Feedback.HOL_ERR _ => arithmetic_search t)
+    end
 
   datatype reading = Decides | Partly | Unread
 
@@ -1011,7 +1096,7 @@ struct
     val divisions =
       [numSyntax.div_tm, numSyntax.mod_tm, intSyntax.div_tm,
        intSyntax.mod_tm, intSyntax.quot_tm, intSyntax.rem_tm,
-       realSyntax.div_tm, int "ediv", int "emod",
+       realSyntax.div_tm, SmtReplayCanon.ediv_tm, SmtReplayCanon.emod_tm,
        SmtReplayCanon.smt_ediv_total_tm, SmtReplayCanon.smt_emod_total_tm,
        SmtReplayCanon.smt_rdiv_tm]
     val powers =
@@ -1121,28 +1206,21 @@ struct
         in units @ others end
     end
 
-  (* Returns a proof of `t` using arithmetic decision procedures. *)
-  fun decide t =
-    (* Exact instantiation decides the rdiv intro-cancel clause. *)
-    profile "arith(1)(rdiv-intro-cancel)"
-      (Library.exact_inst SMT_RDIV_INTRO_CANCEL_CLAUSE) t
-    handle Feedback.HOL_ERR _ =>
-    (* Exact instantiation decides the rdiv cancel clause. *)
-    profile "arith(2)(rdiv-cancel)"
-      (Library.exact_inst SMT_RDIV_CANCEL_CLAUSE) t
-    handle Feedback.HOL_ERR _ =>
-    (* The remaining rungs search. *)
-    (check_at_points t;
-     (* The case splits of the linear rungs need not end on goals with
-        products, so the method for them comes first there. *)
-     if Library.is_nonlinear t then
-       nonlinear_method t
+  (* These proofs neither normalize arithmetic nor split any cases. *)
+  fun direct t =
+    if boolSyntax.is_eq t andalso
+       let val (l, r) = boolSyntax.dest_eq t in Term.aconv l r end then
+      Thm.REFL (boolSyntax.lhs t)
+    else
+      (profile "arith(1)(rdiv-intro-cancel)"
+         (Library.exact_inst SMT_RDIV_INTRO_CANCEL_CLAUSE) t
        handle Feedback.HOL_ERR _ =>
-         linear_rungs t handle Feedback.HOL_ERR _ => nla_rung t
-     else
-       linear_rungs t
-       handle failure as Feedback.HOL_ERR _ =>
-         if has_division t then nonlinear_method t else raise failure)
+         profile "arith(2)(rdiv-cancel)"
+           (Library.exact_inst SMT_RDIV_CANCEL_CLAUSE) t)
+
+  fun decide method t =
+    direct t handle Feedback.HOL_ERR _ =>
+      (check_at_points t; by_directions method t)
 
   (* A case is simplified once per shared node.  The equation is later
      used to transport the proof of the residual goal and its hypotheses. *)
@@ -1178,7 +1256,7 @@ struct
             let
               val theorem =
                 case other_atoms order t of
-                  [] => decide t
+                  [] => decide search t
                 | atom :: _ => (check_at_points t; split t atom)
             in proved := Redblackmap.insert (!proved, t, theorem); theorem end
       and split t atom =
@@ -1187,7 +1265,7 @@ struct
             case simplify_case atom value t of
               SOME equation => Thm.EQ_MP (Thm.SYM equation)
                 (solve (boolSyntax.rhs (Thm.concl equation)))
-            | NONE => decide t
+            | NONE => decide search t
         in
           Thm.DISJ_CASES (Thm.SPEC atom boolTheory.BOOL_CASES_AX)
             (branch boolSyntax.T) (branch boolSyntax.F)
@@ -1226,8 +1304,9 @@ struct
 
   fun prove t =
     let
-      fun prove_cases s =
-        decide s handle error as Feedback.HOL_ERR _ => case_prover () error s
+      fun with_cases s =
+        search s handle error as Feedback.HOL_ERR _ => case_prover () error s
+      val prove_cases = decide with_cases
     in
       case without_boolean_premises prove_cases t of
         SOME theorem => theorem

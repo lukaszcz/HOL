@@ -294,6 +294,26 @@ struct
 
   val ediv_tm = Term.prim_mk_const {Thy = "integer", Name = "ediv"}
   val emod_tm = Term.prim_mk_const {Thy = "integer", Name = "emod"}
+
+  datatype euclidean_operation = Quotient | Remainder
+
+  fun dest_raw_euclidean tm =
+    if Term.is_comb tm andalso Term.is_comb (Term.rator tm) then
+      let
+        val (operator, divisor) = Term.dest_comb tm
+        val (head, dividend) = Term.dest_comb operator
+      in
+        if Term.same_const head ediv_tm then
+          SOME (Quotient, dividend, divisor)
+        else if Term.same_const head emod_tm then
+          SOME (Remainder, dividend, divisor)
+        else NONE
+      end
+    else NONE
+
+  fun is_euclidean_application tm =
+    Option.isSome (dest_raw_euclidean tm) orelse is_total_application tm
+
   val smtstr_tm = Term.prim_mk_const {Thy = "smtstring", Name = "SmtStr"}
 
   fun reduction_error message =

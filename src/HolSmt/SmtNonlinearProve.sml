@@ -67,7 +67,17 @@ struct
         add_monomial (r', merge (m, m'), Arbrat.* (c, c'))) r q) zero_poly p
 
   fun ppow (p, n) =
-    if n = 0 then pconst Arbrat.one else pmul (p, ppow (p, n - 1))
+    let
+      fun square (p, exponent, result) =
+        let
+          val (half, parity) = Arbnum.divmod (exponent, Arbnum.two)
+          val result = if parity = Arbnum.zero then result
+                       else pmul (result, p)
+        in
+          if half = Arbnum.zero then result
+          else square (pmul (p, p), half, result)
+        end
+    in square (p, n, pconst Arbrat.one) end
 
   (* [SOME c] if [p] is the constant [c] *)
   fun constant (p : poly) =
@@ -83,20 +93,29 @@ struct
   (* The atoms of one proof                                                 *)
   (* ---------------------------------------------------------------------- *)
 
+  type instance = (Term.term, Term.term) Redblackmap.dict
+  type int_normal_form = Thm.thm * Term.term * instance
+
   type atoms =
-    {ids : (Term.term, int) Redblackmap.dict ref,
+    {order : Term.term * Term.term -> order,
+     ids : (Term.term, int) Redblackmap.dict ref,
      terms : (int, Term.term) Redblackmap.dict ref,
      int_polys : (Term.term, poly) Redblackmap.dict ref,
      real_polys : (Term.term, poly) Redblackmap.dict ref,
      (* the variables of [int_poly_conv] *)
-     leaves : (Term.term, Term.term) Redblackmap.dict ref}
+     leaves : (Term.term, Term.term) Redblackmap.dict ref,
+     int_normal_forms : int_normal_form SmtPointerTable.table}
 
   fun new_atoms () : atoms =
-    {ids = ref (Redblackmap.mkDict Term.compare),
-     terms = ref (Redblackmap.mkDict Int.compare),
-     int_polys = ref (Redblackmap.mkDict Term.compare),
-     real_polys = ref (Redblackmap.mkDict Term.compare),
-     leaves = ref (Redblackmap.mkDict Term.compare)}
+    let val order = SmtSkeletonProve.new_semantic_order () in
+      {order = order,
+       ids = ref (Redblackmap.mkDict order),
+       terms = ref (Redblackmap.mkDict Int.compare),
+       int_polys = ref (Redblackmap.mkDict order),
+       real_polys = ref (Redblackmap.mkDict order),
+       leaves = ref (Redblackmap.mkDict order),
+       int_normal_forms = SmtReplayCanon.new_pointer_table ()}
+    end
 
   fun atom ({ids, terms, ...} : atoms) tm =
     let
@@ -125,8 +144,7 @@ struct
         let val p = compute tm
         in table := Redblackmap.insert (!table, tm, p); p end
 
-  fun literal_exponent tm =
-    Option.map Arbnum.toInt (Lib.total numSyntax.dest_numeral tm)
+  val literal_exponent = Lib.total numSyntax.dest_numeral
 
   (* The polynomial of an integer term, over [real_of_int] atoms. *)
   fun int_poly (atoms : atoms) tm =
@@ -221,7 +239,15 @@ struct
      Only the facts of a certificate are ever proved. *)
   type fact = {poly : poly, strict : bool, proof : unit -> Thm.thm}
 
-  fun conj_mp lemma a b = Drule.MATCH_MP lemma (Thm.CONJ a b)
+  (* All variables of these closed rules are fixed by their premise.
+     Match the conclusion of the premise theorem without opening its
+     hypotheses, which may contain a shared formula for the whole branch. *)
+  fun apply_rule lemma theorem =
+    let val rule = Drule.PART_MATCH (#1 o boolSyntax.dest_imp)
+      lemma (Thm.concl theorem)
+    in Thm.MP rule theorem end
+
+  fun conj_mp lemma a b = apply_rule lemma (Thm.CONJ a b)
 
   val poly_conv = Conv.QCONV RealField.REAL_POLY_CONV
 
@@ -272,11 +298,11 @@ struct
           else if intSyntax.is_leq concl then
             SOME [int_fact false (intSyntax.dest_leq concl) (fn () =>
               rand_rand push_real_of_int
-                (Drule.MATCH_MP HolSmtTheory.smt_int_le_real theorem))]
+                (apply_rule HolSmtTheory.smt_int_le_real theorem))]
           else if intSyntax.is_less concl then
             SOME [int_fact true (intSyntax.dest_less concl) (fn () =>
               rand_rand push_real_of_int
-                (Drule.MATCH_MP HolSmtTheory.smt_int_lt_real theorem))]
+                (apply_rule HolSmtTheory.smt_int_lt_real theorem))]
           else NONE
         end
       fun both (l, r) = SOME (Option.valOf l @ Option.valOf r)
@@ -284,7 +310,7 @@ struct
         if Term.type_of a = intSyntax.int_ty then
           let
             val (l, r) = Drule.CONJ_PAIR
-              (Drule.MATCH_MP HolSmtTheory.smt_int_eq_le theorem)
+              (apply_rule HolSmtTheory.smt_int_eq_le theorem)
           in both (comparison l, comparison r) end
         else if Term.type_of a = realSyntax.real_ty then
           let
@@ -332,7 +358,7 @@ struct
                 (conj_mp realTheory.REAL_LT_MUL positive theorem, true)
               else
                 (conj_mp realTheory.REAL_LE_MUL
-                   (Drule.MATCH_MP realTheory.REAL_LT_IMP_LE positive)
+                   (apply_rule realTheory.REAL_LT_IMP_LE positive)
                    theorem, false)
             end
         end
@@ -547,7 +573,7 @@ struct
          let
            fun weak strict theorem =
              if strict then
-               Drule.MATCH_MP realTheory.REAL_LT_IMP_LE theorem
+               apply_rule realTheory.REAL_LT_IMP_LE theorem
              else theorem
          in
            conj_mp realTheory.REAL_LE_MUL (weak s (f ())) (weak t (g ()))
@@ -556,30 +582,39 @@ struct
   fun is_nonlinear_monomial (_ :: _ :: _) = true
     | is_nonlinear_monomial _ = false
 
-  fun monomials (facts : fact list) =
+  fun nonlinear_monomials (facts : fact list) =
     List.foldl (fn ({poly, ...}, set) =>
-      Redblackmap.foldl (fn (m, _, set) => HOLset.add (set, m)) set poly)
+      Redblackmap.foldl (fn (m, _, set) =>
+        if is_nonlinear_monomial m then HOLset.add (set, m) else set) set poly)
       (HOLset.empty compare_monomial) facts
 
-  (* The products of pairs of facts: with [all] false, only those whose
-     nonlinear monomials all occur in some fact. *)
-  fun products all (facts : fact list) =
+  (* Partition the pair products by whether they introduce any nonlinear
+     monomial that does not occur in the facts. *)
+  fun products (facts : fact list) =
     let
-      val known = monomials facts
+      val known = nonlinear_monomials facts
       fun relevant ({poly, ...} : fact) =
-        all orelse
         Redblackmap.foldl (fn (m, _, ok) => ok andalso
           (not (is_nonlinear_monomial m) orelse HOLset.member (known, m)))
           true poly
       val useful = List.filter (fn {poly, ...} : fact =>
         not (Option.isSome (constant poly))) facts
-      fun pairs [] acc = acc
-        | pairs (f :: rest) acc =
-            pairs rest (List.foldl (fn (g, acc) =>
-              let val h = product (f, g)
-              in if relevant h then h :: acc else acc end) acc (f :: rest))
+      fun pairs add [] acc = acc
+        | pairs add (f :: rest) acc =
+            pairs add rest (List.foldl (add f) acc (f :: rest))
+      fun partition f (g, (early, late)) =
+        let val h = product (f, g) in
+          if relevant h then (h :: early, late) else (early, h :: late)
+        end
     in
-      pairs useful []
+      if not (HOLset.isEmpty known) then
+        let val (early, late) = pairs partition useful ([], []) in
+          (early, Susp.delay (fn () => late))
+        end
+      else
+        (* A product of nonconstant linear polynomials has a nonlinear term. *)
+        ([], Susp.delay (fn () =>
+           pairs (fn f => fn (g, acc) => product (f, g) :: acc) useful []))
     end
 
   (* one fact per polynomial, the strict one if there is one *)
@@ -630,10 +665,10 @@ struct
         val (here, others) = List.partition (fn b => b = a) m
         val rest = Redblackmap.insert (zero_poly, others, c)
       in
-        padd (sum, pmul (rest, ppow (s, length here)))
+        padd (sum, pmul (rest, ppow (s, Arbnum.fromInt (length here))))
       end) zero_poly p
 
-  (* Replace every atom that an equation defines. *)
+  (* Replace every atom that an equation defines, in turn. *)
   fun substitute atoms (facts : fact list) =
     let
       val nonlinear = List.foldl (fn ({poly, ...} : fact, set) =>
@@ -646,9 +681,9 @@ struct
                SOME (a, c) => SOME (f, g, a, c)
              | NONE => choose rest)
     in
-      if HOLset.isEmpty nonlinear then facts
+      if HOLset.isEmpty nonlinear then NONE
       else case choose (equations facts) of
-        NONE => facts
+        NONE => NONE
       | SOME (f, g, a, c) =>
           let
             val u = atom_term atoms a
@@ -669,8 +704,9 @@ struct
                   (boolSyntax.mk_eq (RealArith.term_of_rat c,
                      RealArith.term_of_rat Arbrat.zero)))
               in
-                Drule.MATCH_MP (Drule.MATCH_MP (Drule.MATCH_MP
-                  HolSmtTheory.smt_real_eq_by_bounds nonzero) e) e'
+                Thm.MP (Thm.MP (Thm.MP
+                  (Drule.SPECL [RealArith.term_of_rat c, u, s_term]
+                    HolSmtTheory.smt_real_eq_by_bounds) nonzero) e) e'
               end)
             fun replace (fact as {poly, strict, proof} : fact) =
               if not (Redblackmap.foldl (fn (m, _, found) =>
@@ -698,7 +734,9 @@ struct
             val rest = List.filter (fn h : fact =>
               not (List.exists (fn p => same (p, #poly h)) defining)) facts
           in
-            substitute atoms (List.map replace rest)
+            let val replaced = List.map replace rest in
+              SOME (Option.getOpt (substitute atoms replaced, replaced))
+            end
           end
     end
 
@@ -725,21 +763,12 @@ struct
      boolTheory.COND_CLAUSES, boolTheory.COND_ID]
 
   val abs_tm = intSyntax.absval_tm
-  val ediv_tm = Term.prim_mk_const {Thy = "integer", Name = "ediv"}
-  val emod_tm = Term.prim_mk_const {Thy = "integer", Name = "emod"}
+  val dest_division = SmtReplayCanon.dest_raw_euclidean
 
   fun dest_unary c tm =
     let val (f, x) = Term.dest_comb tm
     in if Term.same_const f c then SOME x else NONE end
     handle Feedback.HOL_ERR _ => NONE
-
-  fun dest_division tm =
-    case boolSyntax.strip_comb tm of
-      (f, [a, b]) =>
-        if Term.same_const f ediv_tm orelse Term.same_const f emod_tm then
-          SOME (f, a, b)
-        else NONE
-    | _ => NONE
 
   fun is_negative_literal tm =
     intSyntax.is_int_literal tm andalso
@@ -752,10 +781,10 @@ struct
         if is_negative_literal b then
           let
             val law =
-              if Term.same_const f emod_tm then
+              if f = SmtReplayCanon.Remainder then
                 Drule.SPECL [a, b] HolSmtTheory.smt_emod_neg
               else
-                Drule.MATCH_MP (Drule.SPECL [a, b] HolSmtTheory.smt_ediv_neg)
+                Thm.MP (Drule.SPECL [a, b] HolSmtTheory.smt_ediv_neg)
                   (Drule.EQF_ELIM (intLib.REDUCE_CONV
                      (boolSyntax.mk_eq (b, intSyntax.zero_tm))))
           in
@@ -769,13 +798,12 @@ struct
     [intSyntax.plus_tm, intSyntax.minus_tm, intSyntax.mult_tm,
      intSyntax.negate_tm, intSyntax.exp_tm]
 
-  (* The polynomial normal form of an integer term.  INT_POLY_CONV walks a
-     term as a tree, so it sees the arithmetic only: every other subterm,
-     which may be large and shared, is a variable there, the same one for
-     equal subterms. *)
-  fun int_poly_conv ({leaves, ...} : atoms) tm =
+  (* Normalize a ring node over its children's normal forms.  Non-ring
+     leaves have stable variable names.  Each local conversion restores
+     each of its leaves once, before composing with the children's proofs. *)
+  fun int_poly_conv ({leaves, int_normal_forms, ...} : atoms) tm =
     let
-      val instance = ref []
+      val empty = Redblackmap.mkDict Term.compare
       fun leaf t =
         let
           val v =
@@ -785,19 +813,43 @@ struct
                 let val v = Term.genvar (Term.type_of t)
                 in leaves := Redblackmap.insert (!leaves, t, v); v end
         in
-          instance := {redex = v, residue = t} :: !instance; v
+          (Thm.REFL t, v, Redblackmap.insert (empty, v, t))
         end
-      fun skeleton t =
-        if intSyntax.is_int_literal t orelse numSyntax.is_numeral t then t
+      fun normalize t =
+        case SmtPointerTable.probe int_normal_forms t of
+          SmtPointerTable.Bound result => result
+        | SmtPointerTable.Unbound place =>
+            let val result = compute t in
+              SmtPointerTable.settle int_normal_forms place t result;
+              result
+            end
+      and compute t =
+        if intSyntax.is_int_literal t orelse numSyntax.is_numeral t then
+          (Thm.REFL t, t, empty)
         else
           let val (f, args) = boolSyntax.strip_comb t in
             if List.exists (Term.same_const f) ring_operators then
-              Term.list_mk_comb (f, List.map skeleton args)
+              let
+                fun combine (arg, (congruence, skeleton, instance)) =
+                  let val (equation, normal, names) = normalize arg in
+                    (Thm.MK_COMB (congruence, equation),
+                     Term.mk_comb (skeleton, normal),
+                     Redblackmap.foldl (fn (v, t, named) =>
+                       Redblackmap.insert (named, v, t)) instance names)
+                  end
+                val (congruence, skeleton, instance) =
+                  List.foldl combine (Thm.REFL f, f, empty) args
+                val local_proof = Conv.QCONV intLib.INT_POLY_CONV skeleton
+                val substitutions = Redblackmap.foldl (fn (v, t, rest) =>
+                  {redex = v, residue = t} :: rest) [] instance
+              in
+                (Thm.TRANS congruence (Thm.INST substitutions local_proof),
+                 boolSyntax.rhs (Thm.concl local_proof), instance)
+              end
             else leaf t
           end
-      val equation = Conv.QCONV intLib.INT_POLY_CONV (skeleton tm)
     in
-      Thm.INST (!instance) equation
+      #1 (normalize tm)
     end
 
   (* polynomial normal form of the operands of [ediv], [emod] and [ABS] *)
@@ -920,14 +972,16 @@ struct
             end
     end
 
+  type division = Term.term * Term.term
+
   (* What holds of the whole proof, above the branches. *)
   type context =
     {atoms : atoms,
      (* terms whose sign is still to be split on *)
-     signs : Term.term list,
+     signs : Term.term list Susp.susp,
      (* the rewrites that the splits of this branch justify *)
      rewrites : (Term.term -> Thm.thm) list,
-     divided : Term.term list,
+     divided : division HOLset.set,
      cofactors : poly list,       (* the cofactors split on *)
      depth : int}
 
@@ -967,8 +1021,9 @@ struct
       val found = ref []
       fun walk tm =
         if SmtPointerTable.mark seen tm then
-          (if Option.isSome (dest_division tm) then found := tm :: !found
-           else ();
+          ((case dest_division tm of
+              SOME (_, a, b) => found := (a, b) :: !found
+            | NONE => ());
            List.app walk (SmtResource.term_children tm))
         else ()
       val () = List.app (fn {poly, ...} : fact =>
@@ -979,17 +1034,8 @@ struct
     end
 
   (* |- b <> 0 ==> a = q * b + r and the bounds of r, for [q = ediv a b] *)
-  fun division_fact application =
-    let val (_, a, b) = Option.valOf (dest_division application)
-    in Drule.SPECL [a, b] HolSmtTheory.smt_ediv_emod_division end
-
-  fun same_division s t =
-    let
-      val (_, a, b) = Option.valOf (dest_division s)
-      val (_, c, d) = Option.valOf (dest_division t)
-    in
-      Term.aconv a c andalso Term.aconv b d
-    end
+  fun division_fact (a, b) =
+    Drule.SPECL [a, b] HolSmtTheory.smt_ediv_emod_division
 
   (* The first theorem that a method finds. *)
   fun first_of methods =
@@ -1061,17 +1107,11 @@ struct
   (* |- F from the hypotheses of the theorems of the branch and the
      rewrites of the context *)
   fun refute (context : context) (branch : branch) : Thm.thm =
-    case linear (branch_facts (#atoms context) branch) of
-      SOME theorem => theorem
-    | NONE =>
-      case #signs context of
-        d :: rest => split_sign context branch d rest
-      | [] =>
-        case #guards branch of
-          guard :: _ => split_guard context branch guard
-        | [] =>
-          if null (#cases branch) then close context branch
-          else split_case context branch
+    let val facts = branch_facts (#atoms context) branch in
+      case linear facts of
+        SOME theorem => theorem
+      | NONE => close context branch facts
+    end
 
   (* [add], then [refute] *)
   and refute_with (context : context) branch theorem =
@@ -1101,14 +1141,15 @@ struct
       val nonnegative = intSyntax.mk_leq (intSyntax.zero_tm, d)
       val negative = intSyntax.mk_less (d, intSyntax.zero_tm)
       val total = Thm.SPEC d HolSmtTheory.smt_int_sign
+      val remaining = Susp.delay (fn () => rest)
       fun case_nonnegative fact =
-        split_on context branch fact rest
-          [exactly (Drule.MATCH_MP (Thm.CONJUNCT1
+        split_on context branch fact remaining
+          [exactly (apply_rule (Thm.CONJUNCT1
              HolSmtTheory.smt_int_abs_sign) fact)]
       fun case_negative fact =
         let
           val laws = Drule.CONJUNCTS
-            (Drule.MATCH_MP HolSmtTheory.smt_int_negative_divisor fact)
+            (apply_rule HolSmtTheory.smt_int_negative_divisor fact)
           val absolute = exactly (List.nth (laws, 0))
           (* The divisor is a subterm of the new term, so the law is applied
              once; [divisor] normalises the new divisor inside it. *)
@@ -1121,7 +1162,7 @@ struct
             | NONE => raise Conv.UNCHANGED
           val operand = Conv.RAND_CONV (int_poly_conv atoms)
         in
-          split_on context branch fact rest
+          split_on context branch fact remaining
             [absolute, division (List.nth (laws, 1)) operand,
              division (List.nth (laws, 2)) (Conv.RAND_CONV operand)]
         end
@@ -1187,154 +1228,185 @@ struct
       fun with_cases cases =
         {facts = facts, literals = literals, units = units, guards = guards,
          cases = cases}
-      fun open_disjuncts theorem =
-        List.length (List.filter (fn d => not (Option.isSome
-          (refuted_quickly atoms (with_cases []) (Thm.ASSUME d))))
-          (boolSyntax.strip_disj (Thm.concl theorem)))
+      fun has_two_open_disjuncts theorem =
+        let
+          val seen = SmtReplayCanon.new_pointer_table ()
+          val base = with_cases []
+          fun count tm open_count =
+            if open_count = 2 orelse not (SmtPointerTable.mark seen tm) then
+              open_count
+            else if boolSyntax.is_disj tm then
+              let val (l, r) = boolSyntax.dest_disj tm in
+                count r (count l open_count)
+              end
+            else if Option.isSome (refuted_quickly atoms base (Thm.ASSUME tm))
+            then open_count
+            else open_count + 1
+        in count (Thm.concl theorem) 0 = 2 end
       fun choose [theorem] skipped = (theorem, skipped)
         | choose (theorem :: rest) skipped =
-            if open_disjuncts theorem <= 1 then (theorem, skipped @ rest)
+            if not (has_two_open_disjuncts theorem) then
+              (theorem, skipped @ rest)
             else choose rest (theorem :: skipped)
         | choose [] _ = raise ERR "split_case" "no disjunction"
       val (chosen, remaining) = choose cases []
       val rest = with_cases remaining
-      fun split theorem =
-        let val concl = Thm.concl theorem in
-          if boolSyntax.is_disj concl then
-            let val (l, r) = boolSyntax.dest_disj concl
-            in
-              Thm.DISJ_CASES theorem (split (Thm.ASSUME l))
-                (split (Thm.ASSUME r))
-            end
-          else refute_with context rest theorem
-        end
+      val proved = ref (Redblackmap.mkDict (#order atoms))
+      (* Each subdisjunction is proved under the same remaining facts. *)
+      fun split tm = memo proved (fn _ =>
+        if boolSyntax.is_disj tm then
+          let val (l, r) = boolSyntax.dest_disj tm in
+            Thm.DISJ_CASES (Thm.ASSUME tm) (split l) (split r)
+          end
+        else refute_with context rest (Thm.ASSUME tm)) tm
     in
-      split chosen
+      Drule.PROVE_HYP chosen (split (Thm.concl chosen))
     end
 
-  (* Nothing left to split: divisions, then products, then cofactors. *)
-  and close (context : context) (branch : branch) =
+  (* Try products on the current facts before normalizing divisor signs or
+     adding the division equations and bounds. *)
+  and close (context : context) (branch : branch) facts =
     let
       val {atoms, signs, rewrites, divided, cofactors = used, depth} =
         context
-      val fresh =
-        List.foldl (fn (application, fresh) =>
-          if List.exists (same_division application) (divided @ fresh)
-          then fresh
-          else application :: fresh) [] (divisions atoms branch)
-    in
-      if not (null fresh) then
-        (refute
-           {atoms = atoms, signs = signs, rewrites = rewrites,
-            divided = fresh @ divided, cofactors = used, depth = depth}
-           (List.foldl (fn (application, branch) =>
-              add atoms branch
-                (normalise_rule atoms rewrites (division_fact application)))
-              branch fresh)
-         handle Closed contradiction => contradiction)
-      else
+      val substituted = substitute atoms facts
+      val linear_result = Option.mapPartial linear substituted
+      fun generate () =
         let
-          val facts = branch_facts atoms branch
-          val substituted = distinct_facts (substitute atoms facts)
-          fun by_cofactor () =
-            if depth = 0 then NONE
-            else
-              let
-                fun split q =
+          val current = distinct_facts (Option.getOpt (substituted, facts))
+          val (related, deferred) = products current
+          fun linear_with [] = NONE
+            | linear_with extra = linear (distinct_facts (current @ extra))
+          fun with_divisions () =
+            let
+              fun collect (key, (fresh, seen)) =
+                if HOLset.member (seen, key) then (fresh, seen)
+                else (key :: fresh, HOLset.add (seen, key))
+              val (fresh, seen) = List.foldl collect ([], divided)
+                (divisions atoms branch)
+            in
+              if null fresh then without_divisions ()
+              else
+                (refute
+                   {atoms = atoms, signs = signs, rewrites = rewrites,
+                    divided = seen, cofactors = used, depth = depth}
+                   (List.foldl (fn (application, branch) =>
+                      add atoms branch (normalise_rule atoms rewrites
+                        (division_fact application))) branch fresh)
+                 handle Closed contradiction => contradiction)
+            end
+          and without_divisions () =
+            let
+              fun by_cofactor () =
+                if depth = 0 then NONE
+                else
                   let
-                    val _ = not (List.exists (fn p => same (p, q)) used) orelse
-                      raise ERR "cofactor" "used on this branch"
-                    val context =
-                      {atoms = atoms, signs = signs, rewrites = rewrites,
-                       divided = divided, cofactors = q :: used,
-                       depth = depth - 1}
+                    fun split q =
+                      let
+                        val _ = not (List.exists (fn p => same (p, q)) used)
+                          orelse raise ERR "cofactor" "used on this branch"
+                        val context =
+                          {atoms = atoms, signs = signs, rewrites = rewrites,
+                           divided = divided, cofactors = q :: used,
+                           depth = depth - 1}
+                      in
+                        refute_with context branch
+                          (Thm.SPEC (integer_term atoms q)
+                             HolSmtTheory.smt_int_cofactor_split)
+                      end
                   in
-                    refute_with context branch
-                      (Thm.SPEC (integer_term atoms q)
-                         HolSmtTheory.smt_int_cofactor_split)
+                    Lib.total (Lib.tryfind split) (cofactors atoms facts)
                   end
-              in
-                Lib.total (Lib.tryfind split) (cofactors atoms facts)
-              end
-          fun by_all_products () =
-            if depth < cofactor_depth then NONE
-            else linear (distinct_facts
-                   (substituted @ products true substituted))
+            in
+              first_of [by_cofactor, fn () =>
+                if depth < cofactor_depth then NONE
+                else case Susp.force deferred of
+                  [] => NONE
+                | other => linear_with (related @ other)]
+            end
         in
-          first_of
-            [fn () => linear substituted,
-             fn () => linear (distinct_facts
-               (substituted @ products false substituted)),
-             by_cofactor, by_all_products]
+          case linear_with related of
+            SOME theorem => theorem
+          | NONE =>
+              case #guards branch of
+                guard :: _ => split_guard context branch guard
+              | [] =>
+                  if not (null (#cases branch)) then split_case context branch
+                  else case Susp.force signs of
+                    d :: rest => split_sign context branch d rest
+                  | [] => with_divisions ()
         end
+    in
+      case linear_result of SOME theorem => theorem | NONE => generate ()
     end
 
   (* The terms to split on: the divisors, and the arguments of absolute
      values that also occur outside them. *)
-  fun sign_terms tm =
+  fun sign_terms order tm =
     let
       val seen = SmtReplayCanon.new_pointer_table ()
       val seen_inside = SmtReplayCanon.new_pointer_table ()
-      val absolutes = ref []
-      val divisors = ref []
-      val outside = ref (HOLset.empty Term.compare)
-      fun note list tm =
-        if List.exists (Term.aconv tm) (!list) then ()
-        else list := tm :: !list
-      fun walk tm =
-        if SmtPointerTable.mark seen tm then
-          (case dest_unary abs_tm tm of
-             SOME _ => note absolutes tm
+      val absolutes = ref (HOLset.empty order, [])
+      val divisors = ref (HOLset.empty order, [])
+      val outside = ref (HOLset.empty order)
+      fun note terms t =
+        let val (set, ordered) = !terms in
+          if HOLset.member (set, t) then ()
+          else terms := (HOLset.add (set, t), t :: ordered)
+        end
+      fun note_divisor t =
+        case dest_division t of SOME (_, _, b) => note divisors b | NONE => ()
+      fun walk t =
+        if SmtPointerTable.mark seen t then
+          (case dest_unary abs_tm t of
+             SOME _ => note absolutes t
            | NONE =>
-               (case dest_division tm of
-                  SOME (_, _, b) => note divisors b
-                | NONE => ());
-               if Term.is_var tm then outside := HOLset.add (!outside, tm)
-               else ();
-               List.app walk (SmtResource.term_children tm))
+               (note_divisor t;
+                if Term.is_var t then outside := HOLset.add (!outside, t)
+                else ();
+                List.app walk (SmtResource.term_children t)))
         else ()
       (* what is inside an absolute value: its divisions only *)
-      fun inside tm =
-        if SmtPointerTable.mark seen_inside tm then
-          ((case dest_division tm of
-              SOME (_, _, b) => note divisors b
-            | NONE => ());
-           List.app inside (SmtResource.term_children tm))
+      fun inside t =
+        if SmtPointerTable.mark seen_inside t then
+          (note_divisor t; List.app inside (SmtResource.term_children t))
         else ()
       val () = walk tm
-      val () = List.app (inside o Term.rand) (!absolutes)
+      val () = List.app (inside o Term.rand) (#2 (!absolutes))
       val literal = intSyntax.is_int_literal
       fun absolute d = Option.isSome (dest_unary abs_tm d)
+      val (_, divisors) = !divisors
       val divisors =
-        List.filter (fn d => not (literal d) andalso not (absolute d))
-          (!divisors)
+        List.filter (fn d => not (literal d) andalso not (absolute d)) divisors
+      val divided = HOLset.fromList order divisors
       val occurs_outside = SmtResource.exists_dag (fn t =>
         Term.is_var t andalso HOLset.member (!outside, t))
       val arguments =
-        List.filter (fn d =>
-          not (literal d) andalso
-          not (List.exists (Term.aconv d) divisors) andalso
-          occurs_outside d)
-          (List.map Term.rand (!absolutes))
+        List.filter (fn d => not (literal d) andalso
+          not (HOLset.member (divided, d)) andalso occurs_outside d)
+          (List.map Term.rand (#2 (!absolutes)))
     in
       List.rev divisors @ arguments
     end
 
-  val has_division = SmtResource.exists_dag (Option.isSome o dest_division)
+  val has_division = SmtResource.exists_dag
+    SmtReplayCanon.is_euclidean_application
 
   (* An equation that follows from equations by the ring axioms, which say
      nothing about division and on which its search may not terminate. *)
   fun ring_prove tm =
     let
-      val _ = not (has_division tm) orelse raise ERR "ring_prove" "division"
       val (antecedents, conclusion) = boolSyntax.strip_imp_only tm
       val sides = List.map (Term.type_of o boolSyntax.lhs)
         (conclusion :: List.concat
            (List.map boolSyntax.strip_conj antecedents))
       fun all ty = List.all (fn t => t = ty) sides
+      fun ring prove =
+        if has_division tm then raise ERR "ring_prove" "division"
+        else prove tm
     in
-      if all intSyntax.int_ty then intLib.INT_RING tm
-      else if all realSyntax.real_ty then RealField.REAL_RING tm
+      if all intSyntax.int_ty then ring intLib.INT_RING
+      else if all realSyntax.real_ty then ring RealField.REAL_RING
       else raise ERR "ring_prove" "not equations between numbers"
     end
 
@@ -1347,8 +1419,11 @@ struct
         | SOME equation => equation
       val goal = boolSyntax.rhs (Thm.concl prepared)
       val context =
-        {atoms = atoms, signs = sign_terms goal, rewrites = [],
-         divided = [], cofactors = [], depth = cofactor_depth}
+        {atoms = atoms,
+         signs = Susp.delay (fn () => sign_terms (#order atoms) goal),
+         rewrites = [], divided = HOLset.empty
+           (Lib.pair_compare (#order atoms, #order atoms)),
+         cofactors = [], depth = cofactor_depth}
       val theorem =
         if Term.aconv goal boolSyntax.T then boolTheory.TRUTH
         else Thm.CCONTR goal (refute_with context empty_branch
@@ -1362,32 +1437,45 @@ struct
      hold for every dividend, and solvers state them about large ones. *)
   fun generalise tm =
     let
-      val seen = SmtReplayCanon.new_pointer_table ()
-      val dividends = ref []
-      fun walk tm =
-        if SmtPointerTable.mark seen tm then
-          ((case dest_division tm of
-              SOME (_, a, _) =>
-                if has_division a andalso
-                   not (List.exists (Term.aconv a o #residue) (!dividends))
-                then
-                  dividends :=
-                    {redex = Term.genvar intSyntax.int_ty, residue = a}
-                    :: !dividends
-                else ()
-            | NONE => ());
-           List.app walk (SmtResource.term_children tm))
-        else ()
-      val () = walk tm
-      fun variable tm =
-        Option.map (fn {redex, residue} =>
-            SOME (Thm.ASSUME (boolSyntax.mk_eq (residue, redex))))
-          (List.find (Term.aconv tm o #residue) (!dividends))
+      val contains = SmtReplayCanon.new_pointer_table ()
+      val dividends = ref (Redblackmap.mkDict
+        (SmtSkeletonProve.new_semantic_order ()))
+      fun nested t =
+        case SmtPointerTable.probe contains t of
+          SmtPointerTable.Bound result => result
+        | SmtPointerTable.Unbound place =>
+            let
+              val result = Option.isSome (dest_division t) orelse
+                List.exists nested (SmtResource.term_children t)
+            in
+              SmtPointerTable.settle contains place t result;
+              result
+            end
+      fun note t =
+        case dest_division t of
+          SOME (_, a, _) =>
+            if nested a andalso not (Option.isSome
+                 (Redblackmap.peek (!dividends, a))) then
+              dividends := Redblackmap.insert
+                (!dividends, a, Term.genvar intSyntax.int_ty)
+            else ()
+        | NONE => ()
+      val () = SmtResource.app_dag note tm
+      fun variable t =
+        Option.map (fn fresh =>
+          SOME (Thm.ASSUME (boolSyntax.mk_eq (t, fresh))))
+          (Redblackmap.peek (!dividends, t))
     in
-      Option.map (fn equation => (!dividends, boolSyntax.rhs
-                    (Thm.concl equation)))
-        (SmtReplayCanon.rewrite_shared
-           {whole = variable, node = fn _ => NONE} tm)
+      if Redblackmap.numItems (!dividends) = 0 then NONE
+      else
+        let val instance = Redblackmap.foldl (fn (residue, redex, rest) =>
+              {redex = redex, residue = residue} :: rest) [] (!dividends)
+        in
+          Option.map (fn equation => (instance, boolSyntax.rhs
+                        (Thm.concl equation)))
+            (SmtReplayCanon.rewrite_shared
+               {whole = variable, node = fn _ => NONE} tm)
+        end
     end
 
   fun prove tm =
