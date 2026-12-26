@@ -9876,6 +9876,15 @@ fun transport_candidates simplified budget ss goals candidates =
     List.filter related candidates
   end
 
+(* Whether a cited rewrite has no use left. *)
+fun uses_spent
+      (BoundSimplification {rules=SuppliedRuleBinding {counters,...},...}) =
+  List.exists (fn counter => !counter = 0) counters
+
+(* A goal still open is tried again with views of the claset's rules.  One
+   with a result that leaves goals is also tried again without the counted
+   rewrites (Once, Ntimes) that were used up: they may have rewritten one
+   side of a match.  A failed search is not repeated for that. *)
 fun with_claset_transport own_budget budget viewed state get_candidates cs
       build initial goal ctxt =
   let
@@ -9884,9 +9893,9 @@ fun with_claset_transport own_budget budget viewed state get_candidates cs
           (SOME result, _) => result
         | (NONE, SOME exn) => raise exn
         | _ => raise ERR "with_claset_transport" "missing result"
-    fun improve candidates =
-      if null candidates then initial_result ()
-      else let
+    fun viewed_claset [] = NONE
+      | viewed_claset candidates =
+      let
         val sites =
           case initial of
               (SOME (goals, _), _) => goal :: goals
@@ -9895,24 +9904,23 @@ fun with_claset_transport own_budget budget viewed state get_candidates cs
           transport_candidates (Option.isSome (#1 initial)) budget
             (bound_simplification_simpset viewed state) sites candidates
       in
-        case transport_claset_rules own_budget budget viewed state relevant
-               cs ctxt of
-          NONE => initial_result ()
-        | SOME extended =>
-          let
-            val result =
-              SOME (build extended goal ctxt)
-              handle HOL_ERR _ => NONE
-          in
-            case (initial, result) of
-                ((SOME (goals, _), _), SOME (next_goals, validation)) =>
-                  if length next_goals < length goals then
-                    (next_goals, validation)
-                  else initial_result ()
-              | ((NONE, _), SOME next) => next
-              | _ => initial_result ()
-          end
+        transport_claset_rules own_budget budget viewed state relevant cs
+          ctxt
       end
+    fun again cs =
+      case (initial, SOME (build cs goal ctxt) handle HOL_ERR _ => NONE) of
+          ((SOME (goals, _), _), SOME (next_goals, validation)) =>
+            if length next_goals < length goals then (next_goals, validation)
+            else initial_result ()
+        | ((NONE, _), SOME next) => next
+        | _ => initial_result ()
+    fun improve candidates =
+      case viewed_claset candidates of
+          SOME extended => again extended
+        | NONE =>
+            if Option.isSome (#1 initial) andalso uses_spent state
+            then again cs
+            else initial_result ()
   in
     case initial of
         (SOME ([], validation), _) => ([], validation)

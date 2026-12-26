@@ -2110,6 +2110,19 @@ val _ =
                  ``(P : num -> bool) (witnessed_g y)``))
            [[witnessed_rule, BoundedRewrites.Once back],
             [BoundedRewrites.Once back, witnessed_rule]]);
+    (* The one use goes to the assumption, but the goal needs it at neither
+       side or at both. *)
+    check
+      ("CLARSIMP tries a goal again without a rewrite it used up",
+       fn () =>
+         List.all
+           (fn rules =>
+              valid_closes (clasimpLib.CLARSIMP_TAC rules)
+                ([``y IN (B : num set)``,
+                  ``(P : num -> bool) (witnessed_g y)``],
+                 ``(P : num -> bool) (witnessed_f B)``))
+           [[witnessed_rule, BoundedRewrites.Once back],
+            [BoundedRewrites.Once back, witnessed_rule]]);
     check
       ("a rewrite with a bound serves after a step that is undone",
        fn () =>
