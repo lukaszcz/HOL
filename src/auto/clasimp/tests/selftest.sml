@@ -4467,6 +4467,25 @@ val _ =
             | _ => false)
        end)
 
+(* The second reading can exhaust a wrapper's own limit after the first
+   has simplified the goal. The wrapper did not spend CLARSIMP's budget. *)
+val _ =
+  check
+    ("TRY sees CLARSIMP fail when a wrapper runs out of steps",
+     fn () =>
+       let
+         val limit = searchBudget.create
+           {candidates=NONE, applications=SOME 1, normalization=NONE}
+         fun metered step g ctxt =
+           (searchBudget.charge limit searchBudget.Application; step g ctxt)
+         val cs = clasetLib.add_safe_wrapper ("metered", metered)
+                    (clasetLib.the_claset ())
+         val tac = clasimpLib.CS_CLARSIMP_TAC cs (clasimpLib.clasimp_ss ())
+         val goal = ([], ``T /\ (p:bool)``)
+       in
+         leaves [goal] (Tactical.TRY tac) goal
+       end)
+
 (* DIV_P has an arbitrary predicate. Search can spend the whole
    normalization budget on its instances after stripping the goal. The
    next tactic must still get the stripped goal, not the original one. *)

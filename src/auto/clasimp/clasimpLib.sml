@@ -1329,17 +1329,25 @@ in
   val cutting_growth = cutting_growth
   val answer_anywhere = answer_anywhere
 
-  (* [answer], where [error] ended what was to better it: a tactic of
-     Isabelle's gives what it has.  A spent budget is the caller's to see
-     unless the call has its own, and that is taken up again where a term
-     grew (see [cutting_growth_when_spent]). *)
-  fun left_with own_budget answer error =
-    case error of
-        HOL_ERR _ => answer
-      | searchBudget.LimitReached _ =>
-          if own_budget andalso current_growth () <> Met then answer
-          else raise error
-      | _ => raise error
+  (* Only the call's own refusal can end a later attempt and leave the
+     earlier answer standing. A wrapper can have its own budget, even
+     with the same limits and usage. Compare the actual refusal payload.
+     A growing chain still gets its retry in [cutting_growth_when_spent]. *)
+  fun when_spent false _ _ run = run ()
+    | when_spent true budget fallback run =
+        let val refused = searchBudget.refused_since budget in
+          run () handle error as searchBudget.LimitReached limit =>
+            case refused () of
+                SOME (searchBudget.LimitReached own) =>
+                  if Portable.pointer_eq (limit,own) andalso
+                     current_growth () <> Met then fallback ()
+                  else raise error
+              | _ => raise error
+        end
+
+  fun left_with own_budget budget answer improve =
+    when_spent own_budget budget (K answer) improve
+    handle HOL_ERR _ => answer
 
   (* [run ()], which allocates the work budget it runs under, and if it
      spends that and met a growing term, [run ()] with such terms cut. *)
@@ -7345,7 +7353,8 @@ type call_additions =
 
 datatype bound_simplification = BoundSimplification of
   {rules : supplied_rule_binding,policy : Traverse.child_first_policy,
-   own_budget : bool,checkpoint : checkpoint option,
+   own_budget : bool,budget : searchBudget.budget,
+   checkpoint : checkpoint option,
    initial : simpLib.simpset,viewed : simpLib.simpset Susp.susp,
    filtered : bool -> thm list -> simpLib.simpset option,
    written_out : (term -> bool) option,
@@ -7384,7 +7393,7 @@ val filtered_ambient =
 fun bound_simplification_in budgeting runtime provide_table early =
   let
     val (prepared, filter_base) = runtime
-    val {own_budget,checkpoint} = budgeting
+    val {own_budget,budget,checkpoint} = budgeting
     val supplied as SuppliedRuleBinding {rules,witnessed,originals,...} =
       supplied_converse_rules early
     fun without_facts facts =
@@ -7441,7 +7450,8 @@ fun bound_simplification_in budgeting runtime provide_table early =
         no_pair_rewrites
   in BoundSimplification
        {rules=supplied,policy=supplied_converse_policy early,
-        own_budget=own_budget,checkpoint=checkpoint,initial=initial,
+        own_budget=own_budget,budget=budget,checkpoint=checkpoint,
+        initial=initial,
         viewed=viewed,filtered=filtered,
         pairs={initial=Susp.delay (fn () => pairs_of initial),
                viewed=Susp.delay (fn () => pairs_of (Susp.force viewed))},
@@ -7523,7 +7533,7 @@ fun bound_transports viewed (BoundSimplification data) ctxt =
    what that takes is given back where it was in vain.  If
    [make false] fails, [make true] runs on the goal, and the first error
    is reported if that fails too. *)
-fun raw_then_viewed own_budget checkpoint make goal ctxt =
+fun raw_then_viewed own_budget budget checkpoint make goal ctxt =
   let
     fun raw () = make false goal ctxt
     fun first NONE = raw ()
@@ -7537,10 +7547,10 @@ fun raw_then_viewed own_budget checkpoint make goal ctxt =
     val initial = (SOME (first checkpoint),NONE)
       handle error as HOL_ERR _ => (NONE,SOME error)
     fun continue answer =
-      Tactical.THEN
-        ((fn _ => fn _ => answer),
-         (fn current => fn context => make true current context)) goal ctxt
-      handle error => left_with own_budget answer error
+      left_with own_budget budget answer (fn () =>
+        Tactical.THEN
+          ((fn _ => fn _ => answer),
+           (fn current => fn context => make true current context)) goal ctxt)
   in
     case initial of
         (SOME ([],validate),_) => ([],validate)
@@ -7554,14 +7564,16 @@ fun raw_then_viewed own_budget checkpoint make goal ctxt =
    before the rule's view meets it, and the goals it leaves are past the
    view's reach. *)
 fun deferred_view_tactic
-      (BoundSimplification {written_out,own_budget,checkpoint,...}) make
+      (BoundSimplification {written_out,own_budget,budget,checkpoint,...}) make
       (goal as (_,conclusion)) ctxt =
-  case written_out of
-      SOME equation =>
-        if Lib.can (HolKernel.find_term equation) conclusion then
-          make true goal ctxt
-        else raw_then_viewed own_budget checkpoint make goal ctxt
-    | NONE => raw_then_viewed own_budget checkpoint make goal ctxt
+  let
+    fun stated NONE = false
+      | stated (SOME equation) =
+          Lib.can (HolKernel.find_term equation) conclusion
+  in
+    if stated written_out then make true goal ctxt
+    else raw_then_viewed own_budget budget checkpoint make goal ctxt
+  end
 
 (* The same order of views where only a proof counts: the first goal that
    [make] leaves open ends the work.  [make] takes what is to close the
@@ -8254,7 +8266,7 @@ fun prepare_bound_rules own_budget level runtime budget ambient
       trace_suspended_converses level (supplied_converse_suspended early)
     val working = working_simpset_of ambient
   in make_bound_simplification
-       {own_budget=own_budget,checkpoint=checkpoint} runtime
+       {own_budget=own_budget,budget=budget,checkpoint=checkpoint} runtime
        (fn () => working_view_table working) early end
 
 fun prepare_bound_simplification own_budget level runtime budget ss facts
@@ -12058,7 +12070,8 @@ fun add_bound_fact_aliases [] state = state
         val {initial,viewed} = #pairs data
       in BoundSimplification
            {rules= #rules data,policy= #policy data,
-            own_budget= #own_budget data,checkpoint= #checkpoint data,
+            own_budget= #own_budget data,budget= #budget data,
+            checkpoint= #checkpoint data,
             initial=install (#initial data),
             viewed=Susp.delay (fn () => install (Susp.force (#viewed data))),
             filtered=fn viewed => Option.map install o #filtered data viewed,
@@ -12274,8 +12287,7 @@ fun bound_fact_reading viewed consumer own_budget budget body base_cs facts
       in
         case initial of
             (SOME ([],validate),_) => ([],validate)
-          | (SOME answer,_) =>
-              (improve () handle error => left_with own_budget answer error)
+          | (SOME answer,_) => left_with own_budget budget answer improve
           | _ => improve ()
       end
 
@@ -12823,13 +12835,11 @@ fun bound_simplification_driver viewed
    it leaves.  An alternative that spends the tactic's own budget fails,
    and the primary's failure is raised; a caller's budget spent is the
    caller's to see. *)
-fun otherwise_tried own_budget alternative primary goal ctxt =
+fun otherwise_tried budget alternative primary goal ctxt =
   primary goal ctxt
   handle e as HOL_ERR _ =>
-    (alternative goal ctxt
-     handle HOL_ERR _ => raise e
-          | spent as searchBudget.LimitReached _ =>
-              raise (if own_budget then e else spent))
+    (when_spent true budget (fn () => raise e) (fn () => alternative goal ctxt)
+     handle HOL_ERR _ => raise e)
 
 (* If a later step spends the call's own budget, keep the simplification
    and the safe steps already taken. Start no more work on this or the
@@ -12837,20 +12847,12 @@ fun otherwise_tried own_budget alternative primary goal ctxt =
    calls for a retry without growing chains. *)
 fun keeping_progress own_budget budget script goal ctxt =
   let
-    val refused = searchBudget.refused_since budget
     val spent = ref false
     fun attempt tactic current context =
       if !spent then Tactical.ALL_TAC current context
-      else
-        Tactical.TRY tactic current context
-        handle exn as searchBudget.LimitReached limit =>
-          case refused () of
-              SOME (searchBudget.LimitReached own) =>
-                if own_budget andalso limit = own then
-                  (spent := true;
-                   left_with true (Tactical.ALL_TAC current context) exn)
-                else raise exn
-            | _ => raise exn
+      else when_spent own_budget budget
+             (fn () => (spent := true; Tactical.ALL_TAC current context))
+             (fn () => Tactical.TRY tactic current context)
   in script attempt goal ctxt end
 
 (* [closing] is NONE where the goals auto leaves are an answer.  Where
@@ -12934,7 +12936,7 @@ fun auto_driver budget implications state {deeper, searched, failures}
     case commuted_simplify of
         NONE => plain
       | SOME commuted =>
-          otherwise_tried true
+          otherwise_tried budget
             (script
                (extensionality_with (#charge policy) (#heads inventory)
                   {first = commuted, after_pointwise = commuted,
