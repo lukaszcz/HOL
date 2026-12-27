@@ -1708,6 +1708,14 @@ Definition smtfp_word_from_ubv_def:
     smtfp_bits sign exponent fraction
 End
 
+Definition smtfp_word_from_sbv_def:
+  smtfp_word_from_sbv mode (v : 'a word) (widths : ('j # 's # 'd # 'c) itself)
+      : ('t,'w) smtfp =
+    let (sign, exponent, fraction) =
+      smtfp_word_from_bv_fields T mode v widths in
+    smtfp_bits sign exponent fraction
+End
+
 Theorem smtfp_word_unpack_integer_exact[local]:
   v <> 0w /\ dimindex (:'a) - 1 <= INT_MAX (:'c) /\
   smtfp_word_unpack_significand (n2w (dimindex (:'a) - 1) : 'c word)
@@ -1808,4 +1816,19 @@ Proof
   mp_tac (Q.INST [`signed` |-> `F`] smtfp_word_from_bv_exact) >>
   asm_rewrite_tac [smtfp_word_from_ubv_def, smtfp_from_ubv_def,
     smt_ubv_to_fp_def, smtfp_from_real_def]
+QED
+
+Theorem smtfp_word_from_sbv_exact:
+  dimindex (:'j) = dimindex (:'t) + 4 /\
+  dimindex (:'s) = dimindex (:'t) + 5 /\ dimindex (:'d) = 2 * dimindex (:'s) /\
+  2 * INT_MAX (:'w) <= INT_MAX (:'c) /\
+  dimindex (:'t) + 3 < dimword (:'c) /\
+  dimindex (:'a) - 1 <= INT_MAX (:'c) ==>
+  (smtfp_word_from_sbv mode (v : 'a word) (:'j # 's # 'd # 'c) :
+    ('t,'w) smtfp) = smtfp_from_sbv mode v
+Proof
+  strip_tac >>
+  mp_tac (Q.INST [`signed` |-> `T`] smtfp_word_from_bv_exact) >>
+  asm_rewrite_tac [smtfp_word_from_sbv_def, smtfp_from_sbv_def,
+    smt_sbv_to_fp_def, smtfp_from_real_def]
 QED
