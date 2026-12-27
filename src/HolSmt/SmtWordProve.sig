@@ -36,7 +36,8 @@ sig
      are then named.  It grows linearly in independent conditionals. *)
   val expose_conditionals : (Term.term -> Thm.thm) -> Term.term -> Thm.thm
 
-  (* Share repeated word and Boolean subterms in tree-based decision methods. *)
+  (* Share repeated word and Boolean subterms in tree-based
+     decision methods. *)
   val prove_with_shared_names :
     (Term.term -> Thm.thm) -> Term.term -> Thm.thm
 

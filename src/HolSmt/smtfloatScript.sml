@@ -1032,7 +1032,8 @@ Proof
   EQ_TAC
   >- (strip_tac >>
       `smtfp_rep x = (float_canon_qnan : ('t,'w) float)` by
-        metis_tac [smtfp_rep_canonical, smtfp_canonical_def, smtfp_is_nan_def] >>
+        metis_tac [smtfp_rep_canonical, smtfp_canonical_def,
+          smtfp_is_nan_def] >>
       `x = SmtFp (smtfp_rep x)` by simp [] >>
       asm_rewrite_tac [] >> simp [smtfp_nan_def, canon_def])
   >- simp [smtfp_is_nan_def, smtfp_nan_def, canon_def, smtfp_canonical_def]

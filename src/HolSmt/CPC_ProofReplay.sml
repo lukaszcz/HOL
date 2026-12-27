@@ -10578,7 +10578,8 @@ local
                 end
               val convert_fp_atom =
                 if List.null source_substitutions then
-                  SmtFpGraph.convert_atom_in (Portable.HOLSusp.force fp_lowering)
+                  SmtFpGraph.convert_atom_in
+                    (Portable.HOLSusp.force fp_lowering)
                 else local_conversion SmtFpGraph.convert_atom
               (* Actual FP/rounding sources are lexical data leaves, not
                  programs to normalize. Use the same exact stop list for
@@ -18021,7 +18022,8 @@ in
            Portable.HOLSusp.delay (fn () => cost atom),
            ref (Redblackmap.mkDict (Lib.list_compare Int.compare)))) goals)
       val atom_bridges = order_bridges atoms
-      val word_bridges = order_bridges (List.mapPartial (fn (hypothesis,fields) =>
+      val word_bridges = order_bridges
+        (List.mapPartial (fn (hypothesis,fields) =>
         case Lib.total boolSyntax.dest_eq hypothesis of
           SOME (left,_) =>
             if not (List.null fields) andalso
@@ -18143,7 +18145,8 @@ in
             andalso List.length (unique covered) = List.length all_markers
           val operands = if complete then List.mapPartial supports atoms else []
           val sources = unique (List.map #source fixed)
-        in {tuples=tuples,complete=complete,operands=operands,sources=sources} end)
+        in {tuples=tuples,complete=complete,
+            operands=operands,sources=sources} end)
 
       (* A generic witness must discharge each of its outstanding equations.
          Constant functions vary the observed result independently of a
@@ -18157,9 +18160,11 @@ in
               val {operands,sources,...} =
                 Portable.HOLSusp.force candidate_domain
               val hypotheses = HOLset.listItems
-                (HOLset.union (allowed,#asserted_hyps state)) @ #scope_hyps state
+                (HOLset.union (allowed,#asserted_hyps state))
+                  @ #scope_hyps state
               val possible = sources @ List.concat (List.map #2 operands)
-            in SmtReplayImport.FVL_dag (hypotheses @ possible) Term.empty_varset
+            in SmtReplayImport.FVL_dag (hypotheses @ possible)
+              Term.empty_varset
             end)
           fun opposite_results observe ty =
             let
@@ -18168,7 +18173,8 @@ in
                   val value = Term.prim_mk_const {Thy="smtfloat",Name=name}
                   val instance = Term.inst (Type.match_type
                     (Term.type_of value) ty) value
-                  val proof = computeLib.CBV_CONV SmtFpProve.ground_eval_compset
+                  val proof = computeLib.CBV_CONV
+                    SmtFpProve.ground_eval_compset
                     (Term.mk_comb (observe,instance))
                 in SOME (boolSyntax.rhs (Thm.concl proof)) end
                 handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
@@ -18181,7 +18187,8 @@ in
                         (yes orelse Term.same_const term boolSyntax.T)
                         (no orelse Term.same_const term boolSyntax.F) rest
             in differs false false
-              ["smtfp_pzero","smtfp_nan","smtfp_pinf","smtfp_nzero","smtfp_ninf"]
+              ["smtfp_pzero","smtfp_nan","smtfp_pinf",
+               "smtfp_nzero","smtfp_ninf"]
             end
           val pending_values = case #private_const_hyps state of
               NONE => []

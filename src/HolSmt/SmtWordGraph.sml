@@ -1159,7 +1159,8 @@ struct
                       val reduced =
                         if not ripple then schema_conversion
                           (#bit_schemas context) bit_conversion schematic
-                        else case Redblackmap.peek (!ripple_schemas, schematic) of
+                        else case Redblackmap.peek
+                          (!ripple_schemas, schematic) of
                           SOME theorem => theorem
                         | NONE =>
                             let val theorem = bit schematic
@@ -1173,7 +1174,8 @@ struct
                     in
                       if not changed then (Thm.REFL term, false)
                       else
-                        if ripple orelse projection_closed schematic reduced then
+                        if ripple orelse projection_closed schematic reduced
+                        then
                           instantiate_changed term schematic substitutions
                             reduced
                         else (Thm.REFL term, false)
@@ -1187,7 +1189,8 @@ struct
         (Redblackmap.mkDict (pair_compare (Int.compare, Arbnum.compare)))
 
       val carry_cache = ref (Redblackmap.mkDict
-        (pair_compare (pair_compare (Int.compare, Int.compare), Arbnum.compare)))
+        (pair_compare (pair_compare (Int.compare, Int.compare),
+          Arbnum.compare)))
 
       fun new_expansion_keys () :
           {peek : int -> (thm option * int) option,
@@ -1348,7 +1351,8 @@ struct
                     context_lookup context (#expanded context) term
                   else NONE of
                   SOME (theorem, _) =>
-                    (SOME theorem, node_id (boolSyntax.rhs (Thm.concl theorem)))
+                    (SOME theorem,
+                     node_id (boolSyntax.rhs (Thm.concl theorem)))
                 | NONE =>
                     let
                       val result as (equality, _) = compute ()
@@ -1376,8 +1380,10 @@ struct
                   (case carry term of
                      SOME (left,right,index) =>
                        cached_expansion term carry_cache ((left,right),index)
-                         (fn () => after_conversion (carry_conversion term index))
-                   | NONE => expand_general term (fn () => expand_relation term))
+                         (fn () => after_conversion
+                           (carry_conversion term index))
+                   | NONE => expand_general term
+                       (fn () => expand_relation term))
             else
               expand_general term (fn () =>
                 case projection term of
@@ -2524,7 +2530,8 @@ struct
       val _ = #refresh_caches context ()
       fun exceeds limit term = SOME limit <> Int.maxInt andalso
         SmtResource.dag_nodes_up_to limit term > limit
-      val source_maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
+      val source_maximum = SmtResource.scaled
+        SmtResource.max_bv_replay_term_nodes
       val large_source = exceeds source_maximum target
       val _ = if retry orelse not large_source then ()
         else SmtResource.node_limit "word-circuit-source" source_maximum

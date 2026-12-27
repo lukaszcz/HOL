@@ -22,14 +22,17 @@ struct
         val (head,a) = Term.dest_comb operator
         val operation =
           if Term.same_const head wordsSyntax.word_mul_tm then SOME Product
-          else if Term.same_const head wordsSyntax.word_div_tm then SOME Quotient
-          else if Term.same_const head wordsSyntax.word_mod_tm then SOME Remainder
+          else if Term.same_const head wordsSyntax.word_div_tm
+          then SOME Quotient
+          else if Term.same_const head wordsSyntax.word_mod_tm
+          then SOME Remainder
           else if Term.same_const head smt_quotient then SOME SmtQuotient
           else NONE
       in
         case operation of NONE => NONE
         | SOME operation =>
-            if wordsSyntax.is_word_literal a orelse wordsSyntax.is_word_literal b
+            if wordsSyntax.is_word_literal a orelse
+               wordsSyntax.is_word_literal b
             then NONE else SOME (operation,a,b)
       end
 
@@ -70,7 +73,8 @@ struct
         let
           val (hi,lo,x,dimension) = wordsSyntax.dest_word_extract a
           val (other_hi,other_lo,y,_) = wordsSyntax.dest_word_extract b
-          val _ = numSyntax.is_numeral hi andalso Term.aconv hi other_hi andalso
+          val _ = numSyntax.is_numeral hi andalso
+            Term.aconv hi other_hi andalso
             Term.aconv lo numSyntax.zero_tm andalso
             Term.aconv other_lo numSyntax.zero_tm orelse raise Conv.UNCHANGED
           val (wide,first) = case Option.mapPartial lookup (key (x,y)) of
@@ -323,7 +327,8 @@ struct
                   let
                     val entry = {operation=operation, term=tm, left=a, right=b}
                     val _ = classes := entry :: !classes
-                    val _ = groups := Redblackmap.insert (!groups,key,entry::prior)
+                    val _ = groups := Redblackmap.insert
+                      (!groups,key,entry::prior)
                     val _ = Option.app (fn key => exact :=
                       Redblackmap.insert (!exact,key,entry))
                       (operands_key operation a b)
@@ -371,7 +376,8 @@ struct
                 let
                   val implication = abstractly (boolSyntax.list_mk_imp
                     (List.map Thm.concl facts,reduced))
-                in List.foldl (fn (fact,th) => Thm.MP th fact) implication facts
+                in List.foldl (fn (fact,th) => Thm.MP th fact)
+                  implication facts
                 end
           val theorem = abstractly reduced
             handle Feedback.HOL_ERR error => with_facts error

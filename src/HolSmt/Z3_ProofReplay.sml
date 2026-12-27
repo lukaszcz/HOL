@@ -10435,14 +10435,16 @@ local
       val bv_refuted = ref false
       fun remember_refutation evaluation =
         if null (Thm.hyp evaluation) then
-          (Library.check_oracle_tags "Z3_ProofReplay" "word rewrite" evaluation;
+          (Library.check_oracle_tags "Z3_ProofReplay" "word rewrite"
+            evaluation;
            bv_refuted := true)
           handle Feedback.HOL_ERR _ => ()
         else ()
       fun refuted () = !bv_refuted orelse Susp.force counterexample
     in
       with_step_prover "rewrite(step)" [] target state refuted
-        (fn () => z3_rewrite_entry (refuted, remember_refutation) (state, target))
+        (fn () => z3_rewrite_entry (refuted, remember_refutation)
+          (state, target))
     end
 
   fun z3_th_lemma_step handler (state, premises, target) =

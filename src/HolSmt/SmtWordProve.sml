@@ -410,7 +410,8 @@ struct
         else ()
       val _ = visit target
       val _ = List.null (!atoms) andalso
-        raise ERR "bv_concat_schema_prove" "no concatenation payload to abstract"
+        raise ERR "bv_concat_schema_prove"
+          "no concatenation payload to abstract"
     in
       prove_abstractly
         (prove_with_shared_names Library.replay_BBLAST_PROVE) (!atoms) target
@@ -437,11 +438,13 @@ struct
           val ty = Term.type_of variable
           val width = SmtWordGraph.word_width admission ty
           val value = wordsSyntax.mk_n2w
-            (numSyntax.mk_numeral (numeral width),wordsSyntax.dest_word_type ty)
+            (numSyntax.mk_numeral (numeral width),
+             wordsSyntax.dest_word_type ty)
         in Thm.ASSUME (boolSyntax.mk_eq (variable,value)) end
       fun node tm =
         if ring_operation tm andalso
-             List.all wordsSyntax.is_word_literal (#2 (boolSyntax.strip_comb tm))
+             List.all wordsSyntax.is_word_literal
+               (#2 (boolSyntax.strip_comb tm))
            orelse boolSyntax.is_eq tm andalso
              wordsSyntax.is_word_literal (boolSyntax.lhs tm) andalso
              wordsSyntax.is_word_literal (boolSyntax.rhs tm) then
@@ -452,10 +455,12 @@ struct
           val source = boolSyntax.rhs (Thm.concl
             (Library.checked_definition_rewrite_conv
                (List.map (fn v => assign (numeral v) v) variables) target))
-        in case SmtReplayCanon.rewrite_shared {whole=Lib.K NONE,node=node} source of
+        in case SmtReplayCanon.rewrite_shared
+          {whole=Lib.K NONE,node=node} source of
              NONE => false
            | SOME theorem =>
-               (Library.check_oracle_tags "SmtWordProve" "ring instance" theorem;
+               (Library.check_oracle_tags "SmtWordProve" "ring instance"
+                 theorem;
                 null (Thm.hyp theorem) andalso
                 boolSyntax.Feq (boolSyntax.rhs (Thm.concl theorem)))
         end
@@ -466,7 +471,8 @@ struct
       sample (Lib.K (Lib.K Arbnum.zero)) orelse
       sample (Lib.K (Lib.K Arbnum.one)) orelse
       List.exists (fn v => sample (fn x => Lib.K
-        (if Term.aconv v x then Arbnum.one else Arbnum.zero))) independent orelse
+        (if Term.aconv v x then Arbnum.one else Arbnum.zero)))
+          independent orelse
       sample (Lib.K all_ones)
     end
     handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
@@ -556,7 +562,8 @@ struct
             Redblackmap.insert (table,variable,Arbnum.+ (power,
               Option.getOpt (Redblackmap.peek (table,variable),Arbnum.zero)))
           fun same_power ((variable,power),(other,count)) =
-            Term.aconv variable other andalso Arbnum.compare (power,count) = EQUAL
+            Term.aconv variable other andalso
+            Arbnum.compare (power,count) = EQUAL
           fun sum (Zero,factors) = factors
             | sum (factors,Zero) = factors
             | sum (Uniform left,Uniform right) =
@@ -615,7 +622,8 @@ struct
                   if HOLset.isEmpty parameters orelse
                      common_factor atoms parameters residue then
                     raise DeclineFrontier
-                  else raise ERR "ring_prove" "word ring residual is unresolved"
+                  else raise ERR "ring_prove"
+                    "word ring residual is unresolved"
                 end
             end
         in prove_abstractly prove atoms goal end

@@ -11346,7 +11346,8 @@ end
 
     fun invalid_fp_format term =
       let val ty = Term.type_of term in
-        type_has_name "smtfloat" "smtfp" ty andalso not (Lib.can smtfp_format ty)
+        type_has_name "smtfloat" "smtfp" ty andalso
+        not (Lib.can smtfp_format ty)
       end
 
     fun normalize_checked_leaf compute_selected order tm =

@@ -993,7 +993,8 @@ struct
               let val term = Thm.concl proof in
                 if SmtPointerTable.mark seen term then
                   if boolSyntax.is_conj term then
-                    (collect (Thm.CONJUNCT1 proof); collect (Thm.CONJUNCT2 proof))
+                    (collect (Thm.CONJUNCT1 proof);
+                     collect (Thm.CONJUNCT2 proof))
                   else if Term.is_comb term andalso
                       Term.same_const (Term.rator term) nan then
                     Option.app (fn id => values := Redblackmap.insert
@@ -1010,12 +1011,14 @@ struct
                 (fn id => Redblackmap.peek (!values,id)) (index term)
               else NONE
             fun whole term =
-              if Term.is_abs term then SOME NONE else Option.map SOME (node term)
+              if Term.is_abs term then SOME NONE
+              else Option.map SOME (node term)
             val rewrite = SmtReplayCanon.new_shared_rewriter
               SmtReplayTermBridge.exact_left {whole=whole,node=node}
             val conversion = case rewrite equation of
                 SOME theorem => theorem
-              | NONE => raise ERR "translation_value_prove" "unchanged equation"
+              | NONE => raise ERR "translation_value_prove"
+                  "unchanged equation"
             val theorem = prove (boolSyntax.rhs (Thm.concl conversion))
           in Thm.DISCH premise (Thm.EQ_MP (Thm.SYM conversion) theorem) end
       in fn target => if boolSyntax.is_imp target then
@@ -1040,7 +1043,8 @@ struct
              smtfloatTheory.smtfp_sub_circuit_correspondence,
              smtfloatTheory.smtfp_add_circuit_RTN_pzero,
              smtfloatTheory.smtfp_add_circuit_RTN_right_zero_bits,
-             smtfloatTheory.smtfp_bits_pzero, smtfloatTheory.smtfp_bits_nzero] @
+             smtfloatTheory.smtfp_bits_pzero,
+             smtfloatTheory.smtfp_bits_nzero] @
             List.map (value_rule Conv.REWR_CONV)
               [smtfloatTheory.smtfp_add_circuit_nan,
                smtfloatTheory.smtfp_sub_circuit_nan]
@@ -1121,7 +1125,8 @@ struct
                   end
                 else if fp_value variable then
                   let
-                    val name = if alternate then "smtfp_pinf" else "smtfp_pzero"
+                    val name =
+                      if alternate then "smtfp_pinf" else "smtfp_pzero"
                     val value = Term.prim_mk_const {Thy="smtfloat",Name=name}
                   in Term.inst (Type.match_type (Term.type_of value) ty) value
                   end
@@ -1164,7 +1169,8 @@ struct
               SmtSkeletonProve.anchor_left {whole=Lib.K NONE,node=expose}
             fun assumptions choose =
               List.map (fn (variable,value) => Thm.ASSUME
-                (boolSyntax.mk_eq (variable,choose variable value))) assignments
+                (boolSyntax.mk_eq (variable,choose variable value)))
+                assignments
             fun instance definitions source = boolSyntax.rhs (Thm.concl
               (Library.checked_definition_rewrite_conv definitions source))
             val base = assumptions (Lib.K Lib.I)
@@ -1444,7 +1450,8 @@ struct
 
   fun fp_prove_with_word_prover word_prover arith_prove refuted packed_facts =
     fp_prove_with_context_mode SmtFpGraph.lower_atom word_prover
-      (symbolic_arithmetic_prove_with word_prover) arith_prove refuted packed_facts
+      (symbolic_arithmetic_prove_with word_prover)
+      arith_prove refuted packed_facts
 
   fun fp_prove_with_atom_lowering lower_atom arith_prove facts =
     fp_prove_with_context_mode lower_atom SmtWordGraph.prove_with_retained
