@@ -20452,23 +20452,14 @@ local
            after_atoms, SmtReplayCanon.cpc_canon_conv] tm)
     end
 
-  (* cvc5's preprocessing can expose canonical arithmetic spellings, record
-     and datatype eliminators, and FP bit representations in a proof
-     assumption while the HOL goal retains its surface form.  Discharge only
-     hypotheses that follow from the original replay context; this is a
-     checked normalization bridge, never an assumption drop. *)
-  fun remove_extra_hyps bag_arrays retry (asl, g, thm) =
+  fun index_hypotheses reuse_context context prove =
     let
-      val context = boolSyntax.mk_neg g :: asl
-      val expected = HOLset.addList (Term.empty_tmset, context)
-      val bad_hyps = HOLset.difference (Thm.hypset thm, expected)
-      val reuse_context = HOLset.numItems bad_hyps > 1
       fun transport hyp_conv assumption =
         case SmtReplayCanon.transport_hypothesis hyp_conv assumption of
           SOME theorem => theorem
         | NONE => raise ERR "remove_extra_hyps"
             "normalized assumption did not match extra hypothesis"
-      fun index_context prove =
+    in
         if not reuse_context then
           fn hyp_conv => Lib.tryfind (transport hyp_conv o prove) context
         else let
@@ -20514,6 +20505,20 @@ local
                   | NONE => Susp.force sources)
             end
         end
+    end
+
+  (* cvc5's preprocessing can expose canonical arithmetic spellings, record
+     and datatype eliminators, and FP bit representations in a proof
+     assumption while the HOL goal retains its surface form.  Discharge only
+     hypotheses that follow from the original replay context; this is a
+     checked normalization bridge, never an assumption drop. *)
+  fun remove_extra_hyps bag_arrays retry (asl, g, thm) =
+    let
+      val context = boolSyntax.mk_neg g :: asl
+      val expected = HOLset.addList (Term.empty_tmset, context)
+      val bad_hyps = HOLset.difference (Thm.hypset thm, expected)
+      val reuse_context = HOLset.numItems bad_hyps > 1
+      val index_context = index_hypotheses reuse_context context
       (* Match assumptions only after both sides pass through the same proved
          canonical conversion.  In particular, this absorbs cvc5's SMT-LIB
          ceiling-as-negated-floor spelling without a dedicated bridge rung. *)
@@ -21411,6 +21416,21 @@ in
          the final hypothesis guard remains in force. *)
     in close (!obligations) theorem end
 
+  val seq_hyp_rewrites = SmtSharedSimp.rules
+    (simpLib.++ (pureSimps.pure_ss, simpLib.rewrites [listTheory.APPEND]))
+
+  fun sequence_hyp_canon term =
+    let
+      val normalize =
+        case SmtSharedSimp.normal_form seq_hyp_rewrites [] term of
+          SOME theorem => theorem
+        | NONE => Thm.REFL term
+    in
+      Thm.TRANS normalize
+        (Conv.QCONV SmtReplayCanon.cpc_canon_conv
+          (boolSyntax.rhs (Thm.concl normalize)))
+    end
+
   fun discharge_later_checked_steps state allowed theorem =
     let
       val extra = HOLset.difference (Thm.hypset theorem, allowed)
@@ -21447,6 +21467,16 @@ in
         end
       val _ = trace_checked (fn () =>
         "hypotheses=" ^ Int.toString (HOLset.numItems extra))
+      fun is_sequence_equation term =
+        boolSyntax.is_eq term andalso
+        listSyntax.is_list_type (Term.type_of (boolSyntax.lhs term))
+      (* The solver can echo a source list constructor as a unit followed
+         by a concatenation.  Try matching these proved normal forms before
+         asking the general theory provers to derive the hypothesis. *)
+      val sequence_context = Susp.delay (fn () =>
+        index_hypotheses (HOLset.numItems extra > 1)
+          (List.filter is_sequence_equation (HOLset.listItems allowed))
+          (Conv.CONV_RULE sequence_hyp_canon o Thm.ASSUME))
       val dependency_memo = ref (Redblackmap.mkDict Term.compare)
       val limited = ref Term.empty_tmset
       fun prove_exact_hyp proof result =
@@ -21541,6 +21571,13 @@ in
             "shape=" ^ shallow_shape 3 hypothesis)
           fun replay () =
             replay_checked (record_import_limit hypothesis) hypothesis
+          fun from_context_or_replay () =
+            if is_sequence_equation hypothesis then
+              SmtResource.or_else
+                (fn () => Susp.force sequence_context
+                            (sequence_hyp_canon hypothesis))
+                replay
+            else replay ()
           fun checked_proof () =
             let
               val large =
@@ -21548,14 +21585,14 @@ in
                 not (Option.isSome
                   (SmtReplayImport.bounded_raw_size 256 hypothesis))
             in if large then
-              replay ()
+              from_context_or_replay ()
             else
               (SmtResource.or_else
                  (fn () => cached_thm state hypothesis)
                  (fn () =>
                    SmtResource.or_else
                      (fn () => dependency_proof Term.empty_tmset hypothesis)
-                     replay))
+                     from_context_or_replay))
             end
           fun checked_generalization () =
             let
