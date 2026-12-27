@@ -7913,37 +7913,40 @@ local
     native_float_guarded_context_match_conv_with
       (fn theorem => Conv.HO_REWR_CONV theorem) tm
 
+  fun rewrite_preprocessing_binder visit tm =
+    let val (variable, body) = Term.dest_abs tm
+    in Option.map (Thm.ABS variable) (visit body) end
+
+  fun anchor_preprocessing tm theorem =
+    if Portable.pointer_eq (tm, boolSyntax.lhs (Thm.concl theorem))
+    then theorem else Thm.TRANS (Thm.REFL tm) theorem
+
+  fun new_shared_preprocessor node =
+    SmtReplayCanon.new_shared_rewriter_with_binders
+      rewrite_preprocessing_binder anchor_preprocessing
+      {whole = fn _ => NONE, node = node}
+
+  fun continue_normalization visit theorem =
+    case visit (boolSyntax.rhs (Thm.concl theorem)) of
+      NONE => theorem
+    | SOME rest => Thm.TRANS theorem rest
+
   fun native_float_guarded_postorder_conv root_conversion tm =
     let
-      fun theorem_rhs theorem =
-        Lib.snd (boolSyntax.dest_eq (Thm.concl theorem))
-      fun descend input =
+      fun applicable term =
+        List.exists (fn pred => pred term) raw_float_result_predicates
+      fun node visit current =
         let
-          val children =
-            if Term.is_comb input then
-              let val (rator, rand) = Term.dest_comb input
-              in Thm.MK_COMB (descend rator, descend rand) end
-            else if Term.is_abs input then
-              let val (variable, body) = Term.dest_abs input
-              in Thm.ABS variable (descend body) end
-            else
-              Thm.REFL input
-          val current = theorem_rhs children
-          val root = root_conversion current
-            handle Conv.UNCHANGED => Thm.REFL current
-          val revisited =
-            if Term.aconv current (theorem_rhs root) then root
-            else Thm.TRANS root (descend (theorem_rhs root))
+          val theorem = root_conversion current
+          val rhs = boolSyntax.rhs (Thm.concl theorem)
         in
-          Thm.TRANS children revisited
-        end
-      val result = descend tm
-      val (lhs, _) = boolSyntax.dest_eq (Thm.concl result)
-      val _ = Term.aconv lhs tm orelse
-        raise ERR "native_float_guarded_postorder_conv"
-          "recursive traversal produced a theorem for the wrong input"
+          if Term.aconv current rhs then NONE
+          else SOME (continue_normalization visit theorem)
+        end handle Conv.UNCHANGED => NONE
     in
-      result
+      if Library.exists_shared_subterm applicable tm then
+        Option.getOpt (new_shared_preprocessor node tm, Thm.REFL tm)
+      else Thm.REFL tm
     end
 
   val native_float_transfer_ss =
@@ -10560,6 +10563,80 @@ end
       else (arithmetic, [])
     end
 
+  (* Contract explicit singleton equations before numeric transfer. The
+     compact form shares preprocessing with the original SING predicate. *)
+  val singleton_equation = Thm.SYM (Drule.SPEC_ALL HolSmtTheory.sing_choice)
+  val symmetric_singleton_equation = Conv.CONV_RULE
+    (Conv.LAND_CONV (Conv.REWR_CONV boolTheory.EQ_SYM_EQ)) singleton_equation
+
+  local
+    datatype set_application = Singleton | Empty | Insert
+
+    fun application tm =
+      if Term.is_comb tm then
+        let val head = Term.rator tm in
+          if Term.same_const head pred_setSyntax.sing_tm then SOME Singleton
+          else if Term.same_const head pred_setSyntax.empty_tm then SOME Empty
+          else if pred_setSyntax.is_insert head then SOME Insert
+          else NONE
+        end
+      else NONE
+
+    val sing = Conv.REWR_CONV HolSmtTheory.sing_choice
+    val empty = Conv.REWR_CONV pred_setTheory.EMPTY_applied
+    val insert = Conv.REWR_CONV (Rewrite.PURE_REWRITE_RULE
+      [pred_setTheory.SPECIFICATION] pred_setTheory.INSERT_applied)
+
+    fun set_rewriter pointwise =
+      let
+        (* Opening a binder can copy shared subterms. Reuse a result on
+           alpha-equivalent copies, with checked transport to each input. *)
+        val cache = SmtPointerTable.memo_deepening
+          {hint = SmtReplayImport.pointer_code,
+           same = fn (left, right) => Term.aconv left right,
+           depth = 4, initial = 31, plateau = 4093}
+        fun memo tm compute =
+          Option.map (anchor_preprocessing tm) (cache tm compute)
+        (* Revisit new queries introduced on an INSERT's tail and new
+           pointwise applications introduced by functional equality. *)
+        fun node visit tm =
+          case application tm of
+            SOME Singleton =>
+              let val theorem = sing tm in
+                SOME (if pointwise then
+                  continue_normalization visit (Thm.TRANS theorem
+                    (fun_eq_preprocess_conv false
+                      (boolSyntax.rhs (Thm.concl theorem))))
+                  else theorem)
+              end
+          | SOME Empty => SOME (empty tm)
+          | SOME Insert => SOME (continue_normalization visit (insert tm))
+          | NONE => NONE
+      in
+        SmtReplayCanon.new_shared_rewriter_using memo
+          rewrite_preprocessing_binder (Lib.K Lib.I)
+          {whole = fn _ => NONE, node = node}
+      end
+  in
+    (* Delay set expansion until the other preprocessing has run. The
+       conclusion follows the same functional equality convention as
+       explicit singleton equations. Assumptions keep native set equality. *)
+    fun SET_LITERAL_TAC pointwise goal =
+      let
+        fun conv rewrite tm =
+          if Library.exists_shared_subterm (Option.isSome o application) tm
+          then Option.getOpt (rewrite tm, Thm.REFL tm)
+          else Thm.REFL tm
+        val assumptions = conv (set_rewriter false)
+        val conclusion = if pointwise then conv (set_rewriter true)
+                         else assumptions
+      in
+        Tactical.THEN
+          (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE assumptions),
+           Tactic.CONV_TAC conclusion) goal
+      end
+  end
+
   (* Eliminates some HOL terms that are not supported by the SMT-LIB
      translation. It also adds some useful theorems to the list of assumptions
      so that SMT solvers can reason about some symbols defined in HOL4 theories. *)
@@ -10574,9 +10651,6 @@ end
         if cvc_native_bag_goal query then NUM_TO_INT_TAC_EXCEPT is_bag_type query
         else NUM_TO_INT_TAC query
       else NUM_TO_INT_TAC_EXCEPT preserve_z3_bag query
-    val insert_applied = Rewrite.PURE_REWRITE_RULE
-      [pred_setTheory.SPECIFICATION] pred_setTheory.INSERT_applied
-    val applied_set_literals = [insert_applied, pred_setTheory.EMPTY_applied]
     fun residual_ranges g =
       let
         val arithmetic = residual_num_thms preserve_bound_arith
@@ -10595,18 +10669,14 @@ end
     (* Close algebraic natural identities while their saturated subtraction
        is still in its native form, before lowering introduces nested ites. *)
     (SIMP_TAC pureSimps.pure_ss
-      [HolSmtTheory.num_sub_assoc, HolSmtTheory.num_floor_zero,
+      [singleton_equation, symmetric_singleton_equation,
+       HolSmtTheory.num_sub_assoc, HolSmtTheory.num_floor_zero,
        HolSmtTheory.num_ceiling_zero, arithmeticTheory.MAX_0,
        arithmeticTheory.MIN_0, boolTheory.REFL_CLAUSE]) THEN
     num_to_int THEN
     HOL_STRING_TO_SMT_TAC THEN
     (if simp_let then Library.LET_SIMP_TAC else ALL_TAC) THEN
     Tactic.CONV_TAC (Conv.DEPTH_CONV REAL_POW_NUMERAL_CONV) THEN
-    (* Give SING and explicit singleton equations the same representation
-       before functional equality preprocessing. *)
-    Tactic.RULE_ASSUM_TAC
-      (Rewrite.PURE_REWRITE_RULE [HolSmtTheory.sing_choice]) THEN
-    Rewrite.PURE_REWRITE_TAC [HolSmtTheory.sing_choice] THEN
     (SIMP_TAC pureSimps.pure_ss [
       (* FIXME: polymorphic functions seem to be highly problematic at the
          moment because after HolSmt's translation, the symbols in these
@@ -10652,9 +10722,6 @@ end
          [pred_setTheory.IN_COMPL]) THEN
        Rewrite.PURE_REWRITE_TAC [pred_setTheory.IN_COMPL]
      else ALL_TAC) THEN
-    (* Pointwise equations and predicate lowering can apply set literals. *)
-    Tactic.RULE_ASSUM_TAC (Rewrite.PURE_REWRITE_RULE applied_set_literals) THEN
-    Rewrite.PURE_REWRITE_TAC applied_set_literals THEN
     Tactic.RULE_ASSUM_TAC
       (Conv.CONV_RULE (Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV)) THEN
     Tactic.CONV_TAC (Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV) THEN
@@ -10677,13 +10744,15 @@ end
     STRING_DATA_BRIDGE_TAC) g
   end
 
-  fun SIMP_TAC simp_let =
+  val z3_base_simp_tac =
     SIMP_TAC_WITH {preserve_native_bags = false, preserve_bound_arith = false}
-      simp_let
 
-  fun CVC_SIMP_TAC simp_let =
-    SIMP_TAC_WITH {preserve_native_bags = true, preserve_bound_arith = true}
-      simp_let
+  fun SIMP_TAC simp_let = Tactical.THEN
+    (z3_base_simp_tac simp_let, SET_LITERAL_TAC true)
+
+  fun CVC_SIMP_TAC simp_let = Tactical.THEN
+    (SIMP_TAC_WITH {preserve_native_bags = true, preserve_bound_arith = true}
+       simp_let, SET_LITERAL_TAC false)
 
   (* The oracle tactics trust the solver's verdict, so they can also
      translate the Int/bit-vector conversions natively, which checked replay
@@ -11042,14 +11111,17 @@ end
         prove_z3_roundtrip_expansion)
 
     fun Z3_SIMP_TAC simp_let =
-      Tactical.THEN (SIMP_TAC simp_let, Z3_ASSERTION_TO_SMT_TAC)
+      Tactical.THEN (z3_base_simp_tac simp_let,
+        Tactical.THEN (Z3_ASSERTION_TO_SMT_TAC, SET_LITERAL_TAC true))
 
     fun Z3_CHECKED_SIMP_TAC compute_last_index =
-      Tactical.THEN (SIMP_TAC true, assertion_to_smt (fn sequences => fn tm =>
-        z3_assertion_conv sequences (SmtFpNormalize.binder_opener tm)
-          (normalize_checked_leaf compute_last_index
-            (SmtFpNormalize.operand_order ()))
-          prove_z3_roundtrip_expansion tm))
+      Tactical.THEN (z3_base_simp_tac true, Tactical.THEN
+        (assertion_to_smt (fn sequences => fn tm =>
+           z3_assertion_conv sequences (SmtFpNormalize.binder_opener tm)
+             (normalize_checked_leaf compute_last_index
+               (SmtFpNormalize.operand_order ()))
+             prove_z3_roundtrip_expansion tm),
+         SET_LITERAL_TAC true))
 
   end
 

@@ -71,26 +71,16 @@ struct
      [node] takes it once its parts, the head and arguments of an
      application, are rewritten. Each result is finished at memo insertion.
      All roots passed to the returned conversion share this traversal. *)
-  fun new_shared_rewriter finish {whole, node} =
+  fun new_shared_rewriter_using memo binder finish {whole, node} =
     let
-      val seen = new_pointer_table ()
-      fun visit tm =
-        case SmtPointerTable.probe seen tm of
-          SmtPointerTable.Bound result => result
-        | SmtPointerTable.Unbound place =>
-            let
-              val rewritten = case whole tm of
-                  SOME result => result
-                | NONE => rebuild tm
-              val result = Option.map (fn th => finish tm th) rewritten
-            in SmtPointerTable.settle seen place tm result; result end
+      fun visit tm = memo tm (fn () =>
+        let
+          val rewritten = case whole tm of
+              SOME result => result
+            | NONE => rebuild tm
+        in Option.map (fn th => finish tm th) rewritten end)
       and rebuild tm =
-        if Term.is_abs tm then
-          (* [term_children] declines a binder too large to open *)
-          let
-            val _ = SmtResource.term_children tm
-            val (variable, body) = Term.dest_abs tm
-          in Option.map (Thm.ABS variable) (visit body) end
+        if Term.is_abs tm then binder visit tm
         else if Term.is_comb tm then
           let
             val (head, arguments) = boolSyntax.strip_comb tm
@@ -106,15 +96,32 @@ struct
               else NONE
           in
             case below of
-              NONE => node tm
+              NONE => node visit tm
             | SOME theorem =>
-                case node (boolSyntax.rhs (Thm.concl theorem)) of
+                case node visit (boolSyntax.rhs (Thm.concl theorem)) of
                   NONE => below
                 | SOME further => SOME (Thm.TRANS theorem further)
           end
         else NONE
     in
       visit
+    end
+
+  fun new_shared_rewriter_with_binders binder finish rules =
+    new_shared_rewriter_using (SmtPointerTable.memo (new_pointer_table ()))
+      binder finish rules
+
+  fun new_shared_rewriter finish {whole, node} =
+    let
+      (* [term_children] declines a binder too large to open. *)
+      fun binder visit tm =
+        let
+          val _ = SmtResource.term_children tm
+          val (variable, body) = Term.dest_abs tm
+        in Option.map (Thm.ABS variable) (visit body) end
+    in
+      new_shared_rewriter_with_binders binder finish
+        {whole = whole, node = fn _ => node}
     end
 
   fun rewrite_shared rules tm =

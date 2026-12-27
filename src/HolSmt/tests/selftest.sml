@@ -528,6 +528,8 @@ in
     (``(x:'a) INSERT (x INSERT s) = x INSERT s``, [thm_CVCp]),
     (``FINITE (s:int set) ==> (SING s <=> (s = {CHOICE s}))``,
       [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``SING (s:num set) <=> ({CHOICE s} = s)``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
     (``(?x:int. s = {x}) ==> SING s``,
       [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
     (``(?s:int set. SING s /\ 0 IN s) <=>
