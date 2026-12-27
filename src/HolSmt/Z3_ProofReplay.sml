@@ -20,7 +20,7 @@ local
     if profile_steps () then profile name f x else f x
 
   fun replay_rule name f =
-    SmtResource.replay_step name (profile_step name f)
+    SmtReplayArithmetic.replay_step name (profile_step name f)
 
   open Z3_Proof
 
@@ -666,13 +666,14 @@ local
       (rewrite_fp_grs_in context term
        handle Conv.UNCHANGED => rewrite_fp_alignment_in context term)
 
-  (* The proposal of [Z3_FreshDefinitions] that proves the rewrites, chosen
-     once per proof: its definitions and theorems, or none. *)
+  (* Share a checked proposal or definitive miss across the proof. A bounded
+     miss only describes the allowance at which we looked. *)
   type chosen_bits = {definitions : Term.term list,
                       theorems : (Term.term, Thm.thm) Redblackmap.dict}
   datatype proposed_bits =
     Unsearched of Z3_FreshDefinitions.proof_data
   | Searched of chosen_bits option
+  | Bounded_miss of IntInf.int * Z3_FreshDefinitions.proof_data
 
   type state = {
     (* The exact assertions emitted for the original goal.  An [asserted]
@@ -6222,17 +6223,27 @@ local
         Option.isSome (HOLset.find (undefined_numbered state) (variables ()))
         andalso SmtResource.exists_dag
           (wordsSyntax.is_word_type o Term.type_of) target
+      fun search data =
+        let
+          val (found, breached) = SmtResource.track_step_breach
+            (profile "fresh-bits(proposal)" (choose_bits state)) data
+          val saved =
+            if breached andalso not (Option.isSome found) then
+              Bounded_miss (SmtResource.step_factor (), data)
+            else Searched found
+        in #proposed_bits state := saved; apply found end
     in
       case !(#proposed_bits state) of
         Searched NONE => (state, false)
       | Searched found =>
           if applicable () then apply found else (state, false)
       | Unsearched data =>
-          if applicable () then
-            let val found = profile "fresh-bits(proposal)" (choose_bits state)
-                              data
-            in #proposed_bits state := Searched found; apply found end
-          else (state, false)
+          if applicable () then search data else (state, false)
+      | Bounded_miss (factor, data) =>
+          if not (applicable ()) then (state, false)
+          else if factor = SmtResource.step_factor () then
+            (SmtResource.step_breached (); (state, false))
+          else search data
     end
 
   fun bv_rewrite_prove word_arithmetic rewrite_profile pre_bblast
@@ -10982,7 +10993,6 @@ in
   (* returns a theorem that concludes ``F``, with its hypotheses (a
      subset of) those asserted in the proof *)
   fun check_proof_impl definitions (asl, g, proof) : Thm.thm =
-  SmtSeqProve.with_admission_errors (fn () =>
   let
     val _ = replay_completed_steps () := 0
     val _ = if Library.trace () > 1 then
@@ -10992,7 +11002,8 @@ in
     (* initial state *)
     val expected = boolSyntax.mk_neg g :: asl
     val allowed_asserted_hyps = HOLset.addList (Term.empty_tmset, expected)
-    val state = initial_replay_state allowed_asserted_hyps definitions proof
+    val state = SmtReplayArithmetic.with_admission_errors (fn () =>
+      initial_replay_state allowed_asserted_hyps definitions proof)
 
     (* ID 0 denotes the proof's root node *)
     val ((state, _), thm) = thm_of_proofterm ((state, proof), ID 0) Lib.I
@@ -11001,14 +11012,14 @@ in
       raise ERR "check_proof" "final conclusion is not 'F'"
 
     (* remove the definitions introduced by Z3 from the set of hypotheses *)
-    val final_thm = SmtResource.replay_step "Z3 remove_definitions"
+    val final_thm = SmtReplayArithmetic.replay_step "Z3 remove_definitions"
       (profile "check_proof(remove_definitions)" remove_definitions)
       (#definition_hyps state, #var_set state, thm)
       handle Feedback.HOL_ERR holerr =>
         raise_final_error "remove_definitions" state thm holerr
 
     (* workaround for Z3 bug *)
-    val final_thm = SmtResource.replay_step "Z3 remove_extra_hyps"
+    val final_thm = SmtReplayArithmetic.replay_step "Z3 remove_extra_hyps"
       (profile "check_proof(remove_extra_hyps)" remove_extra_hyps)
       (#asserted_hyps state, final_thm)
       handle Feedback.HOL_ERR holerr =>
@@ -11017,7 +11028,7 @@ in
     (* if the final theorem contains hyps that are not in `asl`, it likely means
        that we've run into a Z3 issue where it slightly modifies the original
        assumptions; as a workaround we try to remove those hyps here *)
-    val final_thm = SmtResource.replay_step "Z3 hyp_removal"
+    val final_thm = SmtReplayArithmetic.replay_step "Z3 hyp_removal"
       (profile "check_proof(hyp_removal)"
          (remove_hyps expected allowed_asserted_hyps)) final_thm
       handle Feedback.HOL_ERR holerr =>
@@ -11025,7 +11036,7 @@ in
 
   in
     final_thm
-  end)
+  end
 
 
   fun check_proof_with_definitions definitions args : Thm.thm =

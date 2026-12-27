@@ -26,6 +26,21 @@ struct
   fun step_factor () =
     case current_step_scope () of SOME (factor, _) => factor | NONE => 1
 
+  (* Attribute a limit to this computation even if earlier work already
+     marked the round. Limits reached here still count for the round. *)
+  fun track_step_breach f x =
+    case current_step_scope () of
+      NONE => (f x, false)
+    | outer as SOME (factor, reached) =>
+        let
+          val local_hit = ref false
+          fun enter () = ThreadLocal.set (step_scope, SOME (factor, local_hit))
+          fun leave () =
+            (ThreadLocal.set (step_scope, outer);
+             if !local_hit then reached := true else ())
+          val result = Portable.bracket enter leave (fn () => f x)
+        in (result, !local_hit) end
+
   fun replay_step name f x =
     case current_step_scope () of
       SOME _ => f x

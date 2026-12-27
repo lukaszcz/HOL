@@ -1324,7 +1324,8 @@ struct
             Feedback.top_function_of detail = "import" andalso
             Feedback.message_of detail =
               "application import DAG budget exhausted" then
-           (if SOME limit = Int.maxInt then () else SmtResource.step_breached ();
+           (if SOME limit = Int.maxInt then ()
+            else SmtResource.step_breached ();
             if steer then SmtResource.budget_breached () else ())
          else ();
          raise error)
@@ -1676,7 +1677,8 @@ struct
                 (Thm.ABS binder proof)
               val target = boolSyntax.rhs (Thm.concl theorem)
               val binder_limit = SmtResource.scaled limit
-              val target_node = #node (G.import graph scope binder_limit target)
+              val target_node =
+                #node (G.import graph scope binder_limit target)
               val theorem = SmtSkeletonProve.exact_equality term
                 (G.representative graph target_node) theorem
               val source_view =
