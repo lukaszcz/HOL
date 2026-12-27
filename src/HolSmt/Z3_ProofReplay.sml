@@ -38,12 +38,6 @@ local
   val unsupported_hyp_removal_diagnostic =
     "HOLSMT_Z3_HYP_REMOVAL_UNSUPPORTED"
 
-  (* A failure wrapped in [REWRITE_BOUNDARY] must cross the generic
-     rewrite handlers without inviting arithmetic or unification fallbacks;
-     [z3_rewrite] unwraps the original payload once, at its end.  The
-     selected FP prover (rewrite(4)) and the definition-unification
-     boundary wrap every [HOL_ERR]. *)
-  exception REWRITE_BOUNDARY of exn
   exception ORDINARY_DEFINITION_UNIFICATION_DECLINE
 
   val ALL_DISTINCT_NIL = HolSmtTheory.ALL_DISTINCT_NIL
@@ -6394,17 +6388,6 @@ local
         (Thm.TRANS unified (Thm.SYM rhs_normalized))
     end
 
-  (* Only exhaustion of the documented unification alternatives is an
-     ordinary ladder decline.  Any HOL_ERR from theorem construction or an
-     unclassified unifier failure must escape the surrounding broad rewrite
-     handlers through [REWRITE_BOUNDARY]. *)
-  fun definition_unification_boundary action =
-    action ()
-    handle ORDINARY_DEFINITION_UNIFICATION_DECLINE =>
-      raise ERR "z3_rewrite" "proof-local unification declined"
-         | Feedback.HOL_ERR holerr =>
-      raise REWRITE_BOUNDARY (Feedback.HOL_ERR holerr)
-
   fun has_arithmetic_operator target =
     SmtResource.contains (fn tm =>
       Term.is_const tm andalso
@@ -7051,6 +7034,10 @@ local
       paired_quantifier_operands boolSyntax.dest_conj orelse
       paired_quantifier_operands boolSyntax.dest_disj
     val attempts = ref ([] : string list)
+    val first_failure = ref (NONE : exn option)
+    fun remember_failure failure =
+      if Option.isSome (!first_failure) then raise failure
+      else (first_failure := SOME failure; raise failure)
     val deferred_unification = ref (NONE : (thm * term list) option)
     val checked_normalization =
       ref (NONE : (thm * term) option)
@@ -7521,19 +7508,9 @@ local
       rewrite_nnf (l, r))
     handle Feedback.HOL_ERR _ =>
 
-    (* A Boolean tautology does not become an FP-specific obligation merely
-       because an atom has FP type.  Decide the complete propositional
-       fragment before entering the terminal FP ladder, while preserving the
-       established cost order for non-FP rewrite families. *)
-
-    (* Once an FP-shaped rewrite enters its dedicated ladder, failure at its
-       unsupported rung is terminal.  In particular, generic unification
-       must not turn an unsupported FP rewrite into a proof-local definition.
-       Rung 4 is terminal: no later rung encloses this branch, and its
-       wrapper keeps it so if the ladder is reordered.  The failure is
-       converted back to a structured HOL_ERR at the function boundary. *)
-    if SmtFpProve.has_fp_theory_term t then
-      let
+    (* A propositional identity can contain atoms of floating-point type. *)
+    (if SmtFpProve.has_fp_theory_term t then
+      (let
         fun bounded_propositional target =
           rewrite_profile "propositional"
             "rewrite(fp-preflight)(skeleton)"
@@ -7581,20 +7558,18 @@ local
                     (SmtWordGraph.prove_in (#word_context state))
                     SmtArithProve.prove
                     eligible_decompositions all_decompositions) t
-                  handle Feedback.HOL_ERR holerr =>
-                    raise REWRITE_BOUNDARY (Feedback.HOL_ERR holerr)
                 val definitions = Thm.hyp thm
                 val state =
                   state_define (state_cache_thm state thm) definitions
               in
                 (state, thm)
               end)))
-      end
-    else
-      (* FP has first refusal.  Z3's bag encoding then gets the count-array
-         ladder before generic proformas; its [(_ map +)] terms parse to
-         pointwise Int lambdas.  Native Seq follows with its bounded list
-         ladder. *)
+      end handle failure as Feedback.HOL_ERR _ => remember_failure failure)
+    else raise ERR "z3_rewrite" "no floating-point theory term")
+    handle Feedback.HOL_ERR _ =>
+
+      (* The bag encoding uses pointwise integer lambdas. Try the count-array
+         prover, then the native sequence prover, before generic proformas. *)
       SmtResource.or_else
         (fn () =>
           (let
@@ -7747,8 +7722,7 @@ local
     (* E1(a): one checked unifier decides proof-local definitions.  Safe
        definitions return immediately; bare aliases are saved for the end so
        semantic theory procedures retain their established priority. *)
-    definition_unification_boundary (fn () =>
-      let
+    (let
         fun turned_unification (left, right, flexible) =
           let
             fun check turned =
@@ -7800,7 +7774,10 @@ local
         else
           (deferred_unification := SOME (thm, new_definitions);
            raise ORDINARY_DEFINITION_UNIFICATION_DECLINE)
-      end)
+      end
+      handle ORDINARY_DEFINITION_UNIFICATION_DECLINE =>
+        raise ERR "z3_rewrite" "proof-local unification declined"
+           | failure as Feedback.HOL_ERR _ => remember_failure failure)
 
     handle Feedback.HOL_ERR _ =>
 
@@ -8108,8 +8085,10 @@ local
        val previous_attempts = !attempts
        fun unsupported () = profile "rewrite(26)(unsupported)"
          (fn target =>
-           raise unsupported_rewrite (#z3_version state)
-           previous_attempts target) t
+           case !first_failure of
+             SOME failure => raise failure
+           | NONE => raise unsupported_rewrite (#z3_version state)
+               previous_attempts target) t
        fun retry pending finish otherwise =
          case Option.mapPartial (fn slot => !slot) pending of
            NONE => otherwise ()
@@ -8122,8 +8101,6 @@ local
          (fn theorem => (state_cache_thm state theorem, theorem))
          retry_proforma
      end)))
-    handle REWRITE_BOUNDARY error =>
-      (deferred_array_rewrite () handle Feedback.HOL_ERR _ => raise error)
   end
 
   val z3_rewrite = z3_rewrite_in_step true false
@@ -9256,12 +9233,11 @@ local
                    conditional_endpoint_prove) normalized)
              (fn () =>
                if is_weighted_clause then
-                 (* The weighted proof owns closed-threshold contradiction
-                    clauses.  Letting a rejected member enter generic
-                    arithmetic repeats broad proof search and can hide its
-                    exact shape. *)
-                 profile "th_lemma[arith](char-conditionals)"
-                   weighted_sum_arith_prove normalized
+                 (profile "th_lemma[arith](char-conditionals)"
+                    weighted_sum_arith_prove normalized
+                  handle failure as Feedback.HOL_ERR _ =>
+                    (generic_normalized ()
+                     handle Feedback.HOL_ERR _ => raise failure))
                else generic_normalized ()))
       val thm = Thm.EQ_MP (Thm.SYM normalization) normalized_thm
         handle Feedback.HOL_ERR _ => raise ERR "z3_th_lemma_arith"
