@@ -5618,6 +5618,24 @@ val _ =
                       ([], mk_imp (p, p))) ()
              end)
 
+val _ =
+  test
+    ("BLAST_TAC finishes an exhausted literal search at any depth limit",
+     fn () =>
+       case Int.maxInt of
+           NONE => true
+         | SOME maximum =>
+             let
+               val goal = ([``p:bool``], ``q:bool``)
+               fun exhausted () =
+                 (test_valid (tableauLib.BLAST_TAC []) goal; false)
+                 handle Feedback.HOL_ERR _ => true
+             in
+               Lib.with_flag (tableauLib.depth_limit, maximum)
+                 (autoTestTimeout.preempt (Time.fromSeconds 3) exhausted) ()
+               handle autoTestTimeout.TIMEOUT _ => false
+             end)
+
 (* [wkNorm] eta-contracts under a binder, so an assumption whose body
    applies a constant to the bound variable reaches the search already
    contracted: [!z. p ==> z] is [$! ($==> p)].  The elimination that takes
@@ -5959,23 +5977,27 @@ val _ =
     ("iterative trace labels final depth and cumulative aggregation",
      fn () =>
        let
+         (* A real cut at zero: the second run tries the left disjunct. *)
          val p = mk_var ("iterative_stats_p", bool)
+         val q = mk_var ("iterative_stats_q", bool)
+         val cs = add_intros [("left", boolTheory.OR_INTRO_THM1)]
+           clasetLib.empty_cs
          val (solved, messages) =
            Lib.with_flag (tableauLib.depth_limit, 1)
              (fn () =>
-                blast_trace_messages 2 (tableauLib.BLAST_TAC [])
-                  ([], p)) ()
+                blast_trace_messages 2 (tableauLib.CS_BLAST_TAC cs [])
+                  ([], mk_disj (p, q))) ()
          fun contains text =
            List.exists (String.isSubstring text) messages
        in
          not solved andalso contains "Blast stats: no proof" andalso
          contains "fixed-depth runs 2" andalso
          contains "final fixed-depth configured depth 1" andalso
-         contains "final fixed-depth maximum resource cost 0" andalso
-         contains "final fixed-depth inferences performed 0" andalso
+         contains "final fixed-depth maximum resource cost 1" andalso
+         contains "final fixed-depth inferences performed 1" andalso
          contains "final fixed-depth branches created 1" andalso
          contains "final fixed-depth branches closed 0" andalso
-         contains "cumulative inferences performed 0" andalso
+         contains "cumulative inferences performed 1" andalso
          contains "cumulative branches created 2" andalso
          contains "cumulative branches closed 0" andalso
          contains "cumulative choices pruned 0"

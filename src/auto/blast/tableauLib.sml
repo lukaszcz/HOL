@@ -375,8 +375,18 @@ fun CS_BLAST_DEEPER_RESUMABLE budget cs depth goal ctxt =
     search (depth + 1)
   end
 
-fun next_through limit ({configured_depth, ...} : blastSearch.statistics) =
-  if configured_depth >= limit then NONE else SOME (configured_depth + 1)
+(* At depth zero every visit to the unsafe queue would set the cut
+   flag, as would a refused safe step or split retry. Without a cut we
+   would only repeat the same safe search at every greater depth.
+   If any branch closed, preserve retries: reconstruction can have
+   rejected a script whose next instance uses fresh names. *)
+fun next_through limit
+      ({configured_depth, branches_closed, cut_by_depth, ...}
+       : blastSearch.statistics) =
+  if configured_depth >= limit orelse
+     (configured_depth = 0 andalso branches_closed = 0 andalso
+      not cut_by_depth) then NONE
+  else SOME (configured_depth + 1)
 
 (* Read global configuration when the tactic runs, like classicalLib's
    public tactics, rather than when its tactic value is constructed. *)
