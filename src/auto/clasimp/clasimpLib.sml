@@ -4393,8 +4393,8 @@ type transport_table =
   {data : arithmetic_data,count : int,
    views : kept_transport list Termtab.table,
    dependencies : int dependency_index}
-(* Positions in the raw rewrite history, not the compiled rewrite net.
-   Supplied rewrites may change that history even for the same view table. *)
+(* Positions from the oldest end of the raw rewrite history. Newer
+   rewrites do not displace the ones already indexed. *)
 type exclusion_index =
   {statements : term vector, exact : int list Termtab.table,
    sides : (term * int) list Termtab.table}
@@ -10873,30 +10873,31 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
        position in the fragments, with the statement and the sides of an
        equation. *)
     val entries = Vector.fromList (simpset_rewrite_readers ss)
-    (* Keep just the last index with the view table.  Check every position:
-       the invocation can add rewrites of its own.  Use identity rather
-       than alpha equivalence here, since stripping quantifiers exposes
-       the names of bound variables in the equation sides. *)
+    (* The entries are newest first. Index them from the other end, so
+       that changing a call's facts need not reindex the ambient rewrites.
+       Use the number supplied to choose how much to keep, but check the
+       actual statements at every retained position. Stripping quantifiers
+       exposes bound names, so alpha equivalence would not suffice. *)
+    val total = Vector.length entries
+    fun position i = total - 1 - i
     val stated = Susp.delay (fn () =>
       let
+        val BoundSimplification data = state
+        val SuppliedRuleBinding {originals,...} = #rules data
+        val older = Int.max (0, total - length originals)
         val cache =
           if viewed then
-            let
-              val BoundSimplification data = state
-              val LHSViewTable table = #table (Susp.force (#additions data))
+            let val LHSViewTable table = #table (Susp.force (#additions data))
             in #exclusions table end
           else ref NONE
-        fun statement (_, rewrite, _) = concl rewrite
+        fun statement i = concl (#2 (Vector.sub (entries, position i)))
         fun current statements =
           let
             fun same i =
-              i = Vector.length entries orelse
-              (Portable.pointer_eq (Vector.sub (statements, i),
-                                    statement (Vector.sub (entries, i)))
+              i = older orelse
+              (Portable.pointer_eq (Vector.sub (statements, i), statement i)
                andalso same (i + 1))
-          in
-            Vector.length statements = Vector.length entries andalso same 0
-          end
+          in Vector.length statements = older andalso same 0 end
         fun enter (i, tm, (exact, sides)) =
           (Termtab.cons_list (tm, i) exact,
            case Lib.total boolSyntax.dest_eq (#2 (rule_body tm)) of
@@ -10906,18 +10907,21 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
                    (Termtab.cons_list (r, (l, i)) sides))
         fun build () =
           let
-            val statements = Vector.map statement entries
+            val statements = Vector.tabulate (older, statement)
             val (exact, sides) =
               Vector.foldri enter (Termtab.empty, Termtab.empty) statements
             val index =
               {statements = statements, exact = exact, sides = sides}
           in cache := SOME index; index end
-      in
-        case !cache of
-            SOME index =>
-              if current (#statements index) then index else build ()
-          | NONE => build ()
-      end)
+        val {exact, sides, ...} =
+          case !cache of
+              SOME index =>
+                if current (#statements index) then index else build ()
+            | NONE => build ()
+        fun extend i index =
+          if i = total then index
+          else extend (i + 1) (enter (i, statement i, index))
+      in extend older (exact, sides) end)
     (* The rewrites a rule leaves out of the simpset it is transported
        in: its own statement, and an equation of which the rule is one
        direction. *)
@@ -10925,12 +10929,12 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
       let
         val statement = concl theorem
         val (premises, result) = rule_body statement
-        val {exact, sides, ...} = Susp.force stated
-        val own =
-          HOLset.addList (no_entries, Termtab.lookup_list exact statement)
-        fun direction ((premise, position), excluded) =
+        val (exact, sides) = Susp.force stated
+        val own = HOLset.addList
+          (no_entries, map position (Termtab.lookup_list exact statement))
+        fun direction ((premise, i), excluded) =
           if List.exists (aconv premise) premises then
-            HOLset.add (excluded, position)
+            HOLset.add (excluded, position i)
           else excluded
       in
         if null premises then own
