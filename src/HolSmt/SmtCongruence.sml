@@ -205,13 +205,12 @@ struct
            (Redblackmap.listItems (!collected)))
     end
 
-  fun application_instances compatible applications =
+  fun application_instances_by signature_of order compatible applications =
     let
       fun instances ([], _, found) = List.rev found
         | instances (first :: rest, heads, found) =
             let
-              val (head, arguments) = boolSyntax.strip_comb first
-              val key = (head, List.length arguments)
+              val key = signature_of first
               val others = Option.getOpt (Redblackmap.peek (heads, key), [])
               val found =
                 List.foldl (fn (other, found) =>
@@ -226,8 +225,17 @@ struct
                  found)
             end
     in
-      instances (applications,
-        Redblackmap.mkDict (Lib.pair_compare (Term.compare, Int.compare)), [])
+      instances (applications, Redblackmap.mkDict order, [])
+    end
+
+  fun application_instances compatible =
+    let
+      fun arity t =
+        let val (head, args) = boolSyntax.strip_comb t
+        in (head, List.length args) end
+    in
+      application_instances_by arity
+        (Lib.pair_compare (Term.compare, Int.compare)) compatible
     end
 
   (* Relate applications before eliminating their functional arguments. *)
@@ -254,10 +262,10 @@ struct
      for, the instances of congruence for the applications that [takes_part]
      selects, deepest last, and the way back from the theorem that states the
      instances before the new goal. *)
-  fun expand takes_part abstract t =
+  fun expand_with instances takes_part abstract t =
     let
       val applications = applications takes_part t
-      val facts = application_instances (fn _ => true) applications
+      val facts = instances applications
       val (names, replace) =
         name_terms (List.filter abstract applications)
       val rename = #whole (rebuild replace)
@@ -274,6 +282,9 @@ struct
       {instances = List.map read facts, target = target,
        back = #2 (assuming names facts target)}
     end
+
+  fun expand takes_part abstract =
+    expand_with (application_instances (fn _ => true)) takes_part abstract
 
   (* Decompose the facts stated by the negated goal.  Each visited node
      and polarity needs only one derivation from that assumption. *)
@@ -928,10 +939,110 @@ struct
         collect t (Susp.delay (fn () => Thm.ASSUME t)) facts) [] premises
     end
 
+  datatype node = Leaf of Term.term | Apply of int * int
+
+  (* Intern application DAGs by their children, sharing semantic leaves. *)
+  fun node_index () =
+    let
+      val pair_order = Lib.pair_compare (Int.compare, Int.compare)
+      val term_order = SmtSkeletonProve.new_semantic_order ()
+      fun node_order (Leaf a, Leaf b) = term_order (a, b)
+        | node_order (Apply a, Apply b) = pair_order (a, b)
+        | node_order (Leaf _, Apply _) = LESS
+        | node_order (Apply _, Leaf _) = GREATER
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val index = ref (Redblackmap.mkDict node_order)
+      val numbered = ref []
+      val next = ref 0
+      fun intern t = SmtPointerTable.memo seen t (fn () =>
+        let
+          val key = if Term.is_comb t then
+              Apply (intern (Term.rator t), intern (Term.rand t))
+            else Leaf t
+        in
+          case Redblackmap.peek (!index, key) of
+            SOME i => i
+          | NONE =>
+              let val i = !next in
+                next := i + 1;
+                index := Redblackmap.insert (!index, key, i);
+                numbered := (t, key) :: !numbered;
+                i
+              end
+        end)
+    in (intern, fn () => Vector.fromList (List.rev (!numbered))) end
+
   (* Index each application by its two child classes. A union reindexes
      only the uses of the smaller class. Old keys mention a retired root
-     and cannot be queried again. Proof links capture the paths before
-     their union and are forced only when explaining the result. *)
+     and cannot be queried again. The merge callback runs before the
+     parent changes so that checked links can capture their proof paths. *)
+  fun class_graph nodes =
+    let
+      val n = Vector.length nodes
+      val parents = Array.tabulate (n, Lib.I)
+      val sizes = Array.array (n, 1)
+      val uses = Array.array (n, [])
+      val signatures = ref (Redblackmap.mkDict
+        (Lib.pair_compare (Int.compare, Int.compare)))
+      fun add_use i app =
+        Array.update (uses, i, app :: Array.sub (uses, i))
+      fun register (i, (_, Apply (f, x)), apps) =
+            (add_use f i;
+             if f = x then () else add_use x i;
+             i :: apps)
+        | register (_, _, apps) = apps
+      val apps = Vector.foldri register [] nodes
+      fun parent i = Array.sub (parents, i)
+      fun root i =
+        let val p = parent i in if i = p then i else root p end
+      fun join (i,j) record pending =
+        let val a = root i and b = root j in
+          if a = b then pending
+          else
+            let
+              val (small, big, first, last) =
+                if Array.sub (sizes, a) <= Array.sub (sizes, b)
+                then (a, b, i, j) else (b, a, j, i)
+              val changed = Array.sub (uses, small)
+            in
+              record (small, first, last);
+              Array.update (parents, small, big);
+              Array.update (sizes, big,
+                Array.sub (sizes, big) + Array.sub (sizes, small));
+              Array.update (uses, small, []);
+              Array.update (uses, big, changed @ Array.sub (uses, big));
+              changed @ pending
+            end
+        end
+      fun children i = case #2 (Vector.sub (nodes, i)) of
+          Apply args => args
+        | Leaf _ => raise Feedback.mk_HOL_ERR "SmtCongruence"
+                      "class_graph" "expected an application"
+      fun close done equate =
+        let
+          fun scan [] = ()
+            | scan (i :: pending) =
+                if done () then ()
+                else
+                  let
+                    val (f,x) = children i
+                    val key = (root f, root x)
+                  in
+                    case Redblackmap.peek (!signatures, key) of
+                      NONE =>
+                        (signatures :=
+                           Redblackmap.insert (!signatures, key, i);
+                         scan pending)
+                    | SOME j =>
+                        scan (if root i = root j then pending
+                              else equate (i,j) pending)
+                  end
+        in scan apps end
+    in
+      {parent = parent, root = root, children = children,
+       join = join, close = close}
+    end
+
   fun prove_asserted_equality t =
     let
       val (premises, conclusion) = boolSyntax.strip_imp_only t
@@ -941,61 +1052,22 @@ struct
         [] => NONE
       | facts =>
         let
-          datatype node = Leaf of Term.term | Apply of int * int
-          val pair_order = Lib.pair_compare (Int.compare, Int.compare)
-          val term_order = SmtSkeletonProve.new_semantic_order ()
-          fun node_order (Leaf a, Leaf b) = term_order (a, b)
-            | node_order (Apply a, Apply b) = pair_order (a, b)
-            | node_order (Leaf _, Apply _) = LESS
-            | node_order (Apply _, Leaf _) = GREATER
-          val seen = SmtReplayCanon.new_pointer_table ()
-          val index = ref (Redblackmap.mkDict node_order)
-          val numbered = ref []
-          val next = ref 0
-          fun intern t = SmtPointerTable.memo seen t (fn () =>
-            let
-              val key = if Term.is_comb t then
-                  Apply (intern (Term.rator t), intern (Term.rand t))
-                else Leaf t
-            in
-              case Redblackmap.peek (!index, key) of
-                SOME i => i
-              | NONE =>
-                  let val i = !next in
-                    next := i + 1;
-                    index := Redblackmap.insert (!index, key, i);
-                    numbered := (t, key) :: !numbered;
-                    i
-                  end
-            end)
+          val (intern, snapshot) = node_index ()
           fun endpoints (a,b) = (intern a, intern b)
           val goal as (lhs, rhs) = boolSyntax.dest_eq conclusion
           val (left, right) = endpoints goal
           val equations = List.map (fn (ends, th) =>
             (endpoints ends, th)) facts
-          val nodes = Vector.fromList (List.rev (!numbered))
-          val roots = Array.tabulate (!next, Lib.I)
-          val sizes = Array.array (!next, 1)
-          val uses = Array.array (!next, [])
-          val links = Array.array (!next, NONE : Thm.thm Susp.susp option)
-          val signatures = ref (Redblackmap.mkDict pair_order)
+          val nodes = snapshot ()
+          val {parent, root, children, join, close} = class_graph nodes
+          val links =
+            Array.array (Vector.length nodes, NONE : Thm.thm Susp.susp option)
           fun term i = #1 (Vector.sub (nodes, i))
-          fun add_use i app =
-            Array.update (uses, i, app :: Array.sub (uses, i))
-          fun register (i, (_, Apply (f, x)), apps) =
-                (add_use f i;
-                 if f = x then () else add_use x i;
-                 i :: apps)
-            | register (_, _, apps) = apps
-          val apps = Vector.foldri register [] nodes
-          fun root i =
-            let val parent = Array.sub (roots, i)
-            in if i = parent then i else root parent end
           fun path i =
             case Array.sub (links, i) of
               NONE => Susp.delay (fn () => Thm.REFL (term i))
             | SOME link =>
-                let val tail = path (Array.sub (roots, i)) in
+                let val tail = path (parent i) in
                   Susp.delay (fn () =>
                     Thm.TRANS (Susp.force link) (Susp.force tail))
                 end
@@ -1009,77 +1081,107 @@ struct
           fun exact l r th =
             Thm.SYM (SmtReplayTermBridge.exact_left r
               (Thm.SYM (SmtReplayTermBridge.exact_left l th)))
-          fun join (i,j) proof pending =
-            let val a = root i and b = root j in
-              if a = b then pending
-              else
-                let
-                  val (small, big, first, last, orient) =
-                    if Array.sub (sizes, a) <= Array.sub (sizes, b)
-                    then (a, b, i, j, Lib.I) else (b, a, j, i, Thm.SYM)
-                  val source = path first and dest = path last
-                  val link = Susp.delay (fn () =>
-                    Thm.TRANS (Thm.SYM (Susp.force source))
-                      (Thm.TRANS (orient (Susp.force proof))
-                        (Susp.force dest)))
-                  val changed = Array.sub (uses, small)
-                  val merged = changed @ Array.sub (uses, big)
-                in
-                  Array.update (roots, small, big);
-                  Array.update (links, small, SOME link);
-                  Array.update (sizes, big,
-                    Array.sub (sizes, big) + Array.sub (sizes, small));
-                  Array.update (uses, small, []);
-                  Array.update (uses, big, merged);
-                  changed @ pending
-                end
-            end
+          fun merge (ends as (i,_)) proof =
+            join ends (fn (small, first, last) =>
+              let
+                val source = path first and dest = path last
+                val orient = if i = first then Lib.I else Thm.SYM
+                val link = Susp.delay (fn () =>
+                  Thm.TRANS (Thm.SYM (Susp.force source))
+                    (Thm.TRANS (orient (Susp.force proof)) (Susp.force dest)))
+              in Array.update (links, small, SOME link) end)
           fun assert ((i,j), proof) =
             let val oriented = Susp.delay (fn () =>
               exact (term i) (term j) (Susp.force proof))
-            in ignore (join (i,j) oriented []) end
-          fun children i = case #2 (Vector.sub (nodes, i)) of
-              Apply args => args
-            | Leaf _ => raise Feedback.mk_HOL_ERR "SmtCongruence"
-                          "prove_asserted_equality" "expected an application"
-          fun index_app (i, pending) =
+            in ignore (merge (i,j) oriented []) end
+          fun equate (i,j) =
             let
-              val (f,x) = children i
-              val key = (root f, root x)
-            in
-              case Redblackmap.peek (!signatures, key) of
-                NONE =>
-                  (signatures := Redblackmap.insert (!signatures, key, i);
-                   pending)
-              | SOME j =>
-                  if root i = root j then pending
-                  else
-                    let
-                      val (g,y) = children j
-                      val operator = explain (f,g)
-                      val operand = explain (x,y)
-                      val a = term i and b = term j
-                      val proof = Susp.delay (fn () =>
-                        SmtReplayTermBridge.application_bridge a b
-                          (exact (Term.rator a) (Term.rator b)
-                            (Susp.force operator))
-                          (exact (Term.rand a) (Term.rand b)
-                            (Susp.force operand)))
-                    in join (i,j) proof pending end
-            end
-          fun solve pending =
-            if root left = root right then
-              let
-                val theorem = exact lhs rhs (Susp.force (explain (left,right)))
-              in SOME (List.foldr (fn (p, th) => Thm.DISCH p th)
-                                    theorem premises)
-              end
-            else case pending of
-              [] => NONE
-            | i :: rest => solve (index_app (i, rest))
+              val (f,x) = children i and (g,y) = children j
+              val operator = explain (f,g)
+              val operand = explain (x,y)
+              val a = term i and b = term j
+              val proof = Susp.delay (fn () =>
+                SmtReplayTermBridge.application_bridge a b
+                  (exact (Term.rator a) (Term.rator b) (Susp.force operator))
+                  (exact (Term.rand a) (Term.rand b) (Susp.force operand)))
+            in merge (i,j) proof end
+          fun done () = root left = root right
           val () = List.app assert equations
-        in solve apps end
+          val () = close done equate
+        in
+          if done () then
+            let
+              val theorem = exact lhs rhs (Susp.force (explain (left,right)))
+            in SOME (List.foldr (fn (p, th) => Thm.DISCH p th)
+                                  theorem premises)
+            end
+          else NONE
+        end
     end
+
+  (* Every observed equation may hold, even under a guard or negation.
+     Numeric literals can have the same value, and Boolean terms share
+     one class because their values cannot be chosen independently.
+     These unions constrain the application index only. *)
+  fun potential_classes t =
+    let
+      val (intern, snapshot) = node_index ()
+      val equations = ref []
+      val boolean = ref NONE
+      val values = ref (Redblackmap.mkDict
+        (Lib.pair_compare (Type.compare, String.compare)))
+      fun pair i j = equations := (i,j) :: !equations
+      fun note term _ =
+        let
+          val i = intern term
+          val ty = Term.type_of term
+        in
+          if ty = Type.bool then
+            (case !boolean of NONE => boolean := SOME i | SOME j => pair i j)
+          else
+            (case literal_value term of
+               NONE => ()
+             | SOME value =>
+                 let val key = (ty, value) in
+                   case Redblackmap.peek (!values, key) of
+                     SOME j => pair i j
+                   | NONE =>
+                       values := Redblackmap.insert (!values, key, i)
+                 end);
+          if boolSyntax.is_eq term then
+            let val (a,b) = boolSyntax.dest_eq term
+            in pair (intern a) (intern b) end
+          else ()
+        end
+      val () = app_nodes note t
+      val {root, join, close, ...} = class_graph (snapshot ())
+      fun merge ends = join ends (fn _ => ())
+      val () = List.app (fn ends => ignore (merge ends [])) (!equations)
+      val () = close (fn () => false) merge
+    in root o intern end
+
+  (* Each cross-class pair of arguments can receive distinct values:
+     reserve disjoint values for the non-Boolean components, respecting
+     the fixed literals, and keep the SAT assignment to Booleans.
+     All observed equations are within components. Applications of the
+     same head that agree on their arguments have the same signature and
+     a congruence constraint. The sparse model thus gives a consistent
+     value for that head on every observed argument tuple. *)
+  fun scalar_instances t apps =
+    case apps of
+      [] => []
+    | [_] => []
+    | _ =>
+        let
+          val class = potential_classes t
+          fun signature_of app =
+            let val (head, args) = boolSyntax.strip_comb app
+            in (head, List.map class args) end
+        in
+          application_instances_by signature_of
+            (Lib.pair_compare (Term.compare, Lib.list_compare Int.compare))
+            (fn _ => true) apps
+        end
 
   (* The propositional graph opens Boolean equations. Reflexive scalar
      equations are otherwise opaque atoms and need a checked truth rewrite. *)
@@ -1117,7 +1219,8 @@ struct
       | NONE =>
           let
             fun application u = Term.is_var (#1 (boolSyntax.strip_comb u))
-            val {instances, target, back} = expand application application t
+            val {instances, target, back} =
+              expand_with (scalar_instances t) application application t
             val (opened, restore) = reflexive_equalities
               (boolSyntax.list_mk_imp
                 (List.map #implication instances, target))
