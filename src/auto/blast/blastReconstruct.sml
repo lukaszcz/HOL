@@ -167,6 +167,94 @@ fun needless (_, conclusion) added (assumptions, child_conclusion) theorem =
   not (List.exists (fn assumption => tmem assumption (hyp theorem))
          (List.take (assumptions, added)))
 
+(* Definitions followed by a literal close can expand a shared value
+   into a very large tree. Follow the recorded positions on the original
+   terms. If substituting just the outer definitions already identifies
+   the two literals, their dependencies can stay as parameters. *)
+fun compact ctxt (asl, w) script =
+  let
+    open blastSearch
+    val origin = ("blastReconstruct", "compact")
+    fun get asl i = clasetNorm.nth1 origin asl i
+    exception Miss
+    fun ends (HypSubst _ :: rest) = ends rest
+      | ends [CloseAssume _] = true
+      | ends [CloseContradiction _] = true
+      | ends _ = false
+    (* SUBST_ALL_TAC leaves ignored assumptions alone. An assumption
+       head can also be supplied by one of the definitions. *)
+    val ignored = Portable.HOLSusp.delay (fn () => Tactic.get_ignores_of ctxt)
+    fun check_head tm =
+      let val head = #1 (strip_comb tm)
+      in
+        if not (is_const head) then ()
+        else
+          let val {Thy, Name, ...} = Term.dest_thy_const head
+          in
+            if HOLset.member (Portable.HOLSusp.force ignored,
+                              {Thy = Thy, Name = Name})
+            then raise Miss else ()
+          end
+      end
+    fun close defs p q =
+      let
+        val free = Term.FVL [p, q] Term.empty_varset
+        val relevant = List.filter (fn (v, _) => HOLset.member (free, v)) defs
+        fun value (_, th) = lhs (concl th)
+        val used = Term.FVL (map value relevant) Term.empty_varset
+        val outer = List.filter
+          (fn (v, _) => not (HOLset.member (used, v))) relevant
+        val theta = map (fn entry => #1 entry |-> value entry) outer
+        val template = mk_eq (p, q)
+        (* SUBST returns its input if the instantiation does not match. *)
+        val bridge =
+          SUBST (map (op |->) outer) template (REFL (subst theta p))
+      in
+        if aconv (concl bridge) template then EQ_MP bridge (ASSUME p)
+        else raise Miss
+      end
+    fun walk asl seen used defs
+          (HypSubst {equality, changed, side} :: rest) =
+          let
+            val eq = get asl equality
+            val back =
+              case side of
+                  clasetStep.EliminateLeft => SYM (ASSUME eq)
+                | clasetStep.EliminateRight => ASSUME eq
+            val (t, v) = dest_eq (concl back)
+            val _ = check_head t
+            val used = Term.FVL [t] used
+            (* Earlier expansions cannot change this variable or
+               introduce it into its value. *)
+            val _ =
+              if is_var v andalso not (clasetMeta.is_meta v orelse is_abs t
+                  orelse HOLset.member (seen, v)
+                  orelse HOLset.member (used, v))
+              then () else raise Miss
+            val others = clasetNorm.delete_nth origin asl equality
+          in
+            walk (clasetReplay.blast_reorder changed others)
+              (HOLset.add (seen, v)) used ((v, back) :: defs) rest
+          end
+      | walk asl _ _ defs [CloseAssume {assumption}] =
+          close defs (get asl assumption) w
+      | walk asl _ _ defs [CloseContradiction {negative, positive}] =
+          let val n = get asl negative
+              val p = close defs (get asl positive) (dest_neg n)
+          in Drule.CONTR w (MP (NOT_ELIM (ASSUME n)) p) end
+      | walk _ _ _ _ _ = raise Miss
+  in
+    (case script of
+         HypSubst _ :: HypSubst _ :: rest =>
+           if ends rest then
+             (List.app check_head asl;
+              SOME (walk asl Term.empty_varset Term.empty_varset [] script))
+           else NONE
+       | _ => NONE)
+    handle Miss => NONE
+         | HOL_ERR _ => NONE
+  end
+
 fun perform ctxt goal
       ({script, goal_frees, ...} : proof) =
   let
@@ -325,7 +413,11 @@ fun perform ctxt goal
             end
 
     fun spelt equality = rhs (concl equality)
-    val spelt_theorem = prove (map spelt spellings, spelt conclusion_spelling)
+    val stated = (map spelt spellings, spelt conclusion_spelling)
+    val spelt_theorem =
+      case compact ctxt stated script of
+          NONE => prove stated
+        | SOME th => th
     val used = hypset spelt_theorem
     fun restate (assumption, equality, current) =
       if HOLset.member (used, spelt equality) then

@@ -999,8 +999,9 @@ fun addTrackedLit arguments =
 fun addTrackedLitMeasured checkpoint arguments =
   addTrackedLitWith checkpoint (aconvMeasured checkpoint) arguments
 
-fun substAtomicWith checkpoint (old, replacement) term =
+fun substAtomicWith checkpoint (old, replacement) =
   let
+    val plain = Portable.pointer_eq (checkpoint, listUtil.no_checkpoint)
     fun subst value =
       (checkpoint ();
        case value of
@@ -1018,7 +1019,10 @@ fun substAtomicWith checkpoint (old, replacement) term =
          | left $ right =>
              let
                val left' = subst left
-               val right' = subst right
+               val right' =
+                 if plain andalso Portable.pointer_eq (left, left') andalso
+                    sharedArgument left right
+                 then right else subst right
              in
                if Portable.pointer_eq (left', left) andalso
                   Portable.pointer_eq (right', right) then value
@@ -1026,10 +1030,10 @@ fun substAtomicWith checkpoint (old, replacement) term =
              end
          | _ => if aconv (value, old) then replacement else value)
   in
-    subst term
+    subst
   end
 
-fun substAtomic pair term = substAtomicWith (fn () => ()) pair term
+val substAtomic = substAtomicWith listUtil.no_checkpoint
 
 (* Eta-contraction, the occurs check and the Skolem/Fvar orientation of
    blast.ML:692--790, as one body. *)
@@ -1054,6 +1058,7 @@ fun destEqWith checkpoint equal term =
 
     fun occurs target =
       let
+        val plain = Portable.pointer_eq (checkpoint, listUtil.no_checkpoint)
         val allowed =
           case target of Skolem (_, variables, _) => variables | _ => []
         fun member variable =
@@ -1068,7 +1073,9 @@ fun destEqWith checkpoint equal term =
                       SOME assigned => occursEqual assigned
                     | NONE => not (member variable allowed))
              | Abs (_, body) => occursEqual body
-             | left $ right => occursEqual right orelse occursEqual left
+             | left $ right =>
+                 (not (plain andalso sharedArgument left right) andalso
+                  occursEqual right) orelse occursEqual left
              | _ => false)
       in
         occursEqual
@@ -1241,7 +1248,8 @@ fun equalTrackedSubstWith checkpoint equal function
   end
 
 fun equalTrackedSubst arguments =
-  equalTrackedSubstWith (fn () => ()) aconv "equalTrackedSubst" arguments
+  equalTrackedSubstWith listUtil.no_checkpoint aconv "equalTrackedSubst"
+    arguments
 
 fun equalTrackedSubstMeasured checkpoint arguments =
   equalTrackedSubstWith checkpoint (aconvMeasured checkpoint)

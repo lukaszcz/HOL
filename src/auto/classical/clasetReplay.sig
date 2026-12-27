@@ -108,6 +108,8 @@ sig
     Context.t -> clasetMeta.store -> (clasetMeta.meta -> bool) -> goal ->
     {eliminations : hyp_subst_elimination list, unknowns_reach : bool} *
     (goal list * validation)
+  (* The tableau places changed assumptions first, stably in each part. *)
+  val blast_reorder : bool list -> term list -> term list
   val BLAST_HYP_SUBST_TAC_AT :
     {position : int, changed : bool list, side : hyp_subst_side} -> tactic
   val COMPUTE_BLAST_HYP_SUBST_TAC_AT_IN :

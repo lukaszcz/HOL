@@ -191,7 +191,10 @@ fun freeze_shape measured checkpoint formula =
          | left $ right =>
              let
                val left' = copy left
-               val right' = copy right
+               val right' =
+                 if not measured andalso unchanged (left, left') andalso
+                    sharedArgument left right
+                 then right else copy right
              in
                if unchanged (left, left') andalso unchanged (right, right')
                then term

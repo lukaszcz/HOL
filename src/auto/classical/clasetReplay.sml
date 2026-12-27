@@ -775,6 +775,21 @@ fun blast_hyp_orientation_for recorded equality =
           end
   end
 
+fun blast_reorder mask assumptions =
+  let
+    fun partition [] [] changed unchanged =
+          List.revAppend (changed, List.rev unchanged)
+      | partition (true :: flags) (tm :: terms) changed unchanged =
+          partition flags terms (tm :: changed) unchanged
+      | partition (false :: flags) (tm :: terms) changed unchanged =
+          partition flags terms changed (tm :: unchanged)
+      | partition _ _ _ _ =
+          raise mk_HOL_ERR "clasetReplay" "BLAST_HYP_SUBST_TAC_AT"
+            "recorded changed mask has the wrong length"
+  in
+    partition mask assumptions [] []
+  end
+
 fun blast_hyp_subst_tac_at position
     (recorded : {changed : bool list, side : hyp_subst_side} option)
     (asl, w) ctxt =
@@ -789,15 +804,6 @@ fun blast_hyp_subst_tac_at position
               "selected assumption is not a suitable equality"
     val remaining =
       delete_nth "BLAST_HYP_SUBST_TAC_AT" asl position
-    val _ =
-      case recorded_changed of
-          SOME mask =>
-            if length mask = length remaining then ()
-            else
-              raise mk_HOL_ERR "clasetReplay"
-                "BLAST_HYP_SUBST_TAC_AT"
-                "recorded changed mask has the wrong length"
-        | NONE => ()
     val substituted = Term.subst [{redex = old, residue = replacement}]
     val substituted_remaining = map substituted remaining
     val changed_mask =
@@ -806,17 +812,7 @@ fun blast_hyp_subst_tac_at position
             ListPair.map (fn (tm, tm') => not (aconv tm' tm))
               (remaining, substituted_remaining)
         | SOME mask => mask
-    fun partition [] [] changed unchanged =
-          List.revAppend (changed, List.rev unchanged)
-      | partition (true :: flags) (tm :: terms) changed unchanged =
-          partition flags terms (tm :: changed) unchanged
-      | partition (false :: flags) (tm :: terms) changed unchanged =
-          partition flags terms changed (tm :: unchanged)
-      | partition _ _ _ _ =
-          raise mk_HOL_ERR "clasetReplay" "BLAST_HYP_SUBST_TAC_AT"
-            "recorded changed mask has the wrong length"
-    val reordered =
-      partition changed_mask substituted_remaining [] []
+    val reordered = blast_reorder changed_mask substituted_remaining
     val target = substituted w
     val (children, validation0) =
       Tactic.SUBST_ALL_TAC equality_thm (remaining, w) ctxt

@@ -65,6 +65,7 @@ sig
     (unit -> unit) -> state -> int -> unit
 
   val rand : term -> term
+  val sharedArgument : term -> term -> bool
   val list_comb : term * term list -> term
   val strip_comb : term -> term * term list
   val head_of : term -> term

@@ -50,6 +50,12 @@ struct
   fun rand (_ $ x) = x
     | rand _ = raise Fail "blastTerm.rand"
 
+  (* An unchanged function part certifies that a traversal has already
+     visited its last argument. Substitution can make adjacent arguments
+     share a large subterm at every level. *)
+  fun sharedArgument (_ $ x) y = Portable.pointer_eq (x, y)
+    | sharedArgument _ _ = false
+
   fun list_comb (f, []) = f
     | list_comb (f, x :: xs) = list_comb (f $ x, xs)
 
@@ -403,23 +409,27 @@ struct
                Abs (_, body) => norm (subst_bound (x, body))
              | nf =>
                  let
-                   val nx = norm x
-                   fun application () =
+                   fun application nx =
                      if Portable.pointer_eq (f, nf) andalso
                         Portable.pointer_eq (x, nx)
                      then term
                      else nf $ nx
                  in
-                   case (nf, nx) of
-                       (head $ item, Abs (_, body)) =>
-                         if membership head then
-                           norm (subst_bound (item, body))
-                         else application ()
-                     | (head $ item, _) =>
-                         if membership head andalso connective_set nx
-                         then nx $ item
-                         else application ()
-                     | _ => application ()
+                   case nf of
+                       head $ item =>
+                         let
+                           val nx =
+                             if Portable.pointer_eq (item, x) andalso
+                                Portable.pointer_eq (f, nf)
+                             then x else norm x
+                         in
+                           if not (membership head) then application nx
+                           else case nx of
+                               Abs (_, body) => norm (subst_bound (item, body))
+                             | _ => if connective_set nx then nx $ item
+                                    else application nx
+                         end
+                     | _ => application (norm x)
                  end)
       | _ => term
 

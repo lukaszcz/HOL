@@ -8438,6 +8438,40 @@ val _ =
          solves asms andalso solves (List.rev asms)
        end)
 
+val _ =
+  test
+    ("BLAST_TAC uses a definition without expanding its shared arguments",
+     fn () =>
+       let
+         val _ = Theory.new_constant ("join_arg", ``:num -> num -> num``)
+         fun var i = Term.mk_var ("a" ^ Int.toString i, ``:num``)
+         fun rhs i =
+           Term.list_mk_comb (``join_arg``, [var (i + 1), var (i + 1)])
+         val defs = List.tabulate (28, fn i => mk_eq (var i, rhs i))
+         val asms = defs @ [``first_p a0``]
+         val target = ``first_p (join_arg a1 a1)``
+         fun close goal = blast_solves (tableauLib.BLAST_TAC []) goal
+       in
+         autoTestTimeout.preempt (Time.fromSeconds 5)
+           (fn () => close (asms, target) andalso
+                     close (asms @ [mk_neg target], ``F``)) ()
+         handle autoTestTimeout.TIMEOUT _ => false
+       end)
+
+val _ =
+  test
+    ("BLAST_TAC transports a literal with a projection and an eta redex",
+     fn () =>
+       let
+         val _ = Theory.new_constant ("pair_test",
+           ``:num # num -> num -> (num -> num) -> bool``)
+       in
+         blast_solves (tableauLib.BLAST_TAC [])
+           ([``(x:num # num) = (y,z)``, ``z = (f:num -> num) t``,
+             ``pair_test x (FST x) (\u. f u)``],
+            ``pair_test (y,z) (FST (x:num # num)) (\u. f u)``)
+       end)
+
 (* The equation comes out of another formula only after the safe rule has
    taken [first_p a], in the one order or in the other. *)
 val _ = Theory.new_constant ("first_e", ``:num -> bool``)
