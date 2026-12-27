@@ -165,5 +165,5 @@ struct
             end
     end
 
-  val prove_cnf = prove_cnf_on_model (fn _ => Library.sat_counterexample ())
+  val prove_cnf = prove_cnf_on_model Library.sat_counterexample
 end

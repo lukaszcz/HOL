@@ -2188,13 +2188,11 @@ struct
       prove_discovered_with_freeze P.freeze_with_conversions
         retained_retry refute on_model context graph scope plan
 
-  fun decline_sat _ = Library.sat_counterexample ()
-
   val prove_discovered_in =
-    prove_discovered_using_in false false decline_sat
+    prove_discovered_using_in false false Library.sat_counterexample
 
   val prove_refutable_discovered_in =
-    prove_discovered_using_in false true decline_sat
+    prove_discovered_using_in false true Library.sat_counterexample
 
   fun prove_graph_using_in limit prove_discovered (context : context)
       node_conversion target =
@@ -2359,7 +2357,7 @@ struct
       val share_thm = SmtReplayCanon.share_conv target
       val shared = boolSyntax.rhs (Thm.concl share_thm)
       val proof = prove_graph_using_in Array.maxLen
-        (prove_discovered_using_in true false decline_sat)
+        (prove_discovered_using_in true false Library.sat_counterexample)
         (proof_context context) unchanged_node shared
     in Thm.EQ_MP (Thm.SYM share_thm) proof end
 

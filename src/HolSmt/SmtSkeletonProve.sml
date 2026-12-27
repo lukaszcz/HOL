@@ -1993,10 +1993,8 @@ struct
     in {theorem=theorem,sat_target=sat_target,
         sat_tree_nodes=tree_nodes,sat_dag_nodes=dag_nodes} end
 
-  fun decline_sat _ = Library.sat_counterexample ()
-
   val checked_graph_sat_prove_in =
-    checked_graph_sat_prove_in_using decline_sat
+    checked_graph_sat_prove_in_using Library.sat_counterexample
 
   exception PROCEDURE_UNABLE
 
@@ -2253,7 +2251,8 @@ struct
         "SmtSkeletonProve" "propositional-replay" theorem
     in theorem end
 
-  val propositional_prove_in = propositional_prove_using decline_sat
+  val propositional_prove_in =
+    propositional_prove_using Library.sat_counterexample
 
   fun propositional_prove_outcome_in context target =
     let
@@ -2698,7 +2697,7 @@ struct
       Proved of {theorem : thm, metrics : metrics}
     | Declined
 
-  val prove_with_owners = prove_with_owners_using decline_sat
+  val prove_with_owners = prove_with_owners_using Library.sat_counterexample
 
   fun attempt_with_owners context owners target_measure target =
     let

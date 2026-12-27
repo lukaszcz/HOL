@@ -121,7 +121,7 @@ struct
       Sat_proved of 'a
     | Sat_counterexample of Thm.thm option
 
-  fun sat_counterexample () =
+  fun sat_counterexample _ =
     raise Feedback.mk_HOL_ERR "Library" "contain_sat" "counterexample found"
 
   local
@@ -129,7 +129,7 @@ struct
       f x handle HolSatLib.SAT_cex theorem => on_counterexample (SOME theorem)
                | HolSatLib.SAT_satisfiable _ => on_counterexample NONE
   in
-    fun contain_sat f x = handle_sat (fn _ => sat_counterexample ()) f x
+    fun contain_sat f x = handle_sat sat_counterexample f x
     fun capture_sat f x = handle_sat Sat_counterexample (Sat_proved o f) x
   end
 

@@ -9726,8 +9726,7 @@ local
     in result
     end
   val prove_boolean_circuit_tautology_stopping =
-    prove_boolean_circuit_tautology_using
-      (fn _ => Library.sat_counterexample ())
+    prove_boolean_circuit_tautology_using Library.sat_counterexample
 
   val prove_boolean_circuit_tautology =
     prove_boolean_circuit_tautology_stopping []

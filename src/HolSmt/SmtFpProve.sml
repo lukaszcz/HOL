@@ -270,39 +270,39 @@ struct
        smtfloatTheory.smtfp_word_ge_def]
     end
 
-  (* This is the th-lemma-bv recipe specialized to the large fpa2bv
-     residues: WORD_BIT_EQ simplification, conditional lifting, then
-     BBLAST.  Running TAUT between the first and last stages is counter-
-     productive here because it treats every word comparison as an unrelated
-     atom and can exhaust the whole step-time cap before BBLAST starts. *)
+  (* Try BBLAST on the residue before simplifying and lifting word
+     conditionals. *)
   val tier2_bv_prove =
     let
       val word_ss = simpLib.++
         (simpLib.++ (bossLib.std_ss, wordsLib.WORD_ss),
          wordsLib.WORD_BIT_EQ_ss)
+      fun fallback t =
+        let
+          val normalized = simpLib.SIMP_CONV word_ss [] t
+            handle Conv.UNCHANGED => Thm.REFL t
+          val residue = boolSyntax.rhs (Thm.concl normalized)
+          val residue_thm =
+            if Term.aconv residue boolSyntax.T then boolTheory.TRUTH
+            else tautLib.TAUT_PROVE residue
+              handle Feedback.HOL_ERR _ =>
+                SmtWordProve.expose_conditionals
+                  (fn goal => Tactical.default_prover
+                     (goal, Library.replay_BBLAST_TAC))
+                  residue
+        in Thm.EQ_MP (Thm.SYM normalized) residue_thm end
     in
       fn t =>
-        (* E1(a): direct BBLAST decides the finite fixed-width BV residue. *)
-        (Library.replay_BBLAST_PROVE t
-         handle Feedback.HOL_ERR _ =>
-           let
-             (* E1(a): semantics-preserving word normalization followed by
-                TAUT or BBLAST remains a decision procedure for that same
-                finite fixed-width Boolean/word fragment. *)
-             val normalized = simpLib.SIMP_CONV word_ss [] t
-               handle Conv.UNCHANGED => Thm.REFL t
-             val residue = boolSyntax.rhs (Thm.concl normalized)
-             val residue_thm =
-               if Term.aconv residue boolSyntax.T then boolTheory.TRUTH
-               else tautLib.TAUT_PROVE residue
-                 handle Feedback.HOL_ERR _ =>
-                   SmtWordProve.expose_conditionals
-                     (fn goal => Tactical.default_prover
-                        (goal, Library.replay_BBLAST_TAC))
-                     residue
-           in
-             Thm.EQ_MP (Thm.SYM normalized) residue_thm
-           end)
+        case (SOME (Library.replay_BBLAST_PROVE_outcome t)
+              handle Feedback.HOL_ERR _ => NONE) of
+          SOME (Library.Sat_proved theorem) => theorem
+        | SOME (Library.Sat_counterexample (SOME evaluation)) =>
+            (* A checked false instance ends the search on this residue. *)
+            if null (Thm.hyp evaluation) andalso
+               boolSyntax.Feq (boolSyntax.rhs (Thm.concl evaluation)) then
+              Library.sat_counterexample evaluation
+            else fallback t
+        | _ => fallback t
     end
 
   (* Shared word circuits must not be unfolded by BBLAST's tree visitor.
