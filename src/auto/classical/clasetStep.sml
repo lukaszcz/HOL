@@ -3493,7 +3493,10 @@ fun step_in ctxt cs = step_in_with uncharged ctxt cs
    unifier reads only as it stands: an unknown applied to arguments,
    which meets an application and no other term, and an abstraction that
    holds an unknown, whose value may drop the bound variable or come to
-   hold it.  The new unknown stands for whatever the part becomes. *)
+   hold it. A projection also depends on the value of its pair. Meeting
+   FST p with FST q may bind p to q even though a later argument needs
+   a different pair with the same first component. The new unknown
+   stands for whatever the part becomes. *)
 fun loosened params (store, tm) =
   let
     fun unknown_for (store, tm) =
@@ -3511,7 +3514,12 @@ fun loosened params (store, tm) =
             then unknown_for (store, tm)
             else (store, tm)
         | (head, args) =>
-            if clasetMeta.is_meta head then unknown_for (store, tm)
+            if clasetMeta.is_meta head orelse
+               (clasetNet.reads_pairs head andalso
+                case clasetNet.pair_reader tm of
+                    SOME {pair, ...} => clasetMeta.mentions_meta pair
+                  | NONE => false)
+            then unknown_for (store, tm)
             else
               let
                 val (store', loose) = foldl_map loosen (store, head :: args)

@@ -10323,6 +10323,29 @@ val _ =
          closes_in_time (classicalLib.SLOW_TAC []) goal
        end)
 
+(* Meeting FST p with FST (k u) can set p to k u, which fails at
+   the next argument. The first conjunct will instead choose a pair
+   with the required first component. *)
+val _ =
+  let
+    val pick = new_definition ("pick_pair_def",
+      ``pick_pair (n:num) (p:num # num) = T``)
+    val next = Tactical.prove
+      (``!n p. pick_pair n p ==> pick_pair (SUC n) p``,
+       Rewrite.REWRITE_TAC [pick])
+    val index = funpow 32 numSyntax.mk_suc ``0n``
+    val first = ``FST (k (u:num):num # num)``
+    val pair = ``(^first, b:num)``
+    val goal =
+      ([``pick_pair 0 ^pair``, ``R ^first ^pair : bool``],
+       ``?p. pick_pair ^index p /\ R (FST p) p``)
+  in
+    test ("a projection waits for a shared pair chosen by another goal",
+      fn () => List.all (fn tactic =>
+        closes_in_time (tactic [clasetLib.Intro next]) goal)
+        [classicalLib.FAST_TAC, classicalLib.SLOW_TAC])
+  end
+
 (* No value of [x] gives [stuck_n x] a step, and the goal beside it has
    solutions without end: a search that went on there would not end. *)
 val stuck_all_def =
