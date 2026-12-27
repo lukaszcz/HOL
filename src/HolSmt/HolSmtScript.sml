@@ -4043,6 +4043,14 @@ Proof
   ACCEPT_TAC rich_listTheory.DROP_EL_CONS
 QED
 
+Theorem smt_seq_num_successor:
+  !i:int. 0 <= i ==> (Num (i + 1) = Num i + 1)
+Proof
+  rpt strip_tac
+  >> ‘&(Num i) = i’ by simp [integerTheory.INT_OF_NUM]
+  >> asm_simp_tac bool_ss [integerTheory.NUM_INT_ADD]
+QED
+
 Theorem smt_seq_append_singleton:
   [h] ++ t = h :: t
 Proof

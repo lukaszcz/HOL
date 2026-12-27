@@ -6642,26 +6642,14 @@ local
 
   datatype assertion_direction = Forward | Backward | Either
 
-  (* Share complete expansions in each direction. A back edge selects a
-     representative for that cycle. Only results depending on a cut in an
-     outer expansion must wait before they can be cached. *)
+  (* Freeze a back edge at its source. Completed proofs may refer to this
+     source and can be reused directly wherever the equation occurs. *)
   fun indexed_assertion_conv choose indices target =
     let
-      datatype expansion = Active of int | Complete of Thm.thm
+      datatype expansion = Active | Complete of Thm.thm
+      datatype replacement = Frozen | Unmatched | Rewritten of Thm.thm
       val expanded = ref Termtab.empty
       val seen = SmtReplayCanon.new_pointer_table ()
-      val depth = ref 0
-      val cut_depth = ref (NONE : int option)
-      fun record_cut level =
-        cut_depth := SOME (Int.min (level, Option.getOpt (!cut_depth, level)))
-      fun with_cuts work =
-        let
-          val outside = !cut_depth
-          val _ = cut_depth := NONE
-        in Portable.finally (fn () => cut_depth := outside)
-             (fn () => let val result = work ()
-                       in (result, !cut_depth) end) ()
-        end
       fun equations term =
         List.concat (List.map (fn index =>
           case Termtab.lookup index term of
@@ -6677,39 +6665,37 @@ local
         | NONE => theorem
       fun replace term =
         case Termtab.lookup (!expanded) term of
-          SOME (Active level) => (record_cut level; NONE)
+          SOME Active => Frozen
         | SOME (Complete theorem) =>
-            SOME (SmtReplayTermBridge.exact_left term theorem)
+            Rewritten (SmtReplayTermBridge.exact_left term theorem)
         | NONE =>
             case equations term of
-              [] => NONE
+              [] => Unmatched
             | theorem :: _ =>
                 let
-                  val level = !depth + 1
-                  val _ = depth := level
                   val _ = expanded :=
-                    Termtab.update (term, Active level) (!expanded)
-                  val (result, cuts) = Portable.finally
-                    (fn () => (depth := level - 1;
-                               expanded := Termtab.delete term (!expanded)))
-                    (fn () => with_cuts (fn () => extend theorem recur)) ()
-                  val outer = Option.getOpt (cuts, level)
-                  val _ = if outer < level then record_cut outer
-                    else expanded :=
-                      Termtab.update (term, Complete result) (!expanded)
-                in SOME (SmtReplayTermBridge.exact_left term result) end
+                    Termtab.update (term, Active) (!expanded)
+                  val result = Portable.finally
+                    (fn () => expanded := Termtab.delete term (!expanded))
+                    (fn () => extend theorem recur) ()
+                  val _ = expanded :=
+                    Termtab.update (term, Complete result) (!expanded)
+                in Rewritten (SmtReplayTermBridge.exact_left term result) end
+      and replace_rebuilt term =
+        case replace term of Rewritten theorem => SOME theorem | _ => NONE
       and recur term =
         case SmtPointerTable.probe seen term of
           SmtPointerTable.Bound result => result
         | SmtPointerTable.Unbound place =>
             let
-              val (result, cuts) = with_cuts (fn () => case replace term of
-                SOME theorem => SOME theorem
-              | NONE => rebuild term)
-              val _ = case cuts of
-                SOME outer => record_cut outer
-              | NONE => SmtPointerTable.settle seen place term result
-            in result end
+              fun remember result =
+                (SmtPointerTable.settle seen place term result; result)
+            in
+              case replace term of
+                Frozen => NONE
+              | Rewritten theorem => remember (SOME theorem)
+              | Unmatched => remember (rebuild term)
+            end
       and rebuild term =
         if Term.is_comb term then
           let
@@ -6720,14 +6706,14 @@ local
               | (SOME a, NONE) => SOME (Thm.AP_THM a operand)
               | (NONE, SOME b) => SOME (Thm.AP_TERM operator b)
               | (SOME a, SOME b) => SOME (Thm.MK_COMB (a, b))
-          in Option.map (fn theorem => extend theorem replace)
+          in Option.map (fn theorem => extend theorem replace_rebuilt)
                application end
         else if Term.is_abs term then
           (let
              val _ = SmtResource.term_children term
              fun body tm = case recur tm of SOME theorem => theorem
                | NONE => raise Conv.UNCHANGED
-           in SOME (extend (Conv.ABS_CONV body term) replace) end
+           in SOME (extend (Conv.ABS_CONV body term) replace_rebuilt) end
            handle Conv.UNCHANGED => NONE)
         else NONE
     in
@@ -9962,7 +9948,7 @@ local
        handle Feedback.HOL_ERR _ => raise failure)
 
   (* Some certificates use a goal fact without printing a proof premise
-     for it. Substitution and the context proof both retain their hypotheses. *)
+     for it. Substitution and the context proof retain their hypotheses. *)
   fun prove_from_assertions (state : state) target =
     let
       val assertions = HOLset.union (#asserted_hyps state,

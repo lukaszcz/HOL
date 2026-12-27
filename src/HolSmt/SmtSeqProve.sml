@@ -1190,38 +1190,51 @@ struct
       Thm.EQ_MP (Thm.SYM normalization) proof
     end
 
-  val split_normal_conv = Conv.QCONV (simpLib.SIMP_CONV
-    (simpLib.++ (simpLib.++ (pureSimps.pure_ss, numSimps.REDUCE_ss),
-      intSimps.INT_REDUCE_ss))
-    [arithmeticTheory.ADD1, Conv.GSYM listTheory.APPEND_ASSOC,
-     HolSmtTheory.smt_seq_append_singleton])
+  val split_law = Library.specialised_law HolSmtTheory.smt_seq_drop_el
+  val take_drop = Library.specialised_law listTheory.TAKE_DROP
+  val assoc_append =
+    Library.specialised_law (Conv.GSYM listTheory.APPEND_ASSOC)
+  val num_successor =
+    Library.specialised_law HolSmtTheory.smt_seq_num_successor
+  val length_zero = Conv.GSYM listTheory.LENGTH_EQ_0
+  val split_bool_rules = SmtSharedSimp.rules boolSimps.bool_ss
 
-  (* Fuse the matching element and suffix back into the original list.
-     Integer sequence indices already occur as Num in the parsed EL. *)
+  (* Fold only adjacent elements and suffixes. The shared walk leaves opaque
+     list arguments intact and does not flatten their append spines. *)
   fun indexed_split_prove context t =
     let
       val (antecedents, conclusion) = boolSyntax.strip_imp_only t
-      val elements = ref Termtab.empty
-      val slices = ref Term.empty_tmset
-      fun add tm =
-        if listSyntax.is_el tm then
-          let val (index, list) = listSyntax.dest_el tm in
-            elements := Termtab.cons_list (list, index) (!elements)
-          end
-        else
-          case if listSyntax.is_drop tm then SOME (listSyntax.dest_drop tm)
-               else if listSyntax.is_take tm then
-                 SOME (listSyntax.dest_take tm)
-               else NONE of
-            SOME (_, list) => slices := HOLset.add (!slices, list)
-          | NONE => ()
-      val _ = SmtResource.app_dag add t
-      val relevant = List.filter (Termtab.defined (!elements))
-        (HOLset.listItems (!slices))
-      val length_zero = Conv.GSYM listTheory.LENGTH_EQ_0
+      val _ = SmtResource.exists_dag listSyntax.is_el conclusion orelse
+        raise ERR "indexed_split_prove" "no indexed element"
+      val order = SmtSkeletonProve.new_semantic_order ()
+      val index_order = Lib.pair_compare (order, order)
+      val compare_fact = SmtReplayTermBridge.nodewise_equality
+      val splits = ref (Redblackmap.mkDict index_order)
+      val index_equalities = ref (Redblackmap.mkDict index_order)
+      val successors = ref (Redblackmap.mkDict index_order)
+      val nonzero_facts = ref (Redblackmap.mkDict order)
+      fun attempt compute key =
+        SOME (compute key)
+        handle failure as Feedback.HOL_ERR detail =>
+          if SmtResource.is_limit detail then raise failure else NONE
+        | Conv.UNCHANGED => NONE
+      fun cache table key compute =
+        case Redblackmap.peek (!table, key) of
+          SOME result => result
+        | NONE =>
+            let val result = attempt compute key
+            in table := Redblackmap.insert (!table, key, result); result end
+      fun required _ (SOME result) = result
+        | required message NONE = raise ERR "indexed_split_prove" message
+      fun with_fact target th =
+        Thm.EQ_MP (compare_fact (Thm.concl th) target) th
       fun bound_fact theorem =
-        Conv.CONV_RULE (Conv.QCONV
-          (Conv.DEPTH_CONV (Conv.REWR_CONV length_zero))) theorem
+        if boolSyntax.is_neg (Thm.concl theorem) then
+          case attempt (Conv.RAND_CONV (Conv.REWR_CONV length_zero))
+                       (Thm.concl theorem) of
+            SOME bridge => Thm.EQ_MP bridge theorem
+          | NONE => theorem
+        else theorem
       val premises = Susp.delay (fn () => List.concat (List.map
         (SmtSeqEquations.conjunctive_facts o Thm.ASSUME)
         (context @ antecedents)))
@@ -1230,9 +1243,26 @@ struct
       fun from prove facts target =
         Drule.LIST_MP facts (prove (boolSyntax.list_mk_imp
           (List.map Thm.concl facts, target)))
-      (* If a framed list is known to differ from the empty frame, the
-         concatenation prover can establish nonemptiness. Its checked length
-         fact can then be combined with any other numeric premises. *)
+      fun arithmetic facts target =
+        Lib.tryfind (with_fact target) facts
+        handle Feedback.HOL_ERR _ => from SmtArithProve.prove facts target
+      fun index_equality left right =
+        SmtResource.or_else (fn () => compare_fact left right) (fn () =>
+          case attempt reduceLib.ADD_CONV right of
+            SOME sum =>
+              let val value = boolSyntax.rhs (Thm.concl sum) in
+                case attempt (compare_fact left) value of
+                  SOME equal => Thm.TRANS equal (Thm.SYM sum)
+                | NONE => arithmetic_index left right
+              end
+          | NONE => arithmetic_index left right)
+      and arithmetic_index left right =
+        required "list indices differ"
+          (cache index_equalities (left, right) (fn (l, r) =>
+            arithmetic (Susp.force numeric) (boolSyntax.mk_eq (l, r))))
+      fun slice_congruence slice index_eq list_eq = Thm.MK_COMB
+        (Thm.AP_TERM (Term.rator (Term.rator slice)) index_eq, list_eq)
+      (* Use cancellation to obtain length > 0 from a framed disequality. *)
       fun nonzero list =
         let
           val empty = listSyntax.mk_nil
@@ -1240,44 +1270,146 @@ struct
           val nonempty = boolSyntax.mk_neg (boolSyntax.mk_eq (list, empty))
         in bound_fact (from SmtSeqEquations.cancel_prove
              (Susp.force premises) nonempty) end
-      fun split list nonzero_fact index =
+      fun split (list, index) =
         let
-          val rule = Drule.ISPECL [list, index] HolSmtTheory.smt_seq_drop_el
+          val rule = Library.law_specl split_law [list, index]
           val (bound, _) = boolSyntax.dest_imp (Thm.concl rule)
-          val facts = Susp.force numeric
-          val established = from SmtArithProve.prove facts bound
-            handle failure as Feedback.HOL_ERR _ =>
-              (case Susp.force nonzero_fact of
-                 NONE => raise failure
-               | SOME fact =>
-                   if List.exists (Term.aconv (Thm.concl fact) o Thm.concl)
-                        facts then raise failure
-                   else from SmtArithProve.prove (fact :: facts) bound)
-        in SOME (Thm.SYM (Thm.MP rule established)) end
-        handle Feedback.HOL_ERR _ => NONE
-      fun splits list =
-        let
-          val nonzero_fact = Susp.delay (fn () => Lib.total nonzero list)
-        in
-          List.mapPartial (split list nonzero_fact)
-            (HOLset.listItems (HOLset.fromList Term.compare
-              (Termtab.lookup_list (!elements) list)))
-        end
-      val facts = List.concat (List.map splits relevant)
-      val _ = not (List.null facts) orelse
-        raise ERR "indexed_split_prove" "no bounded list index"
-      val result = SmtResource.with_resource_step_time "Sequence"
-        "seq-simp" (fn () =>
+          val established =
+            Lib.tryfind (with_fact bound) (Susp.force premises)
+            handle Feedback.HOL_ERR _ =>
+              let val facts = Susp.force numeric in
+                arithmetic facts bound
+                handle failure as Feedback.HOL_ERR _ =>
+                  (case cache nonzero_facts list nonzero of
+                     NONE => raise failure
+                   | SOME fact => arithmetic (fact :: facts) bound)
+              end
+        in Thm.SYM (Thm.MP rule established) end
+      fun successor index (actual, expected) =
+        index_equality actual expected
+        handle Feedback.HOL_ERR _ =>
           let
-            val _ = SmtResource.check_nodes "seq-simp"
-              SmtResource.term_nodes_up_to
-              SmtResource.max_bitblast_term_nodes conclusion
-            val normal = split_normal_conv conclusion
-            val folded = List.map (Conv.CONV_RULE split_normal_conv) facts
-            val target = boolSyntax.rhs (Thm.concl normal)
-            val proof = simpLib.SIMP_PROVE boolSimps.bool_ss
-              (folded @ [listTheory.DROP_0, listTheory.TAKE_DROP]) target
-          in Thm.EQ_MP (Thm.SYM normal) proof end) ()
+            val facts = Susp.force numeric
+            fun integer () =
+              let
+                val i = intSyntax.dest_Num index
+                val j = intSyntax.dest_Num actual
+                val law = Library.law_specl num_successor [i]
+                val (guard, _) = boolSyntax.dest_imp (Thm.concl law)
+                val law = Thm.MP law (arithmetic facts guard)
+                val rhs = intSyntax.mk_plus (i, intSyntax.one_tm)
+                val equal = arithmetic facts (boolSyntax.mk_eq (j, rhs))
+              in Thm.TRANS (Thm.AP_TERM intSyntax.Num_tm equal) law end
+          in integer () end
+      fun fold term =
+        let
+          val (element, suffix) = listSyntax.dest_cons term
+          val (index, list) = listSyntax.dest_el element
+          val (actual, argument) = listSyntax.dest_drop suffix
+          val argument_eq = compare_fact argument list
+          val law = required "no bounded list index"
+            (cache splits (list, index) split)
+          val (_, next) = listSyntax.dest_cons (boolSyntax.lhs (Thm.concl law))
+          val (expected, _) = listSyntax.dest_drop next
+          val eq = required "suffix is not the successor"
+            (cache successors (actual, expected) (successor index))
+          val suffix_eq = slice_congruence suffix eq argument_eq
+        in Thm.TRANS (Thm.AP_TERM (Term.rator term) suffix_eq) law end
+      fun singleton tm =
+        let val (head, tail) = listSyntax.dest_cons tm
+        in if listSyntax.is_nil tail then SOME head else NONE end
+        handle Feedback.HOL_ERR _ => NONE
+      fun append term =
+        let
+          val (left, right) = listSyntax.dest_append term
+        in
+          case singleton left of
+            SOME _ => Conv.REWR_CONV HolSmtTheory.smt_seq_append_singleton term
+          | NONE =>
+              if listSyntax.is_take left andalso listSyntax.is_drop right then
+                let
+                  val (m, list) = listSyntax.dest_take left
+                  val (n, argument) = listSyntax.dest_drop right
+                  val tail = slice_congruence right (index_equality n m)
+                    (compare_fact argument list)
+                in Thm.TRANS (Thm.AP_TERM (Term.rator term) tail)
+                     (Library.law_specl take_drop [m, list]) end
+              else if listSyntax.is_append left andalso
+                      listSyntax.is_drop right then
+                let
+                  val (prefix, unit) = listSyntax.dest_append left
+                  val _ = Option.isSome (singleton unit)
+                    orelse raise Conv.UNCHANGED
+                in Library.law_specl assoc_append [prefix, unit, right] end
+              else if listSyntax.is_nil left then
+                Conv.REWR_CONV (Thm.CONJUNCT1 listTheory.APPEND) term
+              else if listSyntax.is_nil right then
+                Conv.REWR_CONV listTheory.APPEND_NIL term
+              else raise Conv.UNCHANGED
+        end
+      fun zero_slice prove_zero dest law term =
+        let
+          val (index, argument) = dest term
+          val eq = prove_zero index numSyntax.zero_tm
+          val lift = Thm.AP_THM
+            (Thm.AP_TERM (Term.rator (Term.rator term)) eq) argument
+        in Thm.TRANS lift
+             (Conv.REWR_CONV law (boolSyntax.rhs (Thm.concl lift))) end
+      val reduce_num = Conv.FIRST_CONV
+        (List.map Conv.REWR_CONV
+          [integerTheory.NUM_OF_INT, integerTheory.NUM_OF_NEG_INT])
+      fun rewrite_node prove_zero term =
+        if listSyntax.is_cons term then fold term
+        else if listSyntax.is_append term then append term
+        else if listSyntax.is_drop term then
+          zero_slice prove_zero listSyntax.dest_drop listTheory.DROP_0 term
+        else if listSyntax.is_take term then
+          zero_slice prove_zero listSyntax.dest_take listTheory.TAKE_0 term
+        else if numSyntax.is_suc term then
+          Conv.REWR_CONV arithmeticTheory.ADD1 term
+        else if numSyntax.is_plus term then reduceLib.ADD_CONV term
+        else if intSyntax.is_Num term then reduce_num term
+        else if boolSyntax.is_eq term then
+          let val (left, right) = boolSyntax.dest_eq term
+          in Drule.EQT_INTRO (compare_fact left right) end
+        else raise Conv.UNCHANGED
+      fun node prove_zero visit term =
+        case attempt (rewrite_node prove_zero) term of
+          NONE => NONE
+        | SOME theorem =>
+            (case visit (boolSyntax.rhs (Thm.concl theorem)) of
+               SOME further => SOME (Thm.TRANS theorem further)
+             | NONE => SOME theorem)
+      fun binder visit term =
+        let
+          val _ = SmtResource.term_children term
+          fun body tm = case visit tm of
+            SOME theorem => theorem
+          | NONE => raise Conv.UNCHANGED
+        in SOME (Conv.ABS_CONV body term) end
+        handle Conv.UNCHANGED => NONE
+      fun normalize prove_zero term =
+        case SmtReplayCanon.new_shared_rewriter_with_binders binder
+          SmtReplayTermBridge.exact_left {whole = fn _ => fn _ => NONE,
+                                         node = node prove_zero} term of
+          SOME conversion => conversion
+        | NONE => Thm.REFL term
+      fun finish normal =
+        let
+          val target = boolSyntax.rhs (Thm.concl normal)
+          val proof =
+            if Term.aconv target boolSyntax.T then boolTheory.TRUTH
+            else Drule.EQT_ELIM
+              (required "no split proof"
+                (SmtSharedSimp.normal_form split_bool_rules [] target))
+        in Thm.EQ_MP (Thm.SYM normal) proof end
+      (* Matching TAKE/DROP indices often close the goal immediately. Only
+         ask whether symbolic indices are zero if those folds leave a goal. *)
+      val normal = normalize compare_fact conclusion
+      val result = case attempt finish normal of
+          SOME proof => proof
+        | NONE => finish (Thm.TRANS normal
+            (normalize index_equality (boolSyntax.rhs (Thm.concl normal))))
     in
       theorem (List.foldr (Lib.uncurry Thm.DISCH) result antecedents)
     end
