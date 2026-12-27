@@ -741,7 +741,8 @@ local
     (* General regex-index consequences are derived from the asserted DAG.
        Share their checked specializations across all nodes in one proof. *)
     string_index_cache : SmtStringProve.contextual_index_cache,
-    z3_version : string
+    z3_version : string,
+    supplied_version : string
   }
 
   fun datatype_admit (state : state) = #admit (#datatype_services state)
@@ -773,7 +774,8 @@ local
       frontier_context = #frontier_context s,
       def_skeleton_context = #def_skeleton_context s,
       string_index_cache = #string_index_cache s,
-      z3_version = #z3_version s
+      z3_version = #z3_version s,
+      supplied_version = #supplied_version s
     }
 
   fun oriented_definition_parts var_set definition =
@@ -867,7 +869,8 @@ local
       frontier_context = #frontier_context s,
       def_skeleton_context = #def_skeleton_context s,
       string_index_cache = #string_index_cache s,
-      z3_version = #z3_version s
+      z3_version = #z3_version s,
+      supplied_version = #supplied_version s
     } end
 
   fun state_define (s : state) terms =
@@ -909,7 +912,8 @@ local
       frontier_context = #frontier_context s,
       def_skeleton_context = #def_skeleton_context s,
       string_index_cache = #string_index_cache s,
-      z3_version = #z3_version s
+      z3_version = #z3_version s,
+      supplied_version = #supplied_version s
     } end
 
   fun available_hypotheses (s : state) theorem =
@@ -10255,6 +10259,7 @@ local
         (List.length (#bit_decompositions state)),
       "translation_definitions=" ^ Int.toString
         (List.length (#translation_definitions state)),
+      "z3_version=" ^ #supplied_version state,
       "z3_dialect=" ^ #z3_version state
     ]
 
@@ -11344,7 +11349,8 @@ in
     def_skeleton_context = ref NONE,
     fp_context = new_fp_context (),
     string_index_cache = SmtStringProve.new_contextual_index_cache (),
-    z3_version = proof_version proof
+    z3_version = proof_version proof,
+    supplied_version = supplied_version proof
   }
 
   fun initial_replay_state_using services allowed definitions proof =

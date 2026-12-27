@@ -149,12 +149,24 @@ struct
   }
 
   datatype term_position = OrdinaryTerm | ProofRoot | LetRhs of string
-                         | Operand of string * int
+    | Operand of string * Term.term dict * term_position
+    | Wrapped of term_position * ((unit -> string) -> unit)
 
-  (* A transparent wrapper adds a closing parenthesis before the next
-     operand of the enclosing application. *)
-  fun under_wrapper (Operand (head, depth)) = Operand (head, depth + 1)
-    | under_wrapper position = position
+  (* Skip the remaining items and closing parenthesis of a list. *)
+  fun skip_list_tail get_token =
+    let
+      fun skip depth =
+        case get_token () of
+          ")" => if depth = 0 then () else skip (depth - 1)
+        | "(" => skip (depth + 1)
+        | _ => skip depth
+    in skip 0 end
+
+  fun under_wrapper skip (position as Operand _) = Wrapped (position, skip)
+    | under_wrapper skip (position as Wrapped _) = Wrapped (position, skip)
+    | under_wrapper _ position = position
+
+  fun skip_close next = ignore (next ())
 
   type parser_cfg = {
     mk_let_bindings: dicts * bindings -> Term.term dict,
@@ -1907,7 +1919,7 @@ local
       (fn (key, name, term) =>
         (key, (#mk_bound_var cfg) (name, Term.type_of term), term)) bindings
     val tmdict = (#mk_let_bindings cfg) ((tydict, tmdict), bindings)
-    val body = parse_term_at cfg (under_wrapper position) get_token
+    val body = parse_term_at cfg (under_wrapper skip_close position) get_token
       (tydict, tmdict)
     val _ = Library.expect_token ")" (get_token ())
   in
@@ -1998,7 +2010,7 @@ local
     val tmdict = if cpc_binders then tmdict else
       (#mk_let_bindings cfg) ((tydict, tmdict),
         List.map (fn (name, var) => (name, var, var)) vars)
-    val body = parse_term_at cfg (under_wrapper position) get_token
+    val body = parse_term_at cfg (under_wrapper skip_close position) get_token
       (tydict, tmdict)
     val _ = Library.expect_token ")" (get_token ())
     val term = mk_binder (List.map Lib.snd vars, body)
@@ -2007,26 +2019,11 @@ local
     term
   end
 
-  and parse_annotated_term cfg get_token (tydict, tmdict) : Term.term =
-  let
-    val term = parse_term_with_cfg cfg get_token (tydict, tmdict)
-    (* we ignore all attributes; since these can be S-expressions, we
-       need to count parentheses *)
-    fun parse_attributes n =
+  and parse_annotated_term cfg position get_token dicts =
     let
-      val token = get_token ()
-    in
-      if token = ")" then
-        if n = 0 then () else parse_attributes (n - 1)
-      else if token = "(" then
-        parse_attributes (n + 1)
-      else
-        parse_attributes n
-    end
-  in
-    parse_attributes 0;
-    term
-  end
+      val term = parse_term_at cfg (under_wrapper skip_list_tail position)
+        get_token dicts
+    in skip_list_tail get_token; term end
 
   (* Z3 proofs use the ArraysEx constant-array spelling
        [((as const (Array I E)) e)].  Unlike a benchmark command, proof
@@ -2151,7 +2148,7 @@ local
   let
     val (head, headfn) =
       parse_term_operator cfg position get_token (tydict, tmdict) token
-    val operand_position = Operand (head, 0)
+    val operand_position = Operand (head, tmdict, position)
     fun operands_before_sort 0 acc =
           let val first = get_token () in
             if first = ")" then List.rev acc
@@ -2248,7 +2245,7 @@ local
             parse_binder_term cfg position get_token (tydict, tmdict) "lambda"
               (fn (vars, body) => Term.list_mk_abs (vars, body))
           else if token = "!" then
-            parse_annotated_term cfg get_token (tydict, tmdict)
+            parse_annotated_term cfg position get_token (tydict, tmdict)
           else
             (case #parse_term_head cfg token get_token tydict of
                SOME tm => tm

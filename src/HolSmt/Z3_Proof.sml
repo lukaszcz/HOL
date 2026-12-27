@@ -278,10 +278,9 @@ struct
     List.find (fn (rule : proof_rule) => #replay_handler rule = handler)
       proof_rule_registry
 
-  (* The Z3 proof is a directed acyclic graph of inference steps.  A
-     unique integer ID is assigned to each inference step.  Note that
-     Z3 assigns no ID to the proof's root node, which derives the
-     final theorem "... |- F".  We will use ID 0 for the root node.
+  (* The Z3 proof is a directed acyclic graph of inference steps.
+     Each shared step has a unique internal ID. The root is ID 0
+     and derives the final theorem "... |- F".
 
      Additionally, Z3 also defines variables in proofs, which we keep
      keep track of in a set, so we can properly replay the proof. *)
@@ -332,6 +331,7 @@ struct
     vars : Term.term HOLset.set,
     bit_decompositions : bit_decomposition list,
     z3_version : string,
+    supplied_version : string,
     introductions : Term.term list Susp.susp
   }
 
@@ -339,40 +339,47 @@ struct
     | collect_introductions (node, found) =
         List.foldl collect_introductions found (proofterm_premises node)
 
-  fun mk_proof (steps, vars, bit_decompositions, z3_version) : proof = {
+  fun mk_proof (steps, vars, bit_decompositions, z3_version, supplied_version)
+      : proof = {
     steps = steps,
     vars = vars,
     bit_decompositions = bit_decompositions,
     z3_version = z3_version,
+    supplied_version = supplied_version,
     introductions = Susp.delay (fn () =>
       Redblackmap.foldl (fn (_, node, found) =>
         collect_introductions (node, found)) [] steps)
   }
 
-  fun empty_proof z3_version = mk_proof
-    (Redblackmap.mkDict Int.compare, Term.empty_tmset, [], z3_version)
+  fun empty_proof_with_dialect supplied_version dialect = mk_proof
+    (Redblackmap.mkDict Int.compare, Term.empty_tmset, [], dialect,
+     supplied_version)
+
+  fun empty_proof version = empty_proof_with_dialect version version
 
   fun proof_steps (proof : proof) = #steps proof
   fun proof_vars (proof : proof) = #vars proof
   fun proof_bit_decompositions (proof : proof) = #bit_decompositions proof
   fun proof_version (proof : proof) = #z3_version proof
+  fun supplied_version (proof : proof) = #supplied_version proof
   fun proof_introductions (proof : proof) =
     List.rev (Susp.force (#introductions proof))
 
   (* Replacing the step map can add or remove any source inference. *)
   fun update_proof_steps (proof : proof) steps =
-    mk_proof (steps, #vars proof, [], #z3_version proof)
+    mk_proof
+      (steps, #vars proof, [], #z3_version proof, #supplied_version proof)
 
   fun put_steps (proof : proof) steps introductions : proof = {
     steps = steps,
     vars = #vars proof,
     bit_decompositions = #bit_decompositions proof,
     z3_version = #z3_version proof,
+    supplied_version = #supplied_version proof,
     introductions = introductions
   }
 
-  (* Parsed IDs normally extend the map. Any replacement needs an index
-     derived from the new map, even if a different spelling reused an ID. *)
+  (* A replacement needs an index derived from the new map. *)
   fun append_proof_step (proof : proof) (id, node) =
     let
       val old_steps = #steps proof
@@ -400,6 +407,7 @@ struct
     vars = vars,
     bit_decompositions = #bit_decompositions proof,
     z3_version = #z3_version proof,
+    supplied_version = #supplied_version proof,
     introductions = #introductions proof
   }
 
@@ -408,6 +416,7 @@ struct
     vars = #vars proof,
     bit_decompositions = bit_decompositions,
     z3_version = #z3_version proof,
+    supplied_version = #supplied_version proof,
     introductions = #introductions proof
   }
 
