@@ -10678,7 +10678,17 @@ end
         val atoms = ref (Redblackmap.mkDict atom_order)
         val nodes = ref (Redblackmap.mkDict
           (Lib.pair_compare (Int.compare, Int.compare)))
-        val seen = SmtReplayCanon.new_pointer_table ()
+        (* Singleton assumption matching can receive a shared spine.
+           Ordinary set rewriting uses reconstruction for application trees. *)
+        val memo_visit =
+          if share_abstractions then
+            SmtPointerTable.memo (SmtReplayCanon.new_pointer_table ())
+          else fn _ => fn compute => compute ()
+        val defer_transport =
+          if share_abstractions then
+            fn derive => let val result = Susp.delay derive
+                         in fn () => Susp.force result end
+          else Lib.I
         val next = ref 0
         fun fresh tm =
           let val id = !next in next := id + 1; (id, tm) end
@@ -10689,8 +10699,8 @@ end
               let val entry = fresh (make ())
               in table := Redblackmap.insert (!table, key, entry); entry end
         fun equality tm NONE = Thm.REFL tm
-          | equality _ (SOME derive) = Susp.force derive
-        fun visit tm = SmtPointerTable.memo seen tm (fn () =>
+          | equality _ (SOME derive) = derive ()
+        fun visit tm = memo_visit tm (fn () =>
           if Term.is_comb tm then
             let
               val (operator, argument) = Term.dest_comb tm
@@ -10706,19 +10716,19 @@ end
                 in Thm.TRANS (anchor_preprocessing tm theorem)
                      (Thm.REFL representative) end
             in (entry, if Portable.pointer_eq (tm, representative)
-                       then NONE else SOME (Susp.delay transport)) end
+                       then NONE else SOME (defer_transport transport)) end
           else if Term.is_abs tm andalso not share_abstractions
           then (fresh tm, NONE)
           else
             let val entry as (_, representative) = intern atoms tm (fn () => tm)
             in (entry, if Portable.pointer_eq (tm, representative) then NONE
-                       else SOME (Susp.delay
+                       else SOME (defer_transport
                          (fn () => Thm.ALPHA tm representative))) end)
         val ((_, representative), derive) = visit body
         fun restore theorem =
           case derive of
             NONE => theorem
-          | SOME equality => Thm.TRANS (Susp.force equality) theorem
+          | SOME equality => Thm.TRANS (equality ()) theorem
       in (representative, restore) end
 
     fun reshare options rewrite tm =
