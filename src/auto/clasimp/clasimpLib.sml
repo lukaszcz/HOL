@@ -5443,6 +5443,12 @@ fun discharge_from context condition =
                      else NONE)
                   context
 
+(* Types supplied by a redex are fixed. A type left open by the rule
+   must be named by the context or disappear in the resulting rewrite. *)
+fun open_witness_types (rule : witnessed_rule) term =
+  if null (#open_types rule) then []
+  else Lib.set_diff (#open_types rule) (Term.type_vars_in_term term)
+
 (* The conditions' conjuncts name the open variables one by one from the
    context, each named conjunct being discharged at once, so that a
    wrong name is dropped as soon as it shows.  A conjunct the context
@@ -5471,11 +5477,7 @@ fun witnessed_rewrite (rule : witnessed_rule) prover context term =
       HOLset.difference (Term.FVL [conjunct] Term.empty_tmset,
                          HOLset.fromList Term.compare variables)
     fun specialise (subst, tysubst) = Thm.INST subst o Thm.INST_TYPE tysubst
-    (* A name may have a type that the rule's left-hand side leaves open,
-       but the types in [term] are the goal's. *)
-    val open_types =
-      if null (#open_types rule) then []
-      else Lib.set_diff (#open_types rule) (Term.type_vars_in_term term)
+    val open_types = open_witness_types rule term
     fun matching variables pattern =
       Term.match_terml
         (Lib.set_diff (Term.type_vars_in_term pattern) open_types)
@@ -5755,11 +5757,16 @@ val no_witnessed_rule = ERR "witnessed_reducer" "no rule"
    [INL (abs (rep a))].  Such an instance counts as the left-hand side
    itself where the rule grows without end (see [grows_for_ever]).  The
    variables in [unnamed] may stand for anything, so the result must not
-   have them. *)
+   have them. Erasing a variable need not erase its fresh type. *)
 fun settled counters may_be_ended simplify (rule : witnessed_rule)
       (theorem, unnamed) =
   let
     val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
+    val open_types = open_witness_types rule left
+    fun unresolved rhs =
+      free_in_any unnamed rhs orelse
+      not (null open_types) andalso
+      List.exists (fn ty => Lib.mem ty open_types) (Term.type_vars_in_term rhs)
     fun trial hold =
       let
         val result =
@@ -5775,7 +5782,7 @@ fun settled counters may_be_ended simplify (rule : witnessed_rule)
               | SOME larger =>
                   grows_for_ever may_be_ended (#regrowth rule) (left, larger))
         then raise ERR "settled" "the rewrite is undone"
-        else if free_in_any unnamed rhs then NONE
+        else if unresolved rhs then NONE
         else SOME result
       end
     fun unnamed_error () = raise ERR "settled" "a variable has no name"

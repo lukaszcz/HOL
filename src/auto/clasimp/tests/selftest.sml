@@ -2161,6 +2161,8 @@ local
   val pair_def = new_definition
     ("witness_pair_def", ``witness_pair (x:'a) (y:'a) (n:num) = 0n``)
   val _ = new_definition ("witness_item_def", ``witness_item (x:'a) = T``)
+  val box_def = new_definition
+    ("witness_box_def", ``witness_box (x:'a) (n:num) = 0n``)
   val rule = Tactical.prove
     (``!n (x:'a) y. witness_item x /\ (n = 0 ==> witness_item y) ==>
         witnessed_g n = witness_pair x y n``,
@@ -2197,6 +2199,34 @@ val _ =
                         [mono, BoundedRewrites.Ntimes erase n]
        in
          leaves [left] (simp 1) goal andalso valid_closes (simp 2) goal
+       end)
+
+val _ =
+  check
+    ("erasure may keep a context type but not a fresh witness type",
+     fn () =>
+       let
+         fun law tm = Tactical.prove (tm, Rewrite.REWRITE_TAC
+           [witnessed_g_def, witnessed_f_def, pair_def, box_def])
+         val hidden = law
+           ``!n x. (n = 0 ==> witness_item x) ==>
+                   witnessed_g n = witness_pair x x n``
+         val project = law
+           ``!n (x:'a) y. witness_pair x y n = witness_box (NONE:'a option) n``
+         val erase = law ``!x n. witness_box x n = witnessed_f {n}``
+         val once = BoundedRewrites.Once
+         val simp = clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+         val target = ``(U:num -> bool) (witnessed_g 3)``
+         val goal = ([], target)
+         val given = [``witness_item (z:'a)``]
+         val typed = ``(U:num -> bool) (witness_box (NONE:'a option) 3)``
+       in
+         leaves [goal] (simp [hidden, project]) goal andalso
+         leaves [goal] (simp [hidden, once project]) goal andalso
+         leaves [(given, typed)] (simp [rule, once project])
+           (given, target) andalso
+         valid_closes (simp [hidden, project, once erase])
+           ([``(U:num -> bool) (witnessed_f {3})``], target)
        end)
 end
 
