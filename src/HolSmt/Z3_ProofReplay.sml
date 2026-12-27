@@ -705,7 +705,7 @@ local
     fresh_data : Z3_FreshDefinitions.proof_data,
     (* Checked packed witnesses, indexed by the proof-local word. *)
     packed_words :
-      (Term.term, Term.term * Thm.thm Susp.susp) Redblackmap.dict,
+      (Term.term, SmtFpProve.packed_witness) Redblackmap.dict,
     (* Fresh names that [Z3_FreshDefinitions] has defined. *)
     fresh_bits : Term.term HOLset.set,
     proposed_bits : proposed_bits ref,
@@ -799,8 +799,9 @@ local
         case SmtFpProve.dest_packed_definition definition of
           SOME (source, word) =>
             (Redblackmap.insert (index, word,
-               (source, Susp.delay (fn () =>
-                 SmtFpProve.packed_fields definition))),
+               {source=source, word=word, definition=definition,
+                fields=Susp.delay (fn () =>
+                  SmtFpProve.packed_fields definition)}),
              HOLset.add (bits, word))
         | NONE => (index, bits)
       val (packed_words, fresh_bits) =
@@ -6130,8 +6131,8 @@ local
         has_fresh_bit state (SmtReplayImport.free_variables_dag target))
       pre_bblast (#translation_definitions state)
 
-  (* Apply a stated bit-list identity after checking its source is either
-     an ordinary word or a word with an established packed witness. *)
+  (* Check the listed bits of the word as it stands. A proof-local source
+     stays flexible for a later definition of the whole word. *)
   fun define_stated_bits
       (link : Z3_FreshDefinitions.link, state : state) =
     let
@@ -6142,12 +6143,8 @@ local
         not (available definition) andalso
         not (HOLset.member (#definition_hyps state, definition))
       val new = List.filter available definitions
-      val source = #source link
-      val known_source =
-        not (HOLset.member (#var_set state, source)) orelse
-        Option.isSome (Redblackmap.peek (#packed_words state, source))
     in
-      if #kind link <> Fresh.ListedBits orelse not known_source orelse
+      if #kind link <> Fresh.ListedBits orelse
          List.null new orelse List.exists conflicts definitions then state
       else
         let
@@ -6163,13 +6160,13 @@ local
     end
 
   fun packed_field (state : state) word =
-    Susp.force (Lib.snd (Redblackmap.find (#packed_words state, word)))
+    Susp.force (#fields (Redblackmap.find (#packed_words state, word)))
 
   fun packed_facts (state : state) =
-    List.mapPartial (fn (word, (_, fact)) =>
+    List.mapPartial (fn (word, witness) =>
       case Redblackmap.peek (#definitions_by_lhs state, word) of
         SOME definitions =>
-          if HOLset.numItems definitions = 1 then SOME (Susp.force fact)
+          if HOLset.numItems definitions = 1 then SOME witness
           else NONE
       | NONE => NONE) (Redblackmap.listItems (#packed_words state))
 
@@ -6211,20 +6208,19 @@ local
                     (SmtWordGraph.prove_in (#word_context state'))
                     (packed_facts state') (boolSyntax.rhs (Thm.concl convert))
                 in Thm.EQ_MP (Thm.SYM convert) theorem end
-          val state' = List.foldl
-            (fn (definition, state') =>
-              List.foldl define_stated_bits state'
-                (Fresh.listed_for (#fresh_data state')
-                  (boolSyntax.lhs definition)))
-            state' packs
         in SOME (finish state' (witnessed theorem definitions)) end
         handle Feedback.HOL_ERR _ => NONE
              | HolSatLib.SAT_cex _ => NONE
              | HolSatLib.SAT_satisfiable _ => NONE
       val proposals = Susp.delay (fn () =>
         let
-          val linked = Redblackmap.foldl (fn (_, (source, _), sources) =>
-            HOLset.add (sources, source)) Term.empty_tmset (#packed_words state)
+          fun add (_, witness : SmtFpProve.packed_witness, variables) =
+            let val source = #source witness in
+              if Term.is_var source then HOLset.add (variables, source)
+              else variables
+            end
+          val linked = Redblackmap.foldl add Term.empty_tmset
+            (#packed_words state)
         in
           Fresh.packed_candidates {declared= #var_set state,
             flexible= #flexible_vars state, linked=linked} target
@@ -6247,7 +6243,7 @@ local
               | SmtResource.Unlimited => result (attempt ())
             end
         in
-          case seq.cases (Susp.force proposals) of
+          case seq.cases (#candidates (Susp.force proposals)) of
             NONE => NONE
           | SOME (only, rest) =>
               case seq.cases rest of
@@ -6261,15 +6257,12 @@ local
         val theorem = SmtWordProve.word_decider_attempt "fp_rewrite"
           (prove state) target
       in
-        case seq.cases (Susp.force proposals) of
-          SOME (definitions, rest) =>
-            (case seq.cases rest of
-               NONE =>
-                 (case check (definitions, SOME theorem) of
-                    NONE => finish state theorem
-                  | SOME result => result)
-             | SOME _ => finish state theorem)
-        | NONE => finish state theorem
+        case #forced (Susp.force proposals) () of
+          [] => finish state theorem
+        | definitions =>
+            case check (definitions, SOME theorem) of
+              NONE => finish state theorem
+            | SOME result => result
       end
       handle error as Feedback.HOL_ERR _ =>
         case try_candidates () of
@@ -7712,6 +7705,26 @@ local
     end
     handle Feedback.HOL_ERR _ =>
 
+    (* Prove a listed word or projection from its checked bits before
+       unification can give the source a definition in terms of itself. *)
+    let
+      val free_vars = variables ()
+      val _ = has_fresh_bit state free_vars orelse
+        raise ERR "z3_rewrite" "no checked fresh bit in rewrite"
+      val thm = SmtResource.or_else
+        (fn () =>
+          rewrite_profile "floating-point/bit-vectors"
+            "rewrite(15)(packed-bits)"
+            (bit_definition_prove state (definitions_of state free_vars)) t)
+        (fn () =>
+          rewrite_profile "bit-vectors" "rewrite(15a)(conditional-BBLAST)"
+            bounded_conditional_word_prove t)
+    in
+      (state_cache_thm state thm, thm)
+    end
+
+    handle Feedback.HOL_ERR _ =>
+
     (* Resolve proof-local names before arithmetic.  These rewrites are not
        arithmetic tautologies until the fresh Z3 variable is recorded as a
        definition, and nonlinear fallback can otherwise spend a long time on
@@ -7773,25 +7786,6 @@ local
           (deferred_unification := SOME (thm, new_definitions);
            raise ORDINARY_DEFINITION_UNIFICATION_DECLINE)
       end)
-
-    handle Feedback.HOL_ERR _ =>
-
-    (* Relate the checked word and Boolean representations. *)
-    let
-      val free_vars = variables ()
-      val _ = has_fresh_bit state free_vars orelse
-        raise ERR "z3_rewrite" "no checked fresh bit in rewrite"
-      val thm = SmtResource.or_else
-        (fn () =>
-          rewrite_profile "floating-point/bit-vectors"
-            "rewrite(15)(packed-bits)"
-            (bit_definition_prove state (definitions_of state free_vars)) t)
-        (fn () =>
-          rewrite_profile "bit-vectors" "rewrite(15a)(conditional-BBLAST)"
-            bounded_conditional_word_prove t)
-    in
-      (state_cache_thm state thm, thm)
-    end
 
     handle Feedback.HOL_ERR _ =>
 
@@ -10864,7 +10858,8 @@ in
                     let
                       val state' = state_define state [definition]
                       val fact = packed_field state' word
-                      val theorem = SmtFpProve.packed_link_prove [fact] equation
+                      val theorem =
+                        SmtFpProve.packed_link_prove [fact] equation
                     in state_cache_thm state' theorem end
                     handle Feedback.HOL_ERR _ => state
                 end

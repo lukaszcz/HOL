@@ -154,10 +154,11 @@ struct
         | NONE => NONE
 
   (* The link that a rewrite to [equation] states, in either orientation. *)
-  fun link vars equation =
+  fun link vars has_bit_names equation =
     let
       fun inspect (source, encoding) =
-        case bit_definitions vars (source, encoding) of
+        case if has_bit_names then bit_definitions vars (source, encoding)
+             else NONE of
           SOME (definitions as _ :: _) =>
             SOME {kind=ListedBits, source=source, equation=equation,
                   definitions=List.map Lib.snd definitions}
@@ -200,37 +201,32 @@ struct
   type rewrite = {target : Term.term,
                   variables : Term.term HOLset.set Susp.susp}
   type proof_data = {rewrites : rewrite list Susp.susp,
-                     stated : link list Susp.susp,
-                     listed : (Term.term, link list) Redblackmap.dict Susp.susp}
+                     stated : link list Susp.susp}
 
   fun prepare proof =
     let
+      val vars = Z3_Proof.proof_vars proof
       val rewrites = Susp.delay (fn () =>
         List.map (fn target =>
           {target=target, variables=Susp.delay (fn () =>
             SmtReplayImport.free_variables_dag target)})
           (collect_rewrites proof))
       val stated = Susp.delay (fn () =>
-        List.mapPartial (link (Z3_Proof.proof_vars proof) o #target)
-          (Susp.force rewrites))
-      fun index (link as {kind, source, ...} : link, found) =
-        if kind = ListedBits andalso Term.is_var source then
-          Redblackmap.insert (found, source,
-            link :: Option.getOpt (Redblackmap.peek (found, source), []))
-        else found
-      val listed = Susp.delay (fn () =>
-        List.foldl index (Redblackmap.mkDict Term.compare)
-          (Susp.force stated))
+        let
+          val word1 = wordsSyntax.mk_int_word_type 1
+          val has_bit_names = Option.isSome (HOLset.find (fn name =>
+            let val ty = Term.type_of name
+            in ty = Type.bool orelse ty = word1 end) vars)
+        in
+          List.mapPartial (link vars has_bit_names o #target)
+            (Susp.force rewrites)
+        end)
     in
-      {rewrites=rewrites, stated=stated, listed=listed}
+      {rewrites=rewrites, stated=stated}
     end
 
   fun rewrites (data : proof_data) = Susp.force (#rewrites data)
   fun stated (data : proof_data) = Susp.force (#stated data)
-
-  fun listed_for (data : proof_data) source =
-    List.rev (Option.getOpt
-      (Redblackmap.peek (Susp.force (#listed data), source), []))
 
   val is_word = wordsSyntax.is_word_type o Term.type_of
 
@@ -324,21 +320,23 @@ struct
 
   val numbered = Option.isSome o number
 
+  type packed_choice = {source : Term.term option, definition : Term.term}
+
+  (* Each FP source can own one newly proposed word. A free word may be
+     unrelated to the lowering. Zero-sign choices are not input owners. *)
   fun packed_candidates {declared, flexible, linked} target =
     let
       val (left, right) = boolSyntax.dest_eq target
       val order = SmtSkeletonProve.new_semantic_order ()
-      fun free term = HOLset.listItems (SmtReplayImport.free_variables_dag term)
-      fun direction (fp, circuit) =
+      fun free term = Susp.delay (fn () =>
+        HOLset.listItems (SmtReplayImport.free_variables_dag term))
+      val left_free = free left
+      val right_free = free right
+      fun choices (fp, fp_free, circuit, circuit_free) =
         let
-          val inputs = List.mapPartial (fn variable =>
-            if HOLset.member (declared, variable) orelse
-               HOLset.member (linked, variable) then NONE
-            else Option.map (fn width => (width, variable))
-              (float_width variable)) (free fp)
           val words = List.filter (fn variable =>
             is_word variable andalso HOLset.member (flexible, variable))
-            (free circuit)
+            (Susp.force circuit_free)
           val words = by_occurrence order words [circuit]
           val signs = ref (HOLset.empty order)
           fun collect term =
@@ -368,37 +366,77 @@ struct
                 | _ => ()
               end
             else ()
-          fun options word =
-            let val width = wordsSyntax.size_of word in
-              if width = Arbnum.one then
-                List.map (fn sign => boolSyntax.mk_eq (word, sign))
-                  (HOLset.listItems (!signs))
-              else
-                List.mapPartial (fn (size, fp) =>
-                  if size = width then
-                    SOME (SmtFpProve.packed_definition fp word)
-                  else NONE) inputs
-            end
-          fun join [] = seq.result []
-            | join (choices :: rest) =
-                seq.bind (seq.fromList choices) (fn choice =>
-                  seq.map (fn tail => choice :: tail) (join rest))
+          fun add_input (variable, index) =
+            if HOLset.member (declared, variable) orelse
+               HOLset.member (linked, variable) then index
+            else
+              case float_width variable of
+                NONE => index
+              | SOME width => Redblackmap.insert (index, width,
+                  variable :: Option.getOpt
+                    (Redblackmap.peek (index, width), []))
         in
-          if List.null words then seq.empty
+          if List.null words then []
           else
-            (if List.exists
-                 (fn word => Term.type_of word = wordsSyntax.mk_int_word_type 1)
-                 words then SmtResource.app_dag collect fp else ();
-             case List.filter (not o List.null) (List.map options words) of
-               [] => seq.empty
-             | choices => join choices)
+            let
+              val inputs = List.foldr add_input
+                (Redblackmap.mkDict Arbnum.compare) (Susp.force fp_free)
+              val () = if List.exists (fn word =>
+                Term.type_of word = wordsSyntax.mk_int_word_type 1) words
+                then SmtResource.app_dag collect fp else ()
+              fun options word =
+                let val width = wordsSyntax.size_of word in
+                  if width = Arbnum.one then
+                    List.map (fn sign => {source=NONE,
+                      definition=boolSyntax.mk_eq (word, sign)})
+                      (HOLset.listItems (!signs))
+                  else
+                    List.map (fn fp => {source=SOME fp,
+                      definition=SmtFpProve.packed_definition fp word})
+                      (Option.getOpt (Redblackmap.peek (inputs, width), []))
+                end
+            in List.filter (not o List.null) (List.map options words) end
         end
-        handle Feedback.HOL_ERR _ => seq.empty
+        handle Feedback.HOL_ERR _ => []
+      val forward = Susp.delay (fn () =>
+        choices (left, left_free, right, right_free))
+      val backward = Susp.delay (fn () =>
+        choices (right, right_free, left, left_free))
+      fun admit used NONE = SOME used
+        | admit used (SOME source) =
+            if HOLset.member (used, source) then NONE
+            else SOME (HOLset.add (used, source))
+      fun search used have [] = if have then seq.result [] else seq.empty
+        | search used have (options :: rest) =
+            let
+              fun take ({source, definition} : packed_choice) =
+                case admit used source of
+                  NONE => seq.empty
+                | SOME used =>
+                    seq.map (fn tail => definition :: tail)
+                      (search used true rest)
+            in
+              seq.append (seq.bind (seq.fromList options) take)
+                (seq.delay (fn () => search used have rest))
+            end
+      fun options direction = seq.delay (fn () =>
+        search Term.empty_tmset false (Susp.force direction))
+      fun unique _ [] definitions = List.rev definitions
+        | unique used ([{source, definition} : packed_choice] :: rest)
+            definitions =
+            (case admit used source of
+               NONE => []
+             | SOME used => unique used rest (definition :: definitions))
+        | unique _ _ _ = []
+      fun forced () =
+        case (Susp.force forward, Susp.force backward) of
+          ([], backward) => unique Term.empty_tmset backward []
+        | (forward, []) => unique Term.empty_tmset forward []
+        | _ => []
     in
-      seq.append (seq.delay (fn () => direction (left, right)))
-        (seq.delay (fn () => direction (right, left)))
+      {forced=forced,
+       candidates=seq.append (options forward) (options backward)}
     end
-    handle Feedback.HOL_ERR _ => seq.empty
 
   (* Z3 writes the digit 0 after the number that it counts with. *)
   fun positions variables =

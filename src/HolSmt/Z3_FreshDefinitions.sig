@@ -23,10 +23,10 @@ sig
   val prepare : Z3_Proof.proof -> proof_data
   val rewrites : proof_data -> rewrite list
   val stated : proof_data -> link list
-  val listed_for : proof_data -> Term.term -> link list
   val packed_candidates : {declared : Term.term HOLset.set,
     flexible : Term.term HOLset.set, linked : Term.term HOLset.set} ->
-    Term.term -> Term.term list seq.seq
+    Term.term -> {forced : unit -> Term.term list,
+                  candidates : Term.term list seq.seq}
   val numbered : Term.term -> bool
 
   type owner = {id : int, word : Term.term, width : IntInf.int}

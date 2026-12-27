@@ -182,7 +182,8 @@ struct
     let
       val (word, packed) = boolSyntax.dest_eq definition
     in
-      if Term.is_comb packed andalso Term.same_const (Term.rator packed) pack_bv
+      if Term.is_comb packed andalso
+         Term.same_const (Term.rator packed) pack_bv
       then SOME (Term.rand packed, word)
       else NONE
     end
@@ -221,6 +222,80 @@ struct
     in
       Thm.INST [{redex=fp, residue=source}, {redex=bv, residue=word}] unpacked
     end
+
+  type packed_witness = {source : Term.term, word : Term.term,
+                         definition : Term.term, fields : Thm.thm Susp.susp}
+
+  fun witness_fields (witnesses : packed_witness list) =
+    List.map (Susp.force o #fields) witnesses
+
+  (* Two packed words of the same source have the same canonical payload.
+     Compose the active definitions with checked, sharing-aware transport
+     in case the packed source occurrences were allocated independently. *)
+  fun packed_alias definition representative =
+    let
+      val other = Thm.ASSUME definition
+      val canonical = Thm.SYM (Thm.ASSUME representative)
+      val canonical =
+        SmtSkeletonProve.nodewise_exact_left (boolSyntax.rhs definition)
+          canonical
+    in
+      Thm.TRANS other canonical
+    end
+
+  fun rewrite_packed [] target = Thm.REFL target
+    | rewrite_packed (witnesses : packed_witness list) target =
+    let
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun group (witness, groups) =
+        let val source = #source witness in
+          Redblackmap.insert (groups, source,
+            witness :: Option.getOpt (Redblackmap.peek (groups, source), []))
+        end
+      val groups = List.foldl group (Redblackmap.mkDict order) witnesses
+      val occurrences = Susp.delay (fn () =>
+        let
+          val words = HOLset.addList (Term.empty_tmset,
+            List.map #word witnesses)
+          val positions = ref (Redblackmap.mkDict Term.compare)
+          fun record tm =
+            if Term.is_var tm andalso HOLset.member (words, tm)
+               andalso not (Option.isSome (Redblackmap.peek (!positions, tm)))
+            then positions := Redblackmap.insert
+              (!positions, tm, Redblackmap.numItems (!positions))
+            else ()
+          val () = SmtResource.app_dag record target
+        in !positions end)
+      fun index (source, group, rules) =
+        let
+          val (canonical, others) =
+            case group of
+              [only] => (only, [])
+            | _ =>
+                let
+                  val positions = Susp.force occurrences
+                  val present = List.mapPartial (fn witness =>
+                    Option.map (fn n => (n, witness))
+                      (Redblackmap.peek (positions, #word witness))) group
+                in
+                  case Listsort.sort
+                    (fn ((a, _), (b, _)) => Int.compare (a, b)) present of
+                    [] => (List.hd group, [])
+                  | (_, first) :: rest => (first, List.map #2 rest)
+                end
+          fun alias (witness, rules) =
+            Redblackmap.insert (rules, #word witness, Susp.delay (fn () =>
+              packed_alias (#definition witness) (#definition canonical)))
+        in
+          List.foldl alias
+            (Redblackmap.insert (rules, source, #fields canonical)) others
+        end
+      val rules = Redblackmap.foldl index (Redblackmap.mkDict order) groups
+      fun rewrite tm =
+        case Redblackmap.peek (rules, tm) of
+          SOME fact => Susp.force fact
+        | NONE => raise Conv.UNCHANGED
+    in SmtReplayCanon.dag_orientation_conv rewrite target end
 
   (* Both encodings of the unpacked IEEE word have the same three fields.
      Instantiate onto a variable and normalize only its fixed-depth spine. *)
@@ -421,7 +496,14 @@ struct
     val normalized =
       Library.checked_definition_rewrite_conv definition_thms t
     val residue = boolSyntax.rhs (Thm.concl normalized)
-    val residue_thm = word_circuit_prove_with word_prover residue
+    val residue_thm =
+      if not (use_word_graph residue) andalso
+         SmtResource.exists_dag bitstringSyntax.is_v2w residue
+      then SmtResource.or_else
+        (fn () => SmtWordProve.word_decider_attempt
+          "definition_bitblast_prove" word_prover residue)
+        (fn () => tier2_bv_prove residue)
+      else word_circuit_prove_with word_prover residue
   in
     Thm.EQ_MP (Thm.SYM normalized) residue_thm
   end
@@ -440,13 +522,17 @@ struct
            SmtResource.dag_nodes_up_to SmtResource.max_bv_replay_term_nodes t;
          definition_bitblast_uncapped_with word_prover definitions t)) t
 
-  fun tier2_bitblast_uncapped facts t =
+  fun tier2_bitblast_uncapped packed =
   let
-    val normalized =
+    val tm = boolSyntax.rhs (Thm.concl packed)
+    val simplified =
       simpLib.SIMP_CONV (bossLib.srw_ss())
-        (facts @ smtfloatTheory.smtfp_from_ieee_bv_fields ::
-           wordsTheory.word_extract_w2w :: tier2_rewrites) t
-      handle Conv.UNCHANGED => Thm.REFL t
+        (smtfloatTheory.smtfp_from_ieee_bv_fields ::
+           wordsTheory.word_extract_w2w :: tier2_rewrites) tm
+      handle Conv.UNCHANGED => Thm.REFL tm
+    val normalized =
+      if Portable.pointer_eq (boolSyntax.lhs (Thm.concl packed), tm)
+      then simplified else Thm.TRANS packed simplified
     val residue = boolSyntax.rhs (Thm.concl normalized)
     val () = SmtResource.check_nodes tier2_case_id
       SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes residue
@@ -462,7 +548,7 @@ struct
     Thm.EQ_MP (Thm.SYM normalized) residue_thm
   end
 
-  fun tier2_bitblast_attempt time decompositions t =
+  fun tier2_bitblast_attempt time packed t =
     if not (is_tier2_atom_conversion t) then
       raise ERR "tier2_bitblast_prove" "not a Tier-2 atom conversion"
     else
@@ -470,7 +556,7 @@ struct
         (fn t =>
           (SmtResource.check_nodes tier2_case_id SmtResource.term_nodes_up_to
              SmtResource.max_bitblast_term_nodes t;
-           tier2_bitblast_uncapped decompositions t)) t
+           tier2_bitblast_uncapped (Susp.force packed))) t
 
   (* The error of the FP prover when it has lowered the whole target to
      words and the word step declines them.  A caller has no need to lower
@@ -480,18 +566,8 @@ struct
   fun declined_after_lowering detail =
     Feedback.top_function_of detail = lowered_id
 
-  fun tier2_retained_prove word_prover declined facts target =
+  fun tier2_retained_prove word_prover declined packed =
     let
-      val order = SmtSkeletonProve.new_semantic_order ()
-      val indexed = List.foldl (fn (theorem, index) =>
-        Redblackmap.insert (index, boolSyntax.lhs (Thm.concl theorem), theorem))
-        (Redblackmap.mkDict order) facts
-      val packed = if null facts then Thm.REFL target else
-        SmtReplayCanon.dag_orientation_conv
-          (fn tm =>
-            case Redblackmap.peek (indexed, tm) of
-              SOME theorem => theorem
-            | NONE => raise Conv.UNCHANGED) target
       (* The FP atom classifier only admits unary and binary applications.
          Inspect that fixed spine before asking for the registered head. *)
       fun candidate head =
@@ -1046,10 +1122,11 @@ struct
       fun later () =
         let
           val retry_tier2 = ref false
+          val packed = Susp.delay (fn () => rewrite_packed (packed_facts ()) t)
           fun budgeted target =
             (case tier2_bitblast_attempt
                 (SmtResource.try_resource_step_time "FloatingPoint")
-                (packed_facts ()) target of
+                packed target of
                SOME proof => proof
              | NONE =>
                  (retry_tier2 := true;
@@ -1070,8 +1147,8 @@ struct
             if !retry_tier2 then
               next_named_rung "tier2-retained"
                 (profile "fp(5a)(tier2-retained)"
-                  (tier2_retained_prove word_prover declined
-                     (packed_facts ())))
+                  (fn _ => tier2_retained_prove word_prover declined
+                     (Susp.force packed)))
                 t unsupported_fallback
             else unsupported_fallback ()
         in
@@ -1098,7 +1175,8 @@ struct
         (profile "fp(2)(ground-eval)" ground_eval_prove) t (fn () =>
       next_named_rung "packed-definition"
         (profile "fp(3)(packed-definition)"
-          (fn tm => packed_link_prove (packed_facts ()) tm)) t (fn () =>
+          (fn tm => packed_link_prove (witness_fields (packed_facts ())) tm))
+        t (fn () =>
       next_named_rung "to-real-arith"
         (* E1(b): the supplied arithmetic procedure is general for selected
            fp.to_real residues and fails loudly outside that family. *)
@@ -1109,10 +1187,11 @@ struct
   (* A change of witnesses affects field lowering and the word obligation.
      The preceding value and arithmetic rungs already saw the source. *)
   fun fp_prove_with_packed_witnesses word_prover facts t =
-    packed_link_prove facts t
+    packed_link_prove (witness_fields facts) t
     handle Feedback.HOL_ERR _ =>
       SmtResource.with_resource_step_time "FloatingPoint" "packed-witness"
-        (tier2_retained_prove word_prover (ref false) facts) t
+        (fn target => tier2_retained_prove word_prover (ref false)
+          (rewrite_packed facts target)) t
 
   fun fp_prove_with_word_prover word_prover arith_prove packed_facts =
     fp_prove_with_context_mode word_prover
