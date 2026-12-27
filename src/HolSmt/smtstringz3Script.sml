@@ -1335,7 +1335,7 @@ Definition seq_witness_rest_def:
 End
 
 Theorem seq_witness_suffix_split:
-  (s : 'a list) <<= t ==> (t = s ++ seq_witness_suffix s t)
+  !s t : 'a list. s <<= t ==> (t = s ++ seq_witness_suffix s t)
 Proof
   rw [rich_listTheory.IS_PREFIX_APPEND] >>
   simp [seq_witness_suffix_def, rich_listTheory.DROP_LENGTH_APPEND]
@@ -1386,17 +1386,38 @@ Proof
   fs []
 QED
 
-Theorem seq_witness_mismatch_lengths:
-  ~(s <<= t) /\ LENGTH s <= LENGTH t ==>
+Theorem seq_witness_lcp_bounds:
+  ~(s <<= t) /\ ~(t <<= s) ==>
   LENGTH (lcp2 s t) < LENGTH s /\ LENGTH (lcp2 s t) < LENGTH t
 Proof
   strip_tac >>
   `lcp2 s t <<= s /\ lcp2 s t <<= t` by simp [rich_listTheory.lcp2_prefix] >>
-  `LENGTH (lcp2 s t) <= LENGTH s` by
-    metis_tac [rich_listTheory.IS_PREFIX_LENGTH] >>
-  `LENGTH (lcp2 s t) <> LENGTH s` by
-    metis_tac [rich_listTheory.IS_PREFIX_LENGTH_ANTI] >>
-  decide_tac
+  metis_tac [rich_listTheory.IS_PREFIX_LENGTH,
+             rich_listTheory.IS_PREFIX_LENGTH_ANTI,
+             rich_listTheory.IS_PREFIX_TRANS, arithmeticTheory.LESS_OR_EQ]
+QED
+
+Theorem seq_witness_mismatch_lengths:
+  ~(s <<= t) /\ LENGTH s <= LENGTH t ==>
+  LENGTH (lcp2 s t) < LENGTH s /\ LENGTH (lcp2 s t) < LENGTH t
+Proof
+  strip_tac >> irule seq_witness_lcp_bounds >>
+  metis_tac [rich_listTheory.IS_PREFIX_LENGTH,
+             rich_listTheory.IS_PREFIX_LENGTH_ANTI,
+             arithmeticTheory.LESS_EQUAL_ANTISYM, listTheory.isPREFIX_REFL]
+QED
+
+Theorem prefix_llex[local]:
+  !s t. s <<= t /\ s <> t ==> LLEX r s t
+Proof
+  Induct >> Cases_on `t` >> simp [listTheory.isPREFIX_THM, listTheory.LLEX_def]
+QED
+
+Theorem seq_witness_mismatch_order:
+  ~(t <<= s) /\ ~LLEX r s t ==>
+  LENGTH (lcp2 s t) < LENGTH s /\ LENGTH (lcp2 s t) < LENGTH t
+Proof
+  metis_tac [seq_witness_lcp_bounds, prefix_llex, listTheory.isPREFIX_REFL]
 QED
 
 Definition smtstr_witness_suffix_def:
@@ -1576,6 +1597,16 @@ Theorem smtstr_witness_prefix_mismatch_lengths:
 Proof
   simp [smtstringTheory.smtstr_prefixof_def, smtstringTheory.smtstr_len_def,
         smtstr_witness_prefix_rep, seq_witness_mismatch_lengths]
+QED
+
+Theorem smtstr_witness_mismatch_order:
+  ~smtstr_prefixof t s /\ ~smtstr_lt s t ==>
+  smtstr_len (smtstr_witness_prefix s t) < smtstr_len s /\
+  smtstr_len (smtstr_witness_prefix s t) < smtstr_len t
+Proof
+  simp [smtstringTheory.smtstr_prefixof_def, smtstringTheory.smtstr_lt_def,
+        smtstringTheory.smtstr_len_def, smtstr_witness_prefix_rep] >>
+  metis_tac [seq_witness_mismatch_order]
 QED
 
 Theorem smtstr_witness_mismatch:

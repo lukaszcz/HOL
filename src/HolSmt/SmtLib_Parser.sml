@@ -170,11 +170,16 @@ struct
     with_binder_body: (unit -> Term.term) -> unit -> Term.term,
     mk_lambda: Term.term list * Term.term -> Term.term,
     mk_bound_var: string * Type.hol_type -> Term.term,
+    (* Some dialect sorts share a HOL type. Keep the leading sort token. *)
+    record_bound_sort: string -> Term.term -> unit,
     lookup_binder_list: string -> Term.term list option,
     record_binder_block: string * int * Term.term -> unit,
     (* A declining dialect parser must leave the token stream untouched. *)
     parse_term_head: string -> (unit -> string) -> Type.hol_type dict ->
       Term.term option,
+    (* The callback owns the indices and their closing parenthesis. *)
+    parse_indexed_head: string -> (unit -> string) ->
+      (Term.term list -> Term.term) option,
     unknown_term_head: term_position -> string -> exn -> Term.term list ->
       Term.term option,
     apply_operator: (string option -> Term.term dict ->
@@ -1880,7 +1885,10 @@ local
         get_indices (parse_index () :: acc)
     end
   in
-    (SOME head, term_at cfg position tmdict head head (get_indices []))
+    case #parse_indexed_head cfg head get_token of
+      SOME apply => (NONE, apply)
+    | NONE =>
+        (SOME head, term_at cfg position tmdict head head (get_indices []))
   end
 
   and parse_var_bindings cfg get_token (tydict, tmdict)
@@ -1933,7 +1941,7 @@ local
   end
 
   and parse_sorted_vars cfg get_token tydict
-      : (string * string * Type.hol_type) list =
+      : (string * Term.term) list =
   let
     val _ = Library.expect_token "(" (get_token ())
     fun aux acc =
@@ -1951,10 +1959,14 @@ local
               "string literal used as a bound-variable name"
           val key = (#symbol_key cfg) marked_symbol
           val name = proof_symbol_text marked_symbol
-          val typ = parse_type_with_key (#type_symbol_key cfg) get_token tydict
+          val head = get_token ()
+          val typ = parse_type_with_key (#type_symbol_key cfg)
+            (Library.undo_look_ahead [head] get_token) tydict
+          val var = (#mk_bound_var cfg) (name, typ)
+          val _ = (#record_bound_sort cfg) head var
           val _ = Library.expect_token ")" (get_token ())
         in
-          aux ((key, name, typ) :: acc)
+          aux ((key, var) :: acc)
         end
     end
   in
@@ -2005,10 +2017,7 @@ local
                 [binder_open, binder_head] get_token
               val sorted_vars = parse_sorted_vars cfg get_token tydict
             in
-              (List.map
-                 (fn (key, name, typ) =>
-                   (key, (#mk_bound_var cfg) (name, typ))) sorted_vars,
-               false, get_token)
+              (sorted_vars, false, get_token)
             end
     val _ = if cpc_binders andalso List.null vars then
       raise ERR "parse_binder_term" "CPC binder list must be nonempty"
@@ -2312,9 +2321,11 @@ local
     with_binder_body = Lib.I,
     mk_lambda = Term.list_mk_abs,
     mk_bound_var = Term.mk_var,
+    record_bound_sort = fn _ => fn _ => (),
     lookup_binder_list = fn _ => NONE,
     record_binder_block = fn _ => (),
     parse_term_head = fn _ => fn _ => fn _ => NONE,
+    parse_indexed_head = fn _ => fn _ => NONE,
     unknown_term_head = fn _ => fn _ => fn _ => fn _ => NONE,
     apply_operator = NONE,
     symbol_key = proof_symbol_text,
@@ -2351,9 +2362,11 @@ local
         with_binder_body = Lib.I,
         mk_lambda = Term.list_mk_abs,
         mk_bound_var = Term.genvar o Lib.snd,
+        record_bound_sort = fn _ => fn _ => (),
         lookup_binder_list = fn _ => NONE,
         record_binder_block = fn _ => (),
         parse_term_head = fn _ => fn _ => fn _ => NONE,
+        parse_indexed_head = fn _ => fn _ => NONE,
         unknown_term_head = fn _ => fn _ => fn _ => fn _ => NONE,
         apply_operator = NONE,
         symbol_key = proof_symbol_text,
@@ -2384,20 +2397,19 @@ local
   )
 
   (* returns an extended 'tmdict' *)
-  fun parse_declare_const_fun_with_type_key symbol_key parse_types get_token
+  fun parse_declare_fun_with_range record_range get_token
       (tydict, tmdict : Term.term dict) =
   let
     val name = get_token ()
-    val domain_types =
-      if parse_types then
-        (Library.expect_token "(" (get_token ());
-         parse_type_operands_with_key symbol_key get_token tydict [])
-      else
-        []
-    val range_type = parse_type_with_key symbol_key get_token tydict
+    val _ = Library.expect_token "(" (get_token ())
+    val domain_types = parse_type_operands_with_key Lib.I get_token tydict []
+    val range = get_token ()
+    val range_type = parse_type_with_key Lib.I
+      (Library.undo_look_ahead [range] get_token) tydict
     val _ = Library.expect_token ")" (get_token ())
     val tm = Term.mk_var (name,
       boolSyntax.list_mk_fun (domain_types, range_type))
+    val _ = record_range range tm
     val args_count = List.length domain_types
     fun parsefn token indices args =
       if List.null indices andalso List.length args = args_count then
@@ -2408,8 +2420,7 @@ local
     (tm, Library.extend_dict ((name, parsefn), tmdict))
   end
 
-  val parse_declare_const_fun = parse_declare_const_fun_with_type_key Lib.I
-  val parse_declare_fun = parse_declare_const_fun true
+  val parse_declare_fun = parse_declare_fun_with_range (fn _ => fn _ => ())
 
   type assertion_frame = {
     tydict: Type.hol_type dict,
@@ -6946,6 +6957,7 @@ in
   val smtlib_mk_let = smtlib_mk_let
 
   val parse_declare_fun = parse_declare_fun
+  val parse_declare_fun_with_range = parse_declare_fun_with_range
 
   val parse_type = parse_type
   val parse_type_with_key = parse_type_with_key

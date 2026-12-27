@@ -5788,6 +5788,25 @@ Proof
         listTheory.APPEND_11]
 QED
 
+Theorem smt_list_suffix_antisym:
+  !x y : 'a list. IS_SUFFIX y x /\ IS_SUFFIX x y ==> (x = y)
+Proof
+  rpt strip_tac >>
+  `REVERSE x <<= REVERSE y /\ REVERSE y <<= REVERSE x` by
+    asm_simp_tac bool_ss [rich_listTheory.IS_PREFIX_REVERSE] >>
+  `REVERSE x = REVERSE y` by metis_tac [listTheory.isPREFIX_ANTISYM] >>
+  metis_tac [listTheory.REVERSE_REVERSE]
+QED
+
+Theorem smt_list_suffix_take:
+  !short long : 'a list.
+    IS_SUFFIX long short ==>
+    (long = TAKE (LENGTH long - LENGTH short) long ++ short)
+Proof
+  rw [rich_listTheory.IS_SUFFIX_APPEND] >>
+  simp [rich_listTheory.TAKE_LENGTH_APPEND]
+QED
+
 Theorem smt_list_suffix_snoc:
   !a b (x : 'a list) y.
     IS_SUFFIX (y ++ [b]) (x ++ [a]) <=> (b = a) /\ IS_SUFFIX y x

@@ -23,6 +23,12 @@ sig
      decomposition, lexicographic closure and arithmetic on lengths. *)
   val cancel_prove : Term.term -> Thm.thm
 
+  (* Prove a numeric guard using checked normalization of sequence lengths. *)
+  val prove_length_bound : Thm.thm list -> Term.term -> Thm.thm
+
+  (* Share ordinary cancellation failures during one proof step. *)
+  val with_cancellation_cache : ('a -> 'b) -> 'a -> 'b
+
   (* Cancellation and order closure, admitted only for order constraints. *)
   val order_prove : Term.term -> Thm.thm
 

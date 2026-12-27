@@ -423,18 +423,6 @@ local
   val z3_char_width = Arbnum.fromInt 18
   val z3_char_index_ty = fcpLib.index_type z3_char_width
   val z3_char_ty = wordsSyntax.mk_word_type z3_char_index_ty
-  val z3_char_result_terms = ThreadCell.new (fn () => ([] : Term.term list))
-
-  fun is_z3_char c =
-    (case Lib.total boolSyntax.dest_cond c of
-       SOME (_, then_tm, else_tm) =>
-         is_z3_char then_tm andalso is_z3_char else_tm
-     | NONE =>
-         (case Lib.total boolSyntax.strip_comb c of
-            SOME (head, _) =>
-              List.exists (Term.aconv head) (!(z3_char_result_terms ()))
-          | NONE => false))
-
   fun z3_char_to_num c = wordsSyntax.mk_w2n c
 
   fun z3_char_to_int c =
@@ -560,7 +548,7 @@ local
           "at most one self index and two arguments expected"
     end
 
-  fun sequence_witness_entries remember =
+  fun sequence_witness_parser remember mark_char =
     let
       val components =
         [("c", LeftHead), ("d", RightHead), ("x", CommonPrefix),
@@ -569,27 +557,20 @@ local
         (prefix ^ suffix, kind)) components
       fun entry (name, kind) =
         let
-          val marker = Susp.delay (fn () => Term.genvar Type.alpha)
           val typed = ref (Redblackmap.mkDict Type.compare)
-          fun character () = kind = LeftHead orelse kind = RightHead
-          fun parse _ indices args =
-            case (indices, args) of
-              ([], []) => Susp.force marker
-            | ([index], [x, y]) =>
+          val character = kind = LeftHead orelse kind = RightHead
+          fun parse [x, y] =
                 let
                   val ty = Term.type_of x
                   val _ =
-                    if Term.aconv index (Susp.force marker) andalso
-                       Type.compare (ty, Term.type_of y) = EQUAL then ()
-                    else SmtLib_Theories.decline name
-                      "expected the self index and equal operand sorts"
+                    if Type.compare (ty, Term.type_of y) = EQUAL then ()
+                    else raise ERR name "expected equal operand sorts"
                   val result =
                     if ty = z3_string_ty then
-                      if character () then z3_char_ty else ty
+                      if character then z3_char_ty else ty
                     else if listSyntax.is_list_type ty then
-                      if character () then listSyntax.dest_list_type ty else ty
-                    else SmtLib_Theories.decline name
-                      "expected String or Seq operands"
+                      if character then listSyntax.dest_list_type ty else ty
+                    else raise ERR name "expected String or Seq operands"
                   val witness =
                     case Redblackmap.peek (!typed, ty) of
                       SOME variable => variable
@@ -600,21 +581,32 @@ local
                           val _ = typed :=
                             Redblackmap.insert (!typed, ty, variable)
                           val _ = remember (variable, kind)
-                          val _ =
-                            if ty = z3_string_ty andalso character () then
-                              let val seen = z3_char_result_terms () in
-                                seen := variable :: !seen
-                              end
-                            else ()
                         in variable end
-                in Term.list_mk_comb (witness, [x, y]) end
-            | _ => SmtLib_Theories.decline name
-                "expected one self index and two arguments"
+                  val term = Term.list_mk_comb (witness, [x, y])
+                in
+                  if ty = z3_string_ty andalso character then mark_char term
+                  else term
+                end
+            | parse _ = raise ERR name "expected two arguments"
         in (name, parse) end
-    in
-      List.map entry (("seq.p.suffix", PrefixSuffix) ::
+      val entries = List.map entry (("seq.p.suffix", PrefixSuffix) ::
         family "seq.prefix." @ family "str.<.")
-    end
+      fun parse_head head get_token =
+        let val name = SmtLib_Parser.proof_symbol_text head in
+          case List.find (fn (key, _) => key = name) entries of
+            NONE => NONE
+          | SOME (_, parse) =>
+              let
+                val index = get_token ()
+                val _ =
+                  if SmtLib_Parser.proof_symbol_text index = name andalso
+                     not (Option.isSome
+                       (SmtLib_Parser.proof_string_token index))
+                  then Library.expect_token ")" (get_token ())
+                  else raise ERR name "expected one self index"
+              in SOME parse end
+        end
+    in parse_head end
 
   fun z3_bits2char bits =
     let
@@ -686,8 +678,13 @@ local
     ("Seq Char", SmtLib_Theories.K_zero_one (fn _ => z3_string_seq_ty))
   ]
 
-  fun z3_string_tmdict remember_witness =
+  fun z3_string_tmdict mark_char is_z3_char =
     let
+      fun conditional (condition, yes, no) =
+        if is_z3_char yes = is_z3_char no then
+          let val term = SmtLib_Theories.typed_cond (condition, yes, no)
+          in if is_z3_char yes then mark_char term else term end
+        else raise ERR "ite" "expected branches of the same sort"
       val entries = [
         ("_", SmtLib_Theories.zero_zero (fn token =>
           case SmtLib_Parser.proof_string_token token of
@@ -713,11 +710,12 @@ local
                 {Thy = "smtstring", Name = "reglan_diff"}, [x, y]))),
         ("Char", fn _ => fn indices => fn args =>
           case (indices, args) of
-            ([code], []) => z3_num_to_char (z3_natural code)
+            ([code], []) => mark_char (z3_num_to_char (z3_natural code))
           | ([], []) => z3_char_sort_marker
           | _ => SmtLib_Theories.decline "<z3_string_dict.Char>"
               "one code-point index or a sort marker expected"),
         ("Int", SmtLib_Theories.K_zero_zero z3_int_sort_marker),
+        ("ite", SmtLib_Theories.K_zero_three conditional),
         ("Seq", SmtLib_Theories.K_zero_one z3_seq_sort_marker),
         ("seq.empty", fn _ => fn indices => fn args =>
           case (indices, args) of
@@ -735,8 +733,9 @@ local
         ("seq.extract", SmtLib_Theories.K_zero_three Seq.extract),
         ("seq.at", SmtLib_Theories.K_zero_two Seq.at_index),
         ("seq.nth", SmtLib_Theories.K_zero_two
-          (fn (s, i) => if is_z3_string s then z3_num_to_char
-             (z3_string_app "seq_nth_i" [s, intSyntax.mk_Num i])
+          (fn (s, i) => if is_z3_string s then
+             mark_char (z3_num_to_char
+               (z3_string_app "seq_nth_i" [s, intSyntax.mk_Num i]))
            else holsmt_app "smt_seq_nth" [s, i])),
         ("seq.contains", SmtLib_Theories.K_zero_two Seq.contains),
         ("seq.indexof", SmtLib_Theories.K_zero_three Seq.indexof),
@@ -744,25 +743,29 @@ local
         ("seq.prefixof", SmtLib_Theories.K_zero_two Seq.prefixof),
         ("seq.suffixof", SmtLib_Theories.K_zero_two Seq.suffixof),
         ("seq.unit", SmtLib_Theories.K_zero_one
-          (fn c => if Type.compare (Term.type_of c, z3_char_ty) = EQUAL
-                      orelse is_z3_char c then
+          (fn c => if is_z3_char c then
              z3_string_app "seq_unit" [z3_char_to_num c]
            else listSyntax.mk_cons
              (c, listSyntax.mk_nil (Term.type_of c)))),
         ("seq.unit-inv", z3_indexed_unary_marker "seq.unit-inv"
-          z3_seq_unit_inv),
+          (fn s =>
+            let val value = z3_seq_unit_inv s in
+              if is_z3_string s then mark_char value else value
+            end)),
         (* Z3 exposes these internal helpers in Seq proof certificates.  They
            have String-specific meanings only on the smtstr carrier; for a
            genuine Seq A certificate, reconstruct their native list forms.
            The nth_i/tail uses are guarded by Z3's in-range branch, while
            nth_u is deliberately the existing totalized Seq access. *)
         ("seq.nth_i", SmtLib_Theories.K_zero_two
-          (fn (s, i) => if is_z3_string s then z3_num_to_char
-             (z3_string_app "seq_nth_i" [s, intSyntax.mk_Num i])
+          (fn (s, i) => if is_z3_string s then
+             mark_char (z3_num_to_char
+               (z3_string_app "seq_nth_i" [s, intSyntax.mk_Num i]))
            else listSyntax.mk_el (intSyntax.mk_Num i, s))),
         ("seq.nth_u", SmtLib_Theories.K_zero_two
-          (fn (s, i) => if is_z3_string s then z3_num_to_char
-             (z3_string_app "seq_nth_i" [s, intSyntax.mk_Num i])
+          (fn (s, i) => if is_z3_string s then
+             mark_char (z3_num_to_char
+               (z3_string_app "seq_nth_i" [s, intSyntax.mk_Num i]))
            else holsmt_app "smt_seq_nth" [s, i])),
         ("seq.pre", z3_indexed_binary_marker "seq_pre" z3_seq_pre),
         ("seq.post", z3_indexed_binary_marker "seq_post" z3_seq_post),
@@ -796,7 +799,7 @@ local
           | ([marker], bits) =>
               if Term.is_var marker andalso
                  Lib.fst (Term.dest_var marker) = "bits2char" then
-                z3_bits2char bits
+                mark_char (z3_bits2char bits)
               else
                 SmtLib_Theories.decline "<z3_string_dict.bits2char>"
                   "unexpected self index"
@@ -830,8 +833,7 @@ local
               "one self index and three arguments expected")
       ]
     in
-      Library.dict_from_list
-        (entries @ sequence_witness_entries remember_witness)
+      Library.dict_from_list entries
     end
 
   fun proof_rule_builtin (rule : proof_rule) =
@@ -860,11 +862,6 @@ local
        Keep it available even when the translation-local inverse dictionary
        recorded the asserted application as a nullary term. *)
     ("is_int", SmtLib_Theories.K_zero_one intrealSyntax.mk_is_int),
-    ("Char", fn _ => fn indices => fn args =>
-      case (indices, args) of
-        ([code], []) => z3_num_to_char (z3_natural code)
-      | _ => SmtLib_Theories.decline "<z3_builtin_dict.Char>"
-          "one character code index expected"),
     (* the following names are used as `(_ th-lemma ...)` indices. *)
     ("arith",           builtin_name "arith"),
     ("array",           builtin_name "array"),
@@ -1416,7 +1413,7 @@ local
     used : bool ref
   }
 
-  fun term_parser hold_proof =
+  fun term_parser hold_proof parse_indexed_head record_bound_sort =
     let
       val under_binder = ref false
       val pending = ref
@@ -1597,9 +1594,11 @@ local
         with_binder_body = Portable.with_flag (under_binder, true),
         mk_lambda = mk_lambda,
         mk_bound_var = Term.genvar o Lib.snd,
+        record_bound_sort = record_bound_sort,
         lookup_binder_list = fn _ => NONE,
         record_binder_block = fn _ => (),
         parse_term_head = fn _ => fn _ => fn _ => NONE,
+        parse_indexed_head = parse_indexed_head,
         unknown_term_head = unknown,
         apply_operator = SOME apply_operator,
         symbol_key = SmtLib_Parser.proof_symbol_text,
@@ -1644,6 +1643,7 @@ local
   type parse_session = {
     graph : proof ref,
     decode : bool -> Term.term -> proofterm,
+    record_range : string -> Term.term -> unit,
     parse_term : SmtLib_Parser.term_position -> (unit -> string) ->
       SmtLib_Parser.dicts -> Term.term
   }
@@ -1670,7 +1670,7 @@ local
       id
     end
 
-  fun parse_definitions ({graph, decode, parse_term} : parse_session)
+  fun parse_definitions ({graph, decode, parse_term, ...} : parse_session)
       get_token (tydict, tmdict) =
     let
       fun bind dict =
@@ -1694,7 +1694,7 @@ local
       bind tmdict
     end
 
-  fun parse_proof_expression (session as {graph, decode, parse_term}
+  fun parse_proof_expression (session as {graph, decode, parse_term, ...}
       : parse_session)
       get_token (tydict, tmdict) rpars =
     let
@@ -1720,7 +1720,7 @@ local
         end
     end
 
-  fun parse_proof_decl (session as {graph, ...} : parse_session)
+  fun parse_proof_decl (session as {graph, record_range, ...} : parse_session)
       get_token (tydict, tmdict) rpars =
     let
       val _ = Library.expect_token "(" (get_token ())
@@ -1733,8 +1733,8 @@ local
          parse_proof_decl session get_token (tydict, tmdict) rpars)
       else if head = "declare-fun" then
         let
-          val (term, tmdict) = SmtLib_Parser.parse_declare_fun get_token
-            (tydict, tmdict)
+          val (term, tmdict) = SmtLib_Parser.parse_declare_fun_with_range
+            record_range get_token (tydict, tmdict)
           val _ = graph := update_proof_vars (!graph)
             (HOLset.add (proof_vars (!graph), term))
         in
@@ -1766,7 +1766,17 @@ local
   let
     (* Select the tested dialect for version-specific proof symbols. *)
     val z3_version = resolve_version version
-    val _ = z3_char_result_terms () := []
+    (* A Char term or Char-returning declaration retains its lexical sort.
+       Native 18-bit sequence elements have the same HOL type. *)
+    val chars = SmtReplayCanon.new_pointer_table ()
+    fun mark_char term = (SmtPointerTable.insert chars term (); term)
+    fun marked term = Option.isSome (SmtPointerTable.lookup chars term)
+    fun is_z3_char term =
+      Term.type_of term = z3_char_ty andalso
+      (marked term orelse
+       Term.is_comb term andalso marked (#1 (boolSyntax.strip_comb term)))
+    fun record_char_sort token term =
+      if token = "Char" then ignore (mark_char term) else ()
     val witnesses = ref []
     fun remember_witness pair = witnesses := pair :: !witnesses
     val tydict = Library.union_dict tydict z3_string_tydict
@@ -1787,7 +1797,7 @@ local
        term at an ordinary term position. *)
     val tmdict = Library.union_dict sort_markers tmdict
     val tmdict = Library.union_dict tmdict
-      (z3_string_tmdict remember_witness)
+      (z3_string_tmdict mark_char is_z3_char)
     (* union of user-declared names and Z3's inference rule names *)
     val tmdict = Library.union_dict tmdict z3_builtin_dict
     (* Z3 4.11.2 reads seq.foldli but prints this historical name. *)
@@ -1823,7 +1833,9 @@ local
         val _ = scoped := Redblackmap.insert (!scoped, variable, proof)
       in variable end
     val (parse_term, finish) = term_parser hold_proof
-    val session = {graph = graph, decode = decode, parse_term = parse_term}
+      (sequence_witness_parser remember_witness mark_char) record_char_sort
+    val session = {graph = graph, decode = decode, parse_term = parse_term,
+                   record_range = record_char_sort}
     val _ = parse_proof session get_token (tydict, tmdict)
     val _ = finish ()
     val proof = update_sequence_witnesses (!graph) (List.rev (!witnesses))

@@ -629,10 +629,12 @@ local
     mk_lambda = Term.list_mk_abs,
     mk_bound_var = fn spec =>
       cpc_source_variable (cpc_lexical_variables ()) spec,
+    record_bound_sort = fn _ => fn _ => (),
     lookup_binder_list = lookup_cpc_list,
     record_binder_block = record_cpc_binder_block,
     parse_term_head = fn head => fn get_token => fn tydict =>
       if head = "@var" then SOME (parse_cpc_var get_token tydict) else NONE,
+    parse_indexed_head = fn _ => fn _ => NONE,
     unknown_term_head = fn _ => fn _ => fn _ => fn _ => NONE,
     apply_operator = NONE,
     symbol_key = quoted_symbol_key,
