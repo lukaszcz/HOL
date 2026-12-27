@@ -560,6 +560,28 @@ struct
         end
       exception DeclineFrontier
       exception ExpensiveView
+      fun prove_view atoms goal =
+        let
+          fun prove schematic =
+            let
+              val _ = affordable (Susp.force source_work) schematic orelse
+                raise ExpensiveView
+              val result = Conv.QCONV wordsLib.WORD_ARITH_CONV schematic
+              val residue = boolSyntax.rhs (Thm.concl result)
+            in
+              if boolSyntax.Teq residue then Drule.EQT_ELIM result
+              else
+                let val parameters = HOLset.difference
+                  (SmtReplayImport.free_variables_dag residue,
+                   Susp.force original_variables)
+                in
+                  if HOLset.isEmpty parameters orelse
+                     common_factor atoms parameters residue then
+                    raise DeclineFrontier
+                  else raise ERR "ring_prove" "word ring residual is unresolved"
+                end
+            end
+        in prove_abstractly prove atoms goal end
       fun attempt exposed factored =
         let
           val visited = SmtReplayCanon.new_pointer_table ()
@@ -579,26 +601,75 @@ struct
               else opaque tm
             else ()
           val _ = (collect left; collect right)
-          fun prove schematic =
+        in prove_view (!atoms) target end
+      (* Canonicalize commutation before comparing shared factors. A
+         checked compact equation can then keep equal factors opaque even
+         when their source allocations or product association differ. *)
+      fun common_factors () =
+        let
+          val order = SmtReplayTermBridge.new_term_order_with_binder_order
+            Term.compare ()
+          val add_comm = Conv.REWR_CONV wordsTheory.WORD_ADD_COMM
+          val mul_comm = Conv.REWR_CONV wordsTheory.WORD_MULT_COMM
+          fun node tm =
+            if wordsSyntax.is_word_add tm orelse wordsSyntax.is_word_mul tm
+            then case operands tm of
+                [left,right] =>
+                  if order (left,right) = GREATER then
+                    SOME ((if wordsSyntax.is_word_add tm then add_comm
+                           else mul_comm) tm)
+                  else NONE
+              | _ => NONE
+            else NONE
+          val commute = SmtReplayCanon.new_shared_rewriter
+            SmtSkeletonProve.anchor_left
+            {whole=fn tm => if ring_operation tm then NONE else SOME NONE,
+             node=node}
+          val orientation = Conv.BINOP_CONV (fn tm =>
+            case commute tm of NONE => Thm.REFL tm | SOME theorem => theorem)
+            target
+          val goal = boolSyntax.rhs (Thm.concl orientation)
+          val (left,right) = boolSyntax.dest_eq goal
+          fun abstract () =
             let
-              val _ = affordable (Susp.force source_work) schematic orelse
-                raise ExpensiveView
-              val result = Conv.QCONV wordsLib.WORD_ARITH_CONV schematic
-              val residue = boolSyntax.rhs (Thm.concl result)
-            in
-              if boolSyntax.Teq residue then Drule.EQT_ELIM result
-              else
-                let val parameters = HOLset.difference
-                  (SmtReplayImport.free_variables_dag residue,
-                   Susp.force original_variables)
-                in
-                  if HOLset.isEmpty parameters orelse
-                     common_factor (!atoms) parameters residue then
-                    raise DeclineFrontier
-                  else raise ERR "ring_prove" "word ring residual is unresolved"
-                end
-            end
-        in prove_abstractly prove (!atoms) target end
+              val index = SmtResource.new_bounded_term_index_with_types
+                {admit_binder=fn _ => false, intern_type=NONE} Array.maxLen
+              val visited = SmtReplayCanon.new_pointer_table ()
+              val seen = ref (Redblackset.empty Int.compare)
+              val shared = ref (Redblackset.empty Int.compare)
+              fun record tm =
+                if ring_operation tm then
+                  (case index tm of NONE => ()
+                   | SOME id =>
+                       if Redblackset.member (!seen,id) then
+                         shared := Redblackset.add (!shared,id)
+                       else seen := Redblackset.add (!seen,id);
+                   if SmtPointerTable.mark visited tm then
+                     List.app record (operands tm) else ())
+                else ()
+              val _ = (record left; record right)
+              val retained = SmtReplayCanon.new_pointer_table ()
+              val names = ref (Redblackset.empty Int.compare)
+              val atoms = ref []
+              fun select tm =
+                if SmtPointerTable.mark retained tm then
+                  if ring_operation tm then
+                    (case index tm of
+                       SOME id =>
+                         if Redblackset.member (!shared,id) then
+                           if Redblackset.member (!names,id) then ()
+                           else (names := Redblackset.add (!names,id);
+                                 atoms := tm :: !atoms)
+                         else List.app select (operands tm)
+                     | NONE => List.app select (operands tm))
+                  else if Term.is_var tm orelse wordsSyntax.is_word_literal tm
+                    then () else atoms := tm :: !atoms
+                else ()
+              val _ = (select left; select right)
+            in prove_view (!atoms) goal end
+          val theorem = SmtReplayTermBridge.nodewise_equality left right
+            handle Feedback.HOL_ERR _ => abstract ()
+        in Thm.EQ_MP (Thm.SYM orientation) theorem end
       fun deeper level error =
         if level > !max_depth orelse SmtResource.is_limit error then
           raise Feedback.HOL_ERR error
@@ -608,7 +679,14 @@ struct
         (* After a concrete check, retain factors as names so the outer
            identity can still cancel them without distribution. *)
         if refutes_ring target then raise DeclineFrontier
-        else attempt 0 true handle Feedback.HOL_ERR _ => raise DeclineFrontier
+        else
+          let fun factored () = attempt 0 true
+                handle Feedback.HOL_ERR _ => raise DeclineFrontier
+          in common_factors ()
+             handle DeclineFrontier => factored ()
+                  | ExpensiveView => factored ()
+                  | Feedback.HOL_ERR _ => factored ()
+          end
     in
       (first () handle Feedback.HOL_ERR error =>
          if SmtResource.is_limit error orelse SmtPointerTable.size shared = 0

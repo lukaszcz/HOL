@@ -59,22 +59,21 @@ struct
         if Term.is_comb tm andalso SmtPointerTable.mark seen tm then
           (case nonlinear tm of
              SOME (Product,a,b) => Option.app (fn k =>
-               products := Redblackmap.insert (!products,k,(tm,a,b)))
+               products := Redblackmap.insert (!products,k,(tm,a)))
                (key (a,b))
            | _ => ();
            scan (Term.rator tm); scan (Term.rand tm))
         else ()
       val _ = scan goal
       val admission = Susp.delay SmtWordGraph.new_type_admission
-      fun projection tm a b =
+      fun projection lookup tm a b =
         let
           val (hi,lo,x,dimension) = wordsSyntax.dest_word_extract a
           val (other_hi,other_lo,y,_) = wordsSyntax.dest_word_extract b
           val _ = numSyntax.is_numeral hi andalso Term.aconv hi other_hi andalso
             Term.aconv lo numSyntax.zero_tm andalso
             Term.aconv other_lo numSyntax.zero_tm orelse raise Conv.UNCHANGED
-          val (wide,first,_) = case Option.mapPartial
-              (fn k => Redblackmap.peek (!products,k)) (key (x,y)) of
+          val (wide,first) = case Option.mapPartial lookup (key (x,y)) of
               SOME record => record
             | NONE => raise Conv.UNCHANGED
           val _ = List.app (SmtWordGraph.admit_primitive_type
@@ -99,23 +98,76 @@ struct
           val exact = SmtSkeletonProve.exact_equality tm result aligned
         in SOME (exact,wide,result) end
         handle Conv.UNCHANGED => NONE | Feedback.HOL_ERR _ => NONE
-      (* Match before visiting the children. The indexed product removes
-         one extraction from each operand, even at equal word widths. *)
-      fun whole visit tm =
-        if Term.is_abs tm then SOME NONE
-        else case nonlinear tm of
-            SOME (Product,a,b) =>
-              (case projection tm a b of
-                 NONE => NONE
-               | SOME (exact,wide,result) => SOME (SOME
-                   (case visit wide of NONE => exact
-                    | SOME normalized => Thm.TRANS exact
-                        (Thm.AP_TERM (Term.rator result) normalized))))
-          | _ => NONE
-      val normalize = SmtReplayCanon.shared_rewriter
-        SmtSkeletonProve.anchor_left {whole=whole,node=Lib.K NONE}
+      fun original k = Redblackmap.peek (!products,k)
+      fun normalize extra =
+        let
+          fun project lookup visit tm a b =
+            Option.map (fn (exact,wide,result) =>
+              case visit wide of NONE => exact
+              | SOME normalized => Thm.TRANS exact
+                  (Thm.AP_TERM (Term.rator result) normalized))
+              (projection lookup tm a b)
+          fun secondary visit tm a b = Option.mapPartial
+            (fn lookup => project lookup visit tm a b) extra
+          (* Removing an extraction from both operands and inserting at
+             most one around the product decreases the term tree even at
+             equal widths. Every projection edge visits a smaller term. *)
+          fun whole visit tm =
+            if Term.is_abs tm then SOME NONE
+            else case nonlinear tm of
+                SOME (Product,a,b) => SOME
+                  (case project original visit tm a b of
+                     SOME theorem => SOME theorem
+                   | NONE =>
+                       let val left = visit a and right = visit b in
+                         case (left,right) of
+                           (NONE,NONE) => secondary visit tm a b
+                         | _ =>
+                             let
+                               val head = Term.rator (Term.rator tm)
+                               val congruence = Thm.MK_COMB
+                                 (Thm.MK_COMB (Thm.REFL head,
+                                   Option.getOpt (left,Thm.REFL a)),
+                                  Option.getOpt (right,Thm.REFL b))
+                               val product = boolSyntax.rhs
+                                 (Thm.concl congruence)
+                               val left = Term.rand (Term.rator product)
+                               val right = Term.rand product
+                               val projected = case project original visit
+                                   product left right of
+                                   SOME theorem => SOME theorem
+                                 | NONE => secondary visit product left right
+                             in SOME (case projected of NONE => congruence
+                                  | SOME theorem =>
+                                      Thm.TRANS congruence theorem) end
+                       end)
+              | _ => NONE
+        in SmtReplayCanon.shared_rewriter SmtSkeletonProve.anchor_left
+             {whole=whole,node=Lib.K NONE} end
+      (* Prepare alternative keys only on a miss. This pass uses the raw
+         index throughout and shares its postorder results across sources.
+         Index only products that remain products after normalization. *)
+      val normalized = Susp.delay (fn () =>
+        let
+          val normalize_original = normalize NONE
+          fun add (_, (source,_), table) =
+            case normalize_original source of
+              NONE => table
+            | SOME theorem =>
+                let val product = boolSyntax.rhs (Thm.concl theorem) in
+                  case nonlinear product of
+                    SOME (Product,a,b) =>
+                      (case key (a,b) of
+                         NONE => table
+                       | SOME k => Redblackmap.insert (table,k,(product,a)))
+                  | _ => table
+                end
+        in Redblackmap.foldl add (Redblackmap.mkDict pair_compare)
+             (!products) end)
+      fun lookup k = Redblackmap.peek (Susp.force normalized,k)
     in
-      if Redblackmap.numItems (!products) < 2 then NONE else normalize goal
+      if Redblackmap.numItems (!products) < 2 then NONE
+      else normalize (SOME lookup) goal
     end
 
   (* Only the applications reachable in the current schematic goal become
