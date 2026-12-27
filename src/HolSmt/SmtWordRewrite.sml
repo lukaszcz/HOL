@@ -108,7 +108,9 @@ struct
               val instance = Drule.INST_TY_TERM
                 (Term.match_term pattern tm) theorem
               val (prems, _) = strip_imp (Thm.concl instance)
-            in SOME (Drule.LIST_MP (List.map (guard lookup) prems) instance) end
+            in
+              SOME (Drule.LIST_MP (List.map (guard lookup) prems) instance)
+            end
             handle Feedback.HOL_ERR _ => NONE
                  | Conv.UNCHANGED => NONE
           fun first [] = NONE
@@ -457,7 +459,8 @@ struct
               then () else no_proof ()
       val index = Susp.delay (fn () =>
         let val graph = SmtReplayGraph.new () in
-          SmtReplayGraph.import_uncapped graph (SmtReplayGraph.root_scope graph)
+          SmtReplayGraph.import_uncapped graph
+            (SmtReplayGraph.root_scope graph)
         end)
       fun import tm = Susp.force index tm
       val share = #bridge o import
