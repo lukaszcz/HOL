@@ -5465,8 +5465,8 @@ local
     | SOME slot =>
         let
           fun refused error =
-            (slot := SOME (fn () => SmtResource.budget_ladder
-               (SmtResource.budget_rung run) []);
+            (slot := SOME (fn () =>
+               SmtResource.resume_rung (SmtResource.budget_rung run));
              raise error)
         in SmtResource.scoped_rung refused run SmtResource.Budgeted end
 

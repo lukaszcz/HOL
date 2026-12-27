@@ -1767,8 +1767,10 @@ struct
         case compact () handle Feedback.HOL_ERR _ => NONE
                              | Conv.UNCHANGED => NONE of
           SOME theorem => SOME theorem
-        | NONE => (SmtResource.step_breached ();
-                   SmtResource.budget_breached (); NONE)
+        | NONE =>
+            (if SmtResource.in_replay_step () then ()
+             else SmtResource.budget_breached ();
+             NONE)
     end
 
   fun datatype_fragment_admits t =

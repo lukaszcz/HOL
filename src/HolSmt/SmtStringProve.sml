@@ -1498,7 +1498,7 @@ struct
     let val rung = string_contextual_rung context target in
       case rung SmtResource.Budgeted of
         SOME theorem => theorem
-      | NONE => SmtResource.budget_ladder rung []
+      | NONE => SmtResource.resume_rung rung
     end
 
   fun rewrite_simp_prove t =

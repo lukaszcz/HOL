@@ -16,6 +16,8 @@ struct
 
   fun current_step_scope () = Option.join (ThreadLocal.get step_scope)
 
+  fun in_replay_step () = Option.isSome (current_step_scope ())
+
   fun step_breached () =
     case current_step_scope () of
       SOME (_, reached) => reached := true
@@ -956,11 +958,21 @@ struct
         with_resource_step_time category case_id f x
     | with_step_budget Unbudgeted _ _ f x = f x
 
+  fun exhausted_ladder () =
+    raise ERR "budget_ladder" "every procedure ran out"
+
+  (* Continue a sole method whose bounded trial already ran. *)
+  fun resume_rung rung =
+    case rung Unbudgeted of
+      SOME result => result
+    | NONE => exhausted_ladder ()
+
   (* The procedures for one obligation, in order.  A rung answers SOME,
      declines with a HOL_ERR, or returns NONE when, run [Budgeted], it
      ended by its own budget.  Each rung runs [Budgeted] in its place;
      if none answers, the rungs that returned NONE run again
-     [Unbudgeted], in order. A lone rung runs [Unbudgeted] at once.
+     [Unbudgeted], in order, unless the replay round owns their retries.
+     A lone rung outside a replay scope starts [Unbudgeted].
      The failure is the HOL_ERR of the last rung, by
      position, that declined, in whichever pass: a rung run again
      declines in its own place.  A rung is the procedure's own code with
@@ -973,9 +985,7 @@ struct
         (case rung budget of SOME result => Answer result | NONE => Breach)
         handle (error as Feedback.HOL_ERR _) => Decline error
       (* [outcomes], last rung first *)
-      fun failure [] =
-            raise Feedback.mk_HOL_ERR "SmtResource" "budget_ladder"
-              "every procedure ran out"
+      fun failure [] = exhausted_ladder ()
         | failure (Decline error :: _) = raise error
         | failure (_ :: outcomes) = failure outcomes
       (* [steps], first rung first: each rung with its outcome in pass 1;
@@ -994,8 +1004,8 @@ struct
             | outcome => budgeted rungs ((rung, outcome) :: steps)
     in
       case rest of
-        [] => if Option.isSome (current_step_scope ()) then budgeted [first] []
-              else retry [(first, Breach)] []
+        [] => if in_replay_step () then budgeted [first] []
+              else resume_rung first
       | _ => budgeted (first :: rest) []
     end
 
@@ -1053,7 +1063,7 @@ struct
      second decline. *)
   fun steering_rung_keep_error rung =
     scoped_rung (fn error =>
-        budget_ladder (budget_rung rung) []
+        resume_rung (budget_rung rung)
         handle Feedback.HOL_ERR _ => raise error)
       rung Budgeted
 
@@ -1072,7 +1082,8 @@ struct
   val metis_max_target_nodes = 1000
   fun metis_admits t =
     let val limit = scaled metis_max_target_nodes in
-      SOME limit = Int.maxInt orelse term_nodes_up_to limit t <= limit
+      if SOME limit = Int.maxInt orelse term_nodes_up_to limit t <= limit
+      then true else (step_breached (); false)
     end
 
   (* metisTools.limit is global: while any thread is in a timed rung,
@@ -1101,12 +1112,13 @@ struct
     in
       case budget of
         Unbudgeted =>
-          if caller_budgeted () orelse Option.isSome (current_step_scope ())
+          if caller_budgeted () orelse in_replay_step ()
           then NONE else SOME (f x)
       | Budgeted =>
           case try_within_cpu_time limit f x of
             SOME result => SOME result
-          | NONE => (budget_breached (); NONE)
+          | NONE =>
+              (if in_replay_step () then () else budget_breached (); NONE)
     end
 
   (* METIS as the last rung of a ladder. *)
