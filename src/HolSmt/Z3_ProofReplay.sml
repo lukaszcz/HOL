@@ -5536,10 +5536,29 @@ local
       (rewrite17_under_budget normalize decide definitions) target
 
   fun rewrite16 rewrite_profile target =
-    SmtWordProve.bv_resource_prove_after_admission "rewrite(16)"
-      (Library.require_fastpath "Z3 rewrite WORD_ARITH_CONV" target
-        (rewrite_profile "rewrite(16)(WORD_ARITH_CONV)"
-          SmtWordProve.ring_prove)) target
+    let
+      (* The shared evaluator also handles closed word comparisons that
+         have a Boolean conclusion, outside the symbolic word-ring domain. *)
+      fun ground_word equation =
+        if SmtResource.exists_dag
+             (fn node => Term.is_var node orelse Term.is_abs node) equation
+        then raise ERR "rewrite16" "word comparison is not closed"
+        else Drule.EQT_ELIM (SmtReplayCanon.ground_reduce_conv equation)
+      val boolean_equality = boolSyntax.is_eq target andalso
+        Term.type_of (boolSyntax.lhs target) = Type.bool
+      val (admit, require, name, arithmetic) =
+        if boolean_equality then
+          (SmtWordProve.bv_dag_resource_prove_after_admission,
+           Library.require_dag_fastpath, "ground-word", ground_word)
+        else (SmtWordProve.bv_resource_prove_after_admission,
+              Library.require_fastpath, "WORD_ARITH_CONV",
+              SmtWordProve.ring_prove)
+      val rule = "rewrite(16)(" ^ name ^ ")"
+    in
+      admit "rewrite(16)"
+        (require ("Z3 rewrite " ^ name) target
+          (rewrite_profile rule arithmetic)) target
+    end
 
   fun budgeted_rewrite pending run =
     case pending of
