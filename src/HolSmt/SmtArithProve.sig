@@ -30,6 +30,18 @@ sig
      affect it. *)
   val ordered_counterexample : Term.term -> bool
 
+  (* Instantiate numeric variables, sharing values within the supplied
+     checked order components. Evaluate ground order predicates in the
+     full instance and leave other atoms symbolic. *)
+  val ordered_instance : Thm.thm list -> Term.term -> Term.term option
+
+  (* Derive equalities from non-strict order premises, and return the
+     other premises. The equalities imply every discarded constraint
+     when preserves_orders is true. *)
+  val order_equalities : Thm.thm list ->
+    {equalities : Thm.thm list, remaining : Thm.thm list,
+     preserves_orders : bool}
+
   (* [affine_difference n l r] is [l - r] as a constant and the coefficients
      of its variables, if it is an integer sum of variables and constants of
      at most [n] parts. *)

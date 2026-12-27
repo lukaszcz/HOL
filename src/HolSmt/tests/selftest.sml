@@ -7306,6 +7306,23 @@ val _ = block (fn () =>
 
 val _ = block (fn () =>
   let
+    val goal = ([],
+      ``(i:int) = j + 1 ==> k <= j ==> j <= k ==>
+         (((i =+ a) (f:int -> int -> int)) k) n = f j n``)
+  in
+    List.app (fn solver => run_test (fn () => proves solver goal)) [z3, cvc]
+  end)
+
+val _ = block (fn () =>
+  let
+    val goal = ([``?s:int set. SING s /\ 0 IN s``],
+      ``?s:int set. 0 IN s /\ s = {CHOICE s}``)
+  in
+    List.app (fn solver => run_test (fn () => proves solver goal)) [z3, cvc]
+  end)
+
+val _ = block (fn () =>
+  let
     val goal = ``p /\ q ==> p``
     val dicts = SmtLib_Logics.parsedicts_of_solver_logic "Z3" "QF_UF"
     (* Z3 4.15.8's proof of projection, with its input declarations. *)
