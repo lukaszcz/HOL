@@ -10637,12 +10637,14 @@ end
        which does not have a native SMT Set translation. *)
     (if simp_let then CHECKED_SET_SIMP_TAC preserve_native_bags
        else NATIVE_SET_SIMP_TAC) THEN
-    (* cvc5 never represents a complement natively, and its array encoding
-       defines one by a quantified formula.  Membership needs neither. *)
+    (* Use membership for complements instead of a quantified array
+       definition.  A singleton uses the same choice term as the context. *)
     (if preserve_native_bags then
-       Tactic.RULE_ASSUM_TAC (Rewrite.PURE_REWRITE_RULE
-         [pred_setTheory.IN_COMPL]) THEN
-       Rewrite.PURE_REWRITE_TAC [pred_setTheory.IN_COMPL]
+       let val rewrites = [pred_setTheory.IN_COMPL, HolSmtTheory.sing_choice]
+       in
+         Tactic.RULE_ASSUM_TAC (Rewrite.PURE_REWRITE_RULE rewrites) THEN
+         Rewrite.PURE_REWRITE_TAC rewrites
+       end
      else ALL_TAC) THEN
     Tactic.RULE_ASSUM_TAC
       (Conv.CONV_RULE (Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV)) THEN
