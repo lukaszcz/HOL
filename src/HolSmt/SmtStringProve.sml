@@ -1105,7 +1105,8 @@ struct
        smtstring_consts "smtstringz3"
          ["seq_unit", "seq_tail", "seq_eq", "seq_nth_i", "seq_stoi",
           "seq_digit", "char_is_digit", "char_bit", "aut_state",
-          "aut_accept"])
+          "aut_accept"] @
+       smtstring_consts "string" ["string_lt", "string_le"])
 
   datatype family_scan_result =
       FamilyAbsent

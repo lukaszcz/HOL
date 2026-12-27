@@ -33,6 +33,13 @@ struct
   val suffix_tm = const "rich_list" "IS_SUFFIX"
   val smtstr_prefix_tm = const "smtstring" "smtstr_prefixof"
   val smtstr_suffix_tm = const "smtstring" "smtstr_suffixof"
+  val llex_tm = const "list" "LLEX"
+  val lex_le_tm = const "HolSmt" "smt_lex_le"
+  val smtstr_lt_tm = const "smtstring" "smtstr_lt"
+  val smtstr_le_tm = const "smtstring" "smtstr_le"
+  val string_lt_tm = const "string" "string_lt"
+  val string_le_tm = const "string" "string_le"
+  val linear_order_tm = const "relation" "StrongLinearOrder"
   val ord_tm = const "string" "ORD"
 
   val smtstr_ty = #1 (Type.dom_rng (Term.type_of smtstr_rep_tm))
@@ -141,6 +148,12 @@ struct
   fun same_component (Element a, Element b) = Term.aconv a b
     | same_component (Segment a, Segment b) = Term.aconv a b
     | same_component _ = false
+
+  fun same_shared_component order (Element a, Element b) =
+        Susp.force order (a, b) = EQUAL
+    | same_shared_component order (Segment a, Segment b) =
+        Susp.force order (a, b) = EQUAL
+    | same_shared_component _ _ = false
 
   fun common_components equal left right =
     let
@@ -884,10 +897,7 @@ struct
       fun orient pieces =
         case direction of Prefix => pieces | Suffix => List.rev pieces
       val order = Susp.delay SmtReplayTermBridge.new_term_order
-      fun same (Element a, Element b) = Susp.force order (a, b) = EQUAL
-        | same (Segment a, Segment b) = Susp.force order (a, b) = EQUAL
-        | same _ = false
-      val (front, xs, ys) = common_components same
+      val (front, xs, ys) = common_components (same_shared_component order)
         (orient (components (rhs_of flat_s)))
         (orient (components (rhs_of flat_l)))
       val (p, x, y) = (list_of ty (orient front),
@@ -961,6 +971,151 @@ struct
       | NONE => if null front then NONE else SOME cancelled
     end
 
+  (* Both weak and strict edges retain the element relation. *)
+  fun lex_atom t =
+    case args_of llex_tm 3 t of
+      SOME [r, x, y] => SOME (true, r, x, y)
+    | _ =>
+      case args_of lex_le_tm 3 t of
+        SOME [r, x, y] => SOME (false, r, x, y)
+      | _ => NONE
+
+  fun lex_term (strict, r, x, y) =
+    let
+      val ty = listSyntax.dest_list_type (Term.type_of x)
+      val head = if strict then llex_tm else lex_le_tm
+    in Term.list_mk_comb (Term.inst [Type.alpha |-> ty] head, [r, x, y]) end
+
+  val lex_orders =
+    [HolSmtTheory.smt_lex_num_order, HolSmtTheory.smt_lex_int_order,
+     HolSmtTheory.smt_lex_real_order, HolSmtTheory.smt_lex_char_order,
+     HolSmtTheory.smt_lex_word_lo_order, HolSmtTheory.smt_lex_word_lt_order]
+
+  type lex_rules =
+    {prefix : Thm.thm * Thm.thm,
+     irrefl : Thm.thm, not_strict : Thm.thm, not_weak : Thm.thm,
+     antisym : Thm.thm, ss : Thm.thm, sw : Thm.thm,
+     ws : Thm.thm, ww : Thm.thm}
+
+  fun lex_rules base : lex_rules =
+    let
+      val r = Term.rand (Thm.concl base)
+      val strong = Thm.CONJUNCT1
+        (Conv.CONV_RULE (rewr relationTheory.StrongLinearOrder) base)
+      val irrefl =
+        Thm.CONJUNCT1 (Conv.CONV_RULE (rewr relationTheory.StrongOrder) strong)
+      val prefix = Drule.CONJ_PAIR (Thm.MP
+        (Drule.ISPEC r HolSmtTheory.smt_lex_common_prefix) irrefl)
+      val order =
+        Thm.MP (Drule.ISPEC r HolSmtTheory.smt_lex_order) base
+      val [irrefl, not_strict, not_weak, antisym, ss, sw, ws, ww] =
+        Drule.CONJUNCTS (Thm.MP
+          (Drule.ISPEC r HolSmtTheory.smt_lex_steps) order)
+    in
+      {prefix = prefix, irrefl = irrefl, not_strict = not_strict,
+       not_weak = not_weak, antisym = antisym, ss = ss, sw = sw,
+       ws = ws, ww = ww}
+    end
+
+  (* A decided head comparison must not evaluate the rest of the lists. *)
+  fun literal_order t =
+    is_literal_element t orelse wordsSyntax.is_word_literal t orelse
+    realSyntax.is_real_literal t
+
+  fun normal_lex prefix (strict, r, x, y) =
+    let
+      val opaque = opaque_for [x, y]
+      val (fx, fy) = (flatten opaque x, flatten opaque y)
+      val term = lex_term (strict, r, x, y)
+      val operator = Term.rator (Term.rator term)
+      val flat = relation_congruence operator (fx, fy)
+      val order = Susp.delay SmtReplayTermBridge.new_term_order
+      val (common, xs, ys) = common_components (same_shared_component order)
+        (components (rhs_of fx)) (components (rhs_of fy))
+      val ty = listSyntax.dest_list_type (Term.type_of x)
+      val list = list_of ty
+      val (a, b) = (list xs, list ys)
+      val reduced =
+        if null common then flat
+        else
+          let
+            val p = list common
+            fun side z = Thm.SYM (flatten opaque (listSyntax.mk_append (p, z)))
+            val joined = relation_congruence operator (side a, side b)
+            val law = if strict then #1 prefix else #2 prefix
+          in Thm.TRANS flat (Thm.TRANS joined (specialize [p, a, b] law)) end
+
+      fun strict_decision () =
+        if null ys then
+          SOME (Drule.EQF_INTRO
+            (Drule.ISPECL [r, a] HolSmtTheory.smt_lex_nil_right))
+        else if null xs then
+          SOME (rewr (Thm.CONJUNCT1 listTheory.LLEX_def)
+            (lex_term (true, r, a, b)))
+        else
+          case (xs, ys) of
+            (Element h :: as', Element k :: bs') =>
+              if literal_order h andalso literal_order k then
+                let
+                  val ordered = computeLib.EVAL_CONV
+                    (Term.list_mk_comb (r, [h, k]))
+                  val head = [r, h, k, list as', list bs']
+                in
+                  if Term.aconv (rhs_of ordered) boolSyntax.T then
+                    SOME (Drule.EQT_INTRO (Thm.MP
+                      (at ty head HolSmtTheory.smt_lex_cons_less)
+                      (Drule.EQT_ELIM ordered)))
+                  else if Term.aconv (rhs_of ordered) boolSyntax.F andalso
+                          not (Term.aconv h k) then
+                    SOME (Drule.EQF_INTRO (Thm.MP
+                      (at ty head HolSmtTheory.smt_lex_cons_greater)
+                      (Thm.CONJ (Drule.EQF_ELIM ordered)
+                        (Drule.EQF_ELIM
+                          (computeLib.EVAL_CONV (boolSyntax.mk_eq (h, k)))))))
+                  else NONE
+                end
+              else NONE
+          | _ => NONE
+      fun decision () =
+        if strict then strict_decision ()
+        else if null xs then
+          SOME (at ty [r, b] HolSmtTheory.smt_lex_le_nil_left)
+        else if null ys then
+          SOME (at ty [r, a] HolSmtTheory.smt_lex_le_nil_right)
+        else
+          Option.map (fn th =>
+            let
+              val expanded = at ty [r, a, b]
+                HolSmtTheory.smt_lex_le_expand
+              val disj = Thm.AP_THM (Thm.AP_TERM boolSyntax.disjunction th)
+                (boolSyntax.mk_eq (a, b))
+            in
+              if Term.aconv (rhs_of th) boolSyntax.T then
+                Thm.TRANS expanded (Thm.TRANS disj
+                  (simpLib.SIMP_CONV boolSimps.bool_ss [] (rhs_of disj)))
+              else
+                let
+                  val eq = eq_normal (a, b)
+                  val merged = Thm.TRANS disj
+                    (Thm.AP_TERM (Term.rator (rhs_of disj)) eq)
+                in Thm.TRANS expanded (Thm.TRANS merged
+                  (simpLib.SIMP_CONV boolSimps.bool_ss [] (rhs_of merged))) end
+            end) (strict_decision ())
+    in
+      case decision () of
+        SOME theorem => SOME (Thm.TRANS reduced theorem)
+      | NONE =>
+          let
+            val canonical = Thm.TRANS reduced
+              (relation_congruence operator (end_conv a, end_conv b))
+          in
+            if Susp.force order (term, rhs_of canonical) = EQUAL then NONE
+            else SOME canonical
+          end
+    end
+
+  (* Rewrite strings on their list representations, lengths as sums,
+     and replace solved terms. Visit each shared subterm once. *)
   fun tidy (known : knowledge) =
     let
       val reps = SmtReplayCanon.new_pointer_table ()
@@ -1132,7 +1287,61 @@ struct
           | NONE => represented
         end
 
+      fun string_le a b =
+        let
+          val step = Drule.ISPECL [a, b] smtstringTheory.smtstr_le_def
+          val unfolded = Conv.CONV_RULE (Conv.RAND_CONV
+            (Conv.THENC
+              (Conv.LAND_CONV (rewr smtstringTheory.smtstr_lt_def),
+               Conv.RAND_CONV (rewr (Thm.SYM (specialize [a, b] smtstr_rep_11)))))) step
+          val lt = #1 (boolSyntax.dest_disj (rhs_of unfolded))
+          val (_, r, x, y) = valOf (lex_atom lt)
+          val joined = Thm.TRANS unfolded (Thm.SYM
+            (at numSyntax.num [r, x, y] HolSmtTheory.smt_lex_le_expand))
+          val op_tm = Term.rator (Term.rator (rhs_of joined))
+        in Thm.TRANS joined (join op_tm (rep a, rep b)) end
+
       fun node t =
+        case args_of smtstr_lt_tm 2 t of
+          SOME [a, b] =>
+            SOME (string_end Prefix smtstringTheory.smtstr_lt_def a b)
+        | _ =>
+        case args_of smtstr_le_tm 2 t of
+          SOME [a, b] =>
+            SOME (string_le a b)
+        | _ =>
+        if Option.isSome (args_of string_lt_tm 2 t) then
+          SOME (Conv.RATOR_CONV (Conv.RATOR_CONV
+            (rewr stringTheory.string_lt_LLEX)) t)
+        else if Option.isSome (args_of string_le_tm 2 t) then
+          SOME (rewr HolSmtTheory.smt_string_lex_le t)
+        else if boolSyntax.is_disj t then
+          let
+            val (a, b) = boolSyntax.dest_disj t
+            fun assemble (less, eq) =
+              case lex_atom less of
+                SOME (true, r, x, y) =>
+                  if boolSyntax.is_eq eq then
+                    let
+                      val (l, k) = boolSyntax.dest_eq eq
+                      val ty = listSyntax.dest_list_type (Term.type_of x)
+                      val law = at ty [r, x, y] HolSmtTheory.smt_lex_le_expand
+                    in
+                      if equal (l, x) andalso equal (k, y) then SOME law
+                      else if equal (l, y) andalso equal (k, x) then
+                        SOME (Conv.CONV_RULE (Conv.RAND_CONV (Conv.RAND_CONV
+                          Conv.SYM_CONV)) law)
+                      else NONE
+                    end
+                  else NONE
+              | _ => NONE
+          in
+            case assemble (a, b) of
+              SOME law => SOME (Thm.SYM law)
+            | NONE => Option.map (Thm.SYM o Conv.CONV_RULE
+                (Conv.RAND_CONV (rewr boolTheory.DISJ_COMM))) (assemble (b, a))
+          end
+        else
         case end_relation t of
           SOME ends => normal_end ends
         | NONE =>
@@ -1232,7 +1441,7 @@ struct
   (* The proofs                                                          *)
   (* ------------------------------------------------------------------ *)
 
-  datatype kind = Equation | Disequation | End | Literal | Pending
+  datatype kind = Equation | Disequation | End | Order | Literal | Pending
 
   type fact =
     {kind : kind, theorem : Thm.thm, variables : Term.term HOLset.set}
@@ -1374,6 +1583,9 @@ struct
       else if Term.aconv c boolSyntax.T then st
       else if boolSyntax.is_conj c then
         add_conjuncts st th
+      else if Option.isSome
+        (lex_atom (if boolSyntax.is_neg c then boolSyntax.dest_neg c else c))
+      then keep Order th
       else if boolSyntax.is_neg c then add_negation st keep th
       else if boolSyntax.is_disj c orelse boolSyntax.is_imp_only c orelse
               boolSyntax.is_cond c then keep Pending th
@@ -1669,6 +1881,8 @@ struct
             if has_number (Thm.concl theorem) then
               fact true NONE (fn () => theorem)
             else NONE
+        | End => NONE
+        | Order => NONE
         | Pending => NONE
       end) (List.rev (#facts st))
 
@@ -2169,6 +2383,160 @@ struct
           else NONE
     end
 
+  type edge =
+    {strict : bool, source : Term.term, target : Term.term, theorem : Thm.thm}
+
+  (* Find the strongly connected components first. Construct only the
+     paths used in a cycle or in an antisymmetry proof. *)
+  fun order_cycles (rules : lex_rules) edges =
+    let
+      val order = SmtReplayTermBridge.new_term_order ()
+      val next = ref 0
+      val terms = ref (Redblackmap.mkDict order)
+      fun vertex tm =
+        case Redblackmap.peek (!terms, tm) of
+          SOME n => n
+        | NONE =>
+            let val n = !next in
+              next := n + 1;
+              terms := Redblackmap.insert (!terms, tm, n);
+              n
+            end
+      fun add (edge : edge, graph) =
+        let val (a, b) = (vertex (#source edge), vertex (#target edge)) in
+          graph |> Int_Graph.default_node (a, Inttab.empty)
+                |> Int_Graph.default_node (b, Inttab.empty)
+                |> Int_Graph.map_node a (fn table =>
+                     case Inttab.lookup table b of
+                       SOME {strict = true, ...} => table
+                     | _ => Inttab.update (b, edge) table)
+                |> Int_Graph.add_edge (a, b)
+        end
+      val graph = List.foldl add Int_Graph.empty edges
+      fun successors a = Inttab.dest (Int_Graph.get_node graph a)
+      fun path members start stop =
+        let
+          val seen = ref (Inttab.make [(start, ())])
+          fun visit [] = NONE
+            | visit ((n, edge, trail) :: todo) =
+                if n = stop then SOME (List.rev (edge :: trail))
+                else if Inttab.defined (!seen) n orelse
+                        not (Inttab.defined members n) then visit todo
+                else
+                  (seen := Inttab.update (n, ()) (!seen);
+                   visit (List.foldl
+                     (fn ((m, e), rest) => (m, e, edge :: trail) :: rest)
+                     todo (successors n)))
+        in
+          valOf (visit (List.map (fn (m, e) => (m, e, [])) (successors start)))
+        end
+      fun join (b : edge, a : edge) : edge =
+        let
+          val law = case (#strict a, #strict b) of
+            (true, true) => #ss rules | (true, false) => #sw rules
+          | (false, true) => #ws rules | (false, false) => #ww rules
+          val (x, y, z) = (#source a, #target a, #target b)
+          val theorem = Thm.MP (specialize [x, y, z] law)
+            (Thm.CONJ (#theorem a) (#theorem b))
+        in
+          {strict = #strict a orelse #strict b, source = x, target = z,
+           theorem = theorem}
+        end
+      fun prove (first :: rest) = List.foldl join first rest
+        | prove [] = raise Empty
+      fun component nodes =
+        let
+          val members = Inttab.make (List.map (fn n => (n, ())) nodes)
+          fun strong a =
+            Lib.get_first (fn (b, edge : edge) =>
+              if #strict edge andalso Inttab.defined members b
+              then SOME (a, b, edge) else NONE) (successors a)
+        in
+          case Lib.get_first strong nodes of
+            SOME (a, b, edge) =>
+              let
+                val cycle =
+                  if a = b then edge else prove (edge :: path members b a)
+                val no = specialize [#source cycle] (#irrefl rules)
+              in raise Closed (contradiction no (#theorem cycle)) end
+          | NONE =>
+              case nodes of
+                a :: b :: _ =>
+                  let
+                    val forward = prove (path members a b)
+                    val backward = prove (path members b a)
+                    val same = specialize [#source forward, #target forward]
+                      (#antisym rules)
+                  in SOME (Thm.MP same
+                       (Thm.CONJ (#theorem forward) (#theorem backward))) end
+              | _ => NONE
+        end
+    in
+      List.mapPartial component (Int_Graph.strong_conn graph)
+    end
+
+  fun order_inferences st =
+    let
+      val order = Susp.delay SmtReplayTermBridge.new_term_order
+      fun group (theorem, groups) =
+        let
+          val c = Thm.concl theorem
+          val atom = if boolSyntax.is_neg c then boolSyntax.dest_neg c else c
+          val (_, r, _, _) = valOf (lex_atom atom)
+        in Redblackmap.insertWith (op @) (groups, r, [theorem]) end
+      val groups = List.foldl group
+        (Redblackmap.mkDict (fn pair => Susp.force order pair))
+        (of_kind Order st)
+      fun by_relation (r, theorems) =
+        let
+          val lin = Term.inst [Type.alpha |-> #1 (Type.dom_rng (Term.type_of r))]
+            linear_order_tm
+          val target = Term.mk_comb (lin, r)
+          fun known_order theorem =
+            let val subst = Term.match_term (Thm.concl theorem) target
+            in Drule.INST_TY_TERM subst theorem end
+          val base = case stated st target of
+            SOME theorem => SOME theorem
+          | NONE => Lib.total (Lib.tryfind known_order) lex_orders
+        in
+          case base of
+            NONE => []
+          | SOME base =>
+              let
+                val rules = lex_rules base
+                fun sign th =
+                  if boolSyntax.is_neg (Thm.concl th) then
+                    let
+                      val (strict, _, x, y) =
+                        valOf (lex_atom (boolSyntax.dest_neg (Thm.concl th)))
+                      val law = if strict then #not_strict rules
+                                else #not_weak rules
+                    in Thm.EQ_MP (specialize [x, y] law) th end
+                  else th
+                fun disclose (th, (edges, facts)) =
+                  if Term.aconv (Thm.concl th) boolSyntax.F then
+                    raise Closed th
+                  else
+                    case lex_atom (Thm.concl th) of
+                      SOME (strict, _, x, y) =>
+                        ({strict = strict, source = x, target = y,
+                          theorem = th} :: edges, facts)
+                    | NONE => (edges, th :: facts)
+                fun record (th, acc) =
+                  let
+                    val oriented = sign th
+                    val atom = valOf (lex_atom (Thm.concl oriented))
+                    val acc = disclose (oriented, acc)
+                  in
+                    case normal_lex (#prefix rules) atom of
+                      SOME law => disclose (Thm.EQ_MP law oriented, acc)
+                    | NONE => acc
+                  end
+                val (edges, facts) = List.foldl record ([], []) theorems
+              in order_cycles rules edges @ facts end
+        end
+    in List.concat (List.map by_relation (Redblackmap.listItems groups)) end
+
   (* The refutation of the facts of [st].  Without [history] the branch ends
      where only case splits or matching elements are left, so it ends by
      itself. *)
@@ -2176,7 +2544,27 @@ struct
     let
       val again = refute_state (refused, history)
       val groups = numeric_groups st
+      fun unknown th =
+        let val c = Thm.concl th in
+          not (Term.aconv c boolSyntax.T orelse
+               Option.isSome (stated st c) orelse
+               boolSyntax.is_eq c andalso
+                 Option.isSome (stated st (boolSyntax.mk_eq
+                   (boolSyntax.rhs c, boolSyntax.lhs c))))
+        end
+      fun use_order th =
+        case Lib.total (Conv.CONV_RULE (rewr smtstr_rep_11)) th of
+          SOME value =>
+            let val (a, b) = sides value in
+              if not (occurs a b) then again (solve st a value)
+              else if not (occurs b a) then again (solve st b (Thm.SYM value))
+              else extend st th again
+            end
+        | NONE => extend st th again
     in
+      case List.find unknown (order_inferences st) of
+        SOME theorem => use_order theorem
+      | NONE =>
       case refutation refused st groups of
         SOME theorem => theorem
       | NONE =>
@@ -2345,12 +2733,19 @@ struct
           else Option.getOpt (args_of seq_eq_tm 2 t, [])
       in List.exists is_concatenation sides end) goal
 
+  fun has_order_constraint goal =
+    SmtResource.exists_dag (fn t => Term.is_const t andalso
+      List.exists (Term.same_const t)
+        [llex_tm, lex_le_tm, smtstr_lt_tm, smtstr_le_tm,
+         string_lt_tm, string_le_tm]) goal
+
   fun has_sequence_constraint goal =
-    SmtResource.exists_dag (fn t =>
-      Option.isSome (end_relation t) orelse
-      Option.isSome (args_of smtstr_prefix_tm 2 t) orelse
-      Option.isSome (args_of smtstr_suffix_tm 2 t)) goal orelse
-    has_concatenation_equation goal
+    has_concatenation_equation goal orelse
+    SmtResource.exists_dag (fn t => Term.is_const t andalso
+      List.exists (Term.same_const t)
+        [prefix_tm, suffix_tm, smtstr_prefix_tm, smtstr_suffix_tm,
+         llex_tm, lex_le_tm, smtstr_lt_tm, smtstr_le_tm,
+         string_lt_tm, string_le_tm]) goal
 
   fun cancel_fact theorem =
     let val equation = Thm.concl theorem in
@@ -2383,6 +2778,10 @@ struct
       handle Open =>
         raise ERR "cancel_prove" "no contradiction without splitting"
     end
+
+  fun order_prove goal =
+    if has_order_constraint goal then cancel_prove goal
+    else raise ERR "order_prove" "no lexicographic constraint"
 
   fun timed_search goal =
     let

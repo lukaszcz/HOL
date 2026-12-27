@@ -24,6 +24,9 @@ sig
      provably equal, and arithmetic on lengths.  It ends by itself. *)
   val cancel_prove : Term.term -> Thm.thm
 
+  (* Cancellation and order closure, admitted only for order constraints. *)
+  val order_prove : Term.term -> Thm.thm
+
   (* Splitting belongs after cancellation and the other cheap methods.
      The first pass directs the search by the size of the equation system. *)
   val split_rung : Term.term -> SmtResource.step_budget -> Thm.thm option

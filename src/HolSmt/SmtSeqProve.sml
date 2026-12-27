@@ -37,7 +37,7 @@ struct
     let val {Thy, Name, ...} = Term.dest_thy_const tm in
       (Thy = "list" andalso List.exists (Lib.equal Name)
         ["APPEND", "LENGTH", "CONS", "NIL", "TAKE", "DROP", "EL",
-         "MAP", "FOLDL", "REVERSE", "isPREFIX", "LUPDATE"])
+         "MAP", "FOLDL", "REVERSE", "isPREFIX", "LUPDATE", "LLEX"])
       orelse (Thy = "rich_list" andalso
         List.exists (Lib.equal Name) ["IS_SUBLIST", "IS_SUFFIX"])
       orelse (Thy = "HolSmt" andalso

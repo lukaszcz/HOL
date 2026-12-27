@@ -172,6 +172,7 @@ struct
                 SmtArithProve.prove [])]
       | Strings =>
           named "strings:rewrite" (SmtStringProve.string_step_rewrite_rung t)
+          :: rung "strings:order" SmtSeqEquations.order_prove
           :: (if evaluate then
                 [named "strings:evaluation"
                    (SmtStringProve.string_step_evaluation_rung
