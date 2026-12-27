@@ -1433,13 +1433,14 @@ local
         if is_reglan_equiv (Thm.concl first) then
           List.foldl (fn (next, accumulated) =>
             replay_reglan_trans accumulated next) first rest
-        else
+        else if boolSyntax.is_eq (Thm.concl first) then
           List.foldl (fn (next, accumulated) =>
             Thm.TRANS accumulated next
             handle Feedback.HOL_ERR _ => raise ERR "trans"
               ("CPC equality premises do not compose; first=" ^
                Library.thm_to_string accumulated ^ "; next=" ^
                Library.thm_to_string next)) first rest
+        else raise ERR "trans" "expected an equality as the first premise"
 
   fun equality_endpoint side provenance =
     case provenance of
@@ -1488,17 +1489,16 @@ local
     let
       val left = step_theorem left_step
       val right = step_theorem right_step
+      val theorem = replay_eq_resolve [left, right]
       fun occurrence_reflexive step =
         case step_provenance step of
           EqualityProvenance (left, right) => left = right
         | _ => true
     in
-      if is_reflexive_boolean_equality right andalso
-         occurrence_reflexive right_step then
-        (retain_support left right, step_provenance left_step)
-      else
-        (replay_eq_resolve [left, right],
-         equality_side_provenance 1 (step_provenance right_step))
+      (theorem,
+       if is_reflexive_boolean_equality right andalso
+          occurrence_reflexive right_step then step_provenance left_step
+       else equality_side_provenance 1 (step_provenance right_step))
     end
     | replay_eq_resolve_with_provenance _ =
         raise ERR "eq_resolve" "expected two CPC premises"
@@ -7279,8 +7279,12 @@ local
         case premise_steps of
           [] => raise ERR "trans" "expected CPC equality premises"
         | first :: rest =>
-            List.foldl compose
-              (step_theorem first, step_provenance first) rest
+            let val theorem = step_theorem first in
+              if boolSyntax.is_eq (Thm.concl theorem) then
+                List.foldl compose (theorem, step_provenance first) rest
+              else raise ERR "trans"
+                "expected an equality as the first premise"
+            end
     in
       exact_result provenance theorem
     end
@@ -19499,6 +19503,11 @@ local
                HScope => (profile_event "CPC(cache:scope_bypass)"; NONE)
              | HSplit => (profile_event "CPC(cache:split_bypass)"; NONE)
              | HIteRewrite => NONE
+             | HEqResolve => NONE
+             | HTrans => NONE
+             | HSymm => NONE
+             | HModusPonens => NONE
+             | HEvaluate => NONE
              | _ => (SOME (cached_thm state target)
                  handle Feedback.HOL_ERR _ => NONE))
       val (state, result) =
