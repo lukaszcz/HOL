@@ -562,6 +562,23 @@ Proof
   simp [GSYM WORD_2COMP_LSL, lsl_concat_width]
 QED
 
+Theorem highest_lsl_concat_width:
+  !x:'a word h k.
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) /\
+    dimindex (:'a) = dimindex (:'b) + dimindex (:'c) /\
+    h = dimindex (:'b) - 1 /\ k = dimindex (:'c) /\
+    SUC k = dimindex (:'a) ==>
+    x << k = ((h >< 0) (-x) :'b word) @@ (0w:'c word)
+Proof
+  rpt strip_tac >>
+  `k = dimindex (:'a) - 1` by decide_tac >>
+  qpat_x_assum `k = dimindex (:'a) - 1` SUBST_ALL_TAC >>
+  `-(x << (dimindex (:'a) - 1)) = x << (dimindex (:'a) - 1)` by
+    rewrite_tac [WORD_MUL_LSL, WORD_NEG_LMUL, GSYM wordsTheory.INT_MIN_def,
+                 GSYM word_L_def, WORD_NEG_L] >>
+  metis_tac [neg_lsl_concat_width]
+QED
+
 Theorem lsr_concat_width:
   !x:'a word h k.
     FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) /\
@@ -654,7 +671,7 @@ Proof
 QED
 
 Theorem word_muldiv_laws =
-  LIST_CONJ (map (REWRITE_RULE [LET_THM])
+  LIST_CONJ (map (CONV_RULE (DEPTH_CONV BETA_CONV) o REWRITE_RULE [LET_THM])
    [bv_mult_slt_mult_1, bv_mult_slt_mult_2,
     bv_mult_pow2_1, bv_mult_pow2_2, bv_mult_pow2_2b,
     bv_extract_mult_leading_bit,

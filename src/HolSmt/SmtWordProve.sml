@@ -433,17 +433,20 @@ struct
   val prove = word_decider_attempt "bv-th-lemma" (fn target =>
     (require_bv_family "bv-th-lemma" target;
      SmtResource.or_else
+       (fn () => SmtWordRewrite.prove target)
        (fn () =>
-         bv_resource_prove_after_admission
-           "bv-th-lemma" bv_concat_schema_prove target)
-       (fn () =>
-         bv_resource_prove_after_admission "bv-th-lemma"
-           (fn t =>
-             let val blast = SmtNonlinearAbstract.prove
-               (word_decider_attempt "bv-th-lemma" bv_th_lemma_prove_raw)
-             in SmtResource.or_else
-                  (fn () => blast t) (fn () => normalized_blast blast t)
-             end)
-           target)))
+          SmtResource.or_else
+            (fn () =>
+              bv_resource_prove_after_admission
+                "bv-th-lemma" bv_concat_schema_prove target)
+            (fn () =>
+              bv_resource_prove_after_admission "bv-th-lemma"
+                (fn t =>
+                  let val blast = SmtNonlinearAbstract.prove
+                    (word_decider_attempt "bv-th-lemma" bv_th_lemma_prove_raw)
+                  in SmtResource.or_else
+                       (fn () => blast t) (fn () => normalized_blast blast t)
+                  end)
+                target))))
 
 end
