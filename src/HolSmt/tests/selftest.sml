@@ -2422,6 +2422,10 @@ in
     (``smtfp_lt (x : (4,3) smtfp) y /\ smtfp_lt y z ==> smtfp_lt x z``,
       [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_eq (x : (4,3) smtfp) y ==> ~smtfp_lt x y``, [thm_Z3p, thm_CVCp]),
+    (``smtfp_eq (x : (10,5) smtfp) x \/ smtfp_is_nan x``, [thm_Z3p_v4]),
+    (``smtfp_min x x = (x : (4,3) smtfp)``, [thm_Z3p_v4]),
+    (``smtfp_min x smtfp_ninf = (smtfp_ninf : (4,3) smtfp)``,
+      [thm_Z3p_v4]),
     (* cvc5 gives this proof only with another decision heuristic. *)
     (``smtfp_lt (x : (10,5) smtfp) y /\ smtfp_lt y z ==> smtfp_lt x z``,
       [thm_CVCp_retry]),

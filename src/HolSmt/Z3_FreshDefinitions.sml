@@ -8,7 +8,9 @@
 structure Z3_FreshDefinitions :> Z3_FreshDefinitions =
 struct
 
+  datatype kind = ListedBits | PackedFloat
   type link = {
+    kind : kind,
     source : Term.term,
     definitions : Term.term list,
     equation : Term.term
@@ -64,8 +66,8 @@ struct
 
   (* "name = value" for every name that [packed] lists as a bit of
      [source].  [packed] must list as many bits as [source] is wide, each
-     a constant or a variable of the proof, the variables distinct, and
-     [source] must be free of such variables. *)
+     a constant or a distinct variable of the proof. A stated packed word
+     may itself be a declared proof variable. *)
   fun bit_definitions vars (source, packed) =
     case (case bool_list packed of
             NONE => word1_concat packed
@@ -90,30 +92,86 @@ struct
         in
           if Lib.total wordsSyntax.size_of source <>
                SOME (Arbnum.fromInt width)
-             orelse List.exists is_declared
-               (HOLset.listItems (SmtReplayImport.free_variables_dag source))
+             orelse (not (Term.is_var source) andalso List.exists is_declared
+               (HOLset.listItems (SmtReplayImport.free_variables_dag source)))
           then NONE
           else define (bits, width - 1, Term.empty_tmset, [])
         end
 
+  fun named_constant name term =
+    Term.is_const term andalso Term.same_const term
+      (Term.prim_mk_const {Thy="smtfloat", Name=name})
+
+  fun float_dimensions term =
+    case Lib.total Type.dest_thy_type (Term.type_of term) of
+      SOME {Thy="smtfloat", Tyop="smtfp", Args=[fraction, exponent]} =>
+        SOME (fraction, exponent)
+    | _ => NONE
+
+  fun float_width term =
+    Option.map (fn (fraction, exponent) =>
+      Arbnum.+ (Arbnum.one,
+        Arbnum.+ (fcpLib.index_to_num fraction, fcpLib.index_to_num exponent)))
+      (float_dimensions term)
+    handle Feedback.HOL_ERR _ => NONE
+
+  fun packed_word term =
+    (case boolSyntax.strip_comb term of
+      (head, [word]) =>
+        if named_constant "smtfp_from_ieee_bv" head then
+          SOME (if wordsSyntax.is_w2w word
+                then Lib.fst (wordsSyntax.dest_w2w word) else word)
+        else NONE
+    | (head, [sign, exponent, fraction]) =>
+        if named_constant "smtfp_bits" head then
+          let
+            fun source field = #3 (wordsSyntax.dest_word_extract field)
+            val word = source sign
+          in
+            if Term.is_var word andalso Term.aconv word (source exponent)
+               andalso Term.aconv word (source fraction) then SOME word
+            else NONE
+          end
+        else NONE
+    | _ => NONE)
+    handle Feedback.HOL_ERR _ => NONE
+
+  (* Replay checks the exact slice bounds against the packing theorem. *)
+  fun packed_link vars equation (source, unpacked) =
+    case float_width source of
+      NONE => NONE
+    | SOME width =>
+        case packed_word unpacked of
+          SOME word =>
+            if Term.is_var word andalso HOLset.member (vars, word) andalso
+               Lib.total wordsSyntax.size_of word = SOME width andalso
+               not (Option.isSome (HOLset.find
+                 (fn v => HOLset.member (vars, v))
+                 (SmtReplayImport.free_variables_dag source))) then
+              SOME {kind=PackedFloat, source=source, equation=equation,
+                    definitions=[SmtFpProve.packed_definition source word]}
+            else NONE
+        | NONE => NONE
+
   (* The link that a rewrite to [equation] states, in either orientation. *)
   fun link vars equation =
-    case Lib.total boolSyntax.dest_eq equation of
-      NONE => NONE
-    | SOME (left, right) =>
-        let
-          val (source, found) =
-            case bit_definitions vars (left, right) of
-              NONE => (right, bit_definitions vars (right, left))
-            | found => (left, found)
-        in
-          case found of
-            SOME (definitions as _ :: _) =>
-              SOME {source = source,
-                    definitions = List.map Lib.snd definitions,
-                    equation = equation}
-          | _ => NONE
-        end
+    let
+      fun inspect (source, encoding) =
+        case bit_definitions vars (source, encoding) of
+          SOME (definitions as _ :: _) =>
+            SOME {kind=ListedBits, source=source, equation=equation,
+                  definitions=List.map Lib.snd definitions}
+        | _ =>
+            if HOLset.isEmpty vars then NONE
+            else packed_link vars equation (source, encoding)
+    in
+      case Lib.total boolSyntax.dest_eq equation of
+        NONE => NONE
+      | SOME (left, right) =>
+          (case inspect (left, right) of
+             NONE => inspect (right, left)
+           | found => found)
+    end
 
   (* The rewrite conclusions of the steps of [proof], in step order, each
      once. *)
@@ -142,7 +200,8 @@ struct
   type rewrite = {target : Term.term,
                   variables : Term.term HOLset.set Susp.susp}
   type proof_data = {rewrites : rewrite list Susp.susp,
-                     stated : link list Susp.susp}
+                     stated : link list Susp.susp,
+                     listed : (Term.term, link list) Redblackmap.dict Susp.susp}
 
   fun prepare proof =
     let
@@ -151,14 +210,27 @@ struct
           {target=target, variables=Susp.delay (fn () =>
             SmtReplayImport.free_variables_dag target)})
           (collect_rewrites proof))
+      val stated = Susp.delay (fn () =>
+        List.mapPartial (link (Z3_Proof.proof_vars proof) o #target)
+          (Susp.force rewrites))
+      fun index (link as {kind, source, ...} : link, found) =
+        if kind = ListedBits andalso Term.is_var source then
+          Redblackmap.insert (found, source,
+            link :: Option.getOpt (Redblackmap.peek (found, source), []))
+        else found
+      val listed = Susp.delay (fn () =>
+        List.foldl index (Redblackmap.mkDict Term.compare)
+          (Susp.force stated))
     in
-      {rewrites=rewrites, stated=Susp.delay (fn () =>
-         List.mapPartial (link (Z3_Proof.proof_vars proof) o #target)
-           (Susp.force rewrites))}
+      {rewrites=rewrites, stated=stated, listed=listed}
     end
 
   fun rewrites (data : proof_data) = Susp.force (#rewrites data)
   fun stated (data : proof_data) = Susp.force (#stated data)
+
+  fun listed_for (data : proof_data) source =
+    List.rev (Option.getOpt
+      (Redblackmap.peek (Susp.force (#listed data), source), []))
 
   val is_word = wordsSyntax.is_word_type o Term.type_of
 
@@ -251,6 +323,82 @@ struct
     end
 
   val numbered = Option.isSome o number
+
+  fun packed_candidates {declared, flexible, linked} target =
+    let
+      val (left, right) = boolSyntax.dest_eq target
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun free term = HOLset.listItems (SmtReplayImport.free_variables_dag term)
+      fun direction (fp, circuit) =
+        let
+          val inputs = List.mapPartial (fn variable =>
+            if HOLset.member (declared, variable) orelse
+               HOLset.member (linked, variable) then NONE
+            else Option.map (fn width => (width, variable))
+              (float_width variable)) (free fp)
+          val words = List.filter (fn variable =>
+            is_word variable andalso HOLset.member (flexible, variable))
+            (free circuit)
+          val words = by_occurrence order words [circuit]
+          val signs = ref (HOLset.empty order)
+          fun collect term =
+            if Term.is_comb term andalso Term.is_comb (Term.rator term)
+              andalso Term.is_const (Term.rator (Term.rator term)) then
+              let
+                val head = Term.rator (Term.rator term)
+                val name =
+                  if named_constant "smtfp_min" head then
+                    SOME "smtfp_min_zero_sign"
+                  else if named_constant "smtfp_max" head then
+                    SOME "smtfp_max_zero_sign"
+                  else NONE
+              in
+                case (name, float_dimensions term) of
+                  (SOME name, SOME dimensions) =>
+                    let
+                      val index = boolSyntax.mk_itself
+                        (pairSyntax.mk_prod dimensions)
+                      val ty = Type.mk_type ("fun",
+                        [Term.type_of index, wordsSyntax.mk_int_word_type 1])
+                      val const = Term.mk_thy_const
+                        {Thy="smtfloat", Name=name, Ty=ty}
+                    in
+                      signs := HOLset.add (!signs, Term.mk_comb (const, index))
+                    end
+                | _ => ()
+              end
+            else ()
+          fun options word =
+            let val width = wordsSyntax.size_of word in
+              if width = Arbnum.one then
+                List.map (fn sign => boolSyntax.mk_eq (word, sign))
+                  (HOLset.listItems (!signs))
+              else
+                List.mapPartial (fn (size, fp) =>
+                  if size = width then
+                    SOME (SmtFpProve.packed_definition fp word)
+                  else NONE) inputs
+            end
+          fun join [] = seq.result []
+            | join (choices :: rest) =
+                seq.bind (seq.fromList choices) (fn choice =>
+                  seq.map (fn tail => choice :: tail) (join rest))
+        in
+          if List.null words then seq.empty
+          else
+            (if List.exists
+                 (fn word => Term.type_of word = wordsSyntax.mk_int_word_type 1)
+                 words then SmtResource.app_dag collect fp else ();
+             case List.filter (not o List.null) (List.map options words) of
+               [] => seq.empty
+             | choices => join choices)
+        end
+        handle Feedback.HOL_ERR _ => seq.empty
+    in
+      seq.append (seq.delay (fn () => direction (left, right)))
+        (seq.delay (fn () => direction (right, left)))
+    end
+    handle Feedback.HOL_ERR _ => seq.empty
 
   (* Z3 writes the digit 0 after the number that it counts with. *)
   fun positions variables =
@@ -405,12 +553,13 @@ struct
 
   fun proposals {targets=[], ...} =
         {claims=[], owners=[], candidates=fn _ => seq.empty}
-    | proposals {data, defined, assertions, targets} =
+    | proposals {data, definitions, assertions, packed, targets} =
     let
       val links = List.filter
-        (fn {definitions, ...} : link =>
-           List.all (fn definition =>
-             HOLset.member (defined, boolSyntax.lhs definition)) definitions)
+        (fn {kind, definitions=assigned, ...} : link =>
+           kind = ListedBits andalso List.all
+             (fn definition => HOLset.member (definitions, definition))
+             assigned)
         (stated data)
       val linked = HOLset.addList
         (Term.empty_tmset, List.map #source links)
@@ -418,7 +567,16 @@ struct
       val words = List.filter
         (fn word => not (HOLset.member (linked, word)))
         (words_of compare assertions)
-      val words = by_occurrence compare words (List.map #target (rewrites data))
+      val terms = List.map #target (rewrites data)
+      fun allocation_order (left, right) =
+        case (number left, number right) of
+          (SOME a, SOME b) => IntInf.compare (a, b)
+        | (SOME _, NONE) => LESS
+        | (NONE, SOME _) => GREATER
+        | _ => EQUAL
+      val words = Listsort.sort allocation_order
+          (by_occurrence compare packed terms) @
+        by_occurrence compare words terms
       val widths = List.mapPartial (fn word =>
         Option.map (fn width => (word, Arbnum.toLargeInt width))
           (Lib.total wordsSyntax.size_of word)) words

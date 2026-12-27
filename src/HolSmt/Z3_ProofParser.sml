@@ -1634,8 +1634,7 @@ local
       (List.foldl
         (fn ((_, witness), vars) => HOLset.add (vars, witness))
         Term.empty_tmset string_witnesses)
-    val parsed = parse_proof get_token (tydict, tmdict, initial_proof)
-    val proof = discover_bit_decompositions parsed
+    val proof = parse_proof get_token (tydict, tmdict, initial_proof)
     val _ = if Library.trace () > 0 then
         (WARNING "parse_stream" ("ignoring token '" ^ get_token () ^
           "' (and perhaps others) after proof")
