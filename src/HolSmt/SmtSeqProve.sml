@@ -1210,14 +1210,15 @@ struct
             SOME (_, list) => slices := HOLset.add (!slices, list)
           | NONE => ()
       val _ = SmtResource.app_dag add t
-      val relevant = HOLset.listItems (!slices)
-      val premises = List.concat (List.map
-        (SmtSeqEquations.conjunctive_facts o Thm.ASSUME) antecedents)
+      val relevant = List.filter (Termtab.defined (!elements))
+        (HOLset.listItems (!slices))
       val length_zero = Conv.GSYM listTheory.LENGTH_EQ_0
-      fun bound_fact theorem =
-        Conv.CONV_RULE (Conv.QCONV
-          (Conv.DEPTH_CONV (Conv.REWR_CONV length_zero))) theorem
-      val premises = Susp.delay (fn () => List.map bound_fact premises)
+      fun bound_facts assumption =
+        List.map (Conv.CONV_RULE (Conv.QCONV
+          (Conv.DEPTH_CONV (Conv.REWR_CONV length_zero))))
+          (SmtSeqEquations.conjunctive_facts (Thm.ASSUME assumption))
+      val premises = Susp.delay (fn () =>
+        List.concat (List.map bound_facts antecedents))
       fun split list index =
         let
           val rule = Drule.ISPECL [list, index] HolSmtTheory.smt_seq_drop_el

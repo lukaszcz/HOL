@@ -6646,7 +6646,8 @@ local
      separate children is shared when their active equations agree. *)
   fun indexed_assertion_conv choose indices target =
     let
-      val active = ref Term.empty_tmset
+      val contexts = ref (Redblackmap.mkDict
+        (Portable.list_compare Term.compare))
       fun equations term =
         List.concat (List.map (fn index =>
           case Termtab.lookup index term of
@@ -6656,57 +6657,58 @@ local
                | Backward => backward
                | Either => forward @ backward)
           | NONE => []) indices)
-      fun binder visit term =
-        SOME (Conv.ABS_CONV (fn body =>
-          case visit body of SOME th => th | NONE => raise Conv.UNCHANGED)
-          term)
-        handle Conv.UNCHANGED => NONE
-      fun rewrite visit term =
-        if HOLset.member (!active, term) then NONE
-        else case equations term of
-          [] => NONE
-        | theorem :: _ =>
-            let
-              val theorem = SmtReplayTermBridge.exact_left term theorem
-              val rhs = boolSyntax.rhs (Thm.concl theorem)
-              val further = Portable.bracket
-                (fn () =>
-                  let val saved = !active in
-                    active := HOLset.add (saved, term);
-                    saved
-                  end)
-                (fn saved => active := saved)
-                (fn _ => visit rhs)
-            in SOME (case further of NONE => theorem
-                     | SOME result => Thm.TRANS theorem result) end
-      (* Do not memoize a failure caused by the current chain of rules in
-         the conversion used for unrestricted terms. *)
-      fun walk descend =
-        SmtReplayCanon.new_shared_rewriter_with_binders binder
-          SmtReplayTermBridge.exact_left
-          {whole = fn _ => Option.map SOME o rewrite descend,
-           node = fn _ => rewrite descend}
-      fun normalized term =
+      fun extend theorem next =
+        case next (boolSyntax.rhs (Thm.concl theorem)) of
+          SOME further => Thm.TRANS theorem further
+        | NONE => theorem
+      fun walk active =
         let
-          val contexts = ref []
-          fun in_context term =
-            let
-              val rules = HOLset.listItems (!active)
-              fun equal (a, b) =
-                ListPair.allEq (Lib.uncurry Term.aconv) (a, b)
-              val visit = case List.find (fn (old, _) => equal (old, rules))
-                                   (!contexts) of
-                  SOME (_, visit) => visit
-                | NONE =>
-                    let val visit = walk in_context in
-                      contexts := (rules, visit) :: !contexts; visit
-                    end
-            in visit term end
-        in in_context term end
-      val normalized = normalized target
+          val seen = SmtReplayCanon.new_pointer_table ()
+          fun replace term =
+            if HOLset.member (active, term) then NONE
+            else case equations term of
+              [] => NONE
+            | theorem :: _ =>
+                SOME (extend (SmtReplayTermBridge.exact_left term theorem)
+                  (normalize (HOLset.add (active, term))))
+          fun recur term =
+            SmtPointerTable.memo seen term (fn () =>
+              case replace term of
+                SOME theorem => SOME theorem
+              | NONE => rebuild term)
+          and rebuild term =
+            if Term.is_comb term then
+              let
+                val (operator, operand) = Term.dest_comb term
+                val application =
+                  case (recur operator, recur operand) of
+                    (NONE, NONE) => NONE
+                  | (SOME a, NONE) => SOME (Thm.AP_THM a operand)
+                  | (NONE, SOME b) => SOME (Thm.AP_TERM operator b)
+                  | (SOME a, SOME b) => SOME (Thm.MK_COMB (a, b))
+              in Option.map (fn theorem => extend theorem replace)
+                   application end
+            else if Term.is_abs term then
+              (let
+                 val _ = SmtResource.term_children term
+                 fun body tm = case recur tm of SOME theorem => theorem
+                   | NONE => raise Conv.UNCHANGED
+               in SOME (extend (Conv.ABS_CONV body term) replace) end
+               handle Conv.UNCHANGED => NONE)
+            else NONE
+        in recur end
+      and normalize active =
+        let val key = HOLset.listItems active in
+          case Redblackmap.peek (!contexts, key) of
+            SOME visit => visit
+          | NONE =>
+              let val visit = walk active in
+                contexts := Redblackmap.insert (!contexts, key, visit); visit
+              end
+        end
     in
-      case normalized of SOME theorem => theorem
-      | NONE => Thm.REFL target
+      case normalize Term.empty_tmset target of
+        SOME theorem => theorem | NONE => Thm.REFL target
     end
 
   (* Substitution retains the hypotheses used by the conversion. The
@@ -7991,53 +7993,37 @@ local
 
   val z3_rewrite = z3_rewrite_in_step true false
 
-  (* A Boolean circuit can close before orientation, whose normal form is
-     useful for theory rewrites but irrelevant to propositional validity.
-     The scan is only eligibility metadata; the existing checked circuit
-     prover supplies the complete closed kernel proof. *)
+  (* Swapping commutative operands preserves the unfolded gate count.
+     When the sides have equal counts and share gates, orientation can
+     align their overlapping circuits without a SAT proof. Different
+     counts require reasoning beyond operand order. Count each shared
+     circuit once without building its unfolded tree. *)
   exception PURE_BOOLEAN_DECLINE
   fun rewrite_pure_boolean_schema (state : state) target =
     let
       val _ = if Library.no_fastpath () then raise PURE_BOOLEAN_DECLINE else ()
-      val maximum = SmtResource.max_skeleton_replay_dag_nodes
-      fun children term =
-        if Term.is_var term then
-          if Term.type_of term=Type.bool then [] else raise PURE_BOOLEAN_DECLINE
-        else case SmtSkeletonProve.skeleton_children term of
+      val (left, right) = boolSyntax.dest_eq target
+      val counts = SmtPointerTable.new
+        {hint = SmtResource.pointer_code, initial = 1, plateau = 4093}
+      val distinct_gates = ref 0
+      fun count term : IntInf.int =
+        SmtPointerTable.memo counts term (fn () =>
+          if Term.is_var term then
+            if Term.type_of term = Type.bool then 0
+            else raise PURE_BOOLEAN_DECLINE
+          else case SmtSkeletonProve.skeleton_children term of
             NONE => raise PURE_BOOLEAN_DECLINE
-          | SOME operands => operands
-      exception Larger
-      val seen = ref []
-      val small_count = ref 0
-      fun visit_small term =
-        case SmtPointerTable.peek (!seen) term of
-          SOME () => ()
-        | NONE =>
-            if !small_count = Int.min (8,maximum) then raise Larger
-            else
-              (small_count := !small_count+1;
-               seen := (term,()) :: !seen;
-               List.app visit_small (children term))
-      fun visit_large () =
-        let
-          val buckets = Array.array (4093,[] : term list)
-          val count = ref 0
-          fun visit term =
-            let val bucket = SmtResource.pointer_bucket 4093 term in
-              if List.exists (fn old => Portable.pointer_eq (old,term))
-                  (Array.sub (buckets,bucket)) then ()
-              else
-                (count := !count+1;
-                 if !count>maximum then raise PURE_BOOLEAN_DECLINE else ();
-                 List.app visit (children term);
-                 Array.update (buckets,bucket,
-                   term :: Array.sub (buckets,bucket)))
-            end
-        in visit target end
-      (* Larger terms keep the post-order bucket updates of the full scan. *)
-      val _ = visit_small target handle Larger => visit_large ()
-      val _ = if SmtResource.dag_nodes_up_to maximum target<=maximum then ()
-        else raise PURE_BOOLEAN_DECLINE
+          | SOME [] => 0
+          | SOME operands =>
+              (distinct_gates := !distinct_gates + 1;
+               List.foldl (fn (operand, sum) => sum + count operand)
+                 1 operands))
+      val left_count = count left
+      val left_gates = !distinct_gates
+      val right_count = count right
+      val right_new_gates = !distinct_gates - left_gates
+      val _ = if left_count = right_count andalso right_new_gates < left_gates
+              then raise PURE_BOOLEAN_DECLINE else ()
       val theorem = profile "rewrite(entry)(pure-Boolean)"
         (SmtResource.with_resource_step_time "Skeleton"
           "z3-pure-Boolean-rewrite"
@@ -9080,19 +9066,26 @@ local
                       (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
                     [integerTheory.int_ge])))
         end
-      fun generic_normalized () =
-        (if SmtResource.exists_dag (Term.same_const SmtReplayCanon.emod_tm)
-              normalized then
-           profile "th_lemma[arith](remainder-bounds)"
-             SmtArithProve.remainder_bounds_prove normalized
-         else raise ERR "z3_th_lemma_arith" "no Euclidean remainder")
-        handle Feedback.HOL_ERR _ =>
+      fun ordinary_arithmetic () =
         profile "th_lemma[arith](3)" SmtArithProve.prove normalized
         handle Feedback.HOL_ERR holerr =>
           (* E1(a): legacy arith-tagged BV failures end in complete
              BBLAST. *)
           arith_bv_fallback normalized
             (profile "th_lemma[arith](4)(bv)" SmtWordProve.prove) holerr
+      fun generic_normalized () =
+        if SmtResource.exists_dag (Term.same_const SmtReplayCanon.emod_tm)
+              normalized then
+          let
+            val prove = profile "th_lemma[arith](remainder-bounds)"
+              SmtArithProve.remainder_bounds_prove
+            fun bounds SmtResource.Budgeted =
+                  SmtResource.try_resource_step_time "Arithmetic"
+                    "z3-remainder-bounds" prove normalized
+              | bounds SmtResource.Unbudgeted = SOME (prove normalized)
+          in SmtResource.budget_ladder bounds
+               [fn _ => SOME (ordinary_arithmetic ())] end
+        else ordinary_arithmetic ()
       fun denied_closed_threshold antecedent =
         let
           val inequality = boolSyntax.dest_neg antecedent

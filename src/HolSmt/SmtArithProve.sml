@@ -1610,6 +1610,11 @@ struct
     let
       val _ = not (List.null (Library.arith_conditional_atoms target)) orelse
         raise ERR "conditional_prove" "no numeric conditional"
+      (* Complementary spellings of a guard are one case distinction. *)
+      val normal = Conv.EVERY_CONV
+        [Conv.QCONV SmtReplayCanon.z3_relation_dual_conv,
+         Conv.QCONV (SmtReplayCanon.dag_rewrite_conv
+           SmtReplayCanon.z3_order_cond_polarity_conv)] target
       fun solve premises term =
         case Library.arith_conditional_atoms term of
           [] => Drule.LIST_MP premises
@@ -1636,7 +1641,10 @@ struct
                 (branch boolSyntax.T Drule.EQT_INTRO guard)
                 (branch boolSyntax.F Drule.EQF_INTRO (boolSyntax.mk_neg guard))
             end
-    in solve [] target end
+    in
+      Thm.EQ_MP (Thm.SYM normal)
+        (solve [] (boolSyntax.rhs (Thm.concl normal)))
+    end
 
   val conditional_prove = conditional_cases prove
 
