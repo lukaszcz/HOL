@@ -308,6 +308,43 @@ struct
     profile "th_lemma[bv](3)(COND_BBLAST)" (expose_conditionals prove)
   end
 
+  local
+    (* Evaluation needs the actual integer argument of the cast.  Walk
+       the graph and settle a cast as soon as its value is known. *)
+    fun evaluate_i2w term =
+      if integer_wordSyntax.is_i2w term andalso
+         not (SmtReplayImport.has_free_variables_dag term) then
+        Option.map SOME (Lib.total SmtReplayCanon.ground_evaluate_conv term)
+      else NONE
+    fun changed (SOME theorem) = theorem
+      | changed NONE = raise Conv.UNCHANGED
+    fun ground_casts term = changed (SmtReplayCanon.rewrite_shared
+      {whole = evaluate_i2w, node = fn _ => NONE} term)
+    val rules = SmtSharedSimp.rules (simpLib.++
+      (boolSimps.bool_ss, simpLib.rewrites
+        [wordsTheory.word_compare_def, HolSmtTheory.word1_conditional_bits]))
+    fun simplify term = changed (SmtSharedSimp.normal_form rules [] term)
+    val normalize = Conv.THENC (ground_casts, simplify)
+    val word1 = wordsSyntax.mk_word_type (fcpSyntax.mk_int_numeric_type 1)
+    fun relevant term =
+      wordsSyntax.is_word_compare term orelse
+      integer_wordSyntax.is_i2w term orelse
+      (boolSyntax.is_cond term andalso Term.type_of term = word1)
+  in
+    fun normalized_blast base target =
+      let
+        fun unchanged () =
+          raise ERR "normalized_blast" "word normalization is unchanged"
+        val theorem =
+          if SmtResource.exists_dag relevant target then
+            (normalize target handle Conv.UNCHANGED => unchanged ())
+          else unchanged ()
+      in
+        Thm.EQ_MP (Thm.SYM theorem)
+          (base (boolSyntax.rhs (Thm.concl theorem)))
+      end
+  end
+
   fun bv_concat_schema_prove target =
     let
       val _ = boolSyntax.is_eq target orelse
@@ -401,8 +438,12 @@ struct
            "bv-th-lemma" bv_concat_schema_prove target)
        (fn () =>
          bv_resource_prove_after_admission "bv-th-lemma"
-           (SmtNonlinearAbstract.prove
-              (word_decider_attempt "bv-th-lemma" bv_th_lemma_prove_raw))
+           (fn t =>
+             let val blast = SmtNonlinearAbstract.prove
+               (word_decider_attempt "bv-th-lemma" bv_th_lemma_prove_raw)
+             in SmtResource.or_else
+                  (fn () => blast t) (fn () => normalized_blast blast t)
+             end)
            target)))
 
 end

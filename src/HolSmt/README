@@ -422,7 +422,10 @@ search starts with a depth bound based on the equation system. A retry deepens
 the search under the caller's time budget. Sequence replay also normalizes
 numeral spellings and searches append-boundary witnesses.
 Set and bag replay harvests facts from operator-keyed tables whose keys are
-checked against every operator the translation can emit.
+checked against every operator the translation can emit. The first solver query
+uses the proved equation `SING s <=> (s = {CHOICE s})`. Both solvers treat
+`CHOICE` as an uninterpreted function. The interpreted retry expands
+`SING` through its existential definition.
 Arithmetic replay can reject a goal using a sampled counterexample. Early
 linear trials can simplify plain polynomials or treat products and symbolic
 divisors as opaque. Direct product bounds can be tried before refutation.
@@ -851,7 +854,11 @@ proof format is CPC at `dsl-rewrite` granularity.
 - `CPC_ProofParser.sml` treats CPC proof text as untrusted input; unknown
   constructs or rules fail with the cvc5 version in the diagnostic.
 - `CPC_ProofReplay.sml` reconstructs supported steps through HOL kernel
-  inferences and checked tactic certificates.
+  inferences and checked tactic certificates. If a rewrite handler declines
+  or proves a different conclusion, the shared step prover tries the stated
+  conclusion from the cited premises. A rewrite without its own handler
+  uses the shared prover directly. When cvc5 omits the conclusion, replay
+  builds it from the published rewrite schema and the proof arguments.
 
 `CVC_ORACLE_TAC` and `CVC.CVC_SMT_Oracle` are outside this checked boundary.
 For `CVC_TAC`, `UNSAT NONE` is not accepted: CPC replay must produce

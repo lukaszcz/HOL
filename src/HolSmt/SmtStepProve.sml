@@ -365,6 +365,20 @@ struct
           forms))
       theories)
 
+  val logic_rules = SmtSharedSimp.rules (simpLib.++
+    (boolSimps.bool_ss, simpLib.rewrites
+      [HolSmtTheory.xor_def, listTheory.ALL_DISTINCT, listTheory.MEM]))
+  val xor_tm = Term.prim_mk_const {Thy = "HolSmt", Name = "xor"}
+
+  fun normalize_logic target =
+    if SmtResource.exists_dag (fn term =>
+         Term.same_const xor_tm term orelse
+         Term.same_const listSyntax.all_distinct_tm term) target then
+      case SmtSharedSimp.normal_form logic_rules [] target of
+        SOME theorem => theorem
+      | NONE => raise Conv.UNCHANGED
+    else raise Conv.UNCHANGED
+
   (* After every method declined [target]: once more on its normal form,
      which has the closed subterms evaluated.  Then the final methods on the
      normal form: the string searches, the [deferred] theories, the
@@ -384,7 +398,9 @@ struct
           let
             val evaluation =
               Conv.QCONV (SmtStringProve.evaluate_closed_conv evaluate) target
-            val canon = Conv.QCONV SmtReplayCanon.cpc_canon_conv
+            val canon = Conv.QCONV
+              (Conv.THENC (normalize_logic,
+                           SmtReplayCanon.cpc_canon_conv))
               (boolSyntax.rhs (Thm.concl evaluation))
           in (evaluation, Thm.TRANS evaluation canon) end) ()
       val normalised = boolSyntax.rhs (Thm.concl normalisation)

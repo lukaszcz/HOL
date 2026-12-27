@@ -523,6 +523,38 @@ in
       [thm_Z3p_v4, thm_CVCp]),
     (``(x : int) IN (s UNION t) <=> x IN s \/ x IN t``,
       [thm_CVC, thm_Z3p, thm_CVCp]),
+    (``((a:int =+ f a) f) = (f:int -> int)``, [thm_CVCp]),
+    (``(s:'a set) DIFF s = {}``, [thm_CVCp]),
+    (``(x:'a) INSERT (x INSERT s) = x INSERT s``, [thm_CVCp]),
+    (``FINITE (s:int set) ==> (SING s <=> (s = {CHOICE s}))``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``SING (s:num set) <=> ({CHOICE s} = s)``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``SING (s:num set) ==> (x IN s <=> (x = CHOICE s))``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``SING (s:num set) ==> (3 IN s <=> (3 = CHOICE s))``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``SING (s:num set) ==> (x + 2 IN s <=> (x + 2 = CHOICE s))``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``!s:int set. SING {CHOICE s} /\ (SING s ==> CHOICE s IN s)``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``!s:num set. SING {CHOICE s} /\ (SING s ==> CHOICE s IN s)``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``(?x:int. s = {x}) ==> SING s``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``(?s:int set. SING s /\ 0 IN s) <=>
+       (?s:int set. 0 IN s /\ (s = {CHOICE s}))``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``FINITE (s:int set) /\ SING s ==> (x IN s <=> x = CHOICE s)``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``(a INSERT (s:int set)) b <=> (b = a \/ s b)``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``!x:int. ((1 INSERT (2 INSERT {})) x <=> (x = 1 \/ x = 2))``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``~(({}:int set) x)``, [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+
+    (``HolSmt$xor p q <=> (p <=> ~q)``, [thm_CVCp]),
+
     (* Checked tactics prove these by their second, interpreted question. *)
     (``(x : 'a) IN s DIFF t ==> x NOTIN t``, [thm_Z3p, thm_CVCp]),
     (``(x : 'a) IN s DELETE y ==> x <> y``, [thm_Z3p, thm_CVCp]),
@@ -852,8 +884,9 @@ in
     (* Affine comparisons can be constant after cancellation, impossible
        by divisibility, or provable only with the surrounding premises. *)
     (``3 * (x:int) - y < x + (2 * x - y) + 1``, [thm_Z3p, thm_CVCp]),
-    (* cvc5 emits the unsupported CPC rule arith-int-eq-conflict. *)
-    (``~(6 * (x:int) - 4 * y = 3)``, [thm_Z3p]),
+    (``~(6 * (x:int) - 4 * y = 3)``, [thm_Z3p, thm_CVCp]),
+    (``2 * (x:int) <> 2 * y + 1``, [thm_CVCp]),
+    (``3 * (x:int) + 6 * y <> 8``, [thm_CVCp]),
     (``6 * (x:int) - 4 * y = 2 /\ y <= 1 ==> x <= 1``,
       [thm_Z3p, thm_CVCp]),
     (* Clauses requiring arithmetic even though their Boolean atoms can
@@ -1208,11 +1241,15 @@ in
     (``realinv (-1 / 42) = -42``, thm_no_yices_v4),
     (``realinv x = 1 / x``, thm_no_yices_v4),
     (``realinv (-x) = -1 / x``,
-      [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p_v4*)]),
-    (``realinv (1 / x) = x``, [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p_v4*)]),
+      [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p_v4*), thm_CVCp]),
+    (``realinv (1 / x) = x``,
+      [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p_v4*), thm_CVCp]),
     (``realinv (abs x) = 1 / (abs x)``, thm_no_yices),
     (``realinv (abs x) = abs (1 / x)``,
-      [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p_v4*)]),
+      [(*thm_AUTO,*) thm_CVC, thm_Z3(*, thm_Z3p_v4*), thm_CVCp]),
+
+    (``0 < (x:real) ==> x / x = 1``, [thm_CVCp]),
+    (``x < -1 \/ 1 < (x:real) ==> 1 < x pow 2``, [thm_CVCp]),
 
     (``(x:real) pow 0 = 1``, thm_no_yices_v4),
     (``(x:real) pow 0 = 0``, sat_no_yices),
@@ -1750,7 +1787,7 @@ in
     (``(x:word32 <<~ 31w = 0w) \/ (x <<~ 31w = 1w <<~ 31w)``,
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
     (``(x:word32 <<~ x) && 1w = 0w``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word32 <<~ y = y <<~ x``, sat_all),
     (``(x:word32 <<~ y) <<~ z = x <<~ (y <<~ z)``, sat_all),
 
@@ -1786,38 +1823,82 @@ in
     (``x:word32 >>~ y = y >>~ x``, sat_all),
     (``(x:word32 >>~ y) >>~ z = x >>~ (y >>~ z)``, sat_all),
 
+    (* Checked bit-vector rewrites across signedness and widths. *)
+    (``~((x:word8) <+ 0w)``, [thm_CVCp]),
+    (``(x:word8) <=+ 255w``, [thm_CVCp]),
+    (``(x:word8) <=+ y /\ y <=+ x ==> x = y``, [thm_CVCp]),
+    (``(x:13 word) <=+ y /\ y <=+ x ==> x = y``, [thm_CVCp]),
+    (``(0w:word8) <<~ x = 0w``, [thm_CVCp]),
+    (``(0w:13 word) <<~ x = 0w``, [thm_CVCp]),
+    (``(0w:word8) >>>~ x = 0w``, [thm_CVCp]),
+    (``(0w:word8) >>~ x = 0w``, [thm_CVCp]),
+    (``((x:word8) #<< 2) #>> 2 = x``, [thm_CVCp]),
+    (``((x:13 word) #<< 4) #>> 4 = x``, [thm_CVCp]),
+    (``(1 >< 0) ((3 >< 1) (x:word8) : 3 word) : 2 word = (2 >< 1) x``,
+      [thm_CVCp]),
+    (``(4 >< 0) ((8 >< 2) (x:13 word) : 7 word) : 5 word = (6 >< 2) x``,
+      [thm_CVCp]),
+    (``((7 >< 3) (x:word8) : 5 word) @@ ((2 >< 0) x : 3 word) = x``,
+      [thm_CVCp]),
+    (``((12 >< 5) (x:13 word) : word8) @@ ((4 >< 0) x : 5 word) = x``,
+      [thm_CVCp]),
+    (``(w2w (x:word8) : 13 word) <+ 256w``, [thm_CVCp]),
+    (``(w2w (x:13 word) : 19 word) <+ 8192w``, [thm_CVCp]),
+    (``~((x:word8) < x)``, [thm_CVCp]),
+    (``(x:word8) ?? 255w = ~x``, [thm_CVCp]),
+    (``(x:word8) <+ 1w <=> (x = 0w)``, [thm_CVCp]),
+    (``(x:word8) <> 255w ==> x <+ x + 1w``, [thm_CVCp]),
+    (``(x:word8) && 15w <=+ 15w``, [thm_CVCp]),
+    (``(x:word8) <=+ x || y``, [thm_CVCp]),
+    (``(x:word8) && y <=+ x``, [thm_CVCp]),
+    (``(x:word8) <= y \/ y <= x``, [thm_CVCp]),
+    (``(x:word32) && 1w = 0w \/ x && 1w = 1w``, [thm_CVCp]),
+    (``(x:13 word) && 1w = 0w \/ x && 1w = 1w``, [thm_CVCp]),
+    (``(x:word8) >+ y ==> ~(x = y)``, [thm_CVCp]),
+    (``(x:word8) >=+ y \/ y >+ x``, [thm_CVCp]),
+    (``(x:word8) >= y \/ y > x``, [thm_CVCp]),
+    (``(x:word8) > y ==> ~(x <= y)``, [thm_CVCp]),
+    (``(x:word16) <=+ y ==> ~(y <+ x)``, [thm_CVCp]),
+    (``(x:word16) <= y /\ y <= z ==> x <= z``, [thm_CVCp]),
+    (``(sw2sw (sw2sw (w:word8) : word8) : word8) =
+       if dimindex(:8) < dimindex(:8) /\ dimindex(:8) < dimindex(:8)
+       then sw2sw (w2w w : word8) else sw2sw w``, [thm_CVCp]),
+    (``(sw2sw (sw2sw (w:13 word) : 13 word) : 13 word) =
+       if dimindex(:13) < dimindex(:13) /\ dimindex(:13) < dimindex(:13)
+       then sw2sw (w2w w : 13 word) else sw2sw w``, [thm_CVCp]),
+
     (* Yices does not support bit-vector rotation *)
 
     (``x:word32 #<< 0 = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word32 #<< 32 = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word32 #<< 64 = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word32 #<< 1 <> x``, sat_all),
 
     (``x:word32 #<<~ 0w = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word32 #<<~ 32w = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word32 #<<~ 64w = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word32 #<<~ 1w = x``, sat_all),
 
     (``x:word32 #>> 0 = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word32 #>> 32 = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word32 #>> 64 = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word32 #>> 1 <> x``, sat_all),
 
     (``x:word32 #>>~ 0w = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word32 #>>~ 32w = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word32 #>>~ 64w = x``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p, thm_CVCp]),
     (``x:word32 #>>~ 1w = x``, sat_all),
 
     (``1w:word2 @@ 1w:word2 = 5w:word4``, thm_all),
@@ -1874,7 +1955,7 @@ in
 
     (``0w <= 1w:word32``, thm_all),
     (``x <= y:word32 <=> x < y \/ (x = y)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``~ 0w <= 0w:word32``, thm_all),
 
     (``1w > 0w:word32``, thm_all),
@@ -1882,7 +1963,7 @@ in
 
     (``1w >= 0w:word32``, thm_all),
     (``x >= y:word32 <=> x > y \/ (x = y)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``0w >= ~ 0w:word32``, thm_all),
 
     (``0w <+ 1w:word32``, thm_all),
@@ -1890,7 +1971,7 @@ in
 
     (``0w <=+ 1w:word32``, thm_all),
     (``x <=+ y:word32 <=> x <+ y \/ (x = y)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``0w <=+ ~ 0w:word32``, thm_all),
 
     (``1w >+ 0w:word32``, thm_all),
@@ -1898,7 +1979,7 @@ in
 
     (``1w >=+ 0w:word32``, thm_all),
     (``x >=+ y:word32 <=> x >+ y \/ (x = y)``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``~ 0w >=+ 0w:word32``, thm_all),
 
     (* The oracles translate the Int/bit-vector conversions natively. *)
@@ -1986,7 +2067,7 @@ in
     (* from Yogesh Mahajan *)
     (``!(w: 18 word). (sw2sw w): 32 word = w2w ((16 >< 0) w: 17 word) +
      0xfffe0000w + ((0 >< 0) (~(17 >< 17) w: bool[unit]) << 17): 32 word``,
-      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
 
     (* The Yices translation currently rejects polymorphic-width bit
        vectors; the SMT-LIB translation treats their type -- and
@@ -3070,6 +3151,13 @@ val _ = bossLib.Hol_datatype
   `smt_outer_bool = SmtOuterBool of smt_wrapped_bool`
 
 val proved_goals = [
+  ([z3, cvc], ([``(s:num set) = {CHOICE s}``],
+    ``x IN (s:num set) <=> (x = CHOICE s)``)),
+  ([z3, cvc], ([``{CHOICE s} = (s:num set)``],
+    ``x + 2 IN (s:num set) <=> (x + 2 = CHOICE s)``)),
+  ([z3], ([``SING (s:num set)``, ``P ((IN) (s:num set)):bool``,
+    ``(s:num set) = t``], ``P ((IN) (t:num set)):bool``)),
+  ([z3, cvc], ([``SING (s:int set)``], ``(s:int set) = {CHOICE s}``)),
   (* A definition that mentions no num goes to Z3 as an assertion; held_f
      is uninterpreted, so the proof must cite it. *)
   ([z3], ([``!x:int. held_f x = x + 7``], ``(held_f:int->int) 2 = 9``)),
@@ -3114,7 +3202,7 @@ val proved_goals = [
          w = SmtCycNode z k x)``)),
   ([z3, cvc], ([],
      ``~((x:'a smt_cyc) = SmtCycNode y n z /\ y = SmtCycNode z m x)``)),
-  ([z3], ([], ``~((x:num list) = a::y /\ y = b::x)``)),
+  ([z3, cvc], ([], ``~((x:num list) = a::y /\ y = b::x)``)),
   ([z3, cvc], ([],
      ``~((case (x:num smt_cyc) of
             SmtCycLeaf => SmtCycLeaf | SmtCycNode l _ _ => l) = x /\
@@ -4951,11 +5039,12 @@ val _ = block (fn () =>
     fun replay declared premises =
       replay_cpc_fixture ([], goal) (Lib.K
         ("(assume @p1 (not " ^ result ^ "))" ^
+         "(step @refl :rule refl :args (v0))" ^
          "(step @p2 " ^ declared ^ " :rule str-contains-refl " ^
            premises ^ " :args (v0))" ^
          "(step @p3 false :rule contra :premises (@p2 @p1))"))
-    fun check declared =
-      let val th = replay declared "" in
+    fun check declared premises =
+      let val th = replay declared premises in
         check_oracle_tags "str-contains-refl" th;
         if Term.aconv goal (Thm.concl th) andalso null (Thm.hyp th)
         then () else die "unexpected str-contains-refl theorem"
@@ -4965,10 +5054,11 @@ val _ = block (fn () =>
       handle Feedback.HOL_ERR e =>
         if String.isSubstring expected (Feedback.message_of e) then ()
         else die (Feedback.message_of e)
-    val _ = check ""
-    val _ = check result
+    val _ = check "" ""
+    val _ = check result ""
+    val _ = check "" ":premises (@p1)"
     val _ = reject "false" "" "conclusion does not match"
-    val _ = reject "" ":premises (@p1)" "premises do not match"
+    val _ = reject "false" ":premises (@refl)" "conclusion does not match"
   in testutils.OK () end)
 
 (* A split preserves the compound pivot as one clause literal. *)
