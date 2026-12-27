@@ -383,44 +383,54 @@ struct
     wordsSyntax.is_word_add term orelse wordsSyntax.is_word_sub term orelse
     wordsSyntax.is_word_mul term orelse wordsSyntax.is_word_2comp term
 
-  (* A maximal word ring equation can treat every non-ring operand as a
-     parameter. Normalize each distinct ring operation after its children
-     so a shared polynomial does not unfold before simplification. *)
+  (* Keep shared ring operands as parameters before expanding a polynomial.
+     A second pass may expose the innermost shared expressions. All repeated
+     ancestors still stop the traversal, so a tower of squares remains a DAG. *)
   fun ring_prove target =
     let
       val (left,right) = boolSyntax.dest_eq target
       val _ = Lib.can fcpLib.index_to_num (wordsSyntax.dim_of left) andalso
         (ring_operation left orelse ring_operation right) orelse
         raise ERR "ring_prove" "not a fixed-width word ring equation"
+      fun operands tm = #2 (boolSyntax.strip_comb tm)
       val seen = SmtReplayCanon.new_pointer_table ()
-      val atoms = ref []
-      fun collect term =
-        if SmtPointerTable.mark seen term then
-          if ring_operation term then
-            List.app collect (#2 (boolSyntax.strip_comb term))
-          else if Term.is_var term orelse wordsSyntax.is_word_literal term then ()
-          else atoms := term :: !atoms
+      val shared = SmtReplayCanon.new_pointer_table ()
+      fun record tm =
+        if ring_operation tm then
+          if SmtPointerTable.mark seen tm then List.app record (operands tm)
+          else ignore (SmtPointerTable.mark shared tm)
         else ()
-      val _ = (collect left; collect right)
-      fun prove schematic =
+      val _ = (record left; record right)
+      fun repeated tm = Option.isSome (SmtPointerTable.lookup shared tm)
+      val nested = SmtReplayCanon.new_pointer_table ()
+      fun has_shared_below tm = SmtPointerTable.memo nested tm (fn () =>
+        List.exists (fn child => repeated child orelse
+          (ring_operation child andalso has_shared_below child)) (operands tm))
+      fun attempt expose =
         let
-          val normalize = SmtReplayCanon.new_shared_rewriter
-            SmtSkeletonProve.anchor_left
-            {whole=fn term => if ring_operation term then NONE else SOME NONE,
-             node=fn term =>
-               let val theorem = wordsLib.WORD_ARITH_CONV term
-               in if Term.aconv term (boolSyntax.rhs (Thm.concl theorem))
-                  then NONE else SOME theorem end
-               handle Conv.UNCHANGED => NONE}
-          fun equality term =
-            case normalize term of SOME proof => proof | NONE => Thm.REFL term
-          val normalized = Conv.BINOP_CONV equality schematic
-          val residue = boolSyntax.rhs (Thm.concl normalized)
-          val decision = Drule.EQT_ELIM (wordsLib.WORD_ARITH_CONV residue)
-        in Thm.EQ_MP (Thm.SYM normalized) decision end
-        handle Conv.UNCHANGED =>
-          raise ERR "ring_prove" "word ring equation did not simplify to truth"
-    in prove_abstractly prove (!atoms) target end
+          val visited = SmtReplayCanon.new_pointer_table ()
+          val atoms = ref []
+          val exposed = ref false
+          fun collect tm =
+            if SmtPointerTable.mark visited tm then
+              if ring_operation tm then
+                if repeated tm andalso (not expose orelse has_shared_below tm)
+                then atoms := tm :: !atoms
+                else (if repeated tm then exposed := true else ();
+                      List.app collect (operands tm))
+              else if Term.is_var tm orelse wordsSyntax.is_word_literal tm
+              then () else atoms := tm :: !atoms
+            else ()
+          val _ = (collect left; collect right)
+          val _ = not expose orelse !exposed orelse
+            raise ERR "ring_prove" "no additional ring operands"
+        in prove_abstractly (Drule.EQT_ELIM o Conv.QCONV wordsLib.WORD_ARITH_CONV)
+             (!atoms) target end
+    in
+      attempt false handle Feedback.HOL_ERR error =>
+        if SmtResource.is_limit error then raise Feedback.HOL_ERR error
+        else attempt true
+    end
 
   val prove = word_decider_attempt "bv-th-lemma" (fn target =>
     (require_bv_family "bv-th-lemma" target;
