@@ -10998,7 +10998,7 @@ end
     val fp_neg = smtfloat_const "smtfp_neg"
     val fp_neg_neg = Conv.REWR_CONV smtfloatTheory.smtfp_neg_neg
 
-    fun normalize_checked_leaf compute_last_index order tm =
+    fun normalize_checked_leaf compute_selected order tm =
       case boolSyntax.strip_comb tm of
         (head, [operand]) =>
           (* Contract involutions before comparing their parent's operands. *)
@@ -11006,11 +11006,16 @@ end
              Term.same_const (Term.rator operand) fp_neg
           then SOME (fp_neg_neg tm)
           else NONE
-      | (head, [_, _]) =>
-          (* Some Z3 rewriters compute the last index incorrectly. *)
-          if Term.same_const head last_indexof then
-            (SOME (compute_last_index tm)
-             handle Conv.UNCHANGED => NONE)
+      | (head, [left, _]) =>
+          (* Evaluate last index at its admitted ground inputs. FP value
+             equations are also eligible for a complete checked reduction. *)
+          if Term.same_const head last_indexof orelse
+             (Term.same_const head boolSyntax.equality andalso
+              let val ty = Term.type_of left in
+                type_has_name "smtfloat" "smtfp" ty andalso
+                Lib.can smtfp_format ty
+              end)
+          then (SOME (compute_selected tm) handle Conv.UNCHANGED => NONE)
           else NONE
       | application => Option.map (fn rewrite => rewrite tm)
           (order application)
@@ -11033,10 +11038,10 @@ end
     fun Z3_SIMP_TAC simp_let =
       Tactical.THEN (SIMP_TAC simp_let, Z3_ASSERTION_TO_SMT_TAC)
 
-    fun Z3_CHECKED_SIMP_TAC compute_last_index =
+    fun Z3_CHECKED_SIMP_TAC compute_selected =
       Tactical.THEN (SIMP_TAC true, assertion_to_smt (fn sequences => fn tm =>
         z3_assertion_conv sequences (SmtFpNormalize.binder_opener tm)
-          (normalize_checked_leaf compute_last_index
+          (normalize_checked_leaf compute_selected
             (SmtFpNormalize.operand_order ()))
           prove_z3_roundtrip_expansion tm))
 
