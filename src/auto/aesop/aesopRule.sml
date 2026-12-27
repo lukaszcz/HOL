@@ -525,8 +525,9 @@ fun swapped_candidate (declaration as {name, info, ...} : declaration) =
       : candidate)
     (#2 (#rl info))
 
-(* Adds what these implications give for the goal's negated assumptions. *)
-fun opening_tactic close implications (assumptions, conclusion) ctxt =
+(* Use the same match and support check for scheduling and application.
+   Matching the whole implication can miss an opening under a binder. *)
+fun opening_match ctxt assumptions accept =
   let
     (* A local rule can be available in just one sibling. Check each
        opening before it can displace a supported fact in the batch. *)
@@ -543,7 +544,8 @@ fun opening_tactic close implications (assumptions, conclusion) ctxt =
       case match premise implication of
           NONE => NONE
         | SOME fact =>
-            if HOLset.isEmpty (Thm.hypset implication) then SOME fact
+            if not (accept (Thm.concl fact)) then NONE
+            else if HOLset.isEmpty (Thm.hypset implication) then SOME fact
             else
               let
                 val allowed = Portable.HOLSusp.force support
@@ -554,6 +556,14 @@ fun opening_tactic close implications (assumptions, conclusion) ctxt =
                      (Thm.hyp aligned)
                 then SOME aligned else NONE
               end
+  in
+    apply
+  end
+
+(* Adds what these implications give for the goal's negated assumptions. *)
+fun opening_tactic close implications (assumptions, conclusion) ctxt =
+  let
+    val apply = opening_match ctxt assumptions (K true)
     fun opened assumption =
       if boolSyntax.is_neg assumption then
         List.mapPartial (apply (Thm.ASSUME assumption)) implications
@@ -586,7 +596,7 @@ fun opening_tactic close implications (assumptions, conclusion) ctxt =
 (* Batch all the candidates of one percentage. Only an immediate proof
    should precede the swaps: adding assumptions first could fill the
    queue with forward consequences before a useful swap is made. *)
-fun opening_rules close assumptions conclusion candidates =
+fun opening_rules ctxt close assumptions conclusion candidates =
   let
     fun implication ({declaration, opening, ...} : candidate) =
       Option.map (fn theorem => (declaration, theorem)) opening
@@ -602,14 +612,11 @@ fun opening_rules close assumptions conclusion candidates =
           | [] => [(phase, [implication])]
       end
     val groups = List.foldl add [] (List.mapPartial implication candidates)
+    val proves = opening_match ctxt assumptions (Term.aconv conclusion)
     fun matches th =
-      let val pattern = Thm.concl th
-      in
-        List.exists (fn assumption =>
-          boolSyntax.is_neg assumption andalso
-          can (Term.match_term pattern)
-            (boolSyntax.mk_imp (assumption, conclusion))) assumptions
-      end
+      List.exists (fn assumption =>
+        boolSyntax.is_neg assumption andalso
+        isSome (proves (Thm.ASSUME assumption) th)) assumptions
     fun rule (phase, implications) : rule =
       {name = "negated assumptions", phase = phase, once = true,
        apply = RenderedTactic
@@ -931,7 +938,7 @@ fun claset_rules_core split_last
        a separate swap for every matching assumption. *)
     val close = HOLset.isEmpty qvars andalso not (isSome choices)
     val (closing, opening) =
-      opening_rules close assumptions conclusion unsafe_candidates
+      opening_rules ctxt close assumptions conclusion unsafe_candidates
     val (first, later) =
       if null closing then (unsafe_candidates, [])
       else List.partition (not o isSome o #opening) unsafe_candidates

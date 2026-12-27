@@ -6437,6 +6437,27 @@ val _ =
 
 val _ =
   check
+    ("a higher-order opening can prove the goal in one application",
+     fn () =>
+       let
+         val def = new_definition ("deny_with_def",
+           ``deny_with (p:num -> bool) i = ~case_P i``)
+         val intro = Tactical.prove
+           (``(case_P i ==> F) ==> deny_with (\x. f x /\ case_Q x) i``,
+            Rewrite.REWRITE_TAC [def])
+         fun add kind = clasetLib.add_rule
+           {kind = kind, safe = false, prio = SOME 50}
+         val dest = holds ``~case_P i ==> deny_left i``
+         val cs = add clasetRules.Intro ("deny", intro)
+           (add clasetRules.Dest ("derive", dest) clasetLib.empty_cs)
+       in
+         valid_closes (aesopLib.CS_AESOP_TAC {max_rapps = 1, max_depth = 30}
+           cs simpLib.empty_ss)
+           ([``~deny_with (\x. case_P (h x) /\ case_Q x) 0``], ``case_P 0``)
+       end)
+
+val _ =
+  check
     ("an opening that adds facts leaves the swaps needed for each conjunct",
      fn () =>
        let
