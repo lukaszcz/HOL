@@ -2511,7 +2511,6 @@ struct
       val atom_proofs = ref 0
       val atom_hits = ref 0
       val atom_time = ref Time.zeroTime
-      val owned_atoms = ref 0
       fun add_call name =
         let
           val count = Option.getOpt (Redblackmap.peek (!calls, name), 0)
@@ -2553,7 +2552,6 @@ struct
                         validate_expansion (fn () => raise PROCEDURE_UNABLE)
                           name atom theorem
                   val theorem = nodewise_exact_left atom theorem
-                  val _ = owned_atoms := !owned_atoms + 1
                   val _ = case cache_key of NONE => ()
                     | SOME id =>
                         if not can_retain orelse not (live theorem)

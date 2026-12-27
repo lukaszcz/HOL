@@ -35,16 +35,6 @@ struct
     if has_word_atom target then ()
     else raise ERR function_name "goal is outside the bit-vector family"
 
-  (* A counterexample means only that this decision procedure cannot prove
-     the current goal.  Normalize that signal to the ladder's ordinary
-     HOL_ERR failure so that the next procedure still gets a chance. *)
-  fun word_decider_attempt name prove target =
-    prove target
-      handle HolSatLib.SAT_cex _ =>
-        raise ERR name "word decision procedure found a counterexample"
-           | HolSatLib.SAT_satisfiable _ =>
-        raise ERR name "word decision procedure found a counterexample"
-
   (* A BV method among several: in the first pass its own size and time
      limits steer the current rung. A worker timeout retains its diagnostic
      without recording a breach of this envelope. *)
@@ -417,9 +407,6 @@ struct
               TextIO.flushOut TextIO.stdOut)
            else ();
            raise Feedback.HOL_ERR holerr)
-             | HolSatLib.SAT_cex _ =>
-          raise ERR "bv_concat_schema_prove"
-            "schematic word lemma has a counterexample"
       val _ = if OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
         (Feedback.HOL_MESG "Z3 BV concat schema: proved";
          TextIO.flushOut TextIO.stdOut)
@@ -430,7 +417,7 @@ struct
           "schema endpoint mismatch"
     in theorem end
 
-  val prove = word_decider_attempt "bv-th-lemma" (fn target =>
+  fun prove target =
     (require_bv_family "bv-th-lemma" target;
      SmtResource.or_else
        (fn () =>
@@ -439,11 +426,10 @@ struct
        (fn () =>
          bv_resource_prove_after_admission "bv-th-lemma"
            (fn t =>
-             let val blast = SmtNonlinearAbstract.prove
-               (word_decider_attempt "bv-th-lemma" bv_th_lemma_prove_raw)
+             let val blast = SmtNonlinearAbstract.prove bv_th_lemma_prove_raw
              in SmtResource.or_else
                   (fn () => blast t) (fn () => normalized_blast blast t)
              end)
-           target)))
+           target))
 
 end

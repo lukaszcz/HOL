@@ -2385,8 +2385,6 @@ struct
       val result =
         SmtSkeletonProve.congruence_prove_in (#sat_context context) shared
         handle Feedback.HOL_ERR _ => full_circuit ()
-             | HolSatLib.SAT_cex _ => full_circuit ()
-             | HolSatLib.SAT_satisfiable _ => full_circuit ()
     in
       Thm.EQ_MP (Thm.SYM share_thm) result
     end

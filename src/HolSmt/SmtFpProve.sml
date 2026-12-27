@@ -303,8 +303,6 @@ struct
            in
              Thm.EQ_MP (Thm.SYM normalized) residue_thm
            end)
-        handle HolSatLib.SAT_cex _ =>
-          raise ERR "tier2_bv_prove" "word residue is not valid"
     end
 
   (* Shared word circuits must not be unfolded by BBLAST's tree visitor.
@@ -471,10 +469,6 @@ struct
           (if has_fp_theory_term residue then () else declined := true;
            raise e)
     in Thm.EQ_MP (Thm.SYM equality) proof end
-    handle HolSatLib.SAT_cex _ =>
-        raise ERR "tier2_retained_prove" "word residue is not valid"
-         | HolSatLib.SAT_satisfiable _ =>
-        raise ERR "tier2_retained_prove" "word residue is not valid"
 
   fun mentions_to_real t =
     dag_contains "fp-to-real-domain"
@@ -944,10 +938,7 @@ struct
         (trace_stage (fn () => "word graph begin");
          (* The residue may keep floating-point terms, which the word prover
             takes as atoms: a model then does not refute the goal. *)
-         word_prover residue
-         handle HolSatLib.SAT_satisfiable _ =>
-           raise ERR "symbolic_arithmetic_prove"
-             "the word abstraction of the residue is satisfiable")
+         word_prover residue)
       else
         (SmtResource.check_nodes case_id SmtResource.term_nodes_up_to
            SmtResource.max_bitblast_term_nodes residue;
