@@ -3264,6 +3264,19 @@ QED
   (* exclusive or *)
   val xor_def = bossLib.Define `xor x y = ~(x <=> y)`
 
+(* The Boolean view of the conditionals used to encode one-bit results. *)
+Theorem word1_conditional_bits:
+  !p (w:1 word).
+    (((if p then 1w else 0w) = w) <=> (p <=> word_bit 0 w)) /\
+    ((w = (if p then 1w else 0w)) <=> (p <=> word_bit 0 w)) /\
+    (((if p then 0w else 1w) = w) <=> (~p <=> word_bit 0 w)) /\
+    ((w = (if p then 0w else 1w)) <=> (~p <=> word_bit 0 w)) /\
+    (word_bit 0 (if p then 1w else 0w :1 word) <=> p) /\
+    (word_bit 0 (if p then 0w else 1w :1 word) <=> ~p)
+Proof
+  rpt gen_tac >> Cases_on `p` >> simp [] >> blastLib.BBLAST_TAC
+QED
+
   (* array_ext[T] yields an index i such that select A i <> select B i
      (provided A and B are different arrays of type T) *)
   val array_ext_def = bossLib.Define `array_ext A B = @i. A i <> B i`

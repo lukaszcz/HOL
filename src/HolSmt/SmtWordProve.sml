@@ -308,6 +308,37 @@ struct
     profile "th_lemma[bv](3)(COND_BBLAST)" (expose_conditionals prove)
   end
 
+  local
+    fun evaluate_i2w term =
+      if HOLset.isEmpty (SmtReplayImport.free_variables_dag term) then
+        SmtReplayCanon.ground_evaluate_conv term
+      else raise Conv.UNCHANGED
+    val evaluate = simpLib.std_conv_ss
+      {name = "ground integer to word", pats = [``i2w (i:int) :'a word``],
+       conv = evaluate_i2w}
+    val rules = SmtSharedSimp.rules (simpLib.++
+      (simpLib.++ (boolSimps.bool_ss, evaluate), simpLib.rewrites
+        [wordsTheory.word_compare_def, HolSmtTheory.word1_conditional_bits]))
+    val word1 = wordsSyntax.mk_word_type (fcpSyntax.mk_int_numeric_type 1)
+    fun relevant term =
+      wordsSyntax.is_word_compare term orelse
+      integer_wordSyntax.is_i2w term orelse
+      (boolSyntax.is_cond term andalso Term.type_of term = word1)
+  in
+    fun normalized_blast base target =
+      let
+        val normalized = if SmtResource.exists_dag relevant target then
+            SmtSharedSimp.normal_form rules [] target
+          else NONE
+      in
+        case normalized of
+          NONE => raise ERR "normalized_blast" "word normalization is unchanged"
+        | SOME theorem =>
+            Thm.EQ_MP (Thm.SYM theorem)
+              (base (boolSyntax.rhs (Thm.concl theorem)))
+      end
+  end
+
   fun bv_concat_schema_prove target =
     let
       val _ = boolSyntax.is_eq target orelse
@@ -401,8 +432,12 @@ struct
            "bv-th-lemma" bv_concat_schema_prove target)
        (fn () =>
          bv_resource_prove_after_admission "bv-th-lemma"
-           (SmtNonlinearAbstract.prove
-              (word_decider_attempt "bv-th-lemma" bv_th_lemma_prove_raw))
+           (fn t =>
+             let val blast = SmtNonlinearAbstract.prove
+               (word_decider_attempt "bv-th-lemma" bv_th_lemma_prove_raw)
+             in SmtResource.or_else
+                  (fn () => blast t) (fn () => normalized_blast blast t)
+             end)
            target)))
 
 end
