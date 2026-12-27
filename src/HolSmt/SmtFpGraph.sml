@@ -638,10 +638,11 @@ struct
         Term.is_const head andalso
         (TypeBase.is_constructor head orelse
          Term.same_const head smtfp_constructor)
+      fun number_literal tm =
+        numSyntax.is_numeral tm orelse wordsSyntax.is_word_literal tm orelse
+        binary_ieeeSyntax.is_ground_real tm
       fun literal tm =
-        Term.is_const tm orelse numSyntax.is_numeral tm orelse
-        wordsSyntax.is_word_literal tm orelse
-        binary_ieeeSyntax.is_ground_real tm orelse
+        Term.is_const tm orelse number_literal tm orelse
         smtfloatLib.is_ground_float tm
       fun value tm = SmtPointerTable.memo values tm (fn () =>
         literal tm orelse
@@ -792,9 +793,11 @@ struct
                Any placeholder replaces the whole abstraction. *)
             fun guard term =
               if Term.is_comb term then
-                floating_head term orelse not (SmtPointerTable.mark seen term)
-                orelse let val (operator, argument) = Term.dest_comb term
-                       in guard operator orelse guard argument end
+                let val (head, operands) = strip_comb term
+                in floating_head head orelse
+                   not (SmtPointerTable.mark seen term) orelse
+                   guard head orelse List.exists guard operands
+                end
               else if Term.is_abs term then
                 guard (SmtReplayImport.count_body term)
               else Term.is_const term andalso
@@ -820,43 +823,105 @@ struct
         if active term then (NONE, false)
         else SmtPointerTable.memo stock_trials term (fn () =>
           let
-            val seen = SmtReplayCanon.new_pointer_table ()
+            val operands = SmtReplayCanon.new_pointer_table ()
             val shared = SmtReplayCanon.new_pointer_table ()
-            fun count tm =
-              if Term.is_comb tm then
-                if SmtPointerTable.mark seen tm then
-                  let val (operator, argument) = Term.dest_comb tm
-                  in count operator; count argument end
-                else ignore (SmtPointerTable.mark shared tm)
-              else ()
-            val _ = count term
+            val spines = SmtReplayCanon.new_pointer_table ()
+            fun count_operand tm =
+              if not (Term.is_comb tm) then ()
+              else if SmtPointerTable.mark operands tm then
+                ignore (count_prefix tm)
+              else ignore (SmtPointerTable.mark shared tm)
+
+            (* Count the prefix's operands in each application using
+               it. Two visits suffice to detect repeated operand uses. *)
+            and count_prefix tm =
+              if not (Term.is_comb tm) then
+                (tm, Susp.delay (fn () => Term.type_of tm))
+              else
+                case SmtPointerTable.probe spines tm of
+                  SmtPointerTable.Bound {shape, repeated, ...} =>
+                    (if !repeated then ()
+                     else
+                       let val (operator, argument) = Term.dest_comb tm in
+                         repeated := true;
+                         ignore (count_prefix operator);
+                         count_operand argument
+                       end;
+                     shape)
+                | SmtPointerTable.Unbound place =>
+                    let
+                      val (operator, argument) = Term.dest_comb tm
+                      val (head, operator_type) = count_prefix operator
+                      val _ = count_operand argument
+                      val shape = (head, Susp.delay (fn () =>
+                        #2 (Type.dom_rng (Susp.force operator_type))))
+                      val _ = SmtPointerTable.settle spines place tm
+                        {shape = shape, repeated = ref false,
+                         suffix = ref NONE}
+                    in shape end
+            val _ = count_operand term
+            fun spine tm = valOf (SmtPointerTable.lookup spines tm)
             val opaque = SmtReplayCanon.new_pointer_table ()
             val substitutions = ref []
             fun mask tm = SmtPointerTable.memo opaque tm (fn () =>
-              let val variable = Term.genvar (Term.type_of tm)
+              let
+                val ty = if Term.is_comb tm then
+                    Susp.force (#2 (#shape (spine tm)))
+                  else Term.type_of tm
+                val variable = Term.genvar ty
               in
                 substitutions :=
                   {redex = variable, residue = tm} :: !substitutions;
                 variable
               end)
+            fun literal_operand head ty tm =
+              Term.is_const head andalso
+              (number_literal tm orelse
+               let val result_type = Susp.force ty in
+                 (TypeBase.is_record_type result_type orelse
+                  Lib.can binary_ieeeSyntax.dest_float_ty result_type)
+                 andalso smtfloatLib.is_ground_float tm
+               end)
             fun sketch tm =
               if Term.is_abs tm then
                 if guarded_binder tm then mask tm else tm
               else if Term.is_const tm then
                 if floating_head tm andalso
                    Lib.can Type.dom_rng (Term.type_of tm) then mask tm else tm
-              else if not (Term.is_comb tm) orelse literal tm then tm
-              else if Option.isSome (SmtPointerTable.lookup shared tm) orelse
-                      floating_head tm andalso not (value tm) then mask tm
+              else if not (Term.is_comb tm) then tm
               else
-                let
-                  val (operator, argument) = Term.dest_comb tm
-                  val left = sketch operator
-                  val right = sketch argument
-                in
-                  if Portable.pointer_eq (operator, left) andalso
-                     Portable.pointer_eq (argument, right) then tm
-                  else Term.mk_comb (left, right)
+                let val (head, ty) = #shape (spine tm) in
+                  if literal_operand head ty tm then tm
+                  else if Option.isSome (SmtPointerTable.lookup shared tm)
+                       orelse floating_head head andalso not (value tm) then
+                    mask tm
+                  else
+                    case sketch_prefix tm of
+                      (prefix, []) => prefix
+                    | (prefix, suffix) =>
+                        Term.list_mk_comb (prefix, List.rev suffix)
+                end
+            (* Retain unchanged prefixes and cache changed suffixes. The
+               kernel checks the suffix's applications together instead
+               of rechecking the operator type after every new argument. *)
+            and sketch_prefix tm =
+              if not (Term.is_comb tm) then (sketch tm, [])
+              else
+                let val saved = #suffix (spine tm) in
+                  case !saved of
+                    SOME result => result
+                  | NONE =>
+                      let
+                        val (operator, argument) = Term.dest_comb tm
+                        val (prefix, suffix) = sketch_prefix operator
+                        val next = sketch argument
+                        val result =
+                          if null suffix andalso
+                             Portable.pointer_eq (operator, prefix) andalso
+                             Portable.pointer_eq (argument, next) then (tm, [])
+                          else (prefix, next :: suffix)
+                        val _ = saved := SOME result
+                      in result end
                 end
             val input = sketch term
             val bindings = !substitutions
