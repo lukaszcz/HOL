@@ -10374,6 +10374,23 @@ val _ =
         [classicalLib.FAST_TAC, classicalLib.SLOW_TAC])
   end
 
+val _ =
+  let
+    val graph = new_definition ("pair_graph_def",
+      ``pair_graph (x:num) (p:num # num) = (FST p = x)``)
+    val rule = Tactical.prove
+      (``!p. pair_graph (FST p) p``, Rewrite.REWRITE_TAC [graph])
+    val q = ``f 0n:num # num``
+    val distractor = ``pair_graph (FST ^q) (FST ^q, 0)``
+    val goal = ([``B (f 1n:num # num):bool``, distractor],
+                ``?p. pair_graph (FST p) p /\ B p``)
+  in
+    test ("a projection match leaves the rule that lets a sibling choose",
+      fn () => List.all (fn tactic =>
+        closes_in_time (tactic [clasetLib.Intro rule]) goal)
+        [classicalLib.BEST_TAC, classicalLib.ASTAR_TAC])
+  end
+
 (* The assumption at the projection determines the whole pair. Leaving
    that conjunct until after the walk lets the wrong base case win. *)
 val _ =

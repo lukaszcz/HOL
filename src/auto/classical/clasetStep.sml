@@ -3325,7 +3325,7 @@ datatype unsafe_order =
   | CutUnlessBound of
       node -> {valued : direct seq.seq, open_steps : direct seq.seq} -> unit
 
-fun unsafe_rung derive order cs (input as (node, _)) =
+fun unsafe_rung derive order cs (input as (node, pos)) =
   let
     val metas = clasetGoal.undetermined_metas node
     val beside =
@@ -3397,9 +3397,21 @@ fun unsafe_rung derive order cs (input as (node, _)) =
                     let
                       val unifying =
                         seq.cons first (guesses_last_after metas deferred rest)
+                      (* Matching projections can supply a concrete pair
+                         yet choose the wrong other component for a sibling.
+                         Keep the alternatives that let the sibling choose. *)
+                      fun chooses_pair meta =
+                        binds first meta andalso
+                        pairSyntax.is_pair
+                          (clasetMeta.walk (direct_store first) meta) andalso
+                        clasetGoal.occurs_elsewhere node pos meta
                     in
                       case pass_over of
-                          NONE => unifying
+                          NONE =>
+                            if clasetGoal.goal_count node > 1 andalso
+                               List.exists chooses_pair metas
+                            then lazy_append unifying unsafe_steps
+                            else unifying
                         | SOME pass_over =>
                             lazy_append unifying
                               (fn () =>
