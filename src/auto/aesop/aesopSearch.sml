@@ -114,7 +114,7 @@ fun added_assumptions (parent : clasetGoal.cgoal) node =
     | _ => []
 
 fun admissible_forward (goal : aesopTree.goal) (rule : aesopRule.rule) node =
-  if not (#once rule) then SOME []
+  if not (#once rule) orelse null (clasetGoal.goals node) then SOME []
   else
     case List.filter
            (not o aesopRule.forward_duplicate
@@ -1234,8 +1234,8 @@ fun winning_forest tree =
     (* One obligation can be discharged more than once in the same tree:
        a goal may carry its own proof and also have a proved copy of it
        somewhere in the winning branch.  Both are genuine proofs of that
-       single obligation, so replay takes exactly one of them -- the first
-       the walk reaches -- and does not descend a second time.  Taking both
+       single obligation, so replay takes exactly one of them. A required
+       copy has priority, even over another copy visited first. Taking both
        would make [clasetMeta.absorb] fold two stores for one goal and
        linearise its records twice. *)
     fun select actual
@@ -1247,7 +1247,12 @@ fun winning_forest tree =
               NONE => actual
             | SOME id => id
       in
-        if Option.isSome (Redblackmap.peek (selection, original)) then
+        if Option.isSome (Redblackmap.peek (selection, original)) orelse
+           (not (isSome (Redblackmap.peek (required, actual))) andalso
+            Redblackmap.existsi
+              (fn (other, _) => other = original orelse
+                #copy_of (aesopTree.goal tree other) = SOME original)
+              required) then
           accumulated
         else
           let
@@ -1326,17 +1331,10 @@ fun winning_forest tree =
                                      " has no compatible copy-support paths")
                         val prepared =
                           (selection, rapp_selection, stores, required')
-                        (* A path can go through a copy of another member.
-                           Follow it before picking that member's own proof:
-                           picking the original first would skip the copy
-                           and everything only it can prove. *)
-                        fun needed id =
-                          Option.isSome (Redblackmap.peek (required', id))
-                        val (paths, others) = List.partition needed members
-                        fun visit (id, current) = select id current
                       in
-                        List.foldl visit (List.foldl visit prepared paths)
-                          others
+                        List.foldl
+                          (fn (id, current) => select id current)
+                          prepared members
                       end
                     val forest as (selected, applications, leaves, needs) =
                       List.foldl select_cluster

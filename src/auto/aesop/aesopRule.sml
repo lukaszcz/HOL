@@ -526,7 +526,7 @@ fun swapped_candidate (declaration as {name, info, ...} : declaration) =
     (#2 (#rl info))
 
 (* Adds what these implications give for the goal's negated assumptions. *)
-fun opening_tactic implications (assumptions, conclusion) ctxt =
+fun opening_tactic close implications (assumptions, conclusion) ctxt =
   let
     (* A local rule can be available in just one sibling. Check each
        opening before it can displace a supported fact in the batch. *)
@@ -565,20 +565,26 @@ fun opening_tactic implications (assumptions, conclusion) ctxt =
       else fact :: facts
     val facts =
       List.rev (List.foldl add [] (List.concat (map opened assumptions)))
+    val answer =
+      if close then List.find (Term.aconv conclusion o Thm.concl) facts
+      else NONE
   in
-    if null facts then raise ERR "opening_tactic" "no new assumption"
-    else
-      ([(map Thm.concl facts @ assumptions, conclusion)],
-       fn theorems =>
-         List.foldl
-           (fn (fact, th) =>
-              if HOLset.member (Thm.hypset th, Thm.concl fact)
-              then Drule.PROVE_HYP fact th else th)
-           (hd theorems) facts)
+    case answer of
+        SOME th => ([], fn _ => EQ_MP (ALPHA (Thm.concl th) conclusion) th)
+      | NONE =>
+          if null facts then raise ERR "opening_tactic" "no new assumption"
+          else
+            ([(map Thm.concl facts @ assumptions, conclusion)],
+             fn theorems =>
+               List.foldl
+                 (fn (fact, th) =>
+                    if HOLset.member (Thm.hypset th, Thm.concl fact)
+                    then Drule.PROVE_HYP fact th else th)
+                 (hd theorems) facts)
   end
 
 (* One rule for all the candidates of one percentage. *)
-fun opening_rules candidates : rule list =
+fun opening_rules close candidates : rule list =
   let
     fun implication ({declaration, opening, ...} : candidate) =
       Option.map (fn theorem => (declaration, theorem)) opening
@@ -599,7 +605,7 @@ fun opening_rules candidates : rule list =
          {name = "negated assumptions", phase = phase,
           apply =
             RenderedTactic
-              (NTactical.LIFT (opening_tactic (List.rev implications))),
+              (NTactical.LIFT (opening_tactic close (List.rev implications))),
           once = true})
       (List.foldl add [] (List.mapPartial implication candidates))
   end
@@ -909,9 +915,16 @@ fun claset_rules_core split_last
         | (SOME _, SOME types) =>
             SOME (candidate_rule_with (choosing_type types) mode candidate)
         | _ => SOME (candidate_rule mode candidate)
+    (* Where only the negated conclusion calls for the individual
+       openings, let a batch that proves the goal do so before trying
+       a separate swap for every matching assumption. *)
+    val close = HOLset.isEmpty qvars andalso not (isSome choices)
+    val (first, later) =
+      if close then List.partition (not o isSome o #opening) unsafe_candidates
+      else (unsafe_candidates, [])
     val unsafe_claset =
-      List.mapPartial single unsafe_candidates @
-      opening_rules unsafe_candidates
+      List.mapPartial single first @ opening_rules close unsafe_candidates @
+      map (candidate_rule mode) later
     val norm_declarations =
       map (candidate_rule clasetUnify.Match o main_candidate)
         (clasetLib.norm_rules claset)

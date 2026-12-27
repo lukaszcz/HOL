@@ -6368,7 +6368,7 @@ local
     ``ask_cases = (six_cases ==> case_Q 0)``)
   fun holds tm = Tactical.prove (tm, Tactical.THEN
     (Rewrite.REWRITE_TAC [tag, six, deny, typed, all, ask], tautLib.TAUT_TAC))
-  fun together outer turn =
+  fun together_in base outer turn =
     let
       val rules =
         [("ask", holds outer), ("open", holds turn),
@@ -6376,13 +6376,14 @@ local
            case_P 3 ==> case_P 4 ==> case_P 5 ==> case_Q 0 ==> all_cases``)]
       val cs = clasetLib.add_rules
         {kind = clasetRules.Intro, safe = false, prio = SOME 50}
-        rules clasetLib.empty_cs
+        rules base
     in
       valid_closes
         (aesopLib.CS_AESOP_TAC {max_rapps = 40, max_depth = 30} cs
            simpLib.empty_ss)
         ([``case_Q 0``], ``ask_cases``)
     end
+  val together = together_in clasetLib.empty_cs
 in
 val _ =
   check
@@ -6403,6 +6404,22 @@ val _ =
           ~typed_denial (ARB:num) 3 ==> ~typed_denial (ARB:num) 4 ==>
           ~typed_denial (ARB:num) 5 ==> all_cases) ==> ask_cases``
        ``(case_P i ==> F) ==> typed_denial (ARB:'a) i``)
+
+val _ =
+  check
+    ("a destruction rule need not separate openings that prove the goal",
+     fn () =>
+       let
+         val cs = clasetLib.add_rule
+           {kind = clasetRules.Dest, safe = false, prio = SOME 50}
+           ("deny", holds ``~case_P i ==> deny_case i``) clasetLib.empty_cs
+       in
+         together_in cs
+           ``(~deny_case 0 ==> ~deny_case 1 ==> ~deny_case 2 ==>
+              ~deny_case 3 ==> ~deny_case 4 ==> ~deny_case 5 ==>
+              all_cases) ==> ask_cases``
+           ``!i. (case_P i ==> F) ==> deny_case i``
+       end)
 end
 
 val _ =
@@ -6501,40 +6518,54 @@ val _ =
            ([``case_Q x``], ``some_case``)
        end)
 
+local
+  val _ = new_constant ("combine_cases", ``:num -> num -> num``)
+  val _ = new_constant ("four_cases", ``:num -> num -> num -> num -> num``)
+  val _ = new_constant ("case_R", ``:num -> bool``)
+  val _ = new_constant ("case_S", ``:num -> bool``)
+  val some = new_definition ("case_pair_def",
+    ``case_pair = ?i j. case_P i /\ case_Q j``)
+  val deny = new_definition ("reject_case_def",
+    ``reject_case (i:num) = ~case_P i``)
+  val i = ``i:num`` and j = ``j:num``
+  val p = ``case_P i`` and q = ``case_Q j``
+  val both = Thm.CONJ (Thm.ASSUME p) (Thm.ASSUME q)
+  val pair = Thm.EQ_MP (Thm.SYM some) (Thm.EXISTS
+    (boolSyntax.rhs (Thm.concl some), i)
+    (Thm.EXISTS (``?j. case_P i /\ case_Q j``, j) both))
+  val expose = Tactical.prove
+    (``!i. (case_P i ==> F) ==> reject_case i``, Rewrite.REWRITE_TAC [deny])
+  fun choose t vars extra facts left right =
+    let
+      val test = ``~reject_case ^t ==> case_P ^t``
+      val rule = List.foldr (fn (v, th) => Thm.GEN v th)
+        (List.foldr (fn (u, th) => Thm.DISCH u th) pair
+           (test :: p :: q :: extra)) (i :: j :: vars)
+      fun add (rule, cs) = clasetLib.add_rule
+        {kind = clasetRules.Intro, safe = false, prio = SOME 50} rule cs
+      val cs = List.foldl add clasetLib.empty_cs
+        [("choose", rule), ("left", left), ("right", right)]
+    in
+      valid_closes
+        (aesopLib.CS_AESOP_TAC {max_rapps = 200, max_depth = 30} cs
+           simpLib.empty_ss)
+        (``case_P 0`` :: ``case_Q 1`` :: facts, ``case_pair``)
+    end
+in
 val _ =
   check
     ("a copied premise can carry the only proof of another witness",
-     fn () =>
-       let
-         val _ = new_constant ("combine_cases", ``:num -> num -> num``)
-         val some = new_definition ("case_pair_def",
-           ``case_pair = ?i j. case_P i /\ case_Q j``)
-         val deny = new_definition ("reject_case_def",
-           ``reject_case (i:num) = ~case_P i``)
-         val i = ``i:num`` and j = ``j:num``
-         val p = ``case_P i`` and q = ``case_Q j``
-         val both = Thm.CONJ (Thm.ASSUME p) (Thm.ASSUME q)
-         val pair = Thm.EQ_MP (Thm.SYM some) (Thm.EXISTS
-           (boolSyntax.rhs (Thm.concl some), i)
-           (Thm.EXISTS (``?j. case_P i /\ case_Q j``, j) both))
-         val test = ``~reject_case (combine_cases i j) ==>
-                       case_P (combine_cases i j)``
-         val choose = Thm.GEN i (Thm.GEN j
-           (Thm.DISCH test (Thm.DISCH p (Thm.DISCH q pair))))
-         val expose = Tactical.prove
-           (``!i. (case_P i ==> F) ==> reject_case i``,
-            Rewrite.REWRITE_TAC [deny])
-         val specific = Thm.SPEC ``combine_cases 0 j`` expose
-         fun add (rule, cs) = clasetLib.add_rule
-           {kind = clasetRules.Intro, safe = false, prio = SOME 50} rule cs
-         val cs = List.foldl add clasetLib.empty_cs
-           [("choose", choose), ("specific", specific), ("open", expose)]
-       in
-         valid_closes
-           (aesopLib.CS_AESOP_TAC {max_rapps = 200, max_depth = 30} cs
-              simpLib.empty_ss)
-           ([``case_P 0``, ``case_Q 1``], ``case_pair``)
-       end)
+     fn () => choose ``combine_cases i j`` [] [] []
+       (Thm.SPEC ``combine_cases 0 j`` expose) expose)
+
+val _ =
+  check
+    ("two witnesses can rely on different copies of the same premise",
+     fn () => choose ``four_cases i j k l`` [``k:num``, ``l:num``]
+       [``case_R k``, ``case_S l``] [``case_R 2``, ``case_S 3``]
+       (Thm.SPEC ``four_cases 0 j k l`` expose)
+       (Thm.SPEC ``four_cases i 1 k l`` expose))
+end
 
 val _ =
   check
