@@ -1136,8 +1136,9 @@ struct
         SOME theorem => SOME (Thm.TRANS reduced theorem)
       | NONE =>
           let
+            val trim = Conv.QCONV end_conv
             val canonical = Thm.TRANS reduced
-              (relation_congruence operator (end_conv a, end_conv b))
+              (relation_congruence operator (trim a, trim b))
           in
             if Susp.force order (term, rhs_of canonical) = EQUAL then NONE
             else SOME canonical
