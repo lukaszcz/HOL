@@ -3775,10 +3775,26 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
     (* An opened rule can start the very same cases with fresh unknowns.
        Compare whole states for this check: the names can change only
        together with their uses by the other goals and their scopes. *)
-    fun compare ((i, left), (j, right)) =
-      case Int.compare (i, j) of
-          EQUAL => clasetGoal.compare_form (left, right)
-        | order => order
+    (* An unselected sibling can stand for an exponentially large term.
+       Do not even size it until the selected goals agree. *)
+    fun key current target =
+      let
+        fun selected () =
+          #1 (clasetMeta.numbered (clasetGoal.open_goal_key current target))
+        fun state () = clasetGoal.form current
+      in
+        (target, Portable.HOLSusp.delay selected, Portable.HOLSusp.delay state)
+      end
+    fun compare ((i, a, left), (j, b, right)) =
+      let val force = Portable.HOLSusp.force
+      in
+        case Int.compare (i, j) of
+            EQUAL =>
+              (case Term.compare (force a, force b) of
+                   EQUAL => clasetGoal.compare_form (force left, force right)
+                 | order => order)
+          | order => order
+      end
     val initial = (Termtab.empty, HOLset.empty compare)
 
     fun solve_many _ _ _ 0 result = seq.result result
@@ -3798,8 +3814,9 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
        before them. *)
     and solve_one (ancestors, forms) m (current, target) =
       let
+        val recharge = Option.map recharged charge
         fun visit seen =
-          case safe_steps_at_in (again (Option.map recharged charge)) tried
+          case safe_steps_at_in (again recharge) tried
                  ctxt cs current target ancestors of
               SOME (result as (_, safe_node), extended) =>
                 solve_many (extended, seen) m target
@@ -3808,7 +3825,7 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
         fun start () =
           if not (clasetGoal.has_unknowns current target) then visit forms
           else
-            let val key = (target, clasetGoal.form current)
+            let val key = key current target
             in
               if HOLset.member (forms, key) then seq.empty
               else visit (HOLset.add (forms, key))

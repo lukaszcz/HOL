@@ -7558,33 +7558,36 @@ val _ =
             | _ => false)
        end)
 
+fun small_depth_resumes dup depth (cs, goal) =
+  let
+    val budget = searchBudget.create
+      {candidates = SOME 0, applications = SOME 0, normalization = SOME 0}
+    val session = classicalLib.CS_DEPTH_SESSION budget
+      {dup = dup} depth cs goal (Context.snapshot ())
+    fun finish 0 _ = false
+      | finish remaining yields =
+          case classicalLib.RESUME_DEPTH_SESSION session of
+              classicalLib.DepthYielded {kind, ...} =>
+                (searchBudget.extend budget kind 1;
+                 finish (remaining - 1) (yields + 1))
+            | classicalLib.DepthProved
+                {result = (residual, validate), ...} =>
+                yields > 1 andalso null residual andalso
+                Term.aconv (Thm.concl (validate [])) (#2 goal)
+            | classicalLib.DepthExhausted => false
+  in finish 2000 0 end
+
 val _ =
   test
     ("small depth resumes retain a proof under one budget",
-     fn () =>
-       let
-         val (cs, goal) = depth_duplication_fixture ()
-         val budget =
-           searchBudget.create
-             {candidates = SOME 0, applications = SOME 0,
-              normalization = SOME 0}
-         val session =
-           classicalLib.CS_DEPTH_SESSION budget
-             {dup = true} 3 cs goal (Context.snapshot ())
-         fun finish 0 _ = false
-           | finish remaining yields =
-               case classicalLib.RESUME_DEPTH_SESSION session of
-                   classicalLib.DepthYielded {kind, ...} =>
-                     (searchBudget.extend budget kind 1;
-                      finish (remaining - 1) (yields + 1))
-                 | classicalLib.DepthProved
-                     {result = (residual, validate), ...} =>
-                     yields > 1 andalso null residual andalso
-                     Term.aconv (Thm.concl (validate [])) (#2 goal)
-                 | classicalLib.DepthExhausted => false
-       in
-         finish 2000 0
-       end)
+     fn () => small_depth_resumes true 3 (depth_duplication_fixture ()))
+
+val _ =
+  test
+    ("a resumed depth search finishes both conjuncts of a shared witness",
+     fn () => small_depth_resumes false 2
+       (clasetLib.the_claset (),
+        ([], ``?x:num. (P x ==> P x) /\ (Q x ==> Q x)``)))
 
 (* Lazy constructor pairs under a budget.  Each test has an enumeration
    of its own, so its pairs start underived; [clash_goal] reaches the
