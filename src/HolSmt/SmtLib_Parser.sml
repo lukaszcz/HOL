@@ -2174,7 +2174,8 @@ local
     val operands =
       case #sort_operand cfg token of
         SOME position => operands_before_sort position []
-      | NONE => parse_term_operands cfg operand_position get_token (tydict, tmdict) []
+      | NONE =>
+          parse_term_operands cfg operand_position get_token (tydict, tmdict) []
   in
     headfn operands
   end

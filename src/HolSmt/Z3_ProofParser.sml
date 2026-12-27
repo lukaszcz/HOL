@@ -1201,8 +1201,8 @@ local
           else if ty = pt_list_ty then Lib.fst (listSyntax.dest_list arg)
           else []
         end
-      val pts =
-        List.map (proofterm_of_term_for false) (List.concat (List.map premises args))
+      val pts = List.map (proofterm_of_term_for false)
+        (List.concat (List.map premises args))
     in UNKNOWN_RULE (name, pts, concl) end
 
   and one_prem_pt accepts_bind f =
@@ -1476,6 +1476,8 @@ local
          | SOME {premise_shape = TwoPremises, ...} => true
          | SOME {premise_shape = ListPremises, ...} => true
          | _ => false)
+      (* A known proof application marks a nested zero-premise proof
+         by its position before the conclusion. *)
       val proof_position = case position of
         SmtLib_Parser.ProofRoot => true
       | SmtLib_Parser.LetRhs key => String.isPrefix "@x" key
