@@ -458,13 +458,26 @@ struct
             SOME (back (profile "combination" (fn () =>
               let val (method, undo) = Exn.release (Susp.force saved)
               in undo (#rounds method ()) end) ()))
+          val reduced_counterexample = ref false
+          fun unless_disproved prove budget =
+            if !reduced_counterexample then
+              raise ERR "array-reduction" "scalar equality counterexample"
+            else prove budget
+          fun prove_reduced goal =
+            case SmtCongruence.equality_prove goal of
+              SmtCongruence.OtherTheories =>
+                SmtArrayProve.propositional_prove goal
+            | SmtCongruence.EqualityProof theorem => theorem
+            | SmtCongruence.EqualityCounterexample =>
+                (reduced_counterexample := true;
+                 raise ERR "array-reduction" "scalar equality counterexample")
           fun reduced budget =
             case Susp.force reduction of
               NONE => raise ERR "array-reduction" "no array observations"
             | SOME (target, undo) =>
                 SmtResource.budget_rung (fn () =>
-                  back (undo (profile "array-reduction"
-                    SmtArrayProve.propositional_prove target))) budget
+                  back (undo (profile "array-reduction" prove_reduced target)))
+                  budget
           fun reduced_theory budget =
             case Susp.force reduction of
               NONE => raise ERR "array-reduction" "no array observations"
@@ -506,8 +519,9 @@ struct
               SOME _ => prove budget
             | NONE => raise ERR "combination" "unchanged by array reduction"
           val last =
-            (if arrays andalso not stores then [reduced_theory] else []) @
-            [split methods] @
+            (if arrays andalso not stores then [unless_disproved reduced_theory]
+             else []) @
+            [unless_disproved (split methods)] @
             (if higher_order then [if_projected (split original)] else []) @
             equations @ retry @
             [fn budget => Option.map back
@@ -516,10 +530,10 @@ struct
           case search @ deferred_rungs deferred forms @
                  (if higher_order then [combine original] else []) @
                  (if arrays then [reduced] else []) @
-                 (if stores then [reduced_theory] else []) of
-            [] => SmtResource.budget_ladder combined last
-          | first :: rest =>
-              SmtResource.budget_ladder first (rest @ combined :: last)
+                 (if stores then [unless_disproved reduced_theory] else []) of
+            [] => SmtResource.budget_ladder (unless_disproved combined) last
+          | first :: rest => SmtResource.budget_ladder first
+              (rest @ unless_disproved combined :: last)
         end
     in
       if not changed then final ()

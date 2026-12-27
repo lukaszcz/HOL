@@ -13,6 +13,14 @@ sig
   (* Propositional proof with ordinary HOL_ERR on a counterexample. *)
   val propositional_prove : Term.term -> Thm.thm
 
+  (* Decide the supported scalar equality fragment by checked congruence
+     and SAT. Other theory operators are left to the callers' provers. *)
+  datatype equality_result =
+      OtherTheories
+    | EqualityProof of Thm.thm
+    | EqualityCounterexample
+  val equality_prove : Term.term -> equality_result
+
   (* The value of a numeric, word, truth value or string literal.  Two
      literals of one type are distinct if their values are. *)
   val literal_value : Term.term -> string option

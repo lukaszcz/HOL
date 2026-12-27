@@ -3,16 +3,16 @@
 structure SmtCongruence :> SmtCongruence =
 struct
 
+  fun propositional_result t =
+    SOME (SmtSkeletonProve.propositional_prove t)
+    handle HolSatLib.SAT_cex _ => NONE
+         | HolSatLib.SAT_satisfiable _ => NONE
+
   fun propositional_prove t =
-    let
-      fun decline () = raise Feedback.mk_HOL_ERR "SmtCongruence"
-        "propositional_prove"
-        "the propositional abstraction has a counterexample"
-    in
-      SmtSkeletonProve.propositional_prove t
-      handle HolSatLib.SAT_cex _ => decline ()
-           | HolSatLib.SAT_satisfiable _ => decline ()
-    end
+    case propositional_result t of
+      SOME theorem => theorem
+    | NONE => raise Feedback.mk_HOL_ERR "SmtCongruence" "propositional_prove"
+                "the propositional abstraction has a counterexample"
 
   val literal_value_types =
     [numSyntax.num, intSyntax.int_ty, realSyntax.real_ty]
@@ -873,5 +873,78 @@ struct
           (closed, back_oriented o back)
         end
     end
+
+  datatype equality_result =
+      OtherTheories
+    | EqualityProof of Thm.thm
+    | EqualityCounterexample
+
+  (* On these sorts, equality and distinct literals describe the scalar
+     values completely. Booleans are handled by the propositional solver.
+     Reject interpreted operators, binders and function-valued arguments. *)
+  fun equality_fragment t =
+    let
+      fun scalar ty =
+        ty = Type.bool orelse Type.is_vartype ty orelse
+        Lib.mem ty literal_value_types
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun visit node = SmtPointerTable.memo seen node (fn () =>
+        scalar (Term.type_of node) andalso
+        (case SmtSkeletonProve.skeleton_children node of
+           SOME children => List.all visit children
+         | NONE =>
+             if Term.is_var node then true
+             else if boolSyntax.is_eq node then
+               let val (a, b) = boolSyntax.dest_eq node
+               in visit a andalso visit b end
+             else if is_literal node then true
+             else if Term.is_comb node then
+               let val (head, args) = boolSyntax.strip_comb node in
+                 Term.is_var head andalso List.all visit args
+               end
+             else false))
+    in visit t end
+
+  (* The propositional graph opens Boolean equations. Reflexive scalar
+     equations are otherwise opaque atoms and need a checked truth rewrite. *)
+  fun reflexive_equalities t =
+    let
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun simplify node =
+        if boolSyntax.is_eq node then
+          let val (a, b) = boolSyntax.dest_eq node in
+            if Term.type_of a <> Type.bool andalso order (a, b) = EQUAL then
+              SOME (Drule.EQT_INTRO (SmtReplayTermBridge.nodewise_equality a b))
+            else NONE
+          end
+        else NONE
+    in
+      case SmtReplayCanon.rewrite_shared
+        {whole = fn _ => NONE, node = simplify} t of
+        NONE => (t, Lib.I)
+      | SOME theorem =>
+          (boolSyntax.rhs (Thm.concl theorem),
+           SmtReplayTermBridge.match_eq_mp (Thm.SYM theorem))
+    end
+
+  (* Supply the checked congruence implications themselves to SAT. In
+     this fragment there are no other theory facts for an iterative search
+     to uncover, and no reason to query the argument equations separately. *)
+  fun equality_prove t =
+    if not (equality_fragment t) then OtherTheories
+    else
+      let
+        fun application u = Term.is_var (#1 (boolSyntax.strip_comb u))
+        val {instances, target, back} = expand application application t
+        val (opened, restore) = reflexive_equalities
+          (boolSyntax.list_mk_imp (List.map #implication instances, target))
+        val (closed, reopen) =
+          close_equalities (fn ty => ty <> Type.bool) opened
+      in
+        case propositional_result closed of NONE => EqualityCounterexample
+        | SOME theorem => EqualityProof (back (restore (reopen theorem)))
+      end
+      handle error as Feedback.HOL_ERR detail =>
+        if SmtResource.is_limit detail then raise error else OtherTheories
 
 end
