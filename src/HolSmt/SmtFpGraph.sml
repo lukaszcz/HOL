@@ -340,18 +340,23 @@ struct
        ("'c", if Arbnum.< (c, least) then least else c)]
     end
 
-  (* The unpacked significands, their product, and a bound of twice the sum of
-     the largest exponent and the number of bits of fraction. *)
-  fun mul_widths formats =
+  (* Binary operations on normalised significands use the same exponent
+     range. The product and the shifted quotient have different widths. *)
+  fun binary_rounder_widths intermediate_width formats =
     let
       val (e, f) = float_result formats
       val m = Arbnum.plus1 f
       val largest = Arbnum.less1 (Arbnum.pow (Arbnum.two, Arbnum.less1 e))
     in
-      [("'m", m), ("'p", Arbnum.* (Arbnum.two, m))] @
+      [("'m", m), ("'p", intermediate_width m)] @
       rounder_widths {exponent = e, fraction = f,
         bound = Arbnum.* (Arbnum.two, Arbnum.+ (largest, f))}
     end
+
+  val mul_widths = binary_rounder_widths (fn m => Arbnum.* (Arbnum.two, m))
+
+  val div_widths = binary_rounder_widths
+    (fn m => Arbnum.+ (Arbnum.* (Arbnum.fromInt 3, m), Arbnum.two))
 
   fun named_free name theorem =
     case List.find (fn variable =>
@@ -574,7 +579,6 @@ struct
     [smtfloatWordMulTheory.smtfp_word_unpack_def,
      smtfloatWordMulTheory.smtfp_word_unpack_significand_def,
      smtfloatWordMulTheory.smtfp_word_normalise_def,
-     smtfloatWordMulTheory.smtfp_word_fit_def,
      smtfloatWordRoundTheory.smtfp_word_leading_zeros_def,
      smtfloatWordRoundTheory.smtfp_word_round_increment_def,
      smtfloatWordRoundTheory.smtfp_word_round_fields_def,
@@ -606,11 +610,25 @@ struct
       definitions =
         smtfloatWordMulTheory.smtfp_word_mul_fields_def ::
         smtfloatWordMulTheory.smtfp_word_multiply_shift_add ::
+        smtfloatWordMulTheory.smtfp_word_fit_def ::
         rounder_definitions,
       represent = rounded_representation
         {law = smtfloatWordMulTheory.smtfp_word_mul_exact,
          circuit = smtfloatWordMulTheory.smtfp_word_mul_def,
          widths = mul_widths}},
+     {name = "smtfp_div",
+      definitions =
+        smtfloatWordDivTheory.smtfp_word_div_fields_def ::
+        smtfloatWordDivTheory.smtfp_word_div_finite_def ::
+        smtfloatWordDivTheory.smtfp_word_div_quotient_def ::
+        smtfloatWordDivTheory.smtfp_word_div_significand_def ::
+        smtfloatWordDivTheory.smtfp_word_div_round_def ::
+        smtfloatWordDivTheory.smtfp_word_div_shift_def ::
+        rounder_definitions,
+      represent = rounded_representation
+        {law = smtfloatWordDivTheory.smtfp_word_div_exact,
+         circuit = smtfloatWordDivTheory.smtfp_word_div_def,
+         widths = div_widths}},
      {name = "smtfp_pzero", definitions = [],
       represent = constant smtfloatTheory.smtfp_pzero_bits false},
      {name = "smtfp_nzero", definitions = [],
@@ -1199,4 +1217,75 @@ struct
     (SmtWordGraph.normalize_with_node_conversion
        (convert_word_projection_in context))
     (convert_atom_in context)
+
+  val classification_rewrites =
+    let
+      val all_ones_nonzero = Rewrite.REWRITE_RULE [wordsTheory.WORD_NEG_1]
+        wordsTheory.word_T_not_zero
+    in
+      [smtfloatTheory.smtfp_nan_pattern_def, all_ones_nonzero,
+       Drule.NOT_EQ_SYM all_ones_nonzero, pairTheory.FST, pairTheory.SND]
+    end
+
+  val classifier_names = List.filter (fn name => atom_arity name = 1)
+    atom_names
+
+  (* Expose the result tuple once. The simplifier can select a branch from
+     known fields without opening computations inside either branch. *)
+  fun simplify_producer_classification known atom =
+    let
+      val (_, arguments, _) = classify_atom atom
+      val operation = case arguments of
+          [operand] => operand
+        | _ => raise Conv.UNCHANGED
+      val _ = supported_producer operation orelse raise Conv.UNCHANGED
+      val inputs = List.filter (is_fp_type o Term.type_of)
+        (#2 (boolSyntax.strip_comb operation))
+      fun observation input name =
+        let
+          val head = Term.mk_thy_const
+            {Thy = "smtfloat", Name = name,
+             Ty = Type.--> (Term.type_of input, Type.bool)}
+        in known (Term.mk_comb (head, input)) end
+      val facts = List.concat (List.map (fn input =>
+        List.mapPartial (observation input) classifier_names) inputs)
+      val _ = not (List.null facts) orelse raise Conv.UNCHANGED
+      fun classify () =
+        let
+          val context = new_lowering ()
+          val convert = convert_atom_in context
+          fun field_facts theorem =
+            let
+              val equality = Thm.TRANS (Thm.SYM
+                (convert (boolSyntax.lhs (Thm.concl theorem)))) theorem
+            in
+              if boolSyntax.Teq (boolSyntax.rhs (Thm.concl equality)) then
+                Drule.CONJUNCTS (Drule.EQT_ELIM equality)
+              else [equality]
+            end
+          val project = Conv.QCONV (convert_word_projection_in context)
+          fun expose term =
+            if pairSyntax.is_fst term orelse pairSyntax.is_snd term then
+              project term
+            else if Term.type_of term = Type.bool then
+              let val (head, arguments) = boolSyntax.strip_comb term in
+                rebuild head (List.map expose arguments)
+              end
+            else Thm.REFL term
+          val converted = convert atom
+          val conversion = Thm.TRANS converted
+            (expose (boolSyntax.rhs (Thm.concl converted)))
+          val facts = List.concat (List.map field_facts facts)
+          val rewrite = simpLib.SIMP_CONV boolSimps.bool_ss
+            (classification_rewrites @ facts)
+          val evaluated = Conv.RIGHT_CONV_RULE rewrite conversion
+          val residue = boolSyntax.rhs (Thm.concl evaluated)
+          val _ = boolSyntax.Teq residue orelse boolSyntax.Feq residue
+            orelse raise Conv.UNCHANGED
+        in evaluated end
+    in
+      SmtResource.with_bitblast_step_time "fp-producer-classification"
+        classify ()
+    end
+    handle Declined _ => raise Conv.UNCHANGED
 end

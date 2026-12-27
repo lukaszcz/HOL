@@ -40,4 +40,7 @@ sig
   val convert_atom_in : lowering -> term -> thm
   val convert_word_projection_in : lowering -> Conv.conv
   val lower_atom_in : lowering -> term -> thm
+  (* Simplify a producer's classifier using checked facts about its inputs.
+     Only a literal Boolean result is returned. *)
+  val simplify_producer_classification : (term -> thm option) -> Conv.conv
 end

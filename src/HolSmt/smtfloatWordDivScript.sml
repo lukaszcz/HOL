@@ -44,7 +44,8 @@ Definition smtfp_word_div_quotient_def:
 End
 
 Definition smtfp_word_div_significand_def:
-  smtfp_word_div_significand (quotient : 'p word) (:'t) : 's word =
+  smtfp_word_div_significand (quotient : 'p word)
+      (format : 't itself) : 's word =
     (w2w (quotient >>> (dimindex (:'t) + 1)) : 's word) ||
     if (dimindex (:'t) -- 0) quotient = 0w then 0w else 1w
 End
@@ -64,9 +65,11 @@ Definition smtfp_word_div_round_def:
 End
 
 Definition smtfp_word_div_finite_def:
-  smtfp_word_div_finite mode sign (sigx : 'm word, expx : 'c word)
-      (sigy : 'm word, expy : 'c word)
+  smtfp_word_div_finite mode sign (x : 'm word # 'c word)
+      (y : 'm word # 'c word)
       (widths : ('p # 's # 'd) itself) : 'w word # 't word =
+    let (sigx, expx) = x in
+    let (sigy, expy) = y in
     let q = smtfp_word_div_quotient sigx sigy (ARB : 'p word) in
     if q >>> (2 * dimindex (:'t) + 6) <> 0w then
       (UINT_MAXw, 0w)
@@ -572,7 +575,8 @@ Proof
         (:'p # 's # 'd)) =
     smtfp_word_round mode sign z e (ARB : 'd word)` by
     (simp_tac bool_ss [smtfp_word_div_finite_def, smtfp_word_round_def,
-       LET_THM, pairTheory.UNCURRY] >> BETA_TAC >>
+       LET_THM, pairTheory.UNCURRY, pairTheory.FST, pairTheory.SND] >>
+     BETA_TAC >>
      `dimindex (:'t) = t` by simp [Abbr `t`] >>
      qpat_assum `Abbrev (q = _)` (fn th =>
        rewrite_tac [GSYM (REWRITE_RULE [markerTheory.Abbrev_def] th)]) >>
