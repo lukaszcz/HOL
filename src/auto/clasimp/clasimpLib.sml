@@ -1909,12 +1909,24 @@ in
            Term.empty_tmset (conclusion :: assumptions))
     end
 
+  (* Both questions recur at each step of a search, with the same
+     simpset. Neither depends on the state of a bounded rewrite. *)
+  val traversal_flags =
+    memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+      (fn ss =>
+         let
+           val {history,limit,...} = simpLib.dest_simpset ss
+           fun beta (simpLib.FRAGMENT {fragment,...}) =
+                 List.exists (fn {cd,...} => #name cd = "BETA_CONV")
+                   (#convs (simpLib.dest_ssfrag fragment))
+             | beta _ = false
+         in {limited = Option.isSome limit, beta = List.exists beta history}
+         end)
+
   fun simplifying_goal ss (tactic : tactic) goal ctxt =
     let
       val outer = current ()
-      val simpset =
-        if Option.isSome (#limit (simpLib.dest_simpset ss)) then NONE
-        else SOME ss
+      val simpset = if #limited (traversal_flags ss) then NONE else SOME ss
     in
       ThreadLocal.set
         (simplification,
@@ -8797,12 +8809,6 @@ val holds_redex =
                         in_operand),
      abs = fn _ => fn _ => fn (_, in_body) => (true, in_body)} 0
 
-fun reduces_redexes ss =
-  List.exists
-    (List.exists (fn {cd, ...} => #name cd = "BETA_CONV") o #convs o
-     simpLib.dest_ssfrag)
-    (simpLib.ssfrags_of ss)
-
 fun formulas_reduced holds conversion (goal as (assumptions, conclusion)) =
   let
     val in_assumptions = List.exists holds assumptions
@@ -8822,7 +8828,7 @@ fun formulas_reduced holds conversion (goal as (assumptions, conclusion)) =
   end
 
 fun redexes_reduced viewed state =
-  if reduces_redexes (bound_simplification_simpset viewed state) then
+  if #beta (traversal_flags (bound_simplification_simpset viewed state)) then
     Tactical.THEN
       (formulas_reduced holds_redex
          (fn _ => Conv.REDEPTH_CONV Thm.BETA_CONV),
@@ -8938,6 +8944,14 @@ fun apart_from_hypotheses (tactic : tactic) (goal as (asl, w)) ctxt =
           else result
   end
 
+(* The offset checks look for applications. Avoid asking the destructor
+   about every leaf and raising a search failure there as well. *)
+fun has_application test term =
+  if is_comb term then
+    test term orelse has_application test (rator term) orelse
+    has_application test (rand term)
+  else is_abs term andalso has_application test (body term)
+
 (* [SUC (SUC (SUC t))] and [t + 3] can still be the same argument
    after simplification. Compare in the simpset of just the sum laws:
    no supplied rewrite gets another use, nor can one undo the gathering.
@@ -8951,7 +8965,7 @@ fun close_sums policy ss controls (goal as (asl, w)) ctxt =
            (numSyntax.is_suc t andalso numSyntax.is_suc (rand t))
         end
       else false
-    fun has test = List.exists (Lib.can (find_term test)) (w :: asl)
+    fun has test = List.exists (has_application test) (w :: asl)
   in
     if has shifted andalso has numSyntax.is_plus andalso
        frag_present ss "SUCCESSOR" then
@@ -12557,7 +12571,7 @@ fun retry_tableau budget implications (BoundSimplification state) cs depth
       (goal as (asl,w)) ctxt =
   let
     val SuppliedRuleBinding data = #rules state
-    fun has test = List.exists (Lib.can (find_term test)) (w :: asl)
+    fun has test = List.exists (has_application test) (w :: asl)
     fun gather tm =
       (searchBudget.charge budget searchBudget.Normalization;
        if numSyntax.is_suc tm then clasetNorm.successor_offset tm
@@ -12579,7 +12593,7 @@ fun retry_tableau budget implications (BoundSimplification state) cs depth
       in allowed_tableau budget (ref NONE) extended depth goal ctxt end
     fun sums goal ctxt =
       Tactical.THEN
-        (formulas_reduced (Lib.can (find_term numSyntax.is_suc))
+        (formulas_reduced (has_application numSyntax.is_suc)
            (fn _ => Conv.DEPTH_CONV gather),
          allowed_tableau budget (ref NONE) cs depth) goal ctxt
     fun fail () = Tactical.NO_TAC goal ctxt
