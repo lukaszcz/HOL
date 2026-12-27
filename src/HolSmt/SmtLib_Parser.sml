@@ -164,6 +164,10 @@ struct
   type parser_cfg = {
     mk_let_bindings: dicts * bindings -> Term.term dict,
     mk_let: bindings * Term.term -> Term.term,
+    bind_let: (Term.term dict * (string * Term.term) list ->
+      Term.term dict) option,
+    lambda_body_position: term_position -> term_position,
+    mk_lambda: Term.term list * Term.term -> Term.term,
     mk_bound_var: string * Type.hol_type -> Term.term,
     lookup_binder_list: string -> Term.term list option,
     record_binder_block: string * int * Term.term -> unit,
@@ -1909,16 +1913,22 @@ local
 
   and parse_let_term cfg position get_token (tydict, tmdict) : Term.term =
   let
-    val bindings = parse_var_bindings cfg get_token (tydict, tmdict)
-    val bindings = List.map
-      (fn (key, name, term) =>
-        (key, (#mk_bound_var cfg) (name, Term.type_of term), term)) bindings
-    val tmdict = (#mk_let_bindings cfg) ((tydict, tmdict), bindings)
-    val body = parse_term_at cfg position get_token
-      (tydict, tmdict)
-    val _ = Library.expect_token ")" (get_token ())
+    val definitions = parse_var_bindings cfg get_token (tydict, tmdict)
+    fun parse_body dict =
+      parse_term_at cfg position get_token (tydict, dict)
+      before Library.expect_token ")" (get_token ())
   in
-    (#mk_let cfg) (bindings, body)
+    case #bind_let cfg of
+      SOME bind =>
+        parse_body (bind (tmdict,
+          List.map (fn (key, _, term) => (key, term)) definitions))
+    | NONE =>
+        let
+          val bindings = List.map (fn (key, name, term) =>
+            (key, (#mk_bound_var cfg) (name, Term.type_of term), term))
+            definitions
+          val dict = (#mk_let_bindings cfg) ((tydict, tmdict), bindings)
+        in (#mk_let cfg) (bindings, parse_body dict) end
   end
 
   and parse_sorted_vars cfg get_token tydict
@@ -2233,13 +2243,11 @@ local
               (fn (vars, body) =>
                 List.foldr (fn (v, acc) => boolSyntax.mk_select (v, acc))
                   body vars)
-          (* Lambda parsing is enabled only for proof-certificate dialects;
-             benchmark lambdas use the located AST typechecker.  Preserve the
-             binder as a genuine HOL abstraction so bound variables cannot
-             escape as free variables. *)
+          (* Benchmark lambdas use the located AST typechecker. Proof
+             dialects supply the body position and binder construction. *)
           else if token = "lambda" andalso #parse_lambda cfg then
-            parse_binder_term cfg position get_token (tydict, tmdict) "lambda"
-              (fn (vars, body) => Term.list_mk_abs (vars, body))
+            parse_binder_term cfg (#lambda_body_position cfg position)
+              get_token (tydict, tmdict) "lambda" (#mk_lambda cfg)
           else if token = "!" then
             parse_annotated_term cfg position get_token (tydict, tmdict)
           else
@@ -2297,6 +2305,9 @@ local
   val smtlib_cfg = {
     mk_let_bindings = smtlib_mk_let_bindings,
     mk_let = smtlib_mk_let,
+    bind_let = NONE,
+    lambda_body_position = Lib.I,
+    mk_lambda = Term.list_mk_abs,
     mk_bound_var = Term.mk_var,
     lookup_binder_list = fn _ => NONE,
     record_binder_block = fn _ => (),
@@ -2332,6 +2343,9 @@ local
       val cfg : parser_cfg = {
         mk_let_bindings = extend,
         mk_let = smtlib_mk_let,
+        bind_let = NONE,
+        lambda_body_position = Lib.I,
+        mk_lambda = Term.list_mk_abs,
         mk_bound_var = Term.genvar o Lib.snd,
         lookup_binder_list = fn _ => NONE,
         record_binder_block = fn _ => (),
