@@ -908,6 +908,11 @@ local
        them are kept. *)
     (* iff/implies use the shared proof constructor packet. *)
     (* fpa2bv uses Z3's n-ary extension of otherwise binary BV operators. *)
+    (* A proof rewrite can leave a concatenation with a single word. *)
+    ("concat", SmtLib_Theories.K_zero_one (fn term =>
+      if wordsSyntax.is_word_type (Term.type_of term) then term
+      else SmtLib_Theories.decline "<z3_builtin_dict.concat>"
+        "expected a bit-vector argument")),
     ("concat", SmtLib_Theories.K_zero_list
       (z3_leftassoc "concat" wordsSyntax.mk_word_concat)),
     ("bvadd", SmtLib_Theories.K_zero_list
