@@ -8055,6 +8055,21 @@ val _ =
 
 val _ =
   test
+    ("depth search stops when a fresh predicate repeats the same cases",
+     fn () =>
+       let
+         val search = classicalLib.CS_DEPTH_SOLVE_TAC {dup = false} 2
+                        (clasetLib.the_claset ())
+         val goal = ([], ``?z. (\(x:ind,p:ind->bool). !t. p t) z /\
+                               ~SND z (FST z)``)
+       in
+         autoTestTimeout.apply (Time.fromSeconds 5)
+           (fn () => seq.null (search goal (Context.snapshot ()))) ()
+         handle autoTestTimeout.TIMEOUT _ => false
+       end)
+
+val _ =
+  test
     ("interleaved first-best sessions retain explicit contexts",
      fn () =>
        let

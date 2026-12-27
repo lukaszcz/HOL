@@ -3772,6 +3772,15 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
   let
     fun derive () = charge_if charge searchBudget.Candidate
 
+    (* An opened rule can start the very same cases with fresh unknowns.
+       Compare whole states for this check: the names can change only
+       together with their uses by the other goals and their scopes. *)
+    fun compare ((i, left), (j, right)) =
+      case Int.compare (i, j) of
+          EQUAL => clasetGoal.compare_form (left, right)
+        | order => order
+    val initial = (Termtab.empty, HOLset.empty compare)
+
     fun solve_many _ _ _ 0 result = seq.result result
       | solve_many ancestors m target count (record, current) =
           let
@@ -3787,25 +3796,30 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
 
     (* Delayed, so that a cut among the safe steps keeps what was found
        before them. *)
-    and solve_one ancestors m (current, target) =
+    and solve_one (ancestors, forms) m (current, target) =
       let
-        val recharge = Option.map recharged charge
-      in
-        seq.delay
-          (fn () =>
-            case safe_steps_at_in (again recharge) tried ctxt cs current
-                   target ancestors of
-                SOME (result as (_, safe_node), extended) =>
-                  solve_many extended m target
-                    (clasetGoal.child_count current safe_node) result
-              | NONE => solve_unsafe ancestors m (current, target))
-      end
+        fun visit seen =
+          case safe_steps_at_in (again (Option.map recharged charge)) tried
+                 ctxt cs current target ancestors of
+              SOME (result as (_, safe_node), extended) =>
+                solve_many (extended, seen) m target
+                  (clasetGoal.child_count current safe_node) result
+            | NONE => solve_unsafe (ancestors, seen) m (current, target)
+        fun start () =
+          if not (clasetGoal.has_unknowns current target) then visit forms
+          else
+            let val key = (target, clasetGoal.form current)
+            in
+              if HOLset.member (forms, key) then seq.empty
+              else visit (HOLset.add (forms, key))
+            end
+      in seq.delay start end
 
     (* An opened rule declared safe spends no depth, as no safe step does,
        but the search can come back from it.  Where it leaves something to
        prove, that may have no proof, and the search for one goes as deep as
        the bound; so the steps that spend depth come first. *)
-    and solve_unsafe ancestors m (current, target) =
+    and solve_unsafe (ancestors, forms) m (current, target) =
       let
         val _ = tried (current, target)
         fun solve_children trail m (result as (_, next)) =
@@ -3816,7 +3830,7 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
         fun free_step result =
           case extend_branch ancestors current target of
               NONE => seq.empty
-            | SOME extended => solve_children extended m result
+            | SOME extended => solve_children (extended, forms) m result
         val closers = inst0_step_with derive cs (current, target)
         fun opened choose =
           seq.delay
@@ -3833,7 +3847,7 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
                 clasetLib.app_unsafe_wrappers
                 (guess_free_first (depth_cascade part)) cs
                 (current, target))
-              (solve_children Termtab.empty (m - 1))
+              (solve_children initial (m - 1))
         (* As free as the safe split step it stands for. *)
         fun split () =
           seq.bind
@@ -3851,7 +3865,7 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
                    (seq.append (opened #others) (seq.delay split_unknown)))))
       end
   in
-    if bound < 0 then seq.empty else solve_one Termtab.empty bound (node, pos)
+    if bound < 0 then seq.empty else solve_one initial bound (node, pos)
   end
 
 end
