@@ -634,15 +634,14 @@ fun declaration_candidates budget claset negations conclusions assumptions
           SOME negated =>
             List.mapPartial swapped_candidate (target_rules negated)
         | NONE => []
-    (* Only an opening on a major mentioning a type unknown can
-       determine its value. Record all such candidates before removing
-       duplicates: the same rule may also have a rigid major. *)
-    val empty = HOLset.empty String.compare
-    fun choices (major, candidates, names) =
-      if null candidates orelse not (HOLset.isEmpty qvars) orelse
-         not (List.exists clasetMeta.is_tymeta (Term.type_vars_in_term major))
-      then names
-      else HOLset.addList (names, map (#name : candidate -> string) candidates)
+    (* Swapping makes the negated goal an assumption. If a rule can
+       use it as a major premise, merely adding the contrapositive
+       to the assumptions does not offer that step. *)
+    fun reads_goal t = not (null (hypothesis (boolSyntax.mk_neg t)))
+    fun choices (major, candidates, types) =
+      if null candidates then types
+      else List.filter clasetMeta.is_tymeta (Term.type_vars_in_term major) @
+           types
     (* An unbudgeted query of eight or more assumptions skips repeats of
        an assumption that already produced candidates; recording only
        those keeps unrelated assumptions cheap.  Shorter lists and
@@ -669,17 +668,21 @@ fun declaration_candidates budget claset negations conclusions assumptions
         (List.concat (map target_rules conclusions @ hypotheses))
   in
     if negations then
-      let val swapped = map swapped_rules assumptions
-      in
-        (unique_candidates (main @ List.concat swapped), false,
-         ListPair.foldl choices empty (assumptions, swapped))
-      end
+      let
+        val swapped = map swapped_rules assumptions
+        val all = List.concat swapped
+        val types =
+          if not (HOLset.isEmpty qvars) orelse
+             (List.exists (isSome o #opening) all andalso
+              List.exists reads_goal conclusions) then NONE
+          else SOME (ListPair.foldl choices [] (assumptions, swapped))
+      in (unique_candidates (main @ all), false, types) end
     else
       (unique_candidates main,
-       List.exists (not o null o swapped_rules) assumptions, empty)
+       List.exists (not o null o swapped_rules) assumptions, NONE)
   end
 
-fun candidate_rule mode
+fun candidate_rule_with select mode
       ({name, declaration = {spec, thm, ...}, theorem, elim, ...}
        : candidate) : rule =
   if #kind spec = clasetRules.Forward then
@@ -690,8 +693,22 @@ fun candidate_rule mode
     {name = name, phase = phase_of_spec spec,
      apply =
        ContextualStep
-         (supplied_step {theorem = theorem, elim = elim, mode = mode}),
+         (select (supplied_step
+           {theorem = theorem, elim = elim, mode = mode})),
      once = false}
+
+fun candidate_rule mode = candidate_rule_with I mode
+
+(* Even when there are no term unknowns, a swapped introduction can
+   choose a type shared with a sibling. Keep those applications, not
+   every application of the same declaration to a rigid assumption. *)
+fun choosing_type types step ctxt meter input =
+  let
+    fun chosen (result as (_, node)) =
+      if List.exists (isSome o clasetMeta.type_residue (clasetGoal.store node))
+           types
+      then SOME result else NONE
+  in seq.mapPartial chosen (step ctxt meter input) end
 
 fun candidate_classes candidates =
   let
@@ -886,15 +903,14 @@ fun claset_rules_core split_last
     val (declared, connective, missed) =
       divide_connective_rules split_last safep_candidates
     val forwards = map (candidate_rule mode) forward_candidates
-    (* A step that settles an unknown of the goal is a choice, which the
-       combined rule does not make. A type choice can be shared across
-       siblings even when neither has a term unknown. *)
-    fun stands_alone ({opening, name, ...} : candidate) =
-      not (Option.isSome opening) orelse not (HOLset.isEmpty qvars) orelse
-      HOLset.member (choices, name)
+    fun single (candidate as {opening, ...} : candidate) =
+      case (opening, choices) of
+          (SOME _, SOME []) => NONE
+        | (SOME _, SOME types) =>
+            SOME (candidate_rule_with (choosing_type types) mode candidate)
+        | _ => SOME (candidate_rule mode candidate)
     val unsafe_claset =
-      map (candidate_rule mode)
-        (List.filter stands_alone unsafe_candidates) @
+      List.mapPartial single unsafe_candidates @
       opening_rules unsafe_candidates
     val norm_declarations =
       map (candidate_rule clasetUnify.Match o main_candidate)

@@ -6353,39 +6353,74 @@ val _ =
            (each (boolSyntax.mk_neg o at ``barred``), ``sealed``)
        end)
 
+local
+  val tag = new_definition ("case_tag_def", ``case_tag (x:'a) = T``)
+  val six = new_definition ("six_cases_def",
+    ``six_cases = (case_P 0 /\ case_P 1 /\ case_P 2 /\
+                    case_P 3 /\ case_P 4 /\ case_P 5)``)
+  val deny = new_definition ("deny_case_def",
+    ``deny_case (i:num) = ~case_P i``)
+  val typed = new_definition ("typed_denial_def",
+    ``typed_denial (x:'a) i = ~case_P i``)
+  val all = new_definition ("all_cases_def",
+    ``all_cases = (six_cases /\ case_Q 0)``)
+  val ask = new_definition ("ask_cases_def",
+    ``ask_cases = (six_cases ==> case_Q 0)``)
+  fun holds tm = Tactical.prove (tm, Tactical.THEN
+    (Rewrite.REWRITE_TAC [tag, six, deny, typed, all, ask], tautLib.TAUT_TAC))
+  fun together outer turn =
+    let
+      val rules =
+        [("ask", holds outer), ("open", holds turn),
+         ("join", holds ``case_P 0 ==> case_P 1 ==> case_P 2 ==>
+           case_P 3 ==> case_P 4 ==> case_P 5 ==> case_Q 0 ==> all_cases``)]
+      val cs = clasetLib.add_rules
+        {kind = clasetRules.Intro, safe = false, prio = SOME 50}
+        rules clasetLib.empty_cs
+    in
+      valid_closes
+        (aesopLib.CS_AESOP_TAC {max_rapps = 40, max_depth = 30} cs
+           simpLib.empty_ss)
+        ([``case_Q 0``], ``ask_cases``)
+    end
+in
 val _ =
   check
     ("an unrelated type choice leaves the negated assumptions together",
+     fn () => together
+       ``(case_tag (ARB:'a) ==>
+          ~deny_case 0 ==> ~deny_case 1 ==> ~deny_case 2 ==>
+          ~deny_case 3 ==> ~deny_case 4 ==> ~deny_case 5 ==>
+          all_cases) ==> ask_cases``
+       ``!i. (case_P i ==> F) ==> deny_case i``)
+
+val _ =
+  check
+    ("one polymorphic assumption does not separate matching openings",
+     fn () => together
+       ``(~typed_denial (ARB:'a) 0 ==>
+          ~typed_denial (ARB:num) 1 ==> ~typed_denial (ARB:num) 2 ==>
+          ~typed_denial (ARB:num) 3 ==> ~typed_denial (ARB:num) 4 ==>
+          ~typed_denial (ARB:num) 5 ==> all_cases) ==> ask_cases``
+       ``(case_P i ==> F) ==> typed_denial (ARB:'a) i``)
+end
+
+val _ =
+  check
+    ("an opening can make the negated goal available to a destruction rule",
      fn () =>
        let
-         val tag = new_definition ("case_tag_def", ``case_tag (x:'a) = T``)
-         val six = new_definition ("six_cases_def",
-           ``six_cases = (case_P 0 /\ case_P 1 /\ case_P 2 /\
-                           case_P 3 /\ case_P 4 /\ case_P 5)``)
-         val deny = new_definition ("deny_case_def",
-           ``deny_case (i:num) = ~case_P i``)
-         val all = new_definition ("all_cases_def",
-           ``all_cases = (six_cases /\ case_Q 0)``)
-         val ask = new_definition ("ask_cases_def",
-           ``ask_cases = (six_cases ==> case_Q 0)``)
-         fun holds tm = Tactical.prove (tm, Tactical.THEN
-           (Rewrite.REWRITE_TAC [tag, six, deny, all, ask], tautLib.TAUT_TAC))
-         val rules =
-           [("ask", holds ``(case_tag (ARB:'a) ==>
-              ~deny_case 0 ==> ~deny_case 1 ==> ~deny_case 2 ==>
-              ~deny_case 3 ==> ~deny_case 4 ==> ~deny_case 5 ==>
-              all_cases) ==> ask_cases``),
-            ("open", holds ``!i. (case_P i ==> F) ==> deny_case i``),
-            ("join", holds ``case_P 0 ==> case_P 1 ==> case_P 2 ==>
-              case_P 3 ==> case_P 4 ==> case_P 5 ==> case_Q 0 ==> all_cases``)]
-         val cs = clasetLib.add_rules
-           {kind = clasetRules.Intro, safe = false, prio = SOME 50}
-           rules clasetLib.empty_cs
+         val deny = new_definition ("deny_left_def",
+           ``deny_left i = ~case_P i``)
+         val refuse = new_definition ("deny_right_def",
+           ``deny_right i = ~case_P i``)
+         fun holds tm = Tactical.prove (tm,
+           Rewrite.REWRITE_TAC [deny, refuse])
        in
-         valid_closes
-           (aesopLib.CS_AESOP_TAC {max_rapps = 40, max_depth = 30} cs
-              simpLib.empty_ss)
-           ([``case_Q 0``], ``ask_cases``)
+         valid_closes (aesopLib.AESOP_TAC
+           [clasetLib.Intro (holds ``deny_left i ==> deny_right i``),
+            clasetLib.Dest (holds ``~case_P i ==> deny_left i``)])
+           ([``~deny_right 0``], ``case_P 0``)
        end)
 
 val _ =
