@@ -5327,10 +5327,6 @@ local
     (state, Thm.ALPHA lhs rhs)
   end
 
-  fun word_arith_prove target =
-    Drule.EQT_ELIM (wordsLib.WORD_ARITH_CONV target)
-      handle Conv.UNCHANGED => raise ERR "word_arith_prove" "unchanged"
-
   fun bv_next_rung first second target =
     SmtResource.or_else (fn () => first target) (fn () => second target)
 
@@ -5339,7 +5335,8 @@ local
     profile "word-decide(1)(BBLAST)"
       (SmtWordProve.word_decider_attempt "word_decide(BBLAST)"
         (HOLFlags.with_bflags [(blastLib.print_counterexamples, false)]
-          Library.replay_bblast_prove)) target
+          (SmtWordProve.prove_with_shared_names
+            Library.replay_bblast_prove))) target
 
   fun occurring_translation_definitions definitions target =
     List.filter
@@ -5441,7 +5438,7 @@ local
       (Library.require_fastpath "Z3 rewrite WORD_ARITH_CONV" target
         (rewrite_profile "rewrite(16)(WORD_ARITH_CONV)"
           (SmtWordProve.word_decider_attempt "z3_rewrite(WORD_ARITH_CONV)"
-            word_arith_prove))) target
+            SmtWordProve.ring_prove))) target
 
   fun budgeted_rewrite pending run =
     case pending of
@@ -5483,12 +5480,16 @@ local
       (* BBLAST has proved an instance of the target false: no prover of the
          bare target can succeed. *)
       exception Refuted
-      fun bblast target =
-        Library.replay_bblast_prove target
-          handle e as HolSatLib.SAT_cex evaluation =>
-            if Term.aconv boolSyntax.F
-                 (boolSyntax.rhs (Thm.concl evaluation)) then raise Refuted
-            else raise e
+      fun bblast original target =
+        let
+          fun run named =
+            Library.replay_bblast_prove named
+            handle e as HolSatLib.SAT_cex evaluation =>
+              if Portable.pointer_eq (named,original) andalso
+                 Term.aconv boolSyntax.F
+                   (boolSyntax.rhs (Thm.concl evaluation)) then raise Refuted
+              else raise e
+        in SmtWordProve.prove_with_shared_names run target end
       (* The word-graph prover follows the other provers on a small goal and
          precedes them on a large one.  [arithmetic], if any, is tried first
          where the goal is large only by the digits of its literals: it
@@ -5567,9 +5568,11 @@ local
               val word_route = bv_next_rung decompose_once
                 (rewrite_profile "rewrite(18)(BBLAST)"
                   (SmtWordProve.word_decider_attempt "z3_rewrite(BBLAST)"
-                    (HOLFlags.with_bflags
-                       [(blastLib.print_counterexamples, false)]
-                      bblast)))
+                    (SmtNonlinearAbstract.prove
+                      (SmtWordProve.word_decider_attempt "z3_rewrite(BBLAST)"
+                        (HOLFlags.with_bflags
+                          [(blastLib.print_counterexamples, false)]
+                          (bblast target))))))
             in
               if boolean_residue then
                 bv_next_rung propositional word_route target

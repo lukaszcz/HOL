@@ -36,6 +36,13 @@ sig
      are then named.  It grows linearly in independent conditionals. *)
   val expose_conditionals : (Term.term -> Thm.thm) -> Term.term -> Thm.thm
 
+  (* Share repeated word and Boolean subterms in tree-based decision methods. *)
+  val prove_with_shared_names :
+    (Term.term -> Thm.thm) -> Term.term -> Thm.thm
+
+  (* Normalize a word ring equation over its non-ring operands. *)
+  val ring_prove : Term.term -> Thm.thm
+
   (* Bit-blasting, first with concatenation payloads abstracted, and with
      products and quotients abstracted by [SmtNonlinearAbstract]. *)
   val prove : Term.term -> Thm.thm

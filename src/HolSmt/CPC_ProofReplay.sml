@@ -5828,79 +5828,9 @@ local
         end
         handle HolSatLib.SAT_cex _ =>
           raise ERR "bv_poly_norm" "bitblast equivalence is not valid"
-      (* A polynomial identity between fixed-width words holds whatever its
-         non-ring subterms denote, so replace each of them by a fresh
-         variable and normalise the ring skeleton algebraically.  This
-         avoids bit-blasting wide multiplications. *)
-      val ring_template = Susp.delay (fn () =>
-        let
-          val (left, right) = boolSyntax.dest_eq target
-          fun is_ring_operation term =
-            wordsSyntax.is_word_add term orelse
-            wordsSyntax.is_word_sub term orelse
-            wordsSyntax.is_word_mul term orelse
-            wordsSyntax.is_word_2comp term
-          val _ = Lib.can fcpLib.index_to_num (wordsSyntax.dim_of left)
-            andalso (is_ring_operation left orelse is_ring_operation right)
-            orelse raise ERR "bv_poly_norm" "not a fixed-width ring identity"
-          val atoms = ref ([] : (Term.term * Term.term) list)
-          val memo = ref ([] : (Term.term * Term.term) list)
-          (* Each distinct ring node visited adds a template node, so this
-             cap bounds the template, the traversal and its list
-             lookups. *)
-          val visited = ref 0
-          fun visit () =
-            (visited := !visited + 1;
-             SmtResource.check_limit "bv_poly_norm"
-               SmtResource.max_skeleton_replay_dag_nodes (!visited))
-          (* [abstract] memoises by pointer, so a shared leaf gets one
-             variable.  Comparing leaves structurally would walk opaque
-             subterms that no bound covers. *)
-          fun atom term =
-            let val variable = Term.genvar (Term.type_of term) in
-              atoms := (term, variable) :: !atoms;
-              variable
-            end
-          fun abstract term =
-            case List.find
-                (fn (saved, _) => Portable.pointer_eq (term, saved)) (!memo) of
-              SOME (_, result) => result
-            | NONE =>
-                let
-                  val result =
-                    if is_ring_operation term then
-                      let
-                        val () = visit ()
-                        val (operator, operands) = boolSyntax.strip_comb term
-                      in Term.list_mk_comb
-                        (operator, List.map abstract operands) end
-                    else if wordsSyntax.is_word_literal term then term
-                    else atom term
-                  val _ = memo := (term, result) :: !memo
-                in result end
-          val template = boolSyntax.mk_eq (abstract left, abstract right)
-          val _ = SmtResource.check_nodes "bv_poly_norm"
-            SmtResource.dag_nodes_up_to
-            SmtResource.max_skeleton_replay_dag_nodes template
-        in Portable.PASS (template, !atoms) end
-        handle error as Feedback.HOL_ERR _ => Portable.FAIL error)
       fun schematic_word_ring () =
-        let
-          val (template, atoms) = case Susp.force ring_template of
-              Portable.PASS pair => pair
-            | Portable.FAIL error => raise error
-          val normalized = SmtResource.with_resource_step_time
-              "BitVector" "word-ring-schema" wordsLib.WORD_ARITH_CONV template
-            handle Conv.UNCHANGED =>
-              raise ERR "bv_poly_norm"
-                "word ring normalisation made no progress"
-          val _ = Term.aconv (boolSyntax.rhs (Thm.concl normalized))
-              boolSyntax.T orelse
-            raise ERR "bv_poly_norm" "word ring sides normalise differently"
-          val substitutions = List.map
-            (fn (term, variable) => {redex = variable, residue = term})
-            atoms
-        in Thm.INST substitutions (Drule.EQT_ELIM normalized) end
+        SmtResource.with_resource_step_time "BitVector" "word-ring-schema"
+          SmtWordProve.ring_prove target
       (* Abstract the nonconstant bits of singleton word operands and
          the witnesses of recovered words. A choice is a single operand:
          do not descend into its predicate or abstract under its binder.
@@ -6151,13 +6081,7 @@ local
                SOME result => result
              | NONE => retry postponed trailing)
       fun ring_case postponed =
-        case Susp.force ring_template of
-          Portable.PASS (template, _) =>
-            if shared_below template then after_tree (postponed @ [word_ring])
-            else (word_ring ()
-                  handle Feedback.HOL_ERR _ => after_tree postponed)
-        | Portable.FAIL _ =>
-            word_ring () handle Feedback.HOL_ERR _ => after_tree postponed
+        word_ring () handle Feedback.HOL_ERR _ => after_tree postponed
       fun tree_cases () =
         let
           val defer =
@@ -21279,7 +21203,7 @@ in
       fun supports (_, [], _) = NONE
         | supports (_, fields, atom) =
             SOME (List.map #1 fields, fp_bridge_sources atom)
-      fun candidates bridges =
+      val candidate_domain = Portable.HOLSusp.delay (fn () =>
         let
           val tuples = List.mapPartial tuple obligations
           val covered = List.map #1 (List.concat tuples)
@@ -21287,6 +21211,102 @@ in
             andalso List.length (unique covered) = List.length all_markers
           val operands = if complete then List.mapPartial supports atoms else []
           val sources = unique (List.map #source fixed)
+        in {tuples=tuples,complete=complete,operands=operands,sources=sources} end)
+
+      (* A generic witness must discharge each of its outstanding equations.
+         Constant functions vary the observed result independently of a
+         side that does not mention the function. An outstanding equation
+         that ties its value must itself be proved from the allowed context.
+         Witnesses can introduce the function only through their sources. *)
+      fun independent_bridge () =
+        let
+          val context = Portable.HOLSusp.delay (fn () =>
+            let
+              val {operands,sources,...} =
+                Portable.HOLSusp.force candidate_domain
+              val hypotheses = HOLset.listItems
+                (HOLset.union (allowed,#asserted_hyps state)) @ #scope_hyps state
+              val possible = sources @ List.concat (List.map #2 operands)
+            in SmtReplayImport.FVL_dag (hypotheses @ possible) Term.empty_varset
+            end)
+          fun opposite_results observe ty =
+            let
+              fun observe_closed name =
+                let
+                  val value = Term.prim_mk_const {Thy="smtfloat",Name=name}
+                  val instance = Term.inst (Type.match_type
+                    (Term.type_of value) ty) value
+                  val proof = computeLib.CBV_CONV SmtFpProve.ground_eval_compset
+                    (Term.mk_comb (observe,instance))
+                in SOME (boolSyntax.rhs (Thm.concl proof)) end
+                handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
+              fun differs yes no [] = yes andalso no
+                | differs yes no (name::rest) =
+                    if yes andalso no then true
+                    else case observe_closed name of
+                      NONE => differs yes no rest
+                    | SOME term => differs
+                        (yes orelse Term.same_const term boolSyntax.T)
+                        (no orelse Term.same_const term boolSyntax.F) rest
+            in differs false false
+              ["smtfp_pzero","smtfp_nan","smtfp_pinf","smtfp_nzero","smtfp_ninf"]
+            end
+          val pending_values = case #private_const_hyps state of
+              NONE => []
+            | SOME facts => HOLset.listItems
+                (HOLset.intersection (!facts,Thm.hypset theorem))
+          fun free_application source other =
+            let val (operator,args) = boolSyntax.strip_comb source in
+              if not (List.null args) andalso Term.is_var operator andalso
+                 not (is_private_const operator) andalso
+                 not (HOLset.member (Portable.HOLSusp.force context,operator))
+                 andalso not (HOLset.member
+                   (SmtReplayImport.free_variables_dag other,operator))
+              then SOME operator else NONE
+            end
+          fun required_value_equation operator =
+            let
+              fun matches (candidate,other) =
+                SmtFpGraph.is_fp_input candidate andalso
+                (case free_application candidate other of
+                   SOME head => Term.aconv head operator
+                 | NONE => false)
+              fun required equation =
+                case Lib.total boolSyntax.dest_eq equation of
+                  SOME (left,right) =>
+                    matches (left,right) orelse matches (right,left)
+                | NONE => false
+            in List.exists required pending_values end
+          fun independent observation other =
+            case boolSyntax.strip_comb observation of
+              (observe,[source]) =>
+                if not (SmtFpGraph.lower_atom_domain observation) then false
+                else
+                  (case free_application source other of
+                     NONE => false
+                   | SOME operator =>
+                       let
+                         val ty = Term.type_of source
+                         (* A varying observation also distinguishes the
+                            values in a required equation for the function. *)
+                       in opposite_results observe ty andalso
+                         (required_value_equation operator orelse
+                          not (List.exists (fn term => HOLset.member
+                            (SmtReplayImport.free_variables_dag term,operator))
+                            pending_values))
+                       end)
+            | _ => false
+          fun impossible (goal,fields,_) =
+            if List.null fields then false
+            else
+              let val (left,right) = boolSyntax.dest_eq goal
+              in independent left right orelse independent right left end
+        in List.exists impossible atoms end
+
+      fun candidates bridges =
+        let
+          val {tuples,complete,operands,sources} =
+            Portable.HOLSusp.force candidate_domain
           fun available fields =
             let
               fun relevant (ms, _) = List.exists (fn (m, _) =>
@@ -21330,20 +21350,24 @@ in
           | NONE => search (List.concat (List.map separate kinds)) []
         end
       fun witnesses () =
-        let
-          (* Prefer a witness that already checks its word obligations.
-             If this attempt declines, retain the original contextual
-             closure, which may discharge more than the circuit prover. *)
-          val complete =
-            if List.null word_bridges then NONE
-            else candidates (word_bridges @ atom_bridges)
-        in
-          case complete of SOME result => result
-          | NONE =>
-              (case candidates atom_bridges of SOME result => result
-               | NONE => raise ERR "instantiate_cpc_fp_unbound_markers"
-                   "no checked assignment discharges private FP bridges")
-        end
+        if independent_bridge () then
+          raise ERR "instantiate_cpc_fp_unbound_markers"
+            "private FP bridge depends on an unconstrained function result"
+        else
+          let
+            (* Prefer a witness that already checks its word obligations.
+               If this attempt declines, retain the original contextual
+               closure, which may discharge more than the circuit prover. *)
+            val complete =
+              if List.null word_bridges then NONE
+              else candidates (word_bridges @ atom_bridges)
+          in
+            case complete of SOME result => result
+            | NONE =>
+                (case candidates atom_bridges of SOME result => result
+                 | NONE => raise ERR "instantiate_cpc_fp_unbound_markers"
+                     "no checked assignment discharges private FP bridges")
+          end
     in
       if List.null all_markers then theorem
       else
