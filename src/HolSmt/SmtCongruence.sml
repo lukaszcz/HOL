@@ -569,18 +569,15 @@ struct
         case decided () of
           Proved theorem => SOME (finish theorem)
         | Undecided e =>
-            let
-              (* Some branch of the splits excludes every argument equation:
-                 one query tells if that one can be refuted. *)
-              val equations = argument_equations instances
-              val excluded =
-                SmtResource.limited_rung SmtResource.max_split_query_time
-                  (from (facts @
-                         List.map (Thm.ASSUME o boolSyntax.mk_neg) equations)
-                     goal) boolSyntax.F budget
-            in
-              Option.map (fn _ => finish (cases facts instances e)) excluded
-            end
+            SmtResource.limited_rung SmtResource.max_split_query_time
+              (fn () =>
+                let
+                  (* One query excludes all the argument equations. *)
+                  val equations = argument_equations instances
+                  val excluded = List.map (Thm.ASSUME o boolSyntax.mk_neg)
+                    equations
+                  val _ = from (facts @ excluded) goal boolSyntax.F
+                in finish (cases facts instances e) end) () budget
     in
       {rounds = rounds, split = split}
     end

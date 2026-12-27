@@ -458,7 +458,7 @@ in
       residual_num_tests),
     (``!b c:bool bag. !x:bool. !n m:num. !i:int. i < 0 ==>
        residual_nat_uf (if &(BAG_UNION b c x) < i then m + n else n) =
-       residual_nat_uf n``, [residual_num_cvc]),
+       residual_nat_uf n``, [residual_num_cvc, residual_num_z3]),
     (``!b c:bool bag. !x:bool. !n m:num. !i:int. i < 0 ==>
        residual_nat_uf ((if &(BAG_UNION b c x) < i then m else 0) + n) =
        residual_nat_uf n``, [residual_num_cvc]),
@@ -597,7 +597,8 @@ in
         FINITE_BAG b ==> BAG_IN x b ==> 0i < &(b x)``, [thm_CVCp_ho]),
     (``!(p:(int -> int) -> bool) (b:int -> num) x.
         p (\k. k + 1) ==> FINITE_BAG b ==> BAG_IN x b ==>
-        (if &(b x) <= 0i then 0i else 1i) = 1i``, [thm_CVCp_ho]),
+        (if &(b x) <= 0i then 0i else 1i) = 1i``, [thm_CVCp_ho, thm_Z3p]),
+    (Thm.concl combinTheory.UPDATE_def, [thm_Z3p]),
     (``(smt_set_of (a : 'a) = (s : 'b set)) /\ (a = b) ==>
         (s = smt_set_of b)``, [thm_Z3p_v4, thm_CVCp]),
     (* Sets in cvc5's array encoding: a singleton, an applied set and an
@@ -2525,6 +2526,10 @@ in
     (``smtfp_lt (x : (4,3) smtfp) y /\ smtfp_lt y z ==> smtfp_lt x z``,
       [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_eq (x : (4,3) smtfp) y ==> ~smtfp_lt x y``, [thm_Z3p, thm_CVCp]),
+    (``smtfp_eq (x : (10,5) smtfp) x \/ smtfp_is_nan x``, [thm_Z3p_v4]),
+    (``smtfp_min x x = (x : (4,3) smtfp)``, [thm_Z3p_v4]),
+    (``smtfp_min x smtfp_ninf = (smtfp_ninf : (4,3) smtfp)``,
+      [thm_Z3p_v4]),
     (* cvc5 gives this proof only with another decision heuristic. *)
     (``smtfp_lt (x : (10,5) smtfp) y /\ smtfp_lt y z ==> smtfp_lt x z``,
       [thm_CVCp_retry]),
@@ -2553,10 +2558,11 @@ in
     (* Symbolic multiplication through the word circuit: a special case of
        the dispatch and a law of the sign over every finite product. *)
     (``smtfp_is_nan (smtfp_mul m (x : (4,3) smtfp) smtfp_nan)``,
-      [thm_Z3p_v4]),
+      [thm_Z3p_v4, thm_CVCp]),
     (``~smtfp_is_negative (smtfp_mul RNE x (x : (4,3) smtfp))``, [thm_CVCp]),
     (* A bare equation between two applications of an operation. *)
-    (``smtfp_mul RNE x y = smtfp_mul RNE y (x : (4,3) smtfp)``, [thm_CVCp]),
+    (``smtfp_mul RNE x y = smtfp_mul RNE y (x : (4,3) smtfp)``,
+      [thm_Z3p_v4, thm_CVCp]),
 
     (* A native binary_ieee comparison is rewritten through the proved
        transfer kit and then replays over the SMT FloatingPoint sort.  This
@@ -4631,6 +4637,8 @@ val _ = block (fn () =>
     val _ = testutils.tprint "Replaying regrouped implication premises"
     val input = ``!x:bool. P x ==> Q x ==> R x``
     val echo = ``!x:bool. P x /\ Q x ==> R x``
+    (* A rule with a disjunctive guard entails the conjunctive case. *)
+    val disjunctive = ``!x:bool. P x \/ Q x ==> R x``
     fun replay assumption echo =
       replay_z3_step "4.13.0" ([assumption], echo) (ASSERTED echo)
     fun check (input, echo) =
@@ -4647,7 +4655,7 @@ val _ = block (fn () =>
         then () else die "wrong regrouped implication sequent"
       end
     val _ = List.app check
-      [(input, echo),
+      [(input, echo), (disjunctive, echo),
        (``!x:bool. P x ==> Q x ==> R x ==> conclusion x``,
         ``!x:bool. P x /\ (Q x /\ R x) ==> conclusion x``),
        (``!x:bool. T ==> Q x ==> R x``,
@@ -4655,7 +4663,7 @@ val _ = block (fn () =>
        (``!x:bool. P x ==> T ==> Q x ==> R x``,
         ``!x:bool. P x /\ (T /\ Q x) ==> R x``)]
   in
-    (ignore (replay ``!x:bool. P x \/ Q x ==> R x`` echo);
+    (ignore (replay echo disjunctive);
      die "accepted wrong premise")
     handle Feedback.HOL_ERR e =>
       if String.isSubstring "HOLSMT_TRANSLATION_ASSERTED_MEMBERSHIP"

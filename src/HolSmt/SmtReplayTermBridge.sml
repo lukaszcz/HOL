@@ -94,12 +94,12 @@ struct
      SmtReplayImport.count_body term)
 
   fun admit_count_up_to operation maximum term =
-    case SmtReplayImport.bounded_raw_size_with_type_check
-        admit_count_type maximum term of
-      SOME _ => ()
-    | NONE =>
-        let val limit = SmtResource.max_bv_replay_term_nodes
-        in SmtResource.check_limit operation limit (limit + 1) end
+    let val limit = SmtResource.scaled maximum in
+      case SmtReplayImport.bounded_raw_size_with_type_check
+          admit_count_type limit term of
+        SOME _ => ()
+      | NONE => SmtResource.node_limit operation limit
+    end
 
   (* Native binder work can inspect every annotation. Visit raw Type
      incidences directly, admitting each BEFORE inspecting it. In particular
@@ -107,9 +107,9 @@ struct
      the gate. No routing/cache overhead becomes a new refusal. *)
   fun admit_native_up_to operation maximum term =
     let
-      val ceiling = SmtResource.max_bv_replay_term_nodes
+      val ceiling = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       val type_sizes = ref ([] : (Type.hol_type * int) list)
-      val check = SmtResource.check_limit operation ceiling
+      val check = SmtResource.check_effective_limit operation ceiling
       exception SummaryLimit
       fun size visits calls probes ty =
         let
@@ -133,9 +133,11 @@ struct
                 else #Args (Type.dest_thy_typeid ty)
               fun add (child,total) =
                 let val count = size visits calls probes child
-                    val next = if count > ceiling - total then ceiling + 1
-                      else total + count
-                in check next; next end
+                in
+                  if count <= ceiling - total then total + count
+                  else if SOME ceiling = Int.maxInt then ceiling
+                  else SmtResource.node_limit operation ceiling
+                end
               val count = List.foldl add 1 children
               val _ = type_sizes := (ty,count) :: !type_sizes
             in count end

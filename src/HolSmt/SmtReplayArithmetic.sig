@@ -5,6 +5,8 @@ sig
      restore the exact primary exception at the outermost consumer scope.
      Without an active scope, propagation raises the primary directly. *)
   val with_admission_errors : (unit -> 'a) -> 'a
+  (* Restore terminal admission errors inside each replay attempt. *)
+  val replay_step : string -> ('a -> 'b) -> 'a -> 'b
   val propagate_admission_error : exn -> 'a
   (* Invocation-local syntax admission with the original primitive-Type
      allowance/diagnostic, without evaluating word dimensions. *)

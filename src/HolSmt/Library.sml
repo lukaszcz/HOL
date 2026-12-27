@@ -34,9 +34,8 @@ struct
          models, proofs)
      4 - moreover, temporary files (for communication with the SMT solver) are
          not removed after solver invocation *)
-  val {get = trace, flag = trace_flag, ...} =
-      HOLFlags.create_trace ({group = "HolSmtLib", name = "trace"},
-                             {initial = 2, max = 4})
+  val trace = SmtResource.trace
+  val trace_flag = SmtResource.trace_flag
 
   val {get = arith_profile_details, ...} = HOLFlags.create_btrace
     ({group = "HolSmtLib", name = "arith_profile_details"}, false)
@@ -158,57 +157,49 @@ struct
      them.  Exceptions raised by [fastpath] itself are not caught or
      relabelled. *)
   local
-    datatype 'a fastpath_result =
-        FastpathSuccess of 'a
-      | FastpathWorkerTimeout of exn
     fun disabled component =
       fastpath_refusal component "disabled by HOL4_HOLSMT_NO_FASTPATH=1"
-    (* today's bounded fast route; [past] runs before a refusal past a
-       bound *)
-    fun bounded past component target fastpath input =
+    fun bounded steering component target fastpath input =
       if no_fastpath () then disabled component
       else
       let
+        fun past () =
+          if steering then
+            (SmtResource.step_breached (); SmtResource.budget_breached ())
+          else ()
         val limit = SmtResource.max_bitblast_term_nodes
-        val observed = SmtResource.term_nodes_up_to limit target
+        val limit = if steering then SmtResource.scaled limit else limit
         val () =
-          if observed <= limit then ()
-          else (past ();
-                fastpath_refusal component
-                  ("term-size observed=" ^ Int.toString observed ^
-                   " maximum=" ^ Int.toString limit))
-      in
-        case (SmtResource.within_cpu_time
-            SmtResource.max_bitblast_step_time
-            (fn input =>
-               FastpathSuccess (fastpath input)
-               handle timeout as Timeout.TIMEOUT _ =>
-                 FastpathWorkerTimeout timeout)
-            input
-          handle Timeout.TIMEOUT _ =>
-            (past ();
-             fastpath_refusal component
-               ("step-time maximum=" ^
-                LargeInt.toString
-                  (Time.toSeconds SmtResource.max_bitblast_step_time) ^
-                " s"))) of
-          FastpathSuccess result => result
-        | FastpathWorkerTimeout timeout => raise timeout
-      end
+          if SOME limit = Int.maxInt then ()
+          else
+            let val observed = SmtResource.term_nodes_up_to limit target in
+              if observed <= limit then ()
+              else (past ();
+                    fastpath_refusal component
+                      ("term-size observed=" ^ Int.toString observed ^
+                       " maximum=" ^ Int.toString limit))
+            end
+        val budget = SmtResource.max_bitblast_step_time
+        val budget = if steering then SmtResource.scaled_time budget
+                     else budget
+        fun expired _ =
+          (past ();
+           fastpath_refusal component
+             ("step-time maximum=" ^
+              LargeInt.toString (Time.toSeconds budget) ^ " s"))
+      in SmtResource.run_clock
+           (fn work => SmtThreadClock.apply_within_budget budget work input)
+           expired fastpath end
   in
   fun require_fastpath component target fastpath input =
     case SmtResource.current_budget () of
-      SmtResource.Budgeted =>
-        bounded SmtResource.budget_breached component target fastpath input
+      SmtResource.Budgeted => bounded true component target fastpath input
     | SmtResource.Unbudgeted =>
         if no_fastpath () then disabled component else fastpath input
 
-  (* A fast route that is optional at its site: the caller does the step
-     without it.  Its bounds choose between two ways of doing the step, so
-     they hold in both passes and are never a breach: NONE where the
-     bounded route refuses. *)
+  (* Optional fast paths keep independent size and time limits. *)
   fun optional_fastpath component target fastpath input =
-    SOME (bounded (fn () => ()) component target fastpath input)
+    SOME (bounded false component target fastpath input)
     handle Feedback.HOL_ERR holerr =>
       if is_fastpath_refusal holerr then NONE
       else raise Feedback.HOL_ERR holerr
@@ -1039,12 +1030,36 @@ struct
           {operator : G.node, operand : G.node, result : G.node}
       | DefinitionReplacement of
           {fact : int, rhs : G.node, result : G.node}
+    val definition_free_variables = ThreadCell.new (fn () =>
+      (NONE : Term.term HOLset.set SmtPointerTable.table option))
+
+    fun free_variables_of_definition term =
+      case !(definition_free_variables ()) of
+        NONE => SmtReplayImport.free_variables_dag term
+      | SOME memo =>
+          SmtPointerTable.remember memo SmtReplayImport.free_variables_dag term
   in
+  (* Reuse the exact free-variable set of a defining value within a proof.
+     Each normalization checks it against its own set of defined names. *)
+  fun with_definition_free_variables f x =
+    let
+      val slot = definition_free_variables ()
+      fun enter () =
+        let val previous = !slot in
+          slot := SOME (SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4, initial = 1,
+             plateau = Array.maxLen});
+          previous
+        end
+    in Portable.bracket enter (fn previous => slot := previous)
+      (fn _ => f x) end
+
   fun checked_definition_rewrite_conv definitions target =
     let
       val operation = "checked_definition_rewrite_conv"
       fun error message = Feedback.mk_HOL_ERR "Library" operation message
-      val limit = SmtResource.max_bv_replay_term_nodes
+      val limit = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
+      val limited = SOME limit <> Int.maxInt
       val source_limit = case Int.maxInt of SOME n => n
         | NONE => SmtResource.max_metric
       fun variable theorem =
@@ -1141,6 +1156,7 @@ struct
          optional memo entries loses reuse, never a checked conversion. *)
       exception ProspectiveBinder
       fun admit_binder_insertions root =
+        if not limited then () else
         let
           val seen = ref (Redblackmap.mkDict Int.compare)
           fun visit term =
@@ -1170,10 +1186,11 @@ struct
          its input and prospective output precede every native invocation. *)
       fun binder remaining term =
         let
-          val _ = case SmtReplayImport.bounded_raw_size limit term of
+          val _ = if not limited then () else
+            case SmtReplayImport.bounded_raw_size limit term of
               SOME _ => ()
             | NONE => binder_refusal ()
-          val _ = if prospective_size term > limit then
+          val _ = if limited andalso prospective_size term > limit then
                     prospective_refusal remaining else ()
           val step = Drule.SUBST_CONV theta term term
           val right = boolSyntax.rhs (Thm.concl step)
@@ -1393,9 +1410,11 @@ struct
       val residues = Susp.delay (fn () => List.foldl
         (fn ({redex, residue}, map) =>
           Redblackmap.insert (map, redex, (residue, ref false,
-            Susp.delay (fn () => HOLset.isEmpty (HOLset.intersection
-              (Susp.force defined, SmtReplayImport.FVL_dag
-                [boolSyntax.rhs (Thm.concl residue)] Term.empty_tmset))))))
+            Susp.delay (fn () =>
+              let val rhs = boolSyntax.rhs (Thm.concl residue) in
+                HOLset.isEmpty (HOLset.intersection
+                  (Susp.force defined, free_variables_of_definition rhs))
+              end))))
         (Redblackmap.mkDict Term.compare) theta)
       (* The output of a binder-free substitution has no defined variable
          left when no residue it inserted mentions one. *)
@@ -2269,15 +2288,32 @@ struct
      handle Feedback.HOL_ERR _ => false)
 
   (* Does 'tm' contain a nonlinear arithmetic subterm?
-     A multiplication is nonlinear when both operands are non-literal.  A
-     num, int, or real power is nonlinear when its base is non-literal and
-     its exponent is symbolic or a literal at least 2.  Exponents 0 and 1,
-     and powers with literal bases, stay on the linear/evaluation side. *)
-  fun is_nonlinear tm =
+     A multiplication is nonlinear when neither operand is a coefficient.
+     Real coefficients include quotients of integer-valued literals with a
+     nonzero divisor. A num, int, or real power is nonlinear when its base
+     is non-literal and its exponent is symbolic or a literal at least 2.
+     Exponents 0 and 1, and powers with literal bases, stay on the
+     linear/evaluation side. *)
+  val is_nonlinear =
   let
-    fun is_nl_mult dest_mult t =
+    val smt_rdiv = Term.prim_mk_const {Thy = "HolSmt", Name = "smt_rdiv"}
+    fun real_coefficient t =
+      realSyntax.is_real_literal t orelse
+      (case boolSyntax.strip_comb t of
+         (head, [numerator, denominator]) =>
+           (Term.same_const head realSyntax.div_tm orelse
+            Term.same_const head smt_rdiv) andalso
+           realSyntax.is_real_literal numerator andalso
+           (case Lib.total realSyntax.int_of_term denominator of
+              SOME n => n <> Arbint.zero
+            | NONE => false)
+       | (head, [arg]) =>
+           Term.same_const head realSyntax.negate_tm andalso
+           real_coefficient arg
+       | _ => false)
+    fun is_nl_mult coefficient dest_mult t =
       (let val (l, r) = dest_mult t
-       in not (is_numeric_literal l) andalso not (is_numeric_literal r) end)
+       in not (coefficient l) andalso not (coefficient r) end)
       handle Feedback.HOL_ERR _ => false
     fun is_nl_power dest_power t =
       (let
@@ -2291,14 +2327,14 @@ struct
       handle Feedback.HOL_ERR _ => false
     fun check t =
       Term.is_comb t andalso
-      (is_nl_mult realSyntax.dest_mult t orelse
-       is_nl_mult intSyntax.dest_mult t orelse
-       is_nl_mult numSyntax.dest_mult t orelse
+      (is_nl_mult real_coefficient realSyntax.dest_mult t orelse
+       is_nl_mult is_numeric_literal intSyntax.dest_mult t orelse
+       is_nl_mult is_numeric_literal numSyntax.dest_mult t orelse
        is_nl_power realSyntax.dest_pow t orelse
        is_nl_power intSyntax.dest_exp t orelse
        is_nl_power numSyntax.dest_exp t)
   in
-    exists_shared_subterm check tm
+    exists_shared_subterm check
   end
 
   (* e.g., "(A --> B) --> C --> D" acc  ==>  [A, B, C, D] @ acc *)

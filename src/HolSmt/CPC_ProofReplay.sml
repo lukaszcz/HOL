@@ -4998,6 +4998,57 @@ local
   val constructor_laws = ThreadCell.new (fn () =>
     NONE : (Term.term list * SmtSkeletonProve.sat_context) option)
 
+  (* Share the fixed word simplifier's checked equalities and unchanged
+     results across graph steps of this replay. A signature change drops
+     the old index before the next proof. *)
+  fun simplify_graph_node () =
+    simpLib.SIMP_CONV
+      (simpLib.++ (bossLib.srw_ss(), wordsLib.WORD_BIT_EQ_ss))
+      [wordsTheory.word_compare_def]
+
+  fun new_graph_node_normalizer () =
+    let
+      fun new_conversion () =
+        let
+          val signature_stamp = SmtSkeletonProve.cache_signature ()
+          val simplify = simplify_graph_node ()
+          val index = SmtResource.new_bounded_term_index_with_types
+            {admit_binder=fn _ => false, intern_type=NONE}
+            SmtResource.max_bv_replay_term_nodes
+          val cache = SmtResource.new_key_map Int.compare Word.fromInt
+          fun convert term =
+            case index term of
+              NONE => simplify term
+            | SOME identity =>
+                let
+                  val result =
+                    case #peek cache identity of
+                      SOME saved => saved
+                    | NONE =>
+                        let
+                          val result = SOME (simplify term)
+                            handle Conv.UNCHANGED => NONE
+                        in #insert cache (identity,result); result end
+                in
+                  case result of
+                    NONE => raise Conv.UNCHANGED
+                  | SOME theorem => SmtSkeletonProve.anchor_left term theorem
+                end
+        in (signature_stamp, convert) end
+      val current = ref (new_conversion ())
+    in fn () =>
+      let val (signature_stamp, convert) = !current in
+        if SmtSkeletonProve.cache_signature_matches signature_stamp
+        then convert
+        else
+          let val next as (_,convert) = new_conversion ()
+          in current := next; convert end
+      end
+    end
+
+  val graph_node_normalizer = ThreadCell.new
+    (fn () => NONE : (unit -> Conv.conv) Susp.susp option)
+
   datatype bv_poly_norm_rungs = Whole_ladder | Operand_schematic_rungs
 
   fun bv_poly_norm_rungs rungs target =
@@ -5082,6 +5133,12 @@ local
       fun xor_conversion term =
         if is_holsmt_xor term then Conv.REWR_CONV HolSmtTheory.xor_def term
         else raise Conv.UNCHANGED
+      fun word_gate_conversion term =
+        xor_conversion term
+        handle Conv.UNCHANGED =>
+          if wordsSyntax.is_word_compare term then
+            Conv.REWR_CONV wordsTheory.word_compare_def term
+          else raise Conv.UNCHANGED
       fun singleton_bit word =
         let
           val (bit, then_word, else_word) = boolSyntax.dest_cond word
@@ -5095,10 +5152,12 @@ local
         end
         handle Feedback.HOL_ERR _ => NONE
       fun graph_proof prove =
-        (decline_rejected_word_input ();
-         prove (simpLib.SIMP_CONV
-           (simpLib.++ (bossLib.srw_ss(), wordsLib.WORD_BIT_EQ_ss))
-           [wordsTheory.word_compare_def]) target)
+        let
+          val _ = decline_rejected_word_input ()
+          val conversion = case !(graph_node_normalizer ()) of
+              NONE => simplify_graph_node ()
+            | SOME normalize => Susp.force normalize ()
+        in prove conversion target end
       (* Count the same operand tree as [shared_below] while making the
          one-bit template. A replaced bit contributes its original tree. *)
       fun one_bit_abstraction stop bit_term =
@@ -5164,8 +5223,22 @@ local
               (profile "CPC(rung:word/poly_norm_one_bit_template)"
                 (prove_one_bit_template bit_term) template)
           fun graph () =
-            profile "CPC(rung:word/poly_norm_one_bit_graph)"
-              graph_proof SmtWordGraph.prove_with_node_conversion_outcome
+            let
+              fun full () =
+                graph_proof SmtWordGraph.prove_with_node_conversion_outcome
+              fun compact () =
+                (decline_rejected_word_input ();
+                 (SmtWordGraph.prove_with_node_conversion_outcome
+                   word_gate_conversion target
+                  handle failure as Feedback.HOL_ERR error =>
+                    if SmtResource.is_limit error andalso
+                       Feedback.top_function_of error = "word-graph-input"
+                    then raise failure else full ()
+                       | Conv.UNCHANGED => full ()
+                       | HolSatLib.SAT_cex _ => full ()
+                       | HolSatLib.SAT_satisfiable _ => full ()))
+              val prove = if Library.no_fastpath () then full else compact
+            in profile "CPC(rung:word/poly_norm_one_bit_graph)" prove () end
           fun graph_or fallback =
             graph ()
             handle Feedback.HOL_ERR _ => fallback ()
@@ -5288,22 +5361,20 @@ local
                   in template := SOME result; result end
             end
           val template = abstract target
-          val template_nodes = SmtResource.dag_nodes_up_to 257 template
+          val template_limit = SmtResource.scaled 256
+          val template_nodes = SmtResource.dag_nodes_up_to template_limit
+            template
           val _ =
             case OS.Process.getEnv "HOL4_CPC_REPLAY_SHAPE" of
               SOME "1" => Feedback.HOL_MESG
                 ("CPCBVWORD1 nodes=" ^ Int.toString template_nodes ^
                  " shape=" ^ shape 8 template)
             | _ => ()
-          val _ = SmtResource.check_limit "bv_poly_norm" 256 template_nodes
+          val _ = SmtResource.check_effective_limit "bv_poly_norm"
+            template_limit template_nodes
           (* The graph already knows the word operations. Expose the
              additional Boolean gates directly before trying the full
              word simplifier at every node of the schema. *)
-          fun expand term =
-            xor_conversion term
-            handle Conv.UNCHANGED =>
-              (Conv.REWR_CONV wordsTheory.word_compare_def term
-               handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED)
           fun simplify () =
             SmtWordGraph.prove_with_node_conversion
               (simpLib.SIMP_CONV
@@ -5313,12 +5384,28 @@ local
               raise ERR "bv_poly_norm" "word-constructor schema is not valid"
                  | HolSatLib.SAT_satisfiable _ =>
               raise ERR "bv_poly_norm" "word-constructor schema is not valid"
-          fun prove_template () =
-            SmtWordGraph.prove_with_node_conversion expand template
+          fun graph_template () =
+            SmtWordGraph.prove_with_node_conversion
+              word_gate_conversion template
             handle Feedback.HOL_ERR _ => simplify ()
                  | Conv.UNCHANGED => simplify ()
                  | HolSatLib.SAT_cex _ => simplify ()
                  | HolSatLib.SAT_satisfiable _ => simplify ()
+          fun prove_template () =
+            if Library.no_fastpath () then graph_template ()
+            else
+              (* Constructor-only rewrites often leave a small Boolean
+                 equality after checked word normalization. *)
+              (let
+                val normalized = SmtWordGraph.normalize_with_node_conversion
+                  word_gate_conversion template
+                val residue = boolSyntax.rhs (Thm.concl normalized)
+                val proof = SmtSkeletonProve.propositional_prove residue
+              in Thm.EQ_MP (Thm.SYM normalized) proof end
+               handle Feedback.HOL_ERR _ => graph_template ()
+                    | Conv.UNCHANGED => graph_template ()
+                    | HolSatLib.SAT_cex _ => graph_template ()
+                    | HolSatLib.SAT_satisfiable _ => graph_template ())
           val template_theorem = case laws of
               NONE => prove_template ()
             | SOME (_,cache) => SmtSkeletonProve.cached_sat_proof
@@ -5717,79 +5804,9 @@ local
         end
         handle HolSatLib.SAT_cex _ =>
           raise ERR "bv_poly_norm" "bitblast equivalence is not valid"
-      (* A polynomial identity between fixed-width words holds whatever its
-         non-ring subterms denote, so replace each of them by a fresh
-         variable and normalise the ring skeleton algebraically.  This
-         avoids bit-blasting wide multiplications. *)
-      val ring_template = Susp.delay (fn () =>
-        let
-          val (left, right) = boolSyntax.dest_eq target
-          fun is_ring_operation term =
-            wordsSyntax.is_word_add term orelse
-            wordsSyntax.is_word_sub term orelse
-            wordsSyntax.is_word_mul term orelse
-            wordsSyntax.is_word_2comp term
-          val _ = Lib.can fcpLib.index_to_num (wordsSyntax.dim_of left)
-            andalso (is_ring_operation left orelse is_ring_operation right)
-            orelse raise ERR "bv_poly_norm" "not a fixed-width ring identity"
-          val atoms = ref ([] : (Term.term * Term.term) list)
-          val memo = ref ([] : (Term.term * Term.term) list)
-          (* Each distinct ring node visited adds a template node, so this
-             cap bounds the template, the traversal and its list
-             lookups. *)
-          val visited = ref 0
-          fun visit () =
-            (visited := !visited + 1;
-             SmtResource.check_limit "bv_poly_norm"
-               SmtResource.max_skeleton_replay_dag_nodes (!visited))
-          (* [abstract] memoises by pointer, so a shared leaf gets one
-             variable.  Comparing leaves structurally would walk opaque
-             subterms that no bound covers. *)
-          fun atom term =
-            let val variable = Term.genvar (Term.type_of term) in
-              atoms := (term, variable) :: !atoms;
-              variable
-            end
-          fun abstract term =
-            case List.find
-                (fn (saved, _) => Portable.pointer_eq (term, saved)) (!memo) of
-              SOME (_, result) => result
-            | NONE =>
-                let
-                  val result =
-                    if is_ring_operation term then
-                      let
-                        val () = visit ()
-                        val (operator, operands) = boolSyntax.strip_comb term
-                      in Term.list_mk_comb
-                        (operator, List.map abstract operands) end
-                    else if wordsSyntax.is_word_literal term then term
-                    else atom term
-                  val _ = memo := (term, result) :: !memo
-                in result end
-          val template = boolSyntax.mk_eq (abstract left, abstract right)
-          val _ = SmtResource.check_nodes "bv_poly_norm"
-            SmtResource.dag_nodes_up_to
-            SmtResource.max_skeleton_replay_dag_nodes template
-        in Portable.PASS (template, !atoms) end
-        handle error as Feedback.HOL_ERR _ => Portable.FAIL error)
       fun schematic_word_ring () =
-        let
-          val (template, atoms) = case Susp.force ring_template of
-              Portable.PASS pair => pair
-            | Portable.FAIL error => raise error
-          val normalized = SmtResource.with_resource_step_time
-              "BitVector" "word-ring-schema" wordsLib.WORD_ARITH_CONV template
-            handle Conv.UNCHANGED =>
-              raise ERR "bv_poly_norm"
-                "word ring normalisation made no progress"
-          val _ = Term.aconv (boolSyntax.rhs (Thm.concl normalized))
-              boolSyntax.T orelse
-            raise ERR "bv_poly_norm" "word ring sides normalise differently"
-          val substitutions = List.map
-            (fn (term, variable) => {redex = variable, residue = term})
-            atoms
-        in Thm.INST substitutions (Drule.EQT_ELIM normalized) end
+        SmtResource.with_resource_step_time "BitVector" "word-ring-schema"
+          SmtWordProve.ring_prove target
       (* Abstract the nonconstant bits of singleton word operands and
          the witnesses of recovered words. A choice is a single operand:
          do not descend into its predicate or abstract under its binder.
@@ -6040,13 +6057,7 @@ local
                SOME result => result
              | NONE => retry postponed trailing)
       fun ring_case postponed =
-        case Susp.force ring_template of
-          Portable.PASS (template, _) =>
-            if shared_below template then after_tree (postponed @ [word_ring])
-            else (word_ring ()
-                  handle Feedback.HOL_ERR _ => after_tree postponed)
-        | Portable.FAIL _ =>
-            word_ring () handle Feedback.HOL_ERR _ => after_tree postponed
+        word_ring () handle Feedback.HOL_ERR _ => after_tree postponed
       fun tree_cases () =
         let
           val defer =
@@ -9627,7 +9638,17 @@ local
         else ()
       val theorem = SmtResource.with_resource_step_time
         "BitVector" "cpc-fp-circuit-instantiation"
-        (fn () => observed_inst (!substitutions) law) ()
+        (fn () =>
+          let
+            (* Compose the two schematic laws before substituting the
+               realized gates, which can be much larger than the CNF. *)
+            val law = if List.null definitions then law
+              else
+                let
+                  val antecedent = boolSyntax.lhs (Thm.concl cnf_equivalence)
+                  val cnf = Thm.EQ_MP cnf_equivalence (Thm.ASSUME antecedent)
+                in Thm.DISCH antecedent (Thm.MP law cnf) end
+          in observed_inst (!substitutions) law end) ()
       val _ = circuit_trace "SAT instantiated"
       val alignment_memo = Array.array
         (boolean_dag_bucket_count,
@@ -9654,7 +9675,6 @@ local
              (left, right, theorem) ::
                Array.sub (alignment_memo, index))
         end
-      val alignment_nodes = ref 0
       fun align left right =
         if Portable.pointer_eq (left,right) then
           (ignore (#full_type circuit_admission (Term.type_of left));
@@ -9663,14 +9683,10 @@ local
           SOME proof => proof
         | NONE =>
             let
-              val _ = alignment_nodes := !alignment_nodes + 1
-              val _ = SmtResource.check_limit "trust"
-                SmtResource.max_bitblast_term_nodes (!alignment_nodes)
               val _ = ignore (#full_type circuit_admission (Term.type_of left))
               val _ = ignore (#full_type circuit_admission (Term.type_of right))
               val proof =
-                if Portable.pointer_eq (left,right) then Thm.REFL left
-                else case source_equality left right of
+                case source_equality left right of
                   SOME proof => proof
                 | NONE => if Term.is_comb left andalso Term.is_comb right then
                   let
@@ -9695,11 +9711,7 @@ local
         (fn () => if List.null definitions then theorem
         else
           let
-            val instantiated_equivalence =
-              observed_inst (!substitutions) cnf_equivalence
-            val _ = circuit_trace "CNF instantiated"
-            val antecedent = boolSyntax.lhs
-              (Thm.concl instantiated_equivalence)
+            val (antecedent, _) = boolSyntax.dest_imp (Thm.concl theorem)
             fun prove_definition
                 ((_, _, proof), instantiated_definition) =
               let
@@ -9740,19 +9752,7 @@ local
             val _ = List.null remaining orelse raise ERR "trust"
               "FP atom circuit definition tree is too long"
             val _ = circuit_trace "definitions proved"
-            val equivalence_left = boolSyntax.lhs
-              (Thm.concl instantiated_equivalence)
-            val exact_definitions = Thm.EQ_MP
-              (align (Thm.concl definition_theorem) equivalence_left)
-              definition_theorem
-            val cnf_theorem = Thm.EQ_MP instantiated_equivalence
-              exact_definitions
-            val _ = circuit_trace "CNF proved"
-            val (antecedent,_) = boolSyntax.dest_imp (Thm.concl theorem)
-            val exact_cnf = Thm.EQ_MP
-              (align (Thm.concl cnf_theorem) antecedent) cnf_theorem
-            val _ = circuit_trace "CNF antecedent aligned"
-          in Thm.MP theorem exact_cnf end) ()
+          in Thm.MP theorem definition_theorem end) ()
     in result
     end
   val prove_boolean_circuit_tautology =
@@ -10035,16 +10035,11 @@ local
           raise ERR "trust"
             ("unsupported CPC Bag step: rule=trust; theory=bag; " ^
              "conclusion=" ^ Library.term_to_string target)
-      (* Set when [replay_fp] has lowered the target and not proved it. *)
-      val lowering_declined = ref false
+      val fp_lowering = Portable.HOLSusp.delay SmtFpGraph.new_lowering
       fun replay_fp () =
-        SmtFpProve.fp_prove_with_decompositions_and_arith
+        SmtFpProve.fp_prove_with_atom_lowering
+          (SmtFpGraph.lower_atom_in (Portable.HOLSusp.force fp_lowering))
           arith_prove [] target
-        handle error as Feedback.HOL_ERR detail =>
-          (if SmtFpProve.declined_after_lowering detail then
-             lowering_declined := true
-           else ();
-           raise error)
       fun replay_fp_word_bridge () =
         let
           val sources = fp_bridge_sources target
@@ -10327,6 +10322,8 @@ local
           (Thm.EQ_MP (Thm.SYM normalized) proof) end
         handle HolSatLib.SAT_cex _ =>
           raise ERR "trust" "FP word circuit is not valid"
+             | HolSatLib.SAT_satisfiable _ =>
+          raise ERR "trust" "FP word abstraction is satisfiable"
       fun replay_fp_atom_bridge_uncached () =
             let
               val bridge_started = Time.now ()
@@ -10482,13 +10479,12 @@ local
                 if List.null source_substitutions then theorem
                 else
                   let
-                    val maximum =
+                    val maximum = SmtResource.scaled
                       SmtResource.max_skeleton_replay_dag_nodes
                     val _ = Option.isSome
                         (#raw_size source_admission maximum
                           (Thm.concl theorem)) orelse
-                      SmtResource.raise_limit "trust"
-                        ("more than " ^ Int.toString maximum ^ " nodes")
+                      SmtResource.node_limit "trust" maximum
                   in observed_inst source_substitutions theorem end
               val schematic_target = target
               val _ = trace_bridge "sources retained"
@@ -10498,8 +10494,14 @@ local
               (* WordGraph realizes small producer laws at each node with
                  the actual source opaque. Do not abstract and then INST a
                  completed word conversion: that repeats whole-DAG work. *)
+              val common_projection =
+                if List.null source_substitutions andalso
+                   List.all Term.is_var (!source_occurrences) then
+                  fn term => SmtFpGraph.convert_word_projection_in
+                    (Portable.HOLSusp.force fp_lowering) term
+                else SmtFpGraph.convert_word_projection
               fun convert_word_node term =
-                (SmtFpGraph.convert_word_projection term
+                (common_projection term
                  handle Conv.UNCHANGED =>
                    let
                      val (head, _) = boolSyntax.strip_comb term
@@ -10575,7 +10577,10 @@ local
                    else specialize_local theorem)
                 end
               val convert_fp_atom =
-                local_conversion SmtFpGraph.convert_atom
+                if List.null source_substitutions then
+                  SmtFpGraph.convert_atom_in
+                    (Portable.HOLSusp.force fp_lowering)
+                else local_conversion SmtFpGraph.convert_atom
               (* Actual FP/rounding sources are lexical data leaves, not
                  programs to normalize. Use the same exact stop list for
                  every word pass, including the small/cost-1 path. *)
@@ -10996,9 +11001,6 @@ local
           if candidate_validation then raise FpBindingCounterexample
           else raise ERR "trust" "normalized FP atom bridge is not valid"
       fun replay_fp_atom_bridge () =
-        if !lowering_declined then
-          raise ERR "trust" "the lowered target is not proved"
-        else
         let
           (* Matching a concrete cached bridge against a large FP circuit
              may traverse its unfolded tree.  This bounded rigid-skeleton
@@ -15876,8 +15878,9 @@ local
          "; conclusion=" ^ conclusion_text)
     end
 
-  fun replay_step_admitted native_bag datatype_admit record_scope strong_canon state
-      (step : step) =
+  fun replay_step_admitted native_bag datatype_admit record_scope
+      strong_canon state (step : step) =
+    SmtResource.replay_step (#name (#rule step)) (fn state =>
     (* Keep Seq admission failures opaque to every enclosing HOL_ERR rung.
        A graph invocation owns the outer scope when this worker is nested. *)
     SmtSeqProve.with_admission_errors (fn () =>
@@ -16823,7 +16826,7 @@ local
     in
       (state,
        theorem)
-    end)
+    end)) state
 
   (* All legacy/default entries retain the original opaque scope result. *)
   fun replay_step_with_scope_boundary record_scope strong_canon state step =
@@ -17375,7 +17378,9 @@ local
       val context_has_finite_image = Susp.delay (fn () =>
         List.exists has_finite_image context)
       fun prove_finite_image hyp =
-        SmtResource.within_cpu_time SmtResource.max_hypothesis_entailment_time
+        SmtResource.with_cpu_time SmtResource.max_hypothesis_entailment_time
+          (fn _ => SmtResource.raise_limit "prove_finite_image"
+            "opaque image hypothesis entailment timeout")
           (fn () =>
             if Susp.force context_has_finite_image then
               let val (both, sets, bags) = Susp.force finite_image_matches
@@ -17386,9 +17391,6 @@ local
               end
             else raise ERR "remove_extra_hyps" "no finiteness in an opaque image")
           ()
-        handle Timeout.TIMEOUT _ =>
-          SmtResource.raise_limit "prove_finite_image"
-            "opaque image hypothesis entailment timeout"
       val array_set_context = index_context (fn assumption =>
         Thm.EQ_MP ((Susp.force array_set_echo_conv) assumption)
           (Thm.ASSUME assumption))
@@ -17425,10 +17427,11 @@ local
             profile "CPC(remove_extra_hyps:array_set)" prove_array_set_hyp hyp
           fun prove_bag () =
             profile "CPC(remove_extra_hyps:array_bag)"
-              (Timeout.apply SmtResource.max_hypothesis_entailment_time
-                prove_array_bag_hyp) hyp
-            handle Timeout.TIMEOUT _ =>
-              SmtResource.raise_limit "prove_array_bag_hyp" "bag echo timeout"
+              (SmtResource.step_clock Timeout.apply
+                (SmtResource.scaled_time
+                  SmtResource.max_hypothesis_entailment_time)
+                (fn _ => SmtResource.raise_limit "prove_array_bag_hyp"
+                  "bag echo timeout") prove_array_bag_hyp) hyp
         in
           if bag_arrays then SmtResource.or_else prove_bag prove_set
           else prove_set ()
@@ -17459,16 +17462,13 @@ local
             Tactical.TAC_PROOF
             ((boolSyntax.mk_neg g :: asl, hyp),
              bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-               [(* cvc5 expands canonical NaN to an FP bit triple. *)
-                smtfloatTheory.smtfp_nan_bits,
-                (* cvc5 expands positive zero to the all-zero bit triple. *)
-                smtfloatTheory.smtfp_pzero_bits,
-                (* cvc5 expands negative zero to sign-one, zero payload. *)
-                smtfloatTheory.smtfp_nzero_bits,
-                (* cvc5 expands positive infinity to its FP bit triple. *)
-                smtfloatTheory.smtfp_pinf_bits,
-                (* cvc5 expands negative infinity to its FP bit triple. *)
-                smtfloatTheory.smtfp_ninf_bits]))
+               [(* The encoded bit triple determines the special value. *)
+                smtfloatTheory.smtfp_bits_nan,
+                smtfloatTheory.smtfp_bits_pzero,
+                smtfloatTheory.smtfp_bits_nzero,
+                smtfloatTheory.smtfp_bits_pinf,
+                smtfloatTheory.smtfp_bits_ninf,
+                smtfloatTheory.smtfp_is_finite_expansion]))
           (fn () =>
         SmtResource.or_else
           (fn () =>
@@ -17522,11 +17522,15 @@ local
     end
 
   (* A hypothesis entailment past its CPU-time budget fails that attempt. *)
-  fun entailment_limit function =
-    SmtResource.raise_limit function
-      ("more than " ^ LargeInt.toString
-         (Time.toSeconds SmtResource.max_hypothesis_entailment_time) ^
-       " s of CPU time")
+  fun with_entailment_time function f x =
+    let val budget = SmtResource.scaled_time
+          SmtResource.max_hypothesis_entailment_time
+    in
+      SmtResource.step_clock SmtThreadClock.apply_within_budget budget
+        (fn _ => SmtResource.raise_limit function
+          ("more than " ^ LargeInt.toString (Time.toSeconds budget) ^
+           " s of CPU time")) f x
+    end
 
   fun reset_fp_memos () =
     (fp_canonical_fact_laws () := Redblackmap.mkDict Type.compare;
@@ -17559,6 +17563,8 @@ local
 
   fun reset_replay_memos () =
     (reset_fp_memos ();
+     graph_node_normalizer () := (if Library.no_fastpath () then NONE
+       else SOME (Susp.delay new_graph_node_normalizer));
      constructor_laws () := (if Library.no_fastpath () then NONE else
        SOME (List.tabulate (max_constructor_inputs,
                             fn _ => Term.genvar Type.bool),
@@ -17819,7 +17825,7 @@ in
   fun cpc_fp_bridge_equality substitutions original =
     let
       val admission = SmtSkeletonProve.new_type_admission_context ()
-      val maximum = SmtResource.max_bitblast_term_nodes
+      val maximum = SmtResource.scaled SmtResource.max_bitblast_term_nodes
       val memo = SmtPointerTable.new
         {hint = SmtReplayImport.pointer_code 4, initial = 1, plateau = 4093}
       val visited = ref 0
@@ -17849,8 +17855,8 @@ in
         SmtPointerTable.memo memo current (fn () =>
           let
             val _ = visited := !visited + 1
-            val _ = SmtResource.check_limit "cpc_fp_term_substitution"
-              maximum (!visited)
+            val _ = SmtResource.check_effective_limit
+              "cpc_fp_term_substitution" maximum (!visited)
             val result =
               if Term.is_var current then
                 let val image = variable current in
@@ -17886,8 +17892,7 @@ in
                      all annotation Types before native binder work. *)
                   val _ = Option.isSome
                       (#raw_size admission maximum current) orelse
-                    SmtResource.raise_limit "cpc_fp_term_substitution"
-                      ("more than " ^ Int.toString maximum ^ " nodes")
+                    SmtResource.node_limit "cpc_fp_term_substitution" maximum
                   val _ = #admit_abstraction admission
                     "cpc-fp-substitution-binder" current
                   val (binder,body) = Term.dest_abs current
@@ -18007,46 +18012,87 @@ in
       (* Cheap atom bridges filter impossible private-symbol assignments
          before the shared arithmetic circuits are lowered.  Every bridge
          is still checked before a witness assignment can be selected. *)
-      val bridges = Listsort.sort
-        (fn ((_, left), (_, right)) =>
+      datatype bridge_result = BridgeProved of Thm.thm | BridgeRejected
+      fun order_bridges goals = Listsort.sort
+        (fn ((_, _, left, _), (_, _, right, _)) =>
           Int.compare (Portable.HOLSusp.force left,
                        Portable.HOLSusp.force right))
-        (List.map (fn (hypothesis, _, atom) => (hypothesis,
-           Portable.HOLSusp.delay (fn () => cost atom))) atoms)
+        (List.map (fn (hypothesis, fields, atom) => (hypothesis,
+           HOLset.addList (Term.empty_varset, List.map #1 fields),
+           Portable.HOLSusp.delay (fn () => cost atom),
+           ref (Redblackmap.mkDict (Lib.list_compare Int.compare)))) goals)
+      val atom_bridges = order_bridges atoms
+      val word_bridges = order_bridges
+        (List.mapPartial (fn (hypothesis,fields) =>
+        case Lib.total boolSyntax.dest_eq hypothesis of
+          SOME (left,_) =>
+            if not (List.null fields) andalso
+               wordsSyntax.is_word_type (Term.type_of left) then
+              SOME (hypothesis,fields,hypothesis)
+            else NONE
+        | NONE => NONE) obligations)
+      val witness_index = SmtResource.new_bounded_term_index_with_types
+        {admit_binder=fn _ => false, intern_type=NONE} Array.maxLen
       val trace_full = cpc_trace_full ()
       fun trace_private message =
         if trace_full then
           (Feedback.HOL_MESG ("CPC private FP " ^ message ());
            TextIO.flushOut TextIO.stdOut)
         else ()
-      fun valid bindings = with_fp_assignment_memos (fn bindings =>
+      fun valid bridges bindings = with_fp_assignment_memos (fn bindings =>
         let
           val substitutions = cpc_fp_private_substitutions bindings
-          fun check (hypothesis, cost) =
+          fun check (hypothesis, fields, cost, cache) =
             let
-              val _ = trace_private (fn () =>
-                ("bridge cost=" ^
-                 Int.toString (Portable.HOLSusp.force cost) ^ " begin"))
-              val transport = cpc_fp_bridge_equality substitutions hypothesis
-              val instance = boolSyntax.rhs (Thm.concl transport)
-              (* Another assignment is tried if this one fails. *)
-              val proof = SmtResource.within_cpu_time
-                SmtResource.max_hypothesis_entailment_time
-                (fn () => SmtResource.scoped_rung (fn error => raise error)
-                  (fn () => SmtSkeletonProve.exact_conclusion instance
-                    (replay_trust_admitted_mode true
-                      (SmtDatatypeProve.default_admission ())
-                      false true state [] [instance]))
-                  SmtResource.Budgeted) ()
-                handle Timeout.TIMEOUT _ => entailment_limit
-                  "instantiate_cpc_fp_unbound_markers"
-              val _ = trace_private (fn () =>
-                "bridge proved at exact source endpoint")
-            in
-              if Term.aconv (Thm.concl proof) instance andalso
-                 HOLset.isSubset (Thm.hypset proof, allowed) then
-                SOME (Thm.EQ_MP (Thm.SYM transport) proof)
-              else NONE
+              (* Resolve all bindings before projecting onto this theorem's
+                 free markers. A witness can itself depend on another
+                 binding. The state, premises and proof budget are fixed. *)
+              val relevant = List.filter (fn {redex, ...} =>
+                HOLset.member (fields, redex)) substitutions
+              val ordered = Listsort.sort
+                (fn (left, right) =>
+                  Term.var_compare (#redex left, #redex right)) relevant
+              fun index [] ids = SOME (List.rev ids)
+                | index ({redex,residue} :: rest) ids =
+                    case (witness_index redex, witness_index residue) of
+                      (SOME name, SOME image) => index rest (image::name::ids)
+                    | _ => NONE
+              val key = index ordered []
+              fun remember result =
+                case key of
+                  NONE => ()
+                | SOME key => cache := Redblackmap.insert (!cache,key,result)
+              fun prove () =
+                let
+                  val _ = trace_private (fn () =>
+                    ("bridge cost=" ^
+                     Int.toString (Portable.HOLSusp.force cost) ^ " begin"))
+                  val transport = cpc_fp_bridge_equality relevant hypothesis
+                  val instance = boolSyntax.rhs (Thm.concl transport)
+                  val proof = with_entailment_time
+                    "instantiate_cpc_fp_unbound_markers"
+                    (fn () => SmtResource.scoped_rung (fn error => raise error)
+                      (fn () => SmtSkeletonProve.exact_conclusion instance
+                        (replay_trust_admitted_mode true
+                          (SmtDatatypeProve.default_admission ())
+                          false true state [] [instance]))
+                      SmtResource.Budgeted) ()
+                  val _ = trace_private (fn () =>
+                    "bridge proved at exact source endpoint")
+                in
+                  if Term.aconv (Thm.concl proof) instance andalso
+                     HOLset.isSubset (Thm.hypset proof, allowed) then
+                    let val proof = Thm.EQ_MP (Thm.SYM transport) proof
+                    in remember (BridgeProved proof); SOME proof end
+                  else NONE
+                end
+                handle FpBindingCounterexample =>
+                  (remember BridgeRejected; raise FpBindingCounterexample)
+            in case Option.mapPartial
+                (fn key => Redblackmap.peek (!cache,key)) key of
+                 SOME (BridgeProved proof) => SOME proof
+               | SOME BridgeRejected => raise FpBindingCounterexample
+               | NONE => prove ()
             end
           fun prove [] proofs = SOME (substitutions,List.rev proofs)
             | prove (bridge :: rest) proofs =
@@ -18068,7 +18114,7 @@ in
              | HolSatLib.SAT_satisfiable _ =>
           (trace_private (fn () => "bridge counterexample"); NONE)) bindings
       val candidate_index = ref 0
-      fun check candidate =
+      fun check bridges candidate =
         (candidate_index := !candidate_index + 1;
          trace_private (fn () => "candidate " ^
            Int.toString (!candidate_index));
@@ -18078,7 +18124,7 @@ in
              Library.term_to_string (#marker binding) ^ " -> " ^
              Library.term_to_string (#source binding))) candidate
          else ();
-         valid candidate)
+         valid bridges candidate)
 
       (* A well-formedness obligation for one unpacked value mentions one
          marker of each kind. Try these components together. A marker can
@@ -18091,7 +18137,7 @@ in
       fun supports (_, [], _) = NONE
         | supports (_, fields, atom) =
             SOME (List.map #1 fields, fp_bridge_sources atom)
-      fun candidates () =
+      val candidate_domain = Portable.HOLSusp.delay (fn () =>
         let
           val tuples = List.mapPartial tuple obligations
           val covered = List.map #1 (List.concat tuples)
@@ -18099,6 +18145,107 @@ in
             andalso List.length (unique covered) = List.length all_markers
           val operands = if complete then List.mapPartial supports atoms else []
           val sources = unique (List.map #source fixed)
+        in {tuples=tuples,complete=complete,
+            operands=operands,sources=sources} end)
+
+      (* A generic witness must discharge each of its outstanding equations.
+         Constant functions vary the observed result independently of a
+         side that does not mention the function. An outstanding equation
+         that ties its value must itself be proved from the allowed context.
+         Witnesses can introduce the function only through their sources. *)
+      fun independent_bridge () =
+        let
+          val context = Portable.HOLSusp.delay (fn () =>
+            let
+              val {operands,sources,...} =
+                Portable.HOLSusp.force candidate_domain
+              val hypotheses = HOLset.listItems
+                (HOLset.union (allowed,#asserted_hyps state))
+                  @ #scope_hyps state
+              val possible = sources @ List.concat (List.map #2 operands)
+            in SmtReplayImport.FVL_dag (hypotheses @ possible)
+              Term.empty_varset
+            end)
+          fun opposite_results observe ty =
+            let
+              fun observe_closed name =
+                let
+                  val value = Term.prim_mk_const {Thy="smtfloat",Name=name}
+                  val instance = Term.inst (Type.match_type
+                    (Term.type_of value) ty) value
+                  val proof = computeLib.CBV_CONV
+                    SmtFpProve.ground_eval_compset
+                    (Term.mk_comb (observe,instance))
+                in SOME (boolSyntax.rhs (Thm.concl proof)) end
+                handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
+              fun differs yes no [] = yes andalso no
+                | differs yes no (name::rest) =
+                    if yes andalso no then true
+                    else case observe_closed name of
+                      NONE => differs yes no rest
+                    | SOME term => differs
+                        (yes orelse Term.same_const term boolSyntax.T)
+                        (no orelse Term.same_const term boolSyntax.F) rest
+            in differs false false
+              ["smtfp_pzero","smtfp_nan","smtfp_pinf",
+               "smtfp_nzero","smtfp_ninf"]
+            end
+          val pending_values = case #private_const_hyps state of
+              NONE => []
+            | SOME facts => HOLset.listItems
+                (HOLset.intersection (!facts,Thm.hypset theorem))
+          fun free_application source other =
+            let val (operator,args) = boolSyntax.strip_comb source in
+              if not (List.null args) andalso Term.is_var operator andalso
+                 not (is_private_const operator) andalso
+                 not (HOLset.member (Portable.HOLSusp.force context,operator))
+                 andalso not (HOLset.member
+                   (SmtReplayImport.free_variables_dag other,operator))
+              then SOME operator else NONE
+            end
+          fun required_value_equation operator =
+            let
+              fun matches (candidate,other) =
+                SmtFpGraph.is_fp_input candidate andalso
+                (case free_application candidate other of
+                   SOME head => Term.aconv head operator
+                 | NONE => false)
+              fun required equation =
+                case Lib.total boolSyntax.dest_eq equation of
+                  SOME (left,right) =>
+                    matches (left,right) orelse matches (right,left)
+                | NONE => false
+            in List.exists required pending_values end
+          fun independent observation other =
+            case boolSyntax.strip_comb observation of
+              (observe,[source]) =>
+                if not (SmtFpGraph.lower_atom_domain observation) then false
+                else
+                  (case free_application source other of
+                     NONE => false
+                   | SOME operator =>
+                       let
+                         val ty = Term.type_of source
+                         (* A varying observation also distinguishes the
+                            values in a required equation for the function. *)
+                       in opposite_results observe ty andalso
+                         (required_value_equation operator orelse
+                          not (List.exists (fn term => HOLset.member
+                            (SmtReplayImport.free_variables_dag term,operator))
+                            pending_values))
+                       end)
+            | _ => false
+          fun impossible (goal,fields,_) =
+            if List.null fields then false
+            else
+              let val (left,right) = boolSyntax.dest_eq goal
+              in independent left right orelse independent right left end
+        in List.exists impossible atoms end
+
+      fun candidates bridges =
+        let
+          val {tuples,complete,operands,sources} =
+            Portable.HOLSusp.force candidate_domain
           fun available fields =
             let
               fun relevant (ms, _) = List.exists (fn (m, _) =>
@@ -18110,7 +18257,7 @@ in
                 List.filter (fn y => List.exists (Term.aconv y) xs) ys
             in case sets of [] => sources
               | first :: rest => List.foldl intersect first rest end
-          fun search [] chosen = check chosen
+          fun search [] chosen = check bridges chosen
             | search ((fields, choices) :: remaining) chosen =
               let
                 fun attempt [] = NONE
@@ -18138,18 +18285,33 @@ in
           val grouped = if complete then
               search (List.map (fn t => (t, available t)) tuples) []
             else NONE
-        in case grouped of SOME result => result
-          | NONE =>
-            case search (List.concat (List.map separate kinds)) [] of
-              SOME result => result
-            | NONE => raise ERR "instantiate_cpc_fp_unbound_markers"
-                "no checked assignment discharges private FP bridges"
+        in case grouped of SOME result => SOME result
+          | NONE => search (List.concat (List.map separate kinds)) []
         end
+      fun witnesses () =
+        if independent_bridge () then
+          raise ERR "instantiate_cpc_fp_unbound_markers"
+            "private FP bridge depends on an unconstrained function result"
+        else
+          let
+            (* Prefer a witness that already checks its word obligations.
+               If this attempt declines, retain the original contextual
+               closure, which may discharge more than the circuit prover. *)
+            val complete =
+              if List.null word_bridges then NONE
+              else candidates (word_bridges @ atom_bridges)
+          in
+            case complete of SOME result => result
+            | NONE =>
+                (case candidates atom_bridges of SOME result => result
+                 | NONE => raise ERR "instantiate_cpc_fp_unbound_markers"
+                     "no checked assignment discharges private FP bridges")
+          end
     in
       if List.null all_markers then theorem
       else
         let
-          val (substitutions,proofs) = candidates ()
+          val (substitutions,proofs) = witnesses ()
           val _ = trace_private (fn () => "cutting checked bridge hypotheses")
           val result = instantiate_cpc_fp_bridge_instances substitutions
             proofs theorem
@@ -18368,8 +18530,8 @@ in
           SmtResource.scoped_rung record
             (fn () => steering_fp_word_circuit replay) SmtResource.Budgeted
         end
-      fun discharge (hypothesis, result) = (SmtResource.within_cpu_time
-        SmtResource.max_hypothesis_entailment_time (fn () =>
+      fun discharge (hypothesis, result) =
+        with_entailment_time "discharge_later_checked_steps" (fn () =>
         let
           val _ = trace_checked (fn () =>
             (checked_count := !checked_count + 1;
@@ -18427,8 +18589,6 @@ in
           val _ = trace_checked (fn () =>
             "done=" ^ Int.toString (!checked_count))
         in discharged end) ()
-        handle Timeout.TIMEOUT _ =>
-          entailment_limit "discharge_later_checked_steps")
         (* A hypothesis this pass cannot prove within its budget stays
            deferred for remove_extra_hyps. *)
         handle Feedback.HOL_ERR holerr =>
@@ -18439,7 +18599,7 @@ in
          this obligation before enlarging the retained word import. *)
       fun retry hypothesis result =
         if HOLset.member (!limited,hypothesis) then
-          (SOME (SmtResource.within_cpu_time
+          (SmtResource.try_within_cpu_time
             SmtResource.max_hypothesis_entailment_time (fn () =>
               let
                 fun unbounded replay =
@@ -18447,9 +18607,8 @@ in
                     (fn () => retry_fp_word_circuit replay)
                     SmtResource.Unbudgeted
                 val proof = replay_checked unbounded hypothesis
-              in prove_exact_hyp proof result end) ())
-           handle Feedback.HOL_ERR _ => NONE
-                | Timeout.TIMEOUT _ => NONE)
+              in prove_exact_hyp proof result end) ()
+           handle Feedback.HOL_ERR _ => NONE)
         else NONE
       val discharged = HOLset.foldl discharge theorem extra
     in
@@ -18468,13 +18627,15 @@ in
       val bridges = !(fp_atom_bridge_laws ())
       val checks = !(fp_source_checks ())
       val constructors = !(constructor_laws ())
+      val graph_nodes = !(graph_node_normalizer ())
       fun restore () =
         (fp_canonical_fact_laws () := facts;
          fp_atom_lowerings () := lowerings;
          fp_boolean_atom_normalizations () := booleans;
          fp_source_checks () := checks;
          fp_atom_bridge_laws () := bridges;
-         constructor_laws () := constructors)
+         constructor_laws () := constructors;
+         graph_node_normalizer () := graph_nodes)
       (* Word schemas are shared within this replay only. *)
       fun run () = SmtWordGraph.with_shared_schemas
         (fn input => (reset_replay_memos (); action input)) input
@@ -18504,20 +18665,29 @@ in
             (Redblackmap.numItems (!(fp_boolean_atom_normalizations ()))))
         else ()
       val _ = reset_replay_memos ()
-      val thm = profile "CPC(check:fp_private_abbreviations)"
-        instantiate_cpc_fp_private_markers thm
+      val thm = SmtResource.replay_step "CPC FP private abbreviations"
+        (profile "CPC(check:fp_private_abbreviations)"
+          instantiate_cpc_fp_private_markers) thm
       val _ = trace_check "private markers instantiated"
-      val thm = profile "CPC(check:fp_private_unbound)"
-        (instantiate_cpc_fp_unbound_markers state allowed) thm
+      val thm = SmtResource.replay_step "CPC FP private markers"
+        (profile "CPC(check:fp_private_unbound)"
+          (instantiate_cpc_fp_unbound_markers state allowed)) thm
       val _ = trace_check "unbound private markers reconstructed"
-      val thm = profile "CPC(check:private_constants)"
-        (instantiate_cpc_private_constants state allowed) thm
-      val (thm,retry) = profile "CPC(check:discharge_later_checked_steps)"
-        (discharge_later_checked_steps state allowed) thm
-      val _ = trace_check "checked hypotheses discharged"
-      val thm = profile "CPC(check:remove_extra_hyps)"
-        (remove_extra_hyps bag_arrays retry)
-        (asl, g, thm)
+      val thm = SmtResource.replay_step "CPC private constants"
+        (profile "CPC(check:private_constants)"
+          (instantiate_cpc_private_constants state allowed)) thm
+      (* The checked pass may defer to one of the source-context bridges.
+         Retry their complete obligation only when none can discharge it. *)
+      fun discharge thm =
+        let
+          val (thm, retry) = profile "CPC(check:discharge_later_checked_steps)"
+            (discharge_later_checked_steps state allowed) thm
+          val _ = trace_check "checked hypotheses discharged"
+        in
+          profile "CPC(check:remove_extra_hyps)"
+            (remove_extra_hyps bag_arrays retry) (asl, g, thm)
+        end
+      val thm = SmtResource.replay_step "CPC remove_extra_hyps" discharge thm
       val _ = trace_check "extra hypotheses removed"
       val _ = profile "CPC(check:hypotheses)" HOLset.isSubset
         (Thm.hypset thm, allowed) orelse

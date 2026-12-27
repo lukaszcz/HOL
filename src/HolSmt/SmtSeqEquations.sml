@@ -2236,25 +2236,26 @@ struct
             handle Cut => deepen (2 * factor)
           fun breach message =
             (SmtResource.budget_breached (); raise ERR "split_prove" message)
+          fun timed method factor =
+            case SmtResource.try_within_cpu_time
+                (SmtResource.base_step_time "Sequence") method factor of
+              SOME result => result
+            | NONE =>
+                let val message = "the search reached its time bound" in
+                  if SmtResource.in_replay_step () then
+                    raise ERR "split_prove" message
+                  else breach message
+                end
         in
           case SmtResource.current_budget () of
-            SmtResource.Unbudgeted => deepen (!next_factor)
+            SmtResource.Unbudgeted =>
+              if SmtResource.in_replay_step () then
+                timed deepen (!next_factor)
+              else deepen (!next_factor)
           | SmtResource.Budgeted =>
-              let
-                val budget = SmtResource.max_step_time_for "Sequence"
-                (* Release exceptions from the proof outside the clock's
-                   handler, so only this clock's expiry records a breach. *)
-                val outcome = SOME (SmtResource.within_cpu_time budget
-                  (Exn.capture (pass refused)) 1)
-                  handle Timeout.TIMEOUT _ => NONE
-              in
-                case outcome of
-                  SOME result =>
-                    (Exn.release result
-                     handle Cut => (next_factor := 2;
-                       breach "the search reached its first depth bound"))
-                | NONE => breach "the search reached its first time bound"
-              end
+              (timed (pass refused) 1
+               handle Cut => (next_factor := 2;
+                 breach "the search reached its first depth bound"))
         end
         handle Open =>
           raise ERR "split_prove" "the search ended without a contradiction"

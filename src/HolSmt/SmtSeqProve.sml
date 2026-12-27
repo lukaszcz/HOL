@@ -287,24 +287,20 @@ struct
     val computing_scalars = ref false
     val matching_lists = ref true
     val checkpoint = ref (NONE : (unit -> unit) option)
-    fun try_step_time label work =
+    fun try_step_time work =
       let
         val budget = SmtResource.max_step_time_for "Sequence"
-        fun run check () =
+        fun run check =
           let
             val previous = !checkpoint
             fun restore () = checkpoint := previous
-            fun prove () =
-              (checkpoint := SOME check; work ())
-              handle Timeout.TIMEOUT _ =>
-                SmtResource.raise_step_time_limit "Sequence" label budget
+            fun prove () = (checkpoint := SOME check; work ())
           in Portable.finally restore prove () end
       in
-        SOME (SmtThreadClock.apply_within_budget_checking budget run ())
-        handle Timeout.TIMEOUT _ => NONE
+        SmtResource.try_step_clock_checking budget run
       end
     fun with_step_time label work =
-      case try_step_time label work of
+      case try_step_time work of
         SOME theorem => theorem
       | NONE => SmtResource.raise_step_time_limit "Sequence" label
           (SmtResource.max_step_time_for "Sequence")
@@ -1776,7 +1772,7 @@ struct
     else
       case budget of
         SmtResource.Budgeted =>
-          try_step_time "seq-contextual" (fn () => contextual_today context t)
+          try_step_time (fn () => contextual_today context t)
       | SmtResource.Unbudgeted =>
           (List.app admit (t :: context);
            SOME (theorem (SmtSharedSimp.on_normal_form
@@ -1877,7 +1873,7 @@ struct
               if SmtResource.term_nodes_up_to limit t > limit then NONE
               else SOME (typed_today t)
           in
-            Option.join (try_step_time "seq" (fn () => bounded t))
+            Option.join (try_step_time (fn () => bounded t))
           end
       | SmtResource.Unbudgeted =>
           (admit t;
