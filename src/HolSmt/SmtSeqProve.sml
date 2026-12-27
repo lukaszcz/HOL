@@ -1190,6 +1190,12 @@ struct
       Thm.EQ_MP (Thm.SYM normalization) proof
     end
 
+  val split_normal_conv = Conv.QCONV (simpLib.SIMP_CONV
+    (simpLib.++ (simpLib.++ (pureSimps.pure_ss, numSimps.REDUCE_ss),
+      intSimps.INT_REDUCE_ss))
+    [arithmeticTheory.ADD1, Conv.GSYM listTheory.APPEND_ASSOC,
+     HolSmtTheory.smt_seq_append_singleton])
+
   (* Fuse the matching element and suffix back into the original list.
      Integer sequence indices already occur as Num in the parsed EL. *)
   fun indexed_split_prove context t =
@@ -1260,9 +1266,18 @@ struct
       val facts = List.concat (List.map splits relevant)
       val _ = not (List.null facts) orelse
         raise ERR "indexed_split_prove" "no bounded list index"
-      val result = simp_prove_with
-        (facts @ [listTheory.DROP_0, listTheory.TAKE_DROP] @ list_rewrites)
-        conclusion
+      val result = SmtResource.with_resource_step_time "Sequence"
+        "seq-simp" (fn () =>
+          let
+            val _ = SmtResource.check_nodes "seq-simp"
+              SmtResource.term_nodes_up_to
+              SmtResource.max_bitblast_term_nodes conclusion
+            val normal = split_normal_conv conclusion
+            val folded = List.map (Conv.CONV_RULE split_normal_conv) facts
+            val target = boolSyntax.rhs (Thm.concl normal)
+            val proof = simpLib.SIMP_PROVE boolSimps.bool_ss
+              (folded @ [listTheory.DROP_0, listTheory.TAKE_DROP]) target
+          in Thm.EQ_MP (Thm.SYM normal) proof end) ()
     in
       theorem (List.foldr (Lib.uncurry Thm.DISCH) result antecedents)
     end

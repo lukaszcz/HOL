@@ -264,7 +264,7 @@ fun z3_checked_with_preparation configured prepare =
   let
     fun tactic goal context =
       case Z3.Z3_SMT_Prover goal of
-        SolverSpec.UNKNOWN _ =>
+        SolverSpec.UNKNOWN NONE =>
           (prepare THEN HolSmtLib.Z3_TAC) goal context
       | result => HolSmtLib.GENERIC_SMT_TAC (Lib.K result) goal context
   in mk_test_fun configured (expect_thm true) "Z3 (proofs)" tactic end

@@ -1618,7 +1618,8 @@ struct
       fun solve premises term =
         case Library.arith_conditional_atoms term of
           [] => Drule.LIST_MP premises
-            (arithmetic (boolSyntax.list_mk_imp (List.map Thm.concl premises, term)))
+            (arithmetic
+              (boolSyntax.list_mk_imp (List.map Thm.concl premises, term)))
         | conditional :: _ =>
             let
               val (guard, _, _) = boolSyntax.dest_cond conditional

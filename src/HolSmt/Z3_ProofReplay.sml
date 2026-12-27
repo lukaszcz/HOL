@@ -6642,12 +6642,26 @@ local
 
   datatype assertion_direction = Forward | Backward | Either
 
-  (* Each equation can fire once along a chain of replacements. Work on
-     separate children is shared when their active equations agree. *)
+  (* Share complete expansions in each direction. A back edge selects a
+     representative for that cycle. Only results depending on a cut in an
+     outer expansion must wait before they can be cached. *)
   fun indexed_assertion_conv choose indices target =
     let
-      val contexts = ref (Redblackmap.mkDict
-        (Portable.list_compare Term.compare))
+      datatype expansion = Active of int | Complete of Thm.thm
+      val expanded = ref Termtab.empty
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val depth = ref 0
+      val cut_depth = ref (NONE : int option)
+      fun record_cut level =
+        cut_depth := SOME (Int.min (level, Option.getOpt (!cut_depth, level)))
+      fun with_cuts work =
+        let
+          val outside = !cut_depth
+          val _ = cut_depth := NONE
+        in Portable.finally (fn () => cut_depth := outside)
+             (fn () => let val result = work ()
+                       in (result, !cut_depth) end) ()
+        end
       fun equations term =
         List.concat (List.map (fn index =>
           case Termtab.lookup index term of
@@ -6661,53 +6675,63 @@ local
         case next (boolSyntax.rhs (Thm.concl theorem)) of
           SOME further => Thm.TRANS theorem further
         | NONE => theorem
-      fun walk active =
-        let
-          val seen = SmtReplayCanon.new_pointer_table ()
-          fun replace term =
-            if HOLset.member (active, term) then NONE
-            else case equations term of
+      fun replace term =
+        case Termtab.lookup (!expanded) term of
+          SOME (Active level) => (record_cut level; NONE)
+        | SOME (Complete theorem) =>
+            SOME (SmtReplayTermBridge.exact_left term theorem)
+        | NONE =>
+            case equations term of
               [] => NONE
             | theorem :: _ =>
-                SOME (extend (SmtReplayTermBridge.exact_left term theorem)
-                  (normalize (HOLset.add (active, term))))
-          fun recur term =
-            SmtPointerTable.memo seen term (fn () =>
-              case replace term of
+                let
+                  val level = !depth + 1
+                  val _ = depth := level
+                  val _ = expanded :=
+                    Termtab.update (term, Active level) (!expanded)
+                  val (result, cuts) = Portable.finally
+                    (fn () => (depth := level - 1;
+                               expanded := Termtab.delete term (!expanded)))
+                    (fn () => with_cuts (fn () => extend theorem recur)) ()
+                  val outer = Option.getOpt (cuts, level)
+                  val _ = if outer < level then record_cut outer
+                    else expanded :=
+                      Termtab.update (term, Complete result) (!expanded)
+                in SOME (SmtReplayTermBridge.exact_left term result) end
+      and recur term =
+        case SmtPointerTable.probe seen term of
+          SmtPointerTable.Bound result => result
+        | SmtPointerTable.Unbound place =>
+            let
+              val (result, cuts) = with_cuts (fn () => case replace term of
                 SOME theorem => SOME theorem
               | NONE => rebuild term)
-          and rebuild term =
-            if Term.is_comb term then
-              let
-                val (operator, operand) = Term.dest_comb term
-                val application =
-                  case (recur operator, recur operand) of
-                    (NONE, NONE) => NONE
-                  | (SOME a, NONE) => SOME (Thm.AP_THM a operand)
-                  | (NONE, SOME b) => SOME (Thm.AP_TERM operator b)
-                  | (SOME a, SOME b) => SOME (Thm.MK_COMB (a, b))
-              in Option.map (fn theorem => extend theorem replace)
-                   application end
-            else if Term.is_abs term then
-              (let
-                 val _ = SmtResource.term_children term
-                 fun body tm = case recur tm of SOME theorem => theorem
-                   | NONE => raise Conv.UNCHANGED
-               in SOME (extend (Conv.ABS_CONV body term) replace) end
-               handle Conv.UNCHANGED => NONE)
-            else NONE
-        in recur end
-      and normalize active =
-        let val key = HOLset.listItems active in
-          case Redblackmap.peek (!contexts, key) of
-            SOME visit => visit
-          | NONE =>
-              let val visit = walk active in
-                contexts := Redblackmap.insert (!contexts, key, visit); visit
-              end
-        end
+              val _ = case cuts of
+                SOME outer => record_cut outer
+              | NONE => SmtPointerTable.settle seen place term result
+            in result end
+      and rebuild term =
+        if Term.is_comb term then
+          let
+            val (operator, operand) = Term.dest_comb term
+            val application =
+              case (recur operator, recur operand) of
+                (NONE, NONE) => NONE
+              | (SOME a, NONE) => SOME (Thm.AP_THM a operand)
+              | (NONE, SOME b) => SOME (Thm.AP_TERM operator b)
+              | (SOME a, SOME b) => SOME (Thm.MK_COMB (a, b))
+          in Option.map (fn theorem => extend theorem replace)
+               application end
+        else if Term.is_abs term then
+          (let
+             val _ = SmtResource.term_children term
+             fun body tm = case recur tm of SOME theorem => theorem
+               | NONE => raise Conv.UNCHANGED
+           in SOME (extend (Conv.ABS_CONV body term) replace) end
+           handle Conv.UNCHANGED => NONE)
+        else NONE
     in
-      case normalize Term.empty_tmset target of
+      case recur target of
         SOME theorem => theorem | NONE => Thm.REFL target
     end
 
@@ -6716,6 +6740,8 @@ local
   fun asserted_equality_substitution_prove admit indices assertions
       target =
     let
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun same a b = order (a, b) = EQUAL
       val macros = Susp.delay (fn () => asserted_macro_theorems assertions)
       fun macro_conv tm =
         let
@@ -6741,19 +6767,17 @@ local
             if expand then macro_conv equality_result
             else Thm.REFL equality_result
           val macro_fired =
-            not (Term.aconv (boolSyntax.lhs (Thm.concl macro_step))
+            not (same (boolSyntax.lhs (Thm.concl macro_step))
               (boolSyntax.rhs (Thm.concl macro_step)))
           val substitution = Thm.TRANS equality_step macro_step
           val substituted = boolSyntax.rhs (Thm.concl substitution)
-          val _ = not (Term.aconv target substituted) orelse
+          val _ = not (same target substituted) orelse
             raise ERR "asserted_equality_substitution_prove"
               "explicit equalities do not occur in target"
           fun reflexive residue =
             let val (left, right) = boolSyntax.dest_eq residue
             in
-              if Term.aconv left right then Thm.ALPHA left right
-              else raise ERR "asserted_equality_substitution_prove"
-                "substituted equality is not reflexive"
+              SmtReplayTermBridge.nodewise_equality left right
             end
           fun integer_conditional residue =
             SmtArithProve.conditional_prove residue
@@ -6819,7 +6843,7 @@ local
               fun bridged side =
                 Conv.REWR_CONV boolTheory.IMP_DISJ_THM side
             in
-              if Term.aconv l r then Thm.ALPHA l r
+              if same l r then SmtReplayTermBridge.nodewise_equality l r
               else if not (connectives residue) then decide residue
               else if boolSyntax.is_imp_only l andalso
                       boolSyntax.is_disj r then
@@ -9957,22 +9981,24 @@ local
       val substitution = Thm.TRANS definitions
         (indexed_assertion_conv Forward indices normalized)
       val residue = boolSyntax.rhs (Thm.concl substitution)
+      fun substituted () = Thm.EQ_MP (Thm.SYM substitution)
+        (profile "step(assertion-substitution)"
+           (SmtStepProve.prove []) residue)
     in
-      if Term.aconv target residue then contextual ()
-      else
-        let
-          fun with_premises () = Thm.EQ_MP substitution (contextual ())
-          val theorem = profile "step(assertion-substitution)"
-            (SmtStepProve.prove_with_fallback with_premises) residue
-        in Thm.EQ_MP (Thm.SYM substitution) theorem end
+      if SmtReplayCanon.equality_operands_alpha_equal
+           (Thm.concl substitution) then contextual ()
+      else SmtResource.or_else substituted contextual
     end
+
+  fun finish_with_assertions name state target =
+    SmtResource.or_else
+      (fn () => profile name (SmtStepProve.prove []) target)
+      (fn () => prove_from_assertions state target)
 
   fun z3_rewrite_step (state, target) =
     z3_rewrite_entry (state, target)
     handle failure as Feedback.HOL_ERR _ =>
-      ((state, profile "rewrite(step)"
-        (SmtStepProve.prove_with_fallback
-          (fn () => prove_from_assertions state target)) target)
+      ((state, finish_with_assertions "rewrite(step)" state target)
        handle Feedback.HOL_ERR _ => raise failure)
 
   fun z3_th_lemma_step handler (state, premises, target) =
@@ -9984,9 +10010,7 @@ local
     handle failure as Feedback.HOL_ERR _ =>
       (let
          val target = th_lemma_target args
-         val theorem = profile "th_lemma(step)"
-           (SmtStepProve.prove_with_fallback
-             (fn () => prove_from_assertions state target)) target
+         val theorem = finish_with_assertions "th_lemma(step)" state target
        in (state, Drule.LIST_MP premises theorem) end
        handle Feedback.HOL_ERR _ => raise failure)
 

@@ -4043,6 +4043,12 @@ Proof
   ACCEPT_TAC rich_listTheory.DROP_EL_CONS
 QED
 
+Theorem smt_seq_append_singleton:
+  [h] ++ t = h :: t
+Proof
+  REWRITE_TAC [listTheory.APPEND]
+QED
+
 Theorem smt_seq_head_tail:
   (&LENGTH (s:'a list) = (0:int)) \/ (s = [EL 0 s] ++ DROP 1 s)
 Proof
