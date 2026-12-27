@@ -7993,36 +7993,55 @@ local
 
   val z3_rewrite = z3_rewrite_in_step true false
 
-  (* Swapping commutative operands preserves the unfolded gate count.
-     When the sides have equal counts and share gates, orientation can
-     align their overlapping circuits without a SAT proof. Different
-     counts require reasoning beyond operand order. Count each shared
-     circuit once without building its unfolded tree. *)
+  (* Operand orientation preserves the unfolded circuit. When equally
+     sized circuits have different sharing, try orientation first so that
+     coincident subcircuits can become shared. Otherwise use the Boolean
+     prover directly. The second count traverses only the compact graph. *)
   exception PURE_BOOLEAN_DECLINE
+
+  datatype circuit_shape =
+      CircuitLeaf
+    | CircuitGate of int * IntInf.int * circuit_shape list
+
   fun rewrite_pure_boolean_schema (state : state) target =
     let
       val _ = if Library.no_fastpath () then raise PURE_BOOLEAN_DECLINE else ()
       val (left, right) = boolSyntax.dest_eq target
-      val counts = SmtPointerTable.new
+      val shapes = SmtPointerTable.new
         {hint = SmtResource.pointer_code, initial = 1, plateau = 4093}
-      val distinct_gates = ref 0
-      fun count term : IntInf.int =
-        SmtPointerTable.memo counts term (fn () =>
+      val gate_count = ref 0
+      fun unfolded CircuitLeaf = 0
+        | unfolded (CircuitGate (_, count, _)) = count
+      fun shape term =
+        SmtPointerTable.memo shapes term (fn () =>
           if Term.is_var term then
-            if Term.type_of term = Type.bool then 0
+            if Term.type_of term = Type.bool then CircuitLeaf
             else raise PURE_BOOLEAN_DECLINE
           else case SmtSkeletonProve.skeleton_children term of
             NONE => raise PURE_BOOLEAN_DECLINE
-          | SOME [] => 0
+          | SOME [] => CircuitLeaf
           | SOME operands =>
-              (distinct_gates := !distinct_gates + 1;
-               List.foldl (fn (operand, sum) => sum + count operand)
-                 1 operands))
-      val left_count = count left
-      val left_gates = !distinct_gates
-      val right_count = count right
-      val right_new_gates = !distinct_gates - left_gates
-      val _ = if left_count = right_count andalso right_new_gates < left_gates
+              let
+                val children = List.map shape operands
+                val count = List.foldl
+                  (fn (child, total) => unfolded child + total) 1 children
+                val id = !gate_count
+              in gate_count := id + 1; CircuitGate (id, count, children) end)
+      val left_shape = shape left
+      val left_gates = !gate_count
+      val right_shape = shape right
+      fun distinct root =
+        let
+          val seen = Array.array (!gate_count, false)
+          fun collect CircuitLeaf count = count
+            | collect (CircuitGate (id, _, children)) count =
+                if Array.sub (seen, id) then count
+                else
+                  (Array.update (seen, id, true);
+                   List.foldl (Lib.uncurry collect) (count + 1) children)
+        in collect root 0 end
+      val _ = if unfolded left_shape = unfolded right_shape andalso
+                 left_gates <> distinct right_shape
               then raise PURE_BOOLEAN_DECLINE else ()
       val theorem = profile "rewrite(entry)(pure-Boolean)"
         (SmtResource.with_resource_step_time "Skeleton"
