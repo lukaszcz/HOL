@@ -1126,20 +1126,12 @@ struct
               then SOME (compare_fields term) else NONE
             val fields = SmtReplayCanon.new_shared_rewriter
               SmtSkeletonProve.anchor_left {whole=Lib.K NONE,node=expose}
-            fun assumptions changed =
-              let
-                fun assign (variable,value) =
-                  let
-                    val alternative = case changed of
-                        SOME selected => Term.aconv variable selected
-                      | NONE => false
-                    val chosen =
-                      if alternative then literal true variable else value
-                  in Thm.ASSUME (boolSyntax.mk_eq (variable,chosen)) end
-              in List.map assign assignments end
+            fun assumptions choose =
+              List.map (fn (variable,value) => Thm.ASSUME
+                (boolSyntax.mk_eq (variable,choose variable value))) assignments
             fun instance definitions source = boolSyntax.rhs (Thm.concl
               (Library.checked_definition_rewrite_conv definitions source))
-            val base = assumptions NONE
+            val base = assumptions (Lib.K Lib.I)
             (* The varied variables are absent from these premises. Check
                their truth once, then reuse it for each possible witness. *)
             val premise_proofs = List.map (evaluate o instance base) premises
@@ -1184,8 +1176,31 @@ struct
                 else false
               end
               handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
-            fun vary source variable () =
-              evaluate_side (assumptions (SOME variable)) source
+            fun vary source selected () =
+              evaluate_side (assumptions (fn variable => fn value =>
+                if Term.aconv variable selected then literal true variable
+                else value)) source
+            fun maximum variable =
+              let val ty = Term.type_of variable in
+                if wordsSyntax.is_word_type ty then
+                  let
+                    val width = SmtWordGraph.word_width
+                      (Susp.force word_types) ty
+                    val value = Arbnum.-
+                      (Arbnum.pow (Arbnum.two,width),Arbnum.one)
+                  in wordsSyntax.mk_n2w (numSyntax.mk_numeral value,
+                       wordsSyntax.dest_word_type ty) end
+                else literal true variable
+              end
+            (* A word circuit may respond only when several bits change.
+               Try the upper endpoint of each independent side while
+               retaining the checked assignment of the other side. *)
+            fun at_maximum inputs source () =
+              let val selected = HOLset.addList (Term.empty_tmset,inputs) in
+                evaluate_side (assumptions (fn variable => fn value =>
+                  if HOLset.member (selected,variable) then maximum variable
+                  else value)) source
+              end
             fun left_base () = Susp.force baseline_left
             fun right_base () = Susp.force baseline_right
             fun check_left () = List.exists (fn variable =>
@@ -1195,7 +1210,12 @@ struct
           in
             sample left_base right_base orelse
             (if right_fp then check_left () orelse check_right ()
-             else check_right () orelse check_left ())
+             else check_right () orelse check_left ()) orelse
+            (pure_word andalso
+              (not (null left_inputs) andalso
+                 sample (at_maximum left_inputs left) right_base orelse
+               not (null right_inputs) andalso
+                 sample left_base (at_maximum right_inputs right)))
           end
         val theory = if pure_word then "BitVector" else "FloatingPoint"
       in Option.getOpt (SmtResource.try_resource_step_time theory
