@@ -1007,6 +1007,17 @@ Proof
   simp [str_inj_def, SmtStr_11, MAP_ORD_11]
 QED
 
+Definition smtstr_project_def:
+  smtstr_project u = IMPLODE (MAP CHR (smtstr_rep u))
+End
+
+Theorem smtstr_project_inj:
+  smtstr_project (str_inj s) = s
+Proof
+  simp [smtstr_project_def, listTheory.MAP_MAP_o, combinTheory.o_DEF,
+        stringTheory.IMPLODE_EXPLODE_I]
+QED
+
 Theorem str_inj_STRCAT:
   str_inj (STRCAT s t) =
     smtstr_concat (str_inj s) (str_inj t)
@@ -5898,24 +5909,6 @@ QED
 (* CPC's RE_UNFOLD_POS rule flattens an arbitrarily associated, nonempty
    concatenation and uses one shared choice for all components.  These list
    folds state that contract once, independently of parser association. *)
-(* The digit strings are a regular language. *)
-Theorem smtstr_digits_re:
-  smtstr_digits s <=>
-  smt_in_re s
-    (reglan_star (reglan_range (SmtStr [48]) (SmtStr [57])))
-Proof
-  `!u. reglan_kstar
-         (\x. ?c. 48 <= c /\ c <= 57 /\ c <= 196607 /\ x = [c]) u <=>
-       EVERY (\c. 48 <= c /\ c <= 57) u` by (
-    gen_tac >> simp [reglan_kstar_def] >> eq_tac >| [
-      strip_tac >> pop_assum SUBST1_TAC >> pop_assum mp_tac >>
-      qid_spec_tac `ss` >> Induct >> rw [] >> fs [],
-      strip_tac >> qexists_tac `MAP (\c. [c]) u` >>
-      pop_assum mp_tac >> qid_spec_tac `u` >> Induct >> rw [] >> fs []
-    ]) >>
-  simp [smtstr_digits_def, smt_in_re_rep, re_lang_def]
-QED
-
 Definition smtstr_concat_list_def:
   (smtstr_concat_list [] = SmtStr []) /\
   (smtstr_concat_list (s::ss) =
