@@ -1418,9 +1418,7 @@ local
     update_proof_bit_decompositions proof (List.rev decompositions)
   end
 
-  fun extend_proof proof (id, proofterm) =
-    update_proof_steps proof
-      (Redblackmap.insert (proof_steps proof, id, proofterm))
+  val extend_proof = append_proof_step
 
   (* Z3's proof dialect permits verbatim lambda terms in let bindings.  Keep
      the ordinary SMT-LIB term parser conservative, but enable genuine binder

@@ -21,6 +21,8 @@ sig
   val prepare : Z3_Proof.proof -> proof_data
   val rewrites : proof_data -> rewrite list
   val stated : proof_data -> link list
+  val named : proof_data -> Term.term list Termtab.table * Term.term list
+  val boolean_aliases : proof_data -> Term.term Termtab.table
   val numbered : Term.term -> bool
 
   type owner = {id : int, word : Term.term, width : IntInf.int}

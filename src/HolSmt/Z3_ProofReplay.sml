@@ -675,12 +675,15 @@ local
   | Searched of chosen_bits option
   | Bounded_miss of IntInf.int * Z3_FreshDefinitions.proof_data
 
+  datatype assertion_projection =
+      Surface | Store | CountArrays | CountArraysWithStore
+
   type state = {
     (* The exact assertions emitted for the original goal.  An [asserted]
-       proof node is admissible only when its parsed term is a member of this
-       set; this is the enforcement half of translation round-trip identity. *)
+       proof node must follow by checked inference from this inventory. *)
     allowed_asserted_hyps : Term.term HOLset.set,
-    assertion_projections : Thm.thm Termtab.table option ref,
+    assertion_projections :
+      (assertion_projection * (Conv.conv * Thm.thm Termtab.table)) list ref,
     datatype_services : {admit : Term.term -> unit,
       prove : SmtDatatypeProve.metis_retry -> Term.term -> Thm.thm},
     (* keeps track of assumptions; (only) these may remain in the
@@ -712,6 +715,9 @@ local
     bit_decompositions : bit_decomposition list,
     (* Fresh names that [Z3_FreshDefinitions] has defined. *)
     fresh_bits : Term.term HOLset.set,
+    (* The stated definitions of introduced names and Boolean literals. *)
+    named_definitions : Term.term list Termtab.table,
+    boolean_aliases : Term.term Termtab.table Susp.susp,
     (* The definitions of the fresh Booleans that the proof states no link
        for. *)
     proposed_bits : proposed_bits ref,
@@ -756,6 +762,8 @@ local
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
       fresh_bits = #fresh_bits s,
+      named_definitions = #named_definitions s,
+      boolean_aliases = #boolean_aliases s,
       proposed_bits = #proposed_bits s,
       fp_allocation = #fp_allocation s,
       listed_bit_schemas = #listed_bit_schemas s,
@@ -783,8 +791,8 @@ local
   fun oriented_definition_name var_set definition =
     Option.map Lib.fst (oriented_definition_parts var_set definition)
 
-  fun index_definition (definition, index) =
-    case Lib.total boolSyntax.dest_eq definition of
+  fun index_definition vars (definition, index) =
+    case oriented_definition_parts vars definition of
       NONE => index
     | SOME (lhs, _) =>
         Redblackmap.insert (index, lhs, HOLset.add
@@ -799,6 +807,29 @@ local
       | SOME definitions => HOLset.listItems definitions)
       (HOLset.listItems variables))
 
+  (* Follow only names in the target and in their defining values. *)
+  fun definition_closure (state : state) variables =
+    let
+      fun visit (name, (seen, definitions)) =
+        if HOLset.member (seen, name) then (seen, definitions)
+        else
+          let val seen = HOLset.add (seen, name) in
+            case Redblackmap.peek (#definitions_by_lhs state, name) of
+              NONE => (seen, definitions)
+            | SOME equations => HOLset.foldl include_equation
+                (seen, definitions) equations
+          end
+      and include_equation (equation, (seen, definitions)) =
+        case oriented_definition_parts (#var_set state) equation of
+          NONE => (seen, definitions)
+        | SOME (_, value) => HOLset.foldl visit
+            (seen, HOLset.add (definitions, equation))
+            (replay_free_variables value)
+    in
+      HOLset.listItems (#2 (HOLset.foldl visit
+        (Term.empty_tmset, Term.empty_tmset) variables))
+    end
+
   fun state_define_with_fresh_bits (s : state) terms fresh_bits : state =
     let
       val newly_rigid = List.mapPartial
@@ -812,7 +843,8 @@ local
       asserted_hyps = #asserted_hyps s,
       definition_hyps = HOLset.addList (#definition_hyps s, terms),
       definitions_by_lhs =
-        List.foldl index_definition (#definitions_by_lhs s) terms,
+        List.foldl (index_definition (#var_set s))
+          (#definitions_by_lhs s) terms,
       fp_context = #fp_context s,
       definition_occurrences_rev =
         case #definition_occurrences_rev s of NONE => NONE
@@ -824,6 +856,8 @@ local
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
       fresh_bits = fresh_bits,
+      named_definitions = #named_definitions s,
+      boolean_aliases = #boolean_aliases s,
       proposed_bits = #proposed_bits s,
       fp_allocation = #fp_allocation s,
       listed_bit_schemas = #listed_bit_schemas s,
@@ -864,6 +898,8 @@ local
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
       fresh_bits = #fresh_bits s,
+      named_definitions = #named_definitions s,
+      boolean_aliases = #boolean_aliases s,
       proposed_bits = #proposed_bits s,
       fp_allocation = #fp_allocation s,
       listed_bit_schemas = #listed_bit_schemas s,
@@ -1657,9 +1693,8 @@ local
     (state, Library.conj_elim (thm, t))
 
   (* SMT's n-ary [distinct] and width-annotated word literals can parse
-     back with different HOL wrappers.  Normalize only these proved
-     encoding identities and Boolean units, never arbitrary consequences
-     of an assertion.  In particular, do not solve the asserted formula. *)
+     back with different HOL wrappers. These Boolean unit laws normalize
+     the shape of the assertions stored in the projection table. *)
   val assertion_unit_rewrites =
     List.take (Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.AND_CLAUSES), 2) @
     List.take (List.drop
@@ -1701,24 +1736,169 @@ local
   val assertion_number_rewrites =
     [integerTheory.NUM_OF_INT, HolSmtTheory.z3_num_abs]
 
-  (* Some Z3 releases echo nested implications with a conjunction in
-     the antecedent, including under quantifiers. Curry both forms with
-     a proved equivalence before matching against the original inputs. *)
-  val assertion_curry_conv =
-    let val curry = Conv.REWR_CONV AND_IMP_INTRO_SYM
-    in Conv.THENC (curry, Conv.TOP_DEPTH_CONV curry) end
+  fun expands_stores mode = mode = Store orelse mode = CountArraysWithStore
 
-  val assertion_surface_conv =
-    Conv.QCONV (Conv.DEPTH_CONV (Conv.FIRST_CONV
-      (ALL_DISTINCT_CONV :: assertion_word_literal_conv ::
-       assertion_char_literal_conv :: assertion_curry_conv ::
-       List.map Conv.REWR_CONV
-         (wordsTheory.w2w_id :: assertion_unit_rewrites @
-          assertion_set_rewrites @ assertion_sequence_rewrites @
-          assertion_number_rewrites))))
+  (* Extensionality removes the arguments of a pointwise combinator law.
+     Keeping this closed form also covers an unapplied combinator. *)
+  fun combinator_abstraction law =
+    let
+      val theorem = Drule.SPEC_ALL law
+      val (_, arguments) = boolSyntax.strip_comb
+        (boolSyntax.lhs (Thm.concl theorem))
+      fun abstract (variable, proof) =
+        let
+          val lifted = Thm.ABS variable proof
+          val eta = Drule.ETA_CONV (boolSyntax.lhs (Thm.concl lifted))
+        in Thm.TRANS (Thm.SYM eta) lifted end
+    in List.foldr abstract theorem arguments end
 
-  val assertion_encoding_conv = Conv.THENC
-    (Library.lexical_let_conv, assertion_surface_conv)
+  val assertion_combinators =
+    [(combinSyntax.K_tm, 2, Conv.REWR_CONV combinTheory.K_THM,
+      Conv.REWR_CONV combinTheory.K_DEF),
+     (combinSyntax.o_tm, 3, Conv.REWR_CONV combinTheory.o_THM,
+      Conv.REWR_CONV (combinator_abstraction combinTheory.o_THM))]
+  val assertion_store = (combinSyntax.update_tm, 4,
+    Conv.REWR_CONV combinTheory.APPLY_UPDATE_THM,
+    Conv.REWR_CONV (combinator_abstraction combinTheory.APPLY_UPDATE_THM))
+  val assertion_bag_insert = Conv.REWR_CONV HolSmtTheory.z3_bag_count_insert
+
+  fun new_assertion_encoding_conv mode =
+    let
+      val count_arrays = mode = CountArrays orelse mode = CountArraysWithStore
+      val count_rewrites = if count_arrays
+        then SmtBagProve.count_array_rewrites () else []
+      val operators = if expands_stores mode
+        then assertion_store :: assertion_combinators
+        else assertion_combinators
+      val numeric_rewrites =
+        [integerTheory.Num_EQ_ABS, Conv.GSYM integerTheory.INT_ABS]
+      (* Apply a compact law when its prefix is saturated. Below its arity,
+         expand the combinator, then let checked beta consume operands. *)
+      fun lift theorem arguments =
+        List.foldl (fn (argument, theorem) => Thm.AP_THM theorem argument)
+          theorem arguments
+      fun prefix head arguments rank convert =
+        lift (convert (Term.list_mk_comb (head, List.take (arguments, rank))))
+          (List.drop (arguments, rank))
+      fun combinator tm =
+        let val (head, arguments) = boolSyntax.strip_comb tm in
+          case List.find (fn (operator, _, _, _) =>
+              Term.same_const head operator) operators of
+            SOME (_, rank, applied, bare) =>
+              if List.length arguments >= rank then
+                SOME (prefix head arguments rank applied)
+              else SOME (lift (bare head) arguments)
+          | NONE => NONE
+        end
+      val conditional = Rewrite.GEN_REWRITE_CONV Lib.I Rewrite.empty_rewrites
+        [boolTheory.COND_CLAUSES]
+      (* Consume the applied lambda prefix with the kernel's lazy beta
+         rule to keep shared arguments intact. Admit any remaining
+         abstraction when the shared walk visits its body. *)
+      fun beta_prefix theorem [] = theorem
+        | beta_prefix theorem (argument :: rest) =
+            if Term.is_abs (boolSyntax.rhs (Thm.concl theorem)) then
+              beta_prefix (Thm.Beta (Thm.AP_THM theorem argument)) rest
+            else lift theorem (argument :: rest)
+      fun application tm =
+        case boolSyntax.strip_comb tm of
+          (head, first :: rest) =>
+            if Term.is_abs head then
+              let val redex = Term.mk_comb (head, first) in
+                if List.null rest then Thm.BETA_CONV redex
+                else beta_prefix (Thm.Beta (Thm.REFL redex)) rest
+              end
+            else if Term.same_const head boolSyntax.conditional andalso
+                    (Teq first orelse Feq first) andalso List.length rest >= 2
+            then prefix head (first :: rest) 3 conditional
+            else if count_arrays andalso
+                    Term.same_const head bagSyntax.BAG_UNION_tm andalso
+                    not (List.null rest) then
+              prefix head (first :: rest) 2
+                (Conv.REWR_CONV bagTheory.BAG_UNION)
+            else raise ERR "assertion_application" "no application to unfold"
+        | _ => raise ERR "assertion_application" "no application to unfold"
+      fun split_cons tm =
+        if listSyntax.is_cons tm andalso
+           not (listSyntax.is_nil (#2 (listSyntax.dest_cons tm))) then
+          SmtLib.seq_cons_append_conv tm
+        else raise ERR "assertion_cons" "not a sequence cons"
+      val rewrite_root = Rewrite.GEN_REWRITE_CONV Lib.I Rewrite.empty_rewrites
+        (wordsTheory.w2w_id :: listTheory.APPEND_NIL :: AND_IMP_INTRO_SYM ::
+         assertion_unit_rewrites @ assertion_set_rewrites @
+         assertion_sequence_rewrites @ assertion_number_rewrites @
+         numeric_rewrites @ count_rewrites @
+         [boolTheory.REFL_CLAUSE, boolTheory.COND_CLAUSES])
+      fun bag_insert tm =
+        if count_arrays andalso intSyntax.is_injected tm then
+          assertion_bag_insert tm
+        else raise ERR "assertion_bag_insert" "not a bag count injection"
+      val at_root = Conv.FIRST_CONV
+        [bag_insert, application, split_cons, ALL_DISTINCT_CONV,
+         assertion_word_literal_conv, assertion_char_literal_conv,
+         rewrite_root]
+      val descend = ref (Lib.K NONE : Term.term -> Thm.thm option)
+      fun revisit descend step =
+        let val next = boolSyntax.rhs (Thm.concl step) in
+          case descend next of NONE => step
+                             | SOME theorem => Thm.TRANS step theorem
+        end
+      fun root_rewrite tm =
+        SOME (at_root tm)
+        handle Feedback.HOL_ERR _ => NONE
+             | Conv.UNCHANGED => NONE
+      (* A resource failure during the recursive revisit must escape to
+         the retry boundary before the shared walk can memoize this node. *)
+      fun reduce tm =
+        case root_rewrite tm of
+          NONE => NONE
+        | SOME step =>
+            if Term.aconv tm (boolSyntax.rhs (Thm.concl step)) then NONE
+            else SOME (revisit (!descend) step)
+      fun whole visit tm =
+        let
+          val before_children =
+            if listSyntax.is_all_distinct tm then
+              Lib.total ALL_DISTINCT_CONV tm
+            else if count_arrays andalso intSyntax.is_injected tm then
+              Lib.total assertion_bag_insert tm
+            else if Term.is_var tm orelse Term.is_abs tm then NONE
+            else combinator tm
+        in
+          case before_children of
+            SOME step => SOME (SOME (revisit visit step))
+          | NONE =>
+              if Term.is_abs tm then
+                let
+                  val (var, body) = SmtResource.term_binder_under false tm
+                  val children = Option.map (Thm.ABS var) (visit body)
+                  val next = case children of NONE => tm
+                    | SOME theorem => boolSyntax.rhs (Thm.concl theorem)
+                in
+                  SOME (case Lib.total Drule.ETA_CONV next of
+                    NONE => children
+                  | SOME step => SOME (case children of NONE => step
+                                       | SOME thm => Thm.TRANS thm step))
+                end
+              else if Term.is_const tm then SOME (reduce tm) else NONE
+        end
+      val rewrite = SmtReplayCanon.shared_rewriter (Lib.K Lib.I)
+        {whole = whole, node = reduce}
+      val () = descend := rewrite
+    in
+      fn tm =>
+        let
+          val lexical = Library.lexical_let_conv tm
+          val theorem = case rewrite (boolSyntax.rhs (Thm.concl lexical)) of
+              NONE => lexical
+            | SOME equation => Thm.TRANS lexical equation
+        in
+          if count_arrays then Thm.TRANS theorem
+            (SmtReplayCanon.z3_primary_rewrite_canon_conv
+              (boolSyntax.rhs (Thm.concl theorem)))
+          else theorem
+        end
+    end
 
   fun z3_asserted (state : state, t) =
   let
@@ -1728,45 +1908,107 @@ local
         (asserted_membership_diagnostic ^
          ": proof asserted a term outside {~goal} U assumptions; term=" ^
          Library.term_to_string t)
-    fun regroup () =
+    fun prove_echo () =
       let
-        val cache = #assertion_projections state
-        val sources =
-          case !cache of
-            SOME sources => sources
-          | NONE =>
-              let
-                fun add (source, sources) =
+        val assertions = Susp.delay (fn () => HOLset.listItems allowed)
+        fun has_update term =
+          SmtResource.contains (Term.same_const combinSyntax.update_tm) term
+        fun projections mode =
+          let
+            val cache = #assertion_projections state
+            val (convert, sources) =
+              case List.find (fn (enabled, _) => enabled = mode) (!cache) of
+                SOME (_, projection) => projection
+              | NONE =>
                   let
-                    val encoded = Thm.EQ_MP (assertion_encoding_conv source)
-                      (Thm.ASSUME source)
-                    (* Keep the first witness in assertion/projection order. *)
+                    val convert = new_assertion_encoding_conv mode
+                    val seen = SmtReplayCanon.new_pointer_table ()
                     fun index (theorem, sources) =
-                      Termtab.default (Thm.concl theorem, theorem) sources
-                  in List.foldl index sources (Drule.CONJUNCTS encoded) end
-                val sources =
-                  List.foldl add Termtab.empty (HOLset.listItems allowed)
-              in cache := SOME sources; sources end
-        val conversion = assertion_encoding_conv t
-        fun derive target =
-          case Termtab.lookup sources target of
-            SOME theorem => theorem
-          | NONE =>
-              if Teq target then boolTheory.TRUTH
-              else
-                case Lib.total boolSyntax.dest_conj target of
-                  SOME (left, right) => Thm.CONJ (derive left) (derive right)
-                | NONE => reject ()
+                      let val conclusion = Thm.concl theorem in
+                        if not (SmtPointerTable.mark seen conclusion)
+                        then sources
+                        else if boolSyntax.is_conj conclusion then
+                          let val (left, right) = Drule.CONJ_PAIR theorem
+                          in index (right, index (left, sources)) end
+                        else Termtab.default (conclusion, theorem) sources
+                      end
+                    fun add (source, sources) =
+                      if expands_stores mode andalso not (has_update source)
+                      then sources
+                      else index (Thm.EQ_MP (convert source)
+                        (Thm.ASSUME source), sources)
+                    val sources = List.foldl add Termtab.empty
+                      (Susp.force assertions)
+                  in cache := (mode, (convert, sources)) :: !cache;
+                     (convert, sources)
+                  end
+          in (convert, sources) end
+        fun regroup mode =
+          let
+            val ordinary = case mode of
+                Store => Surface
+              | CountArraysWithStore => CountArrays
+              | _ => mode
+            val (normalize, unrestricted) = projections ordinary
+            val conversion = normalize t
+            val (expand, guarded) = projections mode
+            val computed = SmtReplayCanon.new_pointer_table ()
+            val expanded = SmtReplayCanon.new_pointer_table ()
+            fun decline () = raise ERR "z3_asserted" "no assertion projection"
+            fun conjuncts derive target =
+              case Lib.total boolSyntax.dest_conj target of
+                SOME (left, right) => Thm.CONJ (derive left) (derive right)
+              | NONE => decline ()
+            fun derive_store target = SmtPointerTable.memo expanded target
+              (fn () => case Termtab.lookup guarded target of
+                  SOME theorem => theorem
+                | NONE => conjuncts derive_store target)
+            (* Once a target fragment changes by a store law, all its
+               projections must come from inputs that contain UPDATE.
+               The ordinary table can still supply unchanged conjuncts. *)
+            fun derive target = SmtPointerTable.memo computed target (fn () =>
+              case Termtab.lookup unrestricted target of
+                SOME theorem => theorem
+              | NONE =>
+                  if Teq target then boolTheory.TRUTH
+                  else conjuncts derive target
+                    handle Feedback.HOL_ERR _ =>
+                      if expands_stores mode then
+                        let val theorem = expand target in
+                          Thm.EQ_MP (Thm.SYM theorem)
+                            (derive_store (boolSyntax.rhs (Thm.concl theorem)))
+                        end
+                      else decline ())
+          in
+            Thm.EQ_MP (Thm.SYM conversion)
+              (derive (boolSyntax.rhs (Thm.concl conversion)))
+          end
+        fun prove_consequence () =
+          profile "asserted(step)" (SmtStepProve.prove
+            (List.map Thm.ASSUME (Susp.force assertions))) t
+          handle Feedback.HOL_ERR _ => reject ()
+               | HolSatLib.SAT_cex _ => reject ()
+               | HolSatLib.SAT_satisfiable _ => reject ()
+        fun count_arrays () =
+          if List.exists SmtBagProve.has_native_bag_encoding
+              (Susp.force assertions) then
+            (regroup CountArrays handle Feedback.HOL_ERR _ =>
+               if has_update t then
+                 (regroup CountArraysWithStore
+                  handle Feedback.HOL_ERR _ => prove_consequence ())
+               else prove_consequence ())
+          else prove_consequence ()
       in
-        Thm.EQ_MP (Thm.SYM conversion)
-          (derive (boolSyntax.rhs (Thm.concl conversion)))
+        regroup Surface handle Feedback.HOL_ERR _ =>
+          if has_update t then
+            (regroup Store handle Feedback.HOL_ERR _ => count_arrays ())
+          else count_arrays ()
       end
-    (* ASSUME is applied only to original translation inputs.  Z3 may merge
-       assertions, reassociate them, or project an input conjunction; all
-       such nodes retain the original hypotheses through kernel CONJ rules. *)
+    (* Only the original inputs can remain as hypotheses. An echo can
+       regroup conjunctions or follow by a checked proof from those inputs. *)
     val theorem =
       if HOLset.member (allowed, t) then Thm.ASSUME t
-      else regroup ()
+      else prove_echo ()
     val state = List.foldl
       (fn (hypothesis, state) => state_assert state hypothesis)
       state (Thm.hyp theorem)
@@ -4530,8 +4772,8 @@ local
 
      Z3 documents this rule as deriving ``F ~ n`` from a proof that ``n`` is a
      name for ``F``.  This parser represents equivalence modulo naming (``~``)
-     as HOL equality, and `z3_intro_def` records the underlying definitional
-     equality as a hypothesis. *)
+     as HOL equality. The introduction has already been checked using the
+     registered definition hypotheses. *)
   fun z3_apply_def (state, thm, t) =
   let
     fun oriented_def def =
@@ -4549,7 +4791,10 @@ local
               raise ERR "z3_apply_def" "definition has wrong orientation"
           end
       end
-    val def_thm = Lib.tryfind oriented_def (HOLset.listItems (Thm.hypset thm))
+    val def_thm =
+      if Thm.concl thm ~~ t then thm
+      else Lib.tryfind oriented_def (HOLset.listItems (Thm.hypset thm))
+           handle Feedback.HOL_ERR _ => SmtStepProve.prove [thm] t
   in
     (state, def_thm)
   end
@@ -4566,244 +4811,104 @@ local
   fun z3_iff_true (state, thm, _) =
     (state, Thm.MP (Thm.SPEC (Thm.concl thm) VALID_IFF_TRUE) thm)
 
-  (* `intro-def` introduces a name for a term.
-
-     `t` will be in one of the following schematic forms:
-
-     1. name = term
-
-     2. ~name \/ term
-
-     3. (name \/ ~term) /\ (~name \/ term)
-
-     ... or, when the term is of the form `if cond then t1 else t2`:
-
-     4. (~cond \/ (name = t1)) /\ (cond \/ (name = t2))
-
-     We then instantiate the following theorem:
-
-     name = term |- t
-
-     The introduced assumption is added to a set of hypotheses (i.e. the set
-     of introduced definitions) stored in `state`. Since the variable names
-     used in these definitions are local names introduced by Z3 for the
-     purposes of completing the proof and should not otherwise be relevant in
-     either the remaining hypotheses or the conclusion of the final theorem,
-     we can remove all such definitions at the end of the proof.
-
-     We must take an additional precaution: if `term` is a Z3-defined variable
-     and it is "smaller" than `name`, then we must actually return the theorem:
-
-     term = name |- t
-
-     This is done to avoid ending up with circular definitions in the final
-     theorem. *)
-
-  (* A :lambda-def axiom is printed pointwise, while replay records the
-     underlying function definition.  HOL's first-order matcher deliberately
-     refuses to instantiate a schematic function with a term containing the
-     matched binders, so derive every binder arity by iteration.  Repeated
-     AP_THM followed by beta is the kernel derivation underlying the
-     corresponding FUN_EQ_THM instance. *)
-  fun z3_intro_def_lambda (state, t) =
-  let
-    val (vars, body) = boolSyntax.strip_forall t
-    val _ = if List.null vars then raise ERR "z3_intro_def_lambda"
-      "pointwise axiom has no binders" else ()
-    val (lhs, rhs) = boolSyntax.dest_eq body
-    fun named_application side =
-      let
-        val (name, args) = strip_comb side
-      in
-        if Term.is_var name andalso
-           HOLset.member (#var_set state, name) andalso
-           Lib.list_eq Term.aconv args vars
-        then SOME name
-        else NONE
-      end
-    val (name, term, name_on_left) =
-      case (named_application lhs, named_application rhs) of
-        (SOME name, _) => (name, rhs, true)
-      | (_, SOME name) => (name, lhs, false)
-      | _ => raise ERR "z3_intro_def_lambda"
-          ("unsupported :lambda-def intro-def shape: " ^
-           "pointwise axiom does not define a Z3 name")
-    val residue = Term.list_mk_abs (vars, term)
-    val def = boolSyntax.mk_eq (name, residue)
-    val def_thm = Thm.ASSUME def
-    val applied = List.foldl (fn (var, thm) => Thm.AP_THM thm var)
-      def_thm vars
-    val applied_rhs = Lib.snd (boolSyntax.dest_eq (Thm.concl applied))
-    val beta = Conv.TOP_DEPTH_CONV Thm.BETA_CONV applied_rhs
-    val pointwise = Thm.TRANS applied beta
-    val pointwise = if name_on_left then pointwise else Thm.SYM pointwise
-    val inst_thm = List.foldr (fn (var, thm) => Thm.GEN var thm)
-      pointwise vars
-    val _ = if Thm.concl inst_thm ~~ t then ()
-      else raise ERR "z3_intro_def_lambda"
-        "derived :lambda-def has the wrong conclusion"
-  in
-    (state_define state [def], inst_thm)
-  end
-
   val intro_def_cond_law =
     Library.specialised_law HolSmtTheory.z3_intro_def_cond
-  (* |- (p ==> p) <=> T *)
-  val implies_itself_law =
-    Library.specialised_law (Drule.GEN_ALL HolSmtTheory.r042)
 
-  fun z3_intro_def_general (state, target) =
-  let
-    fun new_table () = SmtPointerTable.new
-      {hint = SmtReplayImport.pointer_code 4, initial = 31, plateau = 4093}
-    (* Library.subterms and Term.free_vars, visiting each physically
-       distinct node once: a repeated object adds nothing to either list,
-       and the first occurrences keep their order. *)
-    val subterms = Portable.HOLSusp.delay (fn () =>
+  fun z3_intro_def (state : state, target) =
+    let
+      val stated = case Termtab.lookup (#named_definitions state) target of
+          SOME equations => equations
+        | NONE =>
+            raise ERR "z3_intro_def" "no stated definition of a proof name"
+      val known = #definition_hyps state
+      fun other_claim () =
+        let
+          val equations =
+            definition_closure state (replay_free_variables target)
+          val assumptions = List.map Thm.ASSUME equations
+          fun normalize () =
+            let
+              val conversion = Library.checked_definition_rewrite_conv
+                assumptions target
+              val result = boolSyntax.rhs (Thm.concl conversion)
+              val proof = case Lib.total boolSyntax.dest_eq result of
+                  SOME (lhs, rhs) =>
+                    if Term.aconv lhs rhs then Thm.ALPHA lhs rhs
+                    else SmtStepProve.prove [] result
+                | NONE => SmtStepProve.prove [] result
+            in Thm.EQ_MP (Thm.SYM conversion) proof end
+        in normalize ()
+           handle Conv.UNCHANGED => SmtStepProve.prove assumptions target
+        end
+      fun prove definition =
       let
-        val seen = new_table ()
-        fun walk (term, subterms) =
-          if not (SmtPointerTable.mark seen term) then subterms
-          else if Term.is_comb term then
-            walk (Term.rand term, walk (Term.rator term, term :: subterms))
-          else if Term.is_abs term then
-            walk (#2 (Term.dest_abs term), term :: subterms)
-          else term :: subterms
-      in List.rev (walk (target, [])) end)
-    val variables =
-      let
-        val seen = new_table ()
-        fun insert (variable, variables) =
-          Lib.op_insert Term.aconv variable variables
-        fun walk (term, variables) =
-          if not (SmtPointerTable.mark seen term) then variables
-          else if Term.is_comb term then
-            walk (Term.rand term, walk (Term.rator term, variables))
-          else if Term.is_var term then insert (term, variables)
-          else List.foldr insert variables (Term.free_vars term)
-      in walk (target, []) end
-    val names = List.filter (fn variable =>
-      HOLset.member (#var_set state, variable)) variables
-    fun orient (name, residue) =
-      if Library.is_def_oriented (#var_set state) (name, residue) then
-        boolSyntax.mk_eq (name, residue)
-      else
-        boolSyntax.mk_eq (residue, name)
-    fun prove_definition (name, residue) =
-      let
-        val definition = orient (name, residue)
-        val condition =
-          let
-            val (left, right) = boolSyntax.dest_eq definition
-          in
-            case Lib.total boolSyntax.dest_cond right of
-              SOME (condition, _, _) => SOME condition
-            | NONE =>
-                case Lib.total boolSyntax.dest_cond left of
-                  SOME (condition, _, _) => SOME condition
-                | NONE => NONE
-          end
-        val tactic =
-          case condition of
-            SOME condition =>
-              Tactical.THEN
-                (Tactic.ASM_CASES_TAC condition,
-                 bossLib.ASM_SIMP_TAC boolSimps.bool_ss
-                   [boolTheory.EQ_SYM_EQ])
-          | NONE =>
-              Tactical.THEN
-                (Tactical.REPEAT Tactic.COND_CASES_TAC,
-                 bossLib.ASM_SIMP_TAC boolSimps.bool_ss
-                   [boolTheory.EQ_SYM_EQ])
-        (* The two shapes Z3 emits, where the tactic always succeeds, without
-           its tree walks: the definition itself, and the clause pair of a
-           conditional definition, an instance of z3_intro_def_cond. *)
-        fun conditional_clauses () =
-          let
-            val (name, value) = boolSyntax.dest_eq definition
-            val (test, yes, no) = boolSyntax.dest_cond value
-            val law = Thm.MP
-              (Library.law_specl intro_def_cond_law [name, test, yes, no])
-              (Thm.ASSUME definition)
-            val clauses = Drule.CONJUNCTS law
-            val (first, second) = boolSyntax.dest_conj target
-            fun clause wanted =
-              List.find (fn clause => Term.aconv (Thm.concl clause) wanted)
-                clauses
-          in
-            case (clause first, clause second) of
-              (SOME first, SOME second) => SOME (Thm.CONJ first second)
-            | _ => NONE
-          end
-          handle Feedback.HOL_ERR _ => NONE
-        val theorem =
-          if Term.aconv definition target then
-            Thm.MP (Drule.EQT_ELIM
-              (Library.law_specl implies_itself_law [definition]))
-              (Thm.ASSUME definition)
-          else case conditional_clauses () of
-            SOME theorem => theorem
-          | NONE => Tactical.TAC_PROOF (([definition], target), tactic)
-      in
-        (state_define state [definition], theorem)
-      end
-    (* Term.var_occurs name, decided once per physically distinct node *)
-    fun occurrence name =
-      let
-        val known = new_table ()
-        fun occurs term =
-          if not (Term.is_comb term) then Term.var_occurs name term
-          else case SmtPointerTable.lookup known term of
-            SOME result => result
-          | NONE =>
-              let
-                val result =
-                  occurs (Term.rand term) orelse occurs (Term.rator term)
-              in SmtPointerTable.insert known term result; result end
-      in occurs end
-    fun ordinary_candidates (name, occurs) =
-        List.map (fn residue => (name, residue))
-          (List.filter (fn residue =>
-            Type.compare (Term.type_of residue, Term.type_of name) = EQUAL
-            andalso not (Term.aconv residue name) andalso not (occurs residue))
-            (Portable.HOLSusp.force subterms))
-    fun equality_with_name (name, occurs) equation =
-      let val (left, right) = boolSyntax.dest_eq equation in
-        if Term.aconv left name andalso not (occurs right)
-        then right
-        else if Term.aconv right name andalso not (occurs left)
-        then left
-        else raise ERR "z3_intro_def_general" "equality has another name"
-      end
-    fun conditional_candidate (name, occurs) =
-      let
-        val (first, second) = boolSyntax.dest_conj target
-        val (first_guard, first_equality) = boolSyntax.dest_disj first
-        val (second_guard, second_equality) = boolSyntax.dest_disj second
-        val condition = boolSyntax.dest_neg first_guard
-        val _ = Term.aconv condition second_guard orelse
-          raise ERR "z3_intro_def_general" "conditional guards differ"
-        val then_value = equality_with_name (name, occurs) first_equality
-        val else_value = equality_with_name (name, occurs) second_equality
-      in
-        (name, boolSyntax.mk_cond (condition, then_value, else_value))
-      end
-    val candidates = List.concat (List.map (fn name =>
-      let val named = (name, occurrence name) in
-        (conditional_candidate named :: ordinary_candidates named)
-        handle Feedback.HOL_ERR _ => ordinary_candidates named
-      end) names)
-  in
-    Lib.tryfind prove_definition candidates
-  end
+        val (binders, body) = boolSyntax.strip_forall target
+        val applied = List.foldl (fn (variable, theorem) =>
+          (Conv.RIGHT_CONV_RULE (Conv.TRY_CONV Thm.BETA_CONV)
+            (Thm.AP_THM theorem variable))) definition binders
+        val (name, value) = boolSyntax.dest_eq (Thm.concl applied)
 
-  fun z3_intro_def (args as (_, t)) =
-    if boolSyntax.is_forall t then z3_intro_def_lambda args
-    else z3_intro_def_general args
-      handle Feedback.HOL_ERR holerr =>
-        raise ERR "z3_intro_def"
-          ("general intro-def reconstruction failed: " ^
-           Feedback.message_of holerr)
+        (* Prove the clause structure without opening the formula that the
+           name stands for, or the guard and equalities of a conditional. *)
+        fun atom term =
+          if boolSyntax.is_neg term then atom (boolSyntax.dest_neg term)
+          else term
+        fun propositional atoms premise =
+          let
+            val names =
+              List.map (fn atom => (atom, Term.genvar Type.bool)) atoms
+            fun abstract term =
+              case List.find (fn (atom, _) => Term.aconv term atom) names of
+                SOME (_, variable) => variable
+              | NONE =>
+                  case SmtSkeletonProve.skeleton_children term of
+                    SOME [] => term
+                  | SOME children => Term.list_mk_comb
+                      (#1 (boolSyntax.strip_comb term),
+                       List.map abstract children)
+                  | NONE => raise ERR "z3_intro_def" "not a definition clause"
+            val implication = boolSyntax.mk_imp
+              (abstract (Thm.concl premise), abstract body)
+            val theorem = SmtSkeletonProve.propositional_prove_in
+              (#frontier_context state) implication
+            val concrete = Thm.INST (List.map (fn (atom, variable) =>
+              {redex = variable, residue = atom}) names) theorem
+          in Thm.MP concrete premise end
+        fun conditional () =
+          let
+            val (guard, yes, no) = boolSyntax.dest_cond value
+            val clause_law = Thm.MP
+              (Library.law_specl intro_def_cond_law [name, guard, yes, no])
+              applied
+            val atoms = [atom guard, boolSyntax.mk_eq (name, yes),
+              boolSyntax.mk_eq (yes, name), boolSyntax.mk_eq (name, no),
+              boolSyntax.mk_eq (no, name)]
+          in propositional atoms clause_law end
+        fun direct () =
+          let
+            val body_thm =
+              if Term.aconv (Thm.concl applied) body then applied
+              else if Term.aconv (boolSyntax.mk_eq (value, name)) body then
+                Thm.SYM applied
+              else if Term.type_of name = Type.bool then
+                (propositional [name, atom value] applied
+                 handle Feedback.HOL_ERR _ => conditional ())
+              else conditional ()
+          in List.foldr (fn (variable, theorem) => Thm.GEN variable theorem)
+               body_thm binders
+          end
+        fun fallback () = SmtStepProve.prove [definition] target
+      in direct ()
+        handle Feedback.HOL_ERR _ => fallback ()
+             | HolSatLib.SAT_cex _ => fallback ()
+             | HolSatLib.SAT_satisfiable _ => fallback ()
+      end
+      val theorem =
+        case List.find (fn equation => HOLset.member (known, equation))
+          stated of
+          SOME equation => prove (Thm.ASSUME equation)
+        | NONE => other_claim ()
+    in (state, theorem) end
 
   (*  [l1, ..., ln] |- F
      --------------------
@@ -4869,23 +4974,22 @@ local
      ----------------------------
      |- f l1 ... ln = f r1 ... rn
 
-     C1 also exercises this rule below abstractions.  The ABS branch keeps the
-     binder explicit, while beta and eta are closing rungs after structural
-     application congruence has failed. *)
+     Beta and eta are closing rungs after structural application congruence
+     has failed. *)
   (* Congruence below a lambda: `|- (\x. lbody) = (\x. rbody)` from a proof of
      `|- lbody = rbody`.  Both binders are alpha-converted to a fresh variable
      first, so a free variable on either side cannot be captured.  `prove_body`
      supplies the body equality. *)
-  fun abs_congruence prove_body (l, r) =
+  fun abs_congruence_avoiding avoid prove_body (l, r) =
   let
     val (lvar, _) = Term.dest_abs l
     val (rvar, _) = Term.dest_abs r
     val _ = if Term.type_of lvar = Term.type_of rvar then ()
       else raise ERR "abs_congruence" "lambda binder type mismatch"
     val var =
-      if not (Term.var_occurs lvar r) then
+      if not (avoid lvar orelse Term.var_occurs lvar r) then
         lvar
-      else if not (Term.var_occurs rvar l) then
+      else if not (avoid rvar orelse Term.var_occurs rvar l) then
         rvar
       else
         Term.genvar (Term.type_of lvar)
@@ -4897,10 +5001,13 @@ local
       (Lib.snd (boolSyntax.dest_eq (Thm.concl lalpha)))
     val (_, rbody) = Term.dest_abs
       (Lib.snd (boolSyntax.dest_eq (Thm.concl ralpha)))
-    val body_thm = prove_body (lbody, rbody)
+    val body_thm = prove_body var (lbody, rbody)
   in
     Thm.TRANS lalpha (Thm.TRANS (Thm.ABS var body_thm) (Thm.SYM ralpha))
   end
+
+  fun abs_congruence prove_body =
+    abs_congruence_avoiding (Lib.K false) (Lib.K prove_body)
 
   fun monotonicity_prove (thms, t) =
   let
@@ -4943,34 +5050,114 @@ local
       else [(Term.rator l, Term.rator r), (Term.rand l, Term.rand r)]
     val undecided = ref 64
     val decided = ref NONE
-    fun abs_equal (l, r) = abs_congruence make_equal (l, r)
-    and comb_equal (l, r) =
+    val next_scope = ref 0
+    val premises_free = Susp.delay (fn () =>
+      SmtReplayImport.FVL_dag (List.concat (List.map Thm.hyp thms))
+        Term.empty_tmset)
+    fun application_arguments endpoint target =
+      let
+        fun prefix current args =
+          if Term.aconv endpoint current then
+            if List.null args then NONE else SOME args
+          else if Term.is_comb current then
+            prefix (Term.rator current) (Term.rand current :: args)
+          else NONE
+      in prefix target [] end
+    (* Align the two beta-reduced premise sides on the same fresh
+       variables, so either side can supply an operand. Only those
+       variables can be instantiated. An unused operand may stay fresh. *)
+    fun matched_arguments (left, right) (l, r) =
+      let
+        fun arity term = #1 (boolSyntax.strip_abs term)
+        fun apply argument operator =
+          let val application = Term.mk_comb (operator, argument) in
+            if Term.is_abs operator then Term.beta_conv application
+            else application
+          end
+        fun match binders =
+          if List.null binders then NONE
+          else
+            let
+              val arguments = List.map (Term.genvar o Term.type_of) binders
+              val pattern = boolSyntax.mk_eq
+                (List.foldl (fn (x, f) => apply x f) left arguments,
+                 List.foldl (fn (x, f) => apply x f) right arguments)
+              val bound = HOLset.addList (Term.empty_tmset, arguments)
+              val outer = HOLset.difference
+                (replay_free_variables pattern, bound)
+              val (inst, _) = Term.match_terml (Term.type_vars_in_term pattern)
+                outer pattern (boolSyntax.mk_eq (l, r))
+            in SOME (List.map (Term.subst inst) arguments) end
+            handle Feedback.HOL_ERR _ => NONE
+        val left_binders = arity left
+      in
+        case match left_binders of
+          SOME arguments => SOME arguments
+        | NONE =>
+            let val right_binders = arity right in
+              if List.length left_binders = List.length right_binders then NONE
+              else match right_binders
+            end
+      end
+    fun from_pointwise (l, r) =
+      let
+        fun apply theorem arguments =
+          let
+            fun specialize (argument, proof) =
+              Conv.CONV_RULE
+                (Conv.BINOP_CONV (Conv.TRY_CONV Thm.BETA_CONV))
+                (Thm.AP_THM proof argument)
+            val result = List.foldl specialize theorem arguments
+          in between (l, r) (boolSyntax.dest_eq (Thm.concl result)) result end
+        fun try_orientation (left, right) theorem =
+          let
+            fun proof (SOME arguments) = apply theorem arguments
+              | proof NONE =
+                  raise ERR "monotonicity_prove"
+                    "no pointwise premise instance"
+          in
+            proof (application_arguments left l)
+              handle Feedback.HOL_ERR _ =>
+                proof (application_arguments right r)
+              handle Feedback.HOL_ERR _ =>
+                proof (matched_arguments (left, right) (l, r))
+          end
+        fun try ((left, right), theorem) =
+          try_orientation (left, right) theorem
+          handle Feedback.HOL_ERR _ =>
+            try_orientation (right, left) (Thm.SYM theorem)
+      in Lib.tryfind try l_r_thms end
+    fun abs_equal (l, r) =
+      abs_congruence_avoiding (fn variable =>
+        HOLset.member (Susp.force premises_free, variable))
+        (fn _ => fn bodies =>
+          (next_scope := !next_scope + 1; make_equal (!next_scope) bodies))
+        (l, r)
+    and comb_equal scope (l, r) =
       let
         val (l_op, l_arg) = Term.dest_comb l
         val (r_op, r_arg) = Term.dest_comb r
       in
-        (* The same operator or operand object is equal by ALPHA, which
-           is what equal would give it. *)
+        (* The same operator or operand object is equal by ALPHA. *)
         if Portable.pointer_eq (l_op, r_op) then
-          Thm.AP_TERM l_op (make_equal (l_arg, r_arg))
+          Thm.AP_TERM l_op (make_equal scope (l_arg, r_arg))
         else if Portable.pointer_eq (l_arg, r_arg) then
-          Thm.AP_THM (equal congruence (l_op, r_op)) l_arg
-        else Thm.MK_COMB (equal congruence (l_op, r_op),
-          make_equal (l_arg, r_arg))
+          Thm.AP_THM (make_equal scope (l_op, r_op)) l_arg
+        else Thm.MK_COMB (make_equal scope (l_op, r_op),
+          make_equal scope (l_arg, r_arg))
       end
-    and congruence (l, r) =
-      (if Term.is_abs l andalso Term.is_abs r then
-         abs_equal (l, r) handle Feedback.HOL_ERR _ => comb_equal (l, r)
-       else comb_equal (l, r))
+    and congruence scope (l, r) =
+      (if Term.is_abs l andalso Term.is_abs r then abs_equal (l, r)
+       else comb_equal scope (l, r))
       handle Feedback.HOL_ERR _ => beta_equal (l, r)
       handle Feedback.HOL_ERR _ => eta_equal (l, r)
-    and decided_congruence pair =
+    and decided_congruence scope pair =
       case !decided of
-        SOME table => remembered_congruence table pair
+        SOME table => remembered_congruence table scope pair
       | NONE =>
           if !undecided > 0 then
-            (undecided := !undecided - 1; congruence pair)
-          else if !undecided < 0 then congruence pair
+            (undecided := !undecided - 1; congruence scope pair)
+          else if !undecided < 0 then congruence scope pair
           else
             (undecided := ~1;
              if SmtPointerTable.shared_enough 8 operand_pairs
@@ -4983,15 +5170,16 @@ local
                  {hint = SmtReplayImport.pointer_code 4, initial = 31,
                   plateau = 4093})
              else ();
-             decided_congruence pair)
-    and remembered_congruence table (l, r) =
+             decided_congruence scope pair)
+    and remembered_congruence table scope (l, r) =
       let
         val known = Option.getOpt (SmtPointerTable.lookup table l, [])
         fun remember verdict =
-          SmtPointerTable.insert table l ((r, verdict) :: known)
+          SmtPointerTable.insert table l ((scope, r, verdict) :: known)
       in
-        case SmtPointerTable.peek known r of
-          SOME (Portable.PASS theorem) =>
+        case List.find (fn (previous, right, _) =>
+            previous = scope andalso Portable.pointer_eq (right, r)) known of
+          SOME (_, _, Portable.PASS theorem) =>
             let val (l', r') = boolSyntax.dest_eq (Thm.concl theorem) in
               if Portable.pointer_eq (l, l') andalso
                  Portable.pointer_eq (r, r') then theorem
@@ -5002,20 +5190,22 @@ local
                     theorem
                 in remember (Portable.PASS theorem); theorem end
             end
-        | SOME (Portable.FAIL error) => raise error
+        | SOME (_, _, Portable.FAIL error) => raise error
         | NONE =>
-            let val theorem = congruence (l, r)
+            let val theorem = congruence scope (l, r)
               handle error as Feedback.HOL_ERR _ =>
                 (remember (Portable.FAIL error); raise error)
             in remember (Portable.PASS theorem); theorem end
       end
-    and equal decide (l, r) =
+    and make_equal scope (l, r) =
       Thm.ALPHA l r
       handle Feedback.HOL_ERR _ => from_premise (l, r)
-      handle Feedback.HOL_ERR _ => decide (l, r)
-    and make_equal pair = equal decided_congruence pair
+      handle Feedback.HOL_ERR _ =>
+        if scope = 0 then decided_congruence scope (l, r)
+        else (from_pointwise (l, r)
+              handle Feedback.HOL_ERR _ => decided_congruence scope (l, r))
   in
-    equal congruence (l, r)
+    make_equal 0 (l, r)
     handle Feedback.HOL_ERR _ =>
       (* Z3 also labels the injectivity of seq.unit followed by Char
          repacking as monotonicity.  The sequence characters in this schema
@@ -5050,7 +5240,7 @@ local
         val th1 = Thm.INST substs AND_IMP_INTRO_SYM
         val l' = Lib.snd (boolSyntax.dest_eq (Thm.concl th1))
       in
-        Thm.TRANS th1 (make_equal (l', r))
+        Thm.TRANS th1 (make_equal 0 (l', r))
       end
   end
 
@@ -6449,12 +6639,10 @@ local
        String.concatWith ", " attempts ^
        "]; parsed HOL conclusion=" ^ Library.term_to_string target)
 
-  (* Normalize only with definitions that replay has already checked.  Each
-     theorem is oriented away from its proof-local Z3 name, and PURE_REWRITE
-     builds the congruence proof while instantiating that theorem.  The
-     normalized proposition is discharged by its arithmetic owner (including
-     the ediv/emod ladder) or by kernel reflexivity; definitions never become
-     a general-purpose contextual rewrite set. *)
+  (* Orient checked definitions away from their proof-local Z3 names.
+     Library.checked_definition_rewrite_conv proves the equality to the
+     normalized target. The caller saves this conversion to transport
+     theorems from normalized replay and deferred orientation. *)
   fun checked_definition_normalization var_set definitions target =
     let
       fun oriented definition =
@@ -6470,9 +6658,6 @@ local
             NONE
         end
         handle Feedback.HOL_ERR _ => NONE
-      val _ = List.length definitions <= 128 orelse
-        raise ERR "definition_normalization_prove"
-          "too many checked proof-local definitions"
       val rewrite_theorems = List.mapPartial oriented definitions
       val _ = not (List.null rewrite_theorems) orelse
         raise ERR "definition_normalization_prove"
@@ -6490,34 +6675,89 @@ local
       raise ERR "definition_normalization_prove"
         "checked definitions do not occur in target"
 
-  fun definition_normalization_prove_with remember
-      var_set definitions target =
+  fun reflexive_definition_residue target =
+    let val (left, right) = boolSyntax.dest_eq target in
+      if Term.aconv left right then Thm.ALPHA left right
+      else raise ERR "definition_normalization_prove"
+        "normalized equality is not reflexive"
+    end
+
+  fun orient_definition_residue attempt =
+    case Susp.force attempt of
+      SOME theorem => theorem
+    | NONE => raise ERR "definition_normalization_prove"
+        "the oriented equality is not reflexive"
+
+  (* Prove one arithmetic proposition before specializing it to the other
+     side of the equivalence. The polarity estimate chooses a proof attempt;
+     only the arithmetic theorem and its kernel instance establish equality. *)
+  fun arithmetic_instance_equivalence target =
+    let
+      val (left, right) = boolSyntax.dest_eq target
+      val _ = Term.type_of left = Type.bool orelse
+        raise ERR "arithmetic_instance_equivalence" "not a Boolean equality"
+      val _ = not (SmtPointerTable.shared_enough 8 SmtResource.term_children
+        {hint = SmtReplayImport.pointer_code 4, same = Portable.pointer_eq}
+        [left, right]) orelse
+        raise ERR "arithmetic_instance_equivalence" "shared arithmetic terms"
+      val (general, instantiation, reversed) =
+        (left, Term.match_term left right, false)
+        handle Feedback.HOL_ERR _ => (right, Term.match_term right left, true)
+      val truth_value =
+        if SmtArithProve.ordered_counterexample general then
+          Drule.EQF_INTRO (SmtArithProve.prove (boolSyntax.mk_neg general))
+        else Drule.EQT_INTRO (SmtArithProve.prove general)
+      val _ = List.null (Thm.hyp truth_value) orelse
+        raise ERR "arithmetic_instance_equivalence"
+          "arithmetic used hypotheses"
+      val instance = Drule.INST_TY_TERM instantiation truth_value
+      val equality = Thm.TRANS truth_value (Thm.SYM instance)
+    in
+      SmtSkeletonProve.exact_conclusion target
+        (if reversed then Thm.SYM equality else equality)
+    end
+
+  fun definition_normalization_prove_with remember var_set definitions target =
     let
       val (normalization, normalized) =
         checked_definition_normalization var_set definitions target
-      val () = remember (normalization, normalized)
-      fun reflexive () =
-        let val (left, right) = boolSyntax.dest_eq normalized
-        in
-          if Term.aconv left right then Thm.ALPHA left right
-          else raise ERR "definition_normalization_prove"
-            "normalized equality is not reflexive"
-        end
-      val decision = reflexive ()
+      val orientation = Susp.delay (fn () =>
+        let
+          val theorem = SmtReplayCanon.z3_rewrite_canon_conv normalized
+          val reflexive = reflexive_definition_residue
+            (boolSyntax.rhs (Thm.concl theorem))
+        in SOME (Thm.EQ_MP (Thm.SYM theorem) reflexive) end
+        handle Feedback.HOL_ERR _ => NONE
+             | Conv.UNCHANGED => NONE)
+      val () = remember (normalization, normalized, orientation)
+      fun transport theorem = Thm.EQ_MP (Thm.SYM normalization) theorem
+      val decision = reflexive_definition_residue normalized
         handle Feedback.HOL_ERR _ =>
           let
             val variables = HOLset.listItems
               (replay_free_variables normalized)
+            fun arithmetic () =
+              profile "definition-normalization(owner:arithmetic)"
+                SmtArithProve.prove normalized
+            fun quantifier tm =
+              boolSyntax.is_forall tm orelse boolSyntax.is_exists tm
           in
-            if not (List.null variables) andalso
-               List.all (SmtReplayCanon.is_arith_type o Term.type_of) variables
-            then profile "definition-normalization(owner:arithmetic)"
-              SmtArithProve.prove normalized
-            else raise ERR "definition_normalization_prove"
-              "normalized target has no selected owning prover"
+            if List.null variables orelse
+               not (List.all (SmtReplayCanon.is_arith_type o Term.type_of)
+                      variables) then
+              raise ERR "definition_normalization_prove"
+                "normalized target has no selected arithmetic owner"
+            else if (SmtResource.exists_dag quantifier normalized
+                     handle Feedback.HOL_ERR _ => false) then
+              (* A quantified arithmetic guard may need only orientation;
+                 the unquantified arithmetic owner still handles residue. *)
+              orient_definition_residue orientation
+                handle Feedback.HOL_ERR _ => arithmetic ()
+            else (arithmetic_instance_equivalence normalized
+                  handle Feedback.HOL_ERR _ => arithmetic ())
           end
     in
-      Thm.EQ_MP (Thm.SYM normalization) decision
+      transport decision
     end
 
   val NEGATED_IMPLICATION_ANTECEDENT =
@@ -7040,10 +7280,86 @@ local
       [if_f_and, if_and_f, Drule.SPEC_ALL boolTheory.NOT_IMP, not_or,
        double_negation]
 
-    fun z3_rewrite_in_step retry_required_rungs under_binder (state, t) =
+  (* A direct literal link wins over an assignment inferred by unifying
+     a compound formula. Consult these links only when reaching that ladder
+     with an eligible variable, after the stated word bits are registered. *)
+  fun with_literal_aliases (state : state) variables =
+    let
+      fun add (name, definitions) =
+        if Term.type_of name = Type.bool andalso
+           HOLset.member (#flexible_vars state, name) then
+          case Termtab.lookup (Susp.force (#boolean_aliases state)) name of
+            SOME equation => equation :: definitions
+          | NONE => definitions
+        else definitions
+    in
+      case HOLset.foldl add [] (variables ()) of
+        [] => state
+      | equations => state_define state equations
+    end
+
+    fun z3_rewrite_in_step defer_recovery under_binder (state, t) =
   let
-    (* Recursive obligations are still part of the caller's first pass. *)
-    fun z3_rewrite input = z3_rewrite_in_step false under_binder input
+    val retry_required_rungs = not (isSome defer_recovery)
+    val deferred_congruences = ref ([] : (unit -> state * thm) list)
+    fun recorded_child pending under_binder input =
+      z3_rewrite_in_step (SOME (fn resume => pending := SOME resume))
+        under_binder input
+    fun required_child under_binder input =
+      let val pending = ref NONE in
+        recorded_child pending under_binder input
+        handle Feedback.HOL_ERR error =>
+          (case !pending of
+             NONE => raise Feedback.HOL_ERR error
+           | SOME resume => resume ())
+      end
+    (* A failed child can have a checked recovery that is too expensive
+       to run for each candidate pairing. Save it with the congruence that
+       requested it. Retain the prefix of ordinary child results so resuming
+       the congruence does not replay those obligations. *)
+    fun with_children prove =
+      let
+        val calls = ref []
+        val can_resume = ref false
+        fun first under_binder input =
+          let
+            val pending = ref NONE
+            val result = Exn.Res (recorded_child pending under_binder input)
+              handle Feedback.HOL_ERR error =>
+                Exn.Exn (Feedback.HOL_ERR error)
+            val needed =
+              case result of
+                Exn.Res _ => NONE
+              | Exn.Exn _ => !pending
+            val () = can_resume := (!can_resume orelse isSome needed)
+            val () = calls := (under_binder, input, result, needed) :: !calls
+          in Exn.release result end
+        fun resume () =
+          let
+            val prefix = ref (List.rev (!calls))
+            fun next under_binder (input as (state, target)) =
+              case !prefix of
+                (bound, (previous, term), result, pending) :: rest =>
+                  (* Rebuild under any state changed by a recovered child. *)
+                  if bound = under_binder andalso
+                     Portable.pointer_eq (previous, state) andalso
+                     Term.aconv term target then
+                    (prefix := rest;
+                     case pending of
+                       NONE => Exn.release result
+                     | SOME finish => finish ())
+                  else
+                    (prefix := []; required_child under_binder input)
+              | [] => required_child under_binder input
+          in prove next end
+      in
+        prove first
+        handle Feedback.HOL_ERR error =>
+          (if !can_resume then
+             deferred_congruences := resume :: !deferred_congruences
+           else ();
+           raise Feedback.HOL_ERR error)
+      end
     val free_vars = Susp.delay (fn () => replay_free_variables t)
     fun variables () = Susp.force free_vars
     val (l, r) = boolSyntax.dest_eq t
@@ -7063,7 +7379,7 @@ local
     val attempts = ref ([] : string list)
     val deferred_unification = ref (NONE : (thm * term list) option)
     val checked_normalization =
-      ref (NONE : (thm * term) option)
+      ref (NONE : (thm * term * thm option Susp.susp) option)
     val deferred_array = ref false
     val pre_bblast_skeleton_attempted = ref false
     val pre_bblast_state = ref (NONE : state option)
@@ -7087,7 +7403,7 @@ local
       if !deferred_array then
         array_rewrite "rewrite(25b)(deferred-array-set)"
       else raise ERR "z3_rewrite" "Array replay was not deferred"
-    fun skeleton_congruence () =
+    fun skeleton_congruence rewrite_child =
       let
         fun same_head (left, right) =
           let
@@ -7121,7 +7437,7 @@ local
             in
               (state', exact)
             end
-        val child = prove_child z3_rewrite
+        val child = prove_child (rewrite_child under_binder)
         fun unary dest (state, left, right) =
           let
             val _ = same_head (left, right)
@@ -7156,7 +7472,7 @@ local
               (fn (left_body, right_body) =>
                 let
                   val (state', body_theorem) =
-                    prove_child (z3_rewrite_in_step false true)
+                    prove_child (rewrite_child true)
                       (!state_ref, left, right)
                       (left_body, right_body)
                 in
@@ -7491,6 +7807,7 @@ local
       in
         (state_cache_thm state' exact, exact)
       end
+    fun prove_skeleton () = with_children skeleton_congruence
     fun pre_bblast_skeleton _ =
       let
         (* The state update is transactional: recursive definitions and
@@ -7500,7 +7817,7 @@ local
         val _ = pre_bblast_skeleton_attempted := true
         val (state', theorem) =
           rewrite_profile "boolean/binder-skeleton"
-            "rewrite(25a)(skeleton-congruence)" skeleton_congruence ()
+            "rewrite(25a)(skeleton-congruence)" prove_skeleton ()
         val _ = pre_bblast_state := SOME state'
       in
         theorem
@@ -7673,7 +7990,7 @@ local
                      (pre_bblast_skeleton_attempted := true;
                       rewrite_profile "boolean/binder-skeleton"
                         "rewrite(9a)(skeleton-congruence)"
-                        skeleton_congruence ())
+                        prove_skeleton ())
                    else raise ERR "z3_rewrite"
                      "no function-valued application congruence")
                   handle Feedback.HOL_ERR _ =>
@@ -7716,6 +8033,9 @@ local
       rewrite_all_distinct (l, r))
     handle Feedback.HOL_ERR _ =>
 
+    let
+      val state = with_literal_aliases state variables
+    in
     (* Booleans that stand for bits of a word, without a stated link.  This
        comes before unification, which would let such a Boolean stand for
        the other side of the first rewrite that it occurs in. *)
@@ -7744,7 +8064,8 @@ local
         (definition_normalization_prove_with
           (fn result => checked_normalization := SOME result)
           (#var_set state)
-          (HOLset.listItems (#definition_hyps state))) t
+          (if HOLset.isEmpty (#definition_hyps state) then []
+           else definition_closure state (variables ()))) t
     in
       (state_cache_thm state theorem, theorem)
     end
@@ -7778,7 +8099,7 @@ local
         fun normalized_unification unify input =
           case !checked_normalization of
             NONE => boolean_normalized_unification unify input
-          | SOME (normalization, normalized) =>
+          | SOME (normalization, normalized, _) =>
               let
                 val (left, right) = boolSyntax.dest_eq normalized
                 val theorem = boolean_normalized_unification unify
@@ -7879,6 +8200,15 @@ local
         smt_rdiv_prove ()
         handle Feedback.HOL_ERR _ =>
 
+        (* Treat an applied lambda as part of the surrounding congruence
+           before translating that entire equality into arithmetic cases. *)
+        (if !pre_bblast_skeleton_attempted orelse
+            not (SmtResource.exists_dag (fn term =>
+              Term.is_comb term andalso Term.is_abs (Term.rator term)) t)
+         then raise ERR "z3_rewrite" "no unchecked application congruence"
+         else pre_bblast_skeleton t)
+        handle Feedback.HOL_ERR _ =>
+
         (* E1(b): arithmetic combines complete linear and loud NLA routes. *)
         rewrite_profile "linear/nonlinear-arithmetic" "rewrite(20)(arith)"
           (fn t =>
@@ -7963,7 +8293,7 @@ local
           else
             (pre_bblast_skeleton_attempted := true;
              SOME (rewrite_profile "boolean/binder-skeleton"
-               "rewrite(21a)(skeleton-first)" skeleton_congruence ()))
+               "rewrite(21a)(skeleton-first)" prove_skeleton ()))
             handle Feedback.HOL_ERR _ => NONE
       in
         if Term.aconv l' r' then transport (state, Thm.REFL l')
@@ -7976,7 +8306,8 @@ local
             | NONE =>
                 case original_skeleton () of
                   SOME result => result
-                | NONE => transport (z3_rewrite (state, target))
+                | NONE => with_children (fn rewrite_child =>
+                    transport (rewrite_child under_binder (state, target)))
           end
       end) ()
     handle Feedback.HOL_ERR _ =>
@@ -7987,7 +8318,8 @@ local
        the shared equality context with a kernel congruence step. *)
     (* E1(a): recursive kernel congruence decides shared Boolean equality. *)
     rewrite_profile "higher-order-congruence/beta/eta"
-      "rewrite(22)(equality-congruence)" (fn () =>
+      "rewrite(22)(equality-congruence)"
+      (fn () => with_children (fn rewrite_child =>
       let
         val (ll, lr) = boolSyntax.dest_eq l
         val (rl, rr) = boolSyntax.dest_eq r
@@ -8002,12 +8334,12 @@ local
               Thm.AP_THM (Thm.AP_TERM (Term.rator (Term.rator l)) sub_thm) lr)
           else raise ERR "z3_rewrite" "no shared equality argument"
         val (state', sub_thm) =
-          z3_rewrite (state, boolSyntax.mk_eq (sub_l, sub_r))
+          rewrite_child under_binder (state, boolSyntax.mk_eq (sub_l, sub_r))
         val lifted = lift sub_thm
         val thm = Thm.EQ_MP (Thm.ALPHA (Thm.concl lifted) t) lifted
       in
         (state_cache_thm state' thm, thm)
-      end) ()
+      end)) ()
     handle Feedback.HOL_ERR _ =>
 
     (* Congruence below a lambda; the shared `abs_congruence` handles the
@@ -8015,19 +8347,21 @@ local
        `z3_rewrite` (threading the state via `state_ref`). *)
     (* E1(a): kernel abstraction congruence decides lambda bodies. *)
     rewrite_profile "higher-order-congruence/beta/eta"
-      "rewrite(23)(abs-congruence)" (fn () =>
+      "rewrite(23)(abs-congruence)"
+      (fn () => with_children (fn rewrite_child =>
       let
         val state_ref = ref state
         val thm = abs_congruence (fn (lbody, rbody) =>
           let
             val (state', body_thm) =
-              z3_rewrite (!state_ref, boolSyntax.mk_eq (lbody, rbody))
+              rewrite_child under_binder
+                (!state_ref, boolSyntax.mk_eq (lbody, rbody))
           in
             state_ref := state'; body_thm
           end) (l, r)
       in
         (!state_ref, thm)
-      end) ()
+      end)) ()
     handle Feedback.HOL_ERR _ =>
 
     (* E1(a): kernel beta conversion decides beta equality. *)
@@ -8049,7 +8383,7 @@ local
          "skeleton congruence already declined before BBLAST"
      else
        rewrite_profile "boolean/binder-skeleton"
-         "rewrite(25a)(skeleton-congruence)" skeleton_congruence ())
+         "rewrite(25a)(skeleton-congruence)" prove_skeleton ())
     handle Feedback.HOL_ERR _ =>
 
     deferred_array_rewrite ()
@@ -8125,18 +8459,54 @@ local
            NONE => otherwise ()
          | SOME rung =>
              finish (rung ()) handle Feedback.HOL_ERR _ => otherwise ()
+       fun normalized_step (conversion, normalized, orientation) =
+         let
+           (* Try the established owners of the normalized residue
+              before speculative orientation can traverse it again. *)
+           val (state, proved) =
+             (required_child under_binder (state, normalized)
+              handle Feedback.HOL_ERR _ =>
+                (state, profile "rewrite(step:defined-names)"
+                  (SmtStepProve.prove []) normalized))
+             handle Feedback.HOL_ERR _ =>
+               (state, orient_definition_residue orientation)
+           val theorem = Thm.EQ_MP (Thm.SYM conversion) proved
+         in (state_cache_thm state theorem, theorem) end
+       fun resume_children [] = unsupported ()
+         | resume_children (next :: rest) =
+             next () handle Feedback.HOL_ERR _ => resume_children rest
+       fun recover () =
+         let
+           fun children () = resume_children (List.rev (!deferred_congruences))
+           fun resume () =
+             case !checked_normalization of
+               NONE => children ()
+             | SOME normalization =>
+                 normalized_step normalization
+                 handle Feedback.HOL_ERR _ => children ()
+         in
+           case defer_recovery of
+             NONE => resume ()
+           | SOME defer =>
+               if isSome (!checked_normalization) orelse
+                  not (List.null (!deferred_congruences)) then
+                 (defer resume;
+                  raise ERR "z3_rewrite"
+                    "checked definition recovery deferred")
+               else unsupported ()
+         end
        fun retry_proforma () =
-         retry proforma_retry (fn theorem => (state, theorem)) unsupported
+         retry proforma_retry (fn theorem => (state, theorem)) recover
      in
        retry word_arith_retry
          (fn theorem => (state_cache_thm state theorem, theorem))
          retry_proforma
-     end)))
+     end) end))
     handle REWRITE_BOUNDARY error =>
       (deferred_array_rewrite () handle Feedback.HOL_ERR _ => raise error)
   end
 
-  val z3_rewrite = z3_rewrite_in_step true false
+  val z3_rewrite = z3_rewrite_in_step NONE false
 
   (* A Boolean circuit can close before orientation, whose normal form is
      useful for theory rewrites but irrelevant to propositional validity.
@@ -10377,9 +10747,7 @@ local
                         ("HolSmtLib: updating proof at ID " ^
                          Int.toString id)
                     else ()
-                  val steps = Redblackmap.insert
-                    (proof_steps proof, id, THEOREM thm)
-                  val proof = update_proof_steps proof steps
+                  val proof = cache_proof_theorem proof (id, thm)
                   val _ =
                     trace_proof_step id rule "end"
                   val _ = replay_completed_steps () :=
@@ -10915,7 +11283,7 @@ in
     let
       val {definitions, equation, ...} = link
       fun defined definition =
-        HOLset.member (#fresh_bits state, boolSyntax.lhs definition)
+        not (HOLset.member (#flexible_vars state, boolSyntax.lhs definition))
       fun conflicts definition =
         defined definition andalso
         not (HOLset.member (#definition_hyps state, definition))
@@ -10949,10 +11317,10 @@ in
         List.foldl define_stated_bits state (Z3_FreshDefinitions.stated data)
 
   fun new_replay_state_using datatype_services
-      allowed_asserted_hyps definitions proof data : state = {
+      allowed_asserted_hyps definitions proof data named : state = {
     datatype_services = datatype_services,
     allowed_asserted_hyps = allowed_asserted_hyps,
-    assertion_projections = ref NONE,
+    assertion_projections = ref [],
     asserted_hyps = Term.empty_tmset,
     definition_hyps = Term.empty_tmset,
     definitions_by_lhs = Redblackmap.mkDict Term.compare,
@@ -10963,6 +11331,9 @@ in
     var_set = proof_vars proof,
     bit_decompositions = proof_bit_decompositions proof,
     fresh_bits = Term.empty_tmset,
+    named_definitions = named,
+    boolean_aliases =
+      Susp.delay (fn () => Z3_FreshDefinitions.boolean_aliases data),
     proposed_bits = ref (Unsearched data),
     fp_allocation = allocate_fp_bits (proof_version proof)
       (proof_bit_decompositions proof) (proof_vars proof)
@@ -10979,10 +11350,14 @@ in
   }
 
   fun initial_replay_state_using services allowed definitions proof =
-    let val data = Z3_FreshDefinitions.prepare proof
+    let
+      val data = Z3_FreshDefinitions.prepare proof
+      val (named, equations) = Z3_FreshDefinitions.named data
+      val state = new_replay_state_using services allowed definitions proof
+        data named
     in
       define_fresh_bits data
-        (new_replay_state_using services allowed definitions proof data)
+        (if List.null equations then state else state_define state equations)
     end
 
   fun initial_replay_state allowed definitions proof =

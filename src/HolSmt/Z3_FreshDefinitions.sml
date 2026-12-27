@@ -115,50 +115,341 @@ struct
           | _ => NONE
         end
 
-  (* The rewrite conclusions of the steps of [proof], in step order, each
-     once. *)
+  fun declared vars term =
+    Term.is_var term andalso HOLset.member (vars, term)
+
+  fun either f (left, right) =
+    case f (left, right) of NONE => f (right, left) | found => found
+
+  fun polarity term =
+    let
+      fun strip positive tm =
+        if boolSyntax.is_neg tm then
+          strip (not positive) (boolSyntax.dest_neg tm)
+        else (positive, tm)
+    in strip true term end
+
+  fun opposite (left, right) =
+    let
+      val (sign, atom) = polarity left
+      val (other_sign, other_atom) = polarity right
+    in sign <> other_sign andalso Term.aconv atom other_atom end
+
+  datatype introduction =
+      Directed of Term.term
+    | Reversible of Term.term * Term.term
+
+  (* Read only the definition-bearing positions of the printed formula.
+     A pointwise name takes exactly the distinct variables it binds. *)
+  fun introduced vars target =
+    let
+      val (binders, body) = boolSyntax.strip_forall target
+      val bound = HOLset.addList (Term.empty_tmset, binders)
+      fun name_of term =
+        let val (name, arguments) = boolSyntax.strip_comb term in
+          if declared vars name andalso not (HOLset.member (bound, name))
+             andalso Lib.list_eq Term.aconv arguments binders
+          then SOME name else NONE
+        end
+      fun definition (name, body) =
+        let val value = Term.list_mk_abs (binders, body) in
+          if HOLset.member (SmtReplayImport.free_variables_dag value, name)
+          then NONE else SOME (boolSyntax.mk_eq (name, value))
+        end
+      fun orientation (named, value) =
+        let val (positive, named) = polarity named in
+          Option.mapPartial (fn name => definition (name,
+            if positive then value else boolSyntax.mk_neg value))
+            (name_of named)
+        end
+      fun relation (left, right) =
+        case (orientation (left, right), orientation (right, left)) of
+          (SOME eq, SOME rev_eq) => SOME (Reversible (eq, rev_eq))
+        | (SOME eq, NONE) => SOME (Directed eq)
+        | (NONE, SOME eq) => SOME (Directed eq)
+        | _ => NONE
+      fun alternatives clause =
+        case Lib.total boolSyntax.dest_disj clause of
+          SOME (left, right) => [(left, right), (right, left)]
+        | NONE => []
+      fun boolean ((literal, value), (other_literal, other_value)) =
+        let
+          val (positive, named) = polarity literal
+          val (other_positive, other_named) = polarity other_literal
+          val positive_value = if positive then other_value else value
+        in
+          if positive <> other_positive andalso Term.aconv named other_named
+             andalso opposite (value, other_value)
+          then relation (named, positive_value)
+          else NONE
+        end
+      fun equations term =
+        case Lib.total boolSyntax.dest_eq term of
+          NONE => []
+        | SOME (left, right) =>
+            List.mapPartial (fn (side, value) =>
+              Option.map (fn name => (name, value)) (name_of side))
+              [(left, right), (right, left)]
+      fun first f [] = NONE
+        | first f (x :: xs) =
+            case f x of NONE => first f xs | found => found
+      fun conditional pair =
+        either (fn ((negated, yes), (test, no)) =>
+          if Term.aconv (boolSyntax.mk_neg test) negated then
+            let
+              fun from_then (name, then_value) =
+                first (fn (other_name, else_value) =>
+                  if Term.aconv name other_name then definition (name,
+                    boolSyntax.mk_cond (test, then_value, else_value))
+                  else NONE) (equations no)
+            in
+              case List.mapPartial from_then (equations yes) of
+                [equation] => SOME (Directed equation)
+              | _ => NONE
+            end
+          else NONE) pair
+      fun clauses (left, right) =
+        let val rights = alternatives right in
+          first (fn left => first (fn right =>
+            case boolean (left, right) of
+              NONE => conditional (left, right)
+            | found => found) rights) (alternatives left)
+        end
+      fun single_clause (literal, value) =
+        if boolSyntax.is_neg literal then
+          Option.mapPartial (fn name => definition (name, value))
+            (name_of (boolSyntax.dest_neg literal))
+        else NONE
+    in
+      if HOLset.numItems bound <> List.length binders then NONE
+      else
+        case Lib.total boolSyntax.dest_eq body of
+          SOME sides => relation sides
+        | NONE =>
+            (case Lib.total boolSyntax.dest_conj body of
+               SOME pair => clauses pair
+             | NONE =>
+                 (case List.mapPartial single_clause (alternatives body) of
+                    [equation] => SOME (Directed equation)
+                  | _ => NONE))
+    end
+
+  (* A rewrite can state which input atom a fresh Boolean names.
+     Only consider a single literal, with no names or local binders on its
+     value side. A conjunction giving several possible assignments is not
+     such a link. *)
+  fun literal_alias vars equation =
+    let
+      fun orient (left, right) =
+        let
+          val (positive, name) = polarity left
+          val (input_positive, atom) = polarity right
+        in
+          if declared vars name andalso Term.type_of name = Type.bool andalso
+             not (Option.isSome (SmtSkeletonProve.skeleton_children atom))
+             andalso HOLset.isEmpty (HOLset.intersection
+               (vars, SmtReplayImport.free_variables_dag atom))
+          then SOME (name, boolSyntax.mk_eq (name,
+                 if positive = input_positive then atom
+                 else boolSyntax.mk_neg atom))
+          else NONE
+        end
+    in Option.mapPartial (either orient)
+         (Lib.total boolSyntax.dest_eq equation)
+    end
+
+  (* References have no premises here; their entries are visited in order.
+     Record each rewrite once, retaining whether it occurs outside binders. *)
   fun collect_rewrites proof =
     let
-      fun add equation (seen, found) =
-        if HOLset.member (seen, equation) then (seen, found)
-        else (HOLset.add (seen, equation), equation :: found)
-      fun visit (node, found) =
-        let
-          val found =
-            case node of
-              Z3_Proof.REWRITE equation => add equation found
-            | _ => found
-        in
-          List.foldl visit found (Z3_Proof.proofterm_premises node)
-        end
-      val (_, found) =
-        Redblackmap.foldl (fn (_, node, found) => visit (node, found))
-          (HOLset.empty (SmtSkeletonProve.new_semantic_order ()), [])
-          (Z3_Proof.proof_steps proof)
+      val compare = SmtSkeletonProve.new_semantic_order ()
+      fun visit global (node, (seen, rewrites)) =
+        case node of
+          Z3_Proof.REWRITE target =>
+            (case Redblackmap.peek (seen, target) of
+               NONE => (Redblackmap.insert (seen, target, global),
+                        target :: rewrites)
+             | SOME false =>
+                 (if global then Redblackmap.insert (seen, target, true)
+                  else seen, rewrites)
+             | SOME true => (seen, rewrites))
+        | Z3_Proof.PROOF_BIND (_, body) => visit false (body, (seen, rewrites))
+        | _ => List.foldl (visit global) (seen, rewrites)
+            (Z3_Proof.proofterm_premises node)
+      val (seen, rewrites) = Redblackmap.foldl
+        (fn (_, node, found) => visit true (node, found))
+        (Redblackmap.mkDict compare, []) (Z3_Proof.proof_steps proof)
     in
-      List.rev found
+      List.map (fn target =>
+        (target, Redblackmap.find (seen, target))) (List.rev rewrites)
+    end
+
+  fun intro_definitions vars targets =
+    let
+      fun read (target, (forms, introductions)) =
+        case Termtab.lookup forms target of
+          SOME _ => (forms, introductions)
+        | NONE =>
+            case introduced vars target of
+              NONE => (forms, introductions)
+            | SOME relation =>
+                let val equations = case relation of
+                    Directed equation => [equation]
+                  | Reversible (equation, reverse) => [equation, reverse]
+                in (Termtab.update (target, equations) forms,
+                    relation :: introductions) end
+      val (forms, introductions) =
+        List.foldl read (Termtab.empty, []) targets
+      fun names (Directed equation, (directed, aliases, endpoints)) =
+            (HOLset.add (directed, boolSyntax.lhs equation),
+             aliases, endpoints)
+        | names (Reversible (equation, reverse),
+                 (directed, aliases, endpoints)) =
+            let
+              val left = boolSyntax.lhs equation
+              val right = boolSyntax.lhs reverse
+            in (directed, Termtab.cons_list (left, right)
+                  (Termtab.cons_list (right, left) aliases),
+                right :: left :: endpoints) end
+      val in_order = List.rev introductions
+      val (directed, aliases, endpoints) =
+        List.foldl names (Term.empty_tmset, Termtab.empty, []) in_order
+      val defined = HOLset.addList (directed, endpoints)
+
+      (* Each candidate waits only for the introduced names in its RHS.
+         Reaching one name can make any of its dependent candidates ready. *)
+      fun register equation (waiting, ready) =
+        let
+          val deps = HOLset.intersection (defined,
+            SmtReplayImport.free_variables_dag (boolSyntax.rhs equation))
+          val pending =
+            if HOLset.isEmpty deps then (waiting, equation :: ready)
+            else
+              let
+                val candidate = (equation, ref (HOLset.numItems deps))
+                fun wait (dep, table) =
+                  Termtab.cons_list (dep, candidate) table
+              in (HOLset.foldl wait waiting deps, ready) end
+        in (deps, pending) end
+      fun add (Directed equation, (pending, candidates)) =
+            let val (deps, pending) = register equation pending in
+              (pending, Termtab.cons_list (boolSyntax.lhs equation, deps)
+                candidates)
+            end
+        | add (Reversible (equation, reverse), (pending, candidates)) =
+            let
+              val (_, pending) = register equation pending
+              val (_, pending) = register reverse pending
+            in (pending, candidates) end
+      val ((waiting, ready), candidates) =
+        List.foldl add ((Termtab.empty, []), Termtab.empty) in_order
+      val reached = ref Term.empty_tmset
+      val selected = ref []
+      fun reach name ready =
+        let
+          fun notify ((equation, remaining), ready) =
+            (remaining := !remaining - 1;
+             if !remaining = 0 then equation :: ready else ready)
+        in
+          reached := HOLset.add (!reached, name);
+          List.foldl notify ready (Termtab.lookup_list waiting name)
+        end
+      fun drain [] = ()
+        | drain (equation :: ready) =
+            let val name = boolSyntax.lhs equation in
+              if HOLset.member (!reached, name) then drain ready
+              else (selected := equation :: !selected;
+                    drain (reach name ready))
+            end
+      val () = drain (List.rev ready)
+
+      (* Only root a residual component when no directed candidate can
+         anchor it from outside. The same dependency sets used to register
+         waiters tell whether each candidate needs one of these members. *)
+      val inspected = ref Term.empty_tmset
+      fun component [] members order = (members, List.rev order)
+        | component (name :: rest) members order =
+            if HOLset.member (!inspected, name) then
+              component rest members order
+            else
+              (inspected := HOLset.add (!inspected, name);
+               component (List.revAppend (Termtab.lookup_list aliases name,
+                                          rest))
+                 (HOLset.add (members, name)) (name :: order))
+      fun free name = not (HOLset.member (directed, name))
+      fun seed name =
+        if HOLset.member (!reached, name) orelse
+           HOLset.member (!inspected, name) then ()
+        else
+          let
+            val (members, order) = component [name] Term.empty_tmset []
+            fun internal deps =
+              Option.isSome (HOLset.find
+                (fn dep => HOLset.member (members, dep)) deps)
+            fun waits_within name =
+              List.all internal (Termtab.lookup_list candidates name)
+          in
+            case List.find free order of
+              SOME root =>
+                if List.all waits_within order then drain (reach root [])
+                else ()
+            | NONE => ()
+          end
+      val () = List.app seed (List.rev endpoints)
+      val () = if HOLset.isSubset (directed, !reached) then ()
+        else raise Feedback.mk_HOL_ERR "Z3_FreshDefinitions"
+          "intro_definitions" "cyclic introduced names"
+    in (forms, List.rev (!selected)) end
+
+  fun consistent_literals vars targets =
+    let
+      fun add (target, links) =
+        case literal_alias vars target of
+          NONE => links
+        | SOME (name, equation) =>
+            Termtab.map_default (name, SOME equation)
+              (fn NONE => NONE
+                | SOME previous => if Term.aconv previous equation
+                  then SOME previous else NONE) links
+    in
+      Termtab.fold (fn (name, result) => fn links =>
+        case result of NONE => links
+        | SOME equation => Termtab.update (name, equation) links)
+        (List.foldl add Termtab.empty targets) Termtab.empty
     end
 
   type rewrite = {target : Term.term,
                   variables : Term.term HOLset.set Susp.susp}
   type proof_data = {rewrites : rewrite list Susp.susp,
-                     stated : link list Susp.susp}
+                     stated : link list Susp.susp,
+                     named : (Term.term list Termtab.table * Term.term list)
+                       Susp.susp,
+                     boolean_aliases : Term.term Termtab.table Susp.susp}
 
   fun prepare proof =
     let
+      val vars = Z3_Proof.proof_vars proof
+      val steps = Susp.delay (fn () => collect_rewrites proof)
       val rewrites = Susp.delay (fn () =>
-        List.map (fn target =>
+        List.map (fn (target, _) =>
           {target=target, variables=Susp.delay (fn () =>
-            SmtReplayImport.free_variables_dag target)})
-          (collect_rewrites proof))
+            SmtReplayImport.free_variables_dag target)}) (Susp.force steps))
     in
       {rewrites=rewrites, stated=Susp.delay (fn () =>
-         List.mapPartial (link (Z3_Proof.proof_vars proof) o #target)
-           (Susp.force rewrites))}
+         List.mapPartial (link vars o #target) (Susp.force rewrites)),
+       named=Susp.delay (fn () =>
+         case Z3_Proof.proof_introductions proof of
+           [] => (Termtab.empty, [])
+         | targets => intro_definitions vars targets),
+       boolean_aliases=Susp.delay (fn () => consistent_literals vars
+         (List.mapPartial (fn (target, global) => if global
+             then SOME target else NONE) (Susp.force steps)))}
     end
 
   fun rewrites (data : proof_data) = Susp.force (#rewrites data)
   fun stated (data : proof_data) = Susp.force (#stated data)
+  fun named (data : proof_data) = Susp.force (#named data)
+  fun boolean_aliases (data : proof_data) = Susp.force (#boolean_aliases data)
 
   val is_word = wordsSyntax.is_word_type o Term.type_of
 
