@@ -7924,7 +7924,7 @@ local
   fun new_shared_preprocessor node =
     SmtReplayCanon.new_shared_rewriter_with_binders
       rewrite_preprocessing_binder anchor_preprocessing
-      {whole = fn _ => NONE, node = node}
+      {whole = fn _ => fn _ => NONE, node = node}
 
   fun continue_normalization visit theorem =
     case visit (boolSyntax.rhs (Thm.concl theorem)) of
@@ -10615,7 +10615,7 @@ end
       in
         SmtReplayCanon.new_shared_rewriter_using memo
           rewrite_preprocessing_binder (Lib.K Lib.I)
-          {whole = fn _ => NONE, node = node}
+          {whole = fn _ => fn _ => NONE, node = node}
       end
   in
     (* Delay set expansion until the other preprocessing has run. The

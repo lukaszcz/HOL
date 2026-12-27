@@ -34,25 +34,10 @@ local
        flag = resolution_profile_flag, ...} =
     HOLFlags.create_btrace
       ({group = "CPC", name = "resolution_profile"}, false)
-  val resolution_profile_counts =
-    ThreadCell.new (fn () => ([] : (string * int) list))
   fun resolution_profile name action input =
     if resolution_profile_enabled () then
       profile ("CPC(resolution-detail:" ^ name ^ ")") action input
     else action input
-  fun resolution_count name amount =
-    if not (resolution_profile_enabled ()) then ()
-    else
-      let
-        fun add [] = [(name, amount)]
-          | add ((key, value) :: rest) =
-              if key = name then (key, value + amount) :: rest
-              else (key, value) :: add rest
-      in
-        resolution_profile_counts () := add (!(resolution_profile_counts ()))
-      end
-
-
   fun provenance_shape root =
     let
       (* An alias DAG can have an exponentially large unfolded rendering.
@@ -424,7 +409,7 @@ local
         case Lib.total boolSyntax.dest_conj term of
           SOME children => #1 (reuse term (fn () =>
             let val parts = operands children in
-              (ConjunctionProvenance (ParsedConjunction, parts), parts)
+              (ConjunctionProvenance (RecoveredConjunction, parts), parts)
             end))
         | NONE => leaf
       and operands (left, right) =
@@ -524,24 +509,42 @@ local
     clause : SmtClause.clause option
   }
 
-  (* A clause may be split differently when a later chain uses one of
-     its disjunctions as a pivot. Record just these decisions, sharing
-     subtrees in the same way as the branch proofs. *)
-  datatype clause_view =
-      Literal
-    | OpaqueDisjunction of Term.term
-    | SplitDisjunction of Term.term * clause_view * clause_view * unit ref ref
-
   type replayed_step = {
     rule_name : string,
     result : replay_result,
-    refutation : (Thm.thm * clause_view) option ref
+    occurrences : located_term list option Susp.susp,
+    refutation : (Thm.thm * Term.term list) option ref
   }
 
   (* A refutation belongs to the exact premise, including its hypotheses.
      Replacing or retiring the live step also retires its refutation. *)
-  fun replayed_step name result : replayed_step =
-    {rule_name = name, result = result, refutation = ref NONE}
+  fun unavailable_occurrence reason term : located_term =
+    {term = term, provenance = UnavailableProvenance reason}
+
+  fun resolution_occurrences ({provenance, ...} : located_term)
+      terms =
+    let
+      fun missing t = unavailable_occurrence
+        "clause lacks child occurrence provenance" t
+    in
+      case provenance of
+        ApplicationProvenance ("or", operands) =>
+          (ListPair.mapEq (fn (t, p) => {term = t, provenance = p})
+             (terms, operands)
+           handle ListPair.UnequalLengths => List.map missing terms)
+      | _ =>
+          case terms of
+            [] => []
+          | [only] => [{term = only, provenance = provenance}]
+          | _ => List.map missing terms
+    end
+
+  fun replayed_step name (result : replay_result) : replayed_step =
+    {rule_name = name, result = result,
+     occurrences = Susp.delay (fn () => Option.map
+       (resolution_occurrences (#located result) o SmtClause.literals)
+       (#clause result)),
+     refutation = ref NONE}
 
   fun result_theorem ({thm, ...} : replay_result) = thm
 
@@ -685,15 +688,13 @@ local
     val () = #step_cardinality stats := !(#step_cardinality stats) + 1
     val theorem = result_theorem result
     val located = result_located result
-    (* The replay boundary has already checked the exact conclusion before
-       installing this synchronized theorem/provenance pair. *)
-    (* Compaction drops operand counts of disjunctions, which the right
-       spine of a term that regroups them does not give. *)
+    (* Retain source boundaries when the checked term cannot recover them:
+       compaction can erase an OR operand list inside another application. *)
     val provenance =
       case #provenance located of
         AtomicProvenance => AtomicProvenance
       | full =>
-          if #regroups (term_shape (#term located)) then full
+          if needs_provenance (#term located) then full
           else compact_live_provenance full
     val result = {thm = theorem,
       located = {term = #term located, provenance = provenance},
@@ -1415,16 +1416,6 @@ local
         Term.aconv left right
     | NONE => false
 
-  (* Canonicalization changes only sharing and binder names.  The kernel's
-     DAG-aware ALPHA rule checks that exact invariant at the endpoints;
-     rebuilding a second congruence theorem at every descendant is redundant.
-     The parser interner supplies a candidate, never an equality oracle. *)
-  fun canonical_term_conv root =
-    let val canonical = CPC_ProofParser.intern_cpc_term root in
-      if Portable.pointer_eq (root, canonical) then Thm.REFL root
-      else Thm.ALPHA root canonical
-    end
-
   (* cvc5's trans: the premises t1 = t2, t2 = t3, ... in this order *)
   fun replay_trans prems =
     case prems of
@@ -1433,13 +1424,14 @@ local
         if is_reglan_equiv (Thm.concl first) then
           List.foldl (fn (next, accumulated) =>
             replay_reglan_trans accumulated next) first rest
-        else
+        else if boolSyntax.is_eq (Thm.concl first) then
           List.foldl (fn (next, accumulated) =>
             Thm.TRANS accumulated next
             handle Feedback.HOL_ERR _ => raise ERR "trans"
               ("CPC equality premises do not compose; first=" ^
                Library.thm_to_string accumulated ^ "; next=" ^
                Library.thm_to_string next)) first rest
+        else raise ERR "trans" "expected an equality as the first premise"
 
   fun equality_endpoint side provenance =
     case provenance of
@@ -1488,17 +1480,16 @@ local
     let
       val left = step_theorem left_step
       val right = step_theorem right_step
+      val theorem = replay_eq_resolve [left, right]
       fun occurrence_reflexive step =
         case step_provenance step of
           EqualityProvenance (left, right) => left = right
         | _ => true
     in
-      if is_reflexive_boolean_equality right andalso
-         occurrence_reflexive right_step then
-        (retain_support left right, step_provenance left_step)
-      else
-        (replay_eq_resolve [left, right],
-         equality_side_provenance 1 (step_provenance right_step))
+      (theorem,
+       if is_reflexive_boolean_equality right andalso
+          occurrence_reflexive right_step then step_provenance left_step
+       else equality_side_provenance 1 (step_provenance right_step))
     end
     | replay_eq_resolve_with_provenance _ =
         raise ERR "eq_resolve" "expected two CPC premises"
@@ -1737,6 +1728,7 @@ local
     end
 
   fun conjunction_source_name ParsedConjunction = "parsed"
+    | conjunction_source_name RecoveredConjunction = "recovered"
     | conjunction_source_name AndIntroConjunction = "and_intro"
     | conjunction_source_name ProcessScopeConjunction = "process_scope"
     | conjunction_source_name ArithReductionConjunction =
@@ -1811,109 +1803,6 @@ local
   fun tautological_consequence premise target =
     Thm.MP (tautLib.TAUT_PROVE
       (boolSyntax.mk_imp (Thm.concl premise, target))) premise
-
-  fun tautological_consequences premises target =
-    let
-      val implication = List.foldr
-        (fn (premise, body) => boolSyntax.mk_imp (Thm.concl premise, body))
-        target premises
-    in
-      List.foldl (fn (premise, result) => Thm.MP result premise)
-        (tautLib.TAUT_PROVE implication) premises
-    end
-
-  fun sat_clause_consequences premises target =
-    let
-      val atoms = ref ([] : (Term.term * Term.term) list)
-      fun atom_variable atom =
-        case List.find
-            (fn (saved, _) => Portable.pointer_eq (atom, saved) orelse
-              Term.aconv atom saved)
-            (!atoms) of
-          SOME (_, variable) => variable
-        | NONE =>
-            let
-              val variable = Term.genvar Type.bool
-              val _ = atoms := (atom, variable) :: !atoms
-            in variable end
-      fun abstract_literal literal =
-        if Term.aconv literal boolSyntax.T orelse
-           Term.aconv literal boolSyntax.F then literal
-        else
-          case Lib.total boolSyntax.dest_neg literal of
-            SOME atom => boolSyntax.mk_neg (atom_variable atom)
-          | NONE => atom_variable literal
-      fun abstract_clause clause =
-        case Lib.total boolSyntax.dest_disj clause of
-          SOME (left, right) => boolSyntax.mk_disj
-            (abstract_clause left, abstract_clause right)
-        | NONE => abstract_literal clause
-      val abstract_premises = List.map
-        (abstract_clause o Thm.concl) premises
-      val abstract_target = abstract_clause target
-      val implication = List.foldr
-        (fn (premise, body) => boolSyntax.mk_imp (premise, body))
-        abstract_target abstract_premises
-      val implication_theorem = HolSatLib.SAT_PROVE implication
-        handle HolSatLib.SAT_cex _ =>
-          raise ERR "resolution" "abstract clause implication is not valid"
-      val substitutions = List.map
-        (fn (atom, variable) => {redex = variable, residue = atom})
-        (!atoms)
-      val instantiated = Thm.INST substitutions implication_theorem
-    in
-      List.foldl (fn (premise, theorem) => Thm.MP theorem premise)
-        instantiated premises
-    end
-
-  fun resolve_binary_disjunction prems target =
-    (case prems of
-      [disjunction_thm, negated_thm] =>
-        let
-          val (left, right) = boolSyntax.dest_disj (Thm.concl disjunction_thm)
-          fun normalize_negated expected theorem =
-            if Term.aconv (Thm.concl theorem) (boolSyntax.mk_neg expected) then
-              theorem
-            else raise ERR "resolution"
-              "canonical negated literal does not match its pivot"
-          fun resolve eliminated result =
-            let
-              val negated_thm = normalize_negated eliminated negated_thm
-              val contradiction = Thm.MP negated_thm (Thm.ASSUME eliminated)
-              val from_false = Thm.MP (Thm.SPEC result boolTheory.FALSITY)
-                contradiction
-              val from_result = Thm.ASSUME result
-            in
-              Thm.DISJ_CASES disjunction_thm from_false from_result
-            end
-          fun resolve_positive left_branch negated_right =
-            let
-              val positive = boolSyntax.dest_neg negated_right
-              val _ = Term.aconv (Thm.concl negated_thm) positive orelse
-                raise ERR "resolution" "positive literal does not match clause"
-              val contradiction = Thm.MP (Thm.ASSUME negated_right) negated_thm
-              val from_false = Thm.MP
-                (Thm.SPEC left_branch boolTheory.FALSITY) contradiction
-              val from_left = Thm.ASSUME left_branch
-            in
-              Thm.DISJ_CASES disjunction_thm from_left from_false
-            end
-        in
-          if Term.aconv left target then
-            (SOME (resolve_positive left right)
-             handle Feedback.HOL_ERR _ => SOME (resolve right left))
-          else if Term.aconv right target then SOME (resolve left right)
-          else NONE
-        end
-    | _ => NONE)
-    handle _ => NONE
-
-  (* A resolution chain may close directly on complementary unit clauses.
-     This is a primitive kernel contradiction, not a disjunction rewrite. *)
-  fun resolve_complementary_literals prems target =
-    (if Term.aconv target boolSyntax.F then SOME (replay_contra prems)
-     else NONE)
-    handle _ => NONE
 
   (* The Seq RARE names have deliberately narrow, recorded schemas.  Keeping
      them out of the generic RARE ladder means an unrecognised Seq rule stays
@@ -7303,8 +7192,12 @@ local
         case premise_steps of
           [] => raise ERR "trans" "expected CPC equality premises"
         | first :: rest =>
-            List.foldl compose
-              (step_theorem first, step_provenance first) rest
+            let val theorem = step_theorem first in
+              if boolSyntax.is_eq (Thm.concl theorem) then
+                List.foldl compose (theorem, step_provenance first) rest
+              else raise ERR "trans"
+                "expected an equality as the first premise"
+            end
     in
       exact_result provenance theorem
     end
@@ -12787,360 +12680,6 @@ local
       (SmtDatatypeProve.acyclicity_prove_with_admission admit)
       (expect_one_arg "dt_cycle" args)
 
-  val resolution_literal_normalizations = ThreadCell.new (fn () =>
-    (Redblackmap.mkDict Term.compare :
-      (Term.term, Thm.thm) Redblackmap.dict))
-
-  (* Recognition retains checked leaf bridges but does not construct the
-     recursive implication proof.  All tables belong to this one target and
-     conversion context.  Hashes only select buckets; typed alpha-equality
-     decides every hit.  Target paths include internal disjunctions, since
-     those can themselves be literal occurrences. *)
-  fun disjunction_alignment_plan
-      {target, hash, equivalence, conversion, count} source =
-    let
-      datatype insertion = Left of Term.term | Right of Term.term
-      datatype plan =
-          Member of Term.term * insertion list * Thm.thm option
-        | Disjunction of Term.term * plan * plan
-        | Conjunction of Term.term * bool * plan
-        | Conversion of Term.term * Thm.thm * plan
-      datatype decision = Visiting | Declined | Planned of plan
-      val buckets = 1021
-      val targets = Array.array
-        (buckets, [] : (Term.term * insertion list) list)
-      val memo = Array.array
-        (buckets, [] : (Term.term * decision) list)
-      val occurrences = ref ([] : (Term.term * insertion list) list)
-      fun index term = hash term mod buckets
-      fun same left right = Portable.pointer_eq (left, right) orelse
-        Term.aconv left right
-      fun target_index term path =
-        let val key = index term
-            val bucket = Array.sub (targets, key)
-        in
-          if List.exists (fn (saved, _) => same saved term) bucket then ()
-          else
-            (count "target-nodes" 1;
-             Array.update (targets, key, (term, path) :: bucket);
-             occurrences := (term, path) :: !occurrences;
-             case Lib.total boolSyntax.dest_disj term of
-               SOME (left, right) =>
-                 (target_index left (Left right :: path);
-                  target_index right (Right left :: path))
-             | NONE => ())
-        end
-      val _ = target_index target []
-      val target_occurrences = List.rev (!occurrences)
-      fun checked_equality left right theorem =
-        let
-          val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl theorem)
-          val _ = Library.check_oracle_tags
-            "CPC_ProofReplay" "disjunction plan bridge" theorem
-        in
-          if same lhs left andalso same rhs right andalso
-             List.null (Thm.hyp theorem) then theorem
-          else raise ERR "disjunction_alignment_plan"
-            "leaf bridge has incorrect endpoints or hypotheses"
-        end
-      fun membership term =
-        let
-          val _ = count "membership" 1
-          val exact = List.find (fn (saved, _) => same saved term)
-            (Array.sub (targets, index term))
-          fun semantic [] = NONE
-            | semantic ((literal, path) :: rest) =
-                case equivalence term literal of
-                  SOME theorem => SOME (Member (term, path,
-                    SOME (checked_equality term literal theorem)))
-                | NONE => semantic rest
-        in
-          case exact of
-            SOME (_, path) => SOME (Member (term, path, NONE))
-          | NONE => semantic target_occurrences
-        end
-      fun save term value =
-        let val key = index term
-        in Array.update (memo, key, (term, value) ::
-          List.filter (fn (saved, _) => not (same saved term))
-            (Array.sub (memo, key))) end
-      fun recognize term =
-        let
-          val _ = count "visits" 1
-        in
-          case List.find (fn (saved, _) => same saved term)
-              (Array.sub (memo, index term)) of
-            SOME (_, Planned result) =>
-              (count "repeated" 1; SOME result)
-          | SOME (_, _) => (count "repeated-decline" 1; NONE)
-          | NONE =>
-              let
-                val _ = count "nodes" 1
-                val _ = save term Visiting
-                val result =
-                  if boolSyntax.is_disj term then
-                    let val (left, right) = boolSyntax.dest_disj term
-                    in case recognize left of
-                         NONE => NONE
-                       | SOME l => Option.map
-                           (fn r => Disjunction (term, l, r))
-                           (recognize right)
-                    end
-                  else if boolSyntax.is_conj term then
-                    let val (left, right) = boolSyntax.dest_conj term
-                    in case recognize left of
-                         SOME l => SOME (Conjunction (term, true, l))
-                       | NONE => Option.map
-                           (fn r => Conjunction (term, false, r))
-                           (recognize right)
-                    end
-                  else case membership term of
-                    SOME member => SOME member
-                  | NONE =>
-                      (case conversion term of
-                         NONE => NONE
-                       | SOME bridge =>
-                           let
-                             val residue = boolSyntax.rhs (Thm.concl bridge)
-                             val bridge = checked_equality term residue bridge
-                           in Option.map
-                             (fn sub => Conversion (term, bridge, sub))
-                             (recognize residue) end)
-                val _ = save term (case result of
-                    NONE => Declined | SOME p => Planned p)
-                val _ = if Option.isSome result then () else count "declines" 1
-              in result end
-        end
-      val realized = Array.array
-        (buckets, [] : (Term.term * Thm.thm) list)
-      fun source_of (Member (term, _, _)) = term
-        | source_of (Disjunction (term, _, _)) = term
-        | source_of (Conjunction (term, _, _)) = term
-        | source_of (Conversion (term, _, _)) = term
-      fun realize p =
-        let val term = source_of p
-            val key = index term
-        in
-          case List.find (fn (saved, _) => same saved term)
-              (Array.sub (realized, key)) of
-            SOME (_, theorem) => theorem
-          | NONE =>
-              let
-                val _ = count "proof-nodes" 1
-                val _ = count "proof-edges" (case p of
-                    Member _ => 0 | Disjunction _ => 2 | _ => 1)
-                val assumption = SmtReplayRuleObservation.ASSUME term
-                val result = case p of
-                    Member (_, path, bridge) =>
-                      List.foldl
-                        (fn (Left right, th) => SmtReplayRuleObservation.DISJ1 th right
-                          | (Right left, th) => SmtReplayRuleObservation.DISJ2 left th)
-                        (case bridge of NONE => assumption
-                         | SOME eq => SmtReplayRuleObservation.EQ_MP eq assumption) path
-                  | Disjunction (_, l, r) =>
-                      let val (left, right) = boolSyntax.dest_disj term
-                      in SmtReplayRuleObservation.DISJ_CASES assumption
-                        (SmtReplayRuleObservation.MP (realize l) (SmtReplayRuleObservation.ASSUME left))
-                        (SmtReplayRuleObservation.MP (realize r) (SmtReplayRuleObservation.ASSUME right)) end
-                  | Conjunction (_, first, sub) =>
-                      SmtReplayRuleObservation.MP (realize sub)
-                        ((if first then SmtReplayRuleObservation.CONJUNCT1 else SmtReplayRuleObservation.CONJUNCT2)
-                          assumption)
-                  | Conversion (_, bridge, sub) =>
-                      SmtReplayRuleObservation.MP (realize sub) (SmtReplayRuleObservation.EQ_MP bridge assumption)
-                val theorem = SmtReplayRuleObservation.DISCH term result
-                val _ = same (Thm.concl theorem)
-                    (boolSyntax.mk_imp (term, target)) andalso
-                    List.null (Thm.hyp theorem) orelse
-                  raise ERR "disjunction_alignment_plan"
-                    "realized plan has incorrect endpoints or hypotheses"
-                val _ = Array.update (realized, key,
-                  (term, theorem) :: Array.sub (realized, key))
-              in theorem end
-        end
-    in Option.map (fn p => fn () => realize p) (recognize source) end
-
-  (* Resolution retains normalization recipes, not realized word residues.
-     Opaque native operands stay uninspected graph leaves. Each word literal
-     keeps its own original 8192-DAG admission; the Boolean caller has no new
-     whole-source gate. Cache keys below are graph IDs, never expanded terms. *)
-  local
-    structure G = SmtReplayGraph
-    structure C = SmtReplayCanonGraph
-  in
-  fun new_resolution_word_graph word_atom =
-    let
-      val graph = G.new ()
-      val scope = G.root_scope graph
-      val context = SmtWordGraph.new_context ()
-      val buckets = 4093
-      val needed_cache = Array.array
-        (buckets,[] : (Term.term * bool * bool) list)
-      val node_cache = Array.array (buckets,[] : (Term.term * G.node) list)
-      val plan_cache = Array.array
-        (buckets,[] : (Term.term * C.graph_conversion) list)
-      fun bucket term = SmtBooleanGraph.hash 4 term mod buckets
-      fun peek cache term =
-        Option.map #2 (List.find (fn (old,_) =>
-          Portable.pointer_eq (old,term)) (Array.sub (cache,bucket term)))
-      fun save cache term value =
-        Array.update (cache,bucket term,
-          (term,value)::Array.sub (cache,bucket term))
-      fun xor term =
-        let val (head,args) = boolSyntax.strip_comb term
-            val {Thy,Name,...} = Term.dest_thy_const head
-        in Thy="HolSmt" andalso Name="xor" andalso length args=2 end
-        handle Feedback.HOL_ERR _ => false
-      fun word_operator term =
-        let val (head,args) = boolSyntax.strip_comb term
-            val {Thy,...} = Term.dest_thy_const head
-        in not (null args) andalso
-          (Thy="words" orelse Thy="bitstring" orelse Thy="fcp") end
-        handle Feedback.HOL_ERR _ => false
-      fun boolean term = Term.type_of term=Type.bool andalso
-        (boolSyntax.is_neg term orelse boolSyntax.is_conj term orelse
-         boolSyntax.is_disj term orelse boolSyntax.is_imp term orelse
-         boolSyntax.is_cond term orelse
-         boolSyntax.is_eq term andalso
-           Term.type_of (boolSyntax.lhs term)=Type.bool)
-      fun needed inside term =
-        case List.find (fn (old,mode,_) => mode=inside andalso
-            Portable.pointer_eq (old,term))
-            (Array.sub (needed_cache,bucket term)) of
-          SOME (_,_,answer) => answer
-        | NONE =>
-          let val answer = word_atom term orelse xor term orelse
-                inside andalso word_operator term orelse
-                (Term.is_comb term andalso
-                  (needed inside (Term.rator term) orelse
-                   needed inside (Term.rand term)))
-              val slot = bucket term
-              val _ = Array.update (needed_cache,slot,
-                (term,inside,answer)::Array.sub (needed_cache,slot))
-          in answer end
-      fun syntax term = case peek node_cache term of SOME node => node
-        | NONE =>
-          let
-            val node = if Term.is_var term orelse Term.is_const term then
-                #node (G.import graph scope 1 term)
-              else if Term.is_comb term andalso
-                  (boolean term orelse needed true term) then
-                G.application graph scope
-                  (syntax (Term.rator term),syntax (Term.rand term))
-              else #node (G.retain_source graph scope
-                (CPC_ProofParser.intern_cpc_term term))
-            val _ = save node_cache term node
-          in node end
-      fun xor_conversion term =
-        if xor term then Conv.REWR_CONV HolSmtTheory.xor_def term
-        else raise Conv.UNCHANGED
-      fun walk term = case peek plan_cache term of SOME plan => plan
-        | NONE =>
-          let
-            val plan =
-              if word_atom term then
-                let
-                  val maximum = SmtResource.max_skeleton_replay_dag_nodes
-                  val _ = SmtResource.check_nodes "trust"
-                    SmtResource.dag_nodes_up_to maximum term
-                in SmtWordGraph.graph_normalize_using
-                  {word_conversion=WordCancelLiteral.WORD_SIMP_CONV,
-                   bit_conversion=blastLib.BIT_BLAST_CONV,
-                   node_conversion=xor_conversion}
-                  graph scope (syntax term) end
-              else if Term.is_comb term andalso
-                  (boolean term orelse needed false term) then
-                let
-                  val left = walk (Term.rator term)
-                  val right = walk (Term.rand term)
-                  val source = G.application graph scope
-                    (C.graph_source left,C.graph_source right)
-                  val rebuilt = C.graph_application graph scope
-                    {source=source,left=left,right=right}
-                in if not (xor term) then rebuilt else
-                  let
-                    val (head,args) = boolSyntax.strip_comb term
-                    val holes = List.map (fn _ => Term.genvar Type.bool) args
-                    val theorem = xor_conversion (Term.list_mk_comb
-                      (head,holes))
-                    val result = C.graph_result rebuilt
-                    fun arguments node kept = case G.view graph node of
-                        G.Application (f,x) => arguments f (x::kept)
-                      | _ => kept
-                    val schema = C.checked_graph_schema graph scope
-                      {theorem=theorem,holes=holes,
-                       operands=arguments result [],template_limit=64}
-                    val step = C.graph_schema_leaf graph scope schema
-                  in C.graph_sequence graph scope
-                    {first=rebuilt,second=step} end
-                end
-              else C.graph_identity graph scope (syntax term)
-            val _ = save plan_cache term plan
-          in plan end
-      fun prove goal = SmtSkeletonProve.exact_conclusion goal
-        (SmtWordGraph.prove_discovered_in context graph scope (walk goal))
-    in {key=fn term => G.node_id (C.graph_result (walk term)),prove=prove} end
-  end
-
-  fun semantic_tseitin_law source destination =
-    resolution_profile "tseitin/total" (fn () =>
-    let
-      fun unfold_xor term =
-        let
-          val (head, arguments) = boolSyntax.strip_comb term
-          val {Thy, Name, ...} = Term.dest_thy_const head
-        in
-          if Thy = "HolSmt" andalso Name = "xor" andalso
-              List.length arguments = 2 then
-            SOME (Conv.REWR_CONV HolSmtTheory.xor_def term)
-          else NONE
-        end
-        handle Feedback.HOL_ERR _ => NONE
-      (* This caller has no definition-count admission limit.  The
-         bounded Boolean DAG caller checks its own unchanged cap. *)
-      val graph = SmtBooleanGraph.new
-        {chunk_depth = NONE, stops = [],
-         stop_conversion = fn _ => NONE,
-         leaf = CPC_ProofParser.intern_cpc_term, unfold = unfold_xor}
-      val _ = resolution_profile "tseitin/source-circuit"
-        (#circuit graph) source
-      val _ = resolution_profile "tseitin/target-circuit"
-        (#circuit graph) destination
-      val root = #circuit graph
-        (boolSyntax.mk_imp (source, destination))
-      val definitions = #definitions graph ()
-      val _ = if not (resolution_profile_enabled ()) then () else
-        let val {nodes, leaves} = #counts graph () in
-          resolution_count "tseitin/nodes" nodes;
-          resolution_count "tseitin/leaves" leaves;
-          resolution_count "tseitin/definitions"
-            (List.length definitions)
-        end
-      val law = SmtBooleanGraph.prove_cnf_using
-        (fn stage => fn action =>
-          resolution_profile ("tseitin/" ^ stage) action ())
-        {definitions = definitions,
-         substitutions = #substitutions graph (), root = root}
-      val _ = Term.aconv (Thm.concl law)
-          (boolSyntax.mk_imp (source, destination)) andalso
-          List.null (Thm.hyp law) orelse
-        raise ERR "resolution" "Boolean graph endpoint mismatch"
-    in law end) ()
-
-  (* A successful implication of the full target ends the search. There
-     is no later branch to reuse it, so do not index the premise circuit
-     or its opaque operands for publication in the local attempt cache. *)
-  fun complete_implication target theorem =
-    let
-      val source = Thm.concl theorem
-      val law = semantic_tseitin_law source target
-        handle HolSatLib.SAT_satisfiable _ => raise ERR "resolution"
-          "abstract Boolean implication is not valid"
-      val _ = Library.check_oracle_tags "CPC_ProofReplay" "resolution" law
-      val exact = SmtSkeletonProve.exact_conclusion
-        (boolSyntax.mk_imp (source,target)) law
-    in resolution_profile "tseitin/apply" (Thm.MP exact) theorem end
-
   (* Only the disjunction half is needed, at a fixed Boolean type. *)
   val deny_disjunction =
     let
@@ -13150,2955 +12689,91 @@ local
       (fn (variable, term) => {redex = variable, residue = term})
       (parameters, operands)) split end
 
-  (* A clause gives a contradiction under the complements of its
-     literals. Resolve these refutations by cases on each annotated
-     pivot. The kernel's hypothesis set factors repeated literals,
-     so neither intermediate resolvents nor their order are needed.
-     Only the recorded target and actual premises may close the
-     remaining assumptions. *)
-  fun refute_chain prems signed target =
+  (* Refute exactly the recorded clause occurrences. A disjunction may
+     be one literal in one clause and part of the clause spine in another. *)
+  fun refute_chain prems pivots target target_literals =
     let
-      (* A disjunction used as a pivot must remain a single literal. *)
-      fun stop (pivot, stops) =
-        let val atom = Option.getOpt (satCommonTools.dest_negation pivot,pivot)
-        in if Option.isSome (satCommonTools.dest_disjunction atom)
-           then HOLset.add (stops, atom)
-           else stops end
-      val stops = List.foldl stop Term.empty_tmset signed
-      fun clause_pair term =
-        case satCommonTools.dest_disjunction term of
-          NONE => NONE
-        | pair => if HOLset.member (stops, term) then NONE else pair
-      fun table () = SmtPointerTable.new
+      val literals = SmtPointerTable.new
         {hint = SmtReplayImport.pointer_code 4,
          initial = 1, plateau = 4093}
-      val proofs = table ()
-      val chain = ref ()
-      fun refute theorem =
-        let
-          val term = Thm.concl theorem
-          fun literal () =
-            if Term.aconv term boolSyntax.F then theorem
-            else case satCommonTools.dest_negation term of
+      fun refute_literal theorem =
+        let val term = Thm.concl theorem in
+          if Term.aconv term boolSyntax.F then theorem
+          else case satCommonTools.dest_negation term of
               SOME atom => Thm.MP theorem (Thm.ASSUME atom)
             | NONE => Thm.MP (Thm.ASSUME (boolSyntax.mk_neg term)) theorem
-        in
-          case satCommonTools.dest_disjunction term of
-            NONE => (literal (), Literal)
-          | SOME (left,right) =>
-              if HOLset.member (stops,term) then
-                (literal (), OpaqueDisjunction term)
-              else
-                let
-                  val (l,ls) = branch left
-                  val (r,rs) = branch right
-                in (Thm.DISJ_CASES theorem l r,
-                    SplitDisjunction (term,ls,rs,ref chain)) end
         end
-      and branch term =
-        SmtPointerTable.memo proofs term (fn () => refute (Thm.ASSUME term))
+      fun refute [] theorem = theorem
+        | refute [_] theorem = refute_literal theorem
+        | refute (left :: rest) theorem =
+            let
+              val right = #2 (boolSyntax.dest_disj (Thm.concl theorem))
+              val branch = SmtPointerTable.memo literals left
+                (fn () => refute_literal (Thm.ASSUME left))
+            in Thm.DISJ_CASES theorem branch
+                 (refute rest (Thm.ASSUME right)) end
 
-      (* Mark the view, not the term: two uses of the same disjunction
-         can have different splits. Only a complete check for this chain
-         lets us skip a second walk down a shared branch. *)
-      fun matches Literal = true
-        | matches (OpaqueDisjunction term) = HOLset.member (stops,term)
-        | matches (SplitDisjunction (term,left,right,checked)) =
-            !checked = chain orelse
-            (not (HOLset.member (stops,term)) andalso
-             matches left andalso matches right andalso
-             (checked := chain; true))
-      fun premise_proof (theorem, saved) =
+      fun premise_proof (theorem, saved, view) =
         let
           fun build () =
-            let val entry = refute theorem
-            in saved := SOME entry; #1 entry end
+            let val entry = refute view theorem
+            in saved := SOME (entry, view); entry end
         in case !saved of
-             SOME (proof,view) => if matches view then proof else build ()
+             SOME (proof, old) =>
+               if Portable.pointer_eq (old, view) orelse
+                  ListPair.allEq (fn (l, r) => Library.same_term l r)
+                    (old, view) then proof
+               else build ()
            | NONE => build ()
         end
-      (* Both refutations conclude F. Discharge the positive hypothesis
-         and use the other refutation to prove it by contradiction. *)
+
+      (* The polarity selects which premise supplies the refutation of
+         the original pivot and which supplies the refutation of its negation. *)
       fun resolve atom positive negative =
-        Thm.MP (Thm.DISCH atom positive) (Thm.CCONTR atom negative)
-      fun step (premise, pivot, current) =
+        let
+          val proved = case satCommonTools.dest_negation atom of
+              SOME body => Thm.NOT_INTRO (Thm.DISCH body positive)
+            | NONE => Thm.CCONTR atom positive
+        in Thm.MP (Thm.DISCH atom negative) proved end
+      fun step (premise, {positive, atom} : SmtClause.pivot, current) =
         let val next = premise_proof premise in
-          case satCommonTools.dest_negation pivot of
-            SOME atom => resolve atom current next
-          | NONE => resolve pivot next current
+          if positive then resolve atom current next
+          else resolve atom next current
         end
       val contradiction = ListPair.foldlEq step
-        (premise_proof (List.hd prems)) (List.tl prems, signed)
-      val seen = table ()
-      fun deny term proof result =
-        if not (SmtPointerTable.mark seen term) then result
-        else case clause_pair term of
-          SOME (left, right) =>
+        (premise_proof (List.hd prems)) (List.tl prems, pivots)
+      fun deny_literal term proof result =
+        let val fact = case satCommonTools.dest_negation term of
+            SOME atom => Thm.EQ_MP (Thm.SPEC atom double_negation) proof
+          | NONE => proof
+        in Drule.PROVE_HYP fact result end
+      fun deny [] _ _ result = result
+        | deny [_] term proof result = deny_literal term proof result
+        | deny (_ :: rest) term proof result =
             let
-              val law = deny_disjunction [left, right]
-              val both = Thm.EQ_MP law proof
-            in deny right (Thm.CONJUNCT2 both)
-                 (deny left (Thm.CONJUNCT1 both) result) end
-        | NONE =>
-            let val fact = case satCommonTools.dest_negation term of
-                SOME atom => Thm.EQ_MP
-                  (Thm.SPEC atom double_negation) proof
-              | NONE => proof
-            in Drule.PROVE_HYP fact result end
-      (* A positive unit already has the hypothesis CCONTR discharges.
-         Replacing it by ASSUME of that same hypothesis does no work. *)
-      val result = Thm.CCONTR target
-        (if Option.isSome (clause_pair target) orelse
-            Option.isSome (satCommonTools.dest_negation target) then
-           deny target (Thm.ASSUME (boolSyntax.mk_neg target)) contradiction
-         else contradiction)
-      fun allowed () = List.foldl (fn ((th, _), hyps) =>
+              val (left, right) = boolSyntax.dest_disj term
+              val both = Thm.EQ_MP (deny_disjunction [left, right]) proof
+            in deny rest right (Thm.CONJUNCT2 both)
+                 (deny_literal left (Thm.CONJUNCT1 both) result) end
+      val supported = case target_literals of
+          [] => contradiction
+        | [literal] =>
+            if boolSyntax.is_neg literal then
+              deny_literal literal (Thm.ASSUME (boolSyntax.mk_neg target))
+                contradiction
+            else contradiction
+        | _ => deny target_literals target
+                 (Thm.ASSUME (boolSyntax.mk_neg target)) contradiction
+      val result = Thm.CCONTR target supported
+      fun allowed () = List.foldl (fn ((th, _, _), hyps) =>
         HOLset.union (Thm.hypset th, hyps)) Term.empty_tmset prems
     in
       if HOLset.isEmpty (Thm.hypset result) orelse
          HOLset.isSubset (Thm.hypset result, allowed ()) then result
-      else raise ERR "resolution" "unmatched literal in pivot chain"
-    end
-
-  fun replay_resolution stops prems conclusion args =
-    let
-      (* A proof of T is a neutral resolution premise regardless of which
-         irrelevant assumptions were retained while producing it.  Rebuild
-         it as kernel TRUTH so the general route does not depend on a cache
-         hit to discard those assumptions. *)
-      val prems = List.map (fn theorem =>
-        if Term.aconv (Thm.concl theorem) boolSyntax.T then boolTheory.TRUTH
-        else theorem) prems
-      (* Most CPC literals are pointer-shared.  One-bit word propositions can
-         nevertheless enter through either Boolean extraction or equality
-         with 1w; compare those through checked word normalization. *)
-      fun word_bridge_literal term =
-        let
-          val atom = boolSyntax.dest_neg term
-            handle Feedback.HOL_ERR _ => term
-        in
-          wordsSyntax.is_word_bit atom orelse
-          (case Lib.total boolSyntax.dest_eq atom of
-             SOME (left, right) =>
-               wordsSyntax.is_word_type (Term.type_of left) orelse
-               wordsSyntax.is_word_type (Term.type_of right)
-           | NONE => false)
-        end
-      fun resolution_node_conversion term =
-        SmtFpGraph.convert_word_projection term
-        handle Conv.UNCHANGED =>
-          (Conv.REWR_CONV
-             smtfloatReplayRoundingTheory.word_compare_index term
-           handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED)
-             | Empty => raise Conv.UNCHANGED
-             | Feedback.HOL_ERR _ => raise Conv.UNCHANGED
-      val compact_resolution_cache = ref (NONE : bool option)
-      fun compact_resolution () =
-        case !compact_resolution_cache of SOME answer => answer
-        | NONE =>
-          let
-            val terms = case conclusion of NONE => []
-              | SOME target => target :: List.map Thm.concl prems
-            val answer = not (null terms) andalso
-              List.all (not o word_compatibility_target) terms andalso
-              List.exists (SmtResource.contains (fn term =>
-                wordsSyntax.is_word_type (Term.type_of term))) terms
-            val _ = compact_resolution_cache := SOME answer
-          in answer end
-      val word_graph_cache = ref
-        (NONE : {key : Term.term -> int,prove : Term.term -> Thm.thm} option)
-      fun word_graph () = case !word_graph_cache of SOME graph => graph
-        | NONE => let val graph = new_resolution_word_graph word_bridge_literal
-                      val _ = word_graph_cache := SOME graph
-                  in graph end
-      fun compact_word_consequence destination theorem =
-        let val goal = boolSyntax.mk_imp (Thm.concl theorem,destination)
-            val law = #prove (word_graph ()) goal
-              handle HolSatLib.SAT_satisfiable _ =>
-                raise ERR "resolution"
-                  "abstract Boolean implication is not valid"
-        in Thm.MP law theorem end
-      (* This adapter is only used by the mixed FP/LET/beta engine below.
-         Pure word aliases use retained graph IDs and closed source laws. *)
-      fun normalize_literal term =
-        if compact_resolution () then
-          raise ERR "resolution" "pure word aliases require a retained recipe"
-        else case Redblackmap.peek
-                    (!(resolution_literal_normalizations ()), term) of
-          SOME theorem => theorem
-        | NONE =>
-            let
-              val theorem =
-                (SmtWordGraph.normalize_with_node_conversion
-                   resolution_node_conversion term
-                 handle Conv.UNCHANGED =>
-                   (SmtWordGraph.normalize term
-                    handle Conv.UNCHANGED => Thm.REFL term))
-              val _ = resolution_literal_normalizations () :=
-                Redblackmap.insert
-                  (!(resolution_literal_normalizations ()), term, theorem)
-            in theorem end
-      (* A routing hint for alpha equality. Free names separate clauses
-         that have the same shape, and binder bodies stay opaque. *)
-      val literal_hash = SmtReplayImport.pointer_bucket 6 1000003
-      fun normalized_literal_equal left right =
-        if compact_resolution () then
-          #key (word_graph ()) left = #key (word_graph ()) right
-        else let
-          val left_theorem = normalize_literal left
-          val right_theorem = normalize_literal right
-          val left_residue = boolSyntax.rhs (Thm.concl left_theorem)
-          val right_residue = boolSyntax.rhs (Thm.concl right_theorem)
-        in
-          Portable.pointer_eq (left_residue, right_residue) orelse
-          (literal_hash left_residue = literal_hash right_residue andalso
-           shared_aconv left_residue right_residue)
-        end
-      val literal_equivalences = ref
-        ([] : (Term.term * Term.term * Thm.thm option) list)
-      fun decided_literal_equivalence left right =
-        case List.find (fn (saved_left, saved_right, _) =>
-            Portable.pointer_eq (saved_left, left) andalso
-            Portable.pointer_eq (saved_right, right))
-            (!literal_equivalences) of
-          SOME (_, _, result) => result
-        | NONE =>
-            let
-              val result =
-                SOME (if compact_resolution () then
-                  #prove (word_graph ()) (boolSyntax.mk_eq (left,right))
-                else Drule.EQT_ELIM (wordsLib.WORD_DECIDE
-                  (boolSyntax.mk_eq (left, right))))
-                handle Conv.UNCHANGED => NONE
-                     | Feedback.HOL_ERR _ => NONE
-                     | HolSatLib.SAT_cex _ => NONE
-                     | HolSatLib.SAT_satisfiable _ => NONE
-              val _ = literal_equivalences :=
-                (left, right, result) :: !literal_equivalences
-            in result end
-      fun strip_literal_negation term =
-        case Lib.total boolSyntax.dest_neg term of
-          SOME atom => (true, atom)
-        | NONE => (false, term)
-      fun one_bit_equality atom =
-        let
-          val (left, right) = boolSyntax.dest_eq atom
-          val (word, literal) =
-            if wordsSyntax.is_word_literal right then (left, right)
-            else (right, left)
-          val _ = Arbnum.compare
-              (wordsSyntax.dest_word_literal literal, Arbnum.one) = EQUAL orelse
-            raise ERR "resolution" "not equality with 1w"
-          val _ = Arbnum.compare
-              (fcpSyntax.dest_numeric_type
-                 (wordsSyntax.dest_word_type (Term.type_of word)),
-               Arbnum.one) = EQUAL orelse
-            raise ERR "resolution" "not a one-bit word"
-        in word end
-      fun bridge_shape left right =
-        let
-          val (left_negated, left_atom) = strip_literal_negation left
-          val (right_negated, right_atom) = strip_literal_negation right
-          val _ = left_negated = right_negated orelse
-            raise ERR "resolution" "different literal polarities"
-          val (bit_atom, equality_atom) =
-            if wordsSyntax.is_word_bit left_atom then
-              (left_atom, right_atom)
-            else (right_atom, left_atom)
-          val (index, bit_word) = wordsSyntax.dest_word_bit bit_atom
-          val _ = Arbnum.compare
-              (numSyntax.dest_numeral index, Arbnum.zero) = EQUAL orelse
-            raise ERR "resolution" "not bit zero"
-          val equality_word = one_bit_equality equality_atom
-        in shared_aconv bit_word equality_word end
-        handle Feedback.HOL_ERR _ => false
-      fun literal_equivalence left right =
-        let
-          val (left_negated, _) = strip_literal_negation left
-          val (right_negated, _) = strip_literal_negation right
-        in
-          if left_negated <> right_negated orelse
-             not (word_bridge_literal left andalso
-                  word_bridge_literal right) then NONE
-          else if normalized_literal_equal left right then
-            if compact_resolution () then
-              decided_literal_equivalence left right
-            else let
-              val left_conversion = normalize_literal left
-              val right_conversion = normalize_literal right
-            in SOME (Thm.TRANS left_conversion
-              (Thm.SYM right_conversion)) end
-          else if bridge_shape left right then
-            decided_literal_equivalence left right
-          else NONE
-        end
-      fun structural_literal_equal left right =
-        Portable.pointer_eq (left, right) orelse
-        (literal_hash left = literal_hash right andalso
-         shared_aconv left right)
-      fun literal_equal_in_bucket left right =
-        Portable.pointer_eq (left, right) orelse shared_aconv left right
-      fun literal_equal left right =
-        structural_literal_equal left right orelse
-        Option.isSome (literal_equivalence left right)
-      fun convert_literal theorem target =
-        let val source = Thm.concl theorem in
-          if Term.aconv source target then theorem
-          else
-            (case literal_equivalence source target of
-               SOME equivalence => Thm.EQ_MP equivalence theorem
-             | NONE => raise ERR "resolution"
-                 "incompatible canonical CPC literals")
-        end
-      fun strip_clause_until stop term =
-        if stop term then [term]
-        else
-          (let val (left, right) = boolSyntax.dest_disj term in
-             left :: strip_clause_until stop right
-           end)
-          handle Feedback.HOL_ERR _ => [term]
-      fun strip_clause term = strip_clause_until (fn _ => false) term
-      fun remove_first_using _ _ [] = NONE
-        | remove_first_using equal literal (candidate :: rest) =
-            if equal literal candidate then SOME rest
-            else Option.map (fn rest' => candidate :: rest')
-              (remove_first_using equal literal rest)
-      fun remove_first literal literals =
-        case remove_first_using structural_literal_equal literal literals of
-          SOME rest => SOME rest
-        | NONE => remove_first_using literal_equal literal literals
-      fun complement literal =
-        boolSyntax.dest_neg literal
-        handle Feedback.HOL_ERR _ => boolSyntax.mk_neg literal
-      val recent_semantic_aliases = ref ([] : Term.term list)
-      val empty_stops = Redblackmap.mkDict Int.compare
-      fun stop_bucket stops hash =
-        Option.getOpt (Redblackmap.peek (stops, hash), [])
-      (* Keep occurrence order inside each bucket for pivot retirement. *)
-      fun index_stops stops = List.foldr (fn (stop, index) =>
-        let val hash = literal_hash stop in
-          Redblackmap.insert (index, hash, stop :: stop_bucket index hash)
-        end) empty_stops stops
-      fun resolve_pair_with_stops require_both use_structural_equality
-          is_stop first_pivot first second =
-        let
-          val second_pivot = complement first_pivot
-          val equal = if use_structural_equality then
-            structural_literal_equal else literal_equal
-          fun strip_resolution_clause required term =
-            let
-              val required_hash = literal_hash required
-              fun required_match candidate =
-                Portable.pointer_eq (candidate, required) orelse
-                (literal_hash candidate = required_hash andalso
-                 shared_aconv candidate required)
-              fun strip pending accumulated =
-                case pending of
-                  [] => List.rev accumulated
-                | current :: rest =>
-                    if required_match current orelse is_stop current then
-                      strip rest (current :: accumulated)
-                    else
-                      case Lib.total boolSyntax.dest_disj current of
-                        SOME (left, right) =>
-                          strip (left :: right :: rest) accumulated
-                      | NONE => strip rest (current :: accumulated)
-            in strip [term] [] end
-          val first_lits = strip_resolution_clause
-            first_pivot (Thm.concl first)
-          val second_lits = strip_resolution_clause
-            second_pivot (Thm.concl second)
-          val first_removed =
-            remove_first_using equal first_pivot first_lits
-          val second_removed =
-            remove_first_using equal second_pivot second_lits
-          val first_rest = case first_removed of
-              SOME rest => List.filter
-                (fn literal =>
-                  not (equal first_pivot literal))
-                rest
-            | NONE => first_lits
-          val second_rest = case second_removed of
-              SOME rest => List.filter
-                (fn literal =>
-                  not (equal second_pivot literal))
-                rest
-            | NONE => second_lits
-          fun unique literals =
-            if use_structural_equality then
-              let
-                val buckets = ref (Redblackmap.mkDict Int.compare)
-                fun keep (literal, kept) =
-                  let
-                    val hash = literal_hash literal
-                    val bucket =
-                      case Redblackmap.peek (!buckets, hash) of
-                        SOME saved => saved
-                      | NONE => []
-                  in
-                    if List.exists (literal_equal_in_bucket literal)
-                        bucket then
-                      kept
-                    else
-                      (buckets := Redblackmap.insert
-                        (!buckets, hash, literal :: bucket);
-                       literal :: kept)
-                  end
-              in List.rev (List.foldl keep [] literals) end
-            else
-              List.rev (List.foldl
-                (fn (literal, kept) =>
-                  if List.exists (literal_equal literal) kept then
-                    kept
-                  else literal :: kept)
-                [] literals)
-          val first_tail = mk_disj_terms first_rest
-          val second_tail = mk_disj_terms second_rest
-          val result_literals = unique (first_rest @ second_rest)
-          val result = mk_disj_terms result_literals
-          val semantic_aliases = List.filter
-            (fn literal => literal_equal first_pivot literal andalso
-              not (structural_literal_equal first_pivot literal))
-            (first_lits @ second_lits)
-          val _ = recent_semantic_aliases := semantic_aliases
-          fun prove_member literal target =
-            if equal literal target then
-              convert_literal (Thm.ASSUME literal) target
-            else
-              let val (left, right) = boolSyntax.dest_disj target in
-                if equal literal left then
-                  Thm.DISJ1 (convert_literal (Thm.ASSUME literal) left) right
-                else Thm.DISJ2 left (prove_member literal right)
-              end
-          fun reorder_clause theorem pivot tail =
-            let
-              fun branch theorem =
-                if equal (Thm.concl theorem) pivot then
-                  Thm.DISJ1 (convert_literal theorem pivot) tail
-                else
-                  (Thm.DISJ2 pivot
-                     (prove_member (Thm.concl theorem) tail)
-                   handle Feedback.HOL_ERR _ =>
-                     let
-                       val (left, right) =
-                         boolSyntax.dest_disj (Thm.concl theorem)
-                     in
-                       Thm.DISJ_CASES theorem (branch (Thm.ASSUME left))
-                         (branch (Thm.ASSUME right))
-                     end)
-            in branch theorem end
-          fun inject_clause theorem target =
-            let
-              fun branch theorem =
-                (prove_member (Thm.concl theorem) target
-                 handle Feedback.HOL_ERR _ =>
-                   let
-                     val (left, right) =
-                       boolSyntax.dest_disj (Thm.concl theorem)
-                   in
-                     Thm.DISJ_CASES theorem (branch (Thm.ASSUME left))
-                       (branch (Thm.ASSUME right))
-                   end)
-            in branch theorem end
-          fun first_normal () = reorder_clause first first_pivot first_tail
-            handle Feedback.HOL_ERR _ => raise ERR "resolution"
-              "could not normalize the first resolution clause"
-          fun second_normal () = reorder_clause second second_pivot second_tail
-            handle Feedback.HOL_ERR _ => raise ERR "resolution"
-              "could not normalize the second resolution clause"
-          val from_false = fn contradiction => Thm.MP
-            (Thm.SPEC result boolTheory.FALSITY) contradiction
-          fun inject_or_false theorem =
-            if Term.aconv (Thm.concl theorem) boolSyntax.F then from_false theorem
-            else inject_clause theorem result
-          val first_case = Thm.ASSUME first_pivot
-          val second_case = Thm.ASSUME second_pivot
-          val contradiction =
-            (boolSyntax.dest_neg first_pivot;
-             Thm.MP first_case second_case)
-            handle Feedback.HOL_ERR _ => Thm.MP second_case first_case
-          val second_false_branch = from_false contradiction
-          val second_tail_branch = inject_or_false (Thm.ASSUME second_tail)
-          fun resolve_pivot () = Thm.DISJ_CASES (second_normal ()) second_false_branch
-            second_tail_branch
-            handle Feedback.HOL_ERR _ => raise ERR "resolution"
-              ("could not discharge the second resolution clause; false branch=" ^
-               Library.term_to_string (Thm.concl second_false_branch) ^
-               "; tail branch=" ^
-               Library.term_to_string (Thm.concl second_tail_branch))
-          fun resolve_rest () = inject_or_false (Thm.ASSUME first_tail)
-        in
-          case (first_removed, second_removed) of
-            (SOME _, SOME _) =>
-              (let
-                 val first_normalized = first_normal ()
-                 val pivot_result = resolve_pivot ()
-                 val rest_result = resolve_rest ()
-               in
-                 Thm.DISJ_CASES first_normalized pivot_result rest_result
-               end
-               handle Feedback.HOL_ERR _ => raise ERR "resolution"
-                 "could not discharge the first resolution clause")
-          (* cvc5 permits a missing pivot as a weakening: retain that
-             uneliminated premise and inject it into the result clause. *)
-          | (NONE, _) =>
-              if require_both then
-                raise ERR "resolution" "first pivot is absent"
-              else inject_clause first result
-          | (_, NONE) =>
-              if require_both then
-                raise ERR "resolution" "second pivot is absent"
-              else inject_clause second result
-        end
-        handle Feedback.HOL_ERR holerr =>
-          raise ERR "resolution"
-            ("kernel resolution failed on pivot " ^
-             Library.term_to_string first_pivot ^ ": " ^
-             Feedback.message_of holerr)
-      fun pointer_stop left right = Portable.pointer_eq (left, right)
-      fun matching_stop stop_match index term =
-        Redblackmap.numItems index > 0 andalso
-        List.exists (stop_match term) (stop_bucket index (literal_hash term))
-      val resolve_pair = resolve_pair_with_stops false false (fn _ => false)
-      val resolve_pair_strict = resolve_pair_with_stops true true
-      fun replay_chain target polarities pivots =
-        let
-          val expected = List.length prems - 1
-          val _ = List.length polarities = expected andalso
-                  List.length pivots = expected orelse
-            raise ERR "resolution" "resolution-chain annotation arity mismatch"
-          fun signed_pivot polarity pivot =
-            if Term.aconv polarity boolSyntax.T then pivot
-            else if Term.aconv polarity boolSyntax.F then complement pivot
-            else raise ERR "resolution" "resolution-chain polarity is not Boolean"
-          fun prove_member literal target =
-            if literal_equal literal target then
-              convert_literal (Thm.ASSUME literal) target
-            else
-              let val (left, right) = boolSyntax.dest_disj target in
-                if literal_equal literal left then
-                  Thm.DISJ1 (convert_literal (Thm.ASSUME literal) left) right
-                else Thm.DISJ2 left (prove_member literal right)
-              end
-          fun factor theorem =
-            let
-              fun seen literal literals =
-                List.exists (literal_equal literal) literals
-              fun unique literals =
-                List.rev (List.foldl (fn (literal, kept) =>
-                  if seen literal kept then kept else literal :: kept) [] literals)
-              val factored = mk_disj_terms (unique
-                (strip_clause (Thm.concl theorem)))
-            in
-              if Term.aconv (Thm.concl theorem) factored then theorem
-              else
-                let
-                  fun branch theorem =
-                    case (SOME (boolSyntax.dest_disj (Thm.concl theorem))
-                          handle Feedback.HOL_ERR _ => NONE) of
-                      SOME (left, right) =>
-                        Thm.DISJ_CASES theorem (branch (Thm.ASSUME left))
-                          (branch (Thm.ASSUME right))
-                    | NONE => prove_member (Thm.concl theorem) factored
-                in branch theorem end
-            end
-          val chain_stops = strip_clause target @ pivots @
-            List.map complement pivots
-          val hash_modulus = 1000003
-          fun hash_string string =
-            CharVector.foldl
-              (fn (character, hash) =>
-                (hash * 33 + Char.ord character) mod hash_modulus)
-              17 string
-          fun stop_hash 0 term =
-                if Term.is_var term then 3
-                else if Term.is_const term then
-                  let val {Thy, Name, ...} = Term.dest_thy_const term
-                  in (hash_string Thy + 37 * hash_string Name) mod
-                    hash_modulus
-                  end
-                else if Term.is_comb term then 5 else 7
-            | stop_hash depth term =
-                if Term.is_comb term then
-                  let val (operator, operand) = Term.dest_comb term
-                  in (19 * stop_hash (depth - 1) operator +
-                      41 * stop_hash (depth - 1) operand) mod hash_modulus
-                  end
-                else if Term.is_abs term then
-                  (43 * stop_hash (depth - 1)
-                    (#2 (Term.dest_abs term))) mod hash_modulus
-                else stop_hash 0 term
-          (* Only a disjunction needs to be kept opaque by a chain stop. *)
-          val hashed_stops = index_stops
-            (List.filter boolSyntax.is_disj chain_stops)
-          val dest_disj = Lib.total boolSyntax.dest_disj
-          val stops_here = matching_stop literal_equal_in_bucket hashed_stops
-          val resolve_pair_at_chain_stops = resolve_pair_with_stops
-            false false (matching_stop pointer_stop hashed_stops)
-          val clause_pair =
-            if Redblackmap.numItems hashed_stops = 0 then dest_disj
-            else fn term =>
-              case dest_disj term of
-                NONE => NONE
-              | pair => if stops_here term then NONE else pair
-          fun reorder_by_weakening theorem =
-            let
-              val exact_modulus = 1000000007
-              fun exact_hash root =
-                let
-                  type environment = Term.term list
-                  val memo = ref
-                    ([] : (Term.term * environment * int) list)
-                  fun same_environment [] [] = true
-                    | same_environment (left :: rest)
-                        (right :: saved_rest) =
-                        Portable.pointer_eq (left, right) andalso
-                        same_environment rest saved_rest
-                    | same_environment _ _ = false
-                  fun bound_index variable environment =
-                    let
-                      fun seek _ [] = NONE
-                        | seek index (bound :: rest) =
-                            if Term.compare (variable, bound) = EQUAL then
-                              SOME index
-                            else seek (index + 1) rest
-                    in seek 0 environment end
-                  fun hash environment term =
-                    case List.find (fn (saved, saved_environment, _) =>
-                        Portable.pointer_eq (saved, term) andalso
-                        same_environment environment saved_environment)
-                        (!memo) of
-                      SOME (_, _, value) => value
-                    | NONE =>
-                        let
-                          val value =
-                            if Term.is_comb term then
-                              (97 * hash environment (Term.rator term) +
-                               193 * hash environment (Term.rand term) + 11)
-                              mod exact_modulus
-                            else if Term.is_abs term then
-                              (389 * hash (Term.bvar term :: environment)
-                                (Term.body term) + 17) mod exact_modulus
-                            else if Term.is_const term then
-                              let
-                                val {Thy, Name, ...} =
-                                  Term.dest_thy_const term
-                              in (hash_string Thy * 769 +
-                                  hash_string Name * 1543 + 23) mod
-                                exact_modulus
-                              end
-                            else if Term.is_var term then
-                              (case bound_index term environment of
-                                 SOME index =>
-                                   (index * 3079 + 31) mod exact_modulus
-                               | NONE =>
-                                   let val (name, _) = Term.dest_var term in
-                                     (hash_string name * 6151 + 29) mod
-                                       exact_modulus
-                                   end)
-                            else 37
-                          val _ = memo :=
-                            (term, environment, value) :: !memo
-                        in value end
-                in hash [] root end
-              fun dag_equality left_root right_root =
-                let
-                  val memo = ref
-                    ([] : (Term.term * Term.term * Thm.thm) list)
-                  fun prove left right =
-                    if Portable.pointer_eq (left, right) then Thm.REFL left
-                    else
-                      case List.find (fn (saved_left, saved_right, _) =>
-                          Portable.pointer_eq (saved_left, left) andalso
-                          Portable.pointer_eq (saved_right, right)) (!memo) of
-                        SOME (_, _, theorem) => theorem
-                      | NONE =>
-                          let
-                            val theorem =
-                              if Term.is_comb left andalso
-                                 Term.is_comb right then
-                                Thm.MK_COMB
-                                  (prove (Term.rator left) (Term.rator right),
-                                   prove (Term.rand left) (Term.rand right))
-                              else if Term.is_abs left andalso
-                                      Term.is_abs right then
-                                let
-                                  val variable = Term.genvar
-                                    (Term.type_of (Term.bvar left))
-                                  val left_beta = Thm.BETA_CONV
-                                    (Term.mk_comb (left, variable))
-                                  val right_beta = Thm.BETA_CONV
-                                    (Term.mk_comb (right, variable))
-                                  val middle = prove
-                                    (boolSyntax.rhs (Thm.concl left_beta))
-                                    (boolSyntax.rhs (Thm.concl right_beta))
-                                  val pointwise = Thm.TRANS left_beta
-                                    (Thm.TRANS middle (Thm.SYM right_beta))
-                                in Drule.EXT (Thm.GEN variable pointwise) end
-                              else if Term.is_const left andalso
-                                      Term.is_const right andalso
-                                      Term.same_const left right then
-                                Thm.ALPHA left right
-                              else if Term.is_var left andalso
-                                      Term.is_var right andalso
-                                      Term.compare (left, right) = EQUAL then
-                                Thm.ALPHA left right
-                              else raise ERR "resolution"
-                                "hashed literals differ structurally"
-                            val _ = memo :=
-                              (left, right, theorem) :: !memo
-                          in theorem end
-                in prove left_root right_root end
-              datatype clause_path =
-                  ClauseLeft of Term.term
-                | ClauseRight of Term.term
-              val target_paths = ref
-                ([] : (int * int * Term.term * clause_path list) list)
-              val target_seen = ref ([] : Term.term list)
-              fun collect term path =
-                if List.exists (fn saved =>
-                     Portable.pointer_eq (saved, term)) (!target_seen) then ()
-                else
-                  (target_seen := term :: !target_seen;
-                   case clause_pair term of
-                     SOME (left, right) =>
-                       (collect left (ClauseLeft right :: path);
-                        collect right (ClauseRight left :: path))
-                   | NONE => target_paths :=
-                       (stop_hash 12 term, exact_hash term, term, path) ::
-                       !target_paths)
-              val _ = collect target []
-              fun lift_path theorem path =
-                let
-                  fun lift (step, result) =
-                    case step of
-                      ClauseLeft right => Thm.DISJ1 result right
-                    | ClauseRight left => Thm.DISJ2 left result
-                in List.foldl lift theorem path end
-              fun conjunction_consequence source_theorem destination =
-                let
-                  val leaves = ref ([] : (int * Term.term * Thm.thm) list)
-                  val seen = ref ([] : Term.term list)
-                  fun collect_conj theorem =
-                    let val term = Thm.concl theorem in
-                      if List.exists (fn saved =>
-                           Portable.pointer_eq (saved, term)) (!seen) then ()
-                      else
-                        (seen := term :: !seen;
-                         case Lib.total boolSyntax.dest_conj term of
-                           SOME _ =>
-                             (collect_conj (Thm.CONJUNCT1 theorem);
-                              collect_conj (Thm.CONJUNCT2 theorem))
-                         | NONE => leaves :=
-                             (exact_hash term, term, theorem) :: !leaves)
-                    end
-                  val _ = collect_conj source_theorem
-                  val derived = ref ([] : (Term.term * Thm.thm) list)
-                  fun derive term =
-                    case List.find (fn (saved, _) =>
-                        Portable.pointer_eq (saved, term)) (!derived) of
-                      SOME (_, theorem) => theorem
-                    | NONE =>
-                        let
-                          val theorem =
-                            case Lib.total boolSyntax.dest_conj term of
-                              SOME (left, right) =>
-                                Thm.CONJ (derive left) (derive right)
-                            | NONE =>
-                                let
-                                  val hash = exact_hash term
-                                  fun find [] = raise ERR "resolution"
-                                        "conjunction has no target leaf"
-                                    | find ((saved_hash, saved, theorem) ::
-                                        rest) =
-                                        if hash <> saved_hash then find rest
-                                        else
-                                          (Thm.EQ_MP
-                                            (dag_equality saved term) theorem
-                                           handle Feedback.HOL_ERR _ =>
-                                             find rest)
-                                in find (!leaves) end
-                          val _ = derived := (term, theorem) :: !derived
-                        in theorem end
-                in derive destination end
-              fun introduce theorem =
-                let
-                  val literal = Thm.concl theorem
-                  val hash = stop_hash 12 literal
-                  val deep_hash = exact_hash literal
-                  fun match [] =
-                        raise ERR "resolution"
-                          "chain result contains literal outside declared target"
-                    | match ((saved_hash, saved_deep_hash, saved, path) ::
-                        rest) =
-                        if hash <> saved_hash orelse
-                           deep_hash <> saved_deep_hash then match rest
-                        else
-                          (let
-                             val anchored =
-                               if boolSyntax.is_conj literal andalso
-                                  boolSyntax.is_conj saved then
-                                 conjunction_consequence theorem saved
-                               else Thm.EQ_MP
-                                 (dag_equality literal saved) theorem
-                           in (anchored, path) end
-                           handle Feedback.HOL_ERR _ => match rest)
-                  val (theorem, path) = match (!target_paths)
-                in lift_path theorem path end
-              fun introduce_conjunction theorem =
-                let
-                  fun search [] = raise ERR "resolution"
-                        "conjunction has no target consequence"
-                    | search ((_, _, saved, path) :: rest) =
-                        if not (boolSyntax.is_conj saved) then search rest
-                        else
-                          (lift_path
-                            (conjunction_consequence theorem saved) path
-                           handle Feedback.HOL_ERR _ => search rest)
-                in search (!target_paths) end
-              val failed_weakening = ref ([] : Term.term list)
-              fun weaken theorem =
-                let
-                  val source = Thm.concl theorem
-                  val _ = List.exists (fn failed =>
-                      Portable.pointer_eq (failed, source))
-                      (!failed_weakening) andalso
-                    raise ERR "resolution"
-                      "clause literal has no target consequence"
-                  val result =
-                    (introduce theorem
-                     handle Feedback.HOL_ERR _ =>
-                       case Lib.total boolSyntax.dest_conj source of
-                         SOME _ =>
-                           (introduce_conjunction theorem
-                            handle Feedback.HOL_ERR _ =>
-                              let
-                                val left = Thm.CONJUNCT1 theorem
-                                val right = Thm.CONJUNCT2 theorem
-                              in
-                                weaken left
-                                handle Feedback.HOL_ERR _ => weaken right
-                              end)
-                       | NONE => raise ERR "resolution"
-                           "atomic clause literal has no target consequence")
-                    handle Feedback.HOL_ERR holerr =>
-                      (failed_weakening := source :: !failed_weakening;
-                       raise Feedback.HOL_ERR holerr)
-                in result end
-              fun branch theorem =
-                case clause_pair (Thm.concl theorem) of
-                  SOME (left, right) =>
-                    Thm.DISJ_CASES theorem (branch (Thm.ASSUME left))
-                      (branch (Thm.ASSUME right))
-                | NONE => weaken theorem
-            in branch theorem end
-          (* A permutation or weakening is a chain with no pivots. *)
-          fun reorder_to_target theorem =
-            refute_chain [(theorem, ref NONE)] [] target
-            handle Feedback.HOL_ERR _ => reorder_by_weakening theorem
-          fun contextual_target theorem =
-            Tactical.TAC_PROOF ((Thm.hyp theorem, target),
-              bossLib.FULL_SIMP_TAC boolSimps.bool_ss [theorem])
-          fun schematic_reorder theorem =
-            let
-              val modulus = 1000003
-              fun string_hash string =
-                CharVector.foldl
-                  (fn (character, hash) =>
-                    (hash * 33 + Char.ord character) mod modulus)
-                  17 string
-              fun shallow_hash 0 term =
-                    if Term.is_var term then 3
-                    else if Term.is_const term then
-                      let val {Thy, Name, ...} = Term.dest_thy_const term
-                      in (string_hash Thy + 37 * string_hash Name) mod modulus
-                      end
-                    else if Term.is_comb term then 5 else 7
-                | shallow_hash depth term =
-                    if Term.is_comb term then
-                      let val (operator, operand) = Term.dest_comb term
-                      in (19 * shallow_hash (depth - 1) operator +
-                          41 * shallow_hash (depth - 1) operand) mod modulus
-                      end
-                    else if Term.is_abs term then
-                      (43 * shallow_hash (depth - 1)
-                        (#2 (Term.dest_abs term))) mod modulus
-                    else shallow_hash 0 term
-              val atoms = ref
-                ([] : (int * Term.term * Term.term) list)
-              val substitutions = ref
-                ([] : {redex : Term.term, residue : Term.term} list)
-              fun atom term =
-                let val hash = shallow_hash 8 term in
-                case List.find (fn (saved_hash, saved, _) =>
-                    hash = saved_hash andalso
-                    (Portable.pointer_eq (saved, term) orelse
-                     shared_aconv saved term)) (!atoms) of
-                  SOME (_, _, variable) => variable
-                | NONE =>
-                    let
-                      val variable = Term.genvar Type.bool
-                      val _ = atoms := (hash, term, variable) :: !atoms
-                      val _ = substitutions :=
-                        {redex = variable, residue = term} :: !substitutions
-                    in variable end
-                end
-              fun abstract clause =
-                case clause_pair clause of
-                  SOME (left, right) => boolSyntax.mk_disj
-                    (abstract left, abstract right)
-                | NONE => atom clause
-              val source_schema = abstract (Thm.concl theorem)
-              val target_schema = abstract target
-              datatype schema_path =
-                  SchemaLeft of Term.term
-                | SchemaRight of Term.term
-              val target_paths = ref
-                ([] : (Term.term * schema_path list) list)
-              val target_seen = ref ([] : Term.term list)
-              fun collect_paths term path =
-                if List.exists (fn saved =>
-                     Portable.pointer_eq (saved, term)) (!target_seen) then ()
-                else
-                  (target_seen := term :: !target_seen;
-                   if Term.is_var term then
-                     target_paths := (term, path) :: !target_paths
-                   else
-                     let val (left, right) = boolSyntax.dest_disj term in
-                       collect_paths left (SchemaLeft right :: path);
-                       collect_paths right (SchemaRight left :: path)
-                     end)
-              val _ = collect_paths target_schema []
-              fun schema_member theorem _ =
-                let
-                  val literal = Thm.concl theorem
-                  val path =
-                    case List.find (fn (saved, _) =>
-                        Portable.pointer_eq (saved, literal))
-                        (!target_paths) of
-                      SOME (_, path) => path
-                    | NONE => raise ERR "resolution"
-                        "schema literal absent"
-                  fun lift (step, result) =
-                    case step of
-                      SchemaLeft right => Thm.DISJ1 result right
-                    | SchemaRight left => Thm.DISJ2 left result
-                in List.foldl lift theorem path end
-              val circuit_memo = ref
-                ([] : (Term.term * Term.term) list)
-              val circuit_substitutions = ref
-                ([] : {redex : Term.term, residue : Term.term} list)
-              val circuit_definitions = ref
-                ([] : (Term.term * Term.term) list)
-              fun circuit term =
-                if Term.is_var term then term
-                else
-                  case List.find (fn (saved, _) =>
-                      Portable.pointer_eq (saved, term)) (!circuit_memo) of
-                    SOME (_, variable) => variable
-                  | NONE =>
-                      let
-                        val (left, right) = boolSyntax.dest_disj term
-                        val skeleton = boolSyntax.mk_disj
-                          (circuit left, circuit right)
-                        val variable = Term.genvar Type.bool
-                        val definition = boolSyntax.mk_eq
-                          (variable, skeleton)
-                        val _ = circuit_memo :=
-                          (term, variable) :: !circuit_memo
-                        val _ = circuit_substitutions :=
-                          {redex = variable, residue = term} ::
-                          !circuit_substitutions
-                        val _ = circuit_definitions :=
-                          (term, definition) :: !circuit_definitions
-                      in variable end
-              val _ = circuit source_schema
-              val _ = circuit target_schema
-              val schema_memo = ref
-                ([] : (Term.term * Thm.thm) list)
-              fun schema_lemma source =
-                case List.find (fn (saved, _) =>
-                    Portable.pointer_eq (saved, source)) (!schema_memo) of
-                  SOME (_, saved_theorem) => saved_theorem
-                | NONE =>
-                    let
-                      val result =
-                        if Term.is_var source then
-                          Thm.DISCH source
-                            (schema_member (Thm.ASSUME source) target_schema)
-                        else
-                          let
-                            val (left, right) = boolSyntax.dest_disj source
-                            val left_result = Thm.MP (schema_lemma left)
-                              (Thm.ASSUME left)
-                            val right_result = Thm.MP (schema_lemma right)
-                              (Thm.ASSUME right)
-                          in Thm.DISCH source
-                            (Thm.DISJ_CASES (Thm.ASSUME source)
-                              left_result right_result)
-                          end
-                      val _ = schema_memo :=
-                        (source, result) :: !schema_memo
-                    in result end
-              val law = schema_lemma source_schema
-              val instantiated = observed_inst (!substitutions) law
-            in Thm.MP instantiated theorem end
-          fun semantic_taut_reorder theorem =
-            if compact_resolution () then
-              compact_word_consequence target theorem
-            else let
-              fun is_xor term =
-                let
-                  val (head, arguments) = boolSyntax.strip_comb term
-                  val {Thy, Name, ...} = Term.dest_thy_const head
-                in Thy = "HolSmt" andalso Name = "xor" andalso
-                   List.length arguments = 2 end
-                handle Feedback.HOL_ERR _ => false
-              val one_bit_laws = ref
-                ([] : (Type.hol_type * bool * Term.term * Thm.thm) list)
-              fun one_bit_conversion atom =
-                let
-                  val word = one_bit_equality atom
-                  val (left, _) = boolSyntax.dest_eq atom
-                  val left_word = shared_aconv left word
-                  val word_type = Term.type_of word
-                  fun same (saved_type, saved_left, _, _) =
-                    Type.compare (saved_type, word_type) = EQUAL andalso
-                    saved_left = left_word
-                in
-                  case List.find same (!one_bit_laws) of
-                    SOME (_, _, saved_word, law) =>
-                      observed_inst [{redex = saved_word, residue = word}] law
-                  | NONE =>
-                      let
-                        val bit = wordsSyntax.mk_word_bit
-                          (numSyntax.zero_tm, word)
-                        val law = Drule.EQT_ELIM (wordsLib.WORD_DECIDE
-                          (boolSyntax.mk_eq (atom, bit)))
-                        val _ = one_bit_laws :=
-                          (word_type, left_word, word, law) :: !one_bit_laws
-                      in law end
-                end
-              val conversion_memo = ref
-                ([] : (Term.term * Thm.thm) list)
-              fun expand term =
-                case List.find (fn (saved, _) =>
-                    Portable.pointer_eq (saved, term)) (!conversion_memo) of
-                  SOME (_, theorem) => theorem
-                | NONE =>
-                    let
-                      val congruence =
-                        if Term.is_comb term then
-                          let
-                            val (operator, operand) = Term.dest_comb term
-                          in Thm.MK_COMB (expand operator, expand operand) end
-                        else Thm.REFL term
-                      val residue = boolSyntax.rhs (Thm.concl congruence)
-                      val local_conversion =
-                        if is_xor residue then
-                          Conv.REWR_CONV HolSmtTheory.xor_def residue
-                        else
-                          (one_bit_conversion residue
-                           handle Feedback.HOL_ERR _ =>
-                             if word_bridge_literal residue then
-                               normalize_literal residue
-                             else Thm.REFL residue
-                                | Conv.UNCHANGED =>
-                                    if word_bridge_literal residue then
-                                      normalize_literal residue
-                                    else Thm.REFL residue)
-                      val result = Thm.TRANS congruence local_conversion
-                      val _ = conversion_memo :=
-                        (term, result) :: !conversion_memo
-                    in result end
-              val source = Thm.concl theorem
-              val source_conversion = expand source
-              val target_conversion = expand target
-              val source_expanded = boolSyntax.rhs
-                (Thm.concl source_conversion)
-              val target_expanded = boolSyntax.rhs
-                (Thm.concl target_conversion)
-              val abstraction_memo = ref
-                ([] : (Term.term * Term.term) list)
-              val leaves = ref ([] : (Term.term * Term.term) list)
-              val substitutions = ref
-                ([] : {redex : Term.term, residue : Term.term} list)
-              fun bool_structure term =
-                boolSyntax.is_neg term orelse boolSyntax.is_conj term orelse
-                boolSyntax.is_disj term orelse boolSyntax.is_imp term orelse
-                (boolSyntax.is_eq term andalso
-                 Term.type_of (#1 (boolSyntax.dest_eq term)) = Type.bool) orelse
-                (boolSyntax.is_cond term andalso
-                 Term.type_of (#2 (boolSyntax.dest_cond term)) = Type.bool)
-              fun leaf term =
-                let
-                  val canonical = CPC_ProofParser.intern_cpc_term term
-                in
-                  case List.find (fn (saved, _) =>
-                      Portable.pointer_eq (saved, canonical)) (!leaves) of
-                    SOME (_, result) => result
-                  | NONE =>
-                      let
-                        val result = Term.genvar Type.bool
-                        val _ = leaves := (canonical, result) :: !leaves
-                        val _ = substitutions :=
-                          {redex = result, residue = canonical} ::
-                          !substitutions
-                      in result end
-                end
-              fun abstract term =
-                case List.find (fn (saved, _) =>
-                    Portable.pointer_eq (saved, term)) (!abstraction_memo) of
-                  SOME (_, result) => result
-                | NONE =>
-                    let
-                      val result =
-                        if Term.aconv term boolSyntax.T orelse
-                           Term.aconv term boolSyntax.F then term
-                        else if Term.type_of term = Type.bool andalso
-                           not (bool_structure term) then leaf term
-                        else if Term.is_comb term then
-                          let val (operator, operand) = Term.dest_comb term
-                          in Term.mk_comb
-                            (abstract operator, abstract operand) end
-                        else term
-                      val _ = abstraction_memo :=
-                        (term, result) :: !abstraction_memo
-                    in result end
-              val template = boolSyntax.mk_imp
-                (abstract source_expanded, abstract target_expanded)
-              val leaf_count = List.length (!leaves)
-              val _ = leaf_count <= 25 orelse raise ERR "resolution"
-                "direct Boolean SAT alignment has too many leaves"
-              val proposition = Term.genvar Type.bool
-              val semantic_rules = List.map tautLib.TAUT_PROVE
-                [boolSyntax.mk_eq
-                   (boolSyntax.mk_eq (proposition, proposition),
-                    boolSyntax.T),
-                 boolSyntax.mk_eq
-                   (boolSyntax.mk_conj (proposition, proposition),
-                    proposition),
-                 boolSyntax.mk_eq
-                   (boolSyntax.mk_disj (proposition, proposition),
-                    proposition),
-                 boolSyntax.mk_eq
-                   (boolSyntax.mk_conj
-                      (proposition, boolSyntax.mk_neg proposition),
-                    boolSyntax.F),
-                 boolSyntax.mk_eq
-                   (boolSyntax.mk_conj
-                      (boolSyntax.mk_neg proposition, proposition),
-                    boolSyntax.F),
-                 boolSyntax.mk_eq
-                   (boolSyntax.mk_disj
-                      (proposition, boolSyntax.mk_neg proposition),
-                    boolSyntax.T),
-                 boolSyntax.mk_eq
-                   (boolSyntax.mk_disj
-                      (boolSyntax.mk_neg proposition, proposition),
-                    boolSyntax.T),
-                 boolSyntax.mk_eq
-                   (boolSyntax.mk_neg (boolSyntax.mk_neg proposition),
-                    proposition)]
-              val boolean_values =
-                [(boolSyntax.T, true), (boolSyntax.F, false)]
-              fun truth_term true = boolSyntax.T
-                | truth_term false = boolSyntax.F
-              fun binary_rules constructor operation =
-                List.concat (List.map (fn (left, left_value) =>
-                  List.map (fn (right, right_value) =>
-                    tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                      (constructor (left, right),
-                       truth_term (operation (left_value, right_value)))))
-                    boolean_values) boolean_values)
-              val ground_rules =
-                [tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                   (boolSyntax.mk_neg boolSyntax.T, boolSyntax.F)),
-                 tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                   (boolSyntax.mk_neg boolSyntax.F, boolSyntax.T))] @
-                binary_rules boolSyntax.mk_conj
-                  (fn (left, right) => left andalso right) @
-                binary_rules boolSyntax.mk_disj
-                  (fn (left, right) => left orelse right) @
-                binary_rules boolSyntax.mk_imp
-                  (fn (left, right) => not left orelse right) @
-                binary_rules boolSyntax.mk_eq (op =)
-              val local_rules = semantic_rules @ ground_rules @ List.filter
-                (boolSyntax.is_eq o Thm.concl)
-                (List.concat (List.map Drule.CONJUNCTS
-                  [boolTheory.AND_CLAUSES, boolTheory.OR_CLAUSES,
-                   boolTheory.NOT_CLAUSES, boolTheory.EQ_CLAUSES,
-                   boolTheory.IMP_CLAUSES, boolTheory.COND_CLAUSES]))
-              fun safe_rewrite theorem term =
-                Conv.REWR_CONV theorem term
-                handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
-              fun root_reduce 0 term = Thm.REFL term
-                | root_reduce count term =
-                    let
-                      val step = Conv.FIRST_CONV
-                        (List.map safe_rewrite local_rules) term
-                      val residue = boolSyntax.rhs (Thm.concl step)
-                    in Thm.TRANS step
-                      (root_reduce (count - 1) residue) end
-                    handle Conv.UNCHANGED => Thm.REFL term
-              val simplification_memo = ref
-                ([] : (Term.term * Thm.thm) list)
-              fun simplify term =
-                case List.find (fn (saved, _) =>
-                    Portable.pointer_eq (saved, term))
-                    (!simplification_memo) of
-                  SOME (_, theorem) => theorem
-                | NONE =>
-                    let
-                      val congruence =
-                        if Term.is_comb term then
-                          let
-                            val (operator, operand) = Term.dest_comb term
-                          in Thm.MK_COMB
-                            (simplify operator, simplify operand) end
-                        else Thm.REFL term
-                      val residue = boolSyntax.rhs (Thm.concl congruence)
-                      val result = Thm.TRANS congruence
-                        (root_reduce 20 residue)
-                      val _ = simplification_memo :=
-                        (term, result) :: !simplification_memo
-                    in result end
-              val simplified = simplify template
-              val residue = boolSyntax.rhs (Thm.concl simplified)
-              (* Use the checked SAT replay for nontrivial Boolean DAGs.
-                 Enumerating all valuations is complete but exponential and
-                 made medium-sized resolution alignments impractical. *)
-              val truth_theorem =
-                HolSatLib.SAT_PROVE residue
-                handle HolSatLib.SAT_cex _ => raise ERR "resolution"
-                  "abstract Boolean implication is not valid"
-              val abstract_law = Thm.EQ_MP (Thm.SYM simplified)
-                truth_theorem
-              val law = observed_inst (!substitutions) abstract_law
-              fun align left right =
-                Thm.TRANS (canonical_term_conv left)
-                  (Thm.SYM (canonical_term_conv right))
-              val (law_source, law_target) =
-                boolSyntax.dest_imp (Thm.concl law)
-              val source_theorem = Thm.EQ_MP
-                (align source law_source) theorem
-              val expanded_result = Thm.MP law source_theorem
-              val target_alignment = Thm.TRANS
-                (align law_target target_expanded)
-                (Thm.SYM target_conversion)
-            in Thm.EQ_MP target_alignment expanded_result end
-          val previous_tseitin = ref
-            (NONE : (Term.term * Term.term) option)
-          val tseitin_attempts = SmtReplayAttempt.new
-            {enabled = not (Library.no_fastpath ()), capacity = 16,
-             hash = SmtBooleanGraph.hash 4}
-          fun semantic_tseitin_with procedure destination theorem =
-            let
-              val source = Thm.concl theorem
-              val _ = if not (resolution_profile_enabled ()) then ()
-                else
-                  let val source = Thm.concl theorem in
-                    resolution_count "tseitin/attempts" 1;
-                    (case !previous_tseitin of
-                       SOME (prior_source, prior_target) =>
-                         if Portable.pointer_eq (source, prior_source) andalso
-                            Portable.pointer_eq (destination, prior_target)
-                         then resolution_count
-                           "tseitin/consecutive-duplicates" 1 else ()
-                     | NONE => ());
-                    previous_tseitin := SOME (source, destination)
-                  end
-              val prior = #statistics tseitin_attempts ()
-              val result = Exn.capture (#run tseitin_attempts)
-                {procedure = procedure, source = source, target = destination,
-                 prove = fn () => semantic_tseitin_law source destination}
-              val current = #statistics tseitin_attempts ()
-              val _ = resolution_count "tseitin/cache-hits"
-                (#hits current - #hits prior)
-              val _ = resolution_count "tseitin/cache-misses"
-                (#misses current - #misses prior)
-              val law = Exn.release result
-                handle HolSatLib.SAT_satisfiable _ =>
-                  raise ERR "resolution"
-                    "abstract Boolean implication is not valid"
-            in resolution_profile "tseitin/apply" (Thm.MP law) theorem end
-          val semantic_tseitin_atom = semantic_tseitin_with "raw"
-          fun semantic_word_tseitin destination theorem =
-            if compact_resolution () then
-              compact_word_consequence destination theorem
-            else let
-              val memo = ref ([] : (Term.term * Thm.thm) list)
-              fun convert term =
-                case List.find (fn (saved, _) =>
-                    Portable.pointer_eq (saved, term)) (!memo) of
-                  SOME (_, result) => result
-                | NONE =>
-                    let
-                      val congruence =
-                        if Term.is_comb term then
-                          Thm.MK_COMB
-                            (convert (Term.rator term),
-                             convert (Term.rand term))
-                        else Thm.REFL term
-                      val residue = boolSyntax.rhs
-                        (Thm.concl congruence)
-                      val local_conversion =
-                        if word_bridge_literal residue then
-                          (SmtWordGraph.normalize residue
-                           handle Conv.UNCHANGED => Thm.REFL residue)
-                        else Thm.REFL residue
-                      val result = Thm.TRANS congruence local_conversion
-                      val _ = memo := (term, result) :: !memo
-                    in result end
-              val source_conversion = convert (Thm.concl theorem)
-              val target_conversion = convert destination
-              val target_normalized = boolSyntax.rhs
-                (Thm.concl target_conversion)
-              val source_theorem = Thm.EQ_MP source_conversion theorem
-              val result = semantic_tseitin_with "word-normalized" target_normalized
-                source_theorem
-            in
-              Thm.EQ_MP (Thm.SYM target_conversion) result
-            end
-          fun semantic_circuit_atom destination theorem =
-            semantic_tseitin_atom destination theorem
-          fun semantic_circuit_reorder theorem =
-            let
-              val target_literals = ref ([] : Term.term list)
-              val target_seen = ref ([] : Term.term list)
-              fun collect_target term =
-                if List.exists (fn saved =>
-                     Portable.pointer_eq (saved, term)) (!target_seen) then ()
-                else
-                  (target_seen := term :: !target_seen;
-                   case clause_pair term of
-                     SOME (left, right) =>
-                       (collect_target left; collect_target right)
-                   | NONE => target_literals := term :: !target_literals)
-              val _ = collect_target target
-              val literals = !target_literals
-              fun pairs [] = []
-                | pairs (first :: rest) =
-                    List.map (fn second =>
-                      boolSyntax.mk_disj (first, second)) rest @ pairs rest
-              fun triples [] = []
-                | triples (first :: rest) =
-                    List.map (fn pair =>
-                      boolSyntax.mk_disj (first, pair)) (pairs rest) @
-                    triples rest
-              val destinations =
-                target :: (literals @ pairs literals @ triples literals)
-              fun prove_atom theorem =
-                (SmtResource.or_else
-                   (fn () => semantic_taut_reorder theorem)
-                   (fn () =>
-                     let
-                       fun try [] = raise ERR "resolution"
-                             "no semantic target clause follows"
-                         | try (destination :: rest) =
-                             (reorder_to_target
-                               (semantic_circuit_atom destination theorem)
-                              handle HolSatLib.SAT_cex _ => try rest
-                                   | Feedback.HOL_ERR _ => try rest)
-                     in try destinations end))
-              fun prove theorem =
-                case clause_pair (Thm.concl theorem) of
-                  SOME (left, right) =>
-                    Thm.DISJ_CASES theorem
-                      (prove (Thm.ASSUME left))
-                      (prove (Thm.ASSUME right))
-                | NONE =>
-                    (reorder_to_target theorem
-                     handle Feedback.HOL_ERR _ => prove_atom theorem)
-            in
-              semantic_circuit_atom target theorem
-              handle HolSatLib.SAT_cex _ => prove theorem
-                   | Feedback.HOL_ERR _ => prove theorem
-            end
-          fun strip_chain_clause term =
-            let
-              fun strip [] literals = List.rev literals
-                | strip (current :: pending) literals =
-                    case clause_pair current of
-                      SOME (left, right) =>
-                        strip (left :: right :: pending) literals
-                    | NONE => strip pending (current :: literals)
-            in strip [term] [] end
-          fun sat_chain_consequence () =
-            let
-              val atoms = ref ([] : (Term.term * Term.term) list)
-              fun atom term =
-                case List.find (fn (saved, _) =>
-                    Portable.pointer_eq (saved, term) orelse
-                    shared_aconv saved term) (!atoms) of
-                  SOME (_, variable) => variable
-                | NONE =>
-                    let
-                      val variable = Term.genvar Type.bool
-                      val _ = atoms := (term, variable) :: !atoms
-                    in variable end
-              fun abstract_literal term =
-                if Term.aconv term boolSyntax.T orelse
-                   Term.aconv term boolSyntax.F then term
-                else
-                  case Lib.total boolSyntax.dest_neg term of
-                    SOME body => boolSyntax.mk_neg (atom body)
-                  | NONE => atom term
-              fun abstract_clause term =
-                case clause_pair term of
-                  SOME (left, right) => boolSyntax.mk_disj
-                    (abstract_literal left, abstract_clause right)
-                | NONE => abstract_literal term
-              val abstract_prems = List.map
-                (abstract_clause o Thm.concl) prems
-              val abstract_target = abstract_clause target
-              fun contains literal clause =
-                Term.aconv literal clause orelse
-                case Lib.total boolSyntax.dest_disj clause of
-                  SOME (left, right) =>
-                    Term.aconv literal left orelse contains literal right
-                | NONE => false
-              fun selected_pivot accumulated next polarity pivot =
-                let
-                  val annotated = abstract_literal
-                    (signed_pivot polarity pivot)
-                  fun usable candidate =
-                    contains candidate (Thm.concl accumulated) andalso
-                    contains (complement candidate) (Thm.concl next)
-                in
-                  if usable annotated then SOME annotated
-                  else if usable (complement annotated) then
-                    SOME (complement annotated)
-                  else NONE
-                end
-              fun clause_literals clause =
-                case Lib.total boolSyntax.dest_disj clause of
-                  SOME (left, right) => left :: clause_literals right
-                | NONE => [clause]
-              fun unique_clause_literals literals =
-                List.rev (List.foldl (fn (literal, kept) =>
-                  if List.exists (Term.aconv literal) kept then kept
-                  else literal :: kept) [] literals)
-              fun same_clause left right =
-                let
-                  val left_literals = unique_clause_literals
-                    (clause_literals (Thm.concl left))
-                  val right_literals = unique_clause_literals
-                    (clause_literals (Thm.concl right))
-                in
-                  List.length left_literals = List.length right_literals andalso
-                  List.all (fn literal =>
-                    List.exists (Term.aconv literal) right_literals)
-                    left_literals
-                end
-              fun deduplicate states = List.foldl
-                (fn (theorem, kept) =>
-                  if List.exists (same_clause theorem) kept then kept
-                  else theorem :: kept) [] states
-              fun advance next polarity pivot accumulated =
-                case selected_pivot accumulated next polarity pivot of
-                  SOME selected =>
-                    [resolve_pair selected accumulated next]
-                | NONE => [accumulated, next]
-              val abstract_theorems = List.map Thm.ASSUME abstract_prems
-              val states =
-                case abstract_theorems of
-                  first :: rest => List.foldl
-                    (fn ((next, (polarity, pivot)), current) =>
-                      deduplicate (List.concat (List.map
-                        (advance next polarity pivot) current)))
-                    [first]
-                    (ListPair.zip
-                      (rest, ListPair.zip (polarities, pivots)))
-                | [] => raise ERR "resolution" "empty abstract chain"
-              fun align_state [] = raise ERR "resolution"
-                    "no abstract chain branch implies the target"
-                | align_state (theorem :: rest) =
-                    let
-                      val goal = boolSyntax.mk_imp
-                        (Thm.concl theorem, abstract_target)
-                    in Thm.MP (HolSatLib.SAT_PROVE goal) theorem end
-                    handle HolSatLib.SAT_cex _ => align_state rest
-              val aligned = align_state states
-              val law = List.foldr
-                (fn (premise, theorem) => Thm.DISCH premise theorem)
-                aligned abstract_prems
-              val law = observed_inst (List.map
-                (fn (term, variable) =>
-                  {redex = variable, residue = term}) (!atoms)) law
-              val result = List.foldl
-                (fn (premise, theorem) => Thm.MP theorem premise)
-                law prems
-            in result end
-          val unused_prems = ref ([] : Thm.thm list)
-          val unused_annotations = ref
-            ([] : (Thm.thm * Term.term) list)
-          fun annotated_chain_using premises destination pivot_terms
-              fallback_match record_unused () =
-            let
-              val annotation_index = ref 0
-              val target_clause_stops = index_stops
-                (List.filter boolSyntax.is_disj (strip_clause destination))
-              val remaining_pivot_stops = ref
-                (index_stops (List.filter boolSyntax.is_disj
-                  (pivot_terms @ List.map complement pivot_terms)))
-              fun active_stop match term =
-                let val remaining = !remaining_pivot_stops in
-                  if Redblackmap.numItems target_clause_stops = 0 andalso
-                     Redblackmap.numItems remaining = 0 then false
-                  else
-                    let val hash = literal_hash term in
-                      List.exists (match term)
-                        (stop_bucket target_clause_stops hash) orelse
-                      List.exists (match term) (stop_bucket remaining hash)
-                    end
-                end
-              fun retire_stop stop =
-                if not (boolSyntax.is_disj stop) then ()
-                else
-                  let val index = !remaining_pivot_stops
-                      val hash = literal_hash stop
-                  in
-                    case remove_first_using literal_equal_in_bucket
-                        stop (stop_bucket index hash) of
-                      SOME [] =>
-                        remaining_pivot_stops :=
-                          #1 (Redblackmap.remove (index, hash))
-                    | SOME remaining =>
-                        remaining_pivot_stops :=
-                          Redblackmap.insert (index, hash, remaining)
-                    | NONE => ()
-                  end
-            in case premises of
-              first :: rest => List.foldl
-                (fn ((next, (polarity, pivot)), accumulated) =>
-                  let
-                    val _ = annotation_index := !annotation_index + 1
-                    val _ = if cpc_trace_full () andalso
-                        !annotation_index mod 16 = 0 then
-                      (Feedback.HOL_MESG
-                        ("CPC chain annotated pivot " ^
-                         Int.toString (!annotation_index) ^ "/" ^
-                         Int.toString (List.length rest));
-                       TextIO.flushOut TextIO.stdOut)
-                    else ()
-                    val _ = if cpc_trace_full () andalso
-                        List.length premises >= 128 andalso
-                        List.length premises < 256 andalso
-                        !annotation_index >= 160 then
-                      (Feedback.HOL_MESG
-                        ("CPC chain annotated detail " ^
-                         Int.toString (!annotation_index) ^
-                         " accumulated=" ^
-                         Int.toString (List.length
-                           (strip_clause (Thm.concl accumulated))) ^
-                         " next=" ^
-                         Int.toString (List.length
-                           (strip_clause (Thm.concl next))));
-                       TextIO.flushOut TextIO.stdOut)
-                    else ()
-                    val annotated = signed_pivot polarity pivot
-                    fun strict candidate =
-                      SmtResource.or_else
-                        (fn () =>
-                          SOME (candidate,
-                            resolve_pair_strict
-                              (active_stop literal_equal_in_bucket)
-                              candidate accumulated next))
-                        (fn () => NONE)
-                    val strict_result =
-                      case strict annotated of
-                        SOME result => SOME result
-                      | NONE => strict (complement annotated)
-                    val _ = if cpc_trace_full () andalso
-                        List.length premises >= 128 andalso
-                        List.length premises < 256 andalso
-                        !annotation_index >= 160 then
-                      (Feedback.HOL_MESG
-                        ("CPC chain annotated strict " ^
-                         Int.toString (!annotation_index) ^ " " ^
-                         Bool.toString (Option.isSome strict_result));
-                       TextIO.flushOut TextIO.stdOut)
-                    else ()
-                    val (selected, resolved, used) =
-                      case strict_result of
-                        SOME (selected, resolved) =>
-                          (selected, resolved, true)
-                      | NONE =>
-                          (annotated, resolve_pair_with_stops false false
-                            (active_stop fallback_match) annotated
-                            accumulated next, false)
-                    val _ = if not used andalso record_unused then
-                        (unused_prems := next :: !unused_prems;
-                         unused_annotations :=
-                           (next, selected) :: !unused_annotations)
-                      else ()
-                    val _ = retire_stop pivot
-                    val _ = retire_stop (complement pivot)
-                    val _ = if cpc_trace_full () andalso
-                        List.length premises >= 128 andalso
-                        List.length premises < 256 andalso
-                        !annotation_index >= 160 then
-                      (Feedback.HOL_MESG
-                        ("CPC chain annotated done " ^
-                         Int.toString (!annotation_index) ^
-                         " result=" ^
-                         Int.toString (List.length
-                           (strip_clause (Thm.concl resolved))) ^
-                         " strict=" ^ Bool.toString used);
-                       TextIO.flushOut TextIO.stdOut)
-                    else ()
-                  in resolved end)
-                first (ListPair.zip
-                  (rest, ListPair.zip (polarities, pivot_terms)))
-            | [] => raise ERR "resolution" "empty resolution chain"
-            end
-          fun annotated_chain () =
-            annotated_chain_using prems target pivots
-              literal_equal_in_bucket true ()
-          fun structural_annotated_chain () =
-            annotated_chain_using prems target pivots
-              pointer_stop false ()
-          fun abstract_structural_annotated_chain () =
-            let
-              val bucket_count = 16381
-              val atoms = Array.array
-                (bucket_count, [] : (int * Term.term * Term.term) list)
-              val substitutions = ref
-                ([] : {redex : Term.term, residue : Term.term} list)
-              fun atom term =
-                let
-                  val hash = literal_hash term
-                  val index = hash mod bucket_count
-                in
-                  case List.find (fn (saved_hash, saved, _) =>
-                      hash = saved_hash andalso
-                      literal_equal_in_bucket saved term)
-                      (Array.sub (atoms, index)) of
-                    SOME (_, _, variable) => variable
-                  | NONE =>
-                      let
-                        val variable = Term.genvar Type.bool
-                        val _ = Array.update
-                          (atoms, index,
-                           (hash, term, variable) ::
-                           Array.sub (atoms, index))
-                        val _ = substitutions :=
-                          {redex = variable, residue = term} ::
-                          !substitutions
-                      in variable end
-                end
-              val memo = ref (Redblackmap.mkDict Term.compare :
-                (Term.term, Term.term) Redblackmap.dict)
-              fun abstract_term term =
-                case Redblackmap.peek (!memo, term) of
-                  SOME result => result
-                | NONE =>
-                    let
-                      val result =
-                        if Term.aconv term boolSyntax.T orelse
-                           Term.aconv term boolSyntax.F then term
-                        else
-                          case Lib.total boolSyntax.dest_disj term of
-                            SOME (left, right) => boolSyntax.mk_disj
-                              (abstract_term left, abstract_term right)
-                          | NONE =>
-                              (case Lib.total boolSyntax.dest_neg term of
-                                 SOME body =>
-                                   boolSyntax.mk_neg (abstract_term body)
-                               | NONE => atom term)
-                      val _ = memo := Redblackmap.insert
-                        (!memo, term, result)
-                    in result end
-              val abstract_prems = List.map
-                (abstract_term o Thm.concl) prems
-              val abstract_target = abstract_term target
-              val abstract_pivots = List.map abstract_term pivots
-              val abstract_result = annotated_chain_using
-                (List.map Thm.ASSUME abstract_prems)
-                abstract_target abstract_pivots
-                literal_equal_in_bucket false ()
-              val law = List.foldr
-                (fn (premise, theorem) => Thm.DISCH premise theorem)
-                abstract_result abstract_prems
-              val instantiated = observed_inst (!substitutions) law
-            in List.foldl
-              (fn (premise, theorem) => Thm.MP theorem premise)
-              instantiated prems end
-          fun dynamic_schema_consequence () =
-            let
-              val bucket_count = 16381
-              fun bucket hash = hash mod bucket_count
-              val atoms = Array.array
-                (bucket_count,
-                 [] : (int * Term.term * Term.term) list)
-              val substitutions = ref
-                ([] : {redex : Term.term, residue : Term.term} list)
-              fun atom term =
-                let val hash = literal_hash term in
-                  case List.find (fn (saved_hash, saved, _) =>
-                      hash = saved_hash andalso
-                      literal_equal_in_bucket saved term)
-                      (Array.sub (atoms, bucket hash)) of
-                    SOME (_, _, variable) => variable
-                  | NONE =>
-                      let
-                        val variable = Term.genvar Type.bool
-                        val index = bucket hash
-                        val _ = Array.update
-                          (atoms, index,
-                           (hash, term, variable) ::
-                           Array.sub (atoms, index))
-                        val _ = substitutions :=
-                          {redex = variable, residue = term} :: !substitutions
-                      in variable end
-                end
-              fun abstract_literal term =
-                if Term.aconv term boolSyntax.T orelse
-                   Term.aconv term boolSyntax.F then term
-                else
-                  case Lib.total boolSyntax.dest_neg term of
-                    SOME body => boolSyntax.mk_neg (atom body)
-                  | NONE => atom term
-              fun abstract_clause term =
-                case clause_pair term of
-                  SOME (left, right) => boolSyntax.mk_disj
-                    (abstract_clause left, abstract_clause right)
-                | NONE => abstract_literal term
-              val _ = List.null prems andalso
-                raise ERR "resolution" "empty resolution chain"
-              val abstract_prems = List.map
-                (abstract_clause o Thm.concl) prems
-              val abstract_target = abstract_clause target
-              val goal = List.foldr boolSyntax.mk_imp abstract_target
-                abstract_prems
-              val law = SmtResource.with_bitblast_step_time
-                "cpc-resolution-dynamic-schema" HolSatLib.SAT_PROVE goal
-              val instantiated = observed_inst (!substitutions) law
-              val result = List.foldl (fn (premise, theorem) =>
-                Thm.MP theorem premise) instantiated prems
-            in
-              if Portable.pointer_eq (Thm.concl result, target) then result
-              else
-                let
-                  val source_conversion =
-                    canonical_term_conv (Thm.concl result)
-                  val target_conversion = canonical_term_conv target
-                  val source_canonical = boolSyntax.rhs
-                    (Thm.concl source_conversion)
-                  val target_canonical = boolSyntax.rhs
-                    (Thm.concl target_conversion)
-                  val _ = Portable.pointer_eq
-                      (source_canonical, target_canonical) orelse
-                    raise ERR "resolution"
-                      "dynamic schema endpoint is not canonical"
-                in
-                  Thm.EQ_MP (Thm.TRANS source_conversion
-                    (Thm.SYM target_conversion)) result
-                end
-            end
-          fun schematic_chain_consequence () =
-            let
-              val atoms = ref
-                ([] : (Term.term * Term.term * Term.term) list)
-              val structural_atoms = ref
-                (Redblackmap.mkDict Term.compare :
-                  (Term.term, Term.term) Redblackmap.dict)
-              val normalized_atoms = ref
-                (Redblackmap.mkDict Term.compare :
-                  (Term.term, Term.term) Redblackmap.dict)
-              val word_atoms = ref (Redblackmap.mkDict Int.compare)
-              val substitutions = ref
-                ([] : {redex : Term.term, residue : Term.term} list)
-              val substitution_map = ref
-                (Redblackmap.mkDict Term.compare :
-                  (Term.term, Term.term) Redblackmap.dict)
-              fun atom term =
-                let
-                  val canonical = term
-                  fun normalized_key () =
-                    if word_bridge_literal canonical andalso
-                        not (compact_resolution ()) then
-                      SOME (boolSyntax.rhs
-                        (Thm.concl (normalize_literal canonical)))
-                    else NONE
-                  fun remember variable normalized word_key =
-                    (structural_atoms := Redblackmap.insert
-                       (!structural_atoms, canonical, variable);
-                     case normalized of
-                       SOME key => normalized_atoms := Redblackmap.insert
-                         (!normalized_atoms, key, variable)
-                     | NONE => ();
-                     case word_key of SOME key => word_atoms :=
-                       Redblackmap.insert (!word_atoms,key,variable)
-                     | NONE => ();
-                     variable)
-                in
-                  case Redblackmap.peek (!structural_atoms, canonical) of
-                    SOME variable => variable
-                  | NONE =>
-                      let
-                        val normalized = normalized_key ()
-                        val word_key = if word_bridge_literal canonical andalso
-                            compact_resolution () then
-                            SOME (#key (word_graph ()) canonical) else NONE
-                      in
-                        case (case word_key of SOME key =>
-                                Redblackmap.peek (!word_atoms,key)
-                              | NONE => case normalized of
-                                  SOME key =>
-                                    Redblackmap.peek (!normalized_atoms,key)
-                                | NONE => NONE) of
-                          SOME variable => remember variable normalized word_key
-                        | NONE =>
-                            let
-                              val variable = Term.genvar Type.bool
-                              val _ = atoms :=
-                                (canonical, term, variable) :: !atoms
-                              val _ = substitutions :=
-                                {redex = variable, residue = term} ::
-                                !substitutions
-                              val _ = substitution_map :=
-                                Redblackmap.insert
-                                  (!substitution_map, variable, term)
-                            in remember variable normalized word_key end
-                      end
-                end
-              fun substitutions_for terms =
-                let
-                  val variables = List.concat
-                    (List.map Term.free_vars terms)
-                  val unique = List.foldl
-                    (fn (variable, kept) =>
-                      if List.exists (Term.aconv variable) kept then kept
-                      else variable :: kept) [] variables
-                in List.mapPartial (fn variable =>
-                  Option.map (fn term =>
-                    {redex = variable, residue = term})
-                    (Redblackmap.peek (!substitution_map, variable))) unique
-                end
-              fun align_clause theorem destination =
-                let
-                  fun branch theorem =
-                    case Lib.total boolSyntax.dest_disj
-                        (Thm.concl theorem) of
-                      SOME (left, right) =>
-                        Thm.DISJ_CASES theorem
-                          (branch (Thm.ASSUME left))
-                          (branch (Thm.ASSUME right))
-                    | NONE => prove_member (Thm.concl theorem) destination
-                in
-                  if Term.aconv (Thm.concl theorem) destination then theorem
-                  else branch theorem
-                end
-              fun abstract_literal literal =
-                case Lib.total boolSyntax.dest_neg literal of
-                  SOME base => boolSyntax.mk_neg (atom base)
-                | NONE => atom literal
-              fun abstract_clause term =
-                case clause_pair term of
-                  SOME (left, right) => boolSyntax.mk_disj
-                    (abstract_clause left, abstract_clause right)
-                | NONE => abstract_literal term
-              val abstracted_premises = List.map
-                (abstract_clause o Thm.concl) prems
-              val consequent = abstract_clause target
-              fun pivot_schema_consequence () =
-                let
-              val generic_pivots = ListPair.mapEq
-                (fn (polarity, pivot) =>
-                  abstract_literal (signed_pivot polarity pivot))
-                (polarities, pivots)
-              val max_pending_duplicates = 32
-              fun bounded_factor theorem =
-                let
-                  val literals = strip_clause (Thm.concl theorem)
-                  val unique = List.foldl
-                    (fn (literal, kept) =>
-                      if List.exists (Term.aconv literal) kept then kept
-                      else literal :: kept) [] literals
-                in
-                  if List.length literals - List.length unique >=
-                      max_pending_duplicates then factor theorem
-                  else theorem
-                end
-              fun resolve_step accumulated next pivot =
-                let
-                  val accumulated_assumption = Thm.ASSUME accumulated
-                  val next_assumption = Thm.ASSUME next
-                  fun strict candidate =
-                    SmtResource.or_else
-                      (fn () =>
-                        SOME (resolve_pair_strict (fn _ => false)
-                          candidate accumulated_assumption next_assumption))
-                      (fn () => NONE)
-                  val resolved =
-                    case strict pivot of
-                      SOME theorem => theorem
-                    | NONE =>
-                        (case strict (complement pivot) of
-                           SOME theorem => theorem
-                           | NONE => resolve_pair pivot
-                             accumulated_assumption next_assumption)
-                in bounded_factor resolved end
-              val (resolved, concrete_result) =
-                case (abstracted_premises, prems) of
-                  (first :: rest, concrete_first :: concrete_rest) =>
-                    List.foldl
-                      (fn ((next, (concrete_next, pivot)),
-                           (accumulated, concrete_accumulated)) =>
-                        let
-                          val step = resolve_step accumulated next pivot
-                          val step_substitutions = substitutions_for
-                            [accumulated, next, Thm.concl step]
-                          val concrete_step = observed_inst
-                            step_substitutions step
-                          fun discharge premise expected theorem =
-                            (Drule.PROVE_HYP premise theorem
-                             handle Feedback.HOL_ERR _ =>
-                               Drule.PROVE_HYP
-                                 (align_clause premise expected) theorem)
-                          val concrete_step = discharge
-                            concrete_accumulated
-                            (Term.subst step_substitutions accumulated)
-                            concrete_step
-                          val concrete_step = discharge concrete_next
-                            (Term.subst step_substitutions next)
-                            concrete_step
-                        in (Thm.concl step, concrete_step) end)
-                      (first, concrete_first)
-                      (ListPair.zip
-                        (rest, ListPair.zip
-                          (concrete_rest, generic_pivots)))
-                | _ => raise ERR "resolution"
-                    "empty schematic resolution chain"
-              fun reorder theorem =
-                case Lib.total boolSyntax.dest_disj (Thm.concl theorem) of
-                  SOME (left, right) =>
-                    Thm.DISJ_CASES theorem
-                      (reorder (Thm.ASSUME left))
-                      (reorder (Thm.ASSUME right))
-                | NONE => prove_member (Thm.concl theorem) consequent
-              val alignment =
-                if shared_aconv resolved consequent then
-                  Thm.DISCH resolved (Thm.ASSUME resolved)
-                else
-                  (SmtResource.or_else
-                     (fn () =>
-                       let
-                         val theorem = reorder (Thm.ASSUME resolved)
-                       in Thm.DISCH resolved theorem end)
-                     (fn () =>
-                       SmtResource.with_bitblast_step_time
-                         "cpc-resolution-schematic-alignment"
-                         HolSatLib.SAT_PROVE
-                         (boolSyntax.mk_imp (resolved, consequent))))
-              val alignment_substitutions =
-                substitutions_for [resolved, consequent]
-              val concrete_alignment = observed_inst
-                alignment_substitutions alignment
-              val concrete_antecedent =
-                Term.subst alignment_substitutions resolved
-              val concrete_result =
-                if Term.aconv (Thm.concl concrete_result)
-                    concrete_antecedent then concrete_result
-                else align_clause concrete_result concrete_antecedent
-                in Thm.MP concrete_alignment concrete_result
-                end
-              fun normalized_schema_consequence () =
-                let
-                  val goal = List.foldr boolSyntax.mk_imp consequent
-                    abstracted_premises
-                  val law = HolSatLib.SAT_PROVE goal
-                  val instantiated = observed_inst (!substitutions) law
-                  fun apply ((abstracted, premise), theorem) =
-                    let
-                      val expected = Term.subst (!substitutions) abstracted
-                      val premise =
-                        if Term.aconv (Thm.concl premise) expected then premise
-                        else align_clause premise expected
-                    in Thm.MP theorem premise end
-                in List.foldl apply instantiated
-                  (ListPair.zip (abstracted_premises, prems))
-                end
-            in
-              normalized_schema_consequence ()
-              handle HolSatLib.SAT_cex _ => pivot_schema_consequence ()
-                   | Feedback.HOL_ERR _ => pivot_schema_consequence ()
-            end
-          fun trace_chain name =
-            if cpc_trace_full ()
-               orelse
-               (cpc_trace_level () = TraceOn
-                andalso List.length prems >= 128)
-            then Feedback.HOL_MESG ("CPC chain " ^ name ^ " begin")
-            else ()
-          (* Reconstruct a long pivot chain in a propositional schema.
-             The kernel checks every abstract resolution step, but the
-             potentially large concrete FP/word literals are substituted
-             only once, after the entire chain has been established. *)
-          fun structural_schema_chain_consequence () =
-            let
-              val bucket_count = 16381
-              val atoms = Array.array
-                (bucket_count,
-                 [] : (int * Term.term * Term.term) list)
-              val substitutions = ref
-                ([] : {redex : Term.term, residue : Term.term} list)
-              fun atom term =
-                let
-                  val hash = literal_hash term
-                  val index = hash mod bucket_count
-                in
-                  case List.find (fn (saved_hash, saved, _) =>
-                      hash = saved_hash andalso
-                      literal_equal_in_bucket saved term)
-                      (Array.sub (atoms, index)) of
-                    SOME (_, _, variable) => variable
-                  | NONE =>
-                      let
-                        val variable = Term.genvar Type.bool
-                        val _ = Array.update
-                          (atoms, index,
-                           (hash, term, variable) ::
-                           Array.sub (atoms, index))
-                        val _ = substitutions :=
-                          {redex = variable, residue = term} ::
-                          !substitutions
-                      in variable end
-                end
-              fun abstract_literal term =
-                if Term.aconv term boolSyntax.T orelse
-                   Term.aconv term boolSyntax.F then term
-                else
-                  case Lib.total boolSyntax.dest_neg term of
-                    SOME body => boolSyntax.mk_neg (atom body)
-                  | NONE => atom term
-              fun abstract_clause term =
-                case clause_pair term of
-                  SOME (left, right) => boolSyntax.mk_disj
-                    (abstract_clause left, abstract_clause right)
-                | NONE => abstract_literal term
-              val abstract_prems = List.map
-                (abstract_clause o Thm.concl) prems
-              val abstract_pivots = ListPair.mapEq
-                (fn (polarity, pivot) =>
-                  abstract_literal (signed_pivot polarity pivot))
-                (polarities, pivots)
-              fun refutation_resolved () =
-                let
-                  fun clause_literals term =
-                    case Lib.total boolSyntax.dest_disj term of
-                      SOME (left, right) =>
-                        clause_literals left @ clause_literals right
-                    | NONE =>
-                        if Term.aconv term boolSyntax.F then []
-                        else [term]
-                  fun refute_literal literal =
-                    if Term.aconv literal boolSyntax.F then
-                      Thm.ASSUME boolSyntax.F
-                    else
-                      case Lib.total boolSyntax.dest_neg literal of
-                        SOME _ => Thm.MP (Thm.ASSUME literal)
-                          (Thm.ASSUME (complement literal))
-                      | NONE => Thm.MP
-                          (Thm.ASSUME (complement literal))
-                          (Thm.ASSUME literal)
-                  fun refute_clause clause =
-                    case Lib.total boolSyntax.dest_disj clause of
-                      SOME (left, right) =>
-                        Thm.DISJ_CASES (Thm.ASSUME clause)
-                          (refute_clause left) (refute_clause right)
-                    | NONE => refute_literal clause
-                  fun contains literal literals =
-                    List.exists (structural_literal_equal literal) literals
-                  fun without literal literals =
-                    List.filter
-                      (fn candidate =>
-                        not (structural_literal_equal literal candidate))
-                      literals
-                  fun unique literals =
-                    let
-                      val buckets = ref (Redblackmap.mkDict Int.compare)
-                      fun keep (literal, kept) =
-                        let
-                          val hash = literal_hash literal
-                          val bucket =
-                            case Redblackmap.peek (!buckets, hash) of
-                              SOME saved => saved
-                            | NONE => []
-                        in
-                          if List.exists
-                              (literal_equal_in_bucket literal) bucket then
-                            kept
-                          else
-                            (buckets := Redblackmap.insert
-                              (!buckets, hash, literal :: bucket);
-                             literal :: kept)
-                        end
-                    in List.rev (List.foldl keep [] literals) end
-                  fun advance ((next_literals, next_refutation), pivot)
-                      (literals, refutation) =
-                    let
-                      val selected =
-                        if contains pivot literals andalso
-                           contains (complement pivot) next_literals then
-                          SOME pivot
-                        else if contains (complement pivot) literals andalso
-                                contains pivot next_literals then
-                          SOME (complement pivot)
-                        else NONE
-                    in
-                      case selected of
-                        SOME chosen =>
-                          let
-                            val opposite = complement chosen
-                            val survivors = unique
-                              (without chosen literals @
-                               without opposite next_literals)
-                            val contradiction =
-                              case Lib.total boolSyntax.dest_neg chosen of
-                                SOME atom => Thm.DISJ_CASES
-                                  (Thm.SPEC atom
-                                    boolTheory.EXCLUDED_MIDDLE)
-                                  refutation next_refutation
-                              | NONE => Thm.DISJ_CASES
-                                  (Thm.SPEC chosen
-                                    boolTheory.EXCLUDED_MIDDLE)
-                                  next_refutation refutation
-                          in (survivors, contradiction) end
-                      | NONE =>
-                          let
-                            val opposite = complement pivot
-                            val first_present = contains pivot literals
-                            val second_present =
-                              contains opposite next_literals
-                            val survivors = unique
-                              ((if first_present then
-                                  without pivot literals else literals) @
-                               (if second_present then
-                                  without opposite next_literals
-                                else next_literals))
-                          in
-                            (survivors,
-                             if first_present then next_refutation
-                             else refutation)
-                          end
-                    end
-                  val states = List.map
-                    (fn clause =>
-                      (clause_literals clause, refute_clause clause))
-                    abstract_prems
-                  val (literals, contradiction) =
-                    case states of
-                      first :: rest => List.foldl
-                        (fn ((next, pivot), accumulated) =>
-                          advance (next, pivot) accumulated)
-                        first (ListPair.zip (rest, abstract_pivots))
-                    | [] => raise ERR "resolution"
-                        "empty abstract refutation chain"
-                  val clause = mk_disj_terms literals
-                  fun deny literal =
-                    let
-                      val contradiction = Thm.MP
-                        (Thm.ASSUME (boolSyntax.mk_neg clause))
-                        (Library.disj_intro
-                          (Thm.ASSUME literal, clause))
-                    in
-                      case Lib.total boolSyntax.dest_neg literal of
-                        SOME atom => Thm.CCONTR atom contradiction
-                      | NONE => Thm.NOT_INTRO
-                          (Thm.DISCH literal contradiction)
-                    end
-                  val resolved =
-                    if List.null literals then contradiction
-                    else
-                      Thm.CCONTR clause
-                        (List.foldl
-                          (fn (literal, theorem) =>
-                            Drule.PROVE_HYP (deny literal) theorem)
-                          contradiction literals)
-                  val known = matching_stop literal_equal_in_bucket
-                    (index_stops abstract_prems)
-                  val residual = List.filter (not o known) (Thm.hyp resolved)
-                  val _ = List.null residual orelse
-                    raise ERR "resolution"
-                      ("abstract refutation has an undischarged literal " ^
-                       Library.term_to_string
-                         (Term.subst (!substitutions)
-                           (List.hd residual)))
-                in resolved end
-              fun resolve accumulated next pivot =
-                let
-                  fun strict candidate =
-                    SmtResource.or_else
-                      (fn () =>
-                        SOME (resolve_pair_strict (fn _ => false)
-                          candidate accumulated next))
-                      (fn () => NONE)
-                in
-                  case strict pivot of
-                    SOME theorem => theorem
-                  | NONE =>
-                      (case strict (complement pivot) of
-                         SOME theorem => theorem
-                       | NONE => resolve_pair pivot
-                           accumulated next)
-                end
-              fun explicit_resolved () =
-                case List.map Thm.ASSUME abstract_prems of
-                  first :: rest => List.foldl
-                    (fn ((next, pivot), accumulated) =>
-                      resolve accumulated next pivot)
-                    first (ListPair.zip (rest, abstract_pivots))
-                | [] => raise ERR "resolution" "empty abstract chain"
-              val resolved =
-                (trace_chain "refutation schema";
-                 let val theorem = refutation_resolved ()
-                 in trace_chain "refutation schema complete";
-                    theorem end)
-                handle Feedback.HOL_ERR holerr =>
-                  (trace_chain ("refutation schema error " ^
-                     Feedback.message_of holerr);
-                   explicit_resolved ())
-              val law = List.foldr
-                (fn (premise, theorem) => Thm.DISCH premise theorem)
-                resolved abstract_prems
-              val instantiated = observed_inst (!substitutions) law
-            in List.foldl
-              (fn (premise, theorem) => Thm.MP theorem premise)
-              instantiated prems end
-          fun annotated_then_schematic () =
-            let val _ = trace_chain "annotated" in
-              SmtResource.or_else
-                (fn () => profile "CPC(chain:annotated)" annotated_chain ())
-                (fn () =>
-                  (trace_chain "schematic";
-                   profile "CPC(chain:schematic)"
-                     schematic_chain_consequence ()))
-            end
-          fun dynamic_then_annotated () =
-            let val _ = trace_chain "dynamic" in
-              profile "CPC(chain:dynamic)" dynamic_schema_consequence ()
-              handle HolSatLib.SAT_cex _ =>
-                (trace_chain "dynamic counterexample";
-                 annotated_then_schematic ())
-                   | Feedback.HOL_ERR holerr =>
-                  (trace_chain ("dynamic error " ^ Feedback.message_of holerr);
-                   annotated_then_schematic ())
-            end
-          fun annotated_then_dynamic () =
-            (trace_chain "annotated";
-             SmtResource.or_else
-               (fn () =>
-                 profile "CPC(chain:annotated)"
-                   annotated_chain ())
-               dynamic_then_annotated)
-          fun structural_then fallback () =
-            (trace_chain "structural schema";
-             profile "CPC(chain:structural-schema)"
-               structural_schema_chain_consequence ()
-             handle Feedback.HOL_ERR holerr =>
-               (trace_chain
-                 ("structural schema error " ^
-                  Feedback.message_of holerr);
-                fallback ()))
-          fun schematic_then_dynamic () =
-            (trace_chain "schematic";
-             profile "CPC(chain:schematic)"
-               schematic_chain_consequence ()
-             handle HolSatLib.SAT_cex _ => dynamic_then_annotated ()
-                  | Feedback.HOL_ERR _ => dynamic_then_annotated ())
-          val result = profile "CPC(chain:initial)" (fn () =>
-            (* Large explicit pivot chains replay directly; medium chains
-               use the pivot schema before the all-premise SAT abstraction.
-               Every route constructs a checked theorem. *)
-            SmtResource.or_else
-              (fn () =>
-                (if List.length prems = 2 then annotated_then_dynamic ()
-                 else if List.length prems >= 256 then
-                   structural_then annotated_then_dynamic ()
-                 else if List.length prems >= 128 then
-                   structural_then schematic_then_dynamic ()
-                 else dynamic_then_annotated ()))
-              (fn () =>
-                (trace_chain "sat";
-                 profile "CPC(chain:sat)" sat_chain_consequence ()))) ()
-          val _ = trace_chain "initial complete"
-          val target_literals = strip_chain_clause target
-          fun is_target_literal literal = List.exists
-            (fn target_literal => literal_equal literal target_literal)
-            target_literals
-          fun extras theorem = List.filter
-            (fn literal => not (is_target_literal literal))
-            (List.filter (fn literal => not (List.exists
-              (structural_literal_equal literal) target_literals))
-              (strip_chain_clause (Thm.concl theorem)))
-          fun cleanup theorem [] = theorem
-            | cleanup theorem remaining =
-                let
-                  val current_extras = extras theorem
-                  fun candidate [] = NONE
-                    | candidate (premise :: rest) =
-                        let
-                          val literals = strip_chain_clause (Thm.concl premise)
-                          fun matches literal = List.exists
-                            (fn premise_literal =>
-                              literal_equal (complement literal)
-                                premise_literal)
-                            literals
-                        in
-                          case List.find matches current_extras of
-                            SOME literal => SOME (literal, premise, rest)
-                          | NONE => Option.map
-                              (fn (literal, selected, tail) =>
-                                (literal, selected, premise :: tail))
-                              (candidate rest)
-                        end
-                in
-                  if null current_extras then theorem
-                  else
-                    case candidate remaining of
-                      SOME (literal, premise, rest) =>
-                        cleanup
-                          (resolve_pair_at_chain_stops literal theorem premise)
-                          rest
-                    | NONE => theorem
-                end
-          fun contains_literal literal theorem =
-            List.exists (literal_equal literal)
-              (strip_chain_clause (Thm.concl theorem))
-          fun annotated_cleanup theorem [] remaining =
-                (theorem, List.rev remaining)
-            | annotated_cleanup theorem ((premise, pivot) :: rest)
-                remaining =
-                if contains_literal pivot theorem andalso
-                   contains_literal (complement pivot) premise then
-                  annotated_cleanup
-                    (resolve_pair_at_chain_stops pivot theorem premise)
-                    rest remaining
-                else annotated_cleanup theorem rest (premise :: remaining)
-          val (annotated_cleaned, annotated_remaining) =
-            profile "CPC(chain:annotated_cleanup)"
-              (fn () => annotated_cleanup result
-                (List.rev (!unused_annotations)) []) ()
-          val _ = trace_chain "annotated cleanup complete"
-          val cleaned_result = profile "CPC(chain:cleanup)"
-            (fn () => cleanup annotated_cleaned annotated_remaining) ()
-          val _ = trace_chain "cleanup complete"
-          val cleaned_conclusion = Thm.concl cleaned_result
-          val cleaned_literals = strip_chain_clause cleaned_conclusion
-          val structural_extras =
-            if ListPair.allEq Portable.pointer_eq
-                 (cleaned_literals, target_literals) then []
-            else List.filter (fn literal => not (List.exists
-                (structural_literal_equal literal) target_literals))
-              cleaned_literals
-          val _ = if cpc_trace_full () then
-            trace_chain ("structural extras " ^
-              Int.toString (List.length structural_extras))
-          else ()
-          fun atomic_boolean_literal term =
-            if boolSyntax.is_disj term orelse boolSyntax.is_conj term then false
-            else case Lib.total boolSyntax.dest_neg term of
-                SOME body => not (boolSyntax.is_disj body orelse
-                  boolSyntax.is_conj body orelse boolSyntax.is_neg body)
-              | NONE => true
-          fun supported_deep_literal term =
-            word_bridge_literal term orelse
-            (let
-               val atom = case Lib.total boolSyntax.dest_neg term of
-                   SOME body => body
-                 | NONE => term
-               val (head, _) = boolSyntax.strip_comb atom
-               val {Thy, Name, ...} = Term.dest_thy_const head
-             in Thy = "smtfloat" andalso
-                String.isPrefix "smtfp_" Name end
-             handle Feedback.HOL_ERR _ => false) orelse
-            (case Lib.total boolSyntax.dest_neg term of
-               SOME body => boolSyntax.is_disj body orelse
-                 boolSyntax.is_conj body orelse boolSyntax.is_neg body
-             | NONE => boolSyntax.is_disj term orelse
-                 boolSyntax.is_conj term)
-          fun deep_extras_supported () =
-            let
-              (* Count literal occurrences in clause order. Shared children
-                 can contribute several occurrences to the limit. *)
-              fun walk [] _ = true
-                | walk (term :: rest) remaining =
-                    let
-                      fun leaf () =
-                        if List.exists (structural_literal_equal term)
-                            target_literals then walk rest remaining
-                        else remaining > 0 andalso
-                          supported_deep_literal term andalso
-                          walk rest (remaining - 1)
-                      fun negated (left,right) =
-                        walk (boolSyntax.mk_neg left ::
-                          boolSyntax.mk_neg right :: rest) remaining
-                    in case Lib.total boolSyntax.dest_disj term of
-                        SOME (left,right) => walk (left :: right :: rest)
-                          remaining
-                      | NONE =>
-                          (case Lib.total boolSyntax.dest_neg term of
-                             SOME body =>
-                               if boolSyntax.is_disj body then
-                                 negated (boolSyntax.dest_disj body)
-                               else if boolSyntax.is_conj body then
-                                 negated (boolSyntax.dest_conj body)
-                               else leaf ()
-                           | NONE => leaf ())
-                    end
-            in walk structural_extras 64 end
-          val _ = unused_prems := annotated_remaining
-          val supported_result = List.foldl
-            (fn (theorem, accumulated) =>
-              Thm.CONJ accumulated theorem) cleaned_result (!unused_prems)
-          val alignment_source =
-            case prems of
-              first :: rest => List.foldl
-                (fn (theorem, accumulated) =>
-                  Thm.CONJ accumulated theorem) first rest
-            | [] => cleaned_result
-          val complete_source = SmtCircuitSat.balanced_conjunction prems
-          fun complete_alignment_then fallback () =
-            (* A weakened chain result can omit Boolean relationships that
-               are still present in the certificate's original premises.
-               Check their complete implication before converting literals
-               in speculative strengthening attempts.  Ordinary Boolean
-               decline leaves the existing theory-aware routes available. *)
-            (resolution_profile "complete/raw"
-               (complete_implication target) complete_source
-             handle HolSatLib.SAT_cex _ => fallback ()
-                  | Conv.UNCHANGED => fallback ()
-                  | Feedback.HOL_ERR _ => fallback ())
-          fun deep_disjunction_alignment () =
-            let
-              val _ = trace_chain "deep disjunction alignment"
-              fun find_pivot theorem premise =
-                let val premise_literals =
-                  boolSyntax.strip_disj (Thm.concl premise)
-                in List.find
-                  (fn literal => List.exists
-                    (literal_equal (complement literal)) premise_literals)
-                  (boolSyntax.strip_disj (Thm.concl theorem))
-                end
-              fun resolve_remaining theorem [] kept =
-                    (theorem, List.rev kept)
-                | resolve_remaining theorem (premise :: rest) kept =
-                    (case resolution_profile "deep/pivot-search"
-                        (find_pivot theorem) premise of
-                       SOME pivot => resolve_remaining
-                         (resolve_pair pivot theorem premise)
-                         (List.revAppend (kept, rest)) []
-                     | NONE => resolve_remaining theorem rest
-                         (premise :: kept))
-              val (deep_cleaned, deep_remaining) =
-                resolution_profile "deep/resolve-remaining"
-                  (fn () => resolve_remaining
-                    cleaned_result (!unused_prems) []) ()
-              val _ = resolution_count "deep/unused-premises"
-                (List.length (!unused_prems))
-              val _ = trace_chain ("deep remaining " ^
-                Int.toString (List.length deep_remaining))
-              fun fp_literal_conversion_direct term =
-                let
-                  val negated = Lib.total boolSyntax.dest_neg term
-                  val atom = case negated of SOME body => body | NONE => term
-                  val (head, _) = boolSyntax.strip_comb atom
-                  val {Thy, Name, ...} = Term.dest_thy_const head
-                  val _ = Thy = "smtfloat" andalso
-                    String.isPrefix "smtfp_" Name orelse
-                    raise Conv.UNCHANGED
-                in
-                  case negated of
-                    SOME _ => Conv.RAND_CONV SmtFpGraph.convert_atom term
-                  | NONE => SmtFpGraph.convert_atom term
-                end
-              fun fp_literal_conversion term =
-                SmtResource.or_else
-                  (fn () => fp_literal_conversion_direct term)
-                  (fn () => raise Conv.UNCHANGED)
-              fun boolean_negation_conversion term =
-                let
-                  val body = boolSyntax.dest_neg term
-                  val theorem =
-                    if boolSyntax.is_disj body then
-                      let val (left, right) = boolSyntax.dest_disj body
-                      in Thm.CONJUNCT2
-                        (Drule.SPECL [left, right]
-                          boolTheory.DE_MORGAN_THM) end
-                    else if boolSyntax.is_conj body then
-                      let val (left, right) = boolSyntax.dest_conj body
-                      in Thm.CONJUNCT1
-                        (Drule.SPECL [left, right]
-                          boolTheory.DE_MORGAN_THM) end
-                    else
-                      Thm.SPEC (boolSyntax.dest_neg body)
-                        (Thm.CONJUNCT1 boolTheory.NOT_CLAUSES)
-                in Conv.REWR_CONV theorem term end
-              fun checked_conversion source =
-                resolution_profile "deep/leaf-conversion" (fn () =>
-                  SOME (SmtResource.or_else
-                    (fn () => boolean_negation_conversion source)
-                    (fn () => fp_literal_conversion source))
-                  handle Conv.UNCHANGED => NONE) ()
-              fun checked_equivalence source destination =
-                resolution_profile "deep/membership" (fn () =>
-                  literal_equivalence source destination) ()
-              fun work () =
-                let
-                  val planned = resolution_profile "deep/recognition"
-                    (fn () => disjunction_alignment_plan
-                      {target = target, hash = literal_hash,
-                       equivalence = checked_equivalence,
-                       conversion = checked_conversion,
-                       count = fn name => resolution_count ("deep/" ^ name)}
-                      (Thm.concl deep_cleaned)) ()
-                in
-                  case planned of
-                    NONE => raise Conv.UNCHANGED
-                  | SOME realize => Thm.MP
-                      (resolution_profile "deep/realization" realize ())
-                      deep_cleaned
-                end
-              val _ = trace_chain "deep recognition begin"
-            in SmtResource.with_bitblast_step_time
-              "cpc-resolution-deep-disjunction-alignment" work () end
-          fun schematic_supported_alignment () =
-            if compact_resolution () then
-              compact_word_consequence target supported_result
-            else let
-              val _ = trace_chain "schematic supported alignment"
-              val atoms = ref ([] : (Term.term * Term.term) list)
-              val substitutions = ref
-                ([] : {redex : Term.term, residue : Term.term} list)
-              fun atom term =
-                case List.find (fn (saved, _) =>
-                    literal_equal saved term) (!atoms) of
-                  SOME (_, variable) => variable
-                | NONE =>
-                    let
-                      val variable = Term.genvar Type.bool
-                      val _ = atoms := (term, variable) :: !atoms
-                      val _ = substitutions :=
-                        {redex = variable, residue = term} :: !substitutions
-                    in variable end
-              val normalize_memo = ref
-                ([] : (Term.term * Thm.thm) list)
-              fun direct_fp_atom term =
-                let
-                  val (head, _) = boolSyntax.strip_comb term
-                  val {Thy, Name, ...} = Term.dest_thy_const head
-                in Thy = "smtfloat" andalso
-                  String.isPrefix "smtfp_" Name
-                end
-                handle Feedback.HOL_ERR _ => false
-              fun normalize_clause term =
-                case List.find (fn (saved, _) =>
-                    Portable.pointer_eq (saved, term)) (!normalize_memo) of
-                  SOME (_, theorem) => theorem
-                | NONE =>
-                    let
-                      val theorem =
-                        if boolSyntax.is_disj term orelse
-                           boolSyntax.is_conj term orelse
-                           boolSyntax.is_imp term then
-                          Conv.BINOP_CONV normalize_clause term
-                        else if boolSyntax.is_neg term then
-                          Conv.RAND_CONV normalize_clause term
-                        else if word_bridge_literal term then
-                          normalize_literal term
-                        else if direct_fp_atom term then
-                          SmtFpGraph.convert_atom term
-                        else Thm.REFL term
-                      val _ = normalize_memo :=
-                        (term, theorem) :: !normalize_memo
-                    in theorem end
-              fun normalize_inputs () =
-                let
-                  val cleaned = Conv.CONV_RULE normalize_clause cleaned_result
-                  val unused = List.map
-                    (Conv.CONV_RULE normalize_clause) (!unused_prems)
-                  val supported = List.foldl
-                    (fn (theorem, accumulated) =>
-                      Thm.CONJ accumulated theorem) cleaned unused
-                  val target_conversion = normalize_clause target
-                in (supported, target_conversion) end
-              val (normalized_supported, target_conversion) =
-                SmtResource.with_bitblast_step_time
-                  "cpc-resolution-supported-normalize"
-                  normalize_inputs ()
-              val normalized_target = boolSyntax.rhs
-                (Thm.concl target_conversion)
-              val abstract_memo = ref
-                (Redblackmap.mkDict Term.compare :
-                  (Term.term, Term.term) Redblackmap.dict)
-              fun abstract_formula term =
-                case Redblackmap.peek (!abstract_memo, term) of
-                  SOME result => result
-                | NONE =>
-                    let
-                      val result =
-                        if boolSyntax.is_conj term then
-                          let val (left, right) = boolSyntax.dest_conj term
-                          in boolSyntax.mk_conj
-                            (abstract_formula left,
-                             abstract_formula right) end
-                        else if boolSyntax.is_disj term then
-                          let val (left, right) = boolSyntax.dest_disj term
-                          in boolSyntax.mk_disj
-                            (abstract_formula left,
-                             abstract_formula right) end
-                        else
-                          case Lib.total boolSyntax.dest_neg term of
-                            SOME inner =>
-                              boolSyntax.mk_neg (abstract_formula inner)
-                          | NONE => atom term
-                      val _ = abstract_memo := Redblackmap.insert
-                        (!abstract_memo, term, result)
-                    in result end
-              val implication = boolSyntax.mk_imp
-                (abstract_formula (Thm.concl normalized_supported),
-                 abstract_formula normalized_target)
-              val law = prove_boolean_dag_tautology_compact
-                "cpc-resolution-supported-schema" implication
-              val theorem = observed_inst (!substitutions) law
-              val normalized_result = Thm.MP theorem normalized_supported
-            in Thm.EQ_MP (Thm.SYM target_conversion) normalized_result end
-          fun boolean_dag_convert_leaf term =
-            if word_bridge_literal term then
-              let
-                val conversion = normalize_literal term
-                val residue = boolSyntax.rhs (Thm.concl conversion)
-              in if Term.aconv term residue then NONE
-                 else SOME conversion end
-            else
-              let
-                val negated = Lib.total boolSyntax.dest_neg term
-                val atom = case negated of
-                    SOME body => body
-                  | NONE => term
-                val (head, _) = boolSyntax.strip_comb atom
-                val {Thy, Name, ...} = Term.dest_thy_const head
-                val _ = Thy = "smtfloat" andalso
-                  String.isPrefix "smtfp_" Name orelse
-                  raise Conv.UNCHANGED
-                val conversion = case negated of
-                    SOME _ => Conv.RAND_CONV SmtFpGraph.convert_atom term
-                  | NONE => SmtFpGraph.convert_atom term
-              in SOME conversion end
-              handle Conv.UNCHANGED => NONE
-                   | Feedback.HOL_ERR _ => NONE
-          fun boolean_dag_prove_from theorem =
-            let
-              val implication = boolSyntax.mk_imp
-                (Thm.concl theorem, target)
-              val law =
-                prove_boolean_dag_tautology_with_leaf_conversion_using
-                  (SOME 3) HolSatLib.SAT_PROVE []
-                  boolean_dag_convert_leaf
-                  "cpc-resolution-boolean-dag-alignment" implication
-            in Thm.MP law theorem end
-          fun boolean_dag_cleaned_alignment () =
-            (trace_chain "boolean DAG cleaned first";
-             boolean_dag_prove_from cleaned_result)
-          fun boolean_dag_combined_alignment () =
-            let
-              val _ = trace_chain "boolean DAG combined fallback"
-              fun align theorem = boolean_dag_prove_from
-                (Thm.CONJ cleaned_result theorem)
-            in
-              align (abstract_structural_annotated_chain ())
-              handle HolSatLib.SAT_cex _ =>
-                       align (structural_annotated_chain ())
-                   | Feedback.HOL_ERR _ =>
-                       align (structural_annotated_chain ())
-            end
-          fun direct_chain_alignment () =
-            let
-              val _ = trace_chain "direct alignment"
-              val implication = boolSyntax.mk_imp
-                (Thm.concl alignment_source, target)
-              fun node_conversion term =
-                SmtFpGraph.convert_word_projection term
-                handle Conv.UNCHANGED =>
-                  (Conv.REWR_CONV
-                     smtfloatReplayRoundingTheory.word_compare_index term
-                   handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED)
-                     | Empty => raise Conv.UNCHANGED
-                     | Feedback.HOL_ERR _ => raise Conv.UNCHANGED
-              fun convert_leaf term =
-                if word_bridge_literal term then
-                  let
-                    val theorem =
-                      (SmtWordGraph.normalize_with_node_conversion
-                         node_conversion term
-                       handle Conv.UNCHANGED => normalize_literal term)
-                    val residue = boolSyntax.rhs (Thm.concl theorem)
-                  in
-                    if Term.aconv term residue then NONE
-                    else SOME theorem
-                  end
-                else if SmtFpGraph.lower_atom_domain term then
-                  SOME (SmtFpGraph.convert_atom term)
-                else NONE
-              val law =
-                prove_boolean_dag_tautology_with_leaf_conversion_using
-                  (SOME 3) HolSatLib.SAT_PROVE [] convert_leaf
-                  "cpc-resolution-result-alignment" implication
-            in Thm.MP law alignment_source end
-          fun circuit_alignment [] =
-                (trace_chain "circuit alignment final";
-                if List.length target_literals <= 3 then
-                  semantic_word_tseitin target alignment_source
-                else semantic_tseitin_atom target alignment_source)
-            | circuit_alignment ((label, source) :: rest) =
-                (trace_chain "circuit alignment candidate";
-                 resolution_profile ("candidate/" ^ label)
-                   (semantic_tseitin_atom target) source
-                 handle HolSatLib.SAT_cex _ => circuit_alignment rest
-                      | Feedback.HOL_ERR _ => circuit_alignment rest)
-          fun original_alignment () =
-            (trace_chain "original alignment";
-             SmtResource.or_else
-               (fn () =>
-                 (if List.length prems > 32 then
-                    circuit_alignment
-                      [("cleaned", cleaned_result),
-                       ("supported", supported_result),
-                       ("premises", alignment_source)]
-                  else semantic_taut_reorder supported_result))
-               (fn () =>
-                 schematic_reorder cleaned_result
-                 handle HolSatLib.SAT_cex _ =>
-                          reorder_to_target cleaned_result
-                      | Feedback.HOL_ERR _ =>
-                          (resolution_profile "circuit-reorder"
-                             semantic_circuit_reorder alignment_source
-                           handle HolSatLib.SAT_cex _ =>
-                                  reorder_to_target cleaned_result
-                                | Feedback.HOL_ERR _ =>
-                                  reorder_to_target cleaned_result)
-                 handle Feedback.HOL_ERR _ => contextual_target cleaned_result
-                 handle Feedback.HOL_ERR _ =>
-                   tautological_consequences prems target))
-          fun boolean_dag_later_alignment () =
-            let
-              fun original_then_combined () =
-                original_alignment ()
-                handle HolSatLib.SAT_cex _ =>
-                         boolean_dag_combined_alignment ()
-                     | Conv.UNCHANGED =>
-                         boolean_dag_combined_alignment ()
-                     | Feedback.HOL_ERR _ => boolean_dag_combined_alignment ()
-            in
-              resolution_profile "deep-disjunction"
-                deep_disjunction_alignment ()
-              handle HolSatLib.SAT_cex _ => original_then_combined ()
-                   | Conv.UNCHANGED => original_then_combined ()
-                   | Feedback.HOL_ERR _ => original_then_combined ()
-            end
-          val use_supported_schema =
-            List.length prems > 150 andalso
-            List.length prems <= 250 andalso
-            not (List.null (!unused_prems)) andalso
-            List.length target_literals <= 16 andalso
-              List.length cleaned_literals -
-              List.length target_literals > 0
-          val _ = trace_chain ("supported schema " ^
-            Bool.toString use_supported_schema ^ " unused=" ^
-            Int.toString (List.length (!unused_prems)) ^ " target=" ^
-            Int.toString (List.length target_literals))
-          val _ = trace_chain "checking Boolean DAG eligibility"
-          val boolean_dag_eligible =
-            List.null (!unused_prems) andalso
-            not (List.null structural_extras) andalso
-            List.all atomic_boolean_literal target_literals andalso
-            deep_extras_supported ()
-          val _ = trace_chain "deep extras complete"
-          val _ = trace_chain ("Boolean DAG eligible " ^
-            Bool.toString boolean_dag_eligible)
-          fun semantic_extras_empty () =
-            let
-              val _ = trace_chain "checking semantic extras"
-              val result = List.null (extras cleaned_result)
-              val _ = trace_chain ("semantic extras empty " ^
-                Bool.toString result)
-            in result end
-          val _ = trace_chain "alignment setup complete"
-        in
-          resolution_profile "alignment" (fn () =>
-          profile "CPC(chain:alignment)" (fn () =>
-          if List.null structural_extras andalso
-             shared_aconv cleaned_conclusion target then
-            cleaned_result
-          else if List.null structural_extras then
-            resolution_profile "reorder" reorder_to_target cleaned_result
-          else complete_alignment_then (fn () =>
-          if List.length prems = 2 then
-            (* Binary resolution has a compact Boolean consequence from its
-               two exact premise theorems.  Check that DAG directly before
-               trying the broader semantic alignment ladder, whose generic
-               term abstraction is needlessly expensive on bit-blasted FP
-               literals. *)
-            (resolution_profile "direct" direct_chain_alignment ()
-             handle HolSatLib.SAT_cex _ => original_alignment ()
-                  | Feedback.HOL_ERR _ => original_alignment ())
-          else if boolean_dag_eligible then
-            (resolution_profile "boolean-dag/cleaned"
-               boolean_dag_cleaned_alignment ()
-             handle HolSatLib.SAT_cex _ =>
-                      boolean_dag_later_alignment ()
-                  | Feedback.HOL_ERR _ => boolean_dag_later_alignment ())
-          else if semantic_extras_empty () then
-            resolution_profile "reorder" reorder_to_target cleaned_result
-          else if use_supported_schema then
-            (resolution_profile "supported-schema"
-               schematic_supported_alignment ()
-             handle HolSatLib.SAT_cex _ => original_alignment ()
-                  | Conv.UNCHANGED => original_alignment ()
-                  | Feedback.HOL_ERR holerr =>
-               (trace_chain
-                  ("schematic supported error " ^
-                   Feedback.message_of holerr);
-                direct_chain_alignment ()
-                handle HolSatLib.SAT_cex _ => original_alignment ()
-                     | Feedback.HOL_ERR _ => original_alignment ()))
-          else original_alignment ()) ()) ()) ()
-        end
-      fun has_non_arithmetic_equality tm =
-        let
-          fun arithmetic_type ty =
-            Type.compare (ty, Type.bool) = EQUAL orelse
-            Type.compare (ty, numSyntax.num) = EQUAL orelse
-            Type.compare (ty, intSyntax.int_ty) = EQUAL orelse
-            Type.compare (ty, realSyntax.real_ty) = EQUAL orelse
-            wordsSyntax.is_word_type ty
-          fun search term =
-            case Lib.total boolSyntax.dest_eq term of
-              SOME (left, right) =>
-                not (arithmetic_type (Term.type_of left)) orelse
-                search left orelse search right
-            | NONE =>
-                (case Lib.total Term.dest_comb term of
-                   SOME (operator, operand) =>
-                     search operator orelse search operand
-                 | NONE =>
-                     (case Lib.total Term.dest_abs term of
-                        SOME (_, body) => search body
-                      | NONE => false))
-        in search tm end
-      fun resolution_result polarity pivot =
-        case prems of
-          [first, second] =>
-            let
-              val first_pivot =
-                if Term.aconv polarity boolSyntax.T then pivot
-                else if Term.aconv polarity boolSyntax.F then
-                  complement pivot
-                else raise ERR "resolution"
-                  "CPC resolution polarity is not Boolean"
-              val second_pivot = complement first_pivot
-              fun stop required term =
-                literal_equal required term orelse
-                List.exists (fn pivot =>
-                  literal_equal pivot term orelse
-                  literal_equal (complement pivot) term) stops
-              fun strip_for_pivot required term =
-                let
-                  val literals = strip_clause_until (stop required) term
-                in
-                  if List.exists (literal_equal required) literals then
-                    literals
-                  else
-                    case Lib.total boolSyntax.dest_disj term of
-                      SOME (left, right) => left ::
-                        (if literal_equal required left then
-                           strip_clause_until (stop required) right
-                         else strip_for_pivot required right)
-                    | NONE => literals
-                end
-              val first_lits = strip_for_pivot first_pivot
-                (Thm.concl first)
-              val second_lits = strip_for_pivot second_pivot
-                (Thm.concl second)
-              val first_rest =
-                case remove_first first_pivot first_lits of
-                  SOME rest => rest
-                | NONE => raise ERR "resolution"
-                  "CPC resolution pivot is absent from its first clause"
-              val second_rest =
-                case remove_first second_pivot second_lits of
-                  SOME rest => rest
-                | NONE => raise ERR "resolution"
-                  ("CPC resolution pivot is absent from its second clause; pivot=" ^
-                   Library.term_to_string second_pivot ^ "; second clause=" ^
-                   Library.term_to_string (Thm.concl second))
-            in mk_disj_terms (first_rest @ second_rest) end
-        | _ => raise ERR "resolution" "expected two CPC resolution premises"
-      fun tautological_checked target =
-        (if List.length prems > 2 then
-           (SmtResource.or_else
-              (fn () => sat_clause_consequences prems target)
-              (fn () => tautological_consequences prems target))
-         else tautological_consequences prems target)
-        handle HolSatLib.SAT_cex _ =>
-          raise ERR "resolution" "propositional consequence is invalid"
-      (* Macro/chain resolution records its resolvent as the first argument,
-         followed by one polarity and one pivot for every premise after the
-         first.  This annotation is the general rule contract, including the
-         two-premise case.  Replaying it directly avoids handing a large
-         bit-blasted clause to a blind propositional tautology procedure. *)
-      fun annotated_macro_chain target =
-        let
-          val pivot_count = List.length prems - 1
-        in
-          case args of
-            recorded_target :: annotation =>
-              if pivot_count > 0 andalso
-                 List.length annotation = 2 * pivot_count then
-                (replay_chain recorded_target
-                   (List.take (annotation, pivot_count))
-                   (List.drop (annotation, pivot_count))
-                 handle HolSatLib.SAT_cex _ =>
-                   tautological_checked target
-                      | Feedback.HOL_ERR _ => tautological_checked target)
-              else tautological_checked target
-          | [] => tautological_checked target
-        end
-      fun prove target =
-        (profile "CPC(rung:resolution/annotated_macro)"
-           annotated_macro_chain target
-         handle Feedback.HOL_ERR _ =>
-           (case profile "CPC(rung:resolution/complementary)"
-             (fn () => resolve_complementary_literals prems target) () of
-              SOME thm => thm
-            | NONE =>
-                (case profile "CPC(rung:resolution/binary)"
-                  (fn () => resolve_binary_disjunction prems target) () of
-                   SOME thm => thm
-                 | NONE =>
-                     (* HOL reconstruction can expose equality congruences
-                        between certificate literals (notably datatype and
-                        record constructor/selector terms).  These are beyond
-                        propositional TAUT but remain the semantics of
-                        resolution from the exact premise theorems. *)
-                     if List.exists has_non_arithmetic_equality
-                          (target :: List.map Thm.concl prems) then
-                       metis_prove prems target
-                     else raise ERR "resolution"
-                       "resolution requires no equality-congruence fallback")))
-    in
-      case (conclusion, args) of
-        (SOME target, _) => prove target
-      | (NONE, [target, polarity, pivot]) =>
-          replay_chain target [polarity] [pivot]
-      | (NONE, [polarity, pivot]) => prove (resolution_result polarity pivot)
-      | (NONE, [target]) => prove target
-      | (NONE, target :: _) => prove target
-      | (NONE, _) => raise ERR "resolution"
-          "CPC resolution omitted its conclusion or pivot annotation"
+      else raise ERR "resolution" ("unmatched literal in pivot chain: " ^
+        Library.term_to_string
+          (hd (HOLset.listItems (HOLset.difference
+            (Thm.hypset result, allowed ())))))
     end
 
   fun replay_bool prems conclusion =
@@ -19276,196 +15951,312 @@ local
         end
       fun checked_resolution () =
         let
-          fun replay prems conclusion args =
-            if #name rule <> "chain_resolution" then
-              replay_resolution [] prems conclusion args
+          val name = #name rule
+          val same = Library.same_term
+          fun bad message = raise ERR name message
+          fun annotated polarity pivot : SmtClause.pivot =
+            if Term.type_of pivot <> Type.bool then
+              bad "resolution pivot is not Boolean"
+            else if same polarity boolSyntax.T then
+              {positive = true, atom = pivot}
+            else if same polarity boolSyntax.F then
+              {positive = false, atom = pivot}
+            else bad "resolution polarity is not Boolean"
+          fun annotation (polarity : located_term) (pivot : located_term) =
+            let
+              val sign = annotated (#term polarity) (#term pivot)
+              val negative = {term = boolSyntax.mk_neg (#term pivot),
+                provenance = ApplicationProvenance ("not",
+                  [#provenance pivot])}
+              val pair =
+                if #positive sign then (pivot, negative)
+                else (negative, pivot)
+            in (sign, pair) end
+          fun annotations count args =
+            if count < 1 orelse List.length args <> 2 * count then
+              bad "wrong number of resolution annotations"
+            else ListPair.mapEq (fn (p, t) => annotation p t)
+              (List.take (args, count), List.drop (args, count))
+
+          (* The CPC boundaries may differ even at identical HOL terms.
+             Only compare visible operand shells. Pairs of shared children
+             reuse the same comparison within this resolution step. *)
+          val shape_memo = Susp.delay (fn () =>
+            SmtSkeletonProve.new_sparse_buckets provenance_bucket_count)
+          fun same_shape left right =
+            if Portable.pointer_eq (left, right) then true
             else
               let
-                val count = List.length prems - 1
-                val _ = if count > 0 andalso List.length args = 2 * count
-                  then () else raise ERR "resolution"
-                    "CPC chain_resolution annotation arity mismatch"
-                fun fold result [] [] [] = result
-                  | fold result (next :: rest) (polarity :: polarities)
-                      (pivot :: pivots) =
-                      fold (replay_resolution pivots [result, next] NONE
-                        [polarity, pivot]) rest polarities pivots
-                  | fold _ _ _ _ = raise ERR "resolution"
-                      "CPC chain_resolution annotation arity mismatch"
-              in case conclusion of
-                  SOME target => replay_resolution [] prems conclusion
-                    (target :: args)
-                | NONE => fold (List.hd prems) (List.tl prems)
-                    (List.take (args, count)) (List.drop (args, count))
-              end
-        in
-          require_declared "resolution" (replay prems conclusion args)
-        end
-      fun occurrence_resolution_result () =
-        let
-          fun decline reason =
-            (profile_event ("CPC(occurrence-decline:" ^ reason ^ ")"); NONE)
-          fun clauses [] = SOME []
-            | clauses (premise :: rest) =
-                case (#clause (#result premise), clauses rest) of
-                  (SOME clause, SOME tail) => SOME (clause :: tail)
-                | _ => NONE
-          fun signed polarity pivot =
-            if Term.type_of pivot <> Type.bool then NONE
-              else if Term.aconv polarity boolSyntax.T then SOME pivot
-              else if Term.aconv polarity boolSyntax.F then
-                SOME (case Lib.total boolSyntax.dest_neg pivot of
-                  SOME body => body | NONE => boolSyntax.mk_neg pivot)
-              else NONE
-          fun pivots [] [] = SOME []
-            | pivots (polarity :: polarities) (pivot :: terms) =
-                (case (signed polarity pivot, pivots polarities terms) of
-                   (SOME literal, SOME tail) => SOME (literal :: tail)
-                 | _ => NONE)
-            | pivots _ _ = NONE
-          fun finish target clause =
-            case target of
-              NONE => SOME (clause_result
-                "annotated resolution has explicit occurrences" clause)
-            | SOME located =>
-                (case source_clause_literals located of
-                   NONE => decline "target-boundaries"
-                 | SOME literals =>
-                     case SmtClause.align literals clause of
-                       NONE => decline "literal-alignment"
-                     | SOME aligned => SOME (clause_result
-                         "annotated resolution has explicit occurrences"
-                         aligned))
-          fun chain target annotations premises =
-            let val count = List.length premises - 1 in
-              if count < 1 orelse List.length annotations <> 2 * count then
-                decline "annotation-arity"
-              else case (pivots (List.take (annotations, count))
-                  (List.drop (annotations, count)),
-                  source_clause_literals target) of
-                (NONE, _) => decline "polarity"
-              | (_, NONE) => decline "target-boundaries"
-              | (SOME signed_pivots, SOME target_literals) =>
-                  case SmtClause.resolve_chain
-                      {pivots = signed_pivots, premises = premises,
-                       target = SOME target_literals} of
-                    NONE => decline "literal-alignment"
-                  | SOME aligned => SOME (clause_result
-                      "annotated resolution has explicit occurrences" aligned)
-            end
-          fun targetless_chain premises =
-            let
-              val count = List.length premises - 1
-              fun fold result [] [] = finish NONE result
-                | fold result (next :: rest) (pivot :: pending) =
-                    (case SmtClause.resolve pivot result next of
-                       SOME resolved => fold resolved rest pending
-                     | NONE => decline "binary-pivot")
-                | fold _ _ _ = decline "annotation-arity"
-            in
-              if count < 1 orelse List.length args <> 2 * count then
-                decline "annotation-arity"
-              else case pivots (List.take (args, count))
-                  (List.drop (args, count)) of
-                  NONE => decline "polarity"
-                | SOME signed_pivots => fold (List.hd premises)
-                    (List.tl premises) signed_pivots
-            end
-          (* A recorded endpoint lets us check the chain directly, even
-             when some premises lack source occurrence information. *)
-          fun recorded_chain () =
-            let
-              val count = List.length prems - 1
-              val recorded =
-                if #name rule = "chain_resolution" orelse List.length args = 2
-                then Option.map (fn t => (t, args)) located_conclusion
-                else case (located_args, args) of
-                    (target :: _, _ :: annotations) =>
-                      SOME (target, annotations)
-                  | _ => NONE
-            in case recorded of
-                NONE => NONE
-              | SOME (target, annotations) =>
-                  if count < 1 orelse List.length annotations <> 2 * count
-                     orelse Option.getOpt (Option.map (fn located =>
-                       not (Term.aconv (#term located) (#term target)))
-                       located_conclusion, false) then NONE
-                  else case pivots (List.take (annotations, count))
-                      (List.drop (annotations, count)) of
-                    NONE => NONE
-                  | SOME signed =>
-                      let
-                        val inputs = List.map
-                          (fn step => (step_theorem step, #refutation step))
-                          premise_steps
-                      in SOME (located_result "resolution"
-                        (refute_chain inputs signed (#term target)) target) end
-            end
-            handle Feedback.HOL_ERR _ => NONE
-          fun run () = case clauses premise_steps of
-            NONE => decline "premise-boundaries"
-          | SOME clause_prems =>
-              if #name rule = "chain_resolution" then
-                (case located_conclusion of
-                   NONE => targetless_chain clause_prems
-                 | SOME target => chain target args clause_prems)
-              else case (located_args, args, clause_prems) of
-                ([_, _], [polarity, pivot], [first, second]) =>
-                  (case signed polarity pivot of
-                     NONE => decline "polarity"
-                   | SOME literal =>
-                       let
-                         val opposite = case Lib.total boolSyntax.dest_neg
-                             literal of SOME body => body
-                           | NONE => boolSyntax.mk_neg literal
-                       in
-                         if not (SmtClause.contains literal first andalso
-                             SmtClause.contains opposite second) then
-                           decline "binary-pivot"
-                         else case SmtClause.resolve_chain
-                             {pivots = [literal], premises = [first, second],
-                              target = NONE} of
-                           NONE => decline "binary-pivot"
-                         | SOME result => finish located_conclusion result
-                       end)
-              | (target :: _, _ :: annotations, _) =>
-                  if Option.getOpt (Option.map (fn located =>
-                      not (Term.aconv (#term located) (#term target)))
-                      located_conclusion, false) then
-                    decline "conflicting-targets"
-                  else chain target annotations clause_prems
-              | _ => decline "annotations"
-        in
-          case profile "CPC(chain:refute)" recorded_chain () of
-            SOME result => SOME result
-          | NONE => run ()
-        end
-      fun occurrence_resolution_or_fallback () =
-        case profile "CPC(rung:resolution/occurrences)"
-            (fn () => SmtResource.or_else
-               occurrence_resolution_result
-               (fn () =>
-                 (profile_event "CPC(occurrence-decline:conversion)";
-                 NONE))) () of
-          SOME result => result
-        | NONE =>
-            let
-              val theorem = checked_resolution ()
-              val recorded = case located_conclusion of
-                  SOME target => SOME target
+                fun children ls rs = ListPair.allEq
+                  (fn (l, r) => same_shape l r) (ls, rs)
+                fun compare () =
+                  case (left, right) of
+                    (ApplicationProvenance (l, ls),
+                     ApplicationProvenance (r, rs)) =>
+                       if l = r then children ls rs
+                       else l <> "or" andalso r <> "or"
+                  | (ConjunctionProvenance (RecoveredConjunction, _), _)
+                  | (_, ConjunctionProvenance (RecoveredConjunction, _)) =>
+                       true
+                  | (ConjunctionProvenance (_, ls),
+                     ConjunctionProvenance (_, rs)) => children ls rs
+                  | (EqualityProvenance (l, r), EqualityProvenance (l', r')) =>
+                       same_shape l l' andalso same_shape r r'
+                  | (BinderProvenance (head, l),
+                     BinderProvenance (other, r)) =>
+                       head = other andalso same_shape l r
+                  | (BinderBlockProvenance (head, n, l),
+                     BinderBlockProvenance (other, m, r)) =>
+                       head = other andalso n = m andalso same_shape l r
+                  | (BinderProvenance (head, l),
+                     BinderBlockProvenance (other, n, r))
+                  | (BinderBlockProvenance (head, n, l),
+                     BinderProvenance (other, r)) =>
+                       head = other andalso n = 1 andalso same_shape l r
+                  | _ => true
+                val {peek, put} = Susp.force shape_memo
+                val bucket = (33 * provenance_bucket left +
+                  provenance_bucket right) mod provenance_bucket_count
+                fun entries () = Option.getOpt (peek bucket, [])
+              in case List.find (fn (l, r, _) =>
+                    Portable.pointer_eq (left, l) andalso
+                    Portable.pointer_eq (right, r)) (entries ()) of
+                  SOME (_, _, result) => result
                 | NONE =>
-                    if #name rule <> "chain_resolution" andalso
-                        List.length prems > 1 andalso
-                        List.length located_args = 2 * List.length prems - 1
-                    then Lib.total List.hd located_args else NONE
-            in case recorded of
-                SOME target =>
-                  if Term.aconv (Thm.concl theorem) (#term target) then
-                    located_result "checked resolution recorded target"
-                      theorem target
-                  else opaque theorem
-              | NONE => opaque theorem
+                    let val result = compare () in
+                      put (bucket, (left, right, result) :: entries ());
+                      result
+                    end
+              end
+          (* The negation made by an annotation is a fresh term. It cannot
+             add source boundaries, so query the memo with its operand.
+             Keep the whole literal and its provenance for the comparison. *)
+          fun occurrence_needs_provenance term =
+            case satCommonTools.dest_negation term of
+              SOME operand => needs_provenance operand
+            | NONE => needs_provenance term
+          (* Two unary negations preserve precisely the same source
+             occurrences when their operands share the provenance. *)
+          fun shared_source left right =
+            Portable.pointer_eq (left, right) orelse
+            (case (left, right) of
+               (ApplicationProvenance ("not", [l]),
+                ApplicationProvenance ("not", [r])) =>
+                  Portable.pointer_eq (l, r)
+             | _ => false)
+          fun same_occurrence (left : located_term) (right : located_term) =
+            same (#term left) (#term right) andalso
+            (shared_source (#provenance left) (#provenance right) orelse
+             not (occurrence_needs_provenance (#term left)) orelse
+             same_shape (#provenance left) (#provenance right))
+
+          (* A missing boundary may use the checked HOL spine locally. *)
+          fun spine stop term =
+            let
+              fun walk tm =
+                if stop tm then [tm]
+                else case satCommonTools.dest_disjunction tm of
+                    SOME (first, rest) => first :: walk rest
+                  | NONE => [tm]
+            in if same term boolSyntax.F then [] else walk term end
+          fun semantic stop term =
+            List.map (unavailable_occurrence "resolution operand boundary missing")
+              (spine stop term)
+          fun view stop whole step =
+            let val source = step_located step in
+              if same_occurrence whole source then [source]
+              else case Susp.force (#occurrences step) of
+                SOME operands => operands
+              | NONE => semantic stop (#term source)
             end
+          fun project term (occurrences : located_term list) : located_term =
+            case occurrences of
+              [] => {term = term, provenance = AtomicProvenance}
+            | [literal] => {term = term, provenance = #provenance literal}
+            | _ => {term = term, provenance = ApplicationProvenance
+                ("or", List.map #provenance occurrences)}
+          fun same_declared_view result stated =
+            case (source_clause_literals result,
+                  source_clause_literals stated) of
+              (SOME left, SOME right) =>
+                ListPair.allEq (fn (l, r) => same_occurrence l r)
+                  (resolution_occurrences result left,
+                   resolution_occurrences stated right)
+            | _ => same_occurrence result stated
+          fun check_declared (result : located_term) =
+            case located_conclusion of
+              SOME stated =>
+                if not (same (#term result) (#term stated)) then
+                  bad "direct result differs from the declared conclusion"
+                else if not (same_declared_view result stated) then
+                  bad "declared clause changes source occurrences"
+                else stated
+            | NONE => result
+          fun finish theorem occurrences =
+            located_result name theorem
+              (check_declared (project (Thm.concl theorem) occurrences))
+          fun binary () =
+            case (located_args, premise_steps) of
+              ([polarity, term], [first, second]) =>
+                let
+                  val (pivot, (left, right)) = annotation polarity term
+                  fun operand sought step =
+                    view (same (#term sought)) sought step
+                  fun remove pivot occurrences =
+                    let
+                      fun seek _ _ [] =
+                            bad "annotated pivot is absent from its clause"
+                        | seek index kept (literal :: rest) =
+                            if same_occurrence pivot literal then
+                              (index, List.revAppend (kept, rest))
+                            else seek (index + 1) (literal :: kept) rest
+                    in seek 0 [] occurrences end
+                  val left_view = operand left first
+                  val right_view = operand right second
+                  val (left_index, left_tail) = remove left left_view
+                  val (right_index, right_tail) = remove right right_view
+                  val theorem = SmtClause.resolve_at pivot
+                    (List.map #term left_view, step_theorem first, left_index)
+                    (List.map #term right_view, step_theorem second, right_index)
+                in finish theorem (left_tail @ right_tail) end
+            | _ => bad "expected two premises, a polarity and a pivot"
+
+          (* CPC collects the left pivots in reverse proof order. Each such
+             pivot is erased once from each earlier clause. The right pivot
+             is additionally erased from its own premise. *)
+          fun chain_views first rest pivots pairs =
+            let
+              val (initial, _) = List.hd pairs
+              val stops = List.foldl
+                (fn ({atom, ...} : SmtClause.pivot, saved) =>
+                  if boolSyntax.is_disj atom then
+                    HOLset.add (saved, atom)
+                  else saved) Term.empty_tmset pivots
+              fun boundary tm = boolSyntax.is_disj tm andalso
+                HOLset.member (stops, tm)
+              val first_view = view boundary initial first
+              val rest_views = ListPair.mapEq
+                (fn (step, (_, right)) => view boundary right step)
+                (rest, pairs)
+
+              (* Pending pivot counts are shared by all earlier clauses.
+                 A clause consumes a local copy of each count it meets. *)
+              type count = {pending : int ref, remaining : int ref,
+                            clause : int ref}
+              val size = 2 * Int.min (2046, List.length pivots) + 1
+              val slot = SmtReplayImport.pointer_bucket 4 size
+              val table = Array.array (size, [] : (located_term * count) list)
+              fun find literal bucket =
+                Option.map #2 (List.find (fn (tm, _) => same_occurrence tm literal)
+                  bucket)
+              fun count literal =
+                let
+                  val index = slot (#term literal)
+                  val bucket = Array.sub (table, index)
+                in case find literal bucket of
+                    SOME count => count
+                  | NONE =>
+                      let
+                        val count = {pending = ref 0, remaining = ref 0,
+                                     clause = ref 0}
+                        val _ = Array.update
+                          (table, index, (literal, count) :: bucket)
+                      in count end
+                end
+              val ordinal = ref 0
+              fun difference literals =
+                let
+                  val _ = ordinal := !ordinal + 1
+                  val current = !ordinal
+                  fun keep literal =
+                    case find literal (Array.sub (table, slot (#term literal))) of
+                      NONE => true
+                    | SOME {pending, remaining, clause} =>
+                        let
+                          val _ = if !clause = current then ()
+                            else (clause := current; remaining := !pending)
+                        in
+                          if !remaining = 0 then true
+                          else (remaining := !remaining - 1; false)
+                        end
+                in List.filter keep literals end
+              fun add_clause ((literals, (left, right)), suffix) =
+                let
+                  val remove = #pending (count right)
+                  val _ = remove := !remove + 1
+                  val kept = difference literals
+                  val _ = remove := !remove - 1
+                  val retain = #pending (count left)
+                  val _ = retain := !retain + 1
+                in kept @ suffix end
+              val suffix = List.foldr add_clause []
+                (ListPair.zipEq (rest_views, pairs))
+            in (first_view :: rest_views, difference first_view @ suffix) end
+          fun chain recorded annotations_args =
+            case premise_steps of
+              first :: rest =>
+                let
+                  val annotated = annotations (List.length rest) annotations_args
+                  val (pivots, pairs) = ListPair.unzip annotated
+                  val (views, expected) = chain_views first rest pivots pairs
+                  val inputs = ListPair.mapEq
+                    (fn (step, view) => (step_theorem step, #refutation step,
+                      List.map #term view)) (premise_steps, views)
+                  fun prove target literals =
+                    profile "CPC(chain:refute)"
+                      (fn () => refute_chain inputs pivots target literals) ()
+                in case recorded of
+                    NONE =>
+                      let val terms = List.map #term expected in
+                        finish (prove (SmtClause.term terms) terms) expected
+                      end
+                  | SOME target =>
+                      let
+                        val target_term = #term target
+                        val checked = check_declared target
+                        val target_view = case source_clause_literals target of
+                            SOME terms => resolution_occurrences target terms
+                          | NONE => semantic (Lib.K false) target_term
+                        val size = 2 * Int.min (2046, List.length target_view) + 1
+                        val slot = SmtReplayImport.pointer_bucket 4 size
+                        val index =
+                          Array.array (size, [] : located_term list)
+                        fun remember item =
+                          let val i = slot (#term item) in
+                            Array.update (index, i, item :: Array.sub (index,i))
+                          end
+                        fun member item =
+                          List.exists (same_occurrence item)
+                            (Array.sub (index, slot (#term item)))
+                        val _ = List.app remember target_view
+                        val proof_view =
+                          if List.all member expected then
+                            List.map #term target_view
+                          else
+                            (* Setification can turn the clause back into a
+                               single disjunction-valued formula. *)
+                            case expected of
+                              first :: rest =>
+                                if same_occurrence first target andalso
+                                   List.all (same_occurrence first) rest
+                                then [target_term]
+                                else bad
+                                  "recorded clause omits a surviving literal"
+                            | [] => List.map #term target_view
+                      in located_result name
+                        (prove target_term proof_view) checked
+                      end
+                end
+            | [] => bad "expected a resolution premise"
+        in
+          case name of
+            "resolution" => binary ()
+          | "chain_resolution" => chain NONE located_args
+          | "chain_m_resolution" => (case located_args of
+                target :: rest => chain (SOME target) rest
+              | _ => bad "macro resolution lacks its target clause")
+          | _ => bad "unknown resolution rule"
+        end
       fun canonical_reordering () =
         let
           val target = expect_one_arg "reordering" args
@@ -19523,6 +16314,12 @@ local
                HScope => (profile_event "CPC(cache:scope_bypass)"; NONE)
              | HSplit => (profile_event "CPC(cache:split_bypass)"; NONE)
              | HIteRewrite => NONE
+             | HResolution => NONE
+             | HEqResolve => NONE
+             | HTrans => NONE
+             | HSymm => NONE
+             | HModusPonens => NONE
+             | HEvaluate => NONE
              | _ => (SOME (cached_thm state target)
                  handle Feedback.HOL_ERR _ => NONE))
       fun check_conclusion result =
@@ -19726,8 +16523,8 @@ local
                         | _ => NONE)
                    | _ => NONE
                in case direct of
-                   SOME clause => clause_result
-                     "reordering has explicit occurrences" clause
+                   SOME clause => located_result "reordering"
+                     (SmtClause.theorem clause) (List.hd located_args)
                  | NONE =>
                      let
                        val theorem = SmtResource.or_else
@@ -19750,9 +16547,11 @@ local
                (case (prems, args) of
                   ([], [p]) =>
                     if Term.type_of p = Type.bool then
-                      clause_result "CPC split has explicit occurrences"
-                        (SmtClause.from_literals [p, boolSyntax.mk_neg p]
-                          (Thm.SPEC p boolTheory.EXCLUDED_MIDDLE))
+                      exact_result (ApplicationProvenance ("or",
+                        [#provenance (List.hd located_args),
+                         ApplicationProvenance ("not",
+                           [#provenance (List.hd located_args)])]))
+                        (Thm.SPEC p boolTheory.EXCLUDED_MIDDLE)
                     else raise ERR "replay_split"
                       "split expects no premises and one Boolean argument"
                 | _ => raise ERR "replay_split"
@@ -19974,7 +16773,7 @@ local
                (replay_dt_split_with_admission datatype_admit args)
            | HDtCycle => datatype_result replay_dt_cycle
            | HDatatypeEq => datatype_result replay_datatype_eq
-           | HResolution => occurrence_resolution_or_fallback ()
+           | HResolution => checked_resolution ()
            | HBool => opaque ( replay_bool prems conclusion)
            | HArith => opaque ( replay_arith prems conclusion)
            | HString => opaque (
@@ -20004,7 +16803,7 @@ local
           in (state, result) end
       val theorem = result_theorem result
       val result =
-        if handler = HSplit then result
+        if handler = HSplit orelse handler = HResolution then result
         else case located_conclusion of
           SOME located =>
             let
@@ -20048,8 +16847,6 @@ local
       val profile_from = profile_bound "HOL4_CPC_PROFILE_FROM"
       val profile_to = profile_bound "HOL4_CPC_PROFILE_TO"
       val profile_step_count = ref 0
-      val _ = if Option.isSome profile_from then
-        resolution_profile_counts () := [] else ()
       val trace_level = cpc_trace_level ()
       val trace_steps = trace_level <> TraceOff
       val traced_steps = ref 0
@@ -20069,14 +16866,7 @@ local
              "CPC(handler:ProofRule/reordering)",
              "CPC(handler:ProofRule/eq_resolve)",
              "CPC(handler:ProofRule/cnf_or_neg)",
-             "CPC(chain:initial)",
-             "CPC(chain:annotated)",
-             "CPC(chain:dynamic)",
-             "CPC(chain:schematic)",
-             "CPC(chain:sat)",
-             "CPC(chain:annotated_cleanup)",
-             "CPC(chain:cleanup)",
-             "CPC(chain:alignment)",
+             "CPC(chain:refute)",
              "CPC(trans:shared/compare)",
              "CPC(trans:shared/nodewise)",
              "CPC(xor_tautology:simp)_OK",
@@ -20299,15 +17089,7 @@ local
               val (state, _) = measured_step state step
               val state = finish state (#id step) (#premises step)
             in loop state rest end
-      fun report () =
-        if not (Option.isSome profile_from) then ()
-        else
-          (Feedback.HOL_MESG ("CPC resolution counters: " ^
-             String.concatWith " " (List.map
-               (fn (name, count) => name ^ "=" ^ Int.toString count)
-               (!(resolution_profile_counts ()))));
-           TextIO.flushOut TextIO.stdOut)
-    in Portable.finally report (fn () => loop initial commands) () end
+    in loop initial commands end
 
   (* Replay heaps load without a current theory; derive these rules on use. *)
   val array_set_echo_conv = Susp.delay (fn () =>
@@ -20776,8 +17558,7 @@ local
     in Portable.finally restore run () end
 
   fun reset_replay_memos () =
-    (resolution_literal_normalizations () := Redblackmap.mkDict Term.compare;
-     reset_fp_memos ();
+    (reset_fp_memos ();
      constructor_laws () := (if Library.no_fastpath () then NONE else
        SOME (List.tabulate (max_constructor_inputs,
                             fn _ => Term.genvar Type.bool),
@@ -21681,7 +18462,6 @@ in
      laws, and neither a normal exit nor an exception may retain this replay. *)
   fun with_replay_memos action input =
     let
-      val literals = !(resolution_literal_normalizations ())
       val facts = !(fp_canonical_fact_laws ())
       val lowerings = !(fp_atom_lowerings ())
       val booleans = !(fp_boolean_atom_normalizations ())
@@ -21689,8 +18469,7 @@ in
       val checks = !(fp_source_checks ())
       val constructors = !(constructor_laws ())
       fun restore () =
-        (resolution_literal_normalizations () := literals;
-         fp_canonical_fact_laws () := facts;
+        (fp_canonical_fact_laws () := facts;
          fp_atom_lowerings () := lowerings;
          fp_boolean_atom_normalizations () := booleans;
          fp_source_checks () := checks;
@@ -21719,10 +18498,7 @@ in
          checked theorem dependencies and source context remain; this replay's
          enclosing boundary still restores every caller-owned memo on exit. *)
       val _ = if trace then
-        trace_check ("release command hints: literals=" ^
-          Int.toString
-            (Redblackmap.numItems (!(resolution_literal_normalizations ()))) ^
-          " fp=" ^
+        trace_check ("release command hints: fp=" ^
           Int.toString (Redblackmap.numItems (!(fp_atom_lowerings ()))) ^ "/" ^
           Int.toString
             (Redblackmap.numItems (!(fp_boolean_atom_normalizations ()))))

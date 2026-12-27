@@ -2001,6 +2001,7 @@ struct
 
   datatype conjunction_source =
       ParsedConjunction
+    | RecoveredConjunction
     | AndIntroConjunction
     | ProcessScopeConjunction
     | ArithReductionConjunction
