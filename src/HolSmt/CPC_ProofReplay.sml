@@ -1183,37 +1183,6 @@ local
     Drule.LIST_MP prems
       (prove (boolSyntax.list_mk_imp (List.map Thm.concl prems, target)))
 
-  (* Arithmetic procedures normally regard free variables as their atoms, but
-     reject some compound terms even when those terms are semantically opaque
-     to the certificate step.  Abstract every maximal selected atom uniformly
-     across premises and target, prove the resulting implication, and then
-     restore the original atoms through checked graph instantiation. The
-     selector describes a term class, not recorded proof shapes. *)
-  fun prove_from_prems_abstracting prove is_atom prems target =
-    let
-      val visited = SmtPointerTable.new
-        {hint = SmtReplayImport.pointer_code 4, initial = 1, plateau = 2039}
-      fun collect tm atoms =
-        if not (SmtPointerTable.mark visited tm) then atoms
-        else if is_atom tm then tm :: atoms
-        else if Term.is_comb tm then
-          let val (operator, operand) = Term.dest_comb tm
-          in collect operand (collect operator atoms) end
-        else if Term.is_abs tm then collect (#2 (Term.dest_abs tm)) atoms
-        else atoms
-      val atoms = List.foldl
-        (fn (theorem, accumulated) =>
-          collect (Thm.concl theorem) accumulated)
-        (collect target []) prems
-      val implication = boolSyntax.list_mk_imp
-        (List.map Thm.concl prems,target)
-      val concrete_theorem =
-        if List.null atoms then prove implication
-        else Library.prove_abstracting_atoms prove atoms implication
-    in
-      Drule.LIST_MP prems concrete_theorem
-    end
-
   fun canonical_term target =
     boolSyntax.rhs (Thm.concl (SmtReplayCanon.cpc_canon_conv target))
 
@@ -1244,38 +1213,6 @@ local
 
   fun canonical_premises prems =
     List.map SmtReplayCanon.cpc_canon_rule prems
-
-  (* Relate integer and real atoms before abstracting casts.  The three
-     parametric embedding theorems cover equality and both order relations;
-     greater-than spellings are already canonicalized to reversed less-than
-     relations.  This replaces per-shape relation lifts and works for
-     arbitrary linear integer expressions.  Build the rewrite net once. *)
-  val cast_arithmetic_canon_conv = SmtReplayCanon.compose
-    [SmtReplayCanon.cpc_term_canon_conv,
-     Conv.TOP_DEPTH_CONV
-       (Rewrite.PURE_REWRITE_CONV
-         [Conv.GSYM intrealTheory.real_of_int_11,
-          Conv.GSYM intrealTheory.real_of_int_lt,
-          Conv.GSYM intrealTheory.real_of_int_le]),
-     SmtReplayCanon.cpc_term_canon_conv]
-
-  fun prove_cast_arithmetic prems target =
-    let
-      (* Push casts through integer arithmetic first, so algebraically related
-         casts share one abstract real atom.  Real linear arithmetic then sees
-         the polynomial shell, and INST restores the exact division/floor
-         terms without assuming anything about them. *)
-      val target_normalization = cast_arithmetic_canon_conv target
-      val normalized_target =
-        boolSyntax.rhs (Thm.concl target_normalization)
-      val normalized_prems = List.map
-        (Conv.CONV_RULE cast_arithmetic_canon_conv) prems
-      val normalized_proof = prove_from_prems_abstracting
-        RealField.REAL_ARITH intrealSyntax.is_real_of_int
-        normalized_prems normalized_target
-    in
-      Thm.EQ_MP (Thm.SYM target_normalization) normalized_proof
-    end
 
   (* Neutral arithmetic identities.  PURE_REWRITE_CONV builds its net when
      applied to the theorem list, so these nets are built once at load. *)
@@ -12580,32 +12517,32 @@ local
       val target = expect_one_arg "arith_poly_norm_rel" args
       fun matches predicate =
         predicate target orelse List.exists (predicate o Thm.concl) prems
-      (* Use the shared linear decision before the cases ladder on a
-         quantified goal. Cast normalization handles the other mixed
-         integer and real formulas. *)
+      fun ordinary () =
+        (if matches (SmtResource.contains intrealSyntax.is_real_of_int) then
+           profile "CPC(arith_rel:fragment/cast)"
+             (prove_from_prems SmtArithProve.prove_cast_linear prems) target
+         else
+           profile "CPC(arith_rel:fragment/plain)"
+             (arith_prove_from_prems prems) target)
+        handle error as Feedback.HOL_ERR general_error =>
+          if SmtResource.is_limit general_error then raise error
+          else raise ERR "arith_poly_norm_rel"
+            ("general linear arithmetic reconstruction failed for target " ^
+             Library.term_to_string target ^ "; premises=" ^
+             String.concatWith ", "
+               (List.map (Library.term_to_string o Thm.concl) prems) ^
+             "; underlying error=" ^ Feedback.message_of general_error)
+      (* The enclosing replay step already reports a quantified decline.
+         Its diagnostic need not open the original binders to render them. *)
       fun general () =
         if matches Library.has_quantifier then
           profile "CPC(arith_rel:fragment/quantified)"
             (prove_from_prems SmtArithProve.prove_quantified_linear prems)
             target
-        else if matches (SmtResource.contains intrealSyntax.is_real_of_int)
-        then profile "CPC(arith_rel:fragment/cast)"
-          (prove_cast_arithmetic prems) target
-        else
-          profile "CPC(arith_rel:fragment/plain)"
-            (arith_prove_from_prems prems) target
+        else ordinary ()
       val () = profile_event
         ("CPC(arith_rel:premises=" ^ Int.toString (List.length prems) ^ ")")
-    in
-      profile "CPC(rung:arith_rel/general)" general ()
-      handle Feedback.HOL_ERR general_error =>
-        raise ERR "arith_poly_norm_rel"
-          ("general linear arithmetic reconstruction failed for target " ^
-           Library.term_to_string target ^ "; premises=" ^
-           String.concatWith ", "
-             (List.map (Library.term_to_string o Thm.concl) prems) ^
-           "; underlying error=" ^ Feedback.message_of general_error)
-    end
+    in profile "CPC(rung:arith_rel/general)" general () end
 
   fun replay_datatype admit args =
     case args of

@@ -2101,7 +2101,7 @@ struct
 
   local
   fun exists_subterm_pruned
-        descend_abs skip_app test_app test_abs test_atom tm =
+        descend_abs admit_abs skip_app test_app test_abs test_atom tm =
     let
       fun compound term = Term.is_comb term orelse Term.is_abs term
       val recent = ref boolSyntax.T
@@ -2120,7 +2120,9 @@ struct
                end)
             else if Term.is_abs term then
               test_abs term orelse walk fork
-                (if descend_abs then Term.body term :: rest else rest) finish
+                (if descend_abs then
+                   (admit_abs term; Term.body term :: rest)
+                 else rest) finish
             else test_atom term orelse walk fork rest finish
       and follow fork term rator rand rest finish =
         if Term.is_comb rator then
@@ -2178,15 +2180,21 @@ struct
     end
 
   fun exists_subterm_with_sharing descend_abs =
-    exists_subterm_pruned descend_abs (fn _ => false)
+    exists_subterm_pruned descend_abs (fn _ => ()) (fn _ => false)
   in
   (* Predicates must give the same answer wherever a subterm is visited. *)
   fun exists_shared_subterm predicate =
     exists_subterm_with_sharing true predicate predicate predicate
 
   fun exists_shared_atom skip_app predicate =
-    exists_subterm_pruned true skip_app (fn _ => false)
+    exists_subterm_pruned true (fn _ => ()) skip_app (fn _ => false)
       (predicate o Term.bvar) predicate
+
+  (* Term.body rebuilds the body as a tree on the standard kernel. *)
+  fun has_quantifier tm =
+    exists_subterm_pruned true SmtResource.admit_binder_opening (fn _ => false)
+      (fn term => boolSyntax.is_forall term orelse boolSyntax.is_exists term)
+      (fn _ => false) (fn _ => false) tm
 
   (* Rewrites contributed by the rows of a goal-directed fact table whose
      head constant occurs in the goal. Identify constants by theory and name,
@@ -2212,11 +2220,6 @@ struct
         (List.map (fn (_, _, facts) => facts)
           (List.filter (fn (_, head, _) => occurs head) table))
     end
-
-  fun has_quantifier tm =
-    exists_subterm_with_sharing true
-      (fn term => boolSyntax.is_forall term orelse boolSyntax.is_exists term)
-      (fn _ => false) (fn _ => false) tm
 
   (* The kernel's prefix stripper rebuilds the body as a tree, even when
      there is no prefix. Preflight the body before opening a prefix. *)

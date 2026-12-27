@@ -1907,6 +1907,42 @@ struct
   fun linear_leaf t =
     Term.is_var t orelse Library.is_numeric_literal t
 
+  (* Relate integer and real comparisons before abstracting casts.
+     Pushing casts through arithmetic makes equivalent operands share one
+     real atom for the linear decision. *)
+  val cast_arithmetic_canon_conv = SmtReplayCanon.compose
+    [SmtReplayCanon.cpc_term_canon_conv,
+     Conv.TOP_DEPTH_CONV
+       (Rewrite.PURE_REWRITE_CONV
+         [Conv.GSYM intrealTheory.real_of_int_11,
+          Conv.GSYM intrealTheory.real_of_int_lt,
+          Conv.GSYM intrealTheory.real_of_int_le]),
+     SmtReplayCanon.cpc_term_canon_conv]
+
+  fun prove_cast_linear target =
+    let
+      val normalization = cast_arithmetic_canon_conv target
+      val normalized = boolSyntax.rhs (Thm.concl normalization)
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun collect under tm atoms =
+        if not (SmtPointerTable.mark seen tm) then atoms
+        else if intrealSyntax.is_real_of_int tm then HOLset.add (atoms, tm)
+        else if Term.is_comb tm then
+          let val (operator, operand) = Term.dest_comb tm in
+            collect under operand (collect under operator atoms)
+          end
+        else if Term.is_abs tm then
+          collect true (#2 (SmtResource.term_binder_under under tm)) atoms
+        else atoms
+      val atoms = HOLset.listItems
+        (collect false normalized (HOLset.empty order))
+      val theorem =
+        if List.null atoms then RealField.REAL_ARITH normalized
+        else
+          Library.prove_abstracting_atoms RealField.REAL_ARITH atoms normalized
+    in Thm.EQ_MP (Thm.SYM normalization) theorem end
+
   (* Abstract outside binders only. The projected theorem has no binders,
      so native instantiation never substitutes under a binding occurrence.
      Treat choices and numeric conditionals as opaque values: arithmetic
@@ -1930,7 +1966,8 @@ struct
       fun project term = SmtPointerTable.memo seen term (fn () =>
         if linear_leaf term then term
         else if is_quantifier term orelse
-                (boolSyntax.is_cond term andalso Term.type_of term <> Type.bool)
+                (boolSyntax.is_cond term andalso
+                 Term.type_of term <> Type.bool)
         then abstract term
         else
           case linear_shell term of
@@ -1942,10 +1979,15 @@ struct
               end)
       val projected = project t
       val () = SmtResource.admit_binder_opening projected
-      val theorem = linear_decision projected
+      val theorem =
+        if SmtResource.exists_dag intrealSyntax.is_real_of_int projected then
+          prove_cast_linear projected
+          handle Feedback.HOL_ERR _ => linear_decision projected
+        else linear_decision projected
       val () = if List.null (Thm.hyp theorem) then () else
         raise ERR "prove_quantified_linear" "open arithmetic projection"
-    in exact_conclusion t (Thm.INST (!substitutions) theorem) end
+    in SmtSkeletonProve.exact_conclusion t (Thm.INST (!substitutions) theorem)
+    end
 
   (* Omega can eliminate genuine integer and natural quantifiers. Admit
      just the linear fragment it understands, keeping the binders intact.
