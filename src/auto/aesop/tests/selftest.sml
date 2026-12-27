@@ -6355,6 +6355,41 @@ val _ =
 
 val _ =
   check
+    ("an unrelated type choice leaves the negated assumptions together",
+     fn () =>
+       let
+         val tag = new_definition ("case_tag_def", ``case_tag (x:'a) = T``)
+         val six = new_definition ("six_cases_def",
+           ``six_cases = (case_P 0 /\ case_P 1 /\ case_P 2 /\
+                           case_P 3 /\ case_P 4 /\ case_P 5)``)
+         val deny = new_definition ("deny_case_def",
+           ``deny_case (i:num) = ~case_P i``)
+         val all = new_definition ("all_cases_def",
+           ``all_cases = (six_cases /\ case_Q 0)``)
+         val ask = new_definition ("ask_cases_def",
+           ``ask_cases = (six_cases ==> case_Q 0)``)
+         fun holds tm = Tactical.prove (tm, Tactical.THEN
+           (Rewrite.REWRITE_TAC [tag, six, deny, all, ask], tautLib.TAUT_TAC))
+         val rules =
+           [("ask", holds ``(case_tag (ARB:'a) ==>
+              ~deny_case 0 ==> ~deny_case 1 ==> ~deny_case 2 ==>
+              ~deny_case 3 ==> ~deny_case 4 ==> ~deny_case 5 ==>
+              all_cases) ==> ask_cases``),
+            ("open", holds ``!i. (case_P i ==> F) ==> deny_case i``),
+            ("join", holds ``case_P 0 ==> case_P 1 ==> case_P 2 ==>
+              case_P 3 ==> case_P 4 ==> case_P 5 ==> case_Q 0 ==> all_cases``)]
+         val cs = clasetLib.add_rules
+           {kind = clasetRules.Intro, safe = false, prio = SOME 50}
+           rules clasetLib.empty_cs
+       in
+         valid_closes
+           (aesopLib.CS_AESOP_TAC {max_rapps = 40, max_depth = 30} cs
+              simpLib.empty_ss)
+           ([``case_Q 0``], ``ask_cases``)
+       end)
+
+val _ =
+  check
     ("AESOP uses a local opening only in the branch that assumes it",
      fn () =>
        let
@@ -6401,6 +6436,51 @@ val _ =
             intro ``(case_P 1 ==> F) ==> hidden_case (ARB:num)``,
             intro ``case_P 1 ==> case_Q 0 ==> joint_case``])
            ([``case_Q 0``], ``target_case``)
+       end)
+
+val _ =
+  check
+    ("a witness chosen beside an already proved copy survives replay",
+     fn () =>
+       let
+         val denied = new_definition ("denied_case_def",
+           ``denied_case (i:num) = ~case_P i``)
+         val some = new_definition ("some_case_def",
+           ``some_case = ?i. (~denied_case i ==> case_P i) /\ case_Q i``)
+         val premise = ``~denied_case i ==> case_P i``
+         val other = ``case_Q i``
+         val pack = Thm.GEN ``i:num`` (Thm.DISCH premise (Thm.DISCH other
+           (Thm.EQ_MP (Thm.SYM some) (Thm.EXISTS
+             (boolSyntax.rhs (Thm.concl some), ``i:num``)
+             (Thm.CONJ (Thm.ASSUME premise) (Thm.ASSUME other))))))
+         val expose = Tactical.prove
+           (``!i. (case_P i ==> F) ==> denied_case i``,
+            Rewrite.REWRITE_TAC [denied])
+         val cs = clasetLib.add_rules
+           {kind = clasetRules.Intro, safe = false, prio = NONE}
+           [("choose", pack), ("open", expose)] clasetLib.empty_cs
+       in
+         valid_closes
+           (aesopLib.CS_AESOP_TAC {max_rapps = 200, max_depth = 30} cs
+              simpLib.empty_ss)
+           ([``case_Q x``], ``some_case``)
+       end)
+
+val _ =
+  check
+    ("AESOP opens an assumption by matching under a binder",
+     fn () =>
+       let
+         val at_zero = new_definition ("deny_zero_def",
+           ``deny_zero (p:num -> bool) = ~p 0``)
+         val intro = Tactical.prove
+           (``(p 0 ==> F) ==> deny_zero (\i. p i /\ case_Q i)``,
+            Tactical.THEN (simpLib.SIMP_TAC boolSimps.bool_ss [at_zero],
+                           tautLib.TAUT_TAC))
+       in
+         valid_closes (aesopLib.AESOP_TAC [clasetLib.Intro intro])
+           ([``~deny_zero (\i. case_P (h i) /\ case_Q i)``],
+            ``case_P (h 0n)``)
        end)
 
 val _ =

@@ -1331,14 +1331,19 @@ fun winning_forest tree =
                           (fn (id, current) => select id current)
                           prepared members
                       end
-                  in
-                    if null (#clusters application) then
-                      (selection', rapp_selection',
-                       #store application :: stores, required)
-                    else
+                    val forest as (selected, applications, leaves, needs) =
                       List.foldl select_cluster
                         (selection', rapp_selection', stores, required)
                         (#clusters application)
+                  in
+                    (* A selected child carries its parent's bindings.
+                       If all children were copies already proved elsewhere,
+                       this application itself is a leaf of the selection. *)
+                    if Redblackmap.numItems selected =
+                       Redblackmap.numItems selection' then
+                      (selected, applications, #store application :: leaves,
+                       needs)
+                    else forest
                   end
           end
       end

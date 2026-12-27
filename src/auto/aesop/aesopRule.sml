@@ -532,8 +532,15 @@ fun opening_tactic implications (assumptions, conclusion) ctxt =
        opening before it can displace a supported fact in the batch. *)
     val support = Portable.HOLSusp.delay (fn () =>
       assumptions @ Context.Data.get clasetLib.assumed_hypotheses ctxt)
-    fun apply premise implication =
+    fun match premise implication =
       case Lib.total (Drule.MATCH_MP implication) premise of
+          NONE =>
+            if can (find_term is_abs) (Thm.concl premise) then
+              Lib.total (Drule.HO_MATCH_MP implication) premise
+            else NONE
+        | success => success
+    fun apply premise implication =
+      case match premise implication of
           NONE => NONE
         | SOME fact =>
             if HOLset.isEmpty (Thm.hypset implication) then SOME fact
@@ -627,6 +634,15 @@ fun declaration_candidates budget claset negations conclusions assumptions
           SOME negated =>
             List.mapPartial swapped_candidate (target_rules negated)
         | NONE => []
+    (* Only an opening on a major mentioning a type unknown can
+       determine its value. Record all such candidates before removing
+       duplicates: the same rule may also have a rigid major. *)
+    val empty = HOLset.empty String.compare
+    fun choices (major, candidates, names) =
+      if null candidates orelse not (HOLset.isEmpty qvars) orelse
+         not (List.exists clasetMeta.is_tymeta (Term.type_vars_in_term major))
+      then names
+      else HOLset.addList (names, map (#name : candidate -> string) candidates)
     (* An unbudgeted query of eight or more assumptions skips repeats of
        an assumption that already produced candidates; recording only
        those keeps unrelated assumptions cheap.  Shorter lists and
@@ -653,11 +669,14 @@ fun declaration_candidates budget claset negations conclusions assumptions
         (List.concat (map target_rules conclusions @ hypotheses))
   in
     if negations then
-      (unique_candidates
-         (main @ List.concat (map swapped_rules assumptions)), false)
+      let val swapped = map swapped_rules assumptions
+      in
+        (unique_candidates (main @ List.concat swapped), false,
+         ListPair.foldl choices empty (assumptions, swapped))
+      end
     else
       (unique_candidates main,
-       List.exists (not o null o swapped_rules) assumptions)
+       List.exists (not o null o swapped_rules) assumptions, empty)
   end
 
 fun candidate_rule mode
@@ -858,7 +877,7 @@ fun claset_rules_core split_last
       {ctxt, claset, mode, conclusion, assumptions, qvars, negations, simp,
        budget} =
   let
-    val (candidates, withheld) =
+    val (candidates, withheld, choices) =
       declaration_candidates budget claset negations [conclusion] assumptions
         qvars
     val (safe0_candidates, safep_candidates, forward_candidates,
@@ -870,12 +889,9 @@ fun claset_rules_core split_last
     (* A step that settles an unknown of the goal is a choice, which the
        combined rule does not make. A type choice can be shared across
        siblings even when neither has a term unknown. *)
-    val flexible = Portable.HOLSusp.delay (fn () =>
-      not (HOLset.isEmpty qvars) orelse
-      List.exists (List.exists clasetMeta.is_tymeta o Term.type_vars_in_term)
-        (conclusion :: assumptions))
-    fun stands_alone ({opening, ...} : candidate) =
-      not (Option.isSome opening) orelse Portable.HOLSusp.force flexible
+    fun stands_alone ({opening, name, ...} : candidate) =
+      not (Option.isSome opening) orelse not (HOLset.isEmpty qvars) orelse
+      HOLset.member (choices, name)
     val unsafe_claset =
       map (candidate_rule mode)
         (List.filter stands_alone unsafe_candidates) @
