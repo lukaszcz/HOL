@@ -1292,8 +1292,11 @@ in
        procedures do not prove *)
     (``(m - n) * (p:num) = m * p - n * p``, [thm_Z3p_v4, thm_CVCp]),
     (``0 < n ==> !k. (k * n) MOD n = 0``, [thm_Z3p_v4, thm_CVCp]),
-    (``0 < (a:int) ==> (i * a) / a = i``, [thm_Z3p_v4]),
-    (* Z3 returns unknown for the sum of three symbolic quotients. *)
+    (* Use ediv for Z3's three-divisor replay test: Z3 returns unknown
+       with the translated HOL / definitions. *)
+    (``0 < (a:int) /\ 0 < b /\ 0 < c /\ 0 <= i /\ 0 <= j /\ 0 <= k ==>
+       0 <= ediv i a + ediv j b + ediv k c /\
+       ediv i a + ediv j b + ediv k c <= i + j + k``, [thm_Z3p_v4]),
     (``0 < (a:int) /\ 0 < b /\ 0 < c /\ 0 <= i /\ 0 <= j /\ 0 <= k ==>
        0 <= i / a + j / b + k / c /\
        i / a + j / b + k / c <= i + j + k``, [thm_CVCp]),
