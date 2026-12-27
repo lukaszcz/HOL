@@ -1873,26 +1873,56 @@ struct
     end
     handle Feedback.HOL_ERR _ => NONE | Counterexample => NONE
 
-  fun with_prepared method t =
+  fun reject_quantifiers _ =
+    raise ERR "prove" "nested quantifier in arithmetic goal"
+
+  fun with_prepared quantified method t =
     let
       val (variables, body) = Library.strip_arithmetic_foralls t
-      val () = if Library.has_quantifier body then
-          raise ERR "prove" "nested quantifier in arithmetic goal"
-        else ()
-      val rewrite = SmtReplayCanon.normalize_literal_rdiv body
-      val target = case rewrite of
-          SOME equation => boolSyntax.rhs (Thm.concl equation)
-        | NONE => body
-      val theorem = method target
-      val restored =
-        case rewrite of
-          SOME equation => Thm.EQ_MP (Thm.SYM equation) theorem
-        | NONE => theorem
+      val theorem =
+        if Library.has_quantifier body then quantified body
+        else
+          case SmtReplayCanon.normalize_literal_rdiv body of
+            NONE => method body
+          | SOME equation => Thm.EQ_MP (Thm.SYM equation)
+              (method (boolSyntax.rhs (Thm.concl equation)))
     in
-      exact_conclusion t (Thm.GENL variables restored)
+      exact_conclusion t (Thm.GENL variables theorem)
     end
 
-  val prove = with_prepared (fn t =>
+  (* An arithmetic rewrite can move terms across order predicates in a
+     formula with quantified propositions. Normalize those predicates and
+     use the propositional skeleton with the quantified atoms as given. *)
+  fun linear_with_quantified_atoms body =
+    let
+      fun changed t =
+        let val equation = SmtReplayCanon.z3_difference_rewrite_canon_conv t
+        in
+          if SmtReplayCanon.equality_operands_alpha_equal (Thm.concl equation)
+          then NONE else SOME equation
+        end
+      fun whole t =
+        if boolSyntax.is_forall t orelse boolSyntax.is_exists t then SOME NONE
+        else if is_connective t then NONE
+        else if (SmtReplayCanon.is_order t orelse
+                 SmtReplayCanon.is_dual_order t) andalso
+                not (Library.has_quantifier t orelse Library.is_nonlinear t)
+        then SOME (changed t)
+        else SOME NONE
+      fun prove target =
+        case SmtReplayCanon.rewrite_shared {whole = whole, node = Lib.K NONE}
+                                            target of
+          NONE => reject_quantifiers target
+        | SOME equation => Thm.EQ_MP (Thm.SYM equation)
+            (SmtSkeletonProve.propositional_prove
+              (boolSyntax.rhs (Thm.concl equation)))
+    in
+      SmtResource.with_cpu_time SmtResource.max_split_query_time
+        (fn _ => raise ERR "prove" "quantified linear normalization timed out")
+        prove body
+    end
+
+  val prove = with_prepared linear_with_quantified_atoms (fn t =>
     let
       fun with_cases s =
         search s handle error as Feedback.HOL_ERR _ => case_prover () error s
@@ -1929,6 +1959,6 @@ struct
       in SmtResource.budget_ladder refuter [native, sos] end
     else Library.arith_prove_with_cases nonlinear_cases target
 
-  val prove_with_cases = with_prepared case_search
+  val prove_with_cases = with_prepared reject_quantifiers case_search
 
 end
