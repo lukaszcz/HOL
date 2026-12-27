@@ -1166,15 +1166,15 @@ struct
   val search = search_using arithmetic_search
 
   fun literal_equivalence t =
-    if Library.exists_shared_subterm SmtReplayCanon.is_euclidean_application t
-       andalso not (expensive_sharing t) andalso not (Library.is_nonlinear t)
-       andalso not (has_symbolic_divisor t) then
-      let val {nested, ...} = SmtNonlinearProve.plan t in
-        if nested () then NONE
-        else SOME (profile "arith(linear-equivalence)"
-          (search_using linear_rungs) t)
-      end
-    else NONE
+    (if Library.exists_shared_subterm SmtReplayCanon.is_euclidean_application t
+        andalso not (expensive_sharing t) andalso not (Library.is_nonlinear t)
+        andalso not (has_symbolic_divisor t) then
+       let val {nested, ...} = SmtNonlinearProve.plan t in
+         if nested () then NONE
+         else SOME (profile "arith(linear-equivalence)"
+           (search_using linear_rungs) t)
+       end
+     else NONE)
     handle Feedback.HOL_ERR _ => NONE
 
   datatype reading = Decides | Partly | Unread
