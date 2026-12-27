@@ -1909,14 +1909,15 @@ struct
 
   (* Relate integer and real comparisons before abstracting casts.
      Pushing casts through arithmetic makes equivalent operands share one
-     real atom for the linear decision. *)
+     real atom for the linear decision. Lift each relation at the root
+     of its node so shared operands are normalized once. *)
   val cast_arithmetic_canon_conv = SmtReplayCanon.compose
     [SmtReplayCanon.cpc_term_canon_conv,
-     Conv.TOP_DEPTH_CONV
-       (Rewrite.PURE_REWRITE_CONV
+     SmtReplayCanon.dag_rewrite_conv (Conv.FIRST_CONV
+       (List.map Conv.REWR_CONV
          [Conv.GSYM intrealTheory.real_of_int_11,
           Conv.GSYM intrealTheory.real_of_int_lt,
-          Conv.GSYM intrealTheory.real_of_int_le]),
+          Conv.GSYM intrealTheory.real_of_int_le])),
      SmtReplayCanon.cpc_term_canon_conv]
 
   fun prove_cast_linear target =
