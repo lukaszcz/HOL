@@ -740,7 +740,7 @@ struct
                 val _ = if remember then
                     SmtPointerTable.insert memo term source else ()
               in source end
-    in (visit root,!distinct) end
+    in (visit root,!distinct,SmtPointerTable.lookup memo) end
 
   (* Binder interning is optional here. Keep the opaque fallback when its
      native island cannot be admitted, without opening an unadmitted body.
@@ -940,7 +940,7 @@ struct
   fun compact_conversion_status patterns descend revisit propose root =
     (* A pass whose rules match nowhere in [root] needs no graph. *)
     if descend andalso not (may_trigger (Option.isSome o propose) root)
-    then (checked_refl root,false)
+    then (checked_refl root,false,fn _ => NONE)
     else
     let
       val graph = G.new ()
@@ -958,7 +958,7 @@ struct
             val _ = admit_count_up_to "canon-binder-opening" maximum term
             val (variable,body) =
               SmtReplayImport.dest_abs_preserving_names term
-            val (body_thm,changed) = compact_conversion_status patterns
+            val (body_thm,changed,_) = compact_conversion_status patterns
               true revisit propose body
             val result = boolSyntax.rhs (Thm.concl body_thm)
           in
@@ -981,7 +981,8 @@ struct
               in {node = #node imported,original = term,
                   bridge = Thm.TRANS theorem (#bridge imported)} end
           end
-      val (source,distinct) = import_nodewise graph scope NONE true binder root
+      val (source,distinct,lookup) =
+        import_nodewise graph scope NONE true binder root
       fun schema node =
         if not descend andalso node <> #node source then NONE
         else case propose (G.representative graph node) of NONE => NONE
@@ -1012,7 +1013,7 @@ struct
           val realized = exact_left (G.representative graph (#node source))
             theorem
         in Thm.TRANS (#bridge source) realized end
-    in (theorem,changed) end
+    in (theorem,changed,lookup) end
 
   (* Import bridges may change representation without changing the normal
      form. Keep that distinction explicit, so unchanged binder bodies do
@@ -1095,12 +1096,56 @@ struct
 
   (* Both disjoint orientations share one invocation-local ordering memo.
      The order is the public semantic order, not allocation order. *)
-  fun z3_primary_rewrite_canon_conv term =
+  fun z3_primary_rewrite_canon_status term =
     let
       val order = new_term_order ()
       fun propose current = case equality_orientation order current of
           NONE => boolean_orientation order current | some => some
-    in compact_conversion true false propose term end
+    in compact_conversion_status canonical_schema_patterns
+      true false propose term end
+
+  fun z3_primary_rewrite_canon_conv term =
+    #1 (z3_primary_rewrite_canon_status term)
+
+  (* Primary orientation only swaps the operands of equality, conjunction,
+     and disjunction. An unequal fingerprint rules out that orientation.
+     Leave abstractions opaque, since even their alpha-equivalent bodies
+     need not have the same names. Matching fingerprints prove nothing. *)
+  fun new_primary_fingerprint () =
+    let
+      val memo = SmtPointerTable.memo_deepening
+        {hint = SmtReplayImport.pointer_code, same = Portable.pointer_eq,
+         depth = SmtResource.pointer_depth, initial = 31, plateau = 4093}
+      (* Constants loaded from disk can share an epoch. Assign a code
+         to each full identity, shared by every endpoint of this scan. *)
+      val constants = ref (Redblackmap.mkDict KernelSig.id_compare)
+      fun constant term =
+        let val id = #Name (Term.dest_thy_constid term) in
+          case Redblackmap.peek (!constants, id) of
+            SOME code => code
+          | NONE =>
+              let
+                val code = Word.fromInt (Redblackmap.numItems (!constants) + 5)
+                val () = constants := Redblackmap.insert (!constants, id, code)
+              in code end
+        end
+      fun mix (left, right) = Word.+ (Word.* (left, 0w37), right)
+      fun stamp term =
+        if Term.is_comb term then memo term (fn () => application term)
+        else if Term.is_const term then constant term
+        else if Term.is_abs term then 0w3 else 0w1
+      and application term =
+        let val (operator, operand) = Term.dest_comb term in
+          if boolSyntax.is_eq term orelse boolSyntax.is_conj term orelse
+             boolSyntax.is_disj term then
+            let
+              val (head, left) = Term.dest_comb operator
+              val (a, b) = (stamp left, stamp operand)
+              val arguments = if Word.< (a, b) then mix (a, b) else mix (b, a)
+            in mix (stamp head, arguments) end
+          else mix (stamp operator, stamp operand)
+        end
+    in stamp end
 
   (* Z3 may express the same arithmetic rewrite through a dual relation,
      a negated conditional guard, or commuted addition.  These rules are
@@ -1371,12 +1416,14 @@ struct
         in not complete end
     in scan () handle Relevant => true end
 
-  fun z3_rewrite_canon_conv tm =
+  (* Reuse the primary import's checked bridges when inspecting the
+     original application spine. The secondary conversion has its own IDs. *)
+  fun z3_rewrite_canon_with_source tm =
     let
-      val primary = z3_primary_rewrite_canon_conv tm
+      val (primary,_,lookup) = z3_primary_rewrite_canon_status tm
       val primary_target = boolSyntax.rhs (Thm.concl primary)
     in
-      if not (boolSyntax.is_eq primary_target) orelse
+      (if not (boolSyntax.is_eq primary_target) orelse
          equality_operands_alpha_equal primary_target orelse
          not (secondary_rewrite_needed primary_target) then
         primary
@@ -1389,8 +1436,10 @@ struct
             Thm.TRANS primary secondary
           else
             primary
-        end
+        end, lookup)
     end
+
+  fun z3_rewrite_canon_conv tm = #1 (z3_rewrite_canon_with_source tm)
 
   fun reflexive_orientation order term =
     if boolSyntax.is_eq term then
