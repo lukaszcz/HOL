@@ -764,7 +764,8 @@ local
     (* General regex-index consequences are derived from the asserted DAG.
        Share their checked specializations across all nodes in one proof. *)
     string_index_cache : SmtStringProve.contextual_index_cache,
-    z3_version : string
+    z3_version : string,
+    supplied_version : string
   }
 
   fun datatype_admit (state : state) = #admit (#datatype_services state)
@@ -801,7 +802,8 @@ local
       frontier_context = #frontier_context s,
       def_skeleton_context = #def_skeleton_context s,
       string_index_cache = #string_index_cache s,
-      z3_version = #z3_version s
+      z3_version = #z3_version s,
+      supplied_version = #supplied_version s
     }
 
   fun oriented_definition_parts var_set definition =
@@ -912,7 +914,8 @@ local
       frontier_context = #frontier_context s,
       def_skeleton_context = #def_skeleton_context s,
       string_index_cache = #string_index_cache s,
-      z3_version = #z3_version s
+      z3_version = #z3_version s,
+      supplied_version = #supplied_version s
     } end
 
   fun state_define (s : state) terms =
@@ -956,7 +959,8 @@ local
       frontier_context = #frontier_context s,
       def_skeleton_context = #def_skeleton_context s,
       string_index_cache = #string_index_cache s,
-      z3_version = #z3_version s
+      z3_version = #z3_version s,
+      supplied_version = #supplied_version s
     } end
 
   fun available_hypotheses (s : state) theorem =
@@ -1940,6 +1944,7 @@ local
   in
     (state, SmtSkeletonProve.exact_conclusion t instance)
   end
+  handle Feedback.HOL_ERR _ => (state, SmtStepProve.prove [] t)
 
   (* Instances of Tseitin-style propositional tautologies:
      (or (not (and p q)) p)
@@ -7665,7 +7670,7 @@ local
     in prove end
 
     fun z3_rewrite_in_step prove_closed defer_recovery under_binder
-        (refuted, remember_refutation) (state, t) =
+        source_match (refuted, remember_refutation) (state, t) =
   let
     val retry_required_rungs = not (isSome defer_recovery)
     val deferred_congruences = ref ([] : (unit -> state * thm) list)
@@ -7673,7 +7678,7 @@ local
        the entry rewrite's concrete refutation. *)
     fun recorded_child pending under_binder input =
       z3_rewrite_in_step prove_closed
-        (SOME (fn resume => pending := SOME resume)) under_binder
+        (SOME (fn resume => pending := SOME resume)) under_binder NONE
         (Lib.K false, Lib.K ()) input
     fun required_child under_binder input =
       let val pending = ref NONE in
@@ -8219,8 +8224,10 @@ local
     (* E1(a): resolution decides the exact Z3 NNF shape implemented here:
        a conjunction of literals/equivalences equals the negation of a
        disjunction, including the two checked negated-equivalence variants. *)
-    (state, rewrite_profile "propositional-NNF" "rewrite(2)(nnf)"
+    ((state, rewrite_profile "propositional-NNF" "rewrite(2)(nnf)"
       rewrite_nnf (l, r))
+    handle error as Feedback.HOL_ERR _ =>
+      case source_match of SOME attempt => attempt () | NONE => raise error)
     handle Feedback.HOL_ERR _ =>
 
     (* A propositional identity can contain atoms of floating-point type. *)
@@ -8794,7 +8801,7 @@ local
          (fn target =>
            case !first_failure of
              SOME failure => raise failure
-           | NONE => raise unsupported_rewrite (#z3_version state)
+           | NONE => raise unsupported_rewrite (#supplied_version state)
                previous_attempts target) t
        fun retry pending finish otherwise =
          case Option.mapPartial (fn slot => !slot) pending of
@@ -8910,6 +8917,94 @@ local
     handle PURE_BOOLEAN_DECLINE => NONE
          | Feedback.HOL_ERR _ => NONE
 
+  (* Match the source application spine using checked definitions at its
+     endpoints. Canonical orientation may no longer match their defining
+     values. Leave unrelated binder bodies to the ordinary replay path. *)
+  fun source_definition_rewrite
+      (lookup : term -> SmtReplayGraph.source option) (state : state) target =
+    let
+      val (source, destination) = boolSyntax.dest_eq target
+      val equal = SmtReplayTermBridge.nodewise_equality
+      fun otherwise attempt fallback =
+        attempt () handle Feedback.HOL_ERR error =>
+          if SmtResource.is_limit error then raise Feedback.HOL_ERR error
+          else fallback ()
+      fun decline () = raise ERR "source_definition_rewrite"
+        "source endpoints do not match checked definitions"
+
+      fun definition variable value =
+        let
+          fun prove equation =
+            let
+              val theorem = Thm.ASSUME equation
+              val oriented =
+                if Term.term_eq variable (boolSyntax.lhs equation) then theorem
+                else Thm.SYM theorem
+              val (_, rhs) = boolSyntax.dest_eq (Thm.concl oriented)
+            in Thm.TRANS oriented (equal rhs value) end
+          fun choose [] = decline ()
+            | choose (equation :: rest) =
+                otherwise (fn () => prove equation) (fn () => choose rest)
+        in
+          case Redblackmap.peek (#definitions_by_lhs state, variable) of
+            SOME equations => choose (HOLset.listItems equations)
+          | NONE => decline ()
+        end
+
+      fun pair_code depth (left, right) =
+        0w97 * SmtReplayImport.pointer_code depth left +
+        SmtReplayImport.pointer_code depth right
+      fun same ((left, right), (saved_left, saved_right)) =
+        Portable.pointer_eq (left, saved_left) andalso
+        Portable.pointer_eq (right, saved_right)
+      val memo = SmtPointerTable.memo_deepening
+        {hint = pair_code, same = same, depth = 3, initial = 31,
+         plateau = 4093}
+
+      fun unchanged proof = (false, Susp.delay proof)
+      fun checked used_definition theorem =
+        (used_definition, Susp.delay (fn () => theorem))
+      fun imported_equality (left, right) =
+        case (lookup left, lookup right) of
+          (SOME lhs, SOME rhs) =>
+            if #node lhs = #node rhs then
+              SOME (unchanged (fn () =>
+                Thm.TRANS (#bridge lhs) (Thm.SYM (#bridge rhs))))
+            else NONE
+        | _ => NONE
+
+      (* An import hit can skip an entire unchanged prefix, including
+         independently allocated occurrences. Delay congruence until both
+         children are applicable and a checked definition was used. *)
+      fun visit (pair as (left, right)) =
+        if Portable.pointer_eq (left, right) then
+          unchanged (fn () => Thm.REFL left)
+        else case imported_equality pair of
+          SOME plan => plan
+        | NONE => memo pair (fn () =>
+            if Term.is_comb left andalso Term.is_comb right then
+              let
+                val (changed_op, proved_op) =
+                  visit (Term.rator left, Term.rator right)
+                val (changed_arg, proved_arg) =
+                  visit (Term.rand left, Term.rand right)
+              in
+                (changed_op orelse changed_arg, Susp.delay (fn () =>
+                  SmtReplayTermBridge.application_bridge left right
+                    (Susp.force proved_op) (Susp.force proved_arg)))
+              end
+            else if Term.is_var left andalso Term.is_var right then
+              otherwise (fn () => checked false (equal left right)) (fn () =>
+                checked true (otherwise (fn () => definition left right)
+                  (fn () => Thm.SYM (definition right left))))
+            else if Term.is_var left then checked true (definition left right)
+            else if Term.is_var right then
+              checked true (Thm.SYM (definition right left))
+            else if Term.is_abs left orelse Term.is_abs right then decline ()
+            else checked false (equal left right))
+      val (used_definition, proof) = visit (source, destination)
+    in if used_definition then Susp.force proof else decline () end
+
   fun z3_rewrite_entry prove_closed refutation (state, target) =
   if SmtRegLanProve.is_equiv target then
     (state, SmtRegLanProve.rewrite target)
@@ -8935,23 +9030,44 @@ local
     val _ = if trace then
       (Feedback.HOL_MESG "Z3 rewrite: begin";
        TextIO.flushOut TextIO.stdOut) else ()
-    val orientation =
-      profile "rewrite(entry)(canonical-orientation)"
-        SmtReplayCanon.z3_rewrite_canon_conv target
-      handle Conv.UNCHANGED => Thm.REFL target
+    fun orient input =
+      if HOLset.isEmpty (#definition_hyps state) then
+        (SmtReplayCanon.z3_rewrite_canon_conv input, NONE)
+      else
+        let
+          val (theorem, lookup) = SmtReplayCanon.z3_rewrite_canon_with_source
+            input
+          val canonical = boolSyntax.rhs (Thm.concl theorem)
+        in
+          if Portable.pointer_eq (input, canonical) then (theorem, NONE)
+          else (theorem, SOME (ref (SOME lookup)))
+        end
+    (* Only the releasable holder leaves the profiled function. *)
+    val (orientation, imported) =
+      profile "rewrite(entry)(canonical-orientation)" orient target
+      handle Conv.UNCHANGED => (Thm.REFL target, NONE)
     val _ = if trace then
       (Feedback.HOL_MESG "Z3 rewrite: canonicalized";
        TextIO.flushOut TextIO.stdOut) else ()
     val canonical = boolSyntax.rhs (Thm.concl orientation)
+    fun source_match holder () =
+      case !holder before holder := NONE of
+        NONE => raise ERR "z3_rewrite_entry" "source lookup already used"
+      | SOME lookup =>
+          let
+            val theorem = profile "rewrite(entry)(source-definitions)"
+              (source_definition_rewrite lookup state) target
+          in (state_cache_thm state theorem, Thm.EQ_MP orientation theorem) end
     val (state, theorem) =
-      z3_rewrite prove_closed refutation (state, canonical)
+      z3_rewrite prove_closed (Option.map source_match imported)
+        refutation (state, canonical)
+    val () = Option.app (fn holder => holder := NONE) imported
+    val result = (state, Thm.EQ_MP (Thm.SYM orientation)
+      (SmtSkeletonProve.exact_conclusion canonical theorem))
     val _ = if trace then
       (Feedback.HOL_MESG "Z3 rewrite: proved";
        TextIO.flushOut TextIO.stdOut) else ()
-  in
-    (state, Thm.EQ_MP (Thm.SYM orientation)
-      (SmtSkeletonProve.exact_conclusion canonical theorem))
-  end)))
+  in result end)))
 
   (* |- ~(!x. P x y) <=> ~(P (sk y) y)
      |- (?x. P x y) <=> P (sk y) y *)
@@ -10152,7 +10268,7 @@ local
   in
     "unsupported th-lemma shape: " ^
     th_lemma_metadata_to_string metadata ^
-    "; z3_version=" ^ #z3_version state ^
+    "; z3_version=" ^ #supplied_version state ^
     "; missing feature: " ^ missing_feature ^
     "; failing case IDs: " ^ String.concatWith ", " failing_case_ids ^
     "; proof-format limitation=Z3 does not emit a checked certificate " ^
@@ -10326,7 +10442,7 @@ local
   in
     "unsupported th-lemma shape: theory=" ^ dispatch_theory ^ "; " ^
     th_lemma_metadata_to_string metadata ^
-    "; z3_version=" ^ #z3_version state ^
+    "; z3_version=" ^ #supplied_version state ^
     "; missing feature: " ^ missing_feature ^
     "; failing case IDs: " ^ String.concatWith ", " failing_case_ids ^
     "; proof-format limitation=the checked string prover has no rung for " ^
@@ -10595,7 +10711,8 @@ local
       term_set_summary "z3_vars" (#var_set state),
       "translation_definitions=" ^ Int.toString
         (List.length (#translation_definitions state)),
-      "z3_version=" ^ #z3_version state
+      "z3_version=" ^ #supplied_version state,
+      "z3_dialect=" ^ #z3_version state
     ]
 
   fun proofterm_replay_handler (AND_ELIM _) = "and_elim"
@@ -10634,6 +10751,7 @@ local
     | proofterm_replay_handler (TRANS_STAR _) = "trans_star"
     | proofterm_replay_handler (TRUE_AXIOM _) = "true_axiom"
     | proofterm_replay_handler (UNIT_RESOLUTION _) = "unit_resolution"
+    | proofterm_replay_handler (UNKNOWN_RULE (name, _, _)) = name
     | proofterm_replay_handler (ID id) = "@" ^ Int.toString id
     | proofterm_replay_handler (THEOREM _) = "<replayed theorem>"
 
@@ -10655,6 +10773,7 @@ local
         th_lemma_rule_name metadata
     | proofterm_rule (TH_LEMMA_ADVANCED (metadata, _, _)) =
         th_lemma_rule_name metadata
+    | proofterm_rule (UNKNOWN_RULE (name, _, _)) = name
     | proofterm_rule pt =
         (case lookup_rule_by_handler (proofterm_replay_handler pt) of
           SOME rule => #name rule
@@ -10696,6 +10815,7 @@ local
     | proofterm_concl (TRANS_STAR (_, concl)) = SOME concl
     | proofterm_concl (TRUE_AXIOM concl) = SOME concl
     | proofterm_concl (UNIT_RESOLUTION (_, concl)) = SOME concl
+    | proofterm_concl (UNKNOWN_RULE (_, _, concl)) = SOME concl
     | proofterm_concl (ID _) = NONE
     | proofterm_concl (THEOREM thm) = SOME (Thm.concl thm)
 
@@ -11119,6 +11239,12 @@ local
     | thm_of_proofterm (state_proof, UNIT_RESOLUTION x) continuation =
         list_prems state_proof "unit_resolution" z3_unit_resolution x
           continuation []
+    | thm_of_proofterm (state_proof, UNKNOWN_RULE (name, pts, concl))
+        continuation =
+        list_prems state_proof name
+          (fn (state, thms, target) =>
+            (state, SmtStepProve.prove thms target))
+          (pts, concl) continuation []
     | thm_of_proofterm ((state, proof), ID id) continuation =
         (case Redblackmap.peek (proof_steps proof, id) of
           SOME (THEOREM thm) =>
@@ -11722,7 +11848,8 @@ in
     def_skeleton_context = ref NONE,
     fp_context = new_fp_context (),
     string_index_cache = SmtStringProve.new_contextual_index_cache (),
-    z3_version = proof_version proof
+    z3_version = proof_version proof,
+    supplied_version = supplied_version proof
   }
 
   fun initial_replay_state_using services allowed definitions proof =

@@ -17,18 +17,8 @@ struct
      there is a 'THEOREM' constructor that encapsulates the theorem that
      is obtained from replaying the inference step in HOL. *)
 
-  (* At the time of writing (2010-09-08), the Z3 documentation
-     unfortunately is outdated with respect to the inference rules
-     that the most recent Z3 version (2.11) uses.  I have applied Z3
-     to a large number of SMT-LIB benchmarks.  'proofterm' provides a
-     constructor for each inference rule that appears (at least once)
-     in the generated proofs.  Rules that only appear in compressed Z3
-     proofs are NOT supported.
-
-     To add another inference rule, extend 'proof_rule_registry' below.
-     If the rule has a new replay behavior, add a replay handler and
-     bind its handler identity in the parser/replay compatibility
-     wrappers. *)
+  (* The registry selects dedicated replay handlers. An unregistered rule
+     supplies its premises and stated conclusion to the shared step prover. *)
 
   type th_lemma_metadata = {
     theory : string,
@@ -95,6 +85,7 @@ struct
                      | TRANS_STAR of proofterm list * Term.term
                      | TRUE_AXIOM of Term.term
                      | UNIT_RESOLUTION of proofterm list * Term.term
+                     | UNKNOWN_RULE of string * proofterm list * Term.term
                      | ID of int
                      | THEOREM of Thm.thm
 
@@ -136,6 +127,7 @@ struct
     | TRANS_STAR _ => "trans*"
     | TRUE_AXIOM _ => "true-axiom"
     | UNIT_RESOLUTION _ => "unit-resolution"
+    | UNKNOWN_RULE (name, _, _) => name
     | ID _ => "id"
     | THEOREM _ => "theorem"
 
@@ -147,13 +139,9 @@ struct
 
   datatype proof_conclusion_shape = BooleanConclusion
 
-  datatype proof_version_support = AllZ3Versions
-                                 | Z3VersionPrefixes of string list
-
   type proof_rule = {
     name : string,
     aliases : string list,
-    version_support : proof_version_support,
     premise_shape : proof_premise_shape,
     conclusion_shape : proof_conclusion_shape,
     replay_handler : string
@@ -170,43 +158,28 @@ struct
   val supported_z3_versions =
     ["4.11.2", "4.12.4", "4.13.0", "4.14.1", "4.15.3"]
 
-  fun mk_rule_with_version version_support
-      (name, aliases, premise_shape, replay_handler) : proof_rule = {
+  fun mk_rule (name, aliases, premise_shape, replay_handler) : proof_rule = {
     name = name,
     aliases = aliases,
-    version_support = version_support,
     premise_shape = premise_shape,
     conclusion_shape = BooleanConclusion,
     replay_handler = replay_handler
   }
 
-  fun mk_rule args = mk_rule_with_version AllZ3Versions args
-
-  fun mk_z3_4_rule args =
-    mk_rule_with_version (Z3VersionPrefixes ["4."]) args
-
   val proof_rule_registry : proof_rule list = [
     mk_rule ("and-elim", [], OnePremise, "and_elim"),
-    (* Version gates come from a per-rule histogram measured over the 4.11.2,
-       4.12.4, 4.13.0, 4.14.1, and 4.15.3 proof corpora (Z3 4.x is the only
-       supported dialect).  We gate rules with measured 4.x evidence to the
-       4.x dialect when that remains consistent with the version verifier in
-       the `holsmt-validation` repository, which shows that some 4.11.2
-       non-observations are corpus gaps rather than version gaps.
-       Never-observed residual rules stay at the default AllZ3Versions until
-       a later measurement or owner decision says otherwise. *)
-    mk_z3_4_rule ("apply-def", [], OnePremise, "apply_def"),
+    mk_rule ("apply-def", [], OnePremise, "apply_def"),
     mk_rule ("asserted", [], ZeroPremises, "asserted"),
     mk_rule ("commutativity", [], ZeroPremises, "commutativity"),
     mk_rule ("def-axiom", [], ZeroPremises, "def_axiom"),
     (* Z3 4.15.3 emits this quantified equality before elim-unused.
        Re-prove its conclusion with the existing checked rewrite handler. *)
-    mk_z3_4_rule ("der", [], ZeroPremises, "rewrite"),
+    mk_rule ("der", [], ZeroPremises, "rewrite"),
     mk_rule ("elim-unused", [], ZeroPremises, "elim_unused"),
     mk_rule ("hypothesis", [], ZeroPremises, "hypothesis"),
     mk_rule ("iff-false", [], OnePremise, "iff_false"),
     mk_rule ("iff-true", [], OnePremise, "iff_true"),
-    mk_z3_4_rule ("intro-def", [], ZeroPremises, "intro_def"),
+    mk_rule ("intro-def", [], ZeroPremises, "intro_def"),
     mk_rule ("lemma", [], OnePremise, "lemma"),
     mk_rule ("monotonicity", [], ListPremises, "monotonicity"),
     mk_rule ("mp", [], TwoPremises, "mp"),
@@ -214,20 +187,14 @@ struct
     mk_rule ("nnf-neg", [], ListPremises, "nnf_neg"),
     mk_rule ("nnf-pos", [], ListPremises, "nnf_pos"),
     mk_rule ("not-or-elim", [], OnePremise, "not_or_elim"),
-    (* The complete C1 corpus observes proof-bind in each tested Z3 series.
-       Keep the gate pinned to those measured dialects; version resolution
-       maps patch and untested releases to one of these anchors. *)
-    mk_rule_with_version (Z3VersionPrefixes
-      ["4.11.", "4.12.", "4.13.", "4.14.", "4.15."])
-      ("proof-bind", [], OnePremise, "proof_bind"),
+    mk_rule ("proof-bind", [], OnePremise, "proof_bind"),
     mk_rule ("quant-inst", [], TermArguments, "quant_inst"),
     mk_rule ("quant-intro", [], OnePremise, "quant_intro"),
     mk_rule ("refl", [], ZeroPremises, "refl"),
     mk_rule ("rewrite", [], ZeroPremises, "rewrite"),
     (* Observed in the 4.15.3 corpus while flattening nested quantifiers.
        Its conclusion is checked by the existing HOL rewrite replay. *)
-    mk_rule_with_version (Z3VersionPrefixes ["4.15."])
-      ("pull-quant", [], ZeroPremises, "rewrite"),
+    mk_rule ("pull-quant", [], ZeroPremises, "rewrite"),
     mk_rule ("sk", ["skolem"], ZeroPremises, "skolem"),
     mk_rule ("symm", [], OnePremise, "symm"),
     mk_rule ("th-lemma-arith", ["th-lemma[arith]"], ListPremises,
@@ -238,21 +205,21 @@ struct
       "th_lemma[basic]"),
     mk_rule ("th-lemma-bv", ["th-lemma[bv]"], ListPremises,
       "th_lemma[bv]"),
-    mk_z3_4_rule ("th-lemma-fp", ["th-lemma[fp]", "th-lemma-fpa",
+    mk_rule ("th-lemma-fp", ["th-lemma[fp]", "th-lemma-fpa",
       "th-lemma[fpa]", "th-lemma-floating-point",
       "th-lemma[floating-point]"], ListPremises, "th_lemma[advanced]"),
-    mk_z3_4_rule ("th-lemma-seq", ["th-lemma[seq]", "th-lemma-sequence",
+    mk_rule ("th-lemma-seq", ["th-lemma[seq]", "th-lemma-sequence",
       "th-lemma[sequence]", "th-lemma-sequences", "th-lemma[sequences]"],
       ListPremises, "th_lemma[seq]"),
-    mk_z3_4_rule ("th-lemma-string", ["th-lemma[string]",
+    mk_rule ("th-lemma-string", ["th-lemma[string]",
       "th-lemma-strings",
       "th-lemma[strings]", "th-lemma-str", "th-lemma[str]"],
       ListPremises, "th_lemma[seq]"),
-    mk_z3_4_rule ("th-lemma-regexp", ["th-lemma[regexp]",
+    mk_rule ("th-lemma-regexp", ["th-lemma[regexp]",
       "th-lemma-regex",
       "th-lemma[regex]", "th-lemma-re", "th-lemma[re]"], ListPremises,
       "th_lemma[seq]"),
-    mk_z3_4_rule ("th-lemma-char", ["th-lemma[char]",
+    mk_rule ("th-lemma-char", ["th-lemma[char]",
       "th-lemma-character", "th-lemma[character]",
       "th-lemma-characters", "th-lemma[characters]"], ListPremises,
       "th_lemma[char]"),
@@ -271,20 +238,10 @@ struct
 
   fun rule_names (rule:proof_rule) = #name rule :: #aliases rule
 
-  (* Resolves a discovered Z3 version to the tested anchor whose proof dialect
-     the registry replays under; see `Library`.  Callers resolve once, at the
-     proof-parsing boundary, so `version_supported` below always sees a tested
-     anchor and an unknown or untested Z3 never fails a proof by itself -- it
-     warns and replays under the nearest measured dialect. *)
+  (* Resolve the Z3 version to the tested anchor for dialect metadata. *)
   fun resolve_version version =
     Library.resolve_solver_version
       {solver = "Z3", supported = supported_z3_versions, version = version}
-
-  fun version_supported version (rule:proof_rule) =
-    case #version_support rule of
-      AllZ3Versions => true
-    | Z3VersionPrefixes prefixes =>
-        List.exists (fn prefix => String.isPrefix prefix version) prefixes
 
   local
     (* Preserve the first match across canonical names and aliases. *)
@@ -294,29 +251,16 @@ struct
     val rule_index = List.foldr index_rule
       (Redblackmap.mkDict String.compare) proof_rule_registry
   in
-  fun lookup_registered_rule name = Redblackmap.peek (rule_index, name)
-  fun lookup_rule version name =
-    case lookup_registered_rule name of
-      SOME rule => if version_supported version rule then SOME rule else NONE
-    | NONE => NONE
+  fun lookup_rule name = Redblackmap.peek (rule_index, name)
   end
 
   fun lookup_rule_by_handler (handler : string) =
     List.find (fn (rule : proof_rule) => #replay_handler rule = handler)
       proof_rule_registry
 
-  fun registry_lookup_failure (version : string) (name : string) =
-    if Option.isSome (lookup_registered_rule name) then
-      "Z3 proof rule registry lookup failed: rule " ^ name ^
-      " not supported by Z3 version " ^ version
-    else
-      "Z3 proof rule registry lookup failed: unknown rule " ^ name ^
-      " for Z3 version " ^ version
-
-  (* The Z3 proof is a directed acyclic graph of inference steps.  A
-     unique integer ID is assigned to each inference step.  Note that
-     Z3 assigns no ID to the proof's root node, which derives the
-     final theorem "... |- F".  We will use ID 0 for the root node.
+  (* The Z3 proof is a directed acyclic graph of inference steps.
+     Each shared step has a unique internal ID. The root is ID 0
+     and derives the final theorem "... |- F".
 
      Additionally, Z3 also defines variables in proofs, which we keep
      keep track of in a set, so we can properly replay the proof. *)
@@ -346,14 +290,17 @@ struct
     | proofterm_premises (TRANS (pt1, pt2, _)) = [pt1, pt2]
     | proofterm_premises (TRANS_STAR (pts, _)) = pts
     | proofterm_premises (UNIT_RESOLUTION (pts, _)) = pts
+    | proofterm_premises (UNKNOWN_RULE (_, pts, _)) = pts
     | proofterm_premises _ = []
 
   type proof_steps = (int, proofterm) Redblackmap.dict
 
   type proof = {
     steps : proof_steps,
+    binder_steps : int Redblackset.set,
     vars : Term.term HOLset.set,
     z3_version : string,
+    supplied_version : string,
     introductions : Term.term list Susp.susp
   }
 
@@ -361,63 +308,96 @@ struct
     | collect_introductions (node, found) =
         List.foldl collect_introductions found (proofterm_premises node)
 
-  fun mk_proof (steps, vars, z3_version) : proof = {
+  fun mk_proof_with_scope binder_steps
+      (steps, vars, z3_version, supplied_version) : proof = {
     steps = steps,
+    binder_steps = binder_steps,
     vars = vars,
     z3_version = z3_version,
+    supplied_version = supplied_version,
     introductions = Susp.delay (fn () =>
       Redblackmap.foldl (fn (_, node, found) =>
         collect_introductions (node, found)) [] steps)
   }
 
-  fun empty_proof z3_version = mk_proof
-    (Redblackmap.mkDict Int.compare, Term.empty_tmset, z3_version)
+  val mk_proof = mk_proof_with_scope (Redblackset.empty Int.compare)
+
+  fun empty_proof_with_dialect supplied_version dialect = mk_proof
+    (Redblackmap.mkDict Int.compare, Term.empty_tmset, dialect, supplied_version)
+
+  fun empty_proof version = empty_proof_with_dialect version version
 
   fun proof_steps (proof : proof) = #steps proof
+  fun proof_step_under_binder (proof : proof) id =
+    Redblackset.member (#binder_steps proof, id)
   fun proof_vars (proof : proof) = #vars proof
   fun proof_version (proof : proof) = #z3_version proof
+  fun supplied_version (proof : proof) = #supplied_version proof
   fun proof_introductions (proof : proof) =
     List.rev (Susp.force (#introductions proof))
 
-  (* Replacing the step map can add or remove any source inference. *)
+  (* A whole-map edit retains the scope of source entries it reuses. *)
   fun update_proof_steps (proof : proof) steps =
-    mk_proof (steps, #vars proof, #z3_version proof)
+    let
+      val old_steps = #steps proof
+      fun unchanged (id, retained) =
+        case (Redblackmap.peek (old_steps, id), Redblackmap.peek (steps, id)) of
+          (SOME old, SOME node) =>
+            if Portable.pointer_eq (old, node)
+            then Redblackset.add (retained, id) else retained
+        | _ => retained
+      val binder_steps = Redblackset.foldl unchanged
+        (Redblackset.empty Int.compare) (#binder_steps proof)
+    in mk_proof_with_scope binder_steps
+      (steps, #vars proof, #z3_version proof, #supplied_version proof) end
 
-  fun put_steps (proof : proof) steps introductions : proof = {
+  fun put_steps (proof : proof) steps binder_steps introductions : proof = {
     steps = steps,
+    binder_steps = binder_steps,
     vars = #vars proof,
     z3_version = #z3_version proof,
+    supplied_version = #supplied_version proof,
     introductions = introductions
   }
 
-  (* Parsed IDs normally extend the map. Any replacement needs an index
-     derived from the new map, even if a different spelling reused an ID. *)
-  fun append_proof_step (proof : proof) (id, node) =
+  (* A replacement needs an index derived from the new map. *)
+  fun append_proof_step_at under_binder (proof : proof) (id, node) =
     let
       val old_steps = #steps proof
       val steps = Redblackmap.insert (old_steps, id, node)
+      val old_scope = #binder_steps proof
+      val binder_steps =
+        if under_binder then Redblackset.add (old_scope, id)
+        else if Redblackset.member (old_scope, id)
+          then Redblackset.delete (old_scope, id)
+        else old_scope
     in
       if Redblackmap.numItems steps = Redblackmap.numItems old_steps then
-        update_proof_steps proof steps
+        mk_proof_with_scope binder_steps
+          (steps, #vars proof, #z3_version proof, #supplied_version proof)
       else
         let
           val old = #introductions proof
           val introductions = case collect_introductions (node, []) of
               [] => old
             | fresh => Susp.delay (fn () => fresh @ Susp.force old)
-        in put_steps proof steps introductions end
+        in put_steps proof steps binder_steps introductions end
     end
+
+  val append_proof_step = append_proof_step_at false
 
   (* Replay replaces nodes by checked theorems while retaining source
      metadata for the lifetime of the replay. *)
   fun cache_proof_theorem (proof : proof) (id, theorem) =
     put_steps proof (Redblackmap.insert (#steps proof, id, THEOREM theorem))
-      (#introductions proof)
+      (#binder_steps proof) (#introductions proof)
 
   fun update_proof_vars (proof : proof) vars = {
     steps = #steps proof,
+    binder_steps = #binder_steps proof,
     vars = vars,
     z3_version = #z3_version proof,
+    supplied_version = #supplied_version proof,
     introductions = #introductions proof
   }
 

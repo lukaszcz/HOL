@@ -95,6 +95,8 @@ local
     type callback = string -> Term.term list -> Term.term list -> Term.term
     val equality : callback = SmtLib_Theories.chainable
       (SmtLib_Theories.same_type_binary SmtRegLanProve.proof_equality)
+    val xor = SmtLib_Theories.typed_binary Type.bool
+      (boolSyntax.mk_neg o boolSyntax.mk_eq)
     val entries : (string * callback) list =
       [("iff", SmtLib_Theories.K_zero_two boolSyntax.mk_eq),
        ("implies", SmtLib_Theories.K_zero_two boolSyntax.mk_imp),
@@ -107,7 +109,12 @@ local
        ("mkbv", SmtLib_Theories.K_zero_list (fn values =>
          bitstringSyntax.mk_v2w
            (listSyntax.mk_list (List.rev values, Type.bool),
-            fcpSyntax.mk_int_numeric_type (List.length values))))]
+            fcpSyntax.mk_int_numeric_type (List.length values)))),
+       ("carry", SmtLib_Theories.K_zero_three (fn (a, b, c) =>
+         boolSyntax.list_mk_disj [boolSyntax.mk_conj (a, b),
+           boolSyntax.mk_conj (a, c), boolSyntax.mk_conj (b, c)])),
+       ("xor3", SmtLib_Theories.K_zero_three (fn (a, b, c) =>
+         xor (xor (a, b), c)))]
   end
 
   (* Type/index-only Z3 FP constructors. *)
@@ -246,20 +253,11 @@ local
   (* auxiliary functions                                                     *)
   (***************************************************************************)
 
-  fun proofterm_id (name : string) : int =
-    if String.isPrefix "@x" name then
-      let
-        val id = Option.valOf (Int.fromString (String.extract (name, 2, NONE)))
-          handle Option.Option =>
-            raise ERR "proofterm_id" "'@x' not followed by an integer"
-      in
-        if id < 1 then
-          raise ERR "proofterm_id" "integer less than 1 found"
-        else
-          id
-      end
-    else
-      raise ERR "proofterm_id" "'@x' prefix expected"
+  (* Z3 writes proof references as @x followed by decimal digits.
+     The lexical environment supplies the internal ID. *)
+  fun proof_reference name =
+    String.isPrefix "@x" name andalso size name > 2 andalso
+    List.all Char.isDigit (String.explode (String.extract (name, 2, NONE)))
 
   (***************************************************************************)
   (* parsing Z3 proofterms as terms                                          *)
@@ -272,16 +270,17 @@ local
      separate a rule's
      premise proofterms from its final conclusion term.  The parser therefore
      parses proofterms and conclusion terms through one SMT-LIB term grammar,
-     encoding proofterms as HOL terms of type :'pt.  If a conclusion term uses
-     an identifier that is also a Z3 rule name, the term may be parsed as a
-     proofterm-shaped term before replay can tell that it was the conclusion.
+     encoding proofterms with a private HOL type variable. If a conclusion
+     uses a Z3 rule name, the shared grammar can parse that name as a proof
+     rule before replay sees the conclusion.
 
      A format-level fix would make premises an explicit list, e.g. by
      parenthesizing the premises before the conclusion.  That is an upstream
      Z3 change; the legacy HOL-term encoding cannot remove the ambiguity on
      its own. *)
 
-  val pt_ty = Type.mk_vartype "'pt"
+  val pt_ty = Type.gen_tyvar ()
+  val pt_list_ty = listSyntax.mk_list_type pt_ty
   val th_lemma_metadata_ty = listSyntax.mk_list_type stringSyntax.string_ty
 
   fun zero_prems name =
@@ -305,7 +304,7 @@ local
   fun list_prems name =
     SmtLib_Theories.K_zero_list (Lib.uncurry (Lib.curry Term.mk_comb o
       (Lib.curry Term.mk_comb (Term.mk_var (name, boolSyntax.list_mk_fun
-      ([listSyntax.mk_list_type pt_ty, Type.bool], pt_ty))))) o
+      ([pt_list_ty, Type.bool], pt_ty))))) o
       Lib.apfst (Lib.C (Lib.curry listSyntax.mk_list) pt_ty) o Lib.front_last)
 
   fun th_lemma_normalize_index_string s =
@@ -349,15 +348,46 @@ local
         (theory :: Option.getOpt (subkind, "") :: indices),
        stringSyntax.string_ty)
 
+  fun tagged_application (make_head, result_type) args =
+    let
+      val rule_type = boolSyntax.list_mk_fun
+        (List.map Term.type_of args, result_type)
+    in Term.list_mk_comb (make_head rule_type, args) end
+
+  fun proof_rule_term name =
+    tagged_application (fn ty => Term.mk_var (name, ty), pt_ty)
+
+  fun rule_conclusion name args =
+    case args of
+      [] => raise ERR "rule_conclusion"
+        ("missing Boolean conclusion for Z3 proof rule '" ^ name ^ "'")
+    | _ => Lib.front_last args
+
+  fun checked_rule_conclusion name conclusion =
+    if Term.type_of conclusion = Type.bool then conclusion
+    else raise ERR "rule_conclusion"
+      ("Z3 proof rule '" ^ name ^ "' conclusion is not Boolean")
+
+  fun build_unregistered name premise conclusion args =
+    let
+      val (prems, final) = rule_conclusion name args
+      val concl = checked_rule_conclusion name (conclusion final)
+    in proof_rule_term name (List.map premise prems @ [concl]) end
+
+  fun unregistered_rule name = build_unregistered name Lib.I Lib.I
+
   fun th_lemma_prems name metadata prems =
   let
     val (pts, concl) = Lib.front_last prems
     val t = Term.mk_var (name, boolSyntax.list_mk_fun
-      ([th_lemma_metadata_ty, listSyntax.mk_list_type pt_ty, Type.bool], pt_ty))
+      ([th_lemma_metadata_ty, pt_list_ty, Type.bool], pt_ty))
   in
     Term.list_mk_comb (t, [th_lemma_metadata_term metadata,
       listSyntax.mk_list (pts, pt_ty), concl])
   end
+  handle error as Feedback.HOL_ERR _ =>
+    if Option.isSome (lookup_rule name) then raise error
+    else unregistered_rule name prems
 
   fun list_args_zero_prems name =
     SmtLib_Theories.K_list_one (fn indices => fn term =>
@@ -1150,9 +1180,46 @@ local
 
   val zero_prems_pt = SmtLib_Theories.one_arg
 
-  fun proofterm_of_term version = proofterm_of_term_for version false
+  (* A proof lambda is only a binding annotation. Keeping the variables
+     and body open avoids constructing an abstraction over the proof DAG. *)
+  val proof_lambda_ty = Type.gen_tyvar ()
 
-  and proofterm_of_term_for version accepts_bind t =
+  fun proof_lambda ([], body) = body
+    | proof_lambda (variables, body) =
+        tagged_application (fn ty => Term.mk_var ("proof-lambda", ty),
+          proof_lambda_ty) (variables @ [body])
+
+  fun strip_proof_lambda term =
+    let
+      fun strip variables term =
+        if Term.type_of term = proof_lambda_ty then
+          let val (bound, body) =
+            Lib.front_last (Lib.snd (boolSyntax.strip_comb term))
+          in strip (List.revAppend (bound, variables)) body end
+        else (List.rev variables, term)
+    in strip [] term end
+
+  fun require_proof t =
+    if Term.type_of t = pt_ty then ()
+    else raise ERR "proofterm_of_term" "expected a proof-typed term"
+
+  (* Keep binder annotations visible to the rules that consume them. *)
+  fun share_proof (reference, bind) save _ (PROOF_BIND (vars, body)) =
+        bind (vars, reference (save true body))
+    | share_proof (reference, _) save under_binder pt =
+        reference (save under_binder pt)
+
+  val share_as_proof = share_proof (ID, PROOF_BIND)
+
+  (* A nullary, numeric variable of the private proof sort is an internal
+     reference. Parsed rule applications always carry a conclusion. *)
+  fun reference_term id = Term.mk_var (Int.toString id, pt_ty)
+  val share_as_term = share_proof (reference_term, fn (vars, body) =>
+    proof_rule_term "proof-bind" [proof_lambda (vars, body)])
+
+  fun proofterm_decoder lookup_reference =
+  let
+  fun proofterm_of_term_for accepts_bind t =
   let
     val (hd, args) = boolSyntax.strip_comb t
     val name = Lib.fst (Term.dest_var hd)
@@ -1167,63 +1234,60 @@ local
       case pt of
         PROOF_BIND (_, body) => if accepts_bind then pt else body
       | _ => pt
+    fun apply_rule () =
+      case lookup_rule name of
+        SOME rule => checked (proofterm_maker (#replay_handler rule) args)
+      | NONE => unknown_proofterm name args
   in
-    case lookup_rule version name of
-      SOME rule =>
-        (checked (proofterm_maker version (#replay_handler rule) args)
-          handle Feedback.HOL_ERR holerr =>
-            raise ERR "proofterm_of_term"
-              ("malformed Z3 proof rule '" ^ name ^ "' in local proof subterm <" ^
-               Library.term_to_string t ^ ">: " ^ Feedback.message_of holerr))
-    | NONE =>
-        if List.null args andalso String.isPrefix "@x" name then
-          ID (proofterm_id name)
-        else
-          raise ERR "proofterm_of_term"
-            (registry_lookup_failure version name ^
-             " in local proof subterm <" ^ Library.term_to_string t ^ ">")
+    (if List.null args then
+       (case Int.fromString name of
+          SOME id => ID id
+        | NONE =>
+            (case lookup_reference hd of
+               SOME pt => checked pt
+             | NONE => apply_rule ()))
+     else apply_rule ())
+    handle Feedback.HOL_ERR holerr =>
+      raise ERR "proofterm_of_term"
+        ("malformed Z3 proof rule '" ^ name ^ "' in local proof subterm <" ^
+         Library.term_to_string t ^ ">: " ^ Feedback.message_of holerr)
   end
 
-  and one_prem_pt version accepts_bind f =
+  and unknown_proofterm name args =
+    let
+      val (args, concl) = Lib.front_last args
+      fun premises arg =
+        let val ty = Term.type_of arg in
+          if ty = pt_ty then [arg]
+          else if ty = pt_list_ty then Lib.fst (listSyntax.dest_list arg)
+          else []
+        end
+      val pts = List.map (proofterm_of_term_for false)
+        (List.concat (List.map premises args))
+    in UNKNOWN_RULE (name, pts, concl) end
+
+  and one_prem_pt accepts_bind f =
     SmtLib_Theories.two_args
-      (f o Lib.apfst (proofterm_of_term_for version accepts_bind))
+      (f o Lib.apfst (proofterm_of_term_for accepts_bind))
 
-  and two_prems_pt version accepts_bind f =
+  and two_prems_pt accepts_bind f =
     SmtLib_Theories.three_args (fn (t1, t2, t3) =>
-      f (proofterm_of_term_for version accepts_bind t1,
-         proofterm_of_term_for version accepts_bind t2, t3))
+      f (proofterm_of_term_for accepts_bind t1,
+         proofterm_of_term_for accepts_bind t2, t3))
 
-  and list_prems_pt version accepts_bind f =
+  and list_prems_pt accepts_bind f =
     SmtLib_Theories.two_args (f o Lib.apfst
-      (List.map (proofterm_of_term_for version accepts_bind) o Lib.fst o
+      (List.map (proofterm_of_term_for accepts_bind) o Lib.fst o
        listSyntax.dest_list))
 
-  and list_args_zero_prems_pt f = f o Lib.front_last
-
-  and proof_bind_pt version = SmtLib_Theories.one_arg (fn operand =>
+  and proof_bind_pt args = SmtLib_Theories.one_arg (fn operand =>
     let
-      val (vars, body) = Term.strip_abs operand
-      (* Z3 commonly puts a proof-producing rewrite under a lambda whose
-         body is a SMT-LIB [let].  The ordinary term parser intentionally
-         preserves lets, but proof-term dispatch needs to see the rule at
-         the head.  Eliminate only the outer let layers here; this is a
-         structural beta reduction and does not simplify proof terms. *)
-      fun reduce_lets tm =
-        case Lib.total boolSyntax.dest_let tm of
-          NONE => tm
-        | SOME (func, arg) =>
-            reduce_lets (Term.beta_conv (Term.mk_comb (func, arg)))
-      val body = reduce_lets body
-      val _ = if Type.compare (Term.type_of body, pt_ty) = EQUAL then ()
-        else
-          raise ERR "proof_bind_pt"
-            "unsupported proof-bind shape: body is not a proofterm"
-      val pt = proofterm_of_term version body
-    in
-      (* Without a lambda operand there are no bound variables to preserve,
-         and the wrapper degrades to the plain proofterm it wraps. *)
-      if List.null vars then pt else PROOF_BIND (vars, pt)
-    end)
+      val (vars, body) = strip_proof_lambda operand
+      val pt =
+        if Term.type_of body = pt_ty then proofterm_of_term_for false body
+        else raise ERR "proof_bind_pt"
+          "unsupported proof-bind shape: body is not a proofterm"
+    in if List.null vars then pt else PROOF_BIND (vars, pt) end) args
 
   and th_lemma_metadata_of_term metadata_tm =
     case List.map stringSyntax.fromHOLstring
@@ -1236,130 +1300,326 @@ local
         raise ERR "th_lemma_metadata_of_term"
           "malformed th-lemma metadata term"
 
-  and th_lemma_prems_pt version accepts_bind f =
+  and th_lemma_prems_pt accepts_bind f =
     SmtLib_Theories.three_args (fn (metadata_tm, pts_tm, concl) =>
       f (th_lemma_metadata_of_term metadata_tm,
-         List.map (proofterm_of_term_for version accepts_bind)
+         List.map (proofterm_of_term_for accepts_bind)
           (Lib.fst (listSyntax.dest_list pts_tm)),
          concl))
 
   (* The `accepts_bind` flag records whether a rule consumes the variables a
      Z3 `proof-bind` premise binds; only nnf-neg, nnf-pos, and quant-intro
      do.  Everywhere else the wrapper is erased. *)
-  and proofterm_maker version "and_elim" =
-        one_prem_pt version false AND_ELIM
-    | proofterm_maker version "apply_def" =
-        one_prem_pt version false APPLY_DEF
-    | proofterm_maker version "asserted" = zero_prems_pt ASSERTED
-    | proofterm_maker version "commutativity" = zero_prems_pt COMMUTATIVITY
-    | proofterm_maker version "def_axiom" = zero_prems_pt DEF_AXIOM
-    | proofterm_maker version "elim_unused" = zero_prems_pt ELIM_UNUSED
-    | proofterm_maker version "hypothesis" = zero_prems_pt HYPOTHESIS
-    | proofterm_maker version "iff_false" =
-        one_prem_pt version false IFF_FALSE
-    | proofterm_maker version "iff_true" =
-        one_prem_pt version false IFF_TRUE
-    | proofterm_maker version "intro_def" = zero_prems_pt INTRO_DEF
-    | proofterm_maker version "lemma" =
-        one_prem_pt version false LEMMA
-    | proofterm_maker version "monotonicity" =
-        list_prems_pt version false MONOTONICITY
-    | proofterm_maker version "mp" = two_prems_pt version false MP
-    | proofterm_maker version "mp_eq" = two_prems_pt version false MP_EQ
-    | proofterm_maker version "nnf_neg" =
-        list_prems_pt version true NNF_NEG
-    | proofterm_maker version "nnf_pos" =
-        list_prems_pt version true NNF_POS
-    | proofterm_maker version "not_or_elim" =
-        one_prem_pt version false NOT_OR_ELIM
-    | proofterm_maker version "proof_bind" = proof_bind_pt version
-    | proofterm_maker version "quant_inst" =
-        list_args_zero_prems_pt QUANT_INST
-    | proofterm_maker version "quant_intro" =
-        one_prem_pt version true QUANT_INTRO
-    | proofterm_maker version "refl" = zero_prems_pt REFL
-    | proofterm_maker version "rewrite" = zero_prems_pt REWRITE
-    | proofterm_maker version "skolem" = zero_prems_pt SKOLEM
-    | proofterm_maker version "symm" = one_prem_pt version false SYMM
-    | proofterm_maker version "th_lemma[arith]" =
-        th_lemma_prems_pt version false TH_LEMMA_ARITH
-    | proofterm_maker version "th_lemma[array]" =
-        th_lemma_prems_pt version false TH_LEMMA_ARRAY
-    | proofterm_maker version "th_lemma[basic]" =
-        th_lemma_prems_pt version false TH_LEMMA_BASIC
-    | proofterm_maker version "th_lemma[bv]" =
-        th_lemma_prems_pt version false TH_LEMMA_BV
-    | proofterm_maker version "th_lemma[datatype]" =
-        th_lemma_prems_pt version false TH_LEMMA_DATATYPE
-    | proofterm_maker version "th_lemma[seq]" =
-        th_lemma_prems_pt version false TH_LEMMA_SEQ
-    | proofterm_maker version "th_lemma[char]" =
-        th_lemma_prems_pt version false TH_LEMMA_CHAR
-    | proofterm_maker version "th_lemma[advanced]" =
-        th_lemma_prems_pt version false TH_LEMMA_ADVANCED
-    | proofterm_maker version "trans" = two_prems_pt version false TRANS
-    | proofterm_maker version "trans_star" =
-        list_prems_pt version false TRANS_STAR
-    | proofterm_maker version "true_axiom" = zero_prems_pt TRUE_AXIOM
-    | proofterm_maker version "unit_resolution" =
-        list_prems_pt version false UNIT_RESOLUTION
-    | proofterm_maker _ handler =
+  and proofterm_maker "and_elim" =
+        one_prem_pt false AND_ELIM
+    | proofterm_maker "apply_def" =
+        one_prem_pt false APPLY_DEF
+    | proofterm_maker "asserted" = zero_prems_pt ASSERTED
+    | proofterm_maker "commutativity" = zero_prems_pt COMMUTATIVITY
+    | proofterm_maker "def_axiom" = zero_prems_pt DEF_AXIOM
+    | proofterm_maker "elim_unused" = zero_prems_pt ELIM_UNUSED
+    | proofterm_maker "hypothesis" = zero_prems_pt HYPOTHESIS
+    | proofterm_maker "iff_false" =
+        one_prem_pt false IFF_FALSE
+    | proofterm_maker "iff_true" =
+        one_prem_pt false IFF_TRUE
+    | proofterm_maker "intro_def" = zero_prems_pt INTRO_DEF
+    | proofterm_maker "lemma" =
+        one_prem_pt false LEMMA
+    | proofterm_maker "monotonicity" =
+        list_prems_pt false MONOTONICITY
+    | proofterm_maker "mp" = two_prems_pt false MP
+    | proofterm_maker "mp_eq" = two_prems_pt false MP_EQ
+    | proofterm_maker "nnf_neg" =
+        list_prems_pt true NNF_NEG
+    | proofterm_maker "nnf_pos" =
+        list_prems_pt true NNF_POS
+    | proofterm_maker "not_or_elim" =
+        one_prem_pt false NOT_OR_ELIM
+    | proofterm_maker "proof_bind" = proof_bind_pt
+    | proofterm_maker "quant_inst" =
+        QUANT_INST o Lib.front_last
+    | proofterm_maker "quant_intro" =
+        one_prem_pt true QUANT_INTRO
+    | proofterm_maker "refl" = zero_prems_pt REFL
+    | proofterm_maker "rewrite" = zero_prems_pt REWRITE
+    | proofterm_maker "skolem" = zero_prems_pt SKOLEM
+    | proofterm_maker "symm" = one_prem_pt false SYMM
+    | proofterm_maker "th_lemma[arith]" =
+        th_lemma_prems_pt false TH_LEMMA_ARITH
+    | proofterm_maker "th_lemma[array]" =
+        th_lemma_prems_pt false TH_LEMMA_ARRAY
+    | proofterm_maker "th_lemma[basic]" =
+        th_lemma_prems_pt false TH_LEMMA_BASIC
+    | proofterm_maker "th_lemma[bv]" =
+        th_lemma_prems_pt false TH_LEMMA_BV
+    | proofterm_maker "th_lemma[datatype]" =
+        th_lemma_prems_pt false TH_LEMMA_DATATYPE
+    | proofterm_maker "th_lemma[seq]" =
+        th_lemma_prems_pt false TH_LEMMA_SEQ
+    | proofterm_maker "th_lemma[char]" =
+        th_lemma_prems_pt false TH_LEMMA_CHAR
+    | proofterm_maker "th_lemma[advanced]" =
+        th_lemma_prems_pt false TH_LEMMA_ADVANCED
+    | proofterm_maker "trans" = two_prems_pt false TRANS
+    | proofterm_maker "trans_star" =
+        list_prems_pt false TRANS_STAR
+    | proofterm_maker "true_axiom" = zero_prems_pt TRUE_AXIOM
+    | proofterm_maker "unit_resolution" =
+        list_prems_pt false UNIT_RESOLUTION
+    | proofterm_maker handler =
         raise ERR "proofterm_maker"
           ("Z3 proof rule registry has no parser wrapper for replay handler '" ^
            handler ^ "'")
+
+  in fn accepts_bind => fn term =>
+       (require_proof term; proofterm_of_term_for accepts_bind term)
+  end
+
 
   val extend_proof = append_proof_step
 
   (* Z3's proof dialect permits verbatim lambda terms in let bindings.  Keep
      the ordinary SMT-LIB term parser conservative, but enable genuine binder
      parsing for the two proof-term entry points below. *)
-  (* Proof terms are not replayed as HOL [let] constants.  Z3 emits them
-     freely in asserted clauses and in proof-bind lambdas, while the replay
-     membership checks compare the beta-normal HOL shape.  Normalize the
-     parser's let construction at the boundary (ordinary SMT-LIB parsing
-     keeps lets intact elsewhere). *)
-  fun reduce_z3_lets tm =
-    case Lib.total boolSyntax.dest_let tm of
-      NONE => tm
-    | SOME (func, arg) =>
-        reduce_z3_lets (Term.beta_conv (Term.mk_comb (func, arg)))
+  (* Provisional applications carry no authority on their own. The second
+     sort records independent proof evidence among the premises. *)
+  val provisional_ty = Type.gen_tyvar ()
+  val evidenced_ty = Type.gen_tyvar ()
 
-  fun z3_mk_let (bindings, body) =
-    reduce_z3_lets (SmtLib_Parser.smtlib_mk_let (bindings, body))
+  fun provisional ty = ty = provisional_ty orelse ty = evidenced_ty
 
-  val z3_proof_cfg : SmtLib_Parser.parser_cfg = {
-    mk_let_bindings = SmtLib_Parser.smtlib_mk_let_bindings,
-    mk_let = z3_mk_let,
-    mk_bound_var = Term.mk_var,
-    lookup_binder_list = fn _ => NONE,
-    record_binder_block = fn _ => (),
-    parse_term_head = fn _ => fn _ => fn _ => NONE,
-    symbol_key = SmtLib_Parser.proof_symbol_text,
-    type_symbol_key = Lib.I,
-    parse_choice = false,
-    parse_lambda = true,
-    sort_operand = fn _ => NONE
+  fun check_proof_binding name term =
+    if proof_reference name then require_proof term else ()
+
+  fun bind_value name term dict =
+    Redblackmap.insert (dict, name, [SmtLib_Theories.K_zero_zero term])
+
+  fun z3_mk_let_bindings ((_, dict), bindings) =
+    List.foldl (fn ((name, variable, _), dict) =>
+      bind_value name variable dict) dict bindings
+
+  type provisional_rule = {name : string, diagnostic : exn}
+
+  val pending_lambda_ty = Type.gen_tyvar ()
+
+  type pending_lambda = {
+    diagnostic : exn,
+    proof : Term.term Susp.susp,
+    used : bool ref
   }
 
-  fun unknown_proof_rule token _ args =
+  fun term_parser hold_proof =
     let
-      val arg_types = List.map Term.type_of args
-      val rule_ty = boolSyntax.list_mk_fun (arg_types, pt_ty)
-    in
-      Term.list_mk_comb (Term.mk_var (token, rule_ty), args)
-    end
+      val under_binder = ref false
+      val pending = ref
+        (NONE : (Term.term, provisional_rule) Redblackmap.dict option)
 
-  fun parse_proof_term_with_unknown_rule head get_token (tydict, tmdict) =
-    let
-      val tmdict = Library.extend_dict
-        ((head, unknown_proof_rule), tmdict)
-    in
-      SmtLib_Parser.parse_term_with_cfg z3_proof_cfg get_token
-        (tydict, tmdict)
-    end
+      val lambdas = ref
+        (Redblackmap.mkDict Term.compare : (Term.term, pending_lambda)
+          Redblackmap.dict)
+      val lambda_checks = ref ([] : (exn * bool ref) list)
 
-  fun parse_known_proof_term head get_token state =
-    (SmtLib_Parser.parse_term_with_cfg z3_proof_cfg get_token state)
+      fun is_pending term =
+        let val ty = Term.type_of term
+        in provisional ty orelse ty = pending_lambda_ty end
+
+      fun evidence term =
+        let val ty = Term.type_of term in
+          ty = pt_ty orelse ty = pt_list_ty orelse ty = evidenced_ty
+        end
+
+      fun delay_rule name diagnostic prems args =
+        let
+          val result = if List.exists evidence prems then evidenced_ty
+            else provisional_ty
+          val rules = case !pending of
+            SOME rules => rules
+          | NONE => Redblackmap.mkDict Term.compare
+          fun save ty =
+            let
+              val head = Term.genvar ty
+              val _ = pending := SOME (Redblackmap.insert
+                (rules, head, {name = name, diagnostic = diagnostic}))
+            in head end
+        in tagged_application (save, result) args end
+
+      fun provisional_rule rules term =
+        let val (head, args) = boolSyntax.strip_comb term
+        in (Redblackmap.find (valOf rules, head), args) end
+
+      fun lambda_entry term = Redblackmap.find (!lambdas, term)
+
+      (* Ordinary premises never admit a provisional body under a lambda.
+         Only the explicit proof-bind operand can resolve that body. *)
+      fun resolve rules admit term =
+        let val ty = Term.type_of term in
+          if ty = pending_lambda_ty then raise #diagnostic (lambda_entry term)
+          else if provisional ty then
+            let val ({name, diagnostic}, args) = provisional_rule rules term in
+              if not admit then raise diagnostic
+              else build_unregistered name
+                (resolve rules true) (resolve rules false) args
+            end
+          else term
+        end
+
+      fun admit_binder rules term =
+        if Term.type_of term = pending_lambda_ty then
+          let
+            val {proof, used, ...} = lambda_entry term
+            val resolved = Susp.force proof
+          in used := true; resolved end
+        else resolve rules true term
+
+      fun bind_proof_lambda (variables, body) =
+        if List.null variables then body
+        else
+          let
+            val body =
+              if Term.type_of body = pt_ty andalso not (Term.is_var body)
+              then hold_proof true body else body
+          in proof_lambda (variables, body) end
+
+      fun mk_lambda (variables, body) =
+        let val ty = Term.type_of body in
+          if ty = pt_ty orelse ty = proof_lambda_ty then
+            bind_proof_lambda (variables, body)
+          else if not (is_pending body) then Term.list_mk_abs (variables, body)
+          else
+            let
+              val rules = !pending
+              val diagnostic =
+                if ty = pending_lambda_ty then #diagnostic (lambda_entry body)
+                else #diagnostic (Lib.fst (provisional_rule rules body))
+              val proof = Susp.delay (fn () =>
+                bind_proof_lambda (variables, admit_binder rules body))
+              val used = ref false
+              val marker = Term.genvar pending_lambda_ty
+              val _ = lambdas := Redblackmap.insert (!lambdas, marker,
+                {diagnostic = diagnostic, proof = proof, used = used})
+              val _ = lambda_checks := (diagnostic, used) :: !lambda_checks
+            in marker end
+        end
+
+      fun reject_pending_lambda term =
+        if Term.type_of term = pending_lambda_ty then
+          raise #diagnostic (lambda_entry term)
+        else ()
+
+      fun bind_let (dict, bindings) =
+        let
+          fun bind ((name, rhs), dict) =
+            let
+              val value =
+                if Term.type_of rhs = pt_ty then hold_proof (!under_binder) rhs
+                else (if proof_reference name then
+                        (reject_pending_lambda rhs; require_proof rhs)
+                      else (); rhs)
+            in bind_value name value dict end
+        in List.foldl bind dict bindings end
+
+      fun admitted_rule name args =
+        if not (Option.isSome (!pending)) andalso
+           List.null (!lambda_checks) then
+          unregistered_rule name args
+        else build_unregistered name
+          (resolve (!pending) true) (resolve (!pending) false) args
+
+      fun unknown position name diagnostic args =
+        if List.null args andalso proof_reference name then NONE
+        else
+          let
+            fun premises [] = []
+              | premises args = Lib.fst (Lib.front_last args)
+          in
+            case position of
+              SmtLib_Parser.ProofRoot => SOME (admitted_rule name args)
+            | SmtLib_Parser.LetRhs key =>
+                if proof_reference key orelse
+                   List.exists evidence (premises args) then
+                  SOME (admitted_rule name args)
+                else NONE
+            | SmtLib_Parser.Operand =>
+                SOME (delay_rule name diagnostic (premises args) args)
+            | SmtLib_Parser.OrdinaryTerm => NONE
+          end
+
+      fun apply_operator head terms apply args =
+        let val rules = !pending in
+          if (not (Option.isSome rules) andalso List.null (!lambda_checks))
+             orelse not (List.exists is_pending args) then apply args
+          else
+            let
+              fun reject_pending () =
+                List.app (ignore o resolve rules false) args
+              fun ordinary () = (reject_pending (); apply args)
+              fun proof_operands () =
+                let
+                  val (prems, final) = Lib.front_last args
+                  val concl = resolve rules false final
+                in apply (List.map (resolve rules true) prems @ [concl]) end
+              fun unresolved () =
+                let val term = apply args in
+                  if is_pending term orelse Term.type_of term = pt_ty then term
+                  else (reject_pending (); term)
+                end
+            in
+              case head of
+                SOME "proof-bind" => apply (List.map (admit_binder rules) args)
+              | SOME "th-lemma" => proof_operands ()
+              | SOME name =>
+                  (case lookup_rule name of
+                     SOME rule =>
+                       (case #premise_shape rule of
+                          ZeroPremises => ordinary ()
+                        | TermArguments => ordinary ()
+                        | _ => proof_operands ())
+                   | NONE =>
+                       if Redblackmap.inDomain (terms, name) then ordinary ()
+                       else unresolved ())
+              | NONE => ordinary ()
+            end
+        end
+
+      val cfg : SmtLib_Parser.parser_cfg = {
+        mk_let_bindings = z3_mk_let_bindings,
+        mk_let = SmtLib_Parser.smtlib_mk_let,
+        bind_let = SOME bind_let,
+        lambda_body_position = fn _ => SmtLib_Parser.Operand,
+        with_binder_body = Portable.with_flag (under_binder, true),
+        mk_lambda = mk_lambda,
+        mk_bound_var = Term.genvar o Lib.snd,
+        lookup_binder_list = fn _ => NONE,
+        record_binder_block = fn _ => (),
+        parse_term_head = fn _ => fn _ => fn _ => NONE,
+        unknown_term_head = unknown,
+        apply_operator = SOME apply_operator,
+        symbol_key = SmtLib_Parser.proof_symbol_text,
+        type_symbol_key = Lib.I,
+        parse_choice = false,
+        parse_lambda = true,
+        sort_operand = fn _ => NONE
+      }
+      fun parse position get_token dicts =
+        let
+          val _ = pending := NONE
+          val term = SmtLib_Parser.parse_term_at cfg position get_token dicts
+          val _ =
+            case position of
+              SmtLib_Parser.ProofRoot => reject_pending_lambda term
+            | SmtLib_Parser.LetRhs name =>
+                if proof_reference name then reject_pending_lambda term else ()
+            | _ => ()
+        in term end
+
+      fun finish () =
+        case List.find (fn (_, used) => not (!used)) (List.rev (!lambda_checks))
+          of NONE => () | SOME (diagnostic, _) => raise diagnostic
+    in (parse, finish) end
+
+  fun parse_proof_term parse_term head get_token state =
+    parse_term SmtLib_Parser.ProofRoot get_token state
     handle Feedback.HOL_ERR holerr =>
       if Feedback.top_structure_of holerr = "SmtLib_Parser" andalso
          Feedback.top_function_of holerr =
@@ -1374,104 +1634,131 @@ local
      proof definitions extend the term dictionary and proof graph as they are
      encountered, while the public entry points below only expose completed
      proofs. *)
-  fun parse_definition get_token (tydict, tmdict, proof) =
+  type parse_session = {
+    graph : proof ref,
+    decode : bool -> Term.term -> proofterm,
+    parse_term : SmtLib_Parser.term_position -> (unit -> string) ->
+      SmtLib_Parser.dicts -> Term.term
+  }
+
+  (* Keep solver IDs where possible. Private IDs for scoped bindings
+     are negative, leaving the positive namespace for source references. *)
+  fun supplied_id name =
+    if proof_reference name then
+      (Int.fromString (String.extract (name, 2, NONE))
+       handle Overflow => NONE)
+    else NONE
+
+  fun save_step graph preferred under_binder pt =
     let
-      val _ = Library.expect_token "(" (get_token ())
-      val _ = Library.expect_token "(" (get_token ())
-      val name = get_token ()
-      val term = SmtLib_Parser.parse_term_with_cfg z3_proof_cfg
-        get_token (tydict, tmdict)
-      val _ = Library.expect_token ")" (get_token ())
-      val _ = Library.expect_token ")" (get_token ())
+      val steps = proof_steps (!graph)
+      fun fresh () = ~ (Redblackmap.numItems steps + 1)
+      val id = case preferred of
+        SOME id =>
+          if id > 0 andalso not (Redblackmap.inDomain (steps, id)) then id
+          else fresh ()
+      | NONE => fresh ()
     in
-      if String.isPrefix "@x" name then
-        let
-          val tmdict = Library.extend_dict_unique
-            ((name, SmtLib_Theories.K_zero_zero (Term.mk_var (name, pt_ty))),
-             tmdict)
-          val proof = extend_proof proof
-            (proofterm_id name, proofterm_of_term (proof_version proof) term)
-        in
-          (tmdict, proof)
-        end
-      else
-        (Library.extend_dict_unique
-           ((name, SmtLib_Theories.K_zero_zero term), tmdict), proof)
+      graph := append_proof_step_at under_binder (!graph) (id, pt);
+      id
     end
 
-  fun parse_proof_expression get_token (tydict, tmdict, proof) rpars =
+  fun parse_definitions ({graph, decode, parse_term} : parse_session)
+      get_token (tydict, tmdict) =
     let
-      val _ = Library.expect_token "(" (get_token ())
-      val head = get_token ()
+      fun bind dict =
+        case get_token () of
+          ")" => dict
+        | token =>
+            let
+              val _ = Library.expect_token "(" token
+              val name = get_token ()
+              val term = parse_term (SmtLib_Parser.LetRhs name)
+                get_token (tydict, tmdict)
+              val _ = Library.expect_token ")" (get_token ())
+              val value =
+                if Term.type_of term = pt_ty then
+                  share_as_term (save_step graph (supplied_id name)) false
+                    (decode true term)
+                else (check_proof_binding name term; term)
+            in bind (bind_value name value dict) end
     in
-      if head = "let" then
-        let
-          val (tmdict, proof) = parse_definition get_token
-            (tydict, tmdict, proof)
-        in
-          parse_proof_expression get_token (tydict, tmdict, proof) (rpars + 1)
+      Library.expect_token "(" (get_token ());
+      bind tmdict
+    end
+
+  fun parse_proof_expression (session as {graph, decode, parse_term}
+      : parse_session)
+      get_token (tydict, tmdict) rpars =
+    let
+      val first = get_token ()
+      val (head, prefix) =
+        if first = "(" then
+          let val head = get_token () in (head, ["(", head]) end
+        else (first, [first])
+    in
+      if first = "(" andalso head = "let" then
+        let val tmdict = parse_definitions session get_token (tydict, tmdict)
+        in parse_proof_expression session get_token (tydict, tmdict) (rpars + 1)
         end
       else
         let
-          val get_token' = Library.undo_look_ahead ["(", head] get_token
+          val get_token' = Library.undo_look_ahead prefix get_token
           val term =
-            if Option.isSome (lookup_rule (proof_version proof) head) then
-              parse_known_proof_term head get_token' (tydict, tmdict)
-            else
-              parse_proof_term_with_unknown_rule head get_token'
-                (tydict, tmdict)
+            parse_proof_term parse_term head get_token' (tydict, tmdict)
+          val pt = decode false term
+          val _ = graph := extend_proof (!graph) (0, pt)
         in
-          extend_proof proof
-            (0, proofterm_of_term (proof_version proof) term) before Lib.funpow rpars
-            (fn () => Library.expect_token ")" (get_token ())) ()
+          Lib.funpow rpars (fn () => Library.expect_token ")" (get_token ())) ()
         end
     end
 
-  fun parse_proof_decl get_token (tydict, tmdict, proof) rpars =
+  fun parse_proof_decl (session as {graph, ...} : parse_session)
+      get_token (tydict, tmdict) rpars =
     let
       val _ = Library.expect_token "(" (get_token ())
       val head = get_token ()
     in
       if head = "proof" then
-        parse_proof_expression get_token (tydict, tmdict, proof) (rpars + 1)
+        parse_proof_expression session get_token (tydict, tmdict) (rpars + 1)
       else if head = "set-logic" then
         (get_token (); Library.expect_token ")" (get_token ());
-         parse_proof_decl get_token (tydict, tmdict, proof) rpars)
+         parse_proof_decl session get_token (tydict, tmdict) rpars)
       else if head = "declare-fun" then
         let
           val (term, tmdict) = SmtLib_Parser.parse_declare_fun get_token
             (tydict, tmdict)
-          val proof = update_proof_vars proof
-            (HOLset.add (proof_vars proof, term))
+          val _ = graph := update_proof_vars (!graph)
+            (HOLset.add (proof_vars (!graph), term))
         in
-          parse_proof_decl get_token (tydict, tmdict, proof) rpars
+          parse_proof_decl session get_token (tydict, tmdict) rpars
         end
       else if head = "error" then
         (get_token (); Library.expect_token ")" (get_token ());
-         parse_proof_decl get_token (tydict, tmdict, proof) rpars)
+         parse_proof_decl session get_token (tydict, tmdict) rpars)
       else
-        parse_proof_expression
+        parse_proof_expression session
           (Library.undo_look_ahead ["(", head] get_token)
-          (tydict, tmdict, proof) rpars
+          (tydict, tmdict) rpars
     end
 
-  fun parse_proof get_token state =
+  fun parse_proof session get_token dicts =
     let
       val _ = Library.expect_token "(" (get_token ())
       val _ = Library.expect_token "(" (get_token ())
     in
-      parse_proof_decl (Library.undo_look_ahead ["("] get_token) state 1
+      parse_proof_decl session (Library.undo_look_ahead ["("] get_token)
+        dicts 1
     end
 
   (***************************************************************************)
   (* parser for the ordinary Z3 release proof dialect *)
   fun parse_legacy_stream_with_version
     ((tydict, tmdict): SmtLib_Parser.dicts)
-    (z3_version : string) (instream : TextIO.instream) : proof =
+    (version : string) (instream : TextIO.instream) : proof =
   let
-    (* Resolve once, here: everything downstream -- rule lookup, gating and
-       diagnostics -- then works with a tested anchor. *)
-    val z3_version = resolve_version z3_version
+    (* Select the tested dialect for version-specific proof symbols. *)
+    val z3_version = resolve_version version
     val _ = z3_char_result_terms () := []
     val string_witnesses = z3_string_witness_specs z3_version
     val _ = z3_char_result_terms () :=
@@ -1518,11 +1805,29 @@ local
         Feedback.HOL_MESG "HolSmtLib: parsing Z3 proof"
       else ()
     val get_token = SmtLib_Parser.make_proof_stream_tokenizer instream
-    val initial_proof = update_proof_vars (empty_proof z3_version)
+    val initial_proof = update_proof_vars
+      (empty_proof_with_dialect version z3_version)
       (List.foldl
         (fn ((_, witness), vars) => HOLset.add (vars, witness))
         Term.empty_tmset string_witnesses)
-    val proof = parse_proof get_token (tydict, tmdict, initial_proof)
+    val graph = ref initial_proof
+    val scoped = ref (Redblackmap.mkDict Term.compare)
+    val decode = proofterm_decoder (fn variable =>
+      Option.map Susp.force (Redblackmap.peek (!scoped, variable)))
+    (* The lexical scope belongs to the binding, even when it is forced
+       from a different scope. *)
+    fun hold_proof under_binder rhs =
+      let
+        val variable = Term.genvar pt_ty
+        val proof = Susp.delay (fn () =>
+          share_as_proof (save_step graph NONE) under_binder (decode true rhs))
+        val _ = scoped := Redblackmap.insert (!scoped, variable, proof)
+      in variable end
+    val (parse_term, finish) = term_parser hold_proof
+    val session = {graph = graph, decode = decode, parse_term = parse_term}
+    val _ = parse_proof session get_token (tydict, tmdict)
+    val _ = finish ()
+    val proof = !graph
     val _ = if Library.trace () > 0 then
         (WARNING "parse_stream" ("ignoring token '" ^ get_token () ^
           "' (and perhaps others) after proof")

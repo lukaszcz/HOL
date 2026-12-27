@@ -7290,6 +7290,44 @@ val _ = block (fn () =>
     check cvc negative
   end)
 
+val _ = block (fn () =>
+  let
+    val goal = ``p /\ q ==> p``
+    val dicts = SmtLib_Logics.parsedicts_of_solver_logic "Z3" "QF_UF"
+    (* Z3 4.15.8's proof of projection, with its input declarations. *)
+    fun recording (root, nested) = String.concatWith "\n"
+      ["((set-logic QF_UF)",
+       "(declare-fun p () Bool)",
+       "(declare-fun q () Bool)",
+       "(proof",
+       "(let (($x25 (and p q)))",
+       "(let (($x33 (not (or p (not $x25)))))",
+       "(let ((@x31 (mp (asserted (not (=> $x25 p)))",
+       "  (" ^ nested ^ " (= (not (=> $x25 p)) $x33)) $x33)))",
+       "(let ((@x37 (not-or-elim @x31 $x25)))",
+       "(let ((@x38 (and-elim @x37 p)))",
+       "(let (($x32 (not p)))",
+       "(let ((@x35 (not-or-elim @x31 $x32)))",
+       "(" ^ root ^ " @x35 @x38 false))))))))))"]
+    fun check (label, rules) = run_test (fn () =>
+      let
+        val _ = testutils.tprint label
+        val proof = Portable.bracket
+          (fn () => TextIO.openString (recording rules)) TextIO.closeIn
+          (Z3_ProofParser.parse_stream_with_version dicts "4.15.8")
+        val th = Thm.CCONTR goal (Z3_ProofReplay.check_proof ([], goal, proof))
+      in
+        if Thm.concl th ~~ goal andalso List.null (Thm.hyp th) then
+          (check_oracle_tags label th; testutils.OK ())
+        else die (Hol_pp.thm_to_string th)
+      end)
+  in
+    List.app check
+      [("Z3 replays a renamed rule at the root", ("new-rule", "rewrite")),
+       ("Z3 replays a renamed rule inside a let",
+        ("unit-resolution", "new-rule"))]
+  end)
+
 val () =
   case List.rev (!failures) of
     [] => print "\n done, all tests successful.\n"
