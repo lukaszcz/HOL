@@ -9030,24 +9030,38 @@ local
     val _ = if trace then
       (Feedback.HOL_MESG "Z3 rewrite: begin";
        TextIO.flushOut TextIO.stdOut) else ()
-    val (orientation, lookup) =
-      profile "rewrite(entry)(canonical-orientation)"
-        SmtReplayCanon.z3_rewrite_canon_with_source target
-      handle Conv.UNCHANGED => (Thm.REFL target, fn _ => NONE)
+    fun orient input =
+      if HOLset.isEmpty (#definition_hyps state) then
+        (SmtReplayCanon.z3_rewrite_canon_conv input, NONE)
+      else
+        let
+          val (theorem, lookup) = SmtReplayCanon.z3_rewrite_canon_with_source
+            input
+          val canonical = boolSyntax.rhs (Thm.concl theorem)
+        in
+          if Portable.pointer_eq (input, canonical) then (theorem, NONE)
+          else (theorem, SOME (ref (SOME lookup)))
+        end
+    (* Only the releasable holder leaves the profiled function. *)
+    val (orientation, imported) =
+      profile "rewrite(entry)(canonical-orientation)" orient target
+      handle Conv.UNCHANGED => (Thm.REFL target, NONE)
     val _ = if trace then
       (Feedback.HOL_MESG "Z3 rewrite: canonicalized";
        TextIO.flushOut TextIO.stdOut) else ()
     val canonical = boolSyntax.rhs (Thm.concl orientation)
-    val source_match =
-      if Portable.pointer_eq (target, canonical) orelse
-         HOLset.isEmpty (#definition_hyps state) then NONE
-      else SOME (fn () =>
-        let
-          val theorem = profile "rewrite(entry)(source-definitions)"
-            (source_definition_rewrite lookup state) target
-        in (state_cache_thm state theorem, Thm.EQ_MP orientation theorem) end)
+    fun source_match holder () =
+      case !holder before holder := NONE of
+        NONE => raise ERR "z3_rewrite_entry" "source lookup already used"
+      | SOME lookup =>
+          let
+            val theorem = profile "rewrite(entry)(source-definitions)"
+              (source_definition_rewrite lookup state) target
+          in (state_cache_thm state theorem, Thm.EQ_MP orientation theorem) end
     val (state, theorem) =
-      z3_rewrite prove_closed source_match refutation (state, canonical)
+      z3_rewrite prove_closed (Option.map source_match imported)
+        refutation (state, canonical)
+    val () = Option.app (fn holder => holder := NONE) imported
     val result = (state, Thm.EQ_MP (Thm.SYM orientation)
       (SmtSkeletonProve.exact_conclusion canonical theorem))
     val _ = if trace then
