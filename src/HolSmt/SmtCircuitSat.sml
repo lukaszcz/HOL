@@ -77,15 +77,17 @@ struct
   end
 
   (* Prove [cnf ==> output] without asking HolSat to re-clausify the graph.
-     Report checked native models before declining a satisfiable CNF.
-     Every UNSAT certificate is replayed in HOL. *)
-  fun prove_cnf_on_model (on_model : thm -> unit) (cnf, output) =
+     Pass satisfiable results to the caller, with a checked native model
+     when available. Every UNSAT certificate is replayed in HOL. *)
+  fun prove_cnf_on_model on_model (cnf, output) =
     let
       val denied = boolSyntax.mk_neg output
       (* DIMACS abstracts T and F as atoms.  Supply their checked values. *)
       val not_false = boolSyntax.mk_neg boolSyntax.F
       fun prove_not_false () = SmtReplayRuleObservation.D_EQF_ELIM
         (SmtReplayRuleObservation.REFL boolSyntax.F)
+      fun finish contradiction = SmtReplayRuleObservation.DISCH cnf
+        (SmtReplayRuleObservation.CCONTR output contradiction)
       fun original () =
         let
           val refutation_proof = SmtReplayRuleObservation.CONJ
@@ -94,25 +96,29 @@ struct
               (SmtReplayRuleObservation.CONJ (prove_not_false ())
                 (SmtReplayRuleObservation.ASSUME denied)))
           val refutation = Thm.concl refutation_proof
-          val no_refutation = HolSatLib.GEN_SAT_PROVE_ONLY
-            (satConfig.set_flag_is_cnf true
-              (satConfig.set_term refutation satConfig.base_config))
-          val _ = List.null (Thm.hyp no_refutation) andalso
-            Term.aconv (Thm.concl no_refutation)
-              (boolSyntax.mk_neg refutation) orelse
-            raise ERR "prove_cnf" "checked CNF refutation endpoint mismatch"
-          val _ = Library.check_oracle_tags
-            "SmtCircuitSat" "CNF refutation" no_refutation
+          val config = satConfig.set_flag_is_cnf true
+            (satConfig.set_term refutation satConfig.base_config)
         in
-          SmtReplayRuleObservation.MP
-            (SmtReplayRuleObservation.NOT_ELIM no_refutation) refutation_proof
+          case Library.capture_sat HolSatLib.GEN_SAT_PROVE_ONLY config of
+            Library.Sat_counterexample witness => on_model witness
+          | Library.Sat_proved no_refutation =>
+              let
+                val _ = List.null (Thm.hyp no_refutation) andalso
+                  Term.aconv (Thm.concl no_refutation)
+                    (boolSyntax.mk_neg refutation) orelse
+                  raise ERR "prove_cnf"
+                    "checked CNF refutation endpoint mismatch"
+                val _ = Library.check_oracle_tags
+                  "SmtCircuitSat" "CNF refutation" no_refutation
+              in finish (SmtReplayRuleObservation.MP
+                (SmtReplayRuleObservation.NOT_ELIM no_refutation)
+                refutation_proof) end
         end
-      val contradiction =
+    in
         case SmtCnfProve.prove_conjunction
             (cnf,[boolSyntax.T, not_false, denied]) of
           SmtCnfProve.Unknown => original ()
-        | SmtCnfProve.Model witness =>
-            (on_model witness; raise HolSatLib.SAT_satisfiable ())
+        | SmtCnfProve.Model witness => on_model (SOME witness)
         | SmtCnfProve.Refuted proof =>
             let
               val remaining = ref (Thm.hypset proof)
@@ -154,11 +160,10 @@ struct
                 (fn (law, result) => Thm.DISCH (Thm.concl law) result)
                 proof needed
             in
-              List.foldl (fn (law, result) => Thm.MP result law)
-                closed (List.rev needed)
+              finish (List.foldl (fn (law, result) => Thm.MP result law)
+                closed (List.rev needed))
             end
-    in SmtReplayRuleObservation.DISCH cnf
-      (SmtReplayRuleObservation.CCONTR output contradiction) end
+    end
 
-  fun prove_cnf target = prove_cnf_on_model (fn _ => ()) target
+  val prove_cnf = prove_cnf_on_model Library.sat_counterexample
 end

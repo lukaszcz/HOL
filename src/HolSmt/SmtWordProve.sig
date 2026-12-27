@@ -1,7 +1,6 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 
-(* Checked proofs of bit-vector goals, and the budgets and SAT-exception
-   handling shared by the word replay methods. *)
+(* Checked proofs of bit-vector goals and shared word replay budgets. *)
 
 signature SmtWordProve =
 sig
@@ -15,11 +14,6 @@ sig
 
   (* a HOL_ERR unless [has_word_atom] holds *)
   val require_bv_family : string -> Term.term -> unit
-
-  (* Runs a word decision procedure, turning the SAT solver's
-     counterexample exceptions into a HOL_ERR. *)
-  val word_decider_attempt :
-    string -> (Term.term -> Thm.thm) -> Term.term -> Thm.thm
 
   (* Runs a word method under the size and time limits of the current
      budgeted rung; without limits in an unbudgeted one. *)

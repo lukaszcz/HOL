@@ -459,8 +459,6 @@ local
     in produce () end
     handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
          | SmtSkeletonProve.REANCHOR_LIMIT => raise Conv.UNCHANGED
-         | HolSatLib.SAT_cex _ => raise Conv.UNCHANGED
-         | HolSatLib.SAT_satisfiable _ => raise Conv.UNCHANGED
 
   (* Equal exponents need no retained alignment circuit. Prove the small
      typed law before inserting its exponent and significand; IDs only select
@@ -1866,8 +1864,6 @@ local
           profile "asserted(step)" (SmtStepProve.prove
             (List.map Thm.ASSUME (Susp.force assertions))) t
           handle Feedback.HOL_ERR _ => reject ()
-               | HolSatLib.SAT_cex _ => reject ()
-               | HolSatLib.SAT_satisfiable _ => reject ()
         fun count_arrays () =
           if List.exists SmtBagProve.has_native_bag_encoding
               (Susp.force assertions) then
@@ -3995,8 +3991,6 @@ local
                 (field_definition ()
                  handle Feedback.HOL_ERR _=>decide residue
                       | SmtFpGraph.Declined _=>decide residue
-                      | HolSatLib.SAT_cex _=>decide residue
-                      | HolSatLib.SAT_satisfiable _=>decide residue
                       | SmtSkeletonProve.REANCHOR_LIMIT=>decide residue
                       | Conv.UNCHANGED=>decide residue)
               end
@@ -4032,8 +4026,6 @@ local
             in #remember context representation end
           val _=(learn () handle Feedback.HOL_ERR _=>()
                    | SmtFpGraph.Declined _=>()
-                   | HolSatLib.SAT_cex _=>()
-                   | HolSatLib.SAT_satisfiable _=>()
                    | Conv.UNCHANGED=>())
           val _ = #remember context exact
         in exact end
@@ -4041,8 +4033,6 @@ local
         (known_bridge ()
          handle Feedback.HOL_ERR _=>convert ()
               | SmtFpGraph.Declined _=>convert ()
-              | HolSatLib.SAT_cex _=>convert ()
-              | HolSatLib.SAT_satisfiable _=>convert ()
               | Conv.UNCHANGED=>convert ())
     in
       if shared_target then
@@ -4086,12 +4076,8 @@ local
         "z3-def-axiom-word-circuit"
         (fn target =>
           if CPC_ProofReplay.compact_word_target target then
-            (SmtWordGraph.prove_with_node_conversion
-               (CPC_ProofReplay.word_circuit_node_conversion ()) target
-             handle HolSatLib.SAT_cex _ =>
-               raise ERR "def_axiom_word_circuit" "word circuit is not valid"
-                  | HolSatLib.SAT_satisfiable _ =>
-               raise ERR "def_axiom_word_circuit" "word circuit is not valid")
+            SmtWordGraph.prove_with_node_conversion
+              (CPC_ProofReplay.word_circuit_node_conversion ()) target
           else let
             val normalized = SmtWordGraph.normalize target
             val residue = boolSyntax.rhs (Thm.concl normalized)
@@ -4415,10 +4401,7 @@ local
   fun def_axiom_word_circuit_route target =
     (profile "def-axiom(2)(word-circuit)"
       def_axiom_word_circuit target)
-    handle HolSatLib.SAT_cex _ =>
-      raise ERR "def_axiom_word_circuit_route"
-        "checked SAT abstraction declined"
-         | Conv.UNCHANGED =>
+    handle Conv.UNCHANGED =>
       raise ERR "def_axiom_word_circuit_route"
         "word normalization left the goal unchanged"
 
@@ -4458,9 +4441,7 @@ local
               then
                 (profile "def-axiom(4)(propositional-circuit)"
                    SmtSkeletonProve.propositional_prove shared
-                 handle Feedback.HOL_ERR _ => raise Feedback.HOL_ERR error
-                      | HolSatLib.SAT_cex _ => raise Feedback.HOL_ERR error
-                      | HolSatLib.SAT_satisfiable _ => raise Feedback.HOL_ERR error)
+                 handle Feedback.HOL_ERR _ => raise Feedback.HOL_ERR error)
               else raise Feedback.HOL_ERR error
         in Thm.EQ_MP (Thm.SYM equality) theorem end
       fun native () = SmtArrayProve.set_simp_prove target
@@ -4779,8 +4760,6 @@ local
         fun fallback () = SmtStepProve.prove [definition] target
       in direct ()
         handle Feedback.HOL_ERR _ => fallback ()
-             | HolSatLib.SAT_cex _ => fallback ()
-             | HolSatLib.SAT_satisfiable _ => fallback ()
       end
       val theorem =
         case List.find (fn equation => HOLset.member (known, equation))
@@ -5418,10 +5397,9 @@ local
   fun word_decide_raw target =
     (* E1(a): BBLAST decides the finite bit-vector fragment. *)
     profile "word-decide(1)(BBLAST)"
-      (SmtWordProve.word_decider_attempt "word_decide(BBLAST)"
-        (HOLFlags.with_bflags [(blastLib.print_counterexamples, false)]
-          (SmtWordProve.prove_with_shared_names
-            Library.replay_bblast_prove))) target
+      (HOLFlags.with_bflags [(blastLib.print_counterexamples, false)]
+        (SmtWordProve.prove_with_shared_names
+          Library.replay_bblast_prove)) target
 
   fun occurring_translation_definitions definitions target =
     List.filter
@@ -5522,8 +5500,7 @@ local
     SmtWordProve.bv_resource_prove_after_admission "rewrite(16)"
       (Library.require_fastpath "Z3 rewrite WORD_ARITH_CONV" target
         (rewrite_profile "rewrite(16)(WORD_ARITH_CONV)"
-          (SmtWordProve.word_decider_attempt "z3_rewrite(WORD_ARITH_CONV)"
-            SmtWordProve.ring_prove))) target
+          SmtWordProve.ring_prove)) target
 
   fun budgeted_rewrite pending run =
     case pending of
@@ -5568,13 +5545,15 @@ local
       fun bblast original target =
         let
           fun run named =
-            Library.replay_bblast_prove named
-            handle e as HolSatLib.SAT_cex evaluation =>
-              if Portable.pointer_eq (named,original) andalso
-                 Term.aconv boolSyntax.F
-                   (boolSyntax.rhs (Thm.concl evaluation)) then
-                (remember_refutation evaluation; raise Refuted)
-              else raise e
+            case Library.replay_bblast_prove_outcome named of
+              Library.Sat_proved theorem => theorem
+            | Library.Sat_counterexample (SOME evaluation) =>
+                if Portable.pointer_eq (named, original) andalso
+                   Term.aconv boolSyntax.F
+                     (boolSyntax.rhs (Thm.concl evaluation)) then
+                  (remember_refutation evaluation; raise Refuted)
+                else Library.sat_counterexample evaluation
+            | Library.Sat_counterexample NONE => Library.sat_counterexample ()
         in SmtWordProve.prove_with_shared_names run target end
       (* The word-graph prover follows the other provers on a small goal and
          precedes them on a large one.  [arithmetic], if any, is tried first
@@ -5587,9 +5566,7 @@ local
             rewrite_profile "rewrite(18)(word-graph)"
               (SmtResource.with_resource_step_time
                 "BitVector" "word-circuit-replay"
-                (SmtNonlinearAbstract.prove
-                  (SmtWordProve.word_decider_attempt
-                    "z3_rewrite(word-graph)" word_prover))) target
+                (SmtNonlinearAbstract.prove word_prover)) target
           val legacy =
             case arithmetic of
               NONE => rest
@@ -5643,22 +5620,17 @@ local
                          SmtResource.term_nodes_up_to
                          SmtResource.max_bitblast_term_nodes target;
                        SmtSkeletonProve.checked_sat_prove target))) target
-                handle HolSatLib.SAT_cex _ =>
-                  raise ERR "bv_rewrite_prove"
-                    "lowered Boolean abstraction has a counterexample"
-                     | Feedback.HOL_ERR _ =>
+                handle Feedback.HOL_ERR _ =>
                   raise ERR "bv_rewrite_prove"
                     "lowered Boolean abstraction declined"
               (* Congruence can isolate a small word rewrite inside any
                  shared application skeleton.  BBLAST remains complete. *)
               val word_route = bv_next_rung decompose_once
                 (rewrite_profile "rewrite(18)(BBLAST)"
-                  (SmtWordProve.word_decider_attempt "z3_rewrite(BBLAST)"
-                    (SmtNonlinearAbstract.prove
-                      (SmtWordProve.word_decider_attempt "z3_rewrite(BBLAST)"
-                        (HOLFlags.with_bflags
-                          [(blastLib.print_counterexamples, false)]
-                          (bblast target))))))
+                  (SmtNonlinearAbstract.prove
+                    (HOLFlags.with_bflags
+                      [(blastLib.print_counterexamples, false)]
+                      (bblast target))))
             in
               if boolean_residue then
                 bv_next_rung propositional word_route target
@@ -5752,10 +5724,6 @@ local
     in
       fn definitions => fn equation =>
         blast (fresh_word_prove state word_prover) definitions equation
-        handle HolSatLib.SAT_cex _ =>
-            raise ERR "bit_definition_prove" "bit identity is false"
-          | HolSatLib.SAT_satisfiable _ =>
-            raise ERR "bit_definition_prove" "bit identity is false"
     end
 
   fun bit_definition_prove (state : state) =
@@ -6058,22 +6026,18 @@ local
               val invariant = boolSyntax.mk_eq (source, other)
               fun witness () =
                 let
-                  val theorem = blastLib.BBLAST_PROVE
+                  val theorem = Library.contain_sat blastLib.BBLAST_PROVE
                     (boolSyntax.list_mk_exists
                       (variables, boolSyntax.mk_neg invariant))
                   val () = Library.check_oracle_tags "Z3 replay"
                     "fresh bit dependence" theorem
                 in true end
                 handle Feedback.HOL_ERR _ => false
-                     | HolSatLib.SAT_cex _ => false
-                     | HolSatLib.SAT_satisfiable _ => false
             in
               (case SmtWordGraph.prove_outcome invariant of
                  SmtWordGraph.Refuted => true
                | SmtWordGraph.Proved _ => false)
               handle Feedback.HOL_ERR _ => witness ()
-                   | HolSatLib.SAT_cex _ => witness ()
-                   | HolSatLib.SAT_satisfiable _ => witness ()
             end
             handle Conv.UNCHANGED => false
           val next_bit = ref (source_owners, 0, maximum + 1, total)
@@ -6486,8 +6450,6 @@ local
         (packed_facts state) (boolSyntax.rhs (Thm.concl convert))
     in SOME (Thm.EQ_MP (Thm.SYM convert) proof) end
     handle Feedback.HOL_ERR _ => NONE
-         | HolSatLib.SAT_cex _ => NONE
-         | HolSatLib.SAT_satisfiable _ => NONE
 
   (* Try related field rewrites in the scope of the failing obligation.
      A checked related claim constrains a trial. A claim for which even
@@ -6620,7 +6582,7 @@ local
         (SmtWordGraph.prove_with_retained_in (#word_context state))
         SmtArithProve.prove refuted (fn () => Susp.force facts)
       val (state, theorem) =
-        (state, SmtWordProve.word_decider_attempt "fp_rewrite" prove target)
+        (state, prove target)
         handle error as Feedback.HOL_ERR _ =>
           case choose_packs state target of
             SOME checked => checked
@@ -8214,8 +8176,7 @@ local
             else rewrite_profile "bit-vectors" "rewrite(15a)(packed-alias)"
               (SmtWordProve.bv_resource_prove_after_admission
                 "packed-word-alias"
-                (SmtWordProve.word_decider_attempt "packed-word-alias"
-                  (packed_word_alias_prove state free_vars))) t)
+                (packed_word_alias_prove state free_vars)) t)
           (fn () =>
             rewrite_profile "bit-vectors" "rewrite(15b)(conditional-BBLAST)"
               bounded_conditional_word_prove t))
@@ -8350,11 +8311,7 @@ local
         SmtResource.with_resource_step_time "Skeleton"
           "z3-rewrite-propositional"
           (SmtSkeletonProve.propositional_prove_in
-            (#frontier_context state)) target
-        handle HolSatLib.SAT_cex _ =>
-                 raise ERR "z3_rewrite" "propositional abstraction fails"
-             | HolSatLib.SAT_satisfiable _ =>
-                 raise ERR "z3_rewrite" "propositional abstraction fails") t)
+            (#frontier_context state)) target) t)
     handle Feedback.HOL_ERR _ =>
 
     (* Z3 can reduce datatype redexes (case of a constructor) and reorient or
@@ -8669,8 +8626,6 @@ local
     in SOME theorem end
     handle PURE_BOOLEAN_DECLINE => NONE
          | Feedback.HOL_ERR _ => NONE
-         | HolSatLib.SAT_cex _ => NONE
-         | HolSatLib.SAT_satisfiable _ => NONE
 
   fun z3_rewrite_entry refutation (state, target) =
   if SmtRegLanProve.is_equiv target then
@@ -9184,18 +9139,12 @@ local
                        handle SmtReplayCompactWord.Declined=>native ())
                      else native () end) schema
                    handle Feedback.HOL_ERR _ =>
-                     profile "th_lemma[bv](compact-owned-template)" owned ()
-                        | HolSatLib.SAT_cex _ =>
-                     profile "th_lemma[bv](compact-owned-template)" owned ()
-                        | HolSatLib.SAT_satisfiable _ =>
                      profile "th_lemma[bv](compact-owned-template)" owned ()))) () end
             val law = compact ()
               handle CompactDecline reason =>
                        profile ("th_lemma[bv](owned-" ^ reason ^ ")")
                          fallback ()
                    | Feedback.HOL_ERR _ => fallback ()
-                   | HolSatLib.SAT_cex _ => fallback ()
-                   | HolSatLib.SAT_satisfiable _ => fallback ()
                    | Conv.UNCHANGED => fallback ()
             val _ = phase "output-admit" (fn () =>
               Option.isSome (SmtReplayImport.bounded_raw_size
@@ -9235,29 +9184,17 @@ local
              conditional_schematic target
            handle Feedback.HOL_ERR _=>
                profile "th_lemma[bv](retained-word-data)" retained target
-            | HolSatLib.SAT_cex _=>
-                profile "th_lemma[bv](retained-word-data)" retained target
-            | HolSatLib.SAT_satisfiable _=>
-                profile "th_lemma[bv](retained-word-data)" retained target
             | SmtReplayCompactWord.Declined=>
                 profile "th_lemma[bv](retained-word-data)" retained target
             | Conv.UNCHANGED=>
                 profile "th_lemma[bv](retained-word-data)" retained target)
           handle Feedback.HOL_ERR _ => old_word_schema target
-               | HolSatLib.SAT_cex _ => old_word_schema target
-               | HolSatLib.SAT_satisfiable _ => old_word_schema target
                | Conv.UNCHANGED => old_word_schema target
         fun old_shared target =
           (profile "th_lemma[bv](Boolean-word-schema)"
              (schematic true) target
-           handle Feedback.HOL_ERR _ => word_schema target
-                | HolSatLib.SAT_cex _ => word_schema target
-                | HolSatLib.SAT_satisfiable _ => word_schema target)
+           handle Feedback.HOL_ERR _ => word_schema target)
           handle Feedback.HOL_ERR _ =>
-                   SmtWordGraph.prove_in (#word_context state) target
-               | HolSatLib.SAT_cex _ =>
-                   SmtWordGraph.prove_in (#word_context state) target
-               | HolSatLib.SAT_satisfiable _ =>
                    SmtWordGraph.prove_in (#word_context state) target
         fun shared target =
           (profile "th_lemma[bv](literal-projection)"
@@ -9296,17 +9233,15 @@ local
               profile "th_lemma[bv](retained-word-binders)"
                 (SmtResource.with_resource_step_time "BitVector"
                   "z3-bv-retained-word-binders"
-                  (SmtWordProve.word_decider_attempt "bv_retained_word_binders"
-                    (SmtWordGraph.prove_retained_binders_in
-                      (#word_context state)))) target
+                  (SmtWordGraph.prove_retained_binders_in
+                    (#word_context state))) target
             fun accept theorem = (state_cache_thm state theorem,theorem)
             fun retry error =
               if SmtResource.is_limit error andalso
                  Feedback.top_function_of error = "bv-th-lemma" then
                 (accept
                   (profile "th_lemma[bv](retained-circuit)"
-                    (SmtWordProve.word_decider_attempt "bv_retained_circuit"
-                      (SmtWordGraph.prove_retained_in (#word_context state)))
+                    (SmtWordGraph.prove_retained_in (#word_context state))
                     target
                     handle Feedback.HOL_ERR refusal =>
                       if binder_limit refusal then recover_binders ()
@@ -9319,9 +9254,7 @@ local
                 ((state, profile "th_lemma[bv](shared-word)"
                    (SmtResource.with_resource_step_time
                      "BitVector" "z3-bv-shared-word" shared) target)
-                 handle Feedback.HOL_ERR _ => general ()
-                      | HolSatLib.SAT_cex _ => general ()
-                      | HolSatLib.SAT_satisfiable _ => general ())
+                 handle Feedback.HOL_ERR _ => general ())
             | Oversized =>
                 (general () handle Feedback.HOL_ERR error => retry error)
             | BinderLimit =>
@@ -10030,9 +9963,7 @@ local
          handle (original as Feedback.HOL_ERR _) =>
            (trace_fp "symbolic declined; shared circuit begin";
             shared_fp_circuit target
-            handle Feedback.HOL_ERR _ => raise original
-                 | HolSatLib.SAT_cex _ => raise original
-                 | HolSatLib.SAT_satisfiable _ => raise original))
+            handle Feedback.HOL_ERR _ => raise original))
       else
         (trace_fp "shared circuit begin";
          shared_fp_circuit target
@@ -10040,12 +9971,6 @@ local
              (trace_fp ("shared circuit declined: " ^
                SmtResource.bounded_text 160
                  (Feedback.message_of holerr));
-              symbolic_fp target)
-              | HolSatLib.SAT_cex _ =>
-             (trace_fp "shared circuit declined: SAT abstraction";
-              symbolic_fp target)
-              | HolSatLib.SAT_satisfiable _ =>
-             (trace_fp "shared circuit declined: SAT abstraction";
               symbolic_fp target))
     val () =
       if SmtFpProve.has_fp_theory_term t' then ()
@@ -10582,13 +10507,6 @@ local
     val (state, thm) = replay_rule name z3_rule_fn (state, concl)
       handle Feedback.HOL_ERR holerr =>
         raise_replay_error name state name [] concl [] holerr
-           | HolSatLib.SAT_cex cex =>
-        raise ERR name
-          ("Z3 proof replay decision procedure found a counterexample\n" ^
-           "proof rule: " ^ name ^ "\n" ^
-           "parsed HOL conclusion: " ^ term_diag concl ^ "\n" ^
-           "replay state: " ^ state_summary state ^ "\n" ^
-           "counterexample theorem: " ^ thm_diag cex)
     val _ = profile_step "check_thm" check_thm (name, thm, concl)
       handle Feedback.HOL_ERR holerr =>
         raise_replay_error "check_thm" state name [] concl [thm] holerr
@@ -10956,11 +10874,9 @@ local
                else
                  SmtWordProve.bv_resource_prove
                    "remove-definitions-self-word-identity"
-                   (SmtWordProve.word_decider_attempt
-                     "remove_definitions:self-word-identity"
-                     (HOLFlags.with_bflags
-                        [(blastLib.print_counterexamples, false)]
-                       Library.replay_BBLAST_PROVE)) definition) definition)
+                   (HOLFlags.with_bflags
+                      [(blastLib.print_counterexamples, false)]
+                      Library.replay_BBLAST_PROVE) definition) definition)
          else NONE))
       (fn () => NONE)
 

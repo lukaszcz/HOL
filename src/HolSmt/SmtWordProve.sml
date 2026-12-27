@@ -35,16 +35,6 @@ struct
     if has_word_atom target then ()
     else raise ERR function_name "goal is outside the bit-vector family"
 
-  (* A counterexample means only that this decision procedure cannot prove
-     the current goal.  Normalize that signal to the ladder's ordinary
-     HOL_ERR failure so that the next procedure still gets a chance. *)
-  fun word_decider_attempt name prove target =
-    prove target
-      handle HolSatLib.SAT_cex _ =>
-        raise ERR name "word decision procedure found a counterexample"
-           | HolSatLib.SAT_satisfiable _ =>
-        raise ERR name "word decision procedure found a counterexample"
-
   (* A BV method among several: in the first pass its own size and time
      limits steer the current rung. A worker timeout retains its diagnostic
      without recording a breach of this envelope. *)
@@ -338,10 +328,10 @@ struct
 
   val bv_th_lemma_prove_raw =
   let
-    val converter = blastLib.BBLAST_CONV_WITH_PROFILES
+    val converter = Library.contain_sat (blastLib.BBLAST_CONV_WITH_PROFILES
       (profile "th_lemma[bv](3)(COND_BBLAST:WORD_SIMP_CONV)"
          WordCancelLiteral.WORD_SIMP_CONV)
-      (profile "th_lemma[bv](3)(COND_BBLAST:BIT_TAUT_CONV)")
+      (profile "th_lemma[bv](3)(COND_BBLAST:BIT_TAUT_CONV)"))
     (* BBLAST_CONV looks for no counterexample, so declining is cheap and
        silent. *)
     fun prove t = Drule.EQT_ELIM (Conv.QCONV converter t)
@@ -748,7 +738,7 @@ struct
         raise ERR "ring_prove" "the distributed ring view is too large"
     end
 
-  val prove = word_decider_attempt "bv-th-lemma" (fn target =>
+  fun prove target =
     (require_bv_family "bv-th-lemma" target;
      SmtResource.or_else
        (fn () => SmtWordRewrite.prove target)
@@ -760,11 +750,13 @@ struct
             (fn () =>
               bv_resource_prove_after_admission "bv-th-lemma"
                 (fn t =>
-                  let val blast = SmtNonlinearAbstract.prove
-                    (word_decider_attempt "bv-th-lemma" bv_th_lemma_prove_raw)
-                  in SmtResource.or_else
-                       (fn () => blast t) (fn () => normalized_blast blast t)
+                  let
+                    val blast =
+                      SmtNonlinearAbstract.prove bv_th_lemma_prove_raw
+                  in
+                    SmtResource.or_else
+                      (fn () => blast t) (fn () => normalized_blast blast t)
                   end)
-                target))))
+                target)))
 
 end

@@ -1958,6 +1958,7 @@ struct
                   direct_projection Name arguments
               | _ => false
             end
+      val blast = Library.contain_sat blastLib.BIT_BLAST_CONV
       fun project term =
         let
           val theorem = Conv.THENC (projection_simp,
@@ -1975,8 +1976,7 @@ struct
           else theorem
         end
     in
-      if direct then Conv.ORELSEC (project, blastLib.BIT_BLAST_CONV) term
-      else blastLib.BIT_BLAST_CONV term
+      (if direct then Conv.ORELSEC (project, blast) else blast) term
     end
 
   (* Inside with_shared_schemas, checked operator schemas proved by the
@@ -2233,7 +2233,7 @@ struct
      operands, their definitions and any realized Hyp never enter a matcher,
      simplifier or SAT-template substitution. Close SAT and word proofs
      together, THEN realize the original statement once. *)
-  fun prove_discovered_with_freeze freeze retained_retry refute
+  fun prove_discovered_with_freeze freeze retained_retry refute on_model
       (context : context) graph scope plan =
     let
       fun phase name action = Profile.profile_with_exn_name
@@ -2275,8 +2275,8 @@ struct
             | _ => boolSyntax.list_mk_conj equations
           val obligation = if null equations then P.name block result else
             boolSyntax.mk_imp (antecedent,P.name block result)
-          val law = phase "sat" (SmtSkeletonProve.propositional_prove_in
-            (#sat_context context)) obligation
+          val law = phase "sat" (SmtSkeletonProve.propositional_prove_using
+            on_model (#sat_context context)) obligation
         in phase "assemble-sat" (fn () =>
           if null equations then P.checked block law else
             P.compose block
@@ -2295,10 +2295,13 @@ struct
           (* Gate equations determine the output for every leaf valuation.
              The normalization recipe uses closed equalities, so an exact
              model of this output also falsifies the source. *)
-          fun on_model _ =
-            if refute andalso exact_boolean_frontier graph gate result then
-              raise CheckedRefutation else ()
-          fun replay () = SmtCircuitSat.prove_cnf_on_model on_model (cnf,output)
+          fun counterexample witness =
+            if refute andalso Option.isSome witness andalso
+               exact_boolean_frontier graph gate result then
+              raise CheckedRefutation
+            else on_model witness
+          fun replay () =
+            SmtCircuitSat.prove_cnf_on_model counterexample (cnf,output)
           val prove =
             if cache then
               let val measure = SmtSkeletonProve.term_measure target
@@ -2324,19 +2327,21 @@ struct
           | _ => raise Fail "word graph SAT transport") [conversion,proof]) ()
     in phase "realize" (P.realize block source) proof end
 
-  fun prove_discovered_using_in retained_retry refute context graph scope plan =
+  fun prove_discovered_using_in retained_retry refute on_model
+      context graph scope plan =
     if retained_retry then
       SmtResource.steering_rung_keep_error (fn () =>
         prove_discovered_with_freeze P.freeze_with_steering_conversions
-          retained_retry refute context graph scope plan)
+          retained_retry refute on_model context graph scope plan)
     else
       prove_discovered_with_freeze P.freeze_with_conversions
-        retained_retry refute context graph scope plan
+        retained_retry refute on_model context graph scope plan
 
-  fun prove_discovered_in context graph scope plan =
-    prove_discovered_using_in false false context graph scope plan
+  val prove_discovered_in =
+    prove_discovered_using_in false false Library.sat_counterexample
 
-  val prove_refutable_discovered_in = prove_discovered_using_in false true
+  val prove_refutable_discovered_in =
+    prove_discovered_using_in false true Library.sat_counterexample
 
   fun prove_graph_using_in import prove_discovered (context : context)
       node_conversion target =
@@ -2439,9 +2444,10 @@ struct
                      prover, which builds each circuit once, proves the
                      schema.  A refuted schema says nothing about the
                      target. *)
+                  fun on_model _ = raise NoRootSchema
                   fun by_graph () =
                     prove_graph_using_in (import_scaled false)
-                      prove_discovered_in context
+                      (prove_discovered_using_in false false on_model) context
                       node_conversion template
                   fun by_projection () =
                     let
@@ -2456,8 +2462,8 @@ struct
                              reflexive_node else reflexive} template
                         handle Conv.UNCHANGED => Thm.REFL template
                       val residue = boolSyntax.rhs (Thm.concl normalized)
-                      val law = SmtSkeletonProve.propositional_prove_in
-                        (#sat_context context) residue
+                      val law = SmtSkeletonProve.propositional_prove_using
+                        on_model (#sat_context context) residue
                     in Thm.EQ_MP (Thm.SYM normalized) law end
                   val theorem =
                     if SmtResource.contains copies_circuits template then
@@ -2487,9 +2493,7 @@ struct
           (SmtSkeletonProve.exact_conclusion target o Drule.EQT_ELIM)
           (C.realize_typed_root_schema graph
             SmtResource.max_bv_replay_term_nodes plan) end
-        handle HolSatLib.SAT_cex _ => NONE
-             | HolSatLib.SAT_satisfiable _ => NONE
-             | NoRootSchema => NONE
+        handle NoRootSchema => NONE
     in case root_schema () of SOME theorem => theorem
       | NONE =>
           prove_graph_using_in (import_scaled false) prove_discovered
@@ -2500,7 +2504,7 @@ struct
   fun prove_retained_shared context shared =
     prove_graph_using_in
       (fn graph => fn scope => G.import graph scope Array.maxLen)
-      (prove_discovered_using_in true false)
+      (prove_discovered_using_in true false Library.sat_counterexample)
       (proof_context context) unchanged_node shared
 
   fun prove_retained_in context target =
@@ -2544,9 +2548,7 @@ struct
             else SmtResource.node_limit "word-circuit-replay" maximum
           else
             (SmtSkeletonProve.congruence_prove_in (#sat_context context) shared
-             handle Feedback.HOL_ERR _ => full_circuit ()
-                  | HolSatLib.SAT_cex _ => full_circuit ()
-                  | HolSatLib.SAT_satisfiable _ => full_circuit ())
+             handle Feedback.HOL_ERR _ => full_circuit ())
         end
       val result =
         if large_source then prove_retained_shared context shared
