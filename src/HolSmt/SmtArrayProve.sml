@@ -12,12 +12,6 @@ struct
   fun array_fastpath name component prove t =
     Library.require_fastpath component t (profile name prove) t
 
-  (* METIS on the array-replay path runs under the shared replay limit, 1 s
-     of the replaying thread's CPU time, so that a hard or unprovable goal
-     cannot hang proof reconstruction; past it the rung fails with a
-     HOL_ERR. *)
-  val with_metis_limit = SmtResource.with_metis_limit
-
   fun unsupported t =
     raise ERR "array_prove"
       ("unsupported th-lemma shape: theory=array; checked replay is only " ^
@@ -212,14 +206,9 @@ struct
            SmtResource.max_bitblast_term_nodes t;
          prove t)) t
 
-  (* Set extensionality reduces pointwise through keyed Set rewrites and then
-     closes with bounded checked METIS. *)
   val set_extensional_prove = prove_set_with (fn rewrites => fn t =>
-    with_metis_limit (fn () =>
-      Tactical.default_prover (t,
-        Tactical.THEN
-          (bossLib.RW_TAC (bossLib.srw_ss()) rewrites,
-           bossLib.METIS_TAC []))) ())
+    Tactical.default_prover (t,
+      bossLib.RW_TAC (bossLib.srw_ss ()) rewrites))
 
   fun is_set_syntax tm =
     pred_setSyntax.is_in tm orelse
@@ -258,13 +247,9 @@ struct
   end
 
   fun general_array_prove t =
-    with_metis_limit (fn () =>
-      Tactical.default_prover (t,
-        Tactical.THEN (bossLib.RW_TAC array_ss [
-            combinTheory.UPDATE_def,
-            combinTheory.APPLY_UPDATE_THM,
-            boolTheory.EQ_SYM_EQ
-          ], bossLib.METIS_TAC []))) ()
+    Tactical.default_prover (t, bossLib.RW_TAC array_ss
+      [combinTheory.UPDATE_def, combinTheory.APPLY_UPDATE_THM,
+       boolTheory.EQ_SYM_EQ, boolTheory.FUN_EQ_THM])
 
   val update_tm = Term.prim_mk_const {Thy = "combin", Name = "UPDATE"}
   val const_array_tm = Term.prim_mk_const {Thy = "combin", Name = "K"}
@@ -665,34 +650,24 @@ struct
     Tactical.TAC_PROOF (([], t),
       bossLib.SIMP_TAC boolSimps.bool_ss [])
 
-  (* Lets [array_prove] fail at once on other goals, so that its RW_TAC and
-     METIS never run on arithmetic, word or Boolean ones. *)
+  (* Keep the array simplifiers out of other theory steps. *)
   fun has_array_family t =
     has_function_equality_disjunct t orelse
     SmtResource.contains is_array_family_node t
 
   fun admitted_array_prove t =
     if has_array_family t then
-      (* E1(a): Boolean simplification decides admitted beta-redex goals. *)
       profile "array(2)(beta)" beta_prove t
       handle Feedback.HOL_ERR _ =>
       if has_set_term t orelse has_set_variable t then
-        (* E1(c): keyed simplification is a redundant measured cache for the
-           general Set extensionality procedure. *)
         array_fastpath "array(3)(set-simp)"
           "Array keyed Set simplification" set_simp_prove t
         handle Feedback.HOL_ERR _ =>
-        (* E1(b): translated Boolean arrays first use the general proved
-           UPDATE/Boolean procedure before the Set-specific METIS close. *)
         profile "array(5)(general)" general_array_prove t
         handle Feedback.HOL_ERR _ =>
-        (* E1(b): keyed extensional rewriting plus bounded METIS handles the
-           admitted native Set family and fails loudly outside it. *)
         profile "array(4)(set-extensional)" set_extensional_prove t
         handle Feedback.HOL_ERR _ => unsupported t
       else
-        (* E1(b): proved UPDATE/Boolean rewriting plus bounded METIS handles
-           the admitted general array family and fails loudly outside it. *)
         profile "array(5)(general)" general_array_prove t
         handle Feedback.HOL_ERR _ => unsupported t
     else
