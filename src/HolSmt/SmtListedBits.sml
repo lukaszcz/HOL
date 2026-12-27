@@ -87,7 +87,7 @@ struct
             Tactical.prove (goal,
               Tactical.THEN (Tactic.BOOL_CASES_TAC variable,
                 computeLib.EVAL_TAC))
-        | _ => blastLib.BBLAST_PROVE goal
+        | _ => Library.contain_sat blastLib.BBLAST_PROVE goal
     in (variables, law) end
 
   (* The indices of the bits of a word of [width], most significant first. *)
