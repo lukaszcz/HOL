@@ -1323,7 +1323,8 @@ Theorem smtfp_word_convert_round_exact[local]:
   w2i (exp : 'c word) = &a - &b ==>
   let x = &(w2n v) * 2 pow a / 2 pow (b + (dimindex (:'m) - 1)) in
     smtfp_word_convert_round mode sign
-      (smtfp_word_convert_significand v (:'j) : 's word) exp (shape : 'd word) =
+      (smtfp_word_convert_significand v (:'j) : 's word) exp
+      (shape : 'd word) =
     (SmtFp (canon (smt_float_round mode (sign = 1w)
       (if sign = 0w then x else -x))) : ('t,'w) smtfp)
 Proof
@@ -1406,7 +1407,8 @@ Proof
          asm_rewrite_tac [] >>
          MATCH_MP_TAC realTheory.REAL_LE_MUL2 >>
          conj_tac >- (irule realTheory.REAL_LT_IMP_LE >>
-           qpat_x_assum `!k. (0:real) < 2 pow k` (qspec_then `M` ACCEPT_TAC)) >>
+           qpat_x_assum `!k. (0:real) < 2 pow k`
+             (qspec_then `M` ACCEPT_TAC)) >>
          conj_tac >- (irule realTheory.REAL_LT_IMP_LE >>
            qpat_x_assum `!k. (0:real) < 2 pow k`
              (qspec_then `B + 1 + b` ACCEPT_TAC)) >>
@@ -1491,7 +1493,8 @@ Proof
   `0 < w2n v` by (Cases_on `w2n v` >> fs []) >>
   `2 ** p <= w2n v /\ w2n v < 2 ** (p + 1)` by
     (qunabbrev_tac `p` >>
-     qpat_x_assum `0 < w2n v` (mp_tac o MATCH_MP logrootTheory.LOG2_PROPERTY) >>
+     qpat_x_assum `0 < w2n v`
+       (mp_tac o MATCH_MP logrootTheory.LOG2_PROPERTY) >>
      simp_tac bool_ss [bitTheory.LOG2_def, ADD1]) >>
   `w2n v * 2 ** b < dimword (:'m)` by
     (rewrite_tac [dimword_def] >>
@@ -1566,7 +1569,8 @@ Proof
       qexistsl_tac [`1`,`b`] >> asm_rewrite_tac [] >>
       `(-1 : real) pow w2n s = if s = 0w then 1 else -1` by
         (wordsLib.Cases_on_word_value `s` >> simp [realTheory.POW_1]) >>
-      `float_to_real <|Sign := s; Exponent := 0w : 'v word; Significand := f|> =
+      `float_to_real
+          <|Sign := s; Exponent := 0w : 'v word; Significand := f|> =
        (if s = 0w then 1 else -1) * (2 * (&(w2n f) / 2 pow dimindex (:'u)))` by
         (rewrite_tac [float_to_real_def] >> BETA_TAC >>
          asm_simp_tac bool_ss [float_accfupds, float_accessors,

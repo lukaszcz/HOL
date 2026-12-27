@@ -307,7 +307,9 @@ struct
     | float_result _ = raise Declined "the result is not floating-point"
 
   (* The least number of bits that count to [n]. *)
-  fun bits_for n = Arbnum.plus1 (Arbnum.log2 (Arbnum.less1 n))
+  fun bits_for n =
+    if n = Arbnum.one then Arbnum.zero
+    else Arbnum.plus1 (Arbnum.log2 (Arbnum.less1 n))
 
   (* Widths of the auxiliary words of a circuit, by the names of the type
      variables of its law. *)
@@ -608,22 +610,82 @@ struct
 
   (* Keep replay evaluation isolated from clients that extend the global
      compset. The conversions installed here all return kernel proofs. *)
-  val ground_eval_conv =
+  val ground_compute =
     let
       val compset = smtfloatLib.add_smtfloat_to_compset
         (computeLib.copy (computeLib.the_compset ()))
     in computeLib.CBV_CONV compset end
 
+  fun new_value_reduction compute =
+    let
+      val values = SmtReplayCanon.new_pointer_table ()
+      val smtfp_constructor =
+        Term.prim_mk_const {Thy = "smtfloat", Name = "SmtFp"}
+      fun value tm = SmtPointerTable.memo values tm (fn () =>
+        Term.is_const tm orelse numSyntax.is_numeral tm orelse
+        wordsSyntax.is_word_literal tm orelse
+        binary_ieeeSyntax.is_ground_real tm orelse
+        smtfloatLib.is_ground_float tm orelse
+        (case boolSyntax.strip_comb tm of
+           (head, args as _ :: _) =>
+             Term.is_const head andalso
+             (TypeBase.is_constructor head orelse
+              Term.same_const head smtfp_constructor) andalso
+             List.all value args
+         | _ => false))
+      fun node tm =
+        let val (head, arguments) = boolSyntax.strip_comb tm in
+          if Term.is_const head andalso List.all value arguments andalso
+             not (value tm) then
+            (SOME (Conv.CHANGED_CONV compute tm)
+            handle Conv.UNCHANGED => NONE
+                 | Feedback.HOL_ERR error =>
+                     if SmtResource.is_limit error then
+                       raise Feedback.HOL_ERR error
+                     else NONE)
+          else NONE
+        end
+      val visit = SmtReplayCanon.new_shared_ground_rewriter
+        SmtReplayTermBridge.exact_left node
+      fun reduce term = Option.getOpt (visit term, Thm.REFL term)
+    in (reduce, value) end
+
+  fun new_ground_value_reduction () = new_value_reduction ground_compute
+
+  fun ground_eval_using compute term =
+    if Option.isSome (SmtReplayImport.bounded_raw_size 128 term) orelse
+       not (SmtResource.exists_dag (full_named "smtfloat" "smtfp_from_real" 2)
+              term) then compute term
+    else Lib.fst (new_value_reduction compute) term
+
+  val ground_eval_conv = ground_eval_using ground_compute
+
+  fun ground_eval_with other =
+    ground_eval_using (Conv.THENC (other, ground_compute))
+
   fun represent_real _ term =
     if open_real term then expose_leaf term
     else
       let
-        val value = ground_eval_conv term
-        val representation = expose_leaf (boolSyntax.rhs (Thm.concl value))
-        val (head, fields) = boolSyntax.strip_comb
-          (boolSyntax.rhs (Thm.concl representation))
-      in Thm.TRANS (Thm.TRANS value representation)
-        (rebuild head (List.map ground_eval_conv fields)) end
+        val (reduce, is_value) = new_ground_value_reduction ()
+        val evaluated = reduce term
+        val result = boolSyntax.rhs (Thm.concl evaluated)
+      in
+        if not (is_value result) then expose_leaf term
+        else
+          let
+            val representation = expose_leaf result
+            val (head, fields) = boolSyntax.strip_comb
+              (boolSyntax.rhs (Thm.concl representation))
+            val equations = List.map reduce fields
+          in
+            if List.all (wordsSyntax.is_word_literal o boolSyntax.rhs o
+                         Thm.concl) equations then
+              Thm.TRANS (Thm.TRANS evaluated representation)
+                (rebuild head equations)
+            else expose_leaf term
+          end
+      end
 
   val conversion_definitions =
     smtfloatWordConvertTheory.smtfp_word_convert_round_fields_def ::
@@ -689,14 +751,6 @@ struct
       represent = constant smtfloatTheory.smtfp_ninf_bits false},
      {name = "smtfp_nan", definitions = [],
       represent = constant smtfloatTheory.smtfp_nan_bits true}]
-
-  val supported_producers = List.map #name producers
-
-  fun supported_producer term =
-    let val (head, _) = boolSyntax.strip_comb term
-    in Term.is_const head andalso
-      Option.isSome (registered_name supported_producers term)
-    end
 
   val helpers =
     let
@@ -947,25 +1001,17 @@ struct
 
   fun preflight admission term =
     let
-      val unsupported = ref false
       fun inspect node =
-        (if Term.is_abs node then
-           #admit_abstraction admission "fp-graph-stage1" node
-         else ignore (#intern admission (Term.type_of node));
-         if is_fp_type (Term.type_of node) andalso
-            not (opaque_head node orelse supported_producer node) then
-           unsupported := true
-         else ())
+        if Term.is_abs node then
+          #admit_abstraction admission "fp-graph-stage1" node
+        else ignore (#intern admission (Term.type_of node))
       val _ = SmtResource.dag_nodes_up_to_with_inspector inspect
         (SmtResource.scaled SmtResource.max_bv_replay_term_nodes) term
       (* A scan truncated at the DAG cap means more tree nodes than the
-         goal budget, so this check fails it: never read as "absent". *)
-      val _ = SmtResource.check_nodes "fp-graph-stage1"
-        SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes term
-      val _ = if !unsupported then
-          raise Declined "unsupported floating-point producer"
-        else ()
-    in () end
+         goal budget, so this check fails it. *)
+    in SmtResource.check_nodes "fp-graph-stage1"
+         SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes term
+    end
 
   fun represent_internal admission word_admission schema_cache memo term =
     case List.find (fn (saved, _) => Portable.pointer_eq (term, saved))
@@ -989,14 +1035,14 @@ struct
              schema_cache memo,
            admission = admission, word_admission = word_admission,
            schema_cache = schema_cache}
-        val equality =
-          case head_name term of
+        val producer = case head_name term of
             SOME ("smtfloat", name) =>
-              (case List.find (fn producer => #name producer = name)
-                   producers of
-                 SOME producer => #represent producer context term
-               | NONE => expose_leaf term)
-          | _ => expose_leaf term
+              List.find (fn producer => #name producer = name) producers
+          | _ => NONE
+        val equality = case producer of
+            SOME entry => #represent entry context term
+          | NONE => if opaque_head term then expose_leaf term
+                    else raise Declined "unsupported floating-point producer"
         val equality = Thm.TRANS (Thm.REFL term) equality
         val represented = boolSyntax.rhs (Thm.concl equality)
         val (sign, exponent, fraction) = bits_fields represented

@@ -2619,6 +2619,21 @@ in
        word_msb v``, [thm_CVCp]),
     (``smtfp_is_positive (smtfp_from_real RNE (1 / 3) : (4,3) smtfp)``,
       [thm_CVCp]),
+    (``smtfp_is_negative (smtfp_from_sbv RNE (v : word1) : (4,3) smtfp) <=>
+       word_msb v``, [thm_Z3p_v4]),
+    (``smtfp_is_zero (smtfp_from_ubv RNE (v : word1) : (4,3) smtfp) <=>
+       v = 0w``, [thm_Z3p_v4]),
+    (``smtfp_is_negative (smtfp_from_real RNE (-1 / 500) : (4,3) smtfp) /\
+       smtfp_is_zero (smtfp_from_real RNE (-1 / 500) : (4,3) smtfp)``,
+      [thm_Z3p_v4]),
+    (``smtfp_is_zero (smtfp_from_real RNE (smtfp_to_real
+         (if T then smtfp_pzero else smtfp_pinf : (4,3) smtfp)) :
+       (4,3) smtfp)``,
+      [thm_Z3p_v4]),
+    (``p ==> smtfp_is_zero (smtfp_from_real RNE
+         (if p then 0 else smtfp_to_real
+           (smtfp_div RNE (x : (4,3) smtfp) y)) : (4,3) smtfp)``,
+      [thm_Z3p_v4]),
     (``((float_to_ubv RTZ (x : (4,3) binary_ieee$float) : word8) =
           smtfp_to_ubv RTZ (smtfp_intro x)) /\
        ((float_to_sbv RTZ x : word8) =

@@ -11,6 +11,10 @@ sig
 
   (* Ground FP evaluation shared with the proof ladder. *)
   val ground_eval_conv : Conv.conv
+  (* Run the companion evaluator at the same nodes as FP evaluation. *)
+  val ground_eval_with : Conv.conv -> Conv.conv
+  (* Memoized reduction of ground values, with a predicate for its results. *)
+  val new_ground_value_reduction : unit -> Conv.conv * (term -> bool)
 
   (* Opaque FP operands, including injected native values and open real
      conversions. *)

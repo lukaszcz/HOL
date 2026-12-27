@@ -728,7 +728,6 @@ struct
        result is not handed back to it as part of a larger expression. *)
     fun new_factor_evaluation () =
       let
-        val values = SmtReplayCanon.new_pointer_table ()
         val free_variables = SmtReplayCanon.new_pointer_table ()
         (* The free variables of a shared application are independent of
            which factor reaches it. Abstractions use the binder-aware check. *)
@@ -742,43 +741,13 @@ struct
             SmtPointerTable.memo free_variables tm (fn () =>
               SmtReplayImport.has_free_variables_dag tm)
           else Term.is_var tm
-        val smtfp_constructor =
-          Term.prim_mk_const {Thy = "smtfloat", Name = "SmtFp"}
-        fun float_literal tm =
-          case Lib.total binary_ieeeSyntax.dest_floating_point tm of
-            SOME (sign, exponent, fraction) =>
-              List.all wordsSyntax.is_word_literal [sign, exponent, fraction]
-          | NONE => false
-        fun value tm = SmtPointerTable.memo values tm (fn () =>
-          Term.is_const tm orelse numSyntax.is_numeral tm orelse
-          wordsSyntax.is_word_literal tm orelse
-          binary_ieeeSyntax.is_ground_real tm orelse float_literal tm orelse
-          (case boolSyntax.strip_comb tm of
-             (head, args as _ :: _) =>
-               Term.is_const head andalso
-               (TypeBase.is_constructor head orelse
-                Term.same_const head smtfp_constructor) andalso
-               List.all value args
-           | _ => false))
-        fun node tm =
-          let val (head, arguments) = boolSyntax.strip_comb tm in
-            if Term.is_const head andalso List.all value arguments andalso
-               not (value tm) then
-              Lib.total (Conv.CHANGED_CONV ground_eval_conv) tm
-            else NONE
-          end
-        (* Anchor each changed node once, so a condition can use the
-           original factor without another comparison of its shared tree. *)
-        val reduce = SmtReplayCanon.new_shared_rewriter
-          SmtReplayTermBridge.exact_left {whole = Lib.K NONE, node = node}
+        val (reduce, value) = SmtFpGraph.new_ground_value_reduction ()
       in fn factor =>
         if has_free_variables factor then
           raise ERR "fp_value_condition" "identity factor is symbolic"
         else
           let
-            val reduced = case reduce factor of
-                NONE => Thm.REFL factor
-              | SOME theorem => theorem
+            val reduced = reduce factor
             val result = boolSyntax.rhs (Thm.concl reduced)
           in
             if value result then reduced
