@@ -1240,7 +1240,7 @@ struct
   fun checked_sat_prove sat_target =
     let
       val request = boolSyntax.mk_eq (sat_target, boolSyntax.T)
-      val equality = HolSatLib.SAT_PROVE request
+      val equality = Library.contain_sat HolSatLib.SAT_PROVE request
       val _ =
         if List.null (Thm.hyp equality) then ()
         else raise ERR "checked_sat_prove"
@@ -1852,7 +1852,7 @@ struct
     cached_sat_proof_using new_semantic_order context target
       (fn () => cost) prove
 
-  fun checked_graph_sat_prove_using measure (context : sat_context)
+  fun checked_graph_sat_prove_using on_model measure (context : sat_context)
       entries root =
     let
       val _ = #refresh_caches context ()
@@ -1965,7 +1965,8 @@ struct
       fun prove () = cached_sat_proof_using (fn () => Term.compare)
         context sat_target
         (fn () => retained_cost)
-        (fn () => SmtCircuitSat.prove_cnf (cnf, symbolic (node_id root)))
+        (fn () => SmtCircuitSat.prove_cnf_on_model on_model
+          (cnf, symbolic (node_id root)))
       val cnf_theorem = prove ()
       val target_theorem =
         (fn () =>
@@ -1979,18 +1980,18 @@ struct
       (theorem,sat_target,measurements)
     end
 
-  fun checked_graph_sat_prove_in context entries root =
+  fun checked_graph_sat_prove_in_using on_model context entries root =
     let
       fun measure _ target =
         let val metrics = term_measure target
         in (#dag_nodes metrics,metrics) end
       val (theorem,sat_target,{tree_nodes,dag_nodes}) =
-        checked_graph_sat_prove_using measure context entries root
+        checked_graph_sat_prove_using on_model measure context entries root
     in {theorem=theorem,sat_target=sat_target,
         sat_tree_nodes=tree_nodes,sat_dag_nodes=dag_nodes} end
 
-  fun checked_graph_sat_prove entries root =
-    checked_graph_sat_prove_in (new_sat_context ()) entries root
+  val checked_graph_sat_prove_in =
+    checked_graph_sat_prove_in_using Library.sat_counterexample
 
   exception PROCEDURE_UNABLE
 
@@ -2221,7 +2222,7 @@ struct
   end
   end
 
-  fun propositional_prove_in (context : sat_context) target =
+  fun propositional_prove_using on_model (context : sat_context) target =
     let
       val _ = #refresh_caches context ()
       val _ = Term.type_of target = Type.bool orelse
@@ -2236,7 +2237,7 @@ struct
          else #dag_nodes (term_measure target), ())
       val actual = case kind of
           GraphTrue => boolTheory.TRUTH
-        | _ => #1 (checked_graph_sat_prove_using measure context
+        | _ => #1 (checked_graph_sat_prove_using on_model measure context
             (#entries graph) (#root graph))
       val _ = List.null (Thm.hyp actual) orelse
         raise ERR "propositional_prove" "SAT theorem has hypotheses"
@@ -2246,6 +2247,18 @@ struct
       val _ = Library.check_oracle_tags
         "SmtSkeletonProve" "propositional-replay" theorem
     in theorem end
+
+  val propositional_prove_in =
+    propositional_prove_using Library.sat_counterexample
+
+  fun propositional_prove_outcome_in context target =
+    let
+      exception Counterexample of thm option
+      fun on_model witness = raise Counterexample witness
+    in
+      Library.Sat_proved (propositional_prove_using on_model context target)
+      handle Counterexample witness => Library.Sat_counterexample witness
+    end
 
   fun propositional_prove target =
     propositional_prove_in (new_sat_context ()) target
@@ -2390,7 +2403,7 @@ struct
         "SmtSkeletonProve" "Boolean congruence" exact
     in exact end
 
-  fun prove_with_owners
+  fun prove_with_owners_using on_model
       (Context {procedures, atom_index, atom_cache,
                 cache_generation, refresh_caches}) owners
       (target_measure : {tree_nodes : int, dag_nodes : int}) target =
@@ -2494,7 +2507,6 @@ struct
       val atom_proofs = ref 0
       val atom_hits = ref 0
       val atom_time = ref Time.zeroTime
-      val owned_atoms = ref 0
       fun add_call name =
         let
           val count = Option.getOpt (Redblackmap.peek (!calls, name), 0)
@@ -2536,7 +2548,6 @@ struct
                         validate_expansion (fn () => raise PROCEDURE_UNABLE)
                           name atom theorem
                   val theorem = nodewise_exact_left atom theorem
-                  val _ = owned_atoms := !owned_atoms + 1
                   val _ = case cache_key of NONE => ()
                     | SOME id =>
                         if not can_retain orelse not (live theorem)
@@ -2628,46 +2639,8 @@ struct
       val GraphNode {equality = idempotence, ...} = #root graph
       val sat_timer = Timer.startRealTimer ()
       val {theorem = actual_theorem, sat_tree_nodes, sat_dag_nodes, ...} =
-        (checked_graph_sat_prove
+        checked_graph_sat_prove_in_using on_model (new_sat_context ())
           (#entries graph) (#root graph)
-         handle HolSatLib.SAT_cex theorem =>
-           let
-             fun label (GraphNode {kind = GraphAtom _, representative, ...}) =
-                   let val (head, _) = boolSyntax.strip_comb representative in
-                     if Term.is_const head then
-                       let
-                         val {Thy, Name, ...} = Term.dest_thy_const head
-                         fun head_name argument =
-                           let val (argument_head, _) =
-                             boolSyntax.strip_comb argument
-                           in
-                             if Term.is_const argument_head then
-                               let val {Thy, Name, ...} =
-                                 Term.dest_thy_const argument_head
-                               in Thy ^ "$" ^ Name end
-                             else if Term.is_var argument_head then "variable"
-                             else "other"
-                           end
-                         val (_, arguments) =
-                           boolSyntax.strip_comb representative
-                         val suffix = if Thy = "fcp" then
-                             "[" ^ String.concatWith ","
-                               (List.map head_name arguments) ^ "]"
-                           else ""
-                       in SOME (Thy ^ "$" ^ Name ^ suffix) end
-                     else SOME "non-constant"
-                   end
-               | label _ = NONE
-             val labels = List.mapPartial label (#entries graph)
-             fun unique [] = []
-               | unique (item :: rest) =
-                   item :: unique (List.filter (fn other => other <> item) rest)
-             val message = "SKELETON_CEX residual_atoms=" ^
-               Int.toString (#residual_atoms graph) ^
-               " owned_atoms=" ^ Int.toString (!owned_atoms) ^
-               " labels=" ^ String.concatWith "," (unique labels)
-             val _ = Feedback.HOL_MESG message
-           in raise HolSatLib.SAT_cex theorem end)
       val _ =
         if List.null (Thm.hyp actual_theorem) then ()
         else raise ERR "prove" "checked SAT theorem has hypotheses"
@@ -2721,13 +2694,19 @@ struct
       Proved of {theorem : thm, metrics : metrics}
     | Declined
 
+  val prove_with_owners = prove_with_owners_using Library.sat_counterexample
+
   fun attempt_with_owners context owners target_measure target =
-    Proved (prove_with_owners context owners target_measure target)
-    handle PROCEDURE_UNABLE =>
-             (Feedback.HOL_MESG "SKELETON PROCEDURE_UNABLE"; Declined)
-         | HolSatLib.SAT_cex _ =>
-             (Feedback.HOL_MESG "SKELETON SAT_CEX"; Declined)
-         | HolSatLib.SAT_satisfiable _ =>
-             (Feedback.HOL_MESG "SKELETON SAT"; Declined)
+    let
+      exception Counterexample
+      fun on_model _ = raise Counterexample
+    in
+      Proved (prove_with_owners_using on_model context owners
+        target_measure target)
+      handle PROCEDURE_UNABLE =>
+               (Feedback.HOL_MESG "SKELETON PROCEDURE_UNABLE"; Declined)
+           | Counterexample =>
+               (Feedback.HOL_MESG "SKELETON SAT"; Declined)
+    end
 
 end

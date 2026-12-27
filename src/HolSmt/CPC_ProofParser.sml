@@ -623,12 +623,18 @@ local
   val cpc_cfg : SmtLib_Parser.parser_cfg = {
     mk_let_bindings = SmtLib_Parser.smtlib_mk_let_bindings,
     mk_let = SmtLib_Parser.smtlib_mk_let,
+    bind_let = NONE,
+    lambda_body_position = Lib.I,
+    with_binder_body = Lib.I,
+    mk_lambda = Term.list_mk_abs,
     mk_bound_var = fn spec =>
       cpc_source_variable (cpc_lexical_variables ()) spec,
     lookup_binder_list = lookup_cpc_list,
     record_binder_block = record_cpc_binder_block,
     parse_term_head = fn head => fn get_token => fn tydict =>
       if head = "@var" then SOME (parse_cpc_var get_token tydict) else NONE,
+    unknown_term_head = fn _ => fn _ => fn _ => fn _ => NONE,
+    apply_operator = NONE,
     symbol_key = quoted_symbol_key,
     type_symbol_key = quoted_symbol_key,
     parse_choice = false,

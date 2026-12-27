@@ -34,9 +34,9 @@ SmtCongruence.{sig,sml} Equality reasoning written into a goal for provers:
                         congruence, symmetry and transitivity.
 SmtDatatypeProve.sml    Checked proofs for SMT-LIB datatype operations.
 SmtFpProve.sml          Checked proofs for SMT-LIB floating-point operations.
-SmtNonlinearProve.{sig,sml} Checked proofs about products and integer
-                        division: case splits, linear arithmetic over
-                        monomials and products of pairs of facts.
+SmtNonlinearProve.{sig,sml} Checked nonlinear arithmetic by case splits,
+                        linear arithmetic over monomials, and products of
+                        facts, including univariate polynomial certificates.
 SmtListedBits.{sig,sml} Proofs about a word given as a list of its bits.
 SmtSeqEquations.{sig,sml}
                         Equations between concatenations of lists and strings.
@@ -352,8 +352,8 @@ Unsupported or deprecated Z3 versions:
                              stands for its whole major.minor series.  The
                              contract script fails fast on the rest unless
                              --allow-unsupported-z3 is passed.
-  Future major versions      Unsupported until the proof command, proof-rule
-                             registry, corpus gate and matrix are updated.
+  Future major versions      Outside the verified proof command and corpus
+                             matrix.
   Undiscoverable version     Diagnostics still run, but the version cannot be
                              matched to an exact tested anchor or the 4.14.*
                              runtime policy.
@@ -366,10 +366,10 @@ tested anchor -- the anchor sharing the discovered version's major.minor
 series where there is one, otherwise the next newer anchor, falling back to
 the latest anchor for versions beyond every anchor and for versions that
 could not be discovered at all.
-Resolution happens once, as the proof is parsed, so rule gating and
-diagnostics downstream always see a tested version.  The anchor set it draws
-on is `Z3_Proof.supported_z3_versions` (`CPC_Proof.supported_cvc_versions` for
-cvc5); keep it in sync with the table above.
+Resolution happens once as the proof is parsed. Z3 uses the anchor for
+dialect-specific proof symbols and diagnostics. cvc5 also uses it for rule
+selection. Keep `Z3_Proof.supported_z3_versions` and
+`CPC_Proof.supported_cvc_versions` in sync with the version tables.
 
 SMT-LIB support matrix:
 
@@ -430,8 +430,15 @@ Arithmetic replay can reject a goal using a sampled counterexample. Early
 linear trials can simplify plain polynomials or treat products and symbolic
 divisors as opaque. Direct product bounds can be tried before refutation.
 SmtNonlinearProve tests the available facts by linear arithmetic over
-monomials before deriving products or splitting branches. Nested divisions
-and heavily shared arithmetic can put this refutation first. Linear goals
+monomials before cancelling common factors by sign or deriving products of
+facts. For one real variable, it uses exact rational Bernstein coefficients
+over the tightest bounds, dividing the interval when necessary. A single
+bound can also certify a polynomial whose expansion in powers of that bound
+has the required sign. When a nonlinear fact excludes a tail of the real
+line, that certificate supplies a missing interval endpoint. Nonzero literal
+SMT real divisors are converted to
+field division before linear and nonlinear arithmetic. Nested divisions and
+heavily shared arithmetic can put refutation first. Linear goals
 with literal Euclidean divisors can run the native procedure under the
 enclosing budget. A compact equivalence in that fragment can try the native
 procedure on both directions together before proving them separately.
@@ -838,10 +845,10 @@ For a theorem-producing result, the trusted path is:
   a fixed local policy: only HOL4's unavoidable `DISK_THM` tag is accepted;
   all other oracle tags and every axiom tag are rejected independently of
   the mutable `Sanity.accepted_oracles` and `Sanity.accepted_axioms` lists.
-- `Z3_ProofParser.sml`: parses Z3 proof terms through the versioned proof-rule
-  registry and rejects unknown rules.
-- `Z3_ProofReplay.sml`: replays supported proof rules in HOL and reports
-  unsupported theory-lemma families with explicit diagnostics.
+- `Z3_ProofParser.sml`: uses the rule registry to decode known Z3 steps and
+  extracts proof premises and the stated conclusion for unregistered steps.
+- `Z3_ProofReplay.sml`: replays registered rules in HOL and uses the shared
+  step prover for unregistered rules.
 - `smtstringz3Theory` gives reverse-engineered meanings to Z3's undocumented
   `seq.*`, `char.*`, and `aut.accept` proof symbols.  The meanings are derived
   from the versioned proof corpus, but every accepted emitted clause is
@@ -971,10 +978,10 @@ and replay failures before raising them to HolSmtLib.
 
 Replay diagnostics from Z3_ProofReplay.sml include the proof rule, local proof
 subterm, parsed HOL conclusion and a replay-state summary of asserted
-hypotheses, definition hypotheses and Z3-created variables.  Unknown proof
-rules are reported by Z3_ProofParser.sml with the missing rule name and local
-proof subterm.  Unknown proof-term symbols are distinct from unknown rules:
-SmtLib_Parser reports `unknown symbol (no dictionary entry)`, and Z3's proof
+hypotheses, definition hypotheses and Z3-created variables.  A failed
+unregistered step reports the rule name, version and step prover error.
+For unknown non-proof symbols, SmtLib_Parser reports
+`unknown symbol (no dictionary entry)`, and Z3's proof
 boundary classifies that exact parser origin as
 `Z3_PROOF_SYMBOL_UNSUPPORTED` before adding solver version and command
 context.  Registered symbols that reject malformed indices or arguments keep
@@ -1287,7 +1294,7 @@ Local CI contract commands:
         $HOLSMT_VALIDATION_DIR/tools/run_selftest.sh --keep-going'
   done
 
-Adding support for a new Z3 proof rule:
+Adding a dedicated replay handler for a Z3 proof rule:
 
   1. Add or minimize a corpus input that triggers the rule and run
      `record_z3_proof_corpus.py` with `--fail-on-unseen-rules` and

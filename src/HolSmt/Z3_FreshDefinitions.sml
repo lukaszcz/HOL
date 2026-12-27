@@ -355,7 +355,8 @@ struct
         | _ => List.foldl (visit global) (seen, rewrites)
             (Z3_Proof.proofterm_premises node)
       val (seen, rewrites) = Redblackmap.foldl
-        (fn (_, node, found) => visit true (node, found))
+        (fn (id, node, found) =>
+          visit (not (Z3_Proof.proof_step_under_binder proof id)) (node, found))
         (Redblackmap.mkDict compare, []) (Z3_Proof.proof_steps proof)
     in
       List.map (fn target =>

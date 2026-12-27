@@ -396,41 +396,39 @@ struct
        smtfloatTheory.smtfp_word_ge_def]
     end
 
-  (* This is the th-lemma-bv recipe specialized to the large fpa2bv
-     residues: WORD_BIT_EQ simplification, conditional lifting, then
-     BBLAST.  Running TAUT between the first and last stages is counter-
-     productive here because it treats every word comparison as an unrelated
-     atom and can exhaust the whole step-time cap before BBLAST starts. *)
+  (* Try BBLAST on the residue before simplifying and lifting word
+     conditionals. *)
   val tier2_bv_prove =
     let
       val word_ss = simpLib.++
         (simpLib.++ (bossLib.std_ss, wordsLib.WORD_ss),
          wordsLib.WORD_BIT_EQ_ss)
+      fun fallback t =
+        let
+          val normalized = simpLib.SIMP_CONV word_ss [] t
+            handle Conv.UNCHANGED => Thm.REFL t
+          val residue = boolSyntax.rhs (Thm.concl normalized)
+          val residue_thm =
+            if Term.aconv residue boolSyntax.T then boolTheory.TRUTH
+            else tautLib.TAUT_PROVE residue
+              handle Feedback.HOL_ERR _ =>
+                SmtWordProve.expose_conditionals
+                  (fn goal => Tactical.default_prover
+                     (goal, Library.replay_BBLAST_TAC))
+                  residue
+        in Thm.EQ_MP (Thm.SYM normalized) residue_thm end
     in
       fn t =>
-        (* E1(a): direct BBLAST decides the finite fixed-width BV residue. *)
-        (Library.replay_BBLAST_PROVE t
-         handle Feedback.HOL_ERR _ =>
-           let
-             (* E1(a): semantics-preserving word normalization followed by
-                TAUT or BBLAST remains a decision procedure for that same
-                finite fixed-width Boolean/word fragment. *)
-             val normalized = simpLib.SIMP_CONV word_ss [] t
-               handle Conv.UNCHANGED => Thm.REFL t
-             val residue = boolSyntax.rhs (Thm.concl normalized)
-             val residue_thm =
-               if Term.aconv residue boolSyntax.T then boolTheory.TRUTH
-               else tautLib.TAUT_PROVE residue
-                 handle Feedback.HOL_ERR _ =>
-                   SmtWordProve.expose_conditionals
-                     (fn goal => Tactical.default_prover
-                        (goal, Library.replay_BBLAST_TAC))
-                     residue
-           in
-             Thm.EQ_MP (Thm.SYM normalized) residue_thm
-           end)
-        handle HolSatLib.SAT_cex _ =>
-          raise ERR "tier2_bv_prove" "word residue is not valid"
+        case (SOME (Library.replay_BBLAST_PROVE_outcome t)
+              handle Feedback.HOL_ERR _ => NONE) of
+          SOME (Library.Sat_proved theorem) => theorem
+        | SOME (Library.Sat_counterexample (SOME evaluation)) =>
+            (* A checked false instance ends the search on this residue. *)
+            if null (Thm.hyp evaluation) andalso
+               boolSyntax.Feq (boolSyntax.rhs (Thm.concl evaluation)) then
+              Library.sat_counterexample evaluation
+            else fallback t
+        | _ => fallback t
     end
 
   fun use_word_graph t = SmtResource.term_nodes_up_to 257 t > 256
@@ -446,9 +444,11 @@ struct
         val propositional =
           if #dag_nodes measure > SmtResource.max_skeleton_replay_dag_nodes
           then NONE
-          else (SOME (SmtSkeletonProve.propositional_prove t)
-            handle HolSatLib.SAT_cex _ => NONE
-                 | HolSatLib.SAT_satisfiable _ => NONE)
+          else
+            case SmtSkeletonProve.propositional_prove_outcome_in
+                (SmtSkeletonProve.new_sat_context ()) t of
+              Library.Sat_proved theorem => SOME theorem
+            | Library.Sat_counterexample _ => NONE
       in
         case propositional of SOME theorem => theorem
         | NONE => word_prover t
@@ -494,8 +494,7 @@ struct
       if not (use_word_graph residue) andalso
          SmtResource.exists_dag bitstringSyntax.is_v2w residue
       then SmtResource.or_else
-        (fn () => SmtWordProve.word_decider_attempt
-          "definition_bitblast_prove" word_prover residue)
+        (fn () => word_prover residue)
         (fn () => tier2_bv_prove residue)
       else word_circuit_prove_with word_prover residue
   in
@@ -573,10 +572,6 @@ struct
       val residue = boolSyntax.rhs (Thm.concl equality)
       val proof = word_circuit_prove_with word_prover residue
     in Thm.EQ_MP (Thm.SYM equality) proof end
-    handle HolSatLib.SAT_cex _ =>
-        raise ERR "tier2_retained_prove" "word residue is not valid"
-         | HolSatLib.SAT_satisfiable _ =>
-        raise ERR "tier2_retained_prove" "word residue is not valid"
 
   fun mentions_to_real t =
     dag_contains "fp-to-real-domain"
@@ -1509,10 +1504,7 @@ struct
         (trace_stage (fn () => "word graph begin");
          (* The residue may keep floating-point terms, which the word prover
             takes as atoms: a model then does not refute the goal. *)
-         word_prover residue
-         handle HolSatLib.SAT_satisfiable _ =>
-           raise ERR "symbolic_arithmetic_prove"
-             "the word abstraction of the residue is satisfiable")
+         word_prover residue)
       else
         (SmtResource.check_nodes case_id SmtResource.term_nodes_up_to
            SmtResource.max_bitblast_term_nodes residue;

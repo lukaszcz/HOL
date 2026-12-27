@@ -10,9 +10,23 @@
 signature SmtCongruence =
 sig
 
+  (* Propositional proof with ordinary HOL_ERR on a counterexample. *)
+  val propositional_prove : Term.term -> Thm.thm
+
+  (* Decide the supported scalar equality fragment by checked congruence
+     and SAT. Other theory operators are left to the callers' provers. *)
+  datatype equality_result =
+      OtherTheories
+    | EqualityProof of Thm.thm
+    | EqualityCounterexample
+  val equality_prove : Term.term -> equality_result
+
   (* The value of a numeric, word, truth value or string literal.  Two
      literals of one type are distinct if their values are. *)
   val literal_value : Term.term -> string option
+
+  (* Congruence laws for applications with differing function arguments. *)
+  val functional_instances : (Term.term -> bool) -> Term.term -> Thm.thm list
 
   (* [congruence ... t] gives two methods
      that prove [t] by congruence.  They take the applications [f a1 .. an] in
@@ -57,5 +71,10 @@ sig
      is used more than once, and states the equations that define them, so
      that its tree is no larger than the graph of [t]. *)
   val name_shared : Term.term -> Term.term * (Thm.thm -> Thm.thm)
+
+  (* Apply the source substitutions together with the shared scalar names,
+     so the kernel instantiates a compact theorem. *)
+  val instantiate_shared : (Term.term * Term.term) list -> Term.term ->
+                            Term.term * (Thm.thm -> Thm.thm)
 
 end
