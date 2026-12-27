@@ -81,10 +81,13 @@ struct
       Lib.mem (#Thy (Term.dest_thy_const head)) ["words", "fcp"]
     end
 
+  val itself_case_tm =
+    let val equation = Thm.concl (Drule.SPEC_ALL boolTheory.itself_case_thm)
+    in #1 (boolSyntax.strip_comb (boolSyntax.lhs equation)) end
+
   (* The theories that occur in [t], in the order their provers are tried,
      and whether a string atom occurs, from one walk that visits each shared
-     subterm once.  Datatypes, words and arithmetic are read off the types of
-     the subterms.  A word literal is not opened, and an index numeral is
+     subterm once. A word literal is not opened, and an index numeral is
      passed over. *)
   fun theories_of t =
     let
@@ -111,9 +114,11 @@ struct
           test arrays SmtArrayProve.is_array_family_node subterm;
           if carries Words ty then words := true
           else if carries Arithmetic ty then arithmetic := true
-          (* A type witness alone needs no datatype reasoning. *)
-          else if carries Datatypes ty andalso
-                  not (boolSyntax.is_the_value subterm) then datatypes := true
+          (* A type witness alone needs no datatype reasoning. Its case
+             operator can have a result of any type. *)
+          else if (carries Datatypes ty andalso
+                   not (boolSyntax.is_the_value subterm)) orelse
+                  Term.same_const itself_case_tm subterm then datatypes := true
           else ()
         end
       val seen = SmtReplayCanon.new_pointer_table ()
