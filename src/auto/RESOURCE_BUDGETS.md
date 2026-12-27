@@ -365,6 +365,13 @@ the total, so the second can overdraw it.
   at most 10,000 candidates and 10,000 normalizations.  Where these are
   spent, they are given back, the try goes on from the simplification
   without the rewrites, and counts as one that cut a chain.
+  Standalone simplification without controls, counted rewrites or a
+  traversal limit may check for witnesses during the first pass. It
+  never applies their equations in that pass. The checks together have
+  the same 10,000 candidates and normalizations. If none can fire there
+  is no need to repeat the pass. Otherwise the ordinary retry gets the
+  work back, and may reuse misses independent of the omitted rewrites.
+  If the checks crowd out the first pass, it runs again without them.
   The same limits apply when FASTFORCE, SLOWSIMP or BESTSIMP tries to
   close an existential with the witnesses its assumptions give. As for
   CLARSIMP, a remaining conjunct can be proved by safe simplification at

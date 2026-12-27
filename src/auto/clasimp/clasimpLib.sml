@@ -713,6 +713,19 @@ datatype circumstance =
    not, only under a conditional, a case or a connective, which may do
    away with it, or outright. *)
 datatype regrowth = Never | Guarded | Outright
+
+(* What the first simplification with the witnessed rewrites may spend, in
+   candidates and in normalizations (see [with_witnesses_last]): a tenth of
+   what a FORCE call has, and some twenty milliseconds. A proof that needs
+   the rules mostly takes less, and is not kept waiting for a search
+   without them. *)
+val witnessed_share = 10000
+
+fun witnessed_allowance budget candidates normalizations run =
+  searchBudget.with_at_most budget searchBudget.Candidate candidates
+    (searchBudget.with_at_most budget searchBudget.Normalization
+       normalizations run) ()
+
 (* [mark ()] marks what a call's budget and its counted rewrites have left,
    and the function it returns gives back what was used since.
    [within_share run] is [run ()] with a share of what is left. *)
@@ -743,14 +756,22 @@ local
     case current_growth () of Trying => true | Tried => true | _ => false
   (* Whether the simplification tries the witnessed rules, and if not,
      whether one was there to be tried. *)
-  datatype witnesses = Taken | Left | Missed
+  datatype witnesses =
+      Taken | Left | Missed
+    | Checking of {budget : searchBudget.budget, candidates : int ref,
+                   normalizations : int ref}
   val witnesses : witnesses ThreadLocal.t = ThreadLocal.new ()
   fun current_witnesses () =
     Option.getOpt (ThreadLocal.get witnesses, Taken)
+  fun taking () = case current_witnesses () of Taken => true | _ => false
+  fun checked (Checking {normalizations, candidates, ...}) =
+        !normalizations < witnessed_share orelse !candidates < witnessed_share
+    | checked _ = false
+
   (* Only the first ordinary simplification may defer witnessed rules.
      Closing a goal with no large atoms to name need not stop its
      siblings from trying names. A failed trial still ends that offer. *)
-  datatype trial = Initial | ShortOnly
+  datatype trial = Initial | ShortOnly | Inspect of searchBudget.budget
   val first : (trial * checkpoint) option ThreadLocal.t =
     ThreadLocal.new ()
   fun current_first () = Option.join (ThreadLocal.get first)
@@ -764,7 +785,8 @@ local
          (Chain_cut, Trying) => ThreadLocal.set (growth, Tried)
        | _ => ();
      case (circumstance, current_witnesses ()) of
-         (Rules_out, Left) => ThreadLocal.set (witnesses, Missed)
+         (Rules_out, Taken) => ()
+       | (Rules_out, _) => ThreadLocal.set (witnesses, Missed)
        | _ => ();
      ThreadLocal.set
        (met, (number_met () + 1, circumstance) :: current met))
@@ -894,7 +916,7 @@ local
        bound =
          meets_bound circumstances andalso not (null (current trials)),
        out =
-         meets_out circumstances andalso current_witnesses () <> Taken}
+         meets_out circumstances andalso not (taking ())}
     end
   fun same_state (state : state) (state' : state) =
     Lib.list_eq Term.aconv (#tried state) (#tried state') andalso
@@ -991,8 +1013,49 @@ in
 
   (* Whether the witnessed rules, one of which is there to be tried, are
      left out. *)
-  fun witnesses_left_out () =
-    current_witnesses () <> Taken andalso (meet Rules_out; true)
+  fun witnesses_left_out () = not (taking ()) andalso (meet Rules_out; true)
+  fun missed () = case current_witnesses () of Missed => true | _ => false
+
+  (* A pass without the rewrites need not be repeated just because a
+     left-hand side matched. Check whether a witness can be found, but
+     never use the equation here. A hit (also a memo hit), nested check,
+     choice or exhausted share leaves the decision to the ordinary retry.
+     Otherwise [answered] can keep the miss for the retry too. *)
+  fun with_witness_check run =
+    let
+      fun defer () = (meet Rules_out; NONE)
+      fun check {budget, candidates, normalizations} =
+        let
+          val refused = isSome o searchBudget.refused_since budget
+          val restore = searchBudget.checkpoint budget
+          val start = searchBudget.usage budget
+          val answer =
+            witnessed_allowance budget (!candidates) (!normalizations)
+              (fn () => keeping_answers_unless refused run)
+            handle error as searchBudget.LimitReached _ =>
+              if refused () then NONE else raise error
+          val stop = searchBudget.usage budget
+          fun spend left count = left := !left - (count stop - count start)
+        in
+          spend candidates #candidates;
+          spend normalizations #normalization;
+          if refused () then (restore (); defer ())
+          else if isSome answer then defer () else NONE
+        end
+    in
+      case current_witnesses () of
+          Taken => run ()
+        | Checking state =>
+            if null (current rewriting) then check state else defer ()
+        | _ => defer ()
+    end
+
+  fun keeps_walks () =
+    case current_witnesses () of
+        Taken => true
+      | state as Checking _ =>
+          checked state orelse not (null (current rewriting))
+      | _ => false
 
   fun is_off_trial () = (meet Bound_kept; null (current trials))
 
@@ -1079,12 +1142,13 @@ in
      its walk has shown under the same conditions: the congruence that
      asks for it then keeps the traversal from walking them again.  That
      is for the terms revisited by witnessed rules and by conditional
-     readings. Nothing is looked up while witnesses are left out. *)
+     readings. A pass that checks for witnesses starts keeping walks
+     only when it has a condition to check. *)
   fun walked ({context_thms, stack, ...} : Traverse.simp_prover_ctxt) term =
     let
       val left = rand term
       val _ =
-        if is_comb left andalso current_witnesses () = Taken then ()
+        if is_comb left andalso keeps_walks () then ()
         else raise refused
       val side = {term = left, size = Term.term_size left}
       val table =
@@ -1341,7 +1405,7 @@ in
 
   fun may_choose () =
     case current_choice () of
-        NONE => false
+        NONE => (ignore (witnesses_left_out ()); false)
       | SOME used => (used := true; true)
 
   (* Try a name the context supplies even where it supplies two. Where
@@ -1374,22 +1438,35 @@ in
     case current_first () of
         NONE => run ()
       | SOME (ShortOnly, _) => (ThreadLocal.set (first, NONE); run ())
-      | SOME (Initial, {mark, within_share}) =>
+      | SOME (mode, saved as {mark, within_share}) =>
           let
+            val (offered, refused) =
+              case mode of
+                  Inspect budget =>
+                    (Checking {budget = budget,
+                               candidates = ref witnessed_share,
+                               normalizations = ref witnessed_share},
+                     isSome o searchBudget.refused_since budget)
+                | _ => (Left, K false)
             val before_it = current_growth ()
             val take_back = mark ()
             fun attempt () =
               let val (answer, proved) = outcome run
-              in (answer, not proved andalso current_witnesses () = Missed) end
+              in (answer, not proved andalso missed ()) end
             val _ = ThreadLocal.set (first, NONE)
-            val _ = ThreadLocal.set (witnesses, Left)
+            val _ = ThreadLocal.set (witnesses, offered)
             val (answer, in_vain) =
               Portable.finally
                 (fn () => ThreadLocal.set (witnesses, Taken)) attempt ()
             fun restore () =
               (take_back (); ThreadLocal.set (growth, before_it))
           in
-            if in_vain then
+            (* The checks must not crowd out the original pass. *)
+            if refused () andalso checked offered then
+              (restore ();
+               ThreadLocal.set (first, SOME (Initial, saved));
+               with_witnesses_last run)
+            else if in_vain then
               (restore ();
                trying_names restore (fn () => within_share run)
                handle searchBudget.LimitReached _ =>
@@ -1472,6 +1549,13 @@ in
                      let val (goals, prove) = simplify short ctxt
                      in (goals, restore o prove) end)
                   (fn () => simplify goal ctxt)
+
+  fun inspecting_witnesses budget (simplify : tactic) goal ctxt =
+    (case current_first () of
+         SOME (Initial, saved) =>
+           ThreadLocal.set (first, SOME (Inspect budget, saved))
+       | _ => ();
+     simplify goal ctxt)
 
   (* The conditions of the rules at a term come between its refusal and
      the procedure, so each keeps its own refusals. *)
@@ -6418,7 +6502,6 @@ fun witnessed_reducer ss (rules : witnessed_rule list) =
          case Ho_Net.lookup term net of
              [] => raise no_witnessed_rule
            | candidates =>
-             if witnesses_left_out () then raise no_witnessed_rule else
              let
                val given =
                  case context of
@@ -6439,7 +6522,7 @@ fun witnessed_reducer ss (rules : witnessed_rule list) =
                    fun may_end rule side term =
                      may_be_ended (Susp.force others) rule side term
                    fun attempt (rule : witnessed_rule) =
-                     if not (#fact rule) andalso
+                     if missed () orelse not (#fact rule) andalso
                         (tried orelse
                          regrows_on_trial (may_end rule) (#regrowth rule)
                            term)
@@ -6452,6 +6535,7 @@ fun witnessed_reducer ss (rules : witnessed_rule list) =
                                     limit = cond_depth})
                              theorems term
                        in
+                         if witnesses_left_out () then NONE else
                          SOME (if #fact rule then
                                  Drule.EQT_INTRO (fst rewrite)
                                else
@@ -6463,7 +6547,8 @@ fun witnessed_reducer ss (rules : witnessed_rule list) =
                    Lib.get_first attempt candidates
                  end
              in
-               case remembered given stack term rewrite of
+               case with_witness_check
+                      (fn () => remembered given stack term rewrite) of
                    SOME theorem => theorem
                  | NONE => raise no_witnessed_rule
              end}
@@ -7968,12 +8053,6 @@ fun normalization_budget () =
 val force_limits : searchBudget.limits =
   {candidates = SOME 100000, applications = SOME 10000,
    normalization = SOME 100000}
-(* What the first simplification with the witnessed rewrites may spend, in
-   candidates and in normalizations (see [with_witnesses_last]): a tenth of
-   what a FORCE call has, and some twenty milliseconds.  A proof that needs
-   the rules mostly takes less, and is not kept waiting for a search
-   without them. *)
-val witnessed_share = 10000
 
 val tableau_limits : searchBudget.limits =
   {candidates = SOME 1000000, applications = SOME 10000,
@@ -8161,9 +8240,7 @@ fun prepare_bound_rules own_budget level runtime budget ambient
           (take_back (); List.app (fn (counter,left) => counter := left) uses)
       end
     fun within_share run =
-      searchBudget.with_at_most budget searchBudget.Candidate witnessed_share
-        (searchBudget.with_at_most budget searchBudget.Normalization
-           witnessed_share run) ()
+      witnessed_allowance budget witnessed_share witnessed_share run
     val checkpoint =
       if simpset_counts_uses ambient then NONE
       else SOME {mark = mark, within_share = within_share}
@@ -9514,10 +9591,22 @@ fun standalone_simp name bound ss arguments =
     let
       val budget = normalization_budget ()
       fun make resolved base current ctxt =
-        let val state = simp_state true ctxt budget base resolved
+        let
+          val state as BoundSimplification
+                {rules = SuppliedRuleBinding data, ...} =
+            simp_state true ctxt budget base resolved
+          fun step viewed state =
+            let val normal = bound budget viewed state
+            in
+              if viewed orelse null (#witnessed data) orelse
+                 not (null (#controls data)) orelse
+                 not (null (#counters data)) orelse
+                 #limited (traversal_flags base) then normal
+              else inspecting_witnesses budget normal
+            end
         in
           with_read_conditions (fn () => []) state
-            (simp_with_state (bound budget) state resolved) current ctxt
+            (simp_with_state step state resolved) current ctxt
         end
     in
       resolved_simp

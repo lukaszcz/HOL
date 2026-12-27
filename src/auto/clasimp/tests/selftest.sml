@@ -2058,6 +2058,25 @@ val _ =
 
 val _ =
   check
+    ("a witness for the set is found beside its many extensions",
+     fn () =>
+       let
+         val a = ``A : num set``
+         fun extension i =
+           let val k = numSyntax.term_of_int i
+           in ``(P : num -> bool) (witnessed_f (^k INSERT ^a))`` end
+         val group = boolSyntax.list_mk_conj (List.tabulate (48, extension))
+       in
+         valid_closes
+           (clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+              [witnessed_rule])
+           ([``y IN ^a``, ``z IN ^a``, group,
+             ``(P : num -> bool) (witnessed_g z)``],
+            ``(P : num -> bool) (witnessed_f ^a)``)
+       end)
+
+val _ =
+  check
     ("FORCE uses the implied member before a rewrite hides its name",
      fn () =>
        let
