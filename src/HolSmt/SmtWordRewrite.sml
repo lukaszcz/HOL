@@ -136,7 +136,7 @@ struct
     [w2n_tm, integer_wordSyntax.i2w_tm, integer_wordSyntax.w2i_tm]
   val binary_heads =
     [word_mul_tm, word_div_tm, word_mod_tm, word_rem_tm, word_quot_tm,
-     word_lo_tm, word_concat_tm, integer_wordSyntax.word_smod_tm,
+     word_lo_tm, word_concat_tm, word_xor_tm, integer_wordSyntax.word_smod_tm,
      smt_div, holsmt "smt_bvsdiv",
      holsmt "smt_bvsmod"]
 
@@ -664,10 +664,11 @@ struct
                       wordsTheory.WORD_2COMP_LSL, wordsTheory.SHIFT_ZERO,
                       wordsTheory.WORD_LO_word_0, wordsTheory.EXTRACT_ALL_BITS,
                       wordsTheory.w2w_id])
-  val slice_finish_rules = SmtSharedSimp.rules (boolSimps.bool_ss ++
+  val word_logic_rules = SmtSharedSimp.rules (boolSimps.bool_ss ++
     wordsLib.WORD_UINT_MAX_ss ++ simpLib.rewrites
       [wordsTheory.WORD_NEG_1, wordsTheory.WORD_AND_CLAUSES,
-       wordsTheory.WORD_OR_CLAUSES, wordsTheory.WORD_XOR_CLAUSES])
+       wordsTheory.WORD_OR_CLAUSES, wordsTheory.WORD_XOR_CLAUSES,
+       wordsTheory.WORD_NOT_XOR])
 
   fun relevant tm =
     Term.is_comb tm andalso
@@ -799,11 +800,16 @@ struct
             SOME theorem => theorem
           | NONE =>
               let
-                val sliced =
+                val normalized =
                   if SmtResource.exists_dag is_word_concat (current result)
-                  then apply (SmtSharedSimp.normal_form slice_finish_rules [])
-                         (apply (slice_conv share lookup) result)
+                  then apply (slice_conv share lookup) result
                   else result
+                val sliced =
+                  if Option.isSome normalized orelse
+                     SmtResource.exists_dag is_word_xor (current normalized)
+                  then apply (SmtSharedSimp.normal_form word_logic_rules [])
+                         normalized
+                  else normalized
               in
                 case conclude sliced of
                   SOME theorem => theorem

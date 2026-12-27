@@ -814,6 +814,9 @@ Proof
      word_msb_n2w_numeric, WORD_LO, LESS_MOD, unsigned_add_carry, w2n_lt]
 QED
 
+Theorem word_uadd_carry_unsigned_order =
+  REWRITE_RULE [uf_int2bv_bvult_equiv] word_uadd_carry
+
 Theorem word_usub_borrow:
   !x y:'a word. !h.
     h = dimindex (:'a) /\ dimindex (:'b) = dimindex (:'a) + 1 ==>
@@ -848,6 +851,131 @@ QED
 
 Theorem concat_zero_w2w = concat_zero_high
 
+Theorem mod_above_multiple[local]:
+  !x d k:num. k * d <= x /\ x < k * d + d ==> x MOD d = x - k * d
+Proof
+  rpt strip_tac >> irule MOD_UNIQUE >> qexists_tac `k` >> decide_tac
+QED
+
+(* A sign extension preserves the lower half of the source range and
+   moves the upper half to the top of the wider range. Values between
+   those two intervals compare using the source sign alone. *)
+Theorem unsigned_sign_ranges[local]:
+  !x c d k h:num.
+    x < d /\ d = 2 * h /\ 0 < h /\ c < k * d + d ==>
+    let y = if x < h then x else k * d + x in
+    ((c <= h \/ k * d + h <= c) ==> (y < c <=> x < c MOD d)) /\
+    ((h < c /\ c <= k * d + h) ==> (y < c <=> x < h)) /\
+    ((c < h \/ k * d + h <= c) ==> (c < y <=> c MOD d < x)) /\
+    ((h <= c /\ c < k * d + h) ==> (c < y <=> h <= x))
+Proof
+  rpt gen_tac >> strip_tac >> REWRITE_TAC [LET_THM] >>
+  CONV_TAC (DEPTH_CONV BETA_CONV) >>
+  qabbrev_tac `offset = k * d` >>
+  rpt conj_tac >> strip_tac >>
+  TRY (`c MOD d = c` by (irule LESS_MOD >> decide_tac)) >>
+  TRY (`c MOD d = c - offset` by
+    (qunabbrev_tac `offset` >> irule mod_above_multiple >> decide_tac)) >>
+  Cases_on `x < h` >> asm_rewrite_tac [] >> decide_tac
+QED
+
+Theorem low_word_extract[local]:
+  !x:'b word h. dimindex (:'a) <= dimindex (:'b) /\
+                h = dimindex (:'a) - 1 ==>
+    (((h >< 0) x :'a word) = w2w x)
+Proof
+  rpt strip_tac >> Cases_on `dimindex (:'a) < dimindex (:'b)`
+  >- metis_tac [uf_bv2nat_int2bv_extract, i2w_w2n_w2w] >>
+  `dimindex (:'a) = dimindex (:'b)` by decide_tac >>
+  simp [EXTRACT_ALL_BITS]
+QED
+
+Theorem w2n_sign_extend[local]:
+  !x:'a word. dimindex (:'a) <= dimindex (:'b) ==>
+    w2n (sw2sw x :'b word) =
+    if w2n x < words$INT_MIN (:'a) then w2n x
+    else dimword (:'b) - dimword (:'a) + w2n x
+Proof
+  rpt strip_tac >>
+  `word_msb x <=> ~(w2n x < words$INT_MIN (:'a))` by
+    (Cases_on `x` >> simp [word_msb_n2w_numeric]) >>
+  `dimword (:'a) <= dimword (:'b)` by simp [dimindex_dimword_le_iso] >>
+  assume_tac (Q.SPEC `x` w2n_lt) >>
+  `dimword (:'b) - dimword (:'a) + w2n x < dimword (:'b)` by decide_tac >>
+  `w2n x < dimword (:'b)` by decide_tac >>
+  asm_simp_tac bool_ss
+    [sw2sw_def, w2n_n2w, SIGN_EXTEND_def, LET_THM, GSYM dimword_def,
+     GSYM word_msb_n2w, n2w_w2n, LESS_MOD] >>
+  Cases_on `w2n x < words$INT_MIN (:'a)` >> simp []
+QED
+
+Theorem sign_extend_unsigned_ranges[local]:
+  !x:'a word c h.
+    dimindex (:'a) <= dimindex (:'b) /\ h = dimindex (:'a) - 1 /\
+    c < dimword (:'b) ==>
+    let s = sw2sw x :'b word;
+        y = n2w c :'b word;
+        low = (h >< 0) y :'a word;
+        mid = words$INT_MIN (:'a);
+        high = dimword (:'b) - dimword (:'a) + mid;
+        sign = (h >< h) x :word1
+    in
+      ((c <= mid \/ high <= c) ==> (s <+ y <=> x <+ low)) /\
+      ((mid < c /\ c <= high) ==> (s <+ y <=> sign = 0w)) /\
+      ((c < mid \/ high <= c) ==> (y <+ s <=> low <+ x)) /\
+      ((mid <= c /\ c < high) ==> (y <+ s <=> sign = 1w))
+Proof
+  rpt strip_tac >>
+  `dimword (:'b) =
+    2 ** (dimindex (:'b) - dimindex (:'a)) * dimword (:'a)` by
+    (rewrite_tac [dimword_def, GSYM EXP_ADD] >> AP_TERM_TAC >> decide_tac) >>
+  `?k. dimword (:'b) = k * dimword (:'a) + dimword (:'a)` by
+    (qabbrev_tac `n = 2 ** (dimindex (:'b) - dimindex (:'a))` >>
+     qexists_tac `n - 1` >>
+     `0 < n` by simp [Abbr `n`, ZERO_LT_TWOEXP] >>
+     `n - 1 + 1 = n` by decide_tac >>
+     `(n - 1) * dimword (:'a) + dimword (:'a) =
+       (n - 1 + 1) * dimword (:'a)` by simp [RIGHT_ADD_DISTRIB] >>
+     asm_rewrite_tac []) >>
+  `word_msb x <=> ~(w2n x < words$INT_MIN (:'a))` by
+    (Cases_on `x` >> simp [word_msb_n2w_numeric]) >>
+  `dimword (:'a) = 2 * words$INT_MIN (:'a)` by
+    ACCEPT_TAC dimword_IS_TWICE_INT_MIN >>
+  `0 < words$INT_MIN (:'a)` by simp [INT_MIN_def] >>
+  `w2n x < dimword (:'a)` by simp [w2n_lt] >>
+  Q.SPECL_THEN [`w2n x`, `c`, `dimword (:'a)`, `k`,
+               `words$INT_MIN (:'a)`] mp_tac unsigned_sign_ranges >>
+  REWRITE_TAC [LET_THM] >> CONV_TAC (DEPTH_CONV BETA_CONV) >>
+  asm_simp_tac bool_ss
+    [low_word_extract, w2w_def, w2n_n2w, LESS_MOD, WORD_LO,
+     w2n_sign_extend, extract_sign, ADD_SUB, NOT_LESS] >>
+  Cases_on `w2n x < words$INT_MIN (:'a)` >> fs []
+QED
+
+Theorem sign_extend_compare_laws =
+  let
+    val theorem = SPEC_ALL
+      (CONV_RULE (DEPTH_CONV BETA_CONV)
+        (REWRITE_RULE [LET_THM] sign_extend_unsigned_ranges))
+    val condition = fst (dest_imp (concl theorem))
+  in
+    LIST_CONJ (map (GEN_ALL o REWRITE_RULE [AND_IMP_INTRO] o DISCH condition)
+      (CONJUNCTS (UNDISCH theorem)))
+  end
+
+Theorem word_all_ones_literal:
+  !n. n = dimword (:'a) - 1 ==> (~(0w:'a word) = n2w n)
+Proof
+  simp [WORD_NOT_0, word_T_def, UINT_MAX_def]
+QED
+
+Theorem word_zero_bv_shifts:
+  !x:'a word.
+    (0w <<~ x = 0w) /\ (0w >>>~ x = 0w) /\ (0w >>~ x = 0w)
+Proof
+  simp [word_lsl_bv_def, word_lsr_bv_def, word_asr_bv_def, ZERO_SHIFT]
+QED
+
 Theorem word_laws =
   LIST_CONJ (map (CONV_RULE (DEPTH_CONV BETA_CONV) o REWRITE_RULE [LET_THM])
    [bv_mult_slt_mult_1, bv_mult_slt_mult_2,
@@ -862,5 +990,9 @@ Theorem word_laws =
     word_div_pow2_not_one, word_div_1, word_quot_eliminate,
     word_smod_eliminate, word_lo_add_one] @ CONJUNCTS bitwise_concat @
    [concat_adjacent_extracts, word_concat_assoc, WORD_EXTRACT_COMP_THM,
-    word_uadd_carry, word_usub_borrow, word_signed_sub_overflow,
-    concat_zero_w2w])
+    word_uadd_carry, word_uadd_carry_unsigned_order,
+    word_usub_borrow, word_signed_sub_overflow, concat_zero_w2w,
+    word_all_ones_literal] @
+   CONJUNCTS (SPEC_ALL WORD_XOR_CLAUSES) @ CONJUNCTS (SPEC_ALL WORD_NOT_XOR) @
+   CONJUNCTS sign_extend_compare_laws @
+   CONJUNCTS (SPEC_ALL word_zero_bv_shifts))
