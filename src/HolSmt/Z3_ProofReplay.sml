@@ -5496,13 +5496,215 @@ local
     SmtWordProve.bv_resource_prove_after_admission "rewrite(17)"
       (rewrite17_under_budget normalize decide definitions) target
 
+  fun exposed_comparison_node term = Term.is_var term orelse Term.is_abs term
+
+  fun comparison_tree_open root =
+    let
+      fun scan [] = false
+        | scan (term :: rest) =
+            exposed_comparison_node term orelse
+            (if Term.is_comb term then
+               let val (operator, operand) = Term.dest_comb term
+               in scan (operator :: operand :: rest) end
+             else scan rest)
+    in scan [root] end
+
+  (* Keep one bounded-cache walk throughout closure checking. After
+     its first eviction, try argument-depth speculation and then a
+     nonforgetting walk keyed by physical identity. Charge exact bucket
+     comparisons to the bounded walk to limit collision work. *)
+  fun comparison_dag_open root =
+    let
+      exception OpenComparison
+      exception ClosedComparison
+      exception Incomplete
+      exception Evicted
+      datatype 'a action = Done
+                         | Visit of Term.term * int * 'a action
+                         | Finish of Term.term * 'a * 'a action
+      val bucket_count = 4093
+      (* Memoize applications only. Leaves are settled by the head check. *)
+      fun new_walk initial next advance lookup save =
+        let
+          val pending = ref initial
+          fun visit term depth rest =
+            (advance ();
+             if exposed_comparison_node term then raise OpenComparison
+             else if Term.is_comb term then
+               (case lookup term depth of
+                  NONE => pending := rest
+                | SOME entry =>
+                    let val (operator, operand) = Term.dest_comb term
+                    in pending := Visit (operator, depth,
+                         Visit (operand, depth+1,
+                                Finish (term, entry, rest))) end)
+             else pending := rest)
+          fun step () =
+            case !pending of
+              Done =>
+                (case next () of
+                   NONE => raise ClosedComparison
+                 | SOME (term, depth) => visit term depth Done)
+            | Finish (term, entry, rest) =>
+                (save term entry; pending := rest)
+            | Visit (term, depth, rest) => visit term depth rest
+        in (step, fn () => !pending) end
+      fun run step = (step (); run step)
+      val ways = 8
+      val recent = Array.array (bucket_count * ways, NONE)
+      val cursors = Array.array (bucket_count, 0)
+      val evicted = ref false
+      fun bucket term = SmtResource.pointer_bucket bucket_count term
+      fun remember term slot =
+        let val next = Array.sub (cursors, slot)
+            val index = slot*ways + next
+            val () = if !evicted orelse
+                        not (Option.isSome (Array.sub (recent, index)))
+                     then () else evicted := true
+        in Array.update (recent, index, SOME term);
+           Array.update (cursors, slot, (next+1) mod ways) end
+      (* Promote a hit to the newest slot. A miss replaces the oldest
+         entry only after the subtree is known to be closed. *)
+      fun known term slot =
+        let
+          val base = slot * ways
+          val newest = (Array.sub (cursors, slot) + ways-1) mod ways
+          val latest = Array.sub (recent, base+newest)
+          fun seek 0 _ = false
+            | seek count index =
+                case Array.sub (recent, base+index) of
+                  NONE => false
+                | found as SOME saved =>
+                    if Portable.pointer_eq (term, saved) then
+                      (if index = newest then () else
+                         (Array.update (recent, base+index, latest);
+                          Array.update (recent, base+newest, found)); true)
+                    else seek (count-1)
+                      (if index = 0 then ways-1 else index-1)
+        in seek ways newest end
+      val group = 128
+      val new_visits_left = ref 0
+      val target = ref NONE
+      fun recent_lookup term _ =
+        let val slot = bucket term in
+          case !target of
+            SOME saved =>
+              if Portable.pointer_eq (term, saved) then
+                (if known term slot then () else remember term slot;
+                 target := NONE; new_visits_left := 0; NONE)
+              else if known term slot then NONE else SOME slot
+          | NONE => if known term slot then NONE else SOME slot
+        end
+      val (companion, pending) = new_walk (Visit (root, 0, Done))
+        (fn () => NONE) (fn () => ()) recent_lookup remember
+      (* A pending save only records a visit whose head was already
+         checked. Read the remaining unchecked subtrees from a private
+         cursor into the companion's immutable pending frames. *)
+      fun unchecked () =
+        let
+          val remaining = ref (pending ())
+          fun next () =
+            case !remaining of
+              Done => NONE
+            | Visit (term, depth, rest) =>
+                (remaining := rest; SOME (term, depth))
+            | Finish (_, _, rest) => (remaining := rest; next ())
+        in next end
+      val advance = companion
+      fun preview () =
+        run (fn () => if !evicted then raise Evicted else companion ())
+      fun speculate () =
+        let
+          val remaining = ref SmtResource.max_bv_replay_term_nodes
+          fun spend () =
+            if !remaining = 0 then raise Incomplete
+            else remaining := !remaining - 1
+          fun code (term, depth) =
+            0w37 * SmtResource.pointer_code term + Word.fromInt depth
+          val table = SmtPointerTable.new
+            {hint = code, initial = 31, plateau = bucket_count}
+          fun same ((left, depth), (right, other_depth)) =
+            (spend (); depth = other_depth andalso
+                       Portable.pointer_eq (left, right))
+          (* Let the bounded walk lead until the depth memo saves a
+             batch of work. A completed entry records whether its scan
+             spent at least that much of the speculative allowance. *)
+          val found_sharing = ref false
+          val miss_stride = 16
+          fun advance_miss 0 = ()
+            | advance_miss n = (companion (); advance_miss (n-1))
+          fun lookup term depth =
+            case SmtPointerTable.probe_with same table (term, depth) of
+              SmtPointerTable.Bound saves_work =>
+                (if saves_work then found_sharing := true else (); NONE)
+            | SmtPointerTable.Unbound place =>
+                (if !found_sharing then () else advance_miss miss_stride;
+                 SOME (place, depth, !remaining))
+          fun save term (place, depth, start) =
+            SmtPointerTable.settle table place (term, depth)
+              (not (!found_sharing) andalso start - !remaining >= miss_stride)
+          fun visit () = (companion (); spend ())
+          val (step, _) = new_walk Done (unchecked ()) visit lookup save
+        in run step end
+      fun race () =
+        let
+          val eager = 2
+          val comparisons_left = ref eager
+          val complete = SmtPointerTable.new
+            {hint = SmtResource.pointer_code, initial = 1,
+             plateau = Array.maxLen}
+          (* Give the exact walk a group of comparisons only when it
+             supplies a completed application absent from the recent
+             cache. The companion resumes eager steps after it uses the
+             result or the exact walk has made a group of first visits.
+             Each physical node may be offered once. *)
+          val offered = ref (HOLset.empty Int.compare)
+          (* Entry IDs track offers. The exact keys remain terms. *)
+          val next_node = ref 0
+          fun exact_hit node term =
+            if Term.is_comb (Term.rator term) andalso
+               not (HOLset.member (!offered, node)) andalso
+               not (known term (bucket term)) then
+              (offered := HOLset.add (!offered, node);
+               target := SOME term; new_visits_left := group)
+            else ()
+          fun charge compared =
+            if compared < !comparisons_left then
+              comparisons_left := !comparisons_left - compared
+            else
+              let val rest = compared - !comparisons_left
+              in advance (); comparisons_left :=
+                   (if !new_visits_left = 0 then eager else group);
+                 charge rest end
+          fun lookup term _ =
+            let val (found, compared) =
+                  SmtPointerTable.probe_counted complete term
+            in
+              case found of
+                SmtPointerTable.Bound node =>
+                  (exact_hit node term; charge compared; NONE)
+              | SmtPointerTable.Unbound place =>
+                  (new_visits_left := Int.max (0, !new_visits_left-1);
+                   charge compared; SOME place)
+            end
+          fun save term place =
+            let val node = !next_node
+            in next_node := node+1;
+               SmtPointerTable.settle complete place term node end
+          val (step, _) = new_walk Done (unchecked ()) advance lookup save
+        in run step end
+    in (preview () handle Evicted =>
+          (speculate () handle Incomplete => race ()))
+       handle OpenComparison => true | ClosedComparison => false
+    end
+
   datatype comparison_bound = UpperBound of int | TooDeep | UnknownSize
 
   (* A missed identity can only count a term again. The bounded buckets
      keep each visit cheap even when many allocated literals are equal.
      A single application path contains distinct nodes. Binders leave the
      decision to exact counting and its guarded opening. *)
-  fun comparison_bound limit root =
+  fun comparison_bound observe limit root =
     let
       val seen = SmtReplayCanon.new_pointer_table ()
       datatype task = Visit of Term.term * int | Finish of Term.term
@@ -5534,13 +5736,13 @@ local
                   val next = remaining - 1
               in scan (Visit (first, next) :: Visit (second, next) ::
                        Finish term :: rest) (count + 1) end
-            else (remember term; scan rest (count + 1))
+            else (observe term; remember term; scan rest (count + 1))
     in scan [Visit (root, limit)] 0 end
 
   (* For an inconclusive bound, retain exact identities. Charge only
      bucket comparisons to the effective limit: node visits already have
      their own count. Exhaustion steers replay without giving a size. *)
-  fun comparison_distinct_count limit root =
+  fun comparison_distinct_count observe limit root =
     let
       val seen = SmtReplayCanon.new_pointer_table ()
       val remaining = ref limit
@@ -5559,7 +5761,8 @@ local
               case found of
                 SOME () => scan rest nodes
               | NONE =>
-                  let val children =
+                  let val () = observe term
+                      val children =
                         SmtResource.term_children_under under_binder term
                   in
                     if nodes = limit then limit + 1
@@ -5576,21 +5779,26 @@ local
 
   (* Within this attempt a completed distinct count answers both
      limits. A tree upper bound admits either one when it fits. *)
-  fun comparison_size term =
+  fun comparison_admission term =
     let
       val upper = ref NONE
       val distinct = ref NONE
-      fun count_distinct limit =
-        let
-          val size = comparison_distinct_count limit term
-          val () = if size <= limit then distinct := SOME size else ()
-        in size end
+      val exposed = ref NONE
+      val witness = ref false
+      fun observe node =
+        if !witness orelse not (exposed_comparison_node node) then ()
+        else witness := true
+      (* A partial traversal cannot certify absence. *)
+      fun complete result size =
+        (result := SOME size; exposed := SOME (!witness); size)
       fun count_bounded limit =
-        case comparison_bound limit term of
-          UpperBound size => (upper := SOME size; size)
+        case comparison_bound observe limit term of
+          UpperBound size => complete upper size
         | TooDeep => limit + 1
-        | UnknownSize => count_distinct limit
-      fun count limit _ =
+        | UnknownSize =>
+            let val size = comparison_distinct_count observe limit term
+            in if size <= limit then complete distinct size else size end
+      fun count limit (_ : Term.term) =
         case !distinct of
           SOME size => if size <= limit then size else limit + 1
         | NONE =>
@@ -5603,24 +5811,29 @@ local
                   if size <= limit then (upper := SOME size; size)
                   else count_bounded limit
                 end
-    in count end
+      fun is_open () =
+        case !exposed of
+          SOME answer => answer
+        | NONE => if Option.isSome (!upper) then comparison_tree_open term
+                  else comparison_dag_open term
+    in (count, is_open) end
 
   fun rewrite16 rewrite_profile target =
     let
       (* The shared evaluator also handles closed word comparisons that
          have a Boolean conclusion, outside the symbolic word-ring domain. *)
-      fun ground_word equation =
-        if SmtReplayImport.has_variable_or_binder equation
+      fun ground_word is_open equation =
+        if is_open ()
         then raise ERR "rewrite16" "word comparison is not closed"
         else Drule.EQT_ELIM (SmtReplayCanon.ground_reduce_conv equation)
       val boolean_equality = boolSyntax.is_eq target andalso
         Term.type_of (boolSyntax.lhs target) = Type.bool
       val (admit, require, name, arithmetic) =
         if boolean_equality then
-          let val measure = comparison_size target in
+          let val (measure, is_open) = comparison_admission target in
             (SmtWordProve.bv_resource_prove_after_admission_using measure,
              Library.require_fastpath_using measure, "ground-word",
-             ground_word)
+             ground_word is_open)
           end
         else (SmtWordProve.bv_resource_prove_after_admission,
               Library.require_fastpath, "WORD_ARITH_CONV",
