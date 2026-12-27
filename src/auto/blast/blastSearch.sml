@@ -1393,7 +1393,9 @@ fun traceState level depth branches =
        "Blast trace at depth " ^ Int.toString depth ^ ":\n" ^
        String.concatWith "\n" (map branchString (branches ())))
 
-datatype checkpoints = Poll of unit -> bool | Charge of searchBudget.budget
+datatype checkpoints =
+    Poll of unit -> bool
+  | Charge of searchBudget.budget * (unit -> int)
 
 datatype instrumentation =
     Stats
@@ -1607,14 +1609,12 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                            if stop () handle exn => raise STOP_EXCEPTION exn
                            then raise INTERRUPTED else ())
                       in (poll, poll, fn () => ()) end
-                  | Charge budget =>
+                  | Charge (budget, _) =>
                       let
                         val {candidate, normalization, application} =
                           searchBudget.charger budget
-                        fun count charge () =
-                          (charge (); checkpoints := !checkpoints + 1)
                       in
-                        (count candidate, count normalization, application)
+                        (candidate, normalization, application)
                       end
 
               fun entry brs =
@@ -1683,7 +1683,10 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
 
               fun phaseResult () : phase_statistics =
                 {emergency_cleanup_assignments = !emergency_cleanups,
-                 cooperative_checkpoints = !checkpoints,
+                 cooperative_checkpoints =
+                   (case checks of
+                        Poll _ => !checkpoints
+                      | Charge (_, count) => count ()),
                  candidate_rules_enumerated = !candidates,
                  candidate_conversions_attempted = !conversions,
                  safe_rule_attempts = !safe_attempts,
@@ -1698,9 +1701,13 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                 (!inferences, !maximum_resource_cost,
                  if debug then rev (!fullTrace) else [], phaseResult ())
 
-              (* [at mark] is the checkpoint a worker polls when it may have
-                 to roll the trail back to that step's mark first. *)
-              fun at mark () = checkpointRollback mark
+              (* The workers below read the trail or, for unification,
+                 restore the assignments they make on an exception.
+                 Only assignments made earlier in this step still need
+                 rolling back to its mark. *)
+              fun at mark =
+                if trailSize state = mark then checkpoint
+                else fn () => checkpointRollback mark
 
               (* Branch variable lists are sets: initSearchBranch and
                  foldPremVars insert each variable at most once. With no
@@ -1728,13 +1735,13 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                           NONE => ordinary ()
                         | SOME total =>
                             (searchBudget.charge_many budget kind total;
-                             checkpoints := !checkpoints + total;
                              List.rev vars)
                     end
                 in
                   case checks of
                       Poll _ => ordinary ()
-                    | Charge budget => if null vars then [] else batch budget
+                    | Charge (budget, _) =>
+                        if null vars then [] else batch budget
                 end
 
               val measuredWorkers =
@@ -3072,11 +3079,41 @@ fun stepOn ({safe, opened} : way) ({open_branches, only_safe, ...} : front) =
 
    The other searches are run from within a step of the first, or after it,
    so only the first has to stop and go on with the budget. *)
-fun searchInTurns ctxt resumable instrumentation claset depth goal cont =
+fun searchInTurns ctxt resumable allowance claset depth goal accept =
   let
     exception OTHER_PROVED
     val trace_level = traceUtil.level_of blastRule.tracer ctxt
     val rule_cache = blastRule.newCache trace_level
+
+    (* Every charged checkpoint is already counted by the budget, as
+       a candidate or a normalization. Read those counters at the ends
+       of the search's turns rather than maintain another at each poll.
+       Do not count the caller's work between turns or during replay,
+       even when another order offers a proof and replay rejects it. *)
+    val (instrumentation, pause, cont) =
+      case allowance of
+          NONE => (Stats, fn () => fn () => (), accept)
+        | SOME budget =>
+            let
+              val initial = ref (searchBudget.usage budget)
+              val total = ref 0
+              fun count () =
+                let
+                  val {candidates, normalization, ...} =
+                    searchBudget.usage budget
+                in
+                  !total + (candidates - #candidates (!initial)) +
+                    (normalization - #normalization (!initial))
+                end
+              fun pause () =
+                (total := count ();
+                 fn () => initial := searchBudget.usage budget)
+              fun replay proof = Portable.finally (pause ()) accept proof
+            in
+              (On {debug = false, checks = Charge (budget, count)},
+               pause, replay)
+            end
+
     fun run instrumentation {resumable, order, step} =
       runGoal
         {trace_level = trace_level, keep_history = false,
@@ -3149,7 +3186,8 @@ fun searchInTurns ctxt resumable instrumentation claset depth goal cont =
             RunYielded
               {kind = kind, usage = usage,
                trail_assignments = trail_assignments,
-               resume = fn () => first resume}
+               resume = let val start = pause ()
+                        in fn () => (start (); first resume) end}
         | failed as
             RunDone {result = NONE,
                      statistics = {cut_by_depth = true, ...}, ...} =>
@@ -3207,8 +3245,7 @@ fun searchGoalResumableForReplay ctxt budget claset depth goal cont =
              resume = once (fn () => convert (resume ()))}
     fun start () =
       convert
-        (searchInTurns ctxt true
-           (On {debug = false, checks = Charge budget}) claset depth goal cont)
+        (searchInTurns ctxt true (SOME budget) claset depth goal cont)
       handle searchBudget.LimitReached (kind, usage) =>
         BudgetYielded
           {kind = kind, usage = usage, trail_assignments = 0,
@@ -3219,12 +3256,9 @@ fun searchGoalResumableForReplay ctxt budget claset depth goal cont =
 
 fun searchGoalForReplay ctxt claset depth goal cont =
   let
-    val instrumentation =
-      case clasetLib.reading_budget ctxt of
-          NONE => Stats
-        | SOME budget => On {debug = false, checks = Charge budget}
+    val allowance = clasetLib.reading_budget ctxt
   in
-    case searchInTurns ctxt false instrumentation claset depth goal cont of
+    case searchInTurns ctxt false allowance claset depth goal cont of
         RunDone finished =>
           {result = #result finished,
            statistics = #statistics finished}
