@@ -257,6 +257,30 @@ fun mk_Z3p_v4 expect_fun =
 val thm_Z3p_v4 = mk_Z3p_v4 (expect_thm true)
 val sat_Z3p_v4 = mk_Z3p_v4 expect_sat
 
+(* Preserve the result of the original checked query. If the solver
+   reports UNKNOWN, use an elementary HOL preparation before asking
+   the same checked tactic to prove each resulting goal. *)
+fun z3_checked_with_preparation configured prepare =
+  let
+    fun tactic goal context =
+      case Z3.Z3_SMT_Prover goal of
+        SolverSpec.UNKNOWN NONE =>
+          (prepare THEN HolSmtLib.Z3_TAC) goal context
+      | result => HolSmtLib.GENERIC_SMT_TAC (Lib.K result) goal context
+  in mk_test_fun configured (expect_thm true) "Z3 (proofs)" tactic end
+
+val z3_checked_mod = z3_checked_with_preparation (Z3.is_v4_configured ())
+  (Cases_on `n`)
+val z3_checked_odd = z3_checked_with_preparation (Z3.is_configured ())
+  (Cases_on `n` THEN PURE_REWRITE_TAC [arithmeticTheory.ODD])
+val z3_checked_division = z3_checked_with_preparation (Z3.is_v4_configured ())
+  (STRIP_TAC THEN ASM_SIMP_TAC (bool_ss ++ intSimps.INT_ARITH_ss)
+    [integerTheory.INT_DIV_EDIV])
+
+val z3_checked_set_implication =
+  z3_checked_with_preparation (Z3.is_configured ())
+    (MATCH_MP_TAC boolTheory.EQ_IMPLIES THEN AP_THM_TAC THEN AP_TERM_TAC)
+
 (* Z3 4.12--4.15 report "proof is not available" on the proof-enabled
    command for the genuine satisfiable HO witness below.  Z3 4.11 returns
    SAT, so retain that boundary check without treating later versions'
@@ -589,13 +613,13 @@ in
     (``(!x : num. x IN s ==> x IN t) /\ s b ==> t b``,
       [thm_CVC, thm_Z3p, thm_CVCp]),
     (``(a : num) IN (if c then s else t) /\ c ==> a IN s``,
-      [thm_CVC, thm_CVCp]),
+      [thm_CVC, thm_CVCp, thm_Z3p]),
     (* A shared collection argument keeps UPDATE as an Array under 2.7. *)
     (``(s:bool set) = t /\ f s /\ f (\x:bool. x) /\
        f ((T =+ T) s) ==> f ((T =+ T) t)``, [thm_CVC, thm_CVCp]),
     (* The conditional marks UPDATE's result without a separate base use. *)
     (``P (if c then ((0 =+ T) s) else ({}:int set)) /\ ~c ==> P {}``,
-      [thm_CVC, thm_CVCp_ho]),
+      [thm_CVC, thm_CVCp_ho, thm_Z3p]),
     (* A record selector and EMPTY must share the conditional's Array sort;
        checked replay reconstructs the normalized selector under the UF. *)
     (``(r : smt_set_rec) = q /\
@@ -755,7 +779,7 @@ in
        the conclusion and in assumptions *)
 
     (``ABS_DIFF (m:num) n <= m + n``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
-    (``ODD n /\ (PRE n = m) ==> EVEN m``, [thm_Z3, thm_Z3p]),
+    (``ODD n /\ (PRE n = m) ==> EVEN m``, [thm_Z3, z3_checked_odd]),
     (``num_CASE n T (\m. m < n)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
     (``divides (m:num) 0``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
     (``0 int_divides (x:int) <=> (x = 0)``,
@@ -1312,6 +1336,7 @@ in
     (* equations between concatenations *)
     (``STRCAT (STRCAT "<" s) ">" = STRCAT (STRCAT "<" t) ">" /\
        STRLEN s = 2 ==> STRLEN t = 2``, [thm_Z3p_v4, thm_CVCp]),
+    (``(l:'a list) = [] \/ ?h t. l = h :: t``, [thm_Z3p]),
     (``(x:int list) ++ [1] ++ y = x ++ z ==> (z = [1] ++ y)``,
       [thm_Z3p_v4, thm_CVCp]),
     (``(x:int list) ++ y = z ++ w /\ LENGTH x = LENGTH z ==> (y = w)``,
@@ -1351,10 +1376,11 @@ in
     (* steps about products and integer division that the linear
        procedures do not prove *)
     (``(m - n) * (p:num) = m * p - n * p``, [thm_Z3p_v4, thm_CVCp]),
-    (``0 < n ==> !k. (k * n) MOD n = 0``, [thm_Z3p_v4, thm_CVCp]),
+    (``0 < n ==> !k. (k * n) MOD n = 0``, [z3_checked_mod, thm_CVCp]),
     (``0 < (a:int) /\ 0 < b /\ 0 < c /\ 0 <= i /\ 0 <= j /\ 0 <= k ==>
        0 <= i / a + j / b + k / c /\
-       i / a + j / b + k / c <= i + j + k``, [thm_Z3p_v4, thm_CVCp]),
+       i / a + j / b + k / c <= i + j + k``,
+      [z3_checked_division, thm_CVCp]),
 
     (* arithmetic inequalities: <, <=, >, >= *)
 
@@ -2244,7 +2270,7 @@ in
     (``SOME (s UNION {}) = SOME (s:int set)``,
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
     (``s UNION {} IN P ==> (s:int set) IN P``,
-      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+      [thm_CVC, thm_Z3, z3_checked_set_implication, thm_CVCp]),
     (``COMPL (COMPL s) = (s:int set)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
     (``(P:(int->bool)->bool) partitions s ==> ?R. P = partition R s``,
       [thm_Z3]),
@@ -2504,6 +2530,10 @@ in
     (``smtfp_lt (x : (4,3) smtfp) y /\ smtfp_lt y z ==> smtfp_lt x z``,
       [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_eq (x : (4,3) smtfp) y ==> ~smtfp_lt x y``, [thm_Z3p, thm_CVCp]),
+    (``smtfp_eq (x : (10,5) smtfp) x \/ smtfp_is_nan x``, [thm_Z3p_v4]),
+    (``smtfp_min x x = (x : (4,3) smtfp)``, [thm_Z3p_v4]),
+    (``smtfp_min x smtfp_ninf = (smtfp_ninf : (4,3) smtfp)``,
+      [thm_Z3p_v4]),
     (* cvc5 gives this proof only with another decision heuristic. *)
     (``smtfp_lt (x : (10,5) smtfp) y /\ smtfp_lt y z ==> smtfp_lt x z``,
       [thm_CVCp_retry]),
@@ -2532,10 +2562,11 @@ in
     (* Symbolic multiplication through the word circuit: a special case of
        the dispatch and a law of the sign over every finite product. *)
     (``smtfp_is_nan (smtfp_mul m (x : (4,3) smtfp) smtfp_nan)``,
-      [thm_Z3p_v4]),
+      [thm_Z3p_v4, thm_CVCp]),
     (``~smtfp_is_negative (smtfp_mul RNE x (x : (4,3) smtfp))``, [thm_CVCp]),
     (* A bare equation between two applications of an operation. *)
-    (``smtfp_mul RNE x y = smtfp_mul RNE y (x : (4,3) smtfp)``, [thm_CVCp]),
+    (``smtfp_mul RNE x y = smtfp_mul RNE y (x : (4,3) smtfp)``,
+      [thm_Z3p_v4, thm_CVCp]),
 
     (* A native binary_ieee comparison is rewritten through the proved
        transfer kit and then replays over the SMT FloatingPoint sort.  This
@@ -2662,7 +2693,7 @@ in
 
     (* Nested CPC applications in congruence sources. *)
     (``(if c then (f:int->int) else g) a = 1 ==> c ==> f a = 1``,
-      [thm_CVCp_ho]),
+      [thm_CVCp_ho, thm_Z3p]),
     (``(r:smt_fun_rec).smt_fun a b = 1 ==> r = q ==>
        (q:smt_fun_rec).smt_fun a b = 1``, [thm_CVCp_ho, thm_Z3p_v4]),
 
@@ -2767,7 +2798,12 @@ in
     (``smtfp_fma RNE (x : (10,5) smtfp) y z = smtfp_fma RNE y x z``,
       [thm_Z3p, thm_CVCp]),
     (``(!a. smtfp_is_nan (smtfp_mul RTZ (a : (23,8) smtfp) m)) =
-       (!z. smtfp_is_nan (smtfp_mul RTZ m z))``, [thm_Z3p, thm_CVCp])
+       (!z. smtfp_is_nan (smtfp_mul RTZ m z))``, [thm_Z3p, thm_CVCp]),
+
+    (``(x:int list) ++ [1] ++ y = x ++ z /\ LENGTH z = 1 ==>
+       (y = []) /\ (z = [1])``, [thm_Z3p]),
+    (``w2n (x:word16) < w2n (y:word16) ==>
+       (if b then &(w2n x) else (0:int)) <= &(w2n y)``, [thm_Z3p])
   ]  (* tests *)
 end
 

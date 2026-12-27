@@ -35,20 +35,10 @@ struct
     if has_word_atom target then ()
     else raise ERR function_name "goal is outside the bit-vector family"
 
-  (* A counterexample means only that this decision procedure cannot prove
-     the current goal.  Normalize that signal to the ladder's ordinary
-     HOL_ERR failure so that the next procedure still gets a chance. *)
-  fun word_decider_attempt name prove target =
-    prove target
-      handle HolSatLib.SAT_cex _ =>
-        raise ERR name "word decision procedure found a counterexample"
-           | HolSatLib.SAT_satisfiable _ =>
-        raise ERR name "word decision procedure found a counterexample"
-
   (* A BV method among several: in the first pass its own size and time
      limits steer the current rung. A worker timeout retains its diagnostic
      without recording a breach of this envelope. *)
-  fun bv_resource_prove_after_admission case_id prove target =
+  fun bv_resource_prove_after_admission_using measure case_id prove target =
     case SmtResource.current_budget () of
       SmtResource.Unbudgeted => prove target
     | SmtResource.Budgeted =>
@@ -56,8 +46,7 @@ struct
           fun work target =
             let
               val maximum = SmtResource.max_bv_replay_term_nodes
-              val _ = SmtResource.check_nodes case_id
-                SmtResource.term_nodes_up_to maximum target
+              val _ = SmtResource.check_nodes case_id measure maximum target
                 handle e as Feedback.HOL_ERR _ =>
                   (SmtResource.budget_breached (); raise e)
             in prove target end
@@ -70,6 +59,12 @@ struct
                SmtResource.raise_step_time_limit "BitVector" case_id
                  (SmtResource.max_step_time_for "BitVector"))
         end
+
+  val bv_resource_prove_after_admission =
+    bv_resource_prove_after_admission_using SmtResource.term_nodes_up_to
+
+  val bv_dag_resource_prove_after_admission =
+    bv_resource_prove_after_admission_using SmtResource.dag_nodes_up_to
 
   fun bv_resource_prove case_id prove target =
     (require_bv_family case_id target;
@@ -185,98 +180,152 @@ struct
             (joined (yes, choose_yes)) (joined (no, choose_no)))
         end
 
-  (* A word conditional stands where BBLAST cannot read it, such as under
-     a word equality or an adder.  Name each one by a variable, inner ones
-     first, and assume each variable's two cases: BBLAST reads those.  The
-     result is the goal on the names, with the proof of [tm] from a theorem
-     of it; NONE where there is no word conditional.  Conditionals under a
-     binder within [tm] stay. *)
-  fun name_conditionals tm =
+  datatype name_constraint =
+      Alias of Term.term
+    | Conditional of Term.term * Term.term * Term.term
+
+  exception NoWordNames
+
+  (* Keep theory arguments opaque to the name inventory. A repeated
+     long Boolean guard has one definition, even when both branches of
+     a named word conditional refer to it. *)
+  fun name_word_circuit name_conditionals tm =
     let
-      (* [strip_forall] copies a term that has no binder to strip, and the
-         copy shares nothing *)
       val (binders, body) =
         if boolSyntax.is_forall tm then boolSyntax.strip_forall tm
         else ([], tm)
-      (* each node with its conditionals named *)
-      val seen = SmtReplayCanon.new_pointer_table ()
-      (* equal conditionals share one name, so that the atoms around them
-         stay equal *)
-      val names = ref
-        (Redblackmap.mkDict Term.compare :
-          (Term.term, Term.term) Redblackmap.dict)
-      (* last named first: the conditional, its parts after naming *)
-      val named = ref []
-      fun name_of conditional parts =
-        case Redblackmap.peek (!names, conditional) of
-          SOME name => name
-        | NONE =>
-            let val name = Term.genvar (Term.type_of conditional)
-            in
-              names := Redblackmap.insert (!names, conditional, name);
-              named := (conditional, name, parts) :: !named;
-              name
-            end
-      fun visit tm =
-        case SmtPointerTable.probe seen tm of
-          SmtPointerTable.Bound renamed => renamed
-        | SmtPointerTable.Unbound place =>
+      val source_seen = SmtReplayCanon.new_pointer_table ()
+      val eligibility = SmtReplayCanon.new_pointer_table ()
+      val has_alias = ref false
+      val has_word_conditional = ref false
+      fun scalar term = Term.type_of term = Type.bool orelse
+        wordsSyntax.is_word_type (Term.type_of term)
+      fun compound term = Term.is_comb term andalso
+        not (wordsSyntax.is_word_literal term)
+      fun word_conditional term =
+        name_conditionals andalso boolSyntax.is_cond term andalso
+        wordsSyntax.is_word_type (Term.type_of term)
+      fun record term =
+        if Term.is_comb term then
+          if SmtPointerTable.mark source_seen term then
+            (if not (!has_word_conditional) andalso word_conditional term
+             then has_word_conditional := true else ();
+             record (Term.rator term);
+             record (Term.rand term))
+          else ignore (SmtPointerTable.memo eligibility term (fn () =>
             let
+              val eligible = compound term andalso scalar term andalso
+                List.exists compound (#2 (boolSyntax.strip_comb term))
+              val () = if eligible then has_alias := true else ()
+            in eligible end))
+        else ()
+      val _ = record body
+      (* No alias or word conditional needs a name, so there is no need
+         to traverse the inputs again or build a substitution. *)
+      val _ =
+        if not (!has_alias orelse !has_word_conditional)
+        then raise NoWordNames
+        else ()
+      val visited = SmtReplayCanon.new_pointer_table ()
+      val physical_names = SmtReplayCanon.new_pointer_table ()
+      val named = ref ([] : (Term.term * Term.term * name_constraint) list)
+      val index = SmtResource.new_bounded_term_index_with_types
+        {admit_binder=fn _ => false, intern_type=NONE} Array.maxLen
+      val names = ref (Redblackmap.mkDict Int.compare)
+      fun name_of term constraint =
+        SmtPointerTable.memo physical_names term (fn () =>
+          let
+            fun fresh () =
+              let val name = Term.genvar (Term.type_of term)
+              in named := (term,name,constraint) :: !named; name end
+          in
+            case index term of
+              NONE => fresh ()
+            | SOME identity =>
+                (case Redblackmap.peek (!names,identity) of
+                   SOME name => name
+                 | NONE =>
+                     let val name = fresh ()
+                     in names := Redblackmap.insert (!names,identity,name);
+                        name end)
+          end)
+      fun visit term =
+        SmtPointerTable.memo visited term (fn () =>
+          if not (compound term) then term
+          else if word_conditional term then
+            let
+              val (condition,yes,no) = boolSyntax.dest_cond term
+              val guard = visit condition
+              val guard =
+                if compound guard then name_of condition (Alias guard)
+                else guard
+            in name_of term (Conditional (guard,visit yes,visit no)) end
+          else
+            let
+              val (operator,operand) = Term.dest_comb term
+              val left = visit operator
+              val right = visit operand
               val below =
-                if Term.is_comb tm then
-                  Term.mk_comb
-                    (visit (Term.rator tm), visit (Term.rand tm))
-                else tm
-              val renamed =
-                if boolSyntax.is_cond tm andalso
-                   wordsSyntax.is_word_type (Term.type_of tm)
-                then name_of tm (boolSyntax.dest_cond below)
-                else below
-            in SmtPointerTable.settle seen place tm renamed; renamed end
+                if Portable.pointer_eq (operator,left) andalso
+                   Portable.pointer_eq (operand,right)
+                then term else Term.mk_comb (left,right)
+              val shared = SmtPointerTable.lookup eligibility term = SOME true
+            in
+              if shared then name_of term (Alias below) else below
+            end)
       val renamed = visit body
-      fun cases_of (_, name, (c, a, b)) =
+      fun condition_cases (name,condition,yes,no) =
         boolSyntax.mk_conj
-          (boolSyntax.mk_imp (c, boolSyntax.mk_eq (name, a)),
+          (boolSyntax.mk_imp (condition, boolSyntax.mk_eq (name,yes)),
            boolSyntax.mk_imp
-             (boolSyntax.mk_neg c, boolSyntax.mk_eq (name, b)))
-      (* |- the two cases, for the conditional itself *)
-      fun cases_hold (conditional, _, _) =
-        let
-          val (condition, _, _) = boolSyntax.dest_cond conditional
-          val clauses = Drule.SPEC_ALL boolTheory.COND_CLAUSES
-          fun case_holds (hypothesis, introduce, clause) =
-            Thm.DISCH hypothesis
-              (chosen (introduce (Thm.ASSUME hypothesis), clause)
-                 conditional)
-        in
-          Thm.CONJ
-            (case_holds (condition, Drule.EQT_INTRO, Thm.CONJUNCT1 clauses))
-            (case_holds (boolSyntax.mk_neg condition, Drule.EQF_INTRO,
-                         Thm.CONJUNCT2 clauses))
-        end
+             (boolSyntax.mk_neg condition, boolSyntax.mk_eq (name,no)))
+      fun definition (_,name,Alias below) = boolSyntax.mk_eq (name,below)
+        | definition (_,name,Conditional (condition,yes,no)) =
+            condition_cases (name,condition,yes,no)
+      fun constructor_proof (source,_,Alias _) = Thm.REFL source
+        | constructor_proof (source,_,Conditional _) =
+            let
+              val (condition,_,_) = boolSyntax.dest_cond source
+              val clauses = Drule.SPEC_ALL boolTheory.COND_CLAUSES
+              fun case_holds (hypothesis,introduce,clause) =
+                Thm.DISCH hypothesis
+                  (chosen (introduce (Thm.ASSUME hypothesis),clause) source)
+            in Thm.CONJ
+              (case_holds (condition,Drule.EQT_INTRO,Thm.CONJUNCT1 clauses))
+              (case_holds (boolSyntax.mk_neg condition,Drule.EQF_INTRO,
+                           Thm.CONJUNCT2 clauses))
+            end
     in
       if List.null (!named) then NONE
       else
         let
-          val inner_first = List.rev (!named)
+          val names = List.rev (!named)
           val goal = boolSyntax.mk_imp
-            (boolSyntax.list_mk_conj (List.map cases_of inner_first),
-             renamed)
-          val theta = List.map
-            (fn (conditional, name, _) => {redex = name, residue = conditional})
-            inner_first
+            (SmtCircuitSat.balanced_conjunction_term
+              (List.map definition names),renamed)
+          val substitutions = List.map (fn (source,name,_) =>
+            {redex=name,residue=source}) names
+          (* Every name is replaced by its original representative at
+             once. The proof template and definitions contain no expanded
+             copies of the shared source. *)
           fun justify theorem =
             List.foldr (Lib.uncurry Thm.GEN)
-              (Thm.MP (Thm.INST theta theorem)
-                 (Drule.LIST_CONJ (List.map cases_hold inner_first)))
+              (Thm.MP (Thm.INST substitutions theorem)
+                 (SmtCircuitSat.balanced_conjunction
+                   (List.map constructor_proof names)))
               binders
-        in
-          SOME (goal, justify)
-        end
+        in SOME (goal,justify) end
     end
+    handle NoWordNames => NONE
+
+  fun prove_with_shared_names prove target =
+    case name_word_circuit false target of
+      NONE => prove target
+    | SOME (named,justify) => justify (prove named)
 
   fun expose_conditionals prove tm =
-    if not (SmtResource.exists_dag boolSyntax.is_cond tm) then prove tm
+    if not (SmtResource.exists_dag boolSyntax.is_cond tm) then
+      prove_with_shared_names prove tm
     else
       let
         val lifting = SmtReplayCanon.rewrite_shared
@@ -286,7 +335,7 @@ struct
             NONE => tm
           | SOME equation => boolSyntax.rhs (Thm.concl equation)
         val theorem =
-          case name_conditionals lifted of
+          case name_word_circuit true lifted of
             NONE => prove lifted
           | SOME (goal, justify) => justify (prove goal)
       in
@@ -297,16 +346,21 @@ struct
 
   val bv_th_lemma_prove_raw =
   let
-    val converter = blastLib.BBLAST_CONV_WITH_PROFILES
+    val converter = Library.contain_sat (blastLib.BBLAST_CONV_WITH_PROFILES
       (profile "th_lemma[bv](3)(COND_BBLAST:WORD_SIMP_CONV)"
          WordCancelLiteral.WORD_SIMP_CONV)
-      (profile "th_lemma[bv](3)(COND_BBLAST:BIT_TAUT_CONV)")
+      (profile "th_lemma[bv](3)(COND_BBLAST:BIT_TAUT_CONV)"))
     (* BBLAST_CONV looks for no counterexample, so declining is cheap and
        silent. *)
     fun prove t = Drule.EQT_ELIM (Conv.QCONV converter t)
   in
     profile "th_lemma[bv](3)(COND_BBLAST)" (expose_conditionals prove)
   end
+
+  fun prove_abstractly prove atoms target =
+    case atoms of [] => prove target
+    | _ => Library.prove_abstracting_atoms_with
+        {native_fallback=false} prove atoms target
 
   local
     (* Evaluation needs the actual integer argument of the cast.  Walk
@@ -347,90 +401,362 @@ struct
 
   fun bv_concat_schema_prove target =
     let
-      val _ = boolSyntax.is_eq target orelse
-        raise ERR "bv_concat_schema_prove"
-          "not a word equality"
-      val (left, _) = boolSyntax.dest_eq target
+      val (left,_) = boolSyntax.dest_eq target
       val _ = wordsSyntax.is_word_type (Term.type_of left) orelse
-        raise ERR "bv_concat_schema_prove"
-          "equality is not over words"
-      val substitutions = ref
-        ([] : {redex : Term.term, residue : Term.term} list)
-      val sources = ref ([] : (Term.term * Term.term) list)
-      val memo = ref
-        (Redblackmap.mkDict Term.compare :
-          (Term.term, Term.term) Redblackmap.dict)
+        raise ERR "bv_concat_schema_prove" "equality is not over words"
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val payloads = SmtReplayCanon.new_pointer_table ()
+      val atoms = ref []
       fun payload term =
-        if wordsSyntax.is_word_literal term then term
-        else
-          case List.find (fn (source, _) => Term.aconv source term)
-              (!sources) of
-            SOME (_, variable) => variable
-          | NONE =>
-              let
-                val variable = Term.genvar (Term.type_of term)
-                val _ = sources := (term, variable) :: !sources
-                val _ = substitutions :=
-                  {redex = variable, residue = term} :: !substitutions
-              in variable end
-      fun abstract term =
-        case Redblackmap.peek (!memo, term) of
-          SOME result => result
-        | NONE =>
-            let
-              val result =
-                if wordsSyntax.is_word_concat term then
-                  let
-                    val (first, second) =
-                      wordsSyntax.dest_word_concat term
-                    fun argument part =
-                      if wordsSyntax.is_word_concat part then
-                        abstract part
-                      else payload part
-                  in wordsSyntax.mk_word_concat
-                    (argument first, argument second) end
-                else if Term.is_comb term then
-                  Term.mk_comb
-                    (abstract (Term.rator term),
-                     abstract (Term.rand term))
-                else term
-              val _ = memo := Redblackmap.insert (!memo, term, result)
-            in result end
-      val schematic = abstract target
-      val _ = List.null (!substitutions) andalso
+        if wordsSyntax.is_word_concat term then visit term
+        else if not (wordsSyntax.is_word_literal term) andalso
+                SmtPointerTable.mark payloads term then atoms := term :: !atoms
+        else ()
+      and visit term =
+        if SmtPointerTable.mark seen term then
+          if wordsSyntax.is_word_concat term then
+            let val (left,right) = wordsSyntax.dest_word_concat term
+            in payload left; payload right end
+          else if Term.is_comb term then
+            (visit (Term.rator term); visit (Term.rand term))
+          else ()
+        else ()
+      val _ = visit target
+      val _ = List.null (!atoms) andalso
         raise ERR "bv_concat_schema_prove"
           "no concatenation payload to abstract"
-      val _ = if OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
-        (Feedback.HOL_MESG
-          ("Z3 BV concat schema: payloads=" ^
-           Int.toString (List.length (!substitutions)) ^
-           " nodes=" ^
-           Int.toString (SmtResource.dag_nodes_up_to 10001 schematic));
-         TextIO.flushOut TextIO.stdOut)
-        else ()
-      val law = Library.replay_BBLAST_PROVE schematic
-        handle Feedback.HOL_ERR holerr =>
-          (if OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
-             (Feedback.HOL_MESG
-               ("Z3 BV concat schema: declined=" ^
-                Feedback.message_of holerr);
-              TextIO.flushOut TextIO.stdOut)
-           else ();
-           raise Feedback.HOL_ERR holerr)
-             | HolSatLib.SAT_cex _ =>
-          raise ERR "bv_concat_schema_prove"
-            "schematic word lemma has a counterexample"
-      val _ = if OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1" then
-        (Feedback.HOL_MESG "Z3 BV concat schema: proved";
-         TextIO.flushOut TextIO.stdOut)
-        else ()
-      val theorem = Thm.INST (!substitutions) law
-      val _ = Term.aconv (Thm.concl theorem) target orelse
-        raise ERR "bv_concat_schema_prove"
-          "schema endpoint mismatch"
-    in theorem end
+    in
+      prove_abstractly
+        (prove_with_shared_names Library.replay_BBLAST_PROVE) (!atoms) target
+    end
 
-  val prove = word_decider_attempt "bv-th-lemma" (fn target =>
+  fun ring_operation term =
+    wordsSyntax.is_word_add term orelse wordsSyntax.is_word_sub term orelse
+    wordsSyntax.is_word_mul term orelse wordsSyntax.is_word_2comp term
+
+  (* Evaluate a few concrete assignments on the shared graph. Only a theorem
+     of falsity for an instantiated source can stop further ring work. *)
+  fun refutes_ring target =
+    let
+      val admission = SmtWordGraph.new_type_admission ()
+      val (left,right) = boolSyntax.dest_eq target
+      val lhs = SmtReplayImport.free_variables_dag left
+      val rhs = SmtReplayImport.free_variables_dag right
+      val variables = HOLset.listItems (HOLset.union (lhs,rhs))
+      val independent = List.mapPartial (fn (side,other) =>
+        HOLset.find (fn v => not (HOLset.member (other,v))) side)
+        [(lhs,rhs),(rhs,lhs)]
+      fun assign numeral variable =
+        let
+          val ty = Term.type_of variable
+          val width = SmtWordGraph.word_width admission ty
+          val value = wordsSyntax.mk_n2w
+            (numSyntax.mk_numeral (numeral width),
+             wordsSyntax.dest_word_type ty)
+        in Thm.ASSUME (boolSyntax.mk_eq (variable,value)) end
+      fun node tm =
+        if ring_operation tm andalso
+             List.all wordsSyntax.is_word_literal
+               (#2 (boolSyntax.strip_comb tm))
+           orelse boolSyntax.is_eq tm andalso
+             wordsSyntax.is_word_literal (boolSyntax.lhs tm) andalso
+             wordsSyntax.is_word_literal (boolSyntax.rhs tm) then
+          SOME (wordsLib.WORD_EVAL_CONV tm)
+        else NONE
+      fun sample numeral =
+        let
+          val source = boolSyntax.rhs (Thm.concl
+            (Library.checked_definition_rewrite_conv
+               (List.map (fn v => assign (numeral v) v) variables) target))
+        in case SmtReplayCanon.rewrite_shared
+          {whole=Lib.K NONE,node=node} source of
+             NONE => false
+           | SOME theorem =>
+               (Library.check_oracle_tags "SmtWordProve" "ring instance"
+                 theorem;
+                null (Thm.hyp theorem) andalso
+                boolSyntax.Feq (boolSyntax.rhs (Thm.concl theorem)))
+        end
+        handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
+      fun all_ones width = Arbnum.-
+        (Arbnum.pow (Arbnum.two,width),Arbnum.one)
+    in
+      sample (Lib.K (Lib.K Arbnum.zero)) orelse
+      sample (Lib.K (Lib.K Arbnum.one)) orelse
+      List.exists (fn v => sample (fn x => Lib.K
+        (if Term.aconv v x then Arbnum.one else Arbnum.zero)))
+          independent orelse
+      sample (Lib.K all_ones)
+    end
+    handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
+
+  (* Try the outer ring identity over shared operands. Expose successive
+     frontiers only if needed. A shared descendant stays opaque as long
+     as any named ancestor still depends on it. *)
+  fun ring_prove target =
+    let
+      val (left,right) = boolSyntax.dest_eq target
+      val _ = Lib.can fcpLib.index_to_num (wordsSyntax.dim_of left) andalso
+        (ring_operation left orelse ring_operation right) orelse
+        raise ERR "ring_prove" "not a fixed-width word ring equation"
+      fun operands tm = #2 (boolSyntax.strip_comb tm)
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val shared = SmtReplayCanon.new_pointer_table ()
+      val order = ref []
+      fun record tm =
+        if ring_operation tm then
+          if SmtPointerTable.mark seen tm then
+            (List.app record (operands tm); order := tm :: !order)
+          else ignore (SmtPointerTable.mark shared tm)
+        else ()
+      val _ = (record left; record right)
+      fun repeated tm = Option.isSome (SmtPointerTable.lookup shared tm)
+      val depths = SmtReplayCanon.new_pointer_table ()
+      fun depth tm = Option.getOpt (SmtPointerTable.lookup depths tm,0)
+      val max_depth = ref 0
+      fun propagate tm =
+        let
+          val deeper = depth tm + (if repeated tm then 1 else 0)
+          fun update child =
+            if ring_operation child andalso depth child < deeper then
+              SmtPointerTable.insert depths child deeper else ()
+        in
+          max_depth := Int.max (!max_depth,deeper);
+          List.app update (operands tm)
+        end
+      val original_variables = Susp.delay
+        (fn () => SmtReplayImport.free_variables_dag target)
+      val source_work = Susp.delay (fn () =>
+        let
+          val maximum = SmtResource.max_bv_replay_term_nodes
+          val edges = ref 0
+          fun count tm = if Term.is_comb tm then edges := !edges + 2 else ()
+          val nodes = SmtResource.dag_nodes_up_to_with_inspector
+            count maximum target
+        in Int.min (maximum,nodes + !edges) end)
+      (* Count the monomials and their total factor lengths in the
+         distributed form. A product concatenates the factors of each
+         pair, and a single monomial never needs distribution. *)
+      fun affordable work schematic =
+        let
+          val seen = SmtReplayCanon.new_pointer_table ()
+          fun plus (a,b) = Int.min (work+1,a+b)
+          fun times (a,b) = if a > work div b then work+1 else a*b
+          fun cost tm = SmtPointerTable.memo seen tm (fn () =>
+            if ring_operation tm then
+              case operands tm of
+                [left,right] =>
+                  let val (lm,lw) = cost left
+                      val (rm,rw) = cost right
+                  in if wordsSyntax.is_word_mul tm then
+                       (times (lm,rm),plus (times (lm,rw),times (rm,lw)))
+                     else (plus (lm,rm),plus (lw,rw)) end
+              | [operand] => cost operand
+              | _ => (1,work+1)
+            else (1,1))
+          val (left,right) = boolSyntax.dest_eq schematic
+          val (lm,lw) = cost left
+          val (rm,rw) = cost right
+        in plus (plus (lm,rm),plus (lw,rw)) <= work end
+      (* Substituting pure variable products for a common formal monomial
+         multiplies every residual monomial by the same factor. No new ring
+         cancellation is exposed. Word replay can still use finite-width
+         properties of those products. *)
+      fun common_factor atoms parameters residue =
+        let
+          val seen_products = SmtReplayCanon.new_pointer_table ()
+          fun pure tm = SmtPointerTable.memo seen_products tm (fn () =>
+            Term.is_var tm orelse wordsSyntax.is_word_mul tm andalso
+              List.all pure (operands tm))
+          datatype factors = Zero | Mixed
+            | Uniform of (Term.term, Arbnum.num) Redblackmap.dict
+          val empty = Redblackmap.mkDict Term.compare
+          fun add_power (variable,power,table) =
+            Redblackmap.insert (table,variable,Arbnum.+ (power,
+              Option.getOpt (Redblackmap.peek (table,variable),Arbnum.zero)))
+          fun same_power ((variable,power),(other,count)) =
+            Term.aconv variable other andalso
+            Arbnum.compare (power,count) = EQUAL
+          fun sum (Zero,factors) = factors
+            | sum (factors,Zero) = factors
+            | sum (Uniform left,Uniform right) =
+                if ListPair.allEq same_power
+                     (Redblackmap.listItems left,Redblackmap.listItems right)
+                then Uniform left else Mixed
+            | sum _ = Mixed
+          fun product (Zero,_) = Zero
+            | product (_,Zero) = Zero
+            | product (Uniform left,Uniform right) = Uniform
+                (Redblackmap.foldl add_power left right)
+            | product _ = Mixed
+          val seen = SmtReplayCanon.new_pointer_table ()
+          fun fields tm = SmtPointerTable.memo seen tm (fn () =>
+            if Term.is_var tm andalso HOLset.member (parameters,tm) then
+              Uniform (Redblackmap.insert (empty,tm,Arbnum.one))
+            else if ring_operation tm then
+              case operands tm of
+                [left,right] =>
+                  (if wordsSyntax.is_word_mul tm then product else sum)
+                    (fields left,fields right)
+              | [operand] => fields operand
+              | _ => Mixed
+            else if wordsSyntax.is_word_literal tm andalso
+                    Arbnum.compare
+                      (wordsSyntax.dest_word_literal tm,Arbnum.zero) = EQUAL
+            then Zero
+            else if Option.isSome (HOLset.find
+                (fn variable => HOLset.member (parameters,variable))
+                (SmtReplayImport.free_variables_dag tm)) then Mixed
+            else Uniform empty)
+        in
+          List.all pure atoms andalso boolSyntax.is_eq residue andalso
+          (case sum (fields (boolSyntax.lhs residue),
+                     fields (boolSyntax.rhs residue)) of
+             Uniform powers => Redblackmap.numItems powers > 0
+           | _ => false)
+        end
+      exception DeclineFrontier
+      exception ExpensiveView
+      fun prove_view atoms goal =
+        let
+          fun prove schematic =
+            let
+              val _ = affordable (Susp.force source_work) schematic orelse
+                raise ExpensiveView
+              val result = Conv.QCONV wordsLib.WORD_ARITH_CONV schematic
+              val residue = boolSyntax.rhs (Thm.concl result)
+            in
+              if boolSyntax.Teq residue then Drule.EQT_ELIM result
+              else
+                let val parameters = HOLset.difference
+                  (SmtReplayImport.free_variables_dag residue,
+                   Susp.force original_variables)
+                in
+                  if HOLset.isEmpty parameters orelse
+                     common_factor atoms parameters residue then
+                    raise DeclineFrontier
+                  else raise ERR "ring_prove"
+                    "word ring residual is unresolved"
+                end
+            end
+        in prove_abstractly prove atoms goal end
+      fun attempt exposed factored =
+        let
+          val visited = SmtReplayCanon.new_pointer_table ()
+          val atoms = ref []
+          fun opaque tm =
+            if Term.is_var tm orelse wordsSyntax.is_word_literal tm then ()
+            else atoms := tm :: !atoms
+          fun collect tm =
+            if SmtPointerTable.mark visited tm then
+              if ring_operation tm then
+                if repeated tm andalso
+                     (exposed = 0 orelse depth tm >= exposed) then
+                  atoms := tm :: !atoms
+                else if factored andalso wordsSyntax.is_word_mul tm then
+                  List.app opaque (operands tm)
+                else List.app collect (operands tm)
+              else opaque tm
+            else ()
+          val _ = (collect left; collect right)
+        in prove_view (!atoms) target end
+      (* Canonicalize commutation before comparing shared factors. A
+         checked compact equation can then keep equal factors opaque even
+         when their source allocations or product association differ. *)
+      fun common_factors () =
+        let
+          val order = SmtReplayTermBridge.new_term_order_with_binder_order
+            Term.compare ()
+          val add_comm = Conv.REWR_CONV wordsTheory.WORD_ADD_COMM
+          val mul_comm = Conv.REWR_CONV wordsTheory.WORD_MULT_COMM
+          fun node tm =
+            if wordsSyntax.is_word_add tm orelse wordsSyntax.is_word_mul tm
+            then case operands tm of
+                [left,right] =>
+                  if order (left,right) = GREATER then
+                    SOME ((if wordsSyntax.is_word_add tm then add_comm
+                           else mul_comm) tm)
+                  else NONE
+              | _ => NONE
+            else NONE
+          val commute = SmtReplayCanon.new_shared_rewriter
+            SmtSkeletonProve.anchor_left
+            {whole=fn tm => if ring_operation tm then NONE else SOME NONE,
+             node=node}
+          val orientation = Conv.BINOP_CONV (fn tm =>
+            case commute tm of NONE => Thm.REFL tm | SOME theorem => theorem)
+            target
+          val goal = boolSyntax.rhs (Thm.concl orientation)
+          val (left,right) = boolSyntax.dest_eq goal
+          fun abstract () =
+            let
+              val index = SmtResource.new_bounded_term_index_with_types
+                {admit_binder=fn _ => false, intern_type=NONE} Array.maxLen
+              val visited = SmtReplayCanon.new_pointer_table ()
+              val seen = ref (Redblackset.empty Int.compare)
+              val shared = ref (Redblackset.empty Int.compare)
+              fun record tm =
+                if ring_operation tm then
+                  (case index tm of NONE => ()
+                   | SOME id =>
+                       if Redblackset.member (!seen,id) then
+                         shared := Redblackset.add (!shared,id)
+                       else seen := Redblackset.add (!seen,id);
+                   if SmtPointerTable.mark visited tm then
+                     List.app record (operands tm) else ())
+                else ()
+              val _ = (record left; record right)
+              val retained = SmtReplayCanon.new_pointer_table ()
+              val names = ref (Redblackset.empty Int.compare)
+              val atoms = ref []
+              fun select tm =
+                if SmtPointerTable.mark retained tm then
+                  if ring_operation tm then
+                    (case index tm of
+                       SOME id =>
+                         if Redblackset.member (!shared,id) then
+                           if Redblackset.member (!names,id) then ()
+                           else (names := Redblackset.add (!names,id);
+                                 atoms := tm :: !atoms)
+                         else List.app select (operands tm)
+                     | NONE => List.app select (operands tm))
+                  else if Term.is_var tm orelse wordsSyntax.is_word_literal tm
+                    then () else atoms := tm :: !atoms
+                else ()
+              val _ = (select left; select right)
+            in prove_view (!atoms) goal end
+          val theorem = SmtReplayTermBridge.nodewise_equality left right
+            handle Feedback.HOL_ERR _ => abstract ()
+        in Thm.EQ_MP (Thm.SYM orientation) theorem end
+      fun deeper level error =
+        if level > !max_depth orelse SmtResource.is_limit error then
+          raise Feedback.HOL_ERR error
+        else attempt level false
+          handle Feedback.HOL_ERR next => deeper (level+1) next
+      fun first () = attempt 0 false handle ExpensiveView =>
+        (* After a concrete check, retain factors as names so the outer
+           identity can still cancel them without distribution. *)
+        if refutes_ring target then raise DeclineFrontier
+        else
+          let fun factored () = attempt 0 true
+                handle Feedback.HOL_ERR _ => raise DeclineFrontier
+          in common_factors ()
+             handle DeclineFrontier => factored ()
+                  | ExpensiveView => factored ()
+                  | Feedback.HOL_ERR _ => factored ()
+          end
+    in
+      (first () handle Feedback.HOL_ERR error =>
+         if SmtResource.is_limit error orelse SmtPointerTable.size shared = 0
+            orelse refutes_ring target then raise Feedback.HOL_ERR error
+         else (List.app propagate (!order); deeper 1 error))
+      handle DeclineFrontier =>
+        raise ERR "ring_prove" "the shared ring frontier declined"
+           | ExpensiveView =>
+        raise ERR "ring_prove" "the distributed ring view is too large"
+    end
+
+  fun prove target =
     (require_bv_family "bv-th-lemma" target;
      SmtResource.or_else
        (fn () =>
@@ -439,11 +765,10 @@ struct
        (fn () =>
          bv_resource_prove_after_admission "bv-th-lemma"
            (fn t =>
-             let val blast = SmtNonlinearAbstract.prove
-               (word_decider_attempt "bv-th-lemma" bv_th_lemma_prove_raw)
+             let val blast = SmtNonlinearAbstract.prove bv_th_lemma_prove_raw
              in SmtResource.or_else
                   (fn () => blast t) (fn () => normalized_blast blast t)
              end)
-           target)))
+           target))
 
 end

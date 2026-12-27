@@ -606,10 +606,18 @@ struct
          else checked_node_callback admission node_conversion}
     end
 
+  val add_to_bsum = blastTheory.BITWISE_ADD
+  val bsum_conv = Conv.REWR_CONV
+    (Rewrite.REWRITE_RULE [blastTheory.bsum_def] blastTheory.BSUM_def)
+  val carry_zero_conv = Conv.REWR_CONV (Thm.CONJUNCT1 blastTheory.BCARRY_def)
+  val carry_suc_conv = Conv.REWR_CONV (Rewrite.REWRITE_RULE
+    [blastTheory.bcarry_def] (Thm.CONJUNCT2 blastTheory.BCARRY_def))
+  val carry_head = Term.prim_mk_const {Thy="blast", Name="BCARRY"}
+
   (* Graph producers run this worker only on bounded operator templates:
      their INST residues are schema holes, never actual graph operands.
      The independent term-facing FP adapter below retains its old contract. *)
-  fun normalize_template_stopping_using_in stop
+  fun normalize_template_stopping_using_in stop share_ripple
       (context : context) reuse type_admission
       protect_callbacks
       {word_conversion, bit_conversion, node_conversion, callback_failed}
@@ -635,21 +643,22 @@ struct
             local_generation := !(#cache_generation context));
          generation_witness = !(#cache_generation context) andalso
          SmtSkeletonProve.cache_signature_matches signature_witness)
-      (* Keep the admitted construction view for freshness and generation
-         bookkeeping. Reopening its binders in a second walk reconstructs
-         their bodies. An oversized input still runs the original complete
-         metric and diagnostic, but never retains more than an admitted
-         input's worth of extra pointers. *)
-      val input_terms = ref ([] : term list)
-      val saved_input_terms = ref 0
-      fun remember_input term =
-        if !saved_input_terms < SmtResource.max_skeleton_replay_dag_nodes then
-          (input_terms := term :: !input_terms;
-           saved_input_terms := !saved_input_terms + 1)
+      (* Reserve operand names from the entire admitted input, including
+         variables exposed when the bounded walk opens binders. Keep only
+         names that can collide with a schema operand. *)
+      val operand_prefix = "word_graph_operand_"
+      val reserved = ref (HOLset.empty String.compare)
+      fun reserve_operand_name term =
+        if Term.is_var term then
+          let val (name, _) = Term.dest_var term in
+            if String.isPrefix operand_prefix name then
+              reserved := HOLset.add (!reserved, name)
+            else ()
+          end
         else ()
       val input_limit = SmtResource.scaled maximum
       val input_nodes = SmtResource.dag_nodes_up_to_with_inspector
-        remember_input input_limit root
+        reserve_operand_name input_limit root
       val _ = SmtResource.check_effective_limit
         "word-graph-input" input_limit input_nodes
       val bucket_count = 8191
@@ -662,23 +671,11 @@ struct
         SmtPointerTable.new
           {hint = SmtResource.pointer_code, initial = initial_buckets,
            plateau = bucket_count}
-      val reserved = ref (HOLset.empty String.compare)
-      fun seed_source term =
-        if Term.is_var term then
-          reserved := HOLset.add (!reserved, Lib.fst (Term.dest_var term))
-        else ()
-      (* Instantiating a small schema reconnects original operands.  Reserve
-         names from the admitted source graph.  This deliberately includes
-         opened binder variables: schema freshness needs a conservative
-         occupied-name set, not an independent free-variable oracle. Binder
-         opening already has SmtResource's standing bounded-body contract. *)
-      val _ = List.app seed_source (!input_terms)
-      val _ = input_terms := []
       val serial = ref 0
 
       fun fresh ty =
         let
-          val name = "word_graph_operand_" ^ Int.toString (!serial)
+          val name = operand_prefix ^ Int.toString (!serial)
           val _ = serial := !serial + 1
         in
           if HOLset.member (!reserved, name) then fresh ty
@@ -704,29 +701,38 @@ struct
         | ApplicationKey of int * int * int
         | AbstractionKey of int * int * int
 
-      fun node_key_compare (left, right) =
-        let
-          fun fields (ConstantKey (constant, ty)) = [0, constant, ty]
-            | fields (ApplicationKey (operator, operand, ty)) =
-                [1, operator, operand, ty]
-            | fields (AbstractionKey (variable, body, ty)) =
-                [2, variable, body, ty]
-        in int_list_compare (fields left, fields right) end
+      fun node_key_compare (ConstantKey left, ConstantKey right) =
+            pair_compare (Int.compare, Int.compare) (left, right)
+        | node_key_compare (ConstantKey _, _) = LESS
+        | node_key_compare (_, ConstantKey _) = GREATER
+        | node_key_compare (ApplicationKey (f,x,t), ApplicationKey (g,y,u)) =
+            pair_compare (Int.compare, pair_compare (Int.compare, Int.compare))
+              ((f,(x,t)), (g,(y,u)))
+        | node_key_compare (ApplicationKey _, _) = LESS
+        | node_key_compare (_, ApplicationKey _) = GREATER
+        | node_key_compare (AbstractionKey (v,b,t), AbstractionKey (w,c,u)) =
+            pair_compare (Int.compare, pair_compare (Int.compare, Int.compare))
+              ((v,(b,t)), (w,(c,u)))
+
+      fun node_key_hash (ConstantKey fields) =
+            SmtResource.integer_pair_hash fields
+        | node_key_hash (ApplicationKey (operator,operand,ty)) =
+            Word.xorb (SmtResource.integer_pair_hash (operator,operand),
+              Word.* (0w173,Word.fromInt ty))
+        | node_key_hash (AbstractionKey (binder,body,ty)) =
+            Word.xorb (SmtResource.integer_pair_hash (binder,body),
+              Word.* (0w179,Word.fromInt ty))
 
       val next_node_id = ref 0
       val node_pointer_cache : int SmtPointerTable.table =
         new_pointer_table ()
-      val node_keys = ref (Redblackmap.mkDict node_key_compare)
-      val node_representatives = ref (Redblackmap.mkDict Int.compare)
+      val node_keys = SmtResource.new_key_map node_key_compare node_key_hash
       val constant_identities = ref ([] : (term * int) list)
       val next_constant_id = ref 0
 
-      fun new_node_id term =
+      fun new_node_id () =
         let val identity = !next_node_id
-        in
-          next_node_id := identity + 1;
-          identity
-        end
+        in next_node_id := identity + 1; identity end
 
       fun constant_id term =
         case List.find (fn (saved, _) => Term.same_const term saved)
@@ -741,52 +747,31 @@ struct
             end
 
       fun intern_node key term =
-        case Redblackmap.peek (!node_keys, key) of
-          SOME identity => identity
+        case #peek node_keys key of
+          SOME entry => entry
         | NONE =>
-            let val identity = new_node_id term
-            in
-              node_keys := Redblackmap.insert (!node_keys, key, identity);
-              identity
-            end
+            let val entry = (new_node_id (),term)
+            in #insert node_keys (key,entry); entry end
+
+      fun typed_constant_id term tyid =
+        #1 (intern_node (ConstantKey (constant_id term,tyid)) term)
 
       fun node_id term =
-        case SmtPointerTable.lookup node_pointer_cache term of
-          SOME identity => identity
-        | NONE =>
-            let
-              val tyid = #identity (type_info (Term.type_of term))
-              val identity =
-                if Term.is_var term then new_node_id term
-                else if Term.is_const term then
-                  intern_node (ConstantKey (constant_id term, tyid)) term
-                else new_node_id term
-              val _ = SmtPointerTable.insert node_pointer_cache term identity
-            in identity end
+        SmtPointerTable.memo node_pointer_cache term (fn () =>
+          let val tyid = #identity (type_info (Term.type_of term))
+          in
+            if Term.is_const term then typed_constant_id term tyid
+            else new_node_id ()
+          end)
 
       fun canonicalize_key key theorem =
-        let val right = boolSyntax.rhs (Thm.concl theorem)
-        in
-          case Redblackmap.peek (!node_keys, key) of
-            NONE =>
-              let val identity = new_node_id right
-              in
-                node_keys := Redblackmap.insert (!node_keys, key, identity);
-                node_representatives := Redblackmap.insert
-                  (!node_representatives, identity, right);
-                (theorem, identity)
-              end
-          | SOME identity =>
-              (case Redblackmap.peek (!node_representatives, identity) of
-                 NONE => raise ERR "canonicalize_key"
-                   "canonical node has no representative"
-               | SOME representative =>
-                   if Portable.pointer_eq (right, representative) then
-                     (theorem, identity)
-                   else
-                     (SmtSkeletonProve.anchor_right representative theorem,
-                      identity))
-        end
+        let
+          val right = boolSyntax.rhs (Thm.concl theorem)
+          val (identity,representative) = intern_node key right
+          val theorem =
+            if Portable.pointer_eq (right,representative) then theorem
+            else SmtSkeletonProve.anchor_right representative theorem
+        in (theorem,identity) end
 
       fun full_words_operator term =
         if not (Term.is_comb term) then false
@@ -1132,11 +1117,9 @@ struct
           end
         handle Conv.UNCHANGED => (Thm.REFL term, false)
 
-      fun projection_conversion term =
-        let
-          val (word, index) = wordsSyntax.dest_index term
-          val numeric_index = numSyntax.dest_numeral index
-        in
+      val ripple_schemas = ref (Redblackmap.mkDict Term.compare)
+
+      fun projection_conversion term word index numeric_index =
           case bounded_word_width (Term.type_of word) of
             UnknownDimension => (Thm.REFL term, false)
           | TooLarge => SmtResource.node_limit
@@ -1155,21 +1138,38 @@ struct
                         head arguments
                         (fn schematic_word =>
                           wordsSyntax.mk_index (schematic_word, index))
+                      val ripple = share_ripple andalso
+                        wordsSyntax.is_word_add word
+                      fun bit term = Conv.THENC
+                        (simpLib.SIMP_CONV (simpLib.++
+                          (bossLib.std_ss, fcpLib.FCP_ss))
+                          [add_to_bsum, fcpLib.DIMINDEX width],
+                         bsum_conv) term
                       val reduced =
-                        schema_conversion (#bit_schemas context)
-                          bit_conversion schematic
+                        if not ripple then schema_conversion
+                          (#bit_schemas context) bit_conversion schematic
+                        else case Redblackmap.peek
+                          (!ripple_schemas, schematic) of
+                          SOME theorem => theorem
+                        | NONE =>
+                            let val theorem = bit schematic
+                            in
+                              ripple_schemas := Redblackmap.insert
+                                (!ripple_schemas, schematic, theorem);
+                              theorem
+                            end
                       val changed = not (Term.aconv schematic
                         (boolSyntax.rhs (Thm.concl reduced)))
                     in
                       if not changed then (Thm.REFL term, false)
                       else
-                        if projection_closed schematic reduced then
+                        if ripple orelse projection_closed schematic reduced
+                        then
                           instantiate_changed term schematic substitutions
                             reduced
                         else (Thm.REFL term, false)
                     end
                 end
-        end
         handle Conv.UNCHANGED => (Thm.REFL term, false)
 
       val expand_cache : (thm option * int) SmtPointerTable.table =
@@ -1177,117 +1177,208 @@ struct
       val bit_cache = ref
         (Redblackmap.mkDict (pair_compare (Int.compare, Arbnum.compare)))
 
-      fun expand_uncached term =
+      val carry_cache = ref (Redblackmap.mkDict
+        (pair_compare (pair_compare (Int.compare, Int.compare),
+          Arbnum.compare)))
+
+      fun new_expansion_keys () :
+          {peek : int -> (thm option * int) option,
+           insert : int * (thm option * int) -> unit} =
+        SmtResource.new_key_map Int.compare Word.fromInt
+
+      (* Generated Boolean syntax contains many copies of the same operator
+         applications. Key the FP expansion by exact typed child identities.
+         A physical routing miss only recomputes a structural identity.
+         Lexical source stops still need occurrence-local expansion. *)
+      val shared_expansions =
+        if share_ripple andalso not (Option.isSome stop) then
+          SOME (new_pointer_table (), ref (new_expansion_keys ()))
+        else NONE
+
+      fun source_id routing term =
+        if Term.is_comb term then
+          SmtPointerTable.remember routing
+            (fn source =>
+              let
+                val (operator,operand) = Term.dest_comb source
+                val tyid = #identity (type_info (Term.type_of source))
+                val key = ApplicationKey
+                  (source_id routing operator,source_id routing operand,tyid)
+              in #1 (intern_node key source) end) term
+        else if Term.is_const term then
+          typed_constant_id term (#identity (type_info (Term.type_of term)))
+        else node_id term
+
+      fun projection term =
+        if is_word_projection term then
+          let val (word, index) = wordsSyntax.dest_index term in
+            if numSyntax.is_numeral index then
+              SOME (word, index, numSyntax.dest_numeral index)
+            else NONE
+          end
+        else NONE
+
+      (* The streams in an addition carry are the index functions of its two
+         original word operands. Reuse an expanded prefix across projected
+         sums before rebuilding any of its Boolean gates. *)
+      fun carry term =
+        if not share_ripple orelse Term.type_of term <> Type.bool orelse
+           not (Term.is_comb term) orelse
+           not (Term.same_const (Term.rand term) boolSyntax.F)
+        then NONE
+        else
+          case boolSyntax.strip_comb term of
+            (head, [index, left, right, _]) =>
+              if Term.is_const head andalso Term.same_const head carry_head
+                 andalso numSyntax.is_numeral index andalso
+                 Term.is_comb left andalso Term.is_comb right andalso
+                 Term.same_const (Term.rator left) wordsSyntax.fcp_index_tm
+                 andalso
+                 Term.same_const (Term.rator right) wordsSyntax.fcp_index_tm
+              then SOME (node_id (Term.rand left), node_id (Term.rand right),
+                         numSyntax.dest_numeral index)
+              else NONE
+          | _ => NONE
+
+      fun carry_conversion term index =
+        if index = Arbnum.zero then carry_zero_conv term
+        else
+          let
+            val previous = numSyntax.mk_numeral (Arbnum.less1 index)
+            val index_eq = Thm.SYM
+              (numLib.REDUCE_CONV (numSyntax.mk_suc previous))
+            val expose_index = Conv.RATOR_CONV (Conv.RATOR_CONV
+              (Conv.RATOR_CONV (Conv.RAND_CONV (fn _ => index_eq))))
+          in Conv.THENC (expose_index, carry_suc_conv) term end
+
+      fun cached_expansion term cache key compute =
+        case Redblackmap.peek (!cache, key) of
+          SOME (result, identity) =>
+            (Option.map (SmtSkeletonProve.anchor_left term) result, identity)
+        | NONE =>
+            let val result = compute ()
+            in cache := Redblackmap.insert (!cache,key,result);
+               result end
+
+      fun expand_conversion term NONE = expand_children term
+        | expand_conversion _ (SOME conversion) = after_conversion conversion
+
+      and after_conversion conversion =
         let
-          val _ = reusable ()
-          fun ordinary () =
-            case SmtPointerTable.lookup expand_cache term of
-              SOME result => result
-            | NONE =>
+          val (tail,identity) = expand (boolSyntax.rhs (Thm.concl conversion))
+        in (compose (SOME conversion) tail, identity) end
+
+      and expand_children term =
+        if Term.is_comb term andalso not (literal term) then
+          let
+            val (operator, operand) = Term.dest_comb term
+            val (operator_result, operator_id) = expand operator
+            val (operand_result, operand_id) = expand operand
+          in
+            if isSome operator_result orelse isSome operand_result then
+              let
+                val rebuilt = SmtSkeletonProve.anchor_left term
+                  (Thm.MK_COMB
+                    (proof operator operator_result,
+                     proof operand operand_result))
+                val tyid = #identity (type_info (Term.type_of term))
+                val (canonical, identity) = canonicalize_key
+                  (ApplicationKey (operator_id, operand_id, tyid))
+                  rebuilt
+              in (SOME canonical, identity) end
+            else (NONE, node_id term)
+          end
+        else if Term.is_abs term then
+          let
+            val (binder, body) = Term.dest_abs term
+            val (body_result, body_id) = expand body
+          in
+            case body_result of NONE => (NONE, node_id term)
+            | SOME theorem =>
                 let
-                  val initial =
-                    if is_word_projection term andalso
-                            numSyntax.is_numeral
-                              (Lib.snd (wordsSyntax.dest_index term)) then
-                      changed (projection_conversion term)
-                    else if word_relation term then
-                      changed (relation_conversion term) else NONE
-                  val (result, identity) =
-                    case initial of SOME _ =>
-                      let
-                        val (tail, right_id) = expand (right term initial)
-                      in (compose initial tail, right_id) end
-                    | NONE =>
-                    if Term.is_comb term andalso not (literal term) then
-                      let
-                        val (operator, operand) = Term.dest_comb term
-                        val (operator_result, operator_id) = expand operator
-                        val (operand_result, operand_id) = expand operand
-                      in
-                        if isSome operator_result orelse
-                            isSome operand_result then
-                          let
-                            val rebuilt = SmtSkeletonProve.anchor_left term
-                              (Thm.MK_COMB
-                                (proof operator operator_result,
-                                 proof operand operand_result))
-                            val tyid = #identity
-                              (type_info (Term.type_of term))
-                            val (canonical, identity) = canonicalize_key
-                              (ApplicationKey
-                                (operator_id, operand_id, tyid)) rebuilt
-                          in (SOME canonical, identity) end
-                        else (NONE, node_id term)
-                      end
-                    else if Term.is_abs term then
-                      let
-                        val (binder, body) = Term.dest_abs term
-                        val (body_result, body_id) = expand body
-                      in
-                        case body_result of NONE => (NONE, node_id term)
-                        | SOME theorem =>
-                          let
-                            val _ = SmtResource.check_nodes
-                              "word-graph-binder-body"
-                              SmtResource.term_nodes_up_to term_maximum body
-                            val _ = SmtResource.check_nodes
-                              "word-graph-binder-result"
-                              SmtResource.term_nodes_up_to term_maximum
-                              (right body body_result)
-                            val rebuilt = SmtSkeletonProve.anchor_left term
-                              (Thm.ABS binder theorem)
-                            val tyid = #identity
-                              (type_info (Term.type_of term))
-                            val (canonical, identity) = canonicalize_key
-                              (AbstractionKey
-                                (node_id binder, body_id, tyid)) rebuilt
-                          in (SOME canonical, identity) end
-                      end
-                    else (NONE, node_id term)
-                  val _ = SmtPointerTable.insert expand_cache term
-                    (result, identity)
-                in (result, identity) end
-        in
-          if is_word_projection term andalso
-             numSyntax.is_numeral (Lib.snd (wordsSyntax.dest_index term)) then
-            let
-              val (word, index) = wordsSyntax.dest_index term
-              val word_id = node_id word
-              val numeric_index = numSyntax.dest_numeral index
-            in
-              case Redblackmap.peek (!bit_cache, (word_id, numeric_index)) of
-                SOME (result, identity) =>
+                  val _ = SmtResource.check_nodes "word-graph-binder-body"
+                    SmtResource.term_nodes_up_to term_maximum body
+                  val _ = SmtResource.check_nodes
+                    "word-graph-binder-result"
+                    SmtResource.term_nodes_up_to term_maximum
+                    (right body body_result)
+                  val rebuilt = SmtSkeletonProve.anchor_left term
+                    (Thm.ABS binder theorem)
+                  val tyid = #identity (type_info (Term.type_of term))
+                  val (canonical, identity) = canonicalize_key
+                    (AbstractionKey (node_id binder, body_id, tyid))
+                    rebuilt
+                in (SOME canonical, identity) end
+          end
+        else (NONE, node_id term)
+
+      and expand_relation term =
+        expand_conversion term (if word_relation term then
+          changed (relation_conversion term) else NONE)
+
+      and expand_general term compute =
+        case shared_expansions of
+          SOME (routing,proofs) =>
+            let val key = source_id routing term in
+              case #peek (!proofs) key of
+                SOME (result,identity) =>
                   (Option.map (SmtSkeletonProve.anchor_left term) result,
                    identity)
               | NONE =>
-                  let
-                    val result = ordinary ()
-                    val _ = bit_cache := Redblackmap.insert
-                      (!bit_cache, (word_id, numeric_index), result)
-                  in result end
+                  let val result = compute ()
+                  in #insert (!proofs) (key,result); result end
             end
-          else ordinary ()
-        end
+        | NONE => expand_physical term compute
+
+      and expand_physical term compute =
+        case SmtPointerTable.probe expand_cache term of
+          SmtPointerTable.Bound result => result
+        | SmtPointerTable.Unbound place =>
+            let
+              val result =
+                case if reuse andalso reusable () then
+                    context_lookup context (#expanded context) term
+                  else NONE of
+                  SOME (theorem, _) =>
+                    (SOME theorem,
+                     node_id (boolSyntax.rhs (Thm.concl theorem)))
+                | NONE =>
+                    let
+                      val result as (equality, _) = compute ()
+                      val _ = save_result (#expanded context) term equality
+                    in result end
+              val _ = SmtPointerTable.settle expand_cache place term result
+            in result end
+
+      and expand_projection term (word,index,numeric_index) =
+        cached_expansion term bit_cache (node_id word,numeric_index)
+          (fn () => expand_conversion term (changed
+            (projection_conversion term word index numeric_index)))
 
       and expand term =
         if stopped term then (NONE, node_id term)
-        else let val _ = reusable () in
-        case SmtPointerTable.lookup expand_cache term of
-          SOME result => result
-        | NONE =>
-            (case (if reuse andalso reusable () then
-                     context_lookup context (#expanded context) term
-                   else NONE) of
-               SOME (theorem, _) =>
-                 let val result = (SOME theorem,
-                   node_id (boolSyntax.rhs (Thm.concl theorem)))
-                 in SmtPointerTable.insert expand_cache term result; result end
-             | NONE =>
-                 let
-                   val result as (equality, _) = expand_uncached term
-                   val _ = save_result (#expanded context) term equality
-                 in result end)
-        end
+        else
+          let val _ = reusable () in
+            if share_ripple then
+              (* Generated bit and carry occurrences need only the operand
+                 identities and index. Do not retain duplicate physical
+                 applications in the general expansion table. *)
+              case projection term of
+                SOME parts => expand_projection term parts
+              | NONE =>
+                  (case carry term of
+                     SOME (left,right,index) =>
+                       cached_expansion term carry_cache ((left,right),index)
+                         (fn () => after_conversion
+                           (carry_conversion term index))
+                   | NONE => expand_general term
+                       (fn () => expand_relation term))
+            else
+              expand_general term (fn () =>
+                case projection term of
+                  SOME parts => expand_projection term parts
+                | NONE => expand_relation term)
+          end
 
       val _ = reset_local := (fn () =>
         (normalize_index := SmtResource.new_bounded_term_index maximum;
@@ -1295,8 +1386,14 @@ struct
          SmtPointerTable.clear reflexive;
          SmtPointerTable.clear normalize_physical;
          SmtPointerTable.clear expand_cache;
+         Option.app (fn (routing,proofs) =>
+           (SmtPointerTable.clear routing; proofs := new_expansion_keys ()))
+           shared_expansions;
+         ripple_schemas := Redblackmap.mkDict Term.compare;
          bit_cache := Redblackmap.mkDict
-           (pair_compare (Int.compare, Arbnum.compare))))
+           (pair_compare (Int.compare, Arbnum.compare));
+         carry_cache := Redblackmap.mkDict (pair_compare
+           (pair_compare (Int.compare, Int.compare), Arbnum.compare))))
 
       val normalized = normalize_source root
       val normalized_right = right root normalized
@@ -1312,18 +1409,21 @@ struct
 
   (* Existing consumers have no lexical stops and retain their cache and
      callback policy verbatim. *)
-  val normalize_template_using_in = normalize_template_stopping_using_in NONE
+  val normalize_template_using_in =
+    normalize_template_stopping_using_in NONE false
 
   structure G = SmtReplayGraph
+
+  fun graph_import_limit detail =
+    Feedback.top_structure_of detail = "SmtReplayGraph" andalso
+    Feedback.top_function_of detail = "import" andalso
+    Feedback.message_of detail = "application import DAG budget exhausted"
 
   fun import_scaled steer graph scope term =
     let val limit = SmtResource.scaled maximum in
       G.import graph scope limit term
       handle error as Feedback.HOL_ERR detail =>
-        (if Feedback.top_structure_of detail = "SmtReplayGraph" andalso
-            Feedback.top_function_of detail = "import" andalso
-            Feedback.message_of detail =
-              "application import DAG budget exhausted" then
+        (if graph_import_limit detail then
            (if SOME limit = Int.maxInt then ()
             else SmtResource.step_breached ();
             if steer then SmtResource.budget_breached () else ())
@@ -1858,6 +1958,7 @@ struct
                   direct_projection Name arguments
               | _ => false
             end
+      val blast = Library.contain_sat blastLib.BIT_BLAST_CONV
       fun project term =
         let
           val theorem = Conv.THENC (projection_simp,
@@ -1875,8 +1976,7 @@ struct
           else theorem
         end
     in
-      if direct then Conv.ORELSEC (project, blastLib.BIT_BLAST_CONV) term
-      else blastLib.BIT_BLAST_CONV term
+      (if direct then Conv.ORELSEC (project, blast) else blast) term
     end
 
   (* Inside with_shared_schemas, checked operator schemas proved by the
@@ -1948,7 +2048,7 @@ struct
      Preserve its existing local-binder and projection-first contract;
      graph word consumers retain the discovery recipe instead. *)
   fun normalize_with_stops stop node_conversion root =
-    normalize_template_stopping_using_in stop
+    normalize_template_stopping_using_in stop true
       (schema_sharing_context (new_context ())) false (new_type_admission ())
       false {callback_failed = ref false,
        word_conversion = builtin_word_conversion,
@@ -2133,7 +2233,7 @@ struct
      operands, their definitions and any realized Hyp never enter a matcher,
      simplifier or SAT-template substitution. Close SAT and word proofs
      together, THEN realize the original statement once. *)
-  fun prove_discovered_with_freeze freeze retained_retry refute
+  fun prove_discovered_with_freeze freeze retained_retry refute on_model
       (context : context) graph scope plan =
     let
       fun phase name action = Profile.profile_with_exn_name
@@ -2175,8 +2275,8 @@ struct
             | _ => boolSyntax.list_mk_conj equations
           val obligation = if null equations then P.name block result else
             boolSyntax.mk_imp (antecedent,P.name block result)
-          val law = phase "sat" (SmtSkeletonProve.propositional_prove_in
-            (#sat_context context)) obligation
+          val law = phase "sat" (SmtSkeletonProve.propositional_prove_using
+            on_model (#sat_context context)) obligation
         in phase "assemble-sat" (fn () =>
           if null equations then P.checked block law else
             P.compose block
@@ -2195,10 +2295,13 @@ struct
           (* Gate equations determine the output for every leaf valuation.
              The normalization recipe uses closed equalities, so an exact
              model of this output also falsifies the source. *)
-          fun on_model _ =
-            if refute andalso exact_boolean_frontier graph gate result then
-              raise CheckedRefutation else ()
-          fun replay () = SmtCircuitSat.prove_cnf_on_model on_model (cnf,output)
+          fun counterexample witness =
+            if refute andalso Option.isSome witness andalso
+               exact_boolean_frontier graph gate result then
+              raise CheckedRefutation
+            else on_model witness
+          fun replay () =
+            SmtCircuitSat.prove_cnf_on_model counterexample (cnf,output)
           val prove =
             if cache then
               let val measure = SmtSkeletonProve.term_measure target
@@ -2224,19 +2327,21 @@ struct
           | _ => raise Fail "word graph SAT transport") [conversion,proof]) ()
     in phase "realize" (P.realize block source) proof end
 
-  fun prove_discovered_using_in retained_retry refute context graph scope plan =
+  fun prove_discovered_using_in retained_retry refute on_model
+      context graph scope plan =
     if retained_retry then
       SmtResource.steering_rung_keep_error (fn () =>
         prove_discovered_with_freeze P.freeze_with_steering_conversions
-          retained_retry refute context graph scope plan)
+          retained_retry refute on_model context graph scope plan)
     else
       prove_discovered_with_freeze P.freeze_with_conversions
-        retained_retry refute context graph scope plan
+        retained_retry refute on_model context graph scope plan
 
-  fun prove_discovered_in context graph scope plan =
-    prove_discovered_using_in false false context graph scope plan
+  val prove_discovered_in =
+    prove_discovered_using_in false false Library.sat_counterexample
 
-  val prove_refutable_discovered_in = prove_discovered_using_in false true
+  val prove_refutable_discovered_in =
+    prove_discovered_using_in false true Library.sat_counterexample
 
   fun prove_graph_using_in import prove_discovered (context : context)
       node_conversion target =
@@ -2339,9 +2444,10 @@ struct
                      prover, which builds each circuit once, proves the
                      schema.  A refuted schema says nothing about the
                      target. *)
+                  fun on_model _ = raise NoRootSchema
                   fun by_graph () =
                     prove_graph_using_in (import_scaled false)
-                      prove_discovered_in context
+                      (prove_discovered_using_in false false on_model) context
                       node_conversion template
                   fun by_projection () =
                     let
@@ -2356,8 +2462,8 @@ struct
                              reflexive_node else reflexive} template
                         handle Conv.UNCHANGED => Thm.REFL template
                       val residue = boolSyntax.rhs (Thm.concl normalized)
-                      val law = SmtSkeletonProve.propositional_prove_in
-                        (#sat_context context) residue
+                      val law = SmtSkeletonProve.propositional_prove_using
+                        on_model (#sat_context context) residue
                     in Thm.EQ_MP (Thm.SYM normalized) law end
                   val theorem =
                     if SmtResource.contains copies_circuits template then
@@ -2387,9 +2493,7 @@ struct
           (SmtSkeletonProve.exact_conclusion target o Drule.EQT_ELIM)
           (C.realize_typed_root_schema graph
             SmtResource.max_bv_replay_term_nodes plan) end
-        handle HolSatLib.SAT_cex _ => NONE
-             | HolSatLib.SAT_satisfiable _ => NONE
-             | NoRootSchema => NONE
+        handle NoRootSchema => NONE
     in case root_schema () of SOME theorem => theorem
       | NONE =>
           prove_graph_using_in (import_scaled false) prove_discovered
@@ -2397,45 +2501,64 @@ struct
     end
 
 
+  fun prove_retained_shared context shared =
+    prove_graph_using_in
+      (fn graph => fn scope => G.import graph scope Array.maxLen)
+      (prove_discovered_using_in true false Library.sat_counterexample)
+      (proof_context context) unchanged_node shared
+
   fun prove_retained_in context target =
     let
       val share_thm = SmtReplayCanon.share_conv target
       val shared = boolSyntax.rhs (Thm.concl share_thm)
-      val proof = prove_graph_using_in
-        (fn graph => fn scope => G.import graph scope Array.maxLen)
-        (prove_discovered_using_in true false)
-        (proof_context context) unchanged_node shared
-    in Thm.EQ_MP (Thm.SYM share_thm) proof end
+    in
+      Thm.EQ_MP (Thm.SYM share_thm) (prove_retained_shared context shared)
+    end
 
   (* Normalize a shared finite-word circuit once, retaining shared operator
      projection proofs, then replay a checked SAT certificate for its Boolean
-     graph.  No theory atom is assumed true by the propositional stage. *)
-  fun prove_using_context prove_discovered (context : context) target =
+     graph. Only ordinary input-size refusals select retained replay. *)
+  fun prove_using_context retry prove_discovered (context : context) target =
     let
       val _ = #refresh_caches context ()
-      val source_maximum = SmtResource.max_bv_replay_term_nodes
-      val _ = SmtResource.check_nodes "word-circuit-source"
-        SmtResource.dag_nodes_up_to source_maximum target
+      fun exceeds limit term = SOME limit <> Int.maxInt andalso
+        SmtResource.dag_nodes_up_to limit term > limit
+      val source_maximum = SmtResource.scaled
+        SmtResource.max_bv_replay_term_nodes
+      val large_source = exceeds source_maximum target
+      val _ = if retry orelse not large_source then ()
+        else SmtResource.node_limit "word-circuit-source" source_maximum
       val share_thm = SmtReplayCanon.share_conv target
       val shared = boolSyntax.rhs (Thm.concl share_thm)
-      val maximum = SmtResource.max_skeleton_replay_dag_nodes
-      val _ = SmtResource.check_nodes "word-circuit-replay"
-        SmtResource.dag_nodes_up_to maximum shared
-      (* Reflexivity belongs to this decision procedure, not to the word
-         conversion's representation contract.  Check it both before word
-         expansion and on reflexive equalities introduced by that expansion. *)
-      fun full_circuit () =
-        prove_using_in prove_discovered context unchanged_node shared
+      fun ordinary () =
+        let
+          val maximum = SmtResource.scaled
+            SmtResource.max_skeleton_replay_dag_nodes
+          (* Check reflexivity here and after expanding words into Boolean
+             gates. The retained retry answers only an input-size refusal. *)
+          fun full_circuit () =
+            prove_using_in prove_discovered context unchanged_node shared
+            handle error as Feedback.HOL_ERR detail =>
+              if retry andalso graph_import_limit detail then
+                prove_retained_shared context shared
+              else raise error
+        in
+          if exceeds maximum shared then
+            if retry then prove_retained_shared context shared
+            else SmtResource.node_limit "word-circuit-replay" maximum
+          else
+            (SmtSkeletonProve.congruence_prove_in (#sat_context context) shared
+             handle Feedback.HOL_ERR _ => full_circuit ())
+        end
       val result =
-        SmtSkeletonProve.congruence_prove_in (#sat_context context) shared
-        handle Feedback.HOL_ERR _ => full_circuit ()
-             | HolSatLib.SAT_cex _ => full_circuit ()
-             | HolSatLib.SAT_satisfiable _ => full_circuit ()
+        if large_source then prove_retained_shared context shared
+        else ordinary ()
     in
       Thm.EQ_MP (Thm.SYM share_thm) result
     end
 
-  val prove_in = prove_using_context prove_discovered_in
+  val prove_in = prove_using_context false prove_discovered_in
+  val prove_with_retained_in = prove_using_context true prove_discovered_in
 
   (* Match a small binder skeleton against the original abstraction. Scoped
      matching supplies capture-free operands directly from that source.
@@ -2546,8 +2669,11 @@ struct
   fun prove target =
     prove_in (schema_sharing_context (new_context ())) target
 
+  fun prove_with_retained target =
+    prove_with_retained_in (schema_sharing_context (new_context ())) target
+
   fun prove_outcome target =
-    Proved (prove_using_context prove_refutable_discovered_in
+    Proved (prove_using_context false prove_refutable_discovered_in
       (schema_sharing_context (new_context ())) target)
     handle CheckedRefutation => Refuted
 

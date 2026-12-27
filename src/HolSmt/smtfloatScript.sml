@@ -1026,6 +1026,19 @@ Definition smtfp_is_nan_def:
   smtfp_is_nan (x : ('t,'w) smtfp) = float_is_nan (smtfp_rep x)
 End
 
+Theorem smtfp_is_nan_unique:
+  smtfp_is_nan (x : ('t,'w) smtfp) <=> x = smtfp_nan
+Proof
+  EQ_TAC
+  >- (strip_tac >>
+      `smtfp_rep x = (float_canon_qnan : ('t,'w) float)` by
+        metis_tac [smtfp_rep_canonical, smtfp_canonical_def,
+          smtfp_is_nan_def] >>
+      `x = SmtFp (smtfp_rep x)` by simp [] >>
+      asm_rewrite_tac [] >> simp [smtfp_nan_def, canon_def])
+  >- simp [smtfp_is_nan_def, smtfp_nan_def, canon_def, smtfp_canonical_def]
+QED
+
 Definition smtfp_is_signalling_def:
   smtfp_is_signalling (x : ('t,'w) smtfp) =
     float_is_signalling (smtfp_rep x)
@@ -4411,6 +4424,68 @@ Theorem smtfp_max_idem:
   smtfp_max x x = x
 Proof
   simp [smtfp_max_def, float_max_def]
+QED
+
+Theorem float_compare_lt_gt[local]:
+  (float_compare x y = LT) <=> (float_compare y x = GT)
+Proof
+  metis_tac [cj 2 float_comparison_duals,
+             binary_ieeeTheory.float_less_than_def,
+             binary_ieeeTheory.float_greater_than_def]
+QED
+
+Theorem smtfp_lt_comparisons:
+  smtfp_lt x y ==>
+  ~smtfp_is_nan x /\ ~smtfp_is_nan y /\
+  ~(smtfp_is_zero x /\ smtfp_is_zero y) /\
+  smtfp_gt y x /\ smtfp_le x y /\ smtfp_ge y x /\
+  ~smtfp_lt y x /\ ~smtfp_gt x y /\
+  ~smtfp_le y x /\ ~smtfp_ge x y /\
+  ~smtfp_eq x y /\ ~smtfp_eq y x
+Proof
+  rewrite_tac [smtfp_lt_def, smtfp_gt_def, smtfp_le_def, smtfp_ge_def,
+               smtfp_eq_def, smtfp_is_nan_def, smtfp_is_zero_def,
+               binary_ieeeTheory.float_less_than_def,
+               binary_ieeeTheory.float_greater_than_def,
+               binary_ieeeTheory.float_less_equal_def,
+               binary_ieeeTheory.float_greater_equal_def,
+               binary_ieeeTheory.float_equal_def] >>
+  strip_tac >>
+  imp_res_tac (iffLR float_compare_lt_gt) >>
+  fs [] >>
+  CCONTR_TAC >>
+  gvs [binary_ieeeTheory.float_compare_def,
+       binary_ieeeTheory.float_is_nan_def,
+       binary_ieeeTheory.float_is_zero_float_value_EQ0] >>
+  Cases_on `float_value (smtfp_rep x)` >>
+  Cases_on `float_value (smtfp_rep y)` >> gvs []
+QED
+
+Theorem smtfp_lt_extrema:
+  smtfp_lt x y ==>
+  smtfp_min x y = x /\ smtfp_min y x = x /\
+  smtfp_max x y = y /\ smtfp_max y x = y
+Proof
+  strip_tac >>
+  imp_res_tac smtfp_lt_comparisons >>
+  fs [smtfp_min_def, smtfp_max_def, smtfp_lt_def, smtfp_gt_def,
+      smtfp_is_nan_def, smtfp_is_zero_def, float_min_def, float_max_def,
+      binary_ieeeTheory.float_less_than_def,
+      binary_ieeeTheory.float_greater_than_def] >> metis_tac []
+QED
+
+Theorem smtfp_min_max_nan_values:
+  smtfp_min smtfp_nan x = (x : ('t,'w) smtfp) /\
+  smtfp_min x smtfp_nan = x /\
+  smtfp_max smtfp_nan x = x /\
+  smtfp_max x smtfp_nan = x
+Proof
+  `smtfp_is_nan (smtfp_nan : ('t,'w) smtfp)` by simp [smtfp_is_nan_unique] >>
+  Cases_on `smtfp_is_nan (x : ('t,'w) smtfp)`
+  >- fs [smtfp_is_nan_unique, smtfp_min_idem, smtfp_max_idem] >>
+  conj_tac >- metis_tac [smtfp_min_max_nan_left] >>
+  conj_tac >- metis_tac [smtfp_min_max_nan_right] >>
+  metis_tac [smtfp_min_max_nan_left, smtfp_min_max_nan_right]
 QED
 
 (* -------------------------------------------------------------------------
@@ -11711,6 +11786,41 @@ Proof
         binary_ieeeTheory.float_round_with_flags_def,
         binary_ieeeTheory.float_round_def,
         smt_float_round_def, smt_round_def]
+QED
+
+Theorem smtfp_zero_is_finite:
+  smtfp_is_zero x ==> smtfp_is_finite x
+Proof
+  simp [smtfp_is_zero_def, smtfp_is_finite_def,
+        binary_ieeeTheory.float_is_zero_float_is_finite]
+QED
+
+Theorem smtfp_zero_predicates:
+  smtfp_is_zero (smtfp_pzero : ('t,'w) smtfp) /\
+  smtfp_is_zero (smtfp_nzero : ('t,'w) smtfp)
+Proof
+  simp [smtfp_is_zero_def, smtfp_pzero_def, smtfp_nzero_def,
+        canon_def, smtfp_canonical_def, binary_ieeeTheory.float_is_nan_def]
+QED
+
+Theorem smtfp_mul_zero_finite:
+  !mode. smtfp_is_zero x /\ smtfp_is_finite y ==>
+    smtfp_is_zero (smtfp_mul mode x y) /\
+    smtfp_is_zero (smtfp_mul mode y x)
+Proof
+  gen_tac >> strip_tac >>
+  `float_is_finite (smtfp_rep x)` by
+    metis_tac [smtfp_zero_is_finite, smtfp_is_finite_def] >>
+  `float_to_real (smtfp_rep x) = 0` by
+    fs [smtfp_is_zero_def, binary_ieeeTheory.float_is_zero_to_real] >>
+  `smtfp_is_zero (smtfp_mul mode x y)` by
+    (fs [smtfp_mul_def, smtfp_is_zero_def, smtfp_is_finite_def,
+         binary_ieeeTheory.float_is_finite_Exponent,
+         smt_float_mul_finite_round, smt_float_round_zero] >>
+     Cases_on `(smtfp_rep x).Sign = (smtfp_rep y).Sign` >>
+     fs [canon_def, smtfp_canonical_def,
+         binary_ieeeTheory.float_is_nan_def]) >>
+  metis_tac [smtfp_mul_comm]
 QED
 
 Theorem smt_float_mul_one_finite_nonzero[local]:

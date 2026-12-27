@@ -291,17 +291,6 @@ struct
     reading theories t = SmtArithProve.Unread andalso
     not (TypeBase.is_constructor (#1 (boolSyntax.strip_comb t)))
 
-  fun propositional t =
-    let
-      fun counterexample () =
-        raise ERR "propositional"
-          "the propositional abstraction has a counterexample"
-    in
-      SmtSkeletonProve.propositional_prove t
-      handle HolSatLib.SAT_cex _ => counterexample ()
-           | HolSatLib.SAT_satisfiable _ => counterexample ()
-    end
-
   (* [leaf] proves the arithmetic atoms of the skeleton. *)
   fun skeleton leaf t =
     #theorem (SmtSkeletonDispatch.prove
@@ -310,7 +299,8 @@ struct
   fun ladder leaf evaluate theories t =
     SmtResource.budget_ladder
       (profile "propositional"
-         (SmtResource.budget_rung (fn () => propositional t)))
+         (SmtResource.budget_rung (fn () =>
+           SmtSkeletonProve.propositional_prove t)))
       (profile "skeleton" (SmtResource.budget_rung (fn () => skeleton leaf t))
        :: List.concat (List.map (theory_rungs evaluate t) theories))
 
@@ -385,7 +375,8 @@ struct
      evaluation reads a canonical form and evaluates closed subterms itself,
      so it is not repeated if evaluation is all that the two forms differ
      in.  The ladder raises the error of its last rung. *)
-  fun after_normalisation (string_search, string_retry) theories deferred
+  fun after_normalisation (string_search, string_retry)
+                          theories deferred
                           target =
     let
       val evaluate =
@@ -494,7 +485,8 @@ struct
        | NONE =>
            ladder SmtArithProve.prove true first target
            handle Feedback.HOL_ERR _ =>
-             after_normalisation (search, retry) first deferred target)
+             after_normalisation (search, retry)
+               first deferred target)
       handle Feedback.HOL_ERR failure =>
         raise ERR "prove"
           ("no method proved the step; theories: " ^

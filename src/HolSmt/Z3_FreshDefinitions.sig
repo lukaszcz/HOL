@@ -4,10 +4,12 @@ signature Z3_FreshDefinitions =
 sig
 
   (* One rewrite conclusion of a proof that states what fresh variables of
-     the proof stand for.  [definitions] are the equations "name = value",
-     with [value] a part of [source]; together with the definitions of the
-     variables that [source] mentions they imply [equation]. *)
+     the proof stand for. [definitions] assign the packed word of an FP
+     source or the listed bits of a word. Replay proves [equation] under
+     those definitions before installing them. *)
+  datatype kind = ListedBits | PackedFloat
   type link = {
+    kind : kind,
     source : Term.term,
     definitions : Term.term list,
     equation : Term.term
@@ -21,6 +23,18 @@ sig
   val prepare : Z3_Proof.proof -> proof_data
   val rewrites : proof_data -> rewrite list
   val stated : proof_data -> link list
+  (* The connected component of FP rewrites over projected proof words.
+     Each entry carries the projected word names used to rank the search. *)
+  val related_packs : proof_data -> Term.term HOLset.set ->
+    Term.term HOLset.set -> (Term.term * Term.term HOLset.set) list
+
+  val packed_candidates : {declared : Term.term HOLset.set,
+    flexible : Term.term HOLset.set, linked : Term.term HOLset.set} ->
+    Term.term -> Term.term list seq.seq
+  val packed_carriers : {declared : Term.term HOLset.set,
+    flexible : Term.term HOLset.set} -> Term.term * Term.term HOLset.set ->
+    Term.term list
+  val is_packed_sign_definition : Term.term -> bool
   val named : proof_data -> Term.term list Termtab.table * Term.term list
   val boolean_aliases : proof_data -> Term.term Termtab.table
   val numbered : Term.term -> bool
@@ -35,8 +49,9 @@ sig
      undefined Booleans. [viable] may prune a prefix after one more block. *)
   val proposals :
     {data : proof_data,
-     defined : Term.term HOLset.set,
+     definitions : Term.term HOLset.set,
      assertions : Term.term list,
+     packed : Term.term list,
      targets : (Term.term * Term.term list) list} ->
     {claims : {target : Term.term, names : Term.term list,
                owners : int Redblackset.set} list,

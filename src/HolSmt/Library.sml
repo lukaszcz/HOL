@@ -116,22 +116,41 @@ struct
     Conv.THENC (replay_word_normalize_conv,
                 WordCancelLiteral.WORD_SIMP_CONV)
 
-  (* blastLib's BBLAST_CONV, BBLAST_PROVE and BBLAST_TAC, but normalizing
-     with WordCancelLiteral.WORD_SIMP_CONV; same theorems. *)
-  val replay_BBLAST_CONV =
-    blastLib.BBLAST_CONV_WITH_PROFILES WordCancelLiteral.WORD_SIMP_CONV Lib.I
-  val replay_BBLAST_PROVE =
-    blastLib.BBLAST_PROVE_WITH_CONVERSION replay_BBLAST_CONV
-  val replay_BBLAST_TAC = Tactic.CONV_TAC replay_BBLAST_CONV
+  datatype 'a sat_outcome =
+      Sat_proved of 'a
+    | Sat_counterexample of Thm.thm option
 
-  fun replay_bblast_prove target =
-    let
-      val normalization = replay_word_normalize_conv target
-      val theorem = replay_BBLAST_PROVE
-        (boolSyntax.rhs (Thm.concl normalization))
-    in
-      Thm.EQ_MP (Thm.SYM normalization) theorem
-    end
+  fun sat_counterexample _ =
+    raise Feedback.mk_HOL_ERR "Library" "contain_sat" "counterexample found"
+
+  local
+    fun handle_sat on_counterexample f x =
+      f x handle HolSatLib.SAT_cex theorem => on_counterexample (SOME theorem)
+               | HolSatLib.SAT_satisfiable _ => on_counterexample NONE
+  in
+    fun contain_sat f x = handle_sat sat_counterexample f x
+    fun capture_sat f x = handle_sat Sat_counterexample (Sat_proved o f) x
+  end
+
+  (* Replay bit-blasting uses the word cancellation simpset. *)
+  local
+    val convert =
+      blastLib.BBLAST_CONV_WITH_PROFILES WordCancelLiteral.WORD_SIMP_CONV Lib.I
+    val prove = blastLib.BBLAST_PROVE_WITH_CONVERSION convert
+
+    fun prove_normalized target =
+      let
+        val normalization = replay_word_normalize_conv target
+        val theorem = prove (boolSyntax.rhs (Thm.concl normalization))
+      in Thm.EQ_MP (Thm.SYM normalization) theorem end
+  in
+    val replay_BBLAST_CONV = contain_sat convert
+    val replay_BBLAST_PROVE = contain_sat prove
+    val replay_BBLAST_TAC = Tactic.CONV_TAC replay_BBLAST_CONV
+    val replay_bblast_prove = contain_sat prove_normalized
+    val replay_BBLAST_PROVE_outcome = capture_sat prove
+    val replay_bblast_prove_outcome = capture_sat prove_normalized
+  end
 
   (* Permanent coverage-ablation switch.  Replay fast paths consult this
      single predicate; complete rule procedures remain enabled. *)
@@ -149,7 +168,9 @@ struct
 
   (* A redundant route must never receive a larger resource envelope than
      the complete checked-replay rung behind it.  Use that rung's existing
-     tree-node and step-time measures rather than a width/corpus threshold.
+     size and step-time limits rather than a width or problem-specific
+     threshold. Tree consumers count occurrences; DAG consumers count
+     distinct nodes.
      Refusal is deliberately an ordinary HOL_ERR: the enclosing ladder must
      continue to its complete procedure.  Both measures steer the rung
      (SmtResource.budget_breached): its [Unbudgeted] run, where the
@@ -159,7 +180,7 @@ struct
   local
     fun disabled component =
       fastpath_refusal component "disabled by HOL4_HOLSMT_NO_FASTPATH=1"
-    fun bounded steering component target fastpath input =
+    fun bounded measure steering component target fastpath input =
       if no_fastpath () then disabled component
       else
       let
@@ -172,7 +193,7 @@ struct
         val () =
           if SOME limit = Int.maxInt then ()
           else
-            let val observed = SmtResource.term_nodes_up_to limit target in
+            let val observed = measure limit target in
               if observed <= limit then ()
               else (past ();
                     fastpath_refusal component
@@ -190,16 +211,23 @@ struct
       in SmtResource.run_clock
            (fn work => SmtThreadClock.apply_within_budget budget work input)
            expired fastpath end
+    fun require_using measure component target fastpath input =
+      case SmtResource.current_budget () of
+        SmtResource.Budgeted => bounded measure true component target
+          fastpath input
+      | SmtResource.Unbudgeted =>
+          if no_fastpath () then disabled component else fastpath input
   in
   fun require_fastpath component target fastpath input =
-    case SmtResource.current_budget () of
-      SmtResource.Budgeted => bounded true component target fastpath input
-    | SmtResource.Unbudgeted =>
-        if no_fastpath () then disabled component else fastpath input
+    require_using SmtResource.term_nodes_up_to component target fastpath input
+
+  fun require_dag_fastpath component target fastpath input =
+    require_using SmtResource.dag_nodes_up_to component target fastpath input
 
   (* Optional fast paths keep independent size and time limits. *)
   fun optional_fastpath component target fastpath input =
-    SOME (bounded false component target fastpath input)
+    SOME (bounded SmtResource.term_nodes_up_to false component target
+      fastpath input)
     handle Feedback.HOL_ERR holerr =>
       if is_fastpath_refusal holerr then NONE
       else raise Feedback.HOL_ERR holerr
@@ -2467,6 +2495,8 @@ struct
            SOME {Thy = "HolSmt", Name, ...} =>
              List.exists (Lib.equal Name)
                ["smt_ediv_total", "smt_emod_total", "smt_rdiv"]
+         | SOME {Thy = "integer", Name, ...} =>
+             Name = "ediv" orelse Name = "emod"
          | _ => false)
       fun is_symbolic_power_application head arguments =
         List.exists (Term.same_const head)

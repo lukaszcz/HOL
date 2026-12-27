@@ -938,6 +938,11 @@ local
        them are kept. *)
     (* iff/implies use the shared proof constructor packet. *)
     (* fpa2bv uses Z3's n-ary extension of otherwise binary BV operators. *)
+    (* A proof rewrite can leave a concatenation with a single word. *)
+    ("concat", SmtLib_Theories.K_zero_one (fn term =>
+      if wordsSyntax.is_word_type (Term.type_of term) then term
+      else SmtLib_Theories.decline "<z3_builtin_dict.concat>"
+        "expected a bit-vector argument")),
     ("concat", SmtLib_Theories.K_zero_list
       (z3_leftassoc "concat" wordsSyntax.mk_word_concat)),
     ("bvadd", SmtLib_Theories.K_zero_list
@@ -1370,121 +1375,6 @@ local
        (require_proof term; proofterm_of_term_for accepts_bind term)
   end
 
-
-  (***************************************************************************)
-  (* discovering FloatingPoint bit-decomposition rewrites                    *)
-  (***************************************************************************)
-
-  fun is_k_skolem version tm =
-    Term.is_var tm andalso
-    let
-      val name = Lib.fst (Term.dest_var tm)
-      val {prefix, ...} = fp_skolem_naming version
-      val n = String.size name
-      val prefix_size = String.size prefix
-      fun digits i =
-        i >= n orelse
-        (Char.isDigit (String.sub (name, i)) andalso digits (i + 1))
-    in
-      n > prefix_size andalso String.isPrefix prefix name andalso
-      digits prefix_size
-    end
-
-  fun dest_smtfp_bits tm =
-  let
-    val (head, args) = boolSyntax.strip_comb tm
-    val {Thy, Name, ...} = Term.dest_thy_const head
-  in
-    if Thy = "smtfloat" andalso Name = "smtfp_bits" then
-      case args of
-        [sign, exponent, significand] => (sign, exponent, significand)
-      | _ => raise ERR "dest_smtfp_bits" "three fields expected"
-    else
-      raise ERR "dest_smtfp_bits" "smtfp_bits expected"
-  end
-
-  fun bit_decomposition_of_rewrite mentions_fp version vars equation =
-    let
-      fun decomposition_shape () =
-        let
-          val (fp_var, fields) = boolSyntax.dest_eq equation
-        in
-          if not (mentions_fp (Term.type_of fp_var)) then NONE
-          else
-            let
-              val (sign, exponent, significand) = dest_smtfp_bits fields
-              fun extract_source field =
-                let val (_, _, source, _) = wordsSyntax.dest_word_extract field
-                in source end
-              val bv_var = extract_source sign
-              val high = extract_source exponent
-              val low = extract_source significand
-            in
-              if Term.aconv bv_var high andalso Term.aconv bv_var low then
-                SOME (fp_var, bv_var)
-              else NONE
-            end
-        end
-    in
-      case Lib.total decomposition_shape () of
-        SOME (SOME (fp_var, bv_var)) =>
-          let
-            (* This registry lookup deliberately sits outside the shape
-               probe: once a private fpa2bv decomposition is recognized, a
-               new Z3 anchor must declare its naming contract explicitly. *)
-            val _ = is_k_skolem version bv_var orelse
-              raise ERR "bit_decomposition_of_rewrite"
-                ("fpa2bv skolem does not match the naming contract for " ^
-                 "Z3 anchor " ^ version)
-            val _ = HOLset.member (vars, bv_var) orelse
-              raise ERR "bit_decomposition_of_rewrite"
-                "undeclared k! skolem"
-          in
-            SOME {fp_var = fp_var, bv_var = bv_var, equation = equation}
-          end
-      | _ => NONE
-    end
-
-  fun discover_bit_decompositions proof =
-  let
-    val vars = proof_vars proof
-    val version = proof_version proof
-    val mentions_fp = SmtFpProve.new_type_mentions_fp ()
-    val equations = ref (Redblackmap.mkDict Term.compare)
-    fun add_decomposition (decomposition : bit_decomposition) decompositions =
-      let
-        val {bv_var, equation, ...} = decomposition
-        val seen = Option.getOpt (Redblackmap.peek (!equations, bv_var), [])
-      in
-        if List.exists (fn saved => Term.aconv saved equation) seen then
-          decompositions
-        else
-          (equations := Redblackmap.insert
-             (!equations, bv_var, equation :: seen);
-           decomposition :: decompositions)
-      end
-    fun collect (pt, decompositions) =
-      (case pt of
-        PROOF_BIND (_, body) => collect (body, decompositions)
-      | _ =>
-      let
-        val decompositions =
-          case pt of
-            REWRITE equation =>
-              (case bit_decomposition_of_rewrite
-                  mentions_fp version vars equation of
-                 SOME decomposition =>
-                   add_decomposition decomposition decompositions
-               | NONE => decompositions)
-          | _ => decompositions
-      in
-        List.foldl collect decompositions (proofterm_premises pt)
-      end)
-    val decompositions = Redblackmap.foldl
-      (fn (_, pt, found) => collect (pt, found)) [] (proof_steps proof)
-  in
-    update_proof_bit_decompositions proof (List.rev decompositions)
-  end
 
   val extend_proof = append_proof_step
 
@@ -1932,7 +1822,7 @@ local
     val session = {graph = graph, decode = decode, parse_term = parse_term}
     val _ = parse_proof session get_token (tydict, tmdict)
     val _ = finish ()
-    val proof = discover_bit_decompositions (!graph)
+    val proof = !graph
     val _ = if Library.trace () > 0 then
         (WARNING "parse_stream" ("ignoring token '" ^ get_token () ^
           "' (and perhaps others) after proof")
