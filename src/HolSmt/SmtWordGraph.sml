@@ -643,21 +643,22 @@ struct
             local_generation := !(#cache_generation context));
          generation_witness = !(#cache_generation context) andalso
          SmtSkeletonProve.cache_signature_matches signature_witness)
-      (* Keep the admitted construction view for freshness and generation
-         bookkeeping. Reopening its binders in a second walk reconstructs
-         their bodies. An oversized input still runs the original complete
-         metric and diagnostic, but never retains more than an admitted
-         input's worth of extra pointers. *)
-      val input_terms = ref ([] : term list)
-      val saved_input_terms = ref 0
-      fun remember_input term =
-        if !saved_input_terms < SmtResource.max_skeleton_replay_dag_nodes then
-          (input_terms := term :: !input_terms;
-           saved_input_terms := !saved_input_terms + 1)
+      (* Reserve operand names from the entire admitted input, including
+         variables exposed when the bounded walk opens binders. Keep only
+         names that can collide with a schema operand. *)
+      val operand_prefix = "word_graph_operand_"
+      val reserved = ref (HOLset.empty String.compare)
+      fun reserve_operand_name term =
+        if Term.is_var term then
+          let val (name, _) = Term.dest_var term in
+            if String.isPrefix operand_prefix name then
+              reserved := HOLset.add (!reserved, name)
+            else ()
+          end
         else ()
       val input_limit = SmtResource.scaled maximum
       val input_nodes = SmtResource.dag_nodes_up_to_with_inspector
-        remember_input input_limit root
+        reserve_operand_name input_limit root
       val _ = SmtResource.check_effective_limit
         "word-graph-input" input_limit input_nodes
       val bucket_count = 8191
@@ -670,23 +671,11 @@ struct
         SmtPointerTable.new
           {hint = SmtResource.pointer_code, initial = initial_buckets,
            plateau = bucket_count}
-      val reserved = ref (HOLset.empty String.compare)
-      fun seed_source term =
-        if Term.is_var term then
-          reserved := HOLset.add (!reserved, Lib.fst (Term.dest_var term))
-        else ()
-      (* Instantiating a small schema reconnects original operands.  Reserve
-         names from the admitted source graph.  This deliberately includes
-         opened binder variables: schema freshness needs a conservative
-         occupied-name set, not an independent free-variable oracle. Binder
-         opening already has SmtResource's standing bounded-body contract. *)
-      val _ = List.app seed_source (!input_terms)
-      val _ = input_terms := []
       val serial = ref 0
 
       fun fresh ty =
         let
-          val name = "word_graph_operand_" ^ Int.toString (!serial)
+          val name = operand_prefix ^ Int.toString (!serial)
           val _ = serial := !serial + 1
         in
           if HOLset.member (!reserved, name) then fresh ty
