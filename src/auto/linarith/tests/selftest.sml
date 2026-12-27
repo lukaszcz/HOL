@@ -5274,6 +5274,42 @@ val _ =
          solver_proves solver (given @ facts) goal
        end)
 
+val _ =
+  check
+    ("a missed split does not hide a bound proved in another conjunct",
+     fn () =>
+       let
+         fun extra v count = boolSyntax.list_mk_conj
+           (List.tabulate (count, fn i =>
+              let val k = numSyntax.term_of_int (i + 2)
+              in ``^v <> ^k`` end))
+         val n = #neq_limit linarithLib.default_config
+         val xs = extra ``x:num`` n
+         val ys = extra ``y:num`` (n + 1)
+         val ss = simpLib.++ (boolSimps.bool_ss, linarithLib.LINARITH_ss)
+         val _ = linarithLib.clear_linarith_caches ()
+       in
+         valid_closes (simpLib.SIMP_TAC ss [])
+           ([], ``((x:num) <= 20 ==> x <> 20 ==> x < 20) /\
+                  (^ys ==> ~(y + 1 < y)) /\
+                  (x <= 20 ==> x <> 20 ==> ^xs ==> x < 20)``)
+       end)
+
+val _ =
+  check
+    ("an exact successor equation supersedes a conditional proof",
+     fn () =>
+       let
+         val _ = linarithLib.clear_linarith_caches ()
+         val premise = ``(x:num) <> 2``
+         val exact = Thm.SPEC ``x:num`` arithmeticTheory.ADD1
+         fun close facts assumptions =
+           valid_closes (simpLib.SIMP_TAC
+             (simpLib.++ (simpLib.empty_ss, linarithLib.LINARITH_ss_with
+               (Thm.ASSUME premise :: facts))) [])
+             (assumptions, Thm.concl exact)
+       in close [] [premise] andalso close [exact] [] end)
+
 local
   val given = map Thm.ASSUME [``(x:num) <= 1``, ``(x:num) <> 1``]
   fun exclusions v = List.tabulate (#neq_limit linarithLib.default_config,
@@ -5290,6 +5326,16 @@ val _ =
     ("withdrawing exclusions makes a previously unavailable split possible",
      fn () => (linarithLib.clear_linarith_caches ();
                ignore (bound link many); bound link [hd many]))
+
+val _ =
+  check
+    ("withdrawing repeated existentials reduces the exclusions to split",
+     fn () =>
+       let
+         val _ = linarithLib.clear_linarith_caches ()
+         val premise = Thm.ASSUME ``?a:num. (x:num) <> a``
+         val _ = bound [] (map (fn _ => premise) many)
+       in bound [] [premise] end)
 
 val _ =
   check
