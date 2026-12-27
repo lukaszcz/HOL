@@ -3397,19 +3397,24 @@ fun unsafe_rung derive order cs (input as (node, pos)) =
                     let
                       val unifying =
                         seq.cons first (guesses_last_after metas deferred rest)
-                      (* Matching projections can supply a concrete pair
-                         yet choose the wrong other component for a sibling.
-                         Keep the alternatives that let the sibling choose. *)
-                      fun chooses_pair meta =
+                      (* A unification that writes out a pair introduces
+                         unknowns beyond the step's own. It may now match
+                         where the written terms did not, committing a
+                         sibling to any of its bindings, not necessarily
+                         to the pair itself. A pair matched as written
+                         introduces nothing and keeps the ordinary cut. *)
+                      fun split_pair () =
+                        clasetMeta.term_meta_count (direct_store first) >
+                        clasetMeta.term_meta_count (clasetGoal.store node) +
+                        length (#terms (direct_created first))
+                      fun chooses meta =
                         binds first meta andalso
-                        pairSyntax.is_pair
-                          (clasetMeta.walk (direct_store first) meta) andalso
                         clasetGoal.occurs_elsewhere node pos meta
                     in
                       case pass_over of
                           NONE =>
                             if clasetGoal.goal_count node > 1 andalso
-                               List.exists chooses_pair metas
+                               split_pair () andalso List.exists chooses metas
                             then lazy_append unifying unsafe_steps
                             else unifying
                         | SOME pass_over =>

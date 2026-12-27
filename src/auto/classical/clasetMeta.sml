@@ -667,8 +667,9 @@ fun collect_metas store variables =
   Redblackmap.listItems' (List.foldl (insert_meta store)
     (Redblackmap.mkDict string_compare) variables)
 
-fun has_term_metas (store : store) =
-  Redblackmap.numItems (#metas store) <> 0
+fun term_meta_count (store : store) = Redblackmap.numItems (#metas store)
+
+fun has_term_metas store = term_meta_count store <> 0
 
 fun metas_of_normalized store tm =
   if has_term_metas store then collect_metas store (free_vars tm) else []

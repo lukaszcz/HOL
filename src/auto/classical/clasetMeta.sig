@@ -27,6 +27,8 @@ sig
   val norm_beta : store -> term -> term
   val norm : store -> term -> term
   val norm_type : store -> hol_type -> hol_type
+  (* All term metavariables introduced, including those now bound. *)
+  val term_meta_count : store -> int
   val has_term_metas : store -> bool
   val occurs_unbound : store -> term -> bool
   val metas_of : store -> term -> meta list

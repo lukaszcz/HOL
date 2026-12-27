@@ -10391,6 +10391,23 @@ val _ =
         [classicalLib.BEST_TAC, classicalLib.ASTAR_TAC])
   end
 
+val _ =
+  let
+    val graph = new_definition ("pair_index_def",
+      ``pair_index (x:num) (p:num # num) (n:num) = (FST p = x)``)
+    val rule = Tactical.prove
+      (``!p n. pair_index (FST p) p n``, Rewrite.REWRITE_TAC [graph])
+    val q = ``f 0n:num # num``
+    val distractor = ``pair_index (FST ^q) (FST ^q, 0) 0``
+    val goal = ([``Q 1n:bool``, distractor],
+                ``?p n. pair_index (FST p) p n /\ Q n``)
+  in
+    test ("matching projections can also choose a shared index",
+      fn () => List.all (fn tactic =>
+        closes_in_time (tactic [clasetLib.Intro rule]) goal)
+        [classicalLib.BEST_TAC, classicalLib.ASTAR_TAC])
+  end
+
 (* The assumption at the projection determines the whole pair. Leaving
    that conjunct until after the walk lets the wrong base case win. *)
 val _ =
