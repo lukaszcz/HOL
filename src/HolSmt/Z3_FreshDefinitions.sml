@@ -318,22 +318,31 @@ struct
 
       (* Each candidate waits only for the introduced names in its RHS.
          Reaching one name can make any of its dependent candidates ready. *)
-      fun register (equation, (waiting, ready)) =
+      fun register equation (waiting, ready) =
         let
           val deps = HOLset.intersection (defined,
             SmtReplayImport.free_variables_dag (boolSyntax.rhs equation))
-        in
-          if HOLset.isEmpty deps then (waiting, equation :: ready)
-          else
-            let val candidate = (equation, ref (HOLset.numItems deps)) in
-              (HOLset.foldl (fn (dep, table) =>
-                Termtab.cons_list (dep, candidate) table) waiting deps, ready)
+          val pending =
+            if HOLset.isEmpty deps then (waiting, equation :: ready)
+            else
+              let
+                val candidate = (equation, ref (HOLset.numItems deps))
+                fun wait (dep, table) =
+                  Termtab.cons_list (dep, candidate) table
+              in (HOLset.foldl wait waiting deps, ready) end
+        in (deps, pending) end
+      fun add (Directed equation, (pending, candidates)) =
+            let val (deps, pending) = register equation pending in
+              (pending, Termtab.cons_list (boolSyntax.lhs equation, deps)
+                candidates)
             end
-        end
-      fun add (Directed equation, pending) = register (equation, pending)
-        | add (Reversible (equation, reverse), pending) =
-            register (reverse, register (equation, pending))
-      val (waiting, ready) = List.foldl add (Termtab.empty, []) in_order
+        | add (Reversible (equation, reverse), (pending, candidates)) =
+            let
+              val (_, pending) = register equation pending
+              val (_, pending) = register reverse pending
+            in (pending, candidates) end
+      val ((waiting, ready), candidates) =
+        List.foldl add ((Termtab.empty, []), Termtab.empty) in_order
       val reached = ref Term.empty_tmset
       val selected = ref []
       fun reach name ready =
@@ -354,22 +363,38 @@ struct
             end
       val () = drain (List.rev ready)
 
-      (* A component with only reversible links can keep one free endpoint.
-         Scan each remaining component once, in printed order. *)
+      (* Only root a residual component when no directed candidate can
+         anchor it from outside. The same dependency sets used to register
+         waiters tell whether each candidate needs one of these members. *)
       val inspected = ref Term.empty_tmset
-      fun component [] pure = pure
-        | component (name :: rest) pure =
-            if HOLset.member (!inspected, name) then component rest pure
+      fun component [] members order = (members, List.rev order)
+        | component (name :: rest) members order =
+            if HOLset.member (!inspected, name) then
+              component rest members order
             else
               (inspected := HOLset.add (!inspected, name);
                component (List.revAppend (Termtab.lookup_list aliases name,
                                           rest))
-                 (pure andalso not (HOLset.member (directed, name))))
+                 (HOLset.add (members, name)) (name :: order))
+      fun free name = not (HOLset.member (directed, name))
       fun seed name =
-        if HOLset.member (!reached, name) then ()
-        else if HOLset.member (!inspected, name) then ()
-        else if component [name] true then drain (reach name [])
-        else ()
+        if HOLset.member (!reached, name) orelse
+           HOLset.member (!inspected, name) then ()
+        else
+          let
+            val (members, order) = component [name] Term.empty_tmset []
+            fun internal deps =
+              Option.isSome (HOLset.find
+                (fn dep => HOLset.member (members, dep)) deps)
+            fun waits_within name =
+              List.all internal (Termtab.lookup_list candidates name)
+          in
+            case List.find free order of
+              SOME root =>
+                if List.all waits_within order then drain (reach root [])
+                else ()
+            | NONE => ()
+          end
       val () = List.app seed (List.rev endpoints)
       val () = if HOLset.isSubset (directed, !reached) then ()
         else raise Feedback.mk_HOL_ERR "Z3_FreshDefinitions"
