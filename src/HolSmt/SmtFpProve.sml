@@ -1221,7 +1221,8 @@ struct
             fun at_maximum inputs source () =
               let val selected = HOLset.addList (Term.empty_tmset,inputs) in
                 evaluate_side (assumptions (fn variable => fn value =>
-                  if HOLset.member (selected,variable) then literal true variable
+                  if HOLset.member (selected,variable)
+                  then literal true variable
                   else value)) source
               end
             fun simultaneous (_ :: _ :: _) = true
