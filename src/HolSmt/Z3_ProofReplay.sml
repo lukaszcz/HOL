@@ -5563,9 +5563,9 @@ local
                      then () else evicted := true
         in Array.update (recent, index, SOME term);
            Array.update (cursors, slot, (next+1) mod ways) end
-      (* Promote a hit to the newest slot. A miss replaces the oldest
-         entry only after the subtree is known to be closed. *)
-      fun known term slot =
+      (* A walk can promote a hit to the newest slot. A miss replaces
+         the oldest entry only after the subtree is known to be closed. *)
+      fun known promote term slot =
         let
           val base = slot * ways
           val newest = (Array.sub (cursors, slot) + ways-1) mod ways
@@ -5576,7 +5576,7 @@ local
                   NONE => false
                 | found as SOME saved =>
                     if Portable.pointer_eq (term, saved) then
-                      (if index = newest then () else
+                      (if not promote orelse index = newest then () else
                          (Array.update (recent, base+index, latest);
                           Array.update (recent, base+newest, found)); true)
                     else seek (count-1)
@@ -5590,10 +5590,10 @@ local
           case !target of
             SOME saved =>
               if Portable.pointer_eq (term, saved) then
-                (if known term slot then () else remember term slot;
+                (if known true term slot then () else remember term slot;
                  target := NONE; new_visits_left := 0; NONE)
-              else if known term slot then NONE else SOME slot
-          | NONE => if known term slot then NONE else SOME slot
+              else if known true term slot then NONE else SOME slot
+          | NONE => if known true term slot then NONE else SOME slot
         end
       val (companion, pending) = new_walk (Visit (root, 0, Done))
         (fn () => NONE) (fn () => ()) recent_lookup remember
@@ -5626,23 +5626,28 @@ local
           fun same ((left, depth), (right, other_depth)) =
             (spend (); depth = other_depth andalso
                        Portable.pointer_eq (left, right))
-          (* Let the bounded walk lead until the depth memo saves a
-             batch of work. A completed entry records whether its scan
-             spent at least that much of the speculative allowance. *)
-          val found_sharing = ref false
+          (* Account for a depth-cache hit when the bounded cache
+             lacks that closed subtree. Keep credit for at most one
+             saved scan and spend it on subsequent miss batches. *)
+          val credit = ref 0
           val miss_stride = 16
           fun advance_miss 0 = ()
             | advance_miss n = (companion (); advance_miss (n-1))
           fun lookup term depth =
             case SmtPointerTable.probe_with same table (term, depth) of
-              SmtPointerTable.Bound saves_work =>
-                (if saves_work then found_sharing := true else (); NONE)
+              SmtPointerTable.Bound cached_work =>
+                (if cached_work > !credit andalso
+                    not (known false term (bucket term))
+                 then credit := cached_work else (); NONE)
             | SmtPointerTable.Unbound place =>
-                (if !found_sharing then () else advance_miss miss_stride;
-                 SOME (place, depth, !remaining))
+                let val paid = Int.min (miss_stride, !credit)
+                in credit := !credit - paid;
+                   advance_miss (miss_stride-paid);
+                   SOME (place, depth, !remaining)
+                end
           fun save term (place, depth, start) =
             SmtPointerTable.settle table place (term, depth)
-              (not (!found_sharing) andalso start - !remaining >= miss_stride)
+              (start - !remaining)
           fun visit () = (companion (); spend ())
           val (step, _) = new_walk Done (unchecked ()) visit lookup save
         in run step end
@@ -5664,7 +5669,7 @@ local
           fun exact_hit node term =
             if Term.is_comb (Term.rator term) andalso
                not (HOLset.member (!offered, node)) andalso
-               not (known term (bucket term)) then
+               not (known true term (bucket term)) then
               (offered := HOLset.add (!offered, node);
                target := SOME term; new_visits_left := group)
             else ()
