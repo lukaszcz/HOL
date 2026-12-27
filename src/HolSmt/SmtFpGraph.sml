@@ -638,11 +638,13 @@ struct
         Term.is_const head andalso
         (TypeBase.is_constructor head orelse
          Term.same_const head smtfp_constructor)
-      fun value tm = SmtPointerTable.memo values tm (fn () =>
+      fun literal tm =
         Term.is_const tm orelse numSyntax.is_numeral tm orelse
         wordsSyntax.is_word_literal tm orelse
         binary_ieeeSyntax.is_ground_real tm orelse
-        smtfloatLib.is_ground_float tm orelse
+        smtfloatLib.is_ground_float tm
+      fun value tm = SmtPointerTable.memo values tm (fn () =>
+        literal tm orelse
         (case boolSyntax.strip_comb tm of
            (head, args as _ :: _) =>
              constructor head andalso List.all value args
@@ -726,6 +728,14 @@ struct
                   Redblackmap.insert (!partial, key, evaluator)
               in evaluator end
         end
+      fun applies_parameter substitutions term =
+        case strip_comb term of
+          (operator, _ :: _) =>
+            Term.is_var operator andalso
+            List.exists (fn {redex, residue} =>
+              Library.same_term operator redex) substitutions
+        | _ => false
+
       fun dispatch evaluator visit tm head arguments =
         let
           val opaque = SmtReplayCanon.new_pointer_table ()
@@ -750,24 +760,176 @@ struct
                 else compact argument
               end
           val input = Term.list_mk_comb (head, List.map prepare arguments)
-          fun applies_operand term =
-            case strip_comb term of
-              (operator, _ :: _) =>
-                Term.is_var operator andalso
-                List.exists (fn {redex, ...} =>
-                  Library.same_term operator redex) (!substitutions)
-            | _ => false
           fun finish theorem =
             let val result = SmtReplayCanon.right_side theorem
             in
               (* A constructor with unresolved fields or a returned function
                  can still be consumed. Leave stalled expansions opaque. *)
               if available result orelse
-                 SmtResource.exists_dag applies_operand result then
+                 SmtResource.exists_dag
+                   (applies_parameter (!substitutions)) result then
                 restore visit tm (!substitutions) theorem
               else NONE
             end
         in Option.join (Option.map finish (evaluate evaluator input)) end
+
+      fun floating_head term =
+        case head_name term of
+          SOME ("smtfloat", _) => true
+        | SOME ("binary_ieee", _) => true
+        | _ => false
+
+      val guarded_binders = SmtReplayCanon.new_pointer_table ()
+      fun guarded_binder binder =
+        SmtPointerTable.memo guarded_binders binder (fn () =>
+          let
+            val _ = SmtResource.check_nodes "term_children"
+              (fn limit => fn term => Option.getOpt
+                (SmtReplayImport.bounded_raw_size limit term, limit + 1))
+              SmtResource.max_bv_replay_term_nodes binder
+            val seen = SmtReplayCanon.new_pointer_table ()
+            (* Inspect the count-only view for floating-point calls.
+               Any placeholder replaces the whole abstraction. *)
+            fun guard term =
+              if Term.is_comb term then
+                floating_head term orelse not (SmtPointerTable.mark seen term)
+                orelse let val (operator, argument) = Term.dest_comb term
+                       in guard operator orelse guard argument end
+              else if Term.is_abs term then
+                guard (SmtReplayImport.count_body term)
+              else Term.is_const term andalso
+                   floating_head term andalso
+                   Lib.can Type.dom_rng (Term.type_of term)
+          in guard (SmtReplayImport.count_body binder) end)
+
+      (* Expose the full constructor spine to stock CBV. Unfolding a shared
+         residual or calling a floating-point primitive on one is left to
+         the shared visitor. *)
+      val stock_trials = SmtReplayCanon.new_pointer_table ()
+      fun stock_argument visit term =
+        SmtPointerTable.memo stock_trials term (fn () =>
+          let
+            val seen = SmtReplayCanon.new_pointer_table ()
+            val shared = SmtReplayCanon.new_pointer_table ()
+            fun count tm =
+              if Term.is_comb tm then
+                if SmtPointerTable.mark seen tm then
+                  let val (operator, argument) = Term.dest_comb tm
+                  in count operator; count argument end
+                else ignore (SmtPointerTable.mark shared tm)
+              else ()
+            val _ = count term
+            val opaque = SmtReplayCanon.new_pointer_table ()
+            val substitutions = ref []
+            fun mask tm = SmtPointerTable.memo opaque tm (fn () =>
+              let val variable = Term.genvar (Term.type_of tm)
+              in
+                substitutions :=
+                  {redex = variable, residue = tm} :: !substitutions;
+                variable
+              end)
+            fun sketch tm =
+              if Term.is_abs tm then
+                if guarded_binder tm then mask tm else tm
+              else if Term.is_const tm then
+                if floating_head tm andalso
+                   Lib.can Type.dom_rng (Term.type_of tm) then mask tm else tm
+              else if not (Term.is_comb tm) orelse literal tm then tm
+              else if Option.isSome (SmtPointerTable.lookup shared tm) orelse
+                      floating_head tm andalso not (value tm) then mask tm
+              else
+                let
+                  val (operator, argument) = Term.dest_comb tm
+                  val left = sketch operator
+                  val right = sketch argument
+                in
+                  if Portable.pointer_eq (operator, left) andalso
+                     Portable.pointer_eq (argument, right) then tm
+                  else Term.mk_comb (left, right)
+                end
+            val input = sketch term
+            fun finish theorem =
+              let val result = SmtReplayCanon.right_side theorem in
+                if value result then SOME (Thm.INST (!substitutions) theorem)
+                else if SmtResource.exists_dag
+                    (applies_parameter (!substitutions)) result then
+                  Option.join (Option.map
+                    (Option.filter (value o SmtReplayCanon.right_side))
+                    (restore visit term (!substitutions) theorem))
+                else NONE
+              end
+          in (Option.join (Option.map finish (evaluate compute input)),
+              not (null (!substitutions)))
+          end)
+
+      fun reduce_arguments reduce head arguments =
+        let val equations = List.map reduce arguments in
+          if List.exists Option.isSome equations then
+            SOME (rebuild head (ListPair.mapEq
+              (fn (argument, eq) => Option.getOpt (eq, Thm.REFL argument))
+              (arguments, equations)))
+          else NONE
+        end
+
+      val arguments_evaluated = SmtReplayCanon.new_pointer_table ()
+      fun ground_argument visit term =
+        SmtPointerTable.memo arguments_evaluated term (fn () =>
+          if value term orelse open_real term then NONE
+          else
+            case stock_argument visit term of
+              (SOME theorem, _) => SOME theorem
+            | (NONE, false) => NONE
+            | (NONE, true) =>
+                let val (head, arguments) = strip_comb term in
+                  (* A masked value may be needed. Try its proper operands
+                     independently, sharing the cache across occurrences. *)
+                  case reduce_arguments (ground_argument visit)
+                         head arguments of
+                    NONE => NONE
+                  | SOME exposed =>
+                      let
+                        val result = SmtReplayCanon.right_side exposed
+                        val (_, operands) = strip_comb result
+                        val evaluated =
+                          if floating_head result andalso
+                             List.all value operands
+                          then evaluate compute result
+                          else #1 (stock_argument visit result)
+                      in
+                        Option.map (Thm.TRANS exposed)
+                          (Option.join (Option.map
+                            (Option.filter (value o SmtReplayCanon.right_side))
+                            evaluated))
+                      end
+                end)
+
+      fun real_application reduce head arguments =
+        Option.map (fn prepared =>
+          let
+            val result = SmtReplayCanon.right_side prepared
+            val (_, operands) = strip_comb result
+          in
+            if List.all value operands then
+              Option.getOpt (Option.map (Thm.TRANS prepared)
+                (evaluate compute result), prepared)
+            else prepared
+          end) (reduce_arguments reduce head arguments)
+
+      fun real_boundary visit tm =
+        if full_named "smtfloat" "smtfp_from_real" 2 tm andalso
+           not (active tm) andalso not (open_real tm) then
+          let val (head, arguments) = strip_comb tm in
+            if List.all value arguments then NONE
+            else
+              case real_application (fn argument =>
+                  if value argument then NONE
+                  else #1 (stock_argument visit argument)) head arguments of
+                SOME theorem =>
+                  if value (SmtReplayCanon.right_side theorem)
+                  then SOME (SOME theorem) else NONE
+              | NONE => NONE
+          end
+        else NONE
 
       fun under_arguments 0 conv = conv
         | under_arguments count conv =
@@ -808,14 +970,17 @@ struct
           else if value tm then NONE
           else if Term.is_const head andalso List.all value arguments then
             evaluate compute tm
+          else if full_named "smtfloat" "smtfp_from_real" 2 tm then
+            if open_real tm then NONE
+            else real_application (ground_argument visit) head arguments
           else if Term.is_const head andalso not (constructor head) then
             (case outer_evaluator head of
                NONE => NONE
              | SOME evaluator => dispatch evaluator visit tm head arguments)
           else NONE
         end
-      val visit = SmtReplayCanon.new_shared_ground_rewriter
-        SmtReplayTermBridge.exact_left node
+      val visit = SmtReplayCanon.new_shared_ground_rewriter_with_outer
+        SmtReplayTermBridge.exact_left real_boundary node
       fun reduce term = Option.getOpt (visit term, Thm.REFL term)
     in (reduce, value) end
 

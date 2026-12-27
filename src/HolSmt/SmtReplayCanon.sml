@@ -456,7 +456,7 @@ struct
     in finish (eval tm) end
 
   (* Ground evaluation visits only the selected branch of a conditional. *)
-  fun new_shared_ground_rewriter finish node =
+  fun new_shared_ground_rewriter_with_outer finish outer node =
     let
       val (choose_true, choose_false) =
         Drule.CONJ_PAIR (Drule.SPEC_ALL boolTheory.COND_CLAUSES)
@@ -482,8 +482,11 @@ struct
              else if Term.aconv value boolSyntax.F then select choose_false
              else rewritten)
           end
-        else NONE
+        else outer visit tm
     in shared_rewriter_using finish {whole = whole, node = node} end
+
+  fun new_shared_ground_rewriter finish node =
+    new_shared_ground_rewriter_with_outer finish (Lib.K (Lib.K NONE)) node
 
   fun shared_ground_reduce root =
     let
