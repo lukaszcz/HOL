@@ -1102,6 +1102,46 @@ struct
           NONE => boolean_orientation order current | some => some
     in compact_conversion true false propose term end
 
+  (* Primary orientation only swaps the operands of equality, conjunction,
+     and disjunction. An unequal fingerprint rules out that orientation.
+     Leave abstractions opaque, since even their alpha-equivalent bodies
+     need not have the same names. Matching fingerprints prove nothing. *)
+  fun new_primary_fingerprint () =
+    let
+      val memo = SmtPointerTable.memo_deepening
+        {hint = SmtReplayImport.pointer_code, same = Portable.pointer_eq,
+         depth = SmtResource.pointer_depth, initial = 31, plateau = 4093}
+      (* Constants loaded from disk can share an epoch. Assign a code
+         to each full identity, shared by every endpoint of this scan. *)
+      val constants = ref (Redblackmap.mkDict KernelSig.id_compare)
+      fun constant term =
+        let val id = #Name (Term.dest_thy_constid term) in
+          case Redblackmap.peek (!constants, id) of
+            SOME code => code
+          | NONE =>
+              let
+                val code = Word.fromInt (Redblackmap.numItems (!constants) + 5)
+                val () = constants := Redblackmap.insert (!constants, id, code)
+              in code end
+        end
+      fun mix (left, right) = Word.+ (Word.* (left, 0w37), right)
+      fun stamp term =
+        if Term.is_comb term then memo term (fn () => application term)
+        else if Term.is_const term then constant term
+        else if Term.is_abs term then 0w3 else 0w1
+      and application term =
+        let val (operator, operand) = Term.dest_comb term in
+          if boolSyntax.is_eq term orelse boolSyntax.is_conj term orelse
+             boolSyntax.is_disj term then
+            let
+              val (head, left) = Term.dest_comb operator
+              val (a, b) = (stamp left, stamp operand)
+              val arguments = if Word.< (a, b) then mix (a, b) else mix (b, a)
+            in mix (stamp head, arguments) end
+          else mix (stamp operator, stamp operand)
+        end
+    in stamp end
+
   (* Z3 may express the same arithmetic rewrite through a dual relation,
      a negated conditional guard, or commuted addition.  These rules are
      deliberately separate from the primary canonicalizer: their broader

@@ -241,20 +241,19 @@ in
 
   val rewrite_side_thms =
     let
-      fun insert (th, net) =
+      fun insert (candidate as (_, th), net) =
         case Lib.total boolSyntax.dest_eq (Thm.concl th) of
           NONE => net
         | SOME (left, right) =>
             let
               fun insert_nonvar (term, net) =
-                if Term.is_var term then net else Net.insert (term, th) net
+                if Term.is_var term then net
+                else Net.insert (term, candidate) net
             in
               insert_nonvar (right, insert_nonvar (left, net))
             end
-    in
-      List.foldl insert Net.empty
-        (List.concat (List.map thm_forms rewrite_thm_list))
-    end
+      val forms = List.concat (List.map thm_forms rewrite_thm_list)
+    in List.foldl insert Net.empty (Portable.enumerate 0 forms) end
 
   val th_lemma_thms = thm_net_from_list
     ([HolSmtTheory.t001, HolSmtTheory.t002, HolSmtTheory.t003,
@@ -309,6 +308,22 @@ end  (* local *)
     handle Feedback.HOL_ERR _ =>
       let
         val (target_left, target_right) = boolSyntax.dest_eq t
+        val stamp = SmtReplayCanon.new_primary_fingerprint ()
+        val endpoints = Susp.delay (fn () =>
+          (stamp target_left, stamp target_right))
+        val reflexive = Susp.delay (fn () => Option.getOpt
+          (SmtResource.optional_step_metadata
+             SmtReplayCanon.equality_operands_alpha_equal t, true))
+        fun can_match conclusion =
+          let
+            val (left, right) = boolSyntax.dest_eq conclusion
+            val (a, b) = (stamp left, stamp right)
+            val (l, r) = Susp.force endpoints
+          in
+            (a = l andalso b = r) orelse (b = l andalso a = r) orelse
+            (* Secondary canonicalization is accepted only when reflexive. *)
+            (l = r andalso Susp.force reflexive)
+          end
 
         fun prove_hyp (hyp, th) =
           let
@@ -326,6 +341,8 @@ end  (* local *)
           let
             val th = Drule.INST_TY_TERM
               (Term.match_term pattern target) th
+            val _ = can_match (Thm.concl th) orelse
+              raise ERR "prove_rewrite" "canonical endpoints cannot match"
             val th = Conv.CONV_RULE
               SmtReplayCanon.z3_rewrite_canon_conv th
             val _ = Term.aconv (Thm.concl th) t orelse
@@ -343,9 +360,14 @@ end  (* local *)
                (right, target_left), (right, target_right)]
           end
       in
-        Lib.tryfind try_theorem
-          (Net.match target_left rewrite_side_thms @
-           Net.match target_right rewrite_side_thms)
+        let
+          val seen = ref (Redblackset.empty Int.compare)
+          fun first (id, _) =
+            if Redblackset.member (!seen, id) then false
+            else (seen := Redblackset.add (!seen, id); true)
+          val candidates = Net.match target_left rewrite_side_thms @
+                           Net.match target_right rewrite_side_thms
+        in Lib.tryfind (try_theorem o #2) (List.filter first candidates) end
       end
 
 end
