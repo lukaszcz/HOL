@@ -7033,10 +7033,13 @@ local
       [if_f_and, if_and_f, Drule.SPEC_ALL boolTheory.NOT_IMP, not_or,
        double_negation]
 
-    fun z3_rewrite_in_step retry_required_rungs under_binder (state, t) =
+    fun z3_rewrite_in_step retry_required_rungs under_binder refuted
+        (state, t) =
   let
-    (* Recursive obligations are still part of the caller's first pass. *)
-    fun z3_rewrite input = z3_rewrite_in_step false under_binder input
+    (* Recursive obligations have their own conclusions, distinct from
+       the entry rewrite whose concrete assignment can be tested. *)
+    fun z3_rewrite input =
+      z3_rewrite_in_step false under_binder (Lib.K false) input
     val free_vars = Susp.delay (fn () => replay_free_variables t)
     fun variables () = Susp.force free_vars
     val (l, r) = boolSyntax.dest_eq t
@@ -7149,7 +7152,7 @@ local
               (fn (left_body, right_body) =>
                 let
                   val (state', body_theorem) =
-                    prove_child (z3_rewrite_in_step false true)
+                    prove_child (z3_rewrite_in_step false true (Lib.K false))
                       (!state_ref, left, right)
                       (left_body, right_body)
                 in
@@ -7583,7 +7586,7 @@ local
                   (SmtFpProve.fp_prove_with_word_prover
                     (SmtWordGraph.prove_with_retained_in
                        (#word_context state))
-                    SmtArithProve.prove
+                    SmtArithProve.prove refuted
                     eligible_decompositions all_decompositions) t
                   handle Feedback.HOL_ERR holerr =>
                     raise REWRITE_BOUNDARY (Feedback.HOL_ERR holerr)
@@ -8185,7 +8188,7 @@ local
          | HolSatLib.SAT_cex _ => NONE
          | HolSatLib.SAT_satisfiable _ => NONE
 
-  fun z3_rewrite_entry (state, target) =
+  fun z3_rewrite_entry refuted (state, target) =
   if SmtRegLanProve.is_equiv target then
     (state, SmtRegLanProve.rewrite target)
   else
@@ -8218,7 +8221,7 @@ local
       (Feedback.HOL_MESG "Z3 rewrite: canonicalized";
        TextIO.flushOut TextIO.stdOut) else ()
     val canonical = boolSyntax.rhs (Thm.concl orientation)
-    val (state, theorem) = z3_rewrite (state, canonical)
+    val (state, theorem) = z3_rewrite refuted (state, canonical)
     val _ = if trace then
       (Feedback.HOL_MESG "Z3 rewrite: proved";
        TextIO.flushOut TextIO.stdOut) else ()
@@ -10054,12 +10057,15 @@ local
         handle Feedback.HOL_ERR _ => raise failure)
 
   fun z3_rewrite_step (state, target) =
-    (* Direct replay has already tried the contextual methods. The generic
-       rewrite attempt below has no premises or proof-local definitions. *)
-    with_step_prover "rewrite(step)" [] target state
-      (fn () => SmtFpProve.refutes_mixed_word_rewrite
-        (fp_bit_decompositions state) target)
-      (fn () => z3_rewrite_entry (state, target))
+    let
+      val counterexample = Susp.delay (fn () =>
+        SmtFpProve.refutes_mixed_word_rewrite
+          (fp_bit_decompositions state) target)
+      fun refuted () = Susp.force counterexample
+    in
+      with_step_prover "rewrite(step)" [] target state refuted
+        (fn () => z3_rewrite_entry refuted (state, target))
+    end
 
   fun z3_th_lemma_step handler (state, premises, target) =
     with_step_prover "th_lemma(step)" premises target state

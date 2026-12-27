@@ -602,6 +602,10 @@ struct
 
     (* Evaluate bottom-up, feeding the evaluator compact values. An opaque
        result is not handed back to it as part of a larger expression. *)
+    val translation_rewrites = List.map (value_rule Conv.REWR_CONV)
+      [smtfloatWordMulTheory.smtfp_mul_nan_left,
+       smtfloatWordMulTheory.smtfp_mul_nan_right] @ unconditional
+
     fun new_factor_evaluation () =
       let
         val values = SmtReplayCanon.new_pointer_table ()
@@ -759,7 +763,7 @@ struct
   in
     (* The circuit methods receive the original goal when these laws do not
        make the two sides equal. *)
-    fun value_prove t =
+    fun value_prove_using rewrites t =
       let
         val open_binder = SmtFpNormalize.binder_opener t
         fun strip depth tm =
@@ -791,7 +795,7 @@ struct
               val ordered = Option.map (fn rewrite => rewrite tm)
                 (order application)
               val result = follow tm ordered (fn current =>
-                case rewrite_value unconditional application current of
+                case rewrite_value rewrites application current of
                   NONE => NONE
                 | SOME reduced => follow current (SOME reduced)
                     unconditional_node)
@@ -848,6 +852,9 @@ struct
         List.foldr (fn (variable, th) => Thm.GEN variable th) proof variables
       end
 
+    val value_prove = value_prove_using unconditional
+    val translation_value_prove = value_prove_using translation_rewrites
+
     (* Test concrete assignments to the inputs of a mixed equality.
        Recorded packed definitions determine their word assignments. *)
     fun refutes_mixed_word_rewrite decompositions target =
@@ -864,14 +871,20 @@ struct
             val fp_variables = SmtReplayImport.free_variables_dag fp
             val word_variables = SmtReplayImport.free_variables_dag word
             val free = HOLset.union (fp_variables,word_variables)
+            val word_types = Susp.delay SmtWordGraph.new_type_admission
             fun literal alternate variable =
               let val ty = Term.type_of variable in
                 if ty = Type.bool then
                   if alternate then boolSyntax.T else boolSyntax.F
                 else if wordsSyntax.is_word_type ty then
-                  wordsSyntax.mk_n2w
-                    (if alternate then numSyntax.term_of_int 1 else numSyntax.zero_tm,
-                     wordsSyntax.dest_word_type ty)
+                  let
+                    val _ = SmtWordGraph.admit_primitive_type
+                      (Susp.force word_types) ty
+                    val dim = wordsSyntax.dest_word_type ty
+                  in
+                    if alternate then wordsSyntax.mk_word_T dim
+                    else wordsSyntax.mk_n2w (numSyntax.zero_tm,dim)
+                  end
                 else if fp_value variable andalso not alternate then
                   let val zero = Term.prim_mk_const
                     {Thy="smtfloat",Name="smtfp_pzero"}
@@ -1047,7 +1060,7 @@ struct
        continuation ())
 
   fun fp_prove_with_context_mode lower_atom word_prover symbolic_prover
-      arith_prove
+      arith_prove refuted
       eligible_decompositions all_decompositions t =
     let
       fun symbolic continuation =
@@ -1089,7 +1102,13 @@ struct
                 t unsupported_fallback
             else unsupported_fallback ()
         in
-          if dag_contains "fp-arithmetic-domain"
+          (* These proofs use only the goal and the recorded decompositions.
+             Without those definitions, a checked false instance refutes
+             the residue independently of how it is lowered. *)
+          if null eligible_decompositions andalso null all_decompositions
+             andalso refuted () then
+            raise ERR "fp_prove" "rewrite has a concrete counterexample"
+          else if dag_contains "fp-arithmetic-domain"
               (is_ternary_app
                 (fn tm => is_addsub_const tm orelse is_mul_const tm)) t then
             symbolic (fn () => tier2 final)
@@ -1122,15 +1141,16 @@ struct
           (to_real_arith_prove arith_prove)) t later))))
     end
 
-  fun fp_prove_with_word_prover word_prover arith_prove
+  fun fp_prove_with_word_prover word_prover arith_prove refuted
       eligible_decompositions all_decompositions =
     fp_prove_with_context_mode SmtFpGraph.lower_atom word_prover
-      (symbolic_arithmetic_prove_with word_prover) arith_prove
+      (symbolic_arithmetic_prove_with word_prover) arith_prove refuted
       eligible_decompositions all_decompositions
 
   fun fp_prove_with_atom_lowering lower_atom arith_prove decompositions =
     fp_prove_with_context_mode lower_atom SmtWordGraph.prove_with_retained
-      symbolic_arithmetic_prove arith_prove decompositions decompositions
+      symbolic_arithmetic_prove arith_prove (Lib.K false)
+      decompositions decompositions
 
   val fp_prove_with_decompositions_and_arith =
     fp_prove_with_atom_lowering SmtFpGraph.lower_atom

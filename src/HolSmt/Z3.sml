@@ -486,7 +486,7 @@ structure Z3 = struct
     let
       fun compute_selected term =
         if boolSyntax.is_eq term then
-          (Drule.EQT_INTRO (SmtFpProve.value_prove term)
+          (Drule.EQT_INTRO (SmtFpProve.translation_value_prove term)
            handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED)
         else SmtSeqProve.ground_last_indexof_conv term
     in SmtLib.Z3_CHECKED_SIMP_TAC compute_selected end
