@@ -4156,9 +4156,8 @@ local
                  (intSyntax.mk_injected
                    (numSyntax.mk_numeral (Arbnum.fromInt index)))]
             end
-          fun exists_elim_args () =
+          fun exists_elim_inline () =
             let
-              val _ = Library.expect_token "(" (get_token ())
               val _ = Library.expect_token "=" (get_token ())
               val first = get_token ()
               val (lhs, rhs) = if first = "(" then
@@ -4184,12 +4183,19 @@ local
                      (Library.undo_look_ahead [first] get_token),
                    parse_recorded_term dicts_ref get_token)
               val _ = Library.expect_token ")" (get_token ())
-              val _ = Library.expect_token ")" (get_token ())
             in
-              [unavailable_term
+              unavailable_term
                 "CPC exists-elim argument reconstructed from metadata"
-                (boolSyntax.mk_eq (lhs, rhs))]
+                (boolSyntax.mk_eq (lhs, rhs))
             end
+          fun exists_elim_args () =
+            let
+              val token = get_token ()
+              val equality = if token = "(" then exists_elim_inline ()
+                else parse_located_term dicts_ref
+                  (Library.undo_look_ahead [token] get_token)
+              val _ = Library.expect_token ")" (get_token ())
+            in [equality] end
           (* Some rules take a sort as an argument, e.g. [(Seq Int)].
              It is proof metadata, not a HOL term; keep it only as a
              variable [@cpc.sort] of that type. *)
