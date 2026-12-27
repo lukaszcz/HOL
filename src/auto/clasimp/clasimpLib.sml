@@ -689,9 +689,8 @@ fun within state value f =
    already, or where too many are (see [asking]), with the same proviso:
    [Asked_at n] is such a refusal by the condition that has [n] others
    above it.
-     [Bound_kept] is the use of a rewrite with a bound: it is refused while
-   any left-hand side is on trial (see [off_trial]), and may be granted
-   where none is.
+     [Bound_kept] records whether a counted rewrite was allowed. It is
+   refused on trial unless the trial takes responsibility for the count.
      [Rules_out] is a witnessed rule that was not tried, in a
    simplification that is made again with them (see
    [witnesses_left_out]).
@@ -734,7 +733,10 @@ type checkpoint =
    within_share :
      (unit -> goal list * validation) -> goal list * validation}
 local
-  val trials : term list ThreadLocal.t = ThreadLocal.new ()
+  val trials : (term * bool) list ThreadLocal.t = ThreadLocal.new ()
+  fun trial_sides () = map fst (current trials)
+  fun holding_uses () =
+    case current trials of (_, hold) :: _ => hold | [] => false
   val rewriting : term list ThreadLocal.t = ThreadLocal.new ()
   (* A witnessed rule's condition that is being asked, and the number of
      theorems in its context. *)
@@ -904,7 +906,7 @@ local
          if null sides then []
          else
            List.filter (fn side => boolSyntax.tmem side (map #term sides))
-             (current trials),
+             (trial_sides ()),
        around =
          if null (readings_among circumstances) then []
          else current readings,
@@ -913,8 +915,7 @@ local
          else current asked,
        cut = meets_cut circumstances andalso cutting_growth (),
        trial = meets_cut circumstances andalso on_trial (),
-       bound =
-         meets_bound circumstances andalso not (null (current trials)),
+       bound = meets_bound circumstances andalso holding_uses (),
        out =
          meets_out circumstances andalso not (taking ())}
     end
@@ -988,7 +989,7 @@ in
     end
 
   fun is_on_trial side =
-    (meet (Side (side_of side)); boolSyntax.tmem side (current trials))
+    (meet (Side (side_of side)); boolSyntax.tmem side (trial_sides ()))
 
   (* Whether not to follow a rule from [side] to [term], a larger instance
      of its left-hand side that it has made.  Where a conditional or the
@@ -1003,13 +1004,14 @@ in
   (* Whether a term is such an instance of a side on trial. *)
   fun regrows_on_trial may_be_ended regrowth term =
     regrowth <> Never andalso
-    case List.find (fn side => holds_arguments side term) (current trials) of
+    case List.find (fn side => holds_arguments side term) (trial_sides ()) of
         NONE => false
       | SOME side =>
           grows_for_ever may_be_ended regrowth (side, term) andalso
           (meet (Side (side_of side)); true)
 
-  fun trying side f = within trials (side :: current trials) f
+  fun trying side hold f = within trials ((side, hold) :: current trials) f
+  fun outside_trial () = null (current trials)
 
   (* Whether the witnessed rules, one of which is there to be tried, are
      left out. *)
@@ -1057,7 +1059,7 @@ in
           checked state orelse not (null (current rewriting))
       | _ => false
 
-  fun is_off_trial () = (meet Bound_kept; null (current trials))
+  fun is_off_trial () = (meet Bound_kept; not (holding_uses ()))
 
   fun with_own_log f = within met [] f
 
@@ -5243,6 +5245,7 @@ fun marker_skip theorem =
    theorem they are, or else with the simplifier's solver. *)
 type witnessed_rule =
   {theorem : thm, conditions : term list, left : term,
+   match : term -> (term, term) subst * (hol_type, hol_type) subst,
    witnessed : term list, open_types : hol_type list, regrowth : regrowth,
    fact : bool}
 
@@ -5315,16 +5318,19 @@ fun witnessed_rules theorem : witnessed_rule list =
     fun types_of terms =
       Lib.op_mk_set (Lib.curry (op =))
         (List.concat (map Term.type_vars_in_term terms))
+    (* Only the original hypotheses fix names. The conditions that
+       [canon] undischarges can still name schematic variables. *)
+    val fixed_types = types_of (Thm.hyp theorem)
     val (stated, conditions) = canon theorem []
     val fresh_types =
       map (fn ty => ty |-> Type.gen_tyvar ())
-        (Lib.set_diff (types_of (Thm.concl stated :: conditions))
-           (types_of (Thm.hyp theorem)))
+        (Lib.set_diff (types_of (Thm.concl stated :: conditions)) fixed_types)
     val stated = Thm.INST_TYPE fresh_types stated
     val conditions = map (Term.inst fresh_types) conditions
     fun open_types left =
       Lib.set_diff (map #residue fresh_types) (Term.type_vars_in_term left)
     val fixed = Term.FVL (Thm.hyp theorem) Term.empty_tmset
+    val match = Term.match_terml fixed_types fixed
     val variables =
       HOLset.listItems
         (HOLset.difference
@@ -5350,7 +5356,7 @@ fun witnessed_rules theorem : witnessed_rule list =
         let
           fun fact theorem =
             {theorem = theorem, conditions = conditions,
-             left = Thm.concl theorem,
+             left = Thm.concl theorem, match = match (Thm.concl theorem),
              witnessed = open_in [Thm.concl theorem],
              open_types = open_types (Thm.concl theorem),
              regrowth = Never, fact = true}
@@ -5368,18 +5374,14 @@ fun witnessed_rules theorem : witnessed_rule list =
           then []
           else
             [{theorem = renamed, conditions = conditions, left = left,
-              witnessed = open_in [left], open_types = open_types left,
+              match = match left, witnessed = open_in [left],
+              open_types = open_types left,
               regrowth =
                 if HOLset.isEmpty
                      (HOLset.intersection
                         (HOLset.difference (bound, fixed),
                          Term.FVL conditions Term.empty_tmset))
-                then
-                  regrowth_in
-                    (Lib.can
-                       (Term.match_terml (types_of (Thm.hyp theorem)) fixed
-                          left))
-                    right
+                then regrowth_in (Lib.can (match left)) right
                 else Never,
               fact = false},
              fact renamed, fact (Thm.SYM renamed)]
@@ -5461,7 +5463,7 @@ fun discharge_from context condition =
    name and do not enter the simplifier to find one. *)
 fun witnessed_rewrite (rule : witnessed_rule) prover context term =
   let
-    val (instantiation, types) = Term.match_term (#left rule) term
+    val (instantiation, types) = #match rule term
     val instantiate = Term.subst instantiation o Term.inst types
     val variables = map instantiate (#witnessed rule)
     val stated_conditions = map instantiate (#conditions rule)
@@ -5581,14 +5583,16 @@ fun witnessed_rewrite (rule : witnessed_rule) prover context term =
           (Option.getOpt
              (Portable.HOLSusp.force simplified, Thm.REFL conjunct))
     val wanted = if #fact rule orelse not (isSome prover) then 1 else 2
-    val found = ref ([] : thm list)
+    (* Naming one variable can specialise the types of the others.
+       Keep the variables at their final types for [settled]. *)
+    val found = ref ([] : (thm * term list) list)
     exception Enough
-    fun record theorem =
+    fun record variables theorem =
       if List.exists
-           (fn other => Term.aconv (Thm.concl other) (Thm.concl theorem))
+           (fn (other, _) => Term.aconv (Thm.concl other) (Thm.concl theorem))
            (!found)
       then ()
-      else (found := theorem :: !found;
+      else (found := (theorem, variables) :: !found;
             if length (!found) >= wanted then raise Enough else ())
     fun prove facts condition =
       case discharge_from facts condition of
@@ -5606,7 +5610,7 @@ fun witnessed_rewrite (rule : witnessed_rule) prover context term =
                      (prove context (boolSyntax.rhs (Thm.concl reduction))))
               reductions
         in
-          record
+          record variables
             (List.foldl
                (fn (condition, theorem) =>
                   Drule.PROVE_HYP (prove (proofs @ context) condition)
@@ -5723,13 +5727,12 @@ fun witnessed_rewrite (rule : witnessed_rule) prover context term =
         Drule.PROVE_HYP (Thm.EQ_MP (Thm.SYM reduction) proof)
           (choose variables)
       end
-    fun result theorem =
-      (theorem, List.filter
-         (fn v => free_in_any [v] (Thm.concl theorem)) variables)
   in
     case (!found, prover) of
-        (theorem :: others, _) =>
-          if null others orelse may_choose () then result theorem
+        ((theorem, remaining) :: others, _) =>
+          if null others orelse may_choose () then
+            (theorem, List.filter
+               (fn v => free_in_any [v] (Thm.concl theorem)) remaining)
           else raise ERR "witnessed_rewrite" "several witnesses"
       | ([], SOME steps) =>
           if #fact rule andalso not (null variables) then
@@ -5753,33 +5756,55 @@ val no_witnessed_rule = ERR "witnessed_reducer" "no rule"
    itself where the rule grows without end (see [grows_for_ever]).  The
    variables in [unnamed] may stand for anything, so the result must not
    have them. *)
-fun settled may_be_ended simplify (rule : witnessed_rule)
+fun settled counters may_be_ended simplify (rule : witnessed_rule)
       (theorem, unnamed) =
   let
     val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
-    val result =
-      Thm.TRANS theorem (trying left (fn () => simplify right))
-      handle HOL_ERR _ => theorem
-           | Conv.UNCHANGED => theorem
+    fun trial hold =
+      let
+        val result =
+          Thm.TRANS theorem (trying left hold (fn () => simplify right))
+          handle HOL_ERR _ => theorem
+               | Conv.UNCHANGED => theorem
+        val rhs = boolSyntax.rhs (Thm.concl result)
+      in
+        if Term.free_in left rhs orelse
+           #regrowth rule <> Never andalso
+           (case Lib.total (find_term (holds_arguments left)) rhs of
+                NONE => false
+              | SOME larger =>
+                  grows_for_ever may_be_ended (#regrowth rule) (left, larger))
+        then raise ERR "settled" "the rewrite is undone"
+        else if free_in_any unnamed rhs then NONE
+        else SOME result
+      end
+    fun unnamed_error () = raise ERR "settled" "a variable has no name"
   in
-    if Term.free_in left (boolSyntax.rhs (Thm.concl result)) orelse
-       #regrowth rule <> Never andalso
-       (case Lib.total (find_term (holds_arguments left))
-               (boolSyntax.rhs (Thm.concl result)) of
-            NONE => false
-          | SOME larger =>
-              grows_for_ever may_be_ended (#regrowth rule) (left, larger))
-    then raise ERR "settled" "the rewrite is undone"
-    else if free_in_any unnamed (Thm.concl result) then
-      raise ERR "settled" "a variable is left without a name"
-    else result
+    case trial true of
+        SOME result => result
+      | NONE =>
+          (* A counted rewrite may erase the remaining variable. Unlike
+             an ordinary right-hand side this one cannot be passed back
+             to the traversal to rewrite later. Commit the uses only if
+             the entire rewrite succeeds, never inside another trial. *)
+          if outside_trial () andalso List.exists (fn r => !r > 0) counters
+          then
+            let val uses = map (fn r => (r, !r)) counters
+            in
+              (case trial false of
+                   SOME result => result
+                 | NONE => unnamed_error ())
+              handle e => (app (fn (r, n) => r := n) uses; raise e)
+            end
+          else unnamed_error ()
   end
 
 (* A trial that fails would spend the uses of a cited rewrite with a bound
    (Once, Ntimes).  The simplifier counts a use once the conditions are
    proved, so beside a witnessed rule such a rewrite is conditional on
-   [OffTrial], which holds while nothing is on trial.  What a trial leaves
-   is simplified again after it, and may then use the rewrite. *)
+   [OffTrial], which holds outside trials or when [settled] saves the
+   counts. What an ordinary trial leaves is simplified again after it,
+   and may then use the rewrite. *)
 local
   val definition = clasetMarkerTheory.OffTrial_def
   val off_trial = boolSyntax.lhs (Thm.concl definition)
@@ -6498,7 +6523,7 @@ fun may_be_ended (terms : rewritten_terms) rule side term =
   end
 
 (* The context is split into conjuncts only where a rule applies. *)
-fun witnessed_reducer ss (rules : witnessed_rule list) =
+fun witnessed_reducer counters ss (rules : witnessed_rule list) =
   let
     val rewritten =
       Susp.delay (fn () =>
@@ -6561,16 +6586,17 @@ fun witnessed_reducer ss (rules : witnessed_rule list) =
                          SOME (if #fact rule then
                                  Drule.EQT_INTRO (fst rewrite)
                                else
-                                 settled (may_end rule) (conv stack) rule
-                                   rewrite)
+                                 settled counters (may_end rule) (conv stack)
+                                   rule rewrite)
                        end
                        handle HOL_ERR _ => NONE
                  in
                    Lib.get_first attempt candidates
                  end
              in
-               case with_witness_check
-                      (fn () => remembered given stack term rewrite) of
+               case with_witness_check (fn () =>
+                      if null counters then remembered given stack term rewrite
+                      else keeping_answers_unless (K true) rewrite) of
                    SOME theorem => theorem
                  | NONE => raise no_witnessed_rule
              end}
@@ -6578,8 +6604,8 @@ fun witnessed_reducer ss (rules : witnessed_rule list) =
 
 (* A simpset without a subgoaler has its conditions simplified as terms, and
    [Walked t] would be walked itself: it does without the congruence. *)
-fun with_witnessed_rewrites ss [] = ss
-  | with_witnessed_rewrites ss rules =
+fun with_witnessed_rewrites _ ss [] = ss
+  | with_witnessed_rewrites counters ss rules =
       let
         val congruences =
           case #subgoaler (simpLib.traverseconfig_for_ss ss) of
@@ -6588,7 +6614,8 @@ fun with_witnessed_rewrites ss [] = ss
       in
         simpLib.++
           (ss, simpLib.named_merge_ss "WITNESSED"
-                 [simpLib.dproc_ss (witnessed_reducer ss rules), off_trial_ss,
+                 [simpLib.dproc_ss (witnessed_reducer counters ss rules),
+                  off_trial_ss,
                   simpLib.SSFRAG
                     {name = NONE, ac = [], convs = [], dprocs = [],
                      filter = NONE, rewrs = [], congs = congruences}])
@@ -6680,11 +6707,11 @@ fun supplied_rules_without facts
   end
 
 fun install_supplied_rules
-      (SuppliedRuleBinding {bundle,rules,witnessed,...}) ss =
+      (SuppliedRuleBinding {bundle,rules,witnessed,counters,...}) ss =
   let
     fun rewrites (_,sources) = map (#2 o simpLib.source_rewrite) sources
   in
-    with_witnessed_rewrites
+    with_witnessed_rewrites counters
       (cited_orientation (List.concat (map rewrites rules))
          (simpLib.install_rewrite_bundle bundle [] ss))
       witnessed

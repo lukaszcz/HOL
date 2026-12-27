@@ -2058,6 +2058,20 @@ val _ =
 
 val _ =
   check
+    ("a witness may not change the argument fixed by a cited assumption",
+     fn () =>
+       let
+         val given = ``!y:num. y < 2 ==> ((f:num -> num) x = g y)``
+         val simp = clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+                      [Thm.ASSUME given]
+         val target = ``(g:num -> num) 0 = f 3``
+       in
+         leaves_term target simp ([given], target) andalso
+         valid_closes simp ([given], ``(g:num -> num) 0 = f (x:num)``)
+       end)
+
+val _ =
+  check
     ("a witness for the set is found beside its many extensions",
      fn () =>
        let
@@ -2142,6 +2156,49 @@ val _ =
            ``witnessed_f B = witnessed_g b``),
           ([], ``b IN (B : num set) ==> a IN B ==>
                  witnessed_f B = witnessed_g b``)])
+
+local
+  val pair_def = new_definition
+    ("witness_pair_def", ``witness_pair (x:'a) (y:'a) (n:num) = 0n``)
+  val _ = new_definition ("witness_item_def", ``witness_item (x:'a) = T``)
+  val rule = Tactical.prove
+    (``!n (x:'a) y. witness_item x /\ (n = 0 ==> witness_item y) ==>
+        witnessed_g n = witness_pair x y n``,
+     Rewrite.REWRITE_TAC [witnessed_g_def, pair_def])
+in
+val _ =
+  check
+    ("naming one witness fixes the type but not the value of the other",
+     fn () =>
+       let
+         val facts = [``witness_item 1``]
+         val goal = (facts, ``(U:num -> bool) (witnessed_g 3)``)
+         val simp = clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [rule]
+       in
+         leaves [goal] simp goal andalso
+         valid_closes simp (facts, ``witnessed_g 3 = witness_pair 1 4 3``)
+       end)
+
+val _ =
+  check
+    ("erasing an unnamed witness takes one use for each occurrence",
+     fn () =>
+       let
+         val erase = Tactical.prove
+           (``!x y n. witness_pair x y n = witnessed_f {n}``,
+            Rewrite.REWRITE_TAC [pair_def, witnessed_f_def])
+         val mono = Thm.INST_TYPE [alpha |-> numSyntax.num] rule
+         val p = ``V : num -> num -> bool``
+         val given = [``^p (witnessed_f {3}) (witnessed_f {3})``,
+                      ``witness_item 1``]
+         val goal = (given, ``^p (witnessed_g 3) (witnessed_g 3)``)
+         val left = (given, ``^p (witnessed_f {3}) (witnessed_g 3)``)
+         fun simp n = clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+                        [mono, BoundedRewrites.Ntimes erase n]
+       in
+         leaves [left] (simp 1) goal andalso valid_closes (simp 2) goal
+       end)
+end
 
 val _ =
   check
