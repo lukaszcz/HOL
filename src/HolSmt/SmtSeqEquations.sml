@@ -1,9 +1,9 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 
-(* Equations between concatenations.  An equation is read as two lists of
-   components, elements and unknown segments, and the common components at
-   both ends are cancelled.  A proof refutes the negated goal in one of two
-   ways.  [cancel_prove] ends by itself: it substitutes solved equations,
+(* Equations, end relations and lexicographic comparisons of sequences.
+   Read each concatenation as a list of elements and unknown segments.
+   Cancel common components using the laws of the relation. A proof
+   refutes the negated goal. [cancel_prove] substitutes solved equations,
    cuts an equation where its leading components have provably equal
    lengths, and asks arithmetic about the lengths.  [split_prove] also
    splits leading components whose lengths are unknown (Nielsen's method)
@@ -185,11 +185,17 @@ struct
     else if listSyntax.is_nil term then []
     else [Segment term]
 
-  (* Instantiate all the variables together to keep the operands shared. *)
+  (* Instantiate all the binders together to keep the operands shared.
+     Local rules can depend on hypotheses that use the same variable names. *)
   fun specialize terms theorem =
-    let val variables = #1 (boolSyntax.strip_forall (Thm.concl theorem)) in
-      Thm.INST (ListPair.mapEq (op |->) (variables, terms))
-        (Drule.SPECL variables theorem)
+    let
+      val variables = #1 (boolSyntax.strip_forall (Thm.concl theorem))
+      val opened =
+        if HOLset.isEmpty (Thm.hypset theorem) then variables
+        else List.map (Term.genvar o Term.type_of) variables
+    in
+      Thm.INST (ListPair.mapEq (op |->) (opened, terms))
+        (Drule.SPECL opened theorem)
     end
 
   fun at ty terms theorem =
@@ -611,6 +617,20 @@ struct
       Thm.TRANS cancelled decided
     end
 
+  fun share_relation tm =
+    let
+      val graph = SmtReplayGraph.new ()
+      val scope = SmtReplayGraph.root_scope graph
+    in #bridge (SmtReplayGraph.import_uncapped graph scope tm) end
+
+  fun on_shared_sides sides tm run =
+    case shared_segments sides of
+      NONE => run tm
+    | SOME _ =>
+        let val bridge = share_relation tm in
+          Option.map (Thm.TRANS bridge) (run (rhs_of bridge))
+        end
+
   fun eq_normal (sides as (lhs, rhs)) =
     case shared_segments [lhs, rhs] of
       NONE => flat_equation (fn _ => false) sides
@@ -618,10 +638,7 @@ struct
         (* The same large segment can have been built in separate DAGs.
            Share it across the equation before comparing or cancelling it. *)
         let
-          val graph = SmtReplayGraph.new ()
-          val scope = SmtReplayGraph.root_scope graph
-          val {bridge, ...} = SmtReplayGraph.import_uncapped graph scope
-            (boolSyntax.mk_eq sides)
+          val bridge = share_relation (boolSyntax.mk_eq sides)
           val (left, right) = boolSyntax.dest_eq (rhs_of bridge)
         in
           Thm.TRANS bridge
@@ -862,9 +879,6 @@ struct
         end
     end
 
-  (* |- t = t', where strings are read as lists of code points, lengths of
-     lists are sums, and solved terms are replaced.  Each shared subterm is
-     rewritten once. *)
   datatype end_relation = Prefix | Suffix
 
   fun end_relation t =
@@ -883,7 +897,7 @@ struct
 
   (* Cancel identical components at the selected end. A remaining component
      with an unknown length stays symbolic. *)
-  fun normal_end (direction, short, long) =
+  fun normal_end_flat (direction, short, long) =
     let
       val ty = listSyntax.dest_list_type (Term.type_of short)
       val nil_tm = listSyntax.mk_nil ty
@@ -975,6 +989,18 @@ struct
       | NONE => if null front then NONE else SOME cancelled
     end
 
+  fun normal_end (direction, short, long) =
+    let
+      val ty = listSyntax.dest_list_type (Term.type_of short)
+      val head = case direction of Prefix => prefix_tm | Suffix => suffix_tm
+      val args =
+        case direction of Prefix => [short, long] | Suffix => [long, short]
+      val term = Term.list_mk_comb (Term.inst [Type.alpha |-> ty] head, args)
+    in
+      on_shared_sides [short, long] term
+        (fn shared => normal_end_flat (valOf (end_relation shared)))
+    end
+
   (* Both weak and strict edges retain the element relation. *)
   fun lex_atom t =
     case args_of llex_tm 3 t of
@@ -1026,7 +1052,7 @@ struct
     is_literal_element t orelse wordsSyntax.is_word_literal t orelse
     realSyntax.is_real_literal t
 
-  fun normal_lex prefix (strict, r, x, y) =
+  fun normal_lex_flat prefix (strict, r, x, y) =
     let
       val opaque = opaque_for [x, y]
       val (fx, fy) = (flatten opaque x, flatten opaque y)
@@ -1117,6 +1143,10 @@ struct
             else SOME canonical
           end
     end
+
+  fun normal_lex prefix (atom as (_, _, x, y)) =
+    on_shared_sides [x, y] (lex_term atom)
+      (fn shared => normal_lex_flat prefix (valOf (lex_atom shared)))
 
   (* Rewrite strings on their list representations, lengths as sums,
      and replace solved terms. Visit each shared subterm once. *)
@@ -1604,8 +1634,7 @@ struct
             solve st b (Thm.SYM th)
           else keep Literal th
         end
-      else if Option.isSome (end_relation c) then
-        if Option.isSome (stated st c) then st else keep End th
+      else if Option.isSome (end_relation c) then keep End th
       else keep Literal th
     end
 
@@ -2392,7 +2421,7 @@ struct
 
   (* Find the strongly connected components first. Construct only the
      paths used in a cycle or in an antisymmetry proof. *)
-  fun order_cycles (rules : lex_rules) edges =
+  fun order_cycles want (rules : lex_rules) edges =
     let
       val order = SmtReplayTermBridge.new_term_order ()
       val next = ref 0
@@ -2434,6 +2463,20 @@ struct
         in
           valOf (visit (List.map (fn (m, e) => (m, e, [])) (successors start)))
         end
+      fun align (source, target) (edge : edge) =
+        let
+          val theorem = #theorem edge
+          val x = #source edge
+          val y = #target edge
+        in
+          if Portable.pointer_eq (x, source) andalso
+             Portable.pointer_eq (y, target) then theorem
+          else
+            Thm.EQ_MP (relation_congruence
+              (Term.rator (Term.rator (Thm.concl theorem)))
+              (SmtReplayTermBridge.nodewise_equality x source,
+               SmtReplayTermBridge.nodewise_equality y target)) theorem
+        end
       fun join (b : edge, a : edge) : edge =
         let
           val law = case (#strict a, #strict b) of
@@ -2441,7 +2484,7 @@ struct
           | (false, true) => #ws rules | (false, false) => #ww rules
           val (x, y, z) = (#source a, #target a, #target b)
           val theorem = Thm.MP (specialize [x, y, z] law)
-            (Thm.CONJ (#theorem a) (#theorem b))
+            (Thm.CONJ (#theorem a) (align (y, z) b))
         in
           {strict = #strict a orelse #strict b, source = x, target = z,
            theorem = theorem}
@@ -2465,19 +2508,32 @@ struct
               in raise Closed (contradiction no (#theorem cycle)) end
           | NONE =>
               case nodes of
-                a :: b :: _ =>
+                a :: (others as _ :: _) =>
                   let
-                    val forward = prove (path members a b)
-                    val backward = prove (path members b a)
-                    val same = specialize [#source forward, #target forward]
-                      (#antisym rules)
-                  in SOME (Thm.MP same
-                       (Thm.CONJ (#theorem forward) (#theorem backward))) end
+                    fun source n = #source (#2 (hd (successors n)))
+                    fun equality b =
+                      if not (want (source a, source b)) then NONE
+                      else
+                        let
+                          val forward = prove (path members a b)
+                          val backward = prove (path members b a)
+                          val endpoints = (#source forward, #target forward)
+                          val same = specialize [#1 endpoints, #2 endpoints]
+                            (#antisym rules)
+                        in
+                          SOME (Thm.MP same (Thm.CONJ (#theorem forward)
+                            (align (#2 endpoints, #1 endpoints) backward)))
+                        end
+                  in Lib.get_first equality others end
               | _ => NONE
         end
     in
       List.mapPartial component (Int_Graph.strong_conn graph)
     end
+
+  fun new_equation st (a, b) =
+    not (Option.isSome (stated st (boolSyntax.mk_eq (a, b))) orelse
+         Option.isSome (stated st (boolSyntax.mk_eq (b, a))))
 
   fun order_inferences st =
     let
@@ -2537,7 +2593,7 @@ struct
                     | NONE => acc
                   end
                 val (edges, facts) = List.foldl record ([], []) theorems
-              in order_cycles rules edges @ facts end
+              in order_cycles (new_equation st) rules edges @ facts end
         end
     in List.concat (List.map by_relation (Redblackmap.listItems groups)) end
 
@@ -2550,21 +2606,29 @@ struct
       val groups = numeric_groups st
       fun unknown th =
         let val c = Thm.concl th in
-          not (Term.aconv c boolSyntax.T orelse
-               Option.isSome (stated st c) orelse
-               boolSyntax.is_eq c andalso
-                 Option.isSome (stated st (boolSyntax.mk_eq
-                   (boolSyntax.rhs c, boolSyntax.lhs c))))
+          if boolSyntax.is_eq c then new_equation st (sides th)
+          else not (Term.aconv c boolSyntax.T orelse
+                    Option.isSome (stated st c))
         end
       fun use_order th =
-        case Lib.total (Conv.CONV_RULE (rewr smtstr_rep_11)) th of
-          SOME value =>
-            let val (a, b) = sides value in
-              if not (occurs a b) then again (solve st a value)
-              else if not (occurs b a) then again (solve st b (Thm.SYM value))
-              else extend st th again
-            end
-        | NONE => extend st th again
+        let
+          (* Keep the graph's exact equality as well as the facts produced
+             when cancellation normalizes it. *)
+          val st =
+            if is_list_equation (Thm.concl th) then
+              {known = #known st, facts = #facts st,
+               stated = Redblackmap.insert (#stated st, Thm.concl th, th)}
+            else st
+        in
+          case Lib.total (Conv.CONV_RULE (rewr smtstr_rep_11)) th of
+            SOME value =>
+              let val (a, b) = sides value in
+                if not (occurs a b) then again (solve st a value)
+                else if not (occurs b a) then again (solve st b (Thm.SYM value))
+                else extend st th again
+              end
+          | NONE => extend st th again
+        end
     in
       case List.find unknown (order_inferences st) of
         SOME theorem => use_order theorem
@@ -2829,7 +2893,8 @@ struct
     let
       val prepared = Susp.delay (fn () =>
         let val normal = replacement_normal_form goal in
-          if Option.isSome normal orelse has_sequence_constraint goal then normal
+          if Option.isSome normal orelse has_sequence_constraint goal
+          then normal
           else raise ERR "split_prove" "no sequence constraint"
         end)
       val original = Susp.delay (fn () => variables_of goal)
