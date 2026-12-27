@@ -64,14 +64,16 @@ struct
       ("unsupported rewrite shape: theory=fp; supported fragment: proved " ^
        "proforma rewrites, closed executable FP terms, checked " ^
        "packed decompositions, selected symbolic FP predicates, " ^
-       "comparisons, and abs/neg conversions, fp.to_real arithmetic, " ^
-       "and symbolic add/sub/mul circuits below packed width 32; " ^
+       "comparisons, abs/neg conversions, fp.to_real arithmetic, " ^
+       "and symbolic add/sub/mul, format conversion and word-to-FP " ^
+       "circuits below packed width 32; " ^
        "capability refusal: symbolic FP operations outside those named " ^
        "families or identities outside the proved schemas have no " ^
        "checked reconstruction procedure; resource refusal: selected " ^
        "symbolic predicates, comparisons, and abs/neg conversions and " ^
-       "add/sub/mul circuits can exceed the term-size or time caps, and " ^
-       "symbolic add/sub/mul at packed width 32 or greater is refused; " ^
+       "rounded circuits can exceed the term-size or time caps, and " ^
+       "rounded circuits with an FP format at packed width 32 or greater " ^
+       "are refused; " ^
        "conclusion=" ^ Library.term_to_string t)
 
   (* The arbitrary-format classification probes compare [abs x] with itself.
@@ -116,12 +118,7 @@ struct
       raise ERR "proforma_prove"
         ("proforma lookup failed: " ^ Feedback.message_of holerr)
 
-  (* Keep replay evaluation isolated from clients that extend the global
-     compset.  smtfloatLib installs only certifying conversions: in
-     particular, neither native_ieeeLib nor fp64_machineLib is involved. *)
-  val ground_eval_compset =
-    smtfloatLib.add_smtfloat_to_compset
-      (computeLib.copy (computeLib.the_compset()))
+  val ground_eval_conv = SmtFpGraph.ground_eval_conv
 
   (* Admission predicates must inspect a shared circuit as a DAG, not as its
      potentially exponential expanded tree.  Finding a witness ends the
@@ -153,7 +150,7 @@ struct
 
   fun ground_eval_prove t =
     if ground_eval_closed t then
-      Drule.EQT_ELIM (computeLib.CBV_CONV ground_eval_compset t)
+      Drule.EQT_ELIM (ground_eval_conv t)
       handle Conv.UNCHANGED =>
         raise ERR "ground_eval_prove"
           "ground evaluation did not change the conclusion"
@@ -767,8 +764,7 @@ struct
           let val (head, arguments) = boolSyntax.strip_comb tm in
             if Term.is_const head andalso List.all value arguments andalso
                not (value tm) then
-              Lib.total (Conv.CHANGED_CONV
-                (computeLib.CBV_CONV ground_eval_compset)) tm
+              Lib.total (Conv.CHANGED_CONV ground_eval_conv) tm
             else NONE
           end
         (* Anchor each changed node once, so a condition can use the

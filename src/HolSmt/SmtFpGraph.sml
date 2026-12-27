@@ -71,8 +71,13 @@ struct
     | SOME ("bool", "COND") => false
     | _ => true
 
+  fun open_real term = SmtReplayImport.has_free_variables_dag term
+
   fun is_fp_input term =
-    is_fp_type (Term.type_of term) andalso opaque_head term
+    is_fp_type (Term.type_of term) andalso
+    (case head_name term of
+       SOME ("smtfloat", "smtfp_from_real") => open_real term
+     | _ => opaque_head term)
 
   fun bits_fields term =
     case boolSyntax.strip_comb term of
@@ -325,20 +330,19 @@ struct
         (Arbnum.pow (Arbnum.two, e), Arbnum.fromInt 2)
     in [("'c", bits_for (Arbnum.+ (maximum, d))), ("'d", d)] end
 
-  (* The widths that [smtfp_word_round] takes, for a result of [f] bits of
-     fraction: the significand, its double and the exponent word.  The signed
-     exponent word has two bits more than the exponent field, as in Z3, and
-     more where [bound] needs them: the least number that the operation asks
-     of [2 ** (width - 1)]. *)
-  fun rounder_widths {exponent = e, fraction = f, bound} =
+  fun max_width (a, b) = if Arbnum.< (a, b) then b else a
+
+  fun exponent_max e = Arbnum.less1 (Arbnum.pow (Arbnum.two, Arbnum.less1 e))
+
+  (* [bound] is the least required power at the sign bit. The other
+     constraints come from the rounder's shift count and its operation. *)
+  fun rounder_widths {fraction = f, bound, minimum} =
     let
       val s = Arbnum.+ (f, Arbnum.fromInt 5)
-      val c = Arbnum.plus1 (bits_for bound)
-      val least = Arbnum.+ (e, Arbnum.two)
-    in
-      [("'s", s), ("'d", Arbnum.* (Arbnum.two, s)),
-       ("'c", if Arbnum.< (c, least) then least else c)]
-    end
+      val signed = Arbnum.plus1 (bits_for bound)
+      val count = bits_for (Arbnum.+ (f, Arbnum.fromInt 4))
+      val c = max_width (minimum, max_width (signed, count))
+    in [("'s", s), ("'d", Arbnum.* (Arbnum.two, s)), ("'c", c)] end
 
   (* The unpacked significands, their product, and a bound of twice the sum of
      the largest exponent and the number of bits of fraction. *)
@@ -346,11 +350,27 @@ struct
     let
       val (e, f) = float_result formats
       val m = Arbnum.plus1 f
-      val largest = Arbnum.less1 (Arbnum.pow (Arbnum.two, Arbnum.less1 e))
     in
       [("'m", m), ("'p", Arbnum.* (Arbnum.two, m))] @
-      rounder_widths {exponent = e, fraction = f,
-        bound = Arbnum.* (Arbnum.two, Arbnum.+ (largest, f))}
+      rounder_widths {fraction = f, minimum = Arbnum.+ (e, Arbnum.two),
+        bound = Arbnum.* (Arbnum.two, Arbnum.+ (exponent_max e, f))}
+    end
+
+  fun conversion_widths (formats : formats) =
+    let
+      val (e, f) = float_result formats
+      val (extra, operand_bound) =
+        case #operands formats of
+          [Float (source_e, source_f)] =>
+            ([("'m", Arbnum.plus1 source_f)],
+             Arbnum.plus1 (Arbnum.+ (exponent_max source_e, source_f)))
+        | [Bits width] => ([], width)
+        | _ => raise Declined "conversion needs one operand"
+      val result_bound = Arbnum.plus1 (Arbnum.* (Arbnum.two, exponent_max e))
+    in
+      ("'j", Arbnum.+ (f, Arbnum.fromInt 4)) :: extra @
+      rounder_widths {fraction = f, minimum = Arbnum.one,
+        bound = max_width (operand_bound, result_bound)}
     end
 
   fun named_free name theorem =
@@ -491,7 +511,7 @@ struct
           in (#representation descriptor, bits) end
         else if Term.type_of argument = rounding_mode_type then
           unpacked_mode argument
-        else (Thm.REFL argument, argument)
+        else (Thm.REFL argument, Term.genvar (Term.type_of argument))
       val converted = List.map convert arguments
       val congruence = rebuild head (List.map Lib.fst converted)
       val actual = boolSyntax.rhs (Thm.concl congruence)
@@ -586,6 +606,34 @@ struct
      smtfloatWordRoundTheory.smtfp_word_round_carry_def,
      smtfloatWordRoundTheory.smtfp_word_round_result_def]
 
+  (* Keep replay evaluation isolated from clients that extend the global
+     compset. The conversions installed here all return kernel proofs. *)
+  val ground_eval_conv =
+    let
+      val compset = smtfloatLib.add_smtfloat_to_compset
+        (computeLib.copy (computeLib.the_compset ()))
+    in computeLib.CBV_CONV compset end
+
+  fun represent_real _ term =
+    if open_real term then expose_leaf term
+    else
+      let
+        val value = ground_eval_conv term
+        val representation = expose_leaf (boolSyntax.rhs (Thm.concl value))
+        val (head, fields) = boolSyntax.strip_comb
+          (boolSyntax.rhs (Thm.concl representation))
+      in Thm.TRANS (Thm.TRANS value representation)
+        (rebuild head (List.map ground_eval_conv fields)) end
+
+  val conversion_definitions =
+    smtfloatWordConvertTheory.smtfp_word_convert_round_fields_def ::
+    smtfloatWordConvertTheory.smtfp_word_convert_significand_def ::
+    rounder_definitions
+
+  val bv_conversion_definitions =
+    smtfloatWordConvertTheory.smtfp_word_from_bv_fields_def ::
+    conversion_definitions
+
   (* [definitions] are those of the word helpers that the operation's circuit
      applies and that [common_definitions] does not have. *)
   val producers =
@@ -612,6 +660,25 @@ struct
         {law = smtfloatWordMulTheory.smtfp_word_mul_exact,
          circuit = smtfloatWordMulTheory.smtfp_word_mul_def,
          widths = mul_widths}},
+     {name = "smtfp_to_fp",
+      definitions = smtfloatWordConvertTheory.smtfp_word_to_fp_fields_def ::
+        smtfloatWordConvertTheory.smtfp_word_convert_unpack_def ::
+        conversion_definitions,
+      represent = rounded_representation
+        {law = smtfloatWordConvertTheory.smtfp_word_to_fp_exact,
+         circuit = smtfloatWordConvertTheory.smtfp_word_to_fp_def,
+         widths = conversion_widths}},
+     {name = "smtfp_from_ubv", definitions = bv_conversion_definitions,
+      represent = rounded_representation
+        {law = smtfloatWordConvertTheory.smtfp_word_from_ubv_exact,
+         circuit = smtfloatWordConvertTheory.smtfp_word_from_ubv_def,
+         widths = conversion_widths}},
+     {name = "smtfp_from_sbv", definitions = bv_conversion_definitions,
+      represent = rounded_representation
+        {law = smtfloatWordConvertTheory.smtfp_word_from_sbv_exact,
+         circuit = smtfloatWordConvertTheory.smtfp_word_from_sbv_def,
+         widths = conversion_widths}},
+     {name = "smtfp_from_real", definitions = [], represent = represent_real},
      {name = "smtfp_pzero", definitions = [],
       represent = constant smtfloatTheory.smtfp_pzero_bits false},
      {name = "smtfp_nzero", definitions = [],
@@ -631,15 +698,23 @@ struct
       Option.isSome (registered_name supported_producers term)
     end
 
-  val helpers = List.map
-    (fn definition =>
-      let
-        val (head, holes) = boolSyntax.strip_comb (boolSyntax.lhs
-          (#2 (boolSyntax.strip_forall (Thm.concl definition))))
-      in
-        {head = head, arity = List.length holes, definition = definition}
-      end)
-    (common_definitions @ List.concat (List.map #definitions producers))
+  val helpers =
+    let
+      fun add (definition, entries) =
+        let
+          val (head, holes) = boolSyntax.strip_comb (boolSyntax.lhs
+            (#2 (boolSyntax.strip_forall (Thm.concl definition))))
+          val arity = List.length holes
+          fun same {head = saved, arity = count, definition = _} =
+            Term.same_const saved head andalso count = arity
+        in
+          if List.exists same entries then entries
+          else {head = head, arity = arity, definition = definition} :: entries
+        end
+    in
+      List.rev (List.foldl add []
+        (common_definitions @ List.concat (List.map #definitions producers)))
+    end
 
   (* The definition of the helper that [term] applies fully. *)
   fun helper_definition term =

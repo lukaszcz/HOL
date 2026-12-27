@@ -9,7 +9,11 @@ sig
     {value : term, sign : term, exponent : term, fraction : term,
      representation : thm}
 
-  (* Opaque FP operands, including native values injected by smtfp_intro. *)
+  (* Ground FP evaluation shared with the proof ladder. *)
+  val ground_eval_conv : Conv.conv
+
+  (* Opaque FP operands, including injected native values and open real
+     conversions. *)
   val is_fp_input : term -> bool
 
   (* The representation theorem states that value is smtfp_bits of the three

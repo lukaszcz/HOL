@@ -481,6 +481,11 @@ equality: any residual raw-float term is emitted with an uninterpreted sort,
 never an FP sort.  Checked Z3 and cvc5 replay covers the corpus-demonstrated
 part of this surface; unsupported symbolic shapes are named D2 gates.
 
+Checked replay lowers format conversion and signed and unsigned word
+conversion through proved word circuits. It evaluates real conversions whose
+arguments are closed. Open real conversions enter the graph as opaque
+floating-point inputs.
+
 Phase 4 FloatingPoint support and diagnostic matrix:
 
   Surface                      Translation / checked-replay contract

@@ -18173,8 +18173,7 @@ in
                   val value = Term.prim_mk_const {Thy="smtfloat",Name=name}
                   val instance = Term.inst (Type.match_type
                     (Term.type_of value) ty) value
-                  val proof = computeLib.CBV_CONV
-                    SmtFpProve.ground_eval_compset
+                  val proof = SmtFpProve.ground_eval_conv
                     (Term.mk_comb (observe,instance))
                 in SOME (boolSyntax.rhs (Thm.concl proof)) end
                 handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
