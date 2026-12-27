@@ -5500,11 +5500,13 @@ local
          bare target can succeed. *)
       exception Refuted
       fun bblast target =
-        Library.replay_bblast_prove target
-          handle e as HolSatLib.SAT_cex evaluation =>
+        case Library.replay_bblast_prove_outcome target of
+          Library.Sat_proved theorem => theorem
+        | Library.Sat_counterexample (SOME evaluation) =>
             if Term.aconv boolSyntax.F
                  (boolSyntax.rhs (Thm.concl evaluation)) then raise Refuted
-            else raise e
+            else Library.sat_counterexample ()
+        | Library.Sat_counterexample NONE => Library.sat_counterexample ()
       (* The word-graph prover follows the other provers on a small goal and
          precedes them on a large one.  [arithmetic], if any, is tried first
          where the goal is large only by the digits of its literals: it
@@ -5959,7 +5961,7 @@ local
               val invariant = boolSyntax.mk_eq (source, other)
               fun witness () =
                 let
-                  val theorem = blastLib.BBLAST_PROVE
+                  val theorem = Library.contain_sat blastLib.BBLAST_PROVE
                     (boolSyntax.list_mk_exists
                       (variables, boolSyntax.mk_neg invariant))
                   val () = Library.check_oracle_tags "Z3 replay"

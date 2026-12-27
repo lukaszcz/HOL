@@ -117,22 +117,41 @@ struct
     Conv.THENC (replay_word_normalize_conv,
                 WordCancelLiteral.WORD_SIMP_CONV)
 
-  (* blastLib's BBLAST_CONV, BBLAST_PROVE and BBLAST_TAC, but normalizing
-     with WordCancelLiteral.WORD_SIMP_CONV; same theorems. *)
-  val replay_BBLAST_CONV =
-    blastLib.BBLAST_CONV_WITH_PROFILES WordCancelLiteral.WORD_SIMP_CONV Lib.I
-  val replay_BBLAST_PROVE =
-    blastLib.BBLAST_PROVE_WITH_CONVERSION replay_BBLAST_CONV
-  val replay_BBLAST_TAC = Tactic.CONV_TAC replay_BBLAST_CONV
+  datatype 'a sat_outcome =
+      Sat_proved of 'a
+    | Sat_counterexample of Thm.thm option
 
-  fun replay_bblast_prove target =
-    let
-      val normalization = replay_word_normalize_conv target
-      val theorem = replay_BBLAST_PROVE
-        (boolSyntax.rhs (Thm.concl normalization))
-    in
-      Thm.EQ_MP (Thm.SYM normalization) theorem
-    end
+  fun sat_counterexample () =
+    raise Feedback.mk_HOL_ERR "Library" "contain_sat" "counterexample found"
+
+  local
+    fun handle_sat on_counterexample f x =
+      f x handle HolSatLib.SAT_cex theorem => on_counterexample (SOME theorem)
+               | HolSatLib.SAT_satisfiable _ => on_counterexample NONE
+  in
+    fun contain_sat f x = handle_sat (fn _ => sat_counterexample ()) f x
+    fun capture_sat f x = handle_sat Sat_counterexample (Sat_proved o f) x
+  end
+
+  (* Replay bit-blasting uses the word cancellation simpset. *)
+  local
+    val convert =
+      blastLib.BBLAST_CONV_WITH_PROFILES WordCancelLiteral.WORD_SIMP_CONV Lib.I
+    val prove = blastLib.BBLAST_PROVE_WITH_CONVERSION convert
+
+    fun prove_normalized target =
+      let
+        val normalization = replay_word_normalize_conv target
+        val theorem = prove (boolSyntax.rhs (Thm.concl normalization))
+      in Thm.EQ_MP (Thm.SYM normalization) theorem end
+  in
+    val replay_BBLAST_CONV = contain_sat convert
+    val replay_BBLAST_PROVE = contain_sat prove
+    val replay_BBLAST_TAC = Tactic.CONV_TAC replay_BBLAST_CONV
+    val replay_bblast_prove = contain_sat prove_normalized
+    val replay_BBLAST_PROVE_outcome = capture_sat prove
+    val replay_bblast_prove_outcome = capture_sat prove_normalized
+  end
 
   (* Permanent coverage-ablation switch.  Replay fast paths consult this
      single predicate; complete rule procedures remain enabled. *)

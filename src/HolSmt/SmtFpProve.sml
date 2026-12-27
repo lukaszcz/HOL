@@ -334,9 +334,11 @@ struct
         val propositional =
           if #dag_nodes measure > SmtResource.max_skeleton_replay_dag_nodes
           then NONE
-          else (SOME (SmtSkeletonProve.propositional_prove t)
-            handle HolSatLib.SAT_cex _ => NONE
-                 | HolSatLib.SAT_satisfiable _ => NONE)
+          else
+            case SmtSkeletonProve.propositional_prove_outcome_in
+                (SmtSkeletonProve.new_sat_context ()) t of
+              Library.Sat_proved theorem => SOME theorem
+            | Library.Sat_counterexample _ => NONE
       in
         case propositional of SOME theorem => theorem
         | NONE => word_prover t

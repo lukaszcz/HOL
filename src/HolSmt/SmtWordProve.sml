@@ -297,10 +297,10 @@ struct
 
   val bv_th_lemma_prove_raw =
   let
-    val converter = blastLib.BBLAST_CONV_WITH_PROFILES
+    val converter = Library.contain_sat (blastLib.BBLAST_CONV_WITH_PROFILES
       (profile "th_lemma[bv](3)(COND_BBLAST:WORD_SIMP_CONV)"
          WordCancelLiteral.WORD_SIMP_CONV)
-      (profile "th_lemma[bv](3)(COND_BBLAST:BIT_TAUT_CONV)")
+      (profile "th_lemma[bv](3)(COND_BBLAST:BIT_TAUT_CONV)"))
     (* BBLAST_CONV looks for no counterexample, so declining is cheap and
        silent. *)
     fun prove t = Drule.EQT_ELIM (Conv.QCONV converter t)

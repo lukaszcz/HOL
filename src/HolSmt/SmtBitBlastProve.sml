@@ -145,7 +145,7 @@ fun exact_rewrite laws source =
    fun rewrite laws input =
     if !complete then exact_rewrite laws input
     else Conv.QCONV (Rewrite.ONCE_REWRITE_CONV laws) input
-  in blastLib.BBLAST_CONV_WITH_STAGES
+  in Library.contain_sat blastLib.BBLAST_CONV_WITH_STAGES
     {word_simp=WordCancelLiteral.WORD_SIMP_CONV,bit_blast=bit,rewrite=rewrite,
      prover=fn worker=>if boolean then
        prover_override (with_fallback worker)
@@ -153,7 +153,8 @@ fun exact_rewrite laws source =
     source
   end handle Terminal error=>raise error
  val convert=convert_with true
- in {prove=blastLib.BBLAST_PROVE_WITH_CONVERSION convert,
+ in {prove=Library.contain_sat
+       (blastLib.BBLAST_PROVE_WITH_CONVERSION convert),
      convert=convert,atomic=(fn source=>cached_conversion 1
        (bit_eligible source) (convert_with false) source),
      boolean=with_fallback SmtSkeletonProve.checked_sat_prove} end;
