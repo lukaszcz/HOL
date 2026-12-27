@@ -2839,6 +2839,12 @@ val proved_goals = [
   ([z3], ([``(\i:int. Num (h i)) =
       (if p then (\i. if i = k then (1:num) else 0)
        else (\i. if i = j then 1 else 0))``], ``(x:int) < x + 1``)),
+  (* Natural casts of LET variables and record projections. *)
+  ([z3, cvc], ([``(r:num option) =
+        (let n = Num i in if &n <= (k:int) then NONE else SOME n)``,
+      ``r = (NONE:num option)``, ``(i:int) < 0``], ``-i <= (k:int)``)),
+  ([z3, cvc], ([``(p:person) = q with age := (if b then Num i else n)``,
+      ``b:bool``, ``(i:int) < 0``], ``-(i:int) = &((p:person).age)``)),
   (* Datatypes in function domains, nested and recursive datatypes. *)
   ([z3, cvc], ([``(f:smt_keyed_store -> int) x < f y``],
      ``(x:smt_keyed_store) <> y``)),

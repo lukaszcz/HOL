@@ -303,6 +303,10 @@ Bugs fixed
     `f : num -> 'a` to natural-number terms, such as
     `a < b /\ b < a + 2 ==> f (a + 1) = f b`; they used to fail on them.
 
+-   `Z3_TAC` and `CVC_TAC` retain the integer value of `Num i` when a
+    `let` body casts the bound natural back to an integer, or when a cast
+    reads a record field known to contain `Num i`.
+
 -   HolSmt's oracles no longer return false theorems about word division by
     zero.  `word_div` and `word_quot` were translated to `bvudiv` and
     `bvsdiv`, which return all ones (or 1) at a zero divisor where HOL gives
