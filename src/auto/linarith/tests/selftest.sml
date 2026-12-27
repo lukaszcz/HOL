@@ -2709,6 +2709,22 @@ val _ =
        valid_closes (linarithLib.LINARITH_TAC [])
          ([], div_equation))
 
+val _ =
+  check
+    ("LINARITH reaches the MOD bound within 85 candidates",
+     fn () =>
+       let
+         val statement = ``(x:num) MOD 2 < 2``
+         val budget = searchBudget.create
+           {candidates = SOME 85, applications = NONE, normalization = NONE}
+       in
+         case linarithLib.LINARITH_PROVE_BUDGETED_IN
+                (Context.snapshot ()) budget statement of
+             linarithLib.LinarithProved th =>
+               null (Thm.hyp th) andalso Term.aconv (Thm.concl th) statement
+           | _ => false
+       end)
+
 (* A conditional of the carrier is an atom: the decomposition cannot
    see into either branch until the condition is decided, so a bound
    that holds of both is out of reach and only a case split reaches it.

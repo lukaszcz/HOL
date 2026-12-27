@@ -553,7 +553,7 @@ fun compute_splitter extra splits =
    (\x. A1 x /\ ... /\ An x) redex.  Outside the abstraction it has no
    applications but the redex and those inside it, so split_tac takes
    this redex. *)
-fun split_everywhere_with work (split_tac : tactic) redex_of
+fun split_everywhere_with work (split_tac : tactic) redex_of possible
                           (goal as (assumptions, conclusion)) ctxt =
   let
     fun occurrences redex =
@@ -570,7 +570,7 @@ fun split_everywhere_with work (split_tac : tactic) redex_of
       end
   in
     case Option.map (fn redex => (redex, occurrences redex))
-           (Lib.get_first (redex_of work) assumptions) of
+           (Lib.get_first (redex_of work) possible) of
         SOME (redex, (abstraction, affected as _ :: _ :: _, others)) =>
           let
             val gathered = Term.mk_comb (abstraction, redex)
@@ -1120,22 +1120,27 @@ fun split_on_demand_with work function config
                       if direct entry then
                         SOME (entry, List.revAppend (before_entry, rest))
                       else take_direct (entry :: before_entry) rest
-                fun prioritize _ [] = ordered
-                  | prioritize prefix (entry :: rest) =
-                      if direct entry then ordered
+                (* The prefix has no split constants. Skip that prefix
+                   in the redex search, not in the tactic or its proof. *)
+                fun prioritize _ [] = (ordered_goal, [])
+                  | prioritize prefix (suffix as entry :: rest) =
+                      if direct entry then (ordered_goal, map #1 suffix)
                       else if mentions_split work (#1 entry) then
                         (case take_direct [] rest of
                              SOME (first, tail) =>
-                               List.revAppend (prefix, first :: entry :: tail)
-                           | NONE => ordered)
-                      else prioritize (entry :: prefix) rest
-                val priority_goal = (map #1 (prioritize [] ordered), conclusion)
+                               let
+                                 val possible = map #1 (first :: entry :: tail)
+                                 val all = List.revAppend (prefix, possible)
+                               in ((all, conclusion), possible) end
+                           | NONE => (ordered_goal, map #1 suffix))
+                      else prioritize (#1 entry :: prefix) rest
+                val (priority_goal, possible) = prioritize [] ordered
               in
                 case (candidate work;
                       Lib.total
                         (fn split_goal =>
                           split_everywhere_with work split_tac redex_of
-                            split_goal ctxt))
+                            possible split_goal ctxt))
                        priority_goal of
                     SOME (several, split) =>
                       if splits >= limit then limit_exceeded work function limit
