@@ -5518,13 +5518,71 @@ local
     SmtWordProve.bv_resource_prove_after_admission "rewrite(17)"
       (rewrite17_under_budget normalize decide definitions) target
 
+  fun exposed_comparison_node term = Term.is_var term orelse Term.is_abs term
+
+  fun comparison_tree_open root =
+    let
+      fun scan [] = false
+        | scan (term :: rest) =
+            exposed_comparison_node term orelse
+            (if Term.is_comb term then
+               let val (operator, operand) = Term.dest_comb term
+               in scan (operator :: operand :: rest) end
+             else scan rest)
+    in scan [root] end
+
+  (* When admission supplied no bound, race a small-bucket postorder scan
+     against a nonforgetting one. Each pointer comparison in the exact
+     scan advances the other. The exact memo keeps completed terms at
+     each argument depth, separating equal hints from different layers.
+     Curried operators stay at the same depth as their application. *)
+  fun comparison_dag_open root =
+    let
+      exception OpenComparison
+      exception ClosedComparison
+      datatype action = Visit of Term.term | Finish of Term.term
+      val pending = ref [Visit root]
+      val recent = SmtReplayCanon.new_pointer_table ()
+      fun code (term, depth) =
+        0w37 * SmtResource.pointer_code term + Word.fromInt depth
+      val complete = SmtPointerTable.new
+        {hint = code, initial = 31, plateau = 4093}
+      fun detect term =
+        if exposed_comparison_node term then raise OpenComparison else ()
+      fun advance () =
+        case !pending of
+          [] => raise ClosedComparison
+        | Finish term :: rest =>
+            (SmtPointerTable.remember recent (Lib.K ()) term; pending := rest)
+        | Visit term :: rest =>
+            (detect term;
+             if Term.is_comb term andalso
+                not (Option.isSome (SmtPointerTable.lookup recent term))
+             then let val (operator, operand) = Term.dest_comb term
+                  in pending := Visit operator :: Visit operand ::
+                                Finish term :: rest end
+             else pending := rest)
+      fun same ((left, depth), (right, other_depth)) =
+        (advance (); depth = other_depth andalso
+                     Portable.pointer_eq (left, right))
+      fun scan depth term =
+        (advance (); detect term;
+         if Term.is_comb term then
+           SmtPointerTable.memo_with same complete (term, depth) (fn () =>
+             let val (operator, operand) = Term.dest_comb term
+             in scan depth operator; scan (depth+1) operand end)
+         else ())
+    in (scan 0 root; false)
+       handle OpenComparison => true | ClosedComparison => false
+    end
+
   datatype comparison_bound = UpperBound of int | TooDeep | UnknownSize
 
   (* A missed identity can only count a term again. The bounded buckets
      keep each visit cheap even when many allocated literals are equal.
      A single application path contains distinct nodes. Binders leave the
      decision to exact counting and its guarded opening. *)
-  fun comparison_bound limit root =
+  fun comparison_bound observe limit root =
     let
       val seen = SmtReplayCanon.new_pointer_table ()
       datatype task = Visit of Term.term * int | Finish of Term.term
@@ -5556,13 +5614,13 @@ local
                   val next = remaining - 1
               in scan (Visit (first, next) :: Visit (second, next) ::
                        Finish term :: rest) (count + 1) end
-            else (remember term; scan rest (count + 1))
+            else (observe term; remember term; scan rest (count + 1))
     in scan [Visit (root, limit)] 0 end
 
   (* For an inconclusive bound, retain exact identities. Charge only
      bucket comparisons to the effective limit: node visits already have
      their own count. Exhaustion steers replay without giving a size. *)
-  fun comparison_distinct_count limit root =
+  fun comparison_distinct_count observe limit root =
     let
       val seen = SmtReplayCanon.new_pointer_table ()
       val remaining = ref limit
@@ -5581,7 +5639,8 @@ local
               case found of
                 SOME () => scan rest nodes
               | NONE =>
-                  let val children =
+                  let val () = observe term
+                      val children =
                         SmtResource.term_children_under under_binder term
                   in
                     if nodes = limit then limit + 1
@@ -5598,21 +5657,26 @@ local
 
   (* Within this attempt a completed distinct count answers both
      limits. A tree upper bound admits either one when it fits. *)
-  fun comparison_size term =
+  fun comparison_admission term =
     let
       val upper = ref NONE
       val distinct = ref NONE
-      fun count_distinct limit =
-        let
-          val size = comparison_distinct_count limit term
-          val () = if size <= limit then distinct := SOME size else ()
-        in size end
+      val exposed = ref NONE
+      val witness = ref false
+      fun observe node =
+        if !witness orelse not (exposed_comparison_node node) then ()
+        else witness := true
+      (* A partial traversal cannot certify absence. *)
+      fun complete result size =
+        (result := SOME size; exposed := SOME (!witness); size)
       fun count_bounded limit =
-        case comparison_bound limit term of
-          UpperBound size => (upper := SOME size; size)
+        case comparison_bound observe limit term of
+          UpperBound size => complete upper size
         | TooDeep => limit + 1
-        | UnknownSize => count_distinct limit
-      fun count limit _ =
+        | UnknownSize =>
+            let val size = comparison_distinct_count observe limit term
+            in if size <= limit then complete distinct size else size end
+      fun count limit (_ : Term.term) =
         case !distinct of
           SOME size => if size <= limit then size else limit + 1
         | NONE =>
@@ -5625,24 +5689,29 @@ local
                   if size <= limit then (upper := SOME size; size)
                   else count_bounded limit
                 end
-    in count end
+      fun is_open () =
+        case !exposed of
+          SOME answer => answer
+        | NONE => if Option.isSome (!upper) then comparison_tree_open term
+                  else comparison_dag_open term
+    in (count, is_open) end
 
   fun rewrite16 rewrite_profile target =
     let
       (* The shared evaluator also handles closed word comparisons that
          have a Boolean conclusion, outside the symbolic word-ring domain. *)
-      fun ground_word equation =
-        if SmtReplayImport.has_variable_or_binder equation
+      fun ground_word is_open equation =
+        if is_open ()
         then raise ERR "rewrite16" "word comparison is not closed"
         else Drule.EQT_ELIM (SmtReplayCanon.ground_reduce_conv equation)
       val boolean_equality = boolSyntax.is_eq target andalso
         Term.type_of (boolSyntax.lhs target) = Type.bool
       val (admit, require, name, arithmetic) =
         if boolean_equality then
-          let val measure = comparison_size target in
+          let val (measure, is_open) = comparison_admission target in
             (SmtWordProve.bv_resource_prove_after_admission_using measure,
              Library.require_fastpath_using measure, "ground-word",
-             ground_word)
+             ground_word is_open)
           end
         else (SmtWordProve.bv_resource_prove_after_admission,
               Library.require_fastpath, "WORD_ARITH_CONV",
