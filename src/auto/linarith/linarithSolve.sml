@@ -991,10 +991,16 @@ fun search_with work omit
                cases within reach. Keep the unsplit attempt first: it may
                avoid an exponential replay and unnecessary hypotheses. *)
             case run false of
-                (* One binary split is no larger than branching on an
-                   operator and may already discharge both branches. *)
-                (_, NONE) => if neq_count = 1 then Immediate (run true)
-                             else Deferred (fn () => run true)
+                (* A binary split is no larger than expanding a pending
+                   disjunction and may settle both arms. With no pending
+                   choice, leave operator reasoning first. In particular
+                   the probes scoring individual arms still compare them
+                   without splitting the surrounding disequalities. *)
+                (_, NONE) =>
+                  if neq_count = 1 andalso
+                     List.exists (boolSyntax.is_disj o #1) hypotheses
+                  then Immediate (run true)
+                  else Deferred (fn () => run true)
               | proof => Immediate proof
         end
 

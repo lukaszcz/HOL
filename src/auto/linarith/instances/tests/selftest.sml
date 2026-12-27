@@ -239,6 +239,16 @@ val _ =
 
 val _ =
   check
+    ("a bound from an absolute value needs only its own operator split",
+     fn () =>
+       valid_closes
+         (linarithLib.CFG_LINARITH_TAC {neq_limit = 1, split_limit = 1} [])
+         ([``(x:num) = 1 \/ abs (&x - r:real) <= r``,
+           ``abs (j:real) <= r + 2 \/ abs k <= r + 3``,
+           ``(x:num) <> 1``, ``(x:num) <> x + 1``], ``(0:real) <= r``))
+
+val _ =
+  check
     ("a satisfiable ABS sign system still returns failure",
      fn () =>
        tactic_fails (linarithLib.LINARITH_TAC [])
