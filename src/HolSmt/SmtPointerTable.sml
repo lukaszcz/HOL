@@ -204,16 +204,29 @@ struct
   type ('key, 'a) place = ('key, 'a) chain Array.array * int * word
   datatype ('key, 'a) probe = Bound of 'a | Unbound of ('key, 'a) place
 
-  fun probe ({hint, buckets, ...} : ('key, 'a) keyed_table) key =
+  fun probe_with same ({hint, buckets, ...} : ('key, 'a) keyed_table) key =
     let
       val current = !buckets
       val code = code_of hint current key
       val slot = index current code
     in
-      case find Portable.pointer_eq (Array.sub (current, slot)) key of
+      case find same (Array.sub (current, slot)) key of
         SOME value => Bound value
       | NONE => Unbound (current, slot, code)
     end
+
+  fun probe table key = probe_with Portable.pointer_eq table key
+
+  fun probe_counted ({hint, buckets, ...} : ('key, 'a) keyed_table) key =
+    let
+      val current = !buckets
+      val code = code_of hint current key
+      val slot = index current code
+      fun scan count Empty = (Unbound (current, slot, code), count)
+        | scan count (Entry (saved, value, _, rest)) =
+            if Portable.pointer_eq (key, saved) then (Bound value, count + 1)
+            else scan (count + 1) rest
+    in scan 0 (Array.sub (current, slot)) end
 
   fun settle table (current, slot, code) key value =
     bind Place table current slot code key value

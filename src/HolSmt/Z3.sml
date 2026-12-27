@@ -482,8 +482,14 @@ structure Z3 = struct
       {after = [SolverSpec.Unknown], prepare = reduce_ground_regex_replace,
        ask = ask_reduced_query prover}
 
-  fun checked_simp_tac goal =
-    SmtLib.Z3_CHECKED_SIMP_TAC SmtSeqProve.ground_last_indexof_conv goal
+  val checked_simp_tac =
+    let
+      fun compute_selected term =
+        if boolSyntax.is_eq term orelse boolSyntax.is_imp term then
+          (Drule.EQT_INTRO (SmtFpProve.translation_value_prove term)
+           handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED)
+        else SmtSeqProve.ground_last_indexof_conv term
+    in SmtLib.Z3_CHECKED_SIMP_TAC compute_selected end
 
   val usual_check_command =
     proof_check_sat_command quantified_proof_check_sat_command
