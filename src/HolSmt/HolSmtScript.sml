@@ -3267,6 +3267,13 @@ QED
      (provided A and B are different arrays of type T) *)
   val array_ext_def = bossLib.Define `array_ext A B = @i. A i <> B i`
 
+Theorem sing_choice:
+  !s:'a set. SING s <=> (s = {CHOICE s})
+Proof
+  PURE_REWRITE_TAC [pred_setTheory.SING_DEF] >>
+  metis_tac [pred_setTheory.CHOICE_SING]
+QED
+
   (* translation of HOL constants *)
 
   val int_ceiling_floor = s ("int_ceiling_floor",

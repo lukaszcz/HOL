@@ -134,9 +134,9 @@ struct
      supports. *)
   val set_fact_table = [
     ("IN", pred_setSyntax.in_tm, [pred_setTheory.SPECIFICATION]),
+    ("SING", pred_setSyntax.sing_tm, [HolSmtTheory.sing_choice]),
     ("INSERT", pred_setSyntax.insert_tm,
-      [pred_setTheory.IN_INSERT, pred_setTheory.IN_SING,
-       pred_setTheory.SING_DEF]),
+      [pred_setTheory.IN_INSERT, pred_setTheory.IN_SING]),
     ("DELETE", pred_setSyntax.delete_tm,
       [pred_setTheory.IN_DELETE, pred_setTheory.DELETE_DEF]),
     ("UNION", pred_setSyntax.union_tm,
