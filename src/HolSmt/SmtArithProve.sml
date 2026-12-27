@@ -1085,7 +1085,8 @@ struct
           | NONE => (constraints, th :: rest)
         val (constraints, rest) = List.foldr partition ([], []) premises
       in
-        if List.null constraints then ([], premises)
+        if List.null constraints then
+          {equalities = [], remaining = premises, preserves_orders = true}
         else
           let
             val order = SmtSkeletonProve.new_semantic_order ()
@@ -1169,9 +1170,20 @@ struct
                           (Thm.CONJ forward backward)
                       end
                   in List.map equality rest end
-            val equalities = List.concat
-              (List.map component (Int_Graph.strong_conn graph))
-          in (equalities, rest) end
+            val components = Int_Graph.strong_conn graph
+            val equalities = List.concat (List.map component components)
+            val roots = Array.tabulate (!next, Lib.I)
+            fun record [] = ()
+              | record (root :: members) =
+                  List.app (fn i => Array.update (roots, i, root)) members
+            val () = List.app record components
+            fun root t = Array.sub (roots, Redblackmap.find (!ids, t))
+            val preserves_orders =
+              List.all (fn (a, b, _, _, _) => root a = root b) constraints
+          in
+            {equalities = equalities, remaining = rest,
+             preserves_orders = preserves_orders}
+          end
       end
   end
 
