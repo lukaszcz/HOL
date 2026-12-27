@@ -1026,6 +1026,18 @@ Definition smtfp_is_nan_def:
   smtfp_is_nan (x : ('t,'w) smtfp) = float_is_nan (smtfp_rep x)
 End
 
+Theorem smtfp_is_nan_unique:
+  smtfp_is_nan (x : ('t,'w) smtfp) <=> x = smtfp_nan
+Proof
+  EQ_TAC
+  >- (strip_tac >>
+      `smtfp_rep x = (float_canon_qnan : ('t,'w) float)` by
+        metis_tac [smtfp_rep_canonical, smtfp_canonical_def, smtfp_is_nan_def] >>
+      `x = SmtFp (smtfp_rep x)` by simp [] >>
+      asm_rewrite_tac [] >> simp [smtfp_nan_def, canon_def])
+  >- simp [smtfp_is_nan_def, smtfp_nan_def, canon_def, smtfp_canonical_def]
+QED
+
 Definition smtfp_is_signalling_def:
   smtfp_is_signalling (x : ('t,'w) smtfp) =
     float_is_signalling (smtfp_rep x)
@@ -4411,6 +4423,20 @@ Theorem smtfp_max_idem:
   smtfp_max x x = x
 Proof
   simp [smtfp_max_def, float_max_def]
+QED
+
+Theorem smtfp_min_max_nan_values:
+  smtfp_min smtfp_nan x = (x : ('t,'w) smtfp) /\
+  smtfp_min x smtfp_nan = x /\
+  smtfp_max smtfp_nan x = x /\
+  smtfp_max x smtfp_nan = x
+Proof
+  `smtfp_is_nan (smtfp_nan : ('t,'w) smtfp)` by simp [smtfp_is_nan_unique] >>
+  Cases_on `smtfp_is_nan (x : ('t,'w) smtfp)`
+  >- fs [smtfp_is_nan_unique, smtfp_min_idem, smtfp_max_idem] >>
+  conj_tac >- metis_tac [smtfp_min_max_nan_left] >>
+  conj_tac >- metis_tac [smtfp_min_max_nan_right] >>
+  metis_tac [smtfp_min_max_nan_left, smtfp_min_max_nan_right]
 QED
 
 (* -------------------------------------------------------------------------

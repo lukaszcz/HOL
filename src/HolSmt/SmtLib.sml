@@ -11333,6 +11333,17 @@ end
     val fp_neg = smtfloat_const "smtfp_neg"
     val fp_neg_neg = Conv.REWR_CONV smtfloatTheory.smtfp_neg_neg
 
+    fun fixed_fp_equation tm =
+      boolSyntax.is_eq tm andalso
+      let val ty = Term.type_of (boolSyntax.lhs tm) in
+        type_has_name "smtfloat" "smtfp" ty andalso Lib.can smtfp_format ty
+      end
+
+    fun invalid_fp_format term =
+      let val ty = Term.type_of term in
+        type_has_name "smtfloat" "smtfp" ty andalso not (Lib.can smtfp_format ty)
+      end
+
     fun normalize_checked_leaf compute_selected order tm =
       case boolSyntax.strip_comb tm of
         (head, [operand]) =>
@@ -11341,16 +11352,17 @@ end
              Term.same_const (Term.rator operand) fp_neg
           then SOME (fp_neg_neg tm)
           else NONE
-      | (head, [left, _]) =>
-          (* Evaluate last index at its admitted ground inputs. FP value
-             equations are also eligible for a complete checked reduction. *)
-          if Term.same_const head last_indexof orelse
-             (Term.same_const head boolSyntax.equality andalso
-              let val ty = Term.type_of left in
-                type_has_name "smtfloat" "smtfp" ty andalso
-                Lib.can smtfp_format ty
-              end)
-          then (SOME (compute_selected tm) handle Conv.UNCHANGED => NONE)
+      | (head, [_, right]) =>
+          (* Evaluate last index at its admitted ground inputs, or close
+             an FP value equation using its checked premise when present. *)
+          if Term.same_const head last_indexof orelse fixed_fp_equation tm then
+            (SOME (compute_selected tm) handle Conv.UNCHANGED => NONE)
+          else if Term.same_const head boolSyntax.implication andalso
+                  fixed_fp_equation right then
+            (let val theorem = compute_selected tm in
+              if SmtResource.exists_dag invalid_fp_format tm then NONE
+              else SOME theorem
+             end handle Conv.UNCHANGED => NONE)
           else NONE
       | application => Option.map (fn rewrite => rewrite tm)
           (order application)

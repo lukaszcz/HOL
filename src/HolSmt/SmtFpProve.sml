@@ -733,8 +733,9 @@ struct
       List.map (value_rule idempotent) idempotence_laws
 
     val translation_rewrites = List.map (value_rule Conv.REWR_CONV)
-      [smtfloatWordMulTheory.smtfp_mul_nan_left,
-       smtfloatWordMulTheory.smtfp_mul_nan_right] @ unconditional
+      (smtfloatWordMulTheory.smtfp_mul_nan_left ::
+       smtfloatWordMulTheory.smtfp_mul_nan_right ::
+       Drule.CONJUNCTS smtfloatTheory.smtfp_min_max_nan_values) @ unconditional
 
     (* Evaluate bottom-up, feeding the evaluator compact values. An opaque
        result is not handed back to it as part of a larger expression. *)
@@ -985,7 +986,52 @@ struct
       end
 
     val value_prove = value_prove_using unconditional
-    val translation_value_prove = value_prove_using translation_rewrites
+    val translation_value_prove =
+      let
+        val prove = value_prove_using translation_rewrites
+        val nan = Term.prim_mk_const {Thy="smtfloat", Name="smtfp_is_nan"}
+        val canonical_nan = Conv.REWR_CONV smtfloatTheory.smtfp_is_nan_unique
+        (* Use only facts obtained from the actual premise. Complex values
+           are matched by exact typed identity, even when separately shared. *)
+        fun under_premise (premise,equation) =
+          let
+            val index = SmtResource.new_bounded_term_index_with_types
+              {admit_binder=fn _ => false, intern_type=NONE} Array.maxLen
+            val seen = SmtReplayCanon.new_pointer_table ()
+            val values = ref (Redblackmap.mkDict Int.compare)
+            fun collect proof =
+              let val term = Thm.concl proof in
+                if SmtPointerTable.mark seen term then
+                  if boolSyntax.is_conj term then
+                    (collect (Thm.CONJUNCT1 proof); collect (Thm.CONJUNCT2 proof))
+                  else if Term.is_comb term andalso
+                      Term.same_const (Term.rator term) nan then
+                    Option.app (fn id => values := Redblackmap.insert
+                      (!values,id,Thm.EQ_MP (canonical_nan term) proof))
+                      (index (Term.rand term))
+                  else ()
+                else ()
+              end
+            val _ = collect (Thm.ASSUME premise)
+            val _ = Redblackmap.numItems (!values) > 0 orelse
+              raise ERR "translation_value_prove" "no canonical value premise"
+            fun node term =
+              if fp_value term then Option.mapPartial
+                (fn id => Redblackmap.peek (!values,id)) (index term)
+              else NONE
+            fun whole term =
+              if Term.is_abs term then SOME NONE else Option.map SOME (node term)
+            val rewrite = SmtReplayCanon.new_shared_rewriter
+              SmtReplayTermBridge.exact_left {whole=whole,node=node}
+            val conversion = case rewrite equation of
+                SOME theorem => theorem
+              | NONE => raise ERR "translation_value_prove" "unchanged equation"
+            val theorem = prove (boolSyntax.rhs (Thm.concl conversion))
+          in Thm.DISCH premise (Thm.EQ_MP (Thm.SYM conversion) theorem) end
+      in fn target => if boolSyntax.is_imp target then
+           under_premise (boolSyntax.dest_imp target)
+         else prove target
+      end
 
     fun symbolic_arithmetic_node has_mul =
       if has_mul then

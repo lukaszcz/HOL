@@ -485,7 +485,7 @@ structure Z3 = struct
   val checked_simp_tac =
     let
       fun compute_selected term =
-        if boolSyntax.is_eq term then
+        if boolSyntax.is_eq term orelse boolSyntax.is_imp term then
           (Drule.EQT_INTRO (SmtFpProve.translation_value_prove term)
            handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED)
         else SmtSeqProve.ground_last_indexof_conv term
