@@ -926,17 +926,13 @@ struct
               (evaluate true (Vector.length chosen) variable goal)
           end
 
-    (* Try distinct values, ordered by premises that compare variables.
-       Variables without such premises still get values.  The evaluator
-       checks the entire goal.
-       A type variable can be instantiated to [int]; unsupported ground
-       types and operations remain unknown. *)
-    fun ordered_counterexample goal =
+    val comes_before = [intSyntax.leq_tm, intSyntax.less_tm,
+                        realSyntax.leq_tm, realSyntax.less_tm]
+    val comes_after = [intSyntax.geq_tm, intSyntax.greater_tm,
+                       realSyntax.geq_tm, realSyntax.greater_tm]
+
+    fun order_edges goal =
       let
-        val comes_before = [intSyntax.leq_tm, intSyntax.less_tm,
-                            realSyntax.leq_tm, realSyntax.less_tm]
-        val comes_after = [intSyntax.geq_tm, intSyntax.greater_tm,
-                           realSyntax.geq_tm, realSyntax.greater_tm]
         fun edge premise =
           case boolSyntax.strip_comb premise of
             (head, [a, b]) =>
@@ -947,8 +943,10 @@ struct
               then SOME (b, a)
               else NONE
           | _ => NONE
-        val edges = List.mapPartial edge (#1 (boolSyntax.strip_imp_only goal))
+      in List.mapPartial edge (#1 (boolSyntax.strip_imp_only goal)) end
 
+    fun ordered_variables edges goal =
+      let
         fun neighbours graph v =
           Option.getOpt (Redblackmap.peek (graph, v), [])
         val graph = List.foldl (fn ((a, b), graph) =>
@@ -959,9 +957,15 @@ struct
           if HOLset.member (!seen, v) then ordered
           else (seen := HOLset.add (!seen, v);
                 v :: List.foldl visit ordered (neighbours graph v))
-        val variables = SmtReplayImport.free_variables_dag goal
-        val ordered = HOLset.foldl (fn (v, ordered) => visit (v, ordered))
-          [] variables
+      in HOLset.foldl visit [] (SmtReplayImport.free_variables_dag goal) end
+
+    (* Try distinct values, ordered by premises that compare variables.
+       Variables without such premises still get values. The evaluator
+       checks the entire goal. A type variable can be instantiated to
+       [int]; unsupported ground types and operations remain unknown. *)
+    fun ordered_counterexample goal =
+      let
+        val ordered = ordered_variables (order_edges goal) goal
         fun assign (v, (n, table)) =
           let
             val ty = Term.type_of v
@@ -983,6 +987,72 @@ struct
           SOME (Truth false) => true
         | _ => false
       end
+
+    (* Instantiate the numeric variables at the same candidate point, but
+       leave applications and truth variables symbolic. Evaluate ground
+       order predicates with checked conversions. A caller can refute the
+       resulting instance only after also checking its remaining atoms. *)
+    fun ordered_instance goal =
+      case order_edges goal of
+        [] => NONE
+      | edges =>
+          let
+            fun assign (v, (n, table)) =
+              let
+                val ty = Term.type_of v
+                val value = Arbint.fromInt n
+              in
+                if ty = intSyntax.int_ty then
+                  (n + 1, Redblackmap.insert
+                    (table, v, intSyntax.term_of_int value))
+                else if ty = realSyntax.real_ty then
+                  (n + 1, Redblackmap.insert
+                    (table, v, realSyntax.term_of_int value))
+                else (n, table)
+              end
+            val (_, table) = List.foldl assign
+              (0, Redblackmap.mkDict Term.compare)
+              (ordered_variables edges goal)
+            val seen = SmtReplayCanon.new_pointer_table ()
+            val evaluated = ref false
+            fun order_literal t =
+              intSyntax.is_int_literal t orelse realSyntax.is_real_literal t
+            fun evaluate t =
+              let val (operator, b) = Term.dest_comb t in
+                if not (Term.is_comb operator) orelse not (order_literal b)
+                then t
+                else
+                  let val (head, a) = Term.dest_comb operator in
+                    if order_literal a andalso
+                       (List.exists (Term.same_const head) comes_before orelse
+                        List.exists (Term.same_const head) comes_after) then
+                      let
+                        val rhs = boolSyntax.rhs (Thm.concl (bossLib.EVAL t))
+                      in
+                        if Term.term_eq rhs boolSyntax.T orelse
+                           Term.term_eq rhs boolSyntax.F then
+                          (evaluated := true; rhs)
+                        else t
+                      end
+                    else t
+                  end
+              end
+            fun specialize t = SmtPointerTable.memo seen t (fn () =>
+              if Term.is_var t then
+                Option.getOpt (Redblackmap.peek (table, t), t)
+              else if Term.is_abs t then raise Conv.UNCHANGED
+              else if Term.is_comb t then
+                let
+                  val (f, x) = Term.dest_comb t
+                  val (g, y) = (specialize f, specialize x)
+                  val instance = if Portable.pointer_eq (f, g) andalso
+                    Portable.pointer_eq (x, y) then t else Term.mk_comb (g, y)
+                in evaluate instance end
+              else t)
+            val instance = specialize goal
+          in if !evaluated then SOME instance else NONE end
+          handle Conv.UNCHANGED => NONE
+               | Feedback.HOL_ERR _ => NONE
   end
 
   (* Instantiating both sides together keeps the first shared operand out

@@ -21,6 +21,10 @@ sig
      affect it. *)
   val ordered_counterexample : Term.term -> bool
 
+  (* Instantiate numeric variables at the candidate point and evaluate
+     its ground order predicates. Other atoms remain symbolic. *)
+  val ordered_instance : Term.term -> Term.term option
+
   (* [affine_difference n l r] is [l - r] as a constant and the coefficients
      of its variables, if it is an integer sum of variables and constants of
      at most [n] parts. *)

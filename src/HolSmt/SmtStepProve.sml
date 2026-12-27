@@ -461,16 +461,25 @@ struct
           val reduced_counterexample = ref false
           fun unless_disproved prove budget =
             if !reduced_counterexample then
-              raise ERR "array-reduction" "scalar equality counterexample"
+              raise ERR "array-reduction" "scalar observation counterexample"
             else prove budget
+          fun disprove () =
+            (reduced_counterexample := true;
+             raise ERR "array-reduction" "scalar observation counterexample")
+          fun counterexample_at_point goal =
+            case SmtArithProve.ordered_instance goal of
+              NONE => false
+            | SOME instance =>
+                (case SmtCongruence.equality_prove instance of
+                   SmtCongruence.EqualityCounterexample => true
+                 | _ => false)
           fun prove_reduced goal =
             case SmtCongruence.equality_prove goal of
               SmtCongruence.OtherTheories =>
-                SmtArrayProve.propositional_prove goal
+                if counterexample_at_point goal then disprove ()
+                else SmtArrayProve.propositional_prove goal
             | SmtCongruence.EqualityProof theorem => theorem
-            | SmtCongruence.EqualityCounterexample =>
-                (reduced_counterexample := true;
-                 raise ERR "array-reduction" "scalar equality counterexample")
+            | SmtCongruence.EqualityCounterexample => disprove ()
           fun reduced budget =
             case Susp.force reduction of
               NONE => raise ERR "array-reduction" "no array observations"
