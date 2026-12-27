@@ -526,16 +526,30 @@ fun swapped_candidate (declaration as {name, info, ...} : declaration) =
     (#2 (#rl info))
 
 (* Adds what these implications give for the goal's negated assumptions. *)
-fun opening_tactic implications (assumptions, conclusion)
-      (_ : Context.t) =
+fun opening_tactic implications (assumptions, conclusion) ctxt =
   let
+    (* A local rule can be available in just one sibling. Check each
+       opening before it can displace a supported fact in the batch. *)
+    val support = Portable.HOLSusp.delay (fn () =>
+      assumptions @ Context.Data.get clasetLib.assumed_hypotheses ctxt)
+    fun apply premise implication =
+      case Lib.total (Drule.MATCH_MP implication) premise of
+          NONE => NONE
+        | SOME fact =>
+            if HOLset.isEmpty (Thm.hypset implication) then SOME fact
+            else
+              let
+                val allowed = Portable.HOLSusp.force support
+                val aligned = clasetNorm.align_goal
+                  (allowed, Thm.concl fact) fact
+              in
+                if List.all (fn h => boolSyntax.tmem h allowed)
+                     (Thm.hyp aligned)
+                then SOME aligned else NONE
+              end
     fun opened assumption =
       if boolSyntax.is_neg assumption then
-        List.mapPartial
-          (fn implication =>
-             Lib.total (Drule.MATCH_MP implication)
-               (Thm.ASSUME assumption))
-          implications
+        List.mapPartial (apply (Thm.ASSUME assumption)) implications
       else []
     fun add (fact, facts) =
       if List.exists (Term.aconv (Thm.concl fact))
@@ -549,7 +563,10 @@ fun opening_tactic implications (assumptions, conclusion)
     else
       ([(map Thm.concl facts @ assumptions, conclusion)],
        fn theorems =>
-         List.foldl (fn (fact, theorem) => Drule.PROVE_HYP fact theorem)
+         List.foldl
+           (fn (fact, th) =>
+              if HOLset.member (Thm.hypset th, Thm.concl fact)
+              then Drule.PROVE_HYP fact th else th)
            (hd theorems) facts)
   end
 
@@ -851,9 +868,14 @@ fun claset_rules_core split_last
       divide_connective_rules split_last safep_candidates
     val forwards = map (candidate_rule mode) forward_candidates
     (* A step that settles an unknown of the goal is a choice, which the
-       combined rule does not make. *)
+       combined rule does not make. A type choice can be shared across
+       siblings even when neither has a term unknown. *)
+    val flexible = Portable.HOLSusp.delay (fn () =>
+      not (HOLset.isEmpty qvars) orelse
+      List.exists (List.exists clasetMeta.is_tymeta o Term.type_vars_in_term)
+        (conclusion :: assumptions))
     fun stands_alone ({opening, ...} : candidate) =
-      not (Option.isSome opening) orelse not (HOLset.isEmpty qvars)
+      not (Option.isSome opening) orelse Portable.HOLSusp.force flexible
     val unsafe_claset =
       map (candidate_rule mode)
         (List.filter stands_alone unsafe_candidates) @

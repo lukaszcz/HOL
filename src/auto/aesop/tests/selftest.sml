@@ -6355,6 +6355,56 @@ val _ =
 
 val _ =
   check
+    ("AESOP uses a local opening only in the branch that assumes it",
+     fn () =>
+       let
+         val plain = new_definition ("plain_case_def",
+           ``plain_case (i:num) = ~case_P i``)
+         val guarded = new_definition ("guarded_case_def",
+           ``guarded_case (i:num) = (~case_P i /\ case_Q 0)``)
+         val both = new_definition ("both_cases_def",
+           ``both_cases = ((case_Q 0 ==> case_P 1) /\ case_P 0)``)
+         fun holds tm = Tactical.prove (tm, Tactical.THEN
+           (Rewrite.REWRITE_TAC [plain, guarded, both], tautLib.TAUT_TAC))
+         val rules =
+           [("plain", holds ``(case_P 0 ==> F) ==> plain_case 0``),
+            ("guarded", Drule.UNDISCH (holds
+              ``case_Q 0 ==> (case_P 1 ==> F) ==> guarded_case 1``)),
+            ("both", holds
+              ``(case_Q 0 ==> case_P 1) ==> case_P 0 ==> both_cases``)]
+         val cs = clasetLib.add_rules
+           {kind = clasetRules.Intro, safe = false, prio = NONE}
+           rules clasetLib.empty_cs
+       in
+         valid_closes
+           (aesopLib.CS_AESOP_TAC {max_rapps = 40, max_depth = 30} cs
+              simpLib.empty_ss)
+           ([``~plain_case 0``, ``~guarded_case 1``], ``both_cases``)
+       end)
+
+val _ =
+  check
+    ("AESOP can specialize a type when opening a negated assumption",
+     fn () =>
+       let
+         val hidden = new_definition ("hidden_case_def",
+           ``hidden_case (x:'a) = ~case_P 1``)
+         val joint = new_definition ("joint_case_def",
+           ``joint_case = (case_P 1 /\ case_Q 0)``)
+         val target = new_definition ("target_case_def",
+           ``target_case = (case_P 1 ==> case_Q 0)``)
+         fun intro tm = clasetLib.Intro (Tactical.prove (tm, Tactical.THEN
+           (Rewrite.REWRITE_TAC [hidden, joint, target], tautLib.TAUT_TAC)))
+       in
+         valid_closes (aesopLib.AESOP_TAC
+           [intro ``(~hidden_case (ARB:'a) ==> joint_case) ==> target_case``,
+            intro ``(case_P 1 ==> F) ==> hidden_case (ARB:num)``,
+            intro ``case_P 1 ==> case_Q 0 ==> joint_case``])
+           ([``case_Q 0``], ``target_case``)
+       end)
+
+val _ =
+  check
     ("AESOP applies a safe rule to a formula that it opens a goal for",
      fn () =>
        let
