@@ -7759,7 +7759,7 @@ local
     val deferred_unification = ref (NONE : (thm * term list) option)
     val checked_normalization =
       ref (NONE : (thm * term * thm option Susp.susp) option)
-    val deferred_array = ref false
+    val deferred_array = ref (NONE : (term -> thm) option)
     val pre_bblast_skeleton_attempted = ref false
     val pre_bblast_state = ref (NONE : state option)
     fun retry_slot () =
@@ -7773,16 +7773,16 @@ local
       else attempts := !attempts @ [fragment]
     fun rewrite_profile fragment name prove input =
       (record_attempt fragment; profile name prove input)
-    fun array_rewrite name =
+    fun array_rewrite name prove =
       let
-        val thm = rewrite_profile "arrays/set" name SmtArrayProve.array_prove t
+        val thm = rewrite_profile "arrays/set" name prove t
       in
         (state_cache_thm state thm, thm)
       end
     fun deferred_array_rewrite () =
-      if !deferred_array then
-        array_rewrite "rewrite(25b)(deferred-array-set)"
-      else raise ERR "z3_rewrite" "Array replay was not deferred"
+      case !deferred_array of
+        SOME prove => array_rewrite "rewrite(25b)(deferred-array-set)" prove
+      | NONE => raise ERR "z3_rewrite" "Array replay was not deferred"
     fun skeleton_congruence rewrite_child =
       let
         fun same_head (left, right) =
@@ -8347,14 +8347,24 @@ local
                    else raise ERR "z3_rewrite"
                      "no function-valued application congruence")
                   handle Feedback.HOL_ERR _ =>
-                  (* Check quantified Boolean structure before Array
-                     extensionality, keeping the complete Array fallback. *)
-                  (if quantified_context () andalso
-                      not (SmtArrayProve.has_update_comb t) andalso
-                      SmtArrayProve.has_array_family t
-                   then (deferred_array := true;
-                     raise ERR "z3_rewrite" "deferred Array replay")
-                   else array_rewrite "rewrite(10)(array-set)")))))
+                  (case SmtArrayProve.classify_rewrite
+                          (quantified_context ()) t of
+                     SmtArrayProve.EarlyArray =>
+                       array_rewrite "rewrite(10)(array-set)"
+                         SmtArrayProve.admitted_rewrite_prove
+                   | SmtArrayProve.EarlySimplifiers =>
+                       (array_rewrite "rewrite(10)(array-set)"
+                          SmtArrayProve.admitted_rewrite_simplify
+                        handle error as Feedback.HOL_ERR _ =>
+                          (deferred_array :=
+                             SOME SmtArrayProve.admitted_rewrite_reduce;
+                           raise error))
+                   | SmtArrayProve.DeferredArray =>
+                       (deferred_array :=
+                          SOME SmtArrayProve.admitted_rewrite_prove;
+                        raise ERR "z3_rewrite" "deferred Array replay")
+                   | SmtArrayProve.NoArray =>
+                       raise ERR "z3_rewrite" "no Array rewrite")))))
         (fn () =>
     (* E1(c): theorem reuse is a redundant performance cache. *)
       (state, rewrite_profile "cached-checked-theorems"
