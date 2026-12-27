@@ -906,6 +906,11 @@ in
     (``ediv (~7) 3 = (~3:int)``, [thm_CVCp]),
     (``HolSmt$smt_rdiv 13 2 = 13 / 2``, [thm_CVCp]),
 
+    (* cvc5 normalizes the real bound and tightens the resulting integer
+       inequality during checked replay. *)
+    (``real_of_int x < 5 / 2 /\ y <= x ==> y <= 2``, [thm_CVCp]),
+    (``real_of_int x > 5 / 2 /\ x <= y ==> y >= 3``, [thm_CVCp]),
+
     (``(~42:int) / ~42 = 1``, thm_all_v4),
     (``(~1:int) / ~42 = 0``, thm_all_v4),
     (``(0:int) / ~42 = 0``, thm_all_v4),
@@ -4846,8 +4851,8 @@ val _ = block (fn () =>
       handle Feedback.HOL_ERR _ => ()
   in testutils.OK () end)
 
-(* cvc5 states the bound of an integer as a real where the premise compares
-   the integer with a real literal *)
+(* The CPC signature also admits tightening directly from a comparison
+   between a coerced integer and a real literal. *)
 val _ = block (fn () =>
   let
     val label = "CPC int_tight_ub and int_tight_lb of real premises"
