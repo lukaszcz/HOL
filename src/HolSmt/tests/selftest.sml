@@ -2946,6 +2946,11 @@ val _ = block (fn () =>
 val _ = block (fn () =>
   proves z3 ([], ``(s:string) <<= t ==> STRLEN s <= STRLEN t``))
 
+val _ = block (fn () =>
+  List.app (fn goal => proves cvc ([], goal))
+    [``(s = STRCAT s t) <=> (t = "")``,
+     ``(s = STRCAT t s) <=> (t = "")``])
+
 val _ = new_constant ("eq_num_f", ``:num -> num``)
 val _ = new_constant ("eq_num_g", ``:num -> num``)
 val _ = new_constant ("eq_int_f", ``:int -> num``)
