@@ -5545,30 +5545,33 @@ local
                          | Visit of Term.term * int * 'a action
                          | Finish of Term.term * 'a * 'a action
       val bucket_count = 4093
-      fun new_walk initial advance lookup save =
+      (* Memoize applications only. Leaves are settled by the head check. *)
+      fun new_walk initial next advance lookup save =
         let
           val pending = ref initial
+          fun visit term depth rest =
+            (advance ();
+             if exposed_comparison_node term then raise OpenComparison
+             else if Term.is_comb term then
+               (case lookup term depth of
+                  NONE => pending := rest
+                | SOME entry =>
+                    let val (operator, operand) = Term.dest_comb term
+                    in pending := Visit (operator, depth,
+                         Visit (operand, depth+1,
+                                Finish (term, entry, rest))) end)
+             else pending := rest)
           fun step () =
             case !pending of
-              Done => raise ClosedComparison
+              Done =>
+                (case next () of
+                   NONE => raise ClosedComparison
+                 | SOME (term, depth) => visit term depth Done)
             | Finish (term, entry, rest) =>
                 (save term entry; pending := rest)
-            | Visit (term, depth, rest) =>
-                (advance ();
-                 if exposed_comparison_node term then raise OpenComparison
-                 else case lookup term depth of
-                   NONE => pending := rest
-                 | SOME entry =>
-                     if Term.is_comb term then
-                       let val (operator, operand) = Term.dest_comb term
-                       in pending := Visit (operator, depth,
-                            Visit (operand, depth+1,
-                                   Finish (term, entry, rest))) end
-                     else (save term entry; pending := rest))
+            | Visit (term, depth, rest) => visit term depth rest
         in (step, fn () => !pending) end
       fun run step = (step (); run step)
-      fun applications lookup term depth =
-        if Term.is_comb term then lookup term depth else NONE
       val ways = 8
       val recent = Array.array (bucket_count * ways, NONE)
       val cursors = Array.array (bucket_count, 0)
@@ -5615,18 +5618,20 @@ local
           | NONE => if known term slot then NONE else SOME slot
         end
       val (companion, pending) = new_walk (Visit (root, 0, Done))
-        (fn () => ()) (applications recent_lookup) remember
+        (fn () => NONE) (fn () => ()) recent_lookup remember
       (* A pending save only records a visit whose head was already
-         checked. Any new search needs only the unchecked subtrees. *)
+         checked. Read the remaining unchecked subtrees from a private
+         cursor into the companion's immutable pending frames. *)
       fun unchecked () =
         let
-          fun collect Done visits = List.foldl
-                (fn ((term, depth), rest) => Visit (term, depth, rest))
-                Done visits
-            | collect (Visit (term, depth, rest)) visits =
-                collect rest ((term, depth) :: visits)
-            | collect (Finish (_, _, rest)) visits = collect rest visits
-        in collect (pending ()) [] end
+          val remaining = ref (pending ())
+          fun next () =
+            case !remaining of
+              Done => NONE
+            | Visit (term, depth, rest) =>
+                (remaining := rest; SOME (term, depth))
+            | Finish (_, _, rest) => (remaining := rest; next ())
+        in next end
       val advance = companion
       fun preview () =
         run (fn () => if !evicted then raise Evicted else companion ())
@@ -5643,15 +5648,26 @@ local
           fun same ((left, depth), (right, other_depth)) =
             (spend (); depth = other_depth andalso
                        Portable.pointer_eq (left, right))
+          (* Let the bounded walk lead while the depth memo only tracks
+             fresh applications. A hit on a multi-argument application
+             signals reuse beyond a shared unary constructor. The batch
+             sets the pace within the same speculative allowance. *)
+          val found_sharing = ref false
+          val miss_stride = 16
+          fun advance_miss 0 = ()
+            | advance_miss n = (companion (); advance_miss (n-1))
           fun lookup term depth =
             case SmtPointerTable.probe_with same table (term, depth) of
-              SmtPointerTable.Bound () => NONE
-            | SmtPointerTable.Unbound place => SOME (place, depth)
+              SmtPointerTable.Bound () =>
+                (if !found_sharing orelse not (Term.is_comb (Term.rator term))
+                 then () else found_sharing := true; NONE)
+            | SmtPointerTable.Unbound place =>
+                (if !found_sharing then () else advance_miss miss_stride;
+                 SOME (place, depth))
           fun save term (place, depth) =
             SmtPointerTable.settle table place (term, depth) ()
           fun visit () = (companion (); spend ())
-          val (step, _) = new_walk (unchecked ()) visit
-            (applications lookup) save
+          val (step, _) = new_walk Done (unchecked ()) visit lookup save
         in run step end
       fun race () =
         let
@@ -5669,8 +5685,7 @@ local
           (* Entry IDs track offers. The exact keys remain terms. *)
           val next_node = ref 0
           fun exact_hit node term =
-            if Term.is_comb term andalso
-               Term.is_comb (Term.rator term) andalso
+            if Term.is_comb (Term.rator term) andalso
                not (HOLset.member (!offered, node)) andalso
                not (known term (bucket term)) then
               (offered := HOLset.add (!offered, node);
@@ -5699,7 +5714,7 @@ local
             let val node = !next_node
             in next_node := node+1;
                SmtPointerTable.settle complete place term node end
-          val (step, _) = new_walk (unchecked ()) advance lookup save
+          val (step, _) = new_walk Done (unchecked ()) advance lookup save
         in run step end
     in (preview () handle Evicted =>
           (speculate () handle Incomplete => race ()))
