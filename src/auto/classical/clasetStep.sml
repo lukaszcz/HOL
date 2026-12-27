@@ -3489,6 +3489,12 @@ val uncharged : charges = {derive = listUtil.no_checkpoint, taken = ignore}
 
 fun step_in ctxt cs = step_in_with uncharged ctxt cs
 
+(* A sibling can supply the pair read by FST p or FST (SND p).
+   It cannot turn a rigid k x into a pair just by choosing x. *)
+fun reads_unknown head tm =
+  clasetNet.reads_pairs head andalso
+  clasetMeta.is_meta (fst (strip_comb (clasetNet.pair_unknown tm)))
+
 (* The term with an unknown of its own for each part of it that the
    unifier reads only as it stands: an unknown applied to arguments,
    which meets an application and no other term, and an abstraction that
@@ -3497,7 +3503,7 @@ fun step_in ctxt cs = step_in_with uncharged ctxt cs
    FST p with FST q may bind p to q even though a later argument needs
    a different pair with the same first component. The new unknown
    stands for whatever the part becomes. *)
-fun loosened params (store, tm) =
+fun loosened pairs params (store, tm) =
   let
     fun unknown_for (store, tm) =
       let
@@ -3515,10 +3521,7 @@ fun loosened params (store, tm) =
             else (store, tm)
         | (head, args) =>
             if clasetMeta.is_meta head orelse
-               (clasetNet.reads_pairs head andalso
-                case clasetNet.pair_reader tm of
-                    SOME {pair, ...} => clasetMeta.mentions_meta pair
-                  | NONE => false)
+               pairs andalso reads_unknown head tm
             then unknown_for (store, tm)
             else
               let
@@ -3530,11 +3533,11 @@ fun loosened params (store, tm) =
     loosen (store, normalize_term store tm)
   end
 
-fun loosened_goal (node, pos) =
+fun loosened_goal pairs (node, pos) =
   let
     val {params, asl, w} = clasetGoal.goal_at node pos
     val (store, loose) =
-      foldl_map (loosened params) (clasetGoal.store node, w :: asl)
+      foldl_map (loosened pairs params) (clasetGoal.store node, w :: asl)
     val goal = {params = params, asl = tl loose, w = hd loose}
   in
     (clasetGoal.replace_goal node
@@ -3568,7 +3571,8 @@ fun has_loose_rule {beyond} cs (input as (node, pos)) =
               List.exists (Option.isSome o unified store' (hd premises)) asl
       end
     fun meets candidate =
-      meets_reading (loosened params) candidate andalso
+      (* A rule's own pair is fresh, not shared with a sibling. *)
+      meets_reading (loosened false params) candidate andalso
       not (beyond andalso meets_reading Lib.I candidate)
     fun offers part =
       List.exists meets
@@ -3609,7 +3613,7 @@ fun awaits_value (asl, w) =
 fun may_get_step_in cs (input as (node, pos)) =
   let
     fun may_get_one () =
-      let val loose as (node', _) = loosened_goal input
+      let val loose as (node', _) = loosened_goal true input
       in
         awaits_value (clasetGoal.render node' pos) orelse
         not (seq.null (unifying_assumption_results loose)) orelse
@@ -3699,14 +3703,15 @@ fun slow_step_in_with charges ctxt cs =
 
 fun slow_step_in ctxt cs = slow_step_in_with uncharged ctxt cs
 
-(* Whether a value of its unknowns may give the goal a step that it does
-   not have now: the unifier finds those of the rest. *)
+(* Prefer a step that already meets a projection as written: it can
+   supply the pair directly, without enumerating a sibling's solutions.
+   That preference does not make the step exhaustive. *)
 fun may_get_another_in cs (input as (node, pos)) =
   clasetGoal.has_unknowns node pos andalso
   (clasetLib.has_wrappers cs orelse
    let
      val goal = clasetGoal.render node pos
-     val (loose, _) = loosened_goal input
+     val (loose, _) = loosened_goal false input
    in
      awaits_value goal orelse
      not (boolSyntax.goal_eq goal (clasetGoal.render loose pos)) orelse
@@ -3731,13 +3736,22 @@ fun deciding_step_in ({derive, taken} : charges) ctxt cs node =
                  end)
           fun dead (input, steps) =
             seq.null steps andalso not (may_get_step_in cs input)
-          fun sees_all (input, _) = not (may_get_another_in cs input)
+          fun preferred (input, _) = not (may_get_another_in cs input)
+          fun waits_for_pair (node, pos) =
+            clasetGoal.has_unknowns node pos andalso
+            let
+              val (asl,w) = clasetGoal.render node pos
+              fun reader tm = is_comb tm andalso
+                reads_unknown (fst (strip_comb tm)) tm
+            in List.exists (can (find_term reader)) (w :: asl) end
         in
           if List.exists dead goals then {steps = seq.empty, whole = true}
           else
-            case List.find sees_all (List.rev goals) of
-                SOME (_, steps) =>
-                  {steps = steps, whole = not (seq.null steps)}
+            case List.find preferred (List.rev goals) of
+                SOME (input, steps) =>
+                  {steps = steps,
+                   whole = not (seq.null steps) andalso
+                           not (waits_for_pair input)}
               | NONE => {steps = #2 (List.last goals), whole = false}
         end
 

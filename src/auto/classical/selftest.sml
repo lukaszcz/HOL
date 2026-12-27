@@ -10346,6 +10346,29 @@ val _ =
         [classicalLib.FAST_TAC, classicalLib.SLOW_TAC])
   end
 
+(* The assumption at the projection determines the whole pair. Leaving
+   that conjunct until after the walk lets the wrong base case win. *)
+val _ =
+  let
+    val _ = new_constant ("pair_left", ``:num # num -> num # num``)
+    val _ = new_constant ("pair_right", ``:num # num -> num # num``)
+    val pick = new_definition ("pair_tree_def",
+      ``pair_tree (n:num) (p:num # num) = T``)
+    fun rule tm =
+      clasetLib.Intro (Tactical.prove (tm, Rewrite.REWRITE_TAC [pick]))
+    val rules = map rule
+      [``pair_tree 0 (0,0)``,
+       ``!n p. pair_tree n p ==> pair_tree (SUC n) (pair_left p)``,
+       ``!n p. pair_tree n p ==> pair_tree (SUC n) (pair_right p)``]
+    val index = funpow 5 numSyntax.mk_suc ``0n``
+    val pair = funpow 5 (fn p => ``pair_left ^p``) ``(0n,0n)``
+  in
+    test ("BEST takes a pair from a projection before enumerating paths",
+      fn () => closes_in_time (classicalLib.BEST_TAC rules)
+        ([``pair_tree 0 (1,1)``, ``R (FST ^pair):bool``],
+         ``?p. pair_tree ^index p /\ R (FST p)``))
+  end
+
 (* No value of [x] gives [stuck_n x] a step, and the goal beside it has
    solutions without end: a search that went on there would not end. *)
 val stuck_all_def =
