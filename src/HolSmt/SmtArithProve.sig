@@ -16,6 +16,9 @@ sig
      such an atom. *)
   val prove : Term.term -> Thm.thm
 
+  (* Split the guards of numeric conditionals and prove their branches. *)
+  val conditional_prove : Term.term -> Thm.thm
+
   (* A point suggested by variable comparisons in the premises refutes the
      goal. Unknown operations prevent a result unless their values cannot
      affect it. *)

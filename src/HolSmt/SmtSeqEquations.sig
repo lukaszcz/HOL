@@ -26,6 +26,9 @@ sig
   val with_split : (Term.term -> Thm.thm) -> Term.term -> Thm.thm
   val prove : Term.term -> Thm.thm
 
+  (* Facts obtained by decomposing conjunctions and negations. *)
+  val conjunctive_facts : Thm.thm -> Thm.thm list
+
   (* Premises for contextual replay and its deferred equation procedure.
      A premise can be dropped when its private variables can satisfy it. *)
   val prepare_context : Term.term list -> Term.term ->

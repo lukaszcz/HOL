@@ -1606,4 +1606,36 @@ struct
     handle Counterexample =>
       raise ERR "prove" "the goal is false for some values of its variables"
 
+  fun conditional_prove target =
+    let
+      val _ = not (List.null (Library.arith_conditional_atoms target)) orelse
+        raise ERR "conditional_prove" "no numeric conditional"
+      fun solve premises term =
+        case Library.arith_conditional_atoms term of
+          [] => Drule.LIST_MP premises
+            (prove (boolSyntax.list_mk_imp (List.map Thm.concl premises, term)))
+        | conditional :: _ =>
+            let
+              val (guard, _, _) = boolSyntax.dest_cond conditional
+              fun branch truth intro prop =
+                let
+                  val assumption = Thm.ASSUME prop
+                  val equality =
+                    case simplify_case guard truth term of
+                      SOME equality => Drule.PROVE_HYP (intro assumption)
+                        equality
+                    | NONE => raise ERR "conditional_prove"
+                        "guard substitution made no progress"
+                  val residue = boolSyntax.rhs (Thm.concl equality)
+                in
+                  Thm.EQ_MP (Thm.SYM equality)
+                    (solve (assumption :: premises) residue)
+                end
+            in
+              Thm.DISJ_CASES (Thm.SPEC guard boolTheory.EXCLUDED_MIDDLE)
+                (branch boolSyntax.T Drule.EQT_INTRO guard)
+                (branch boolSyntax.F Drule.EQF_INTRO (boolSyntax.mk_neg guard))
+            end
+    in solve [] target end
+
 end
