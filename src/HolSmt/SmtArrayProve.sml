@@ -1182,9 +1182,58 @@ struct
        SOME (_, range) => Type.compare (range, Type.bool) <> EQUAL
      | NONE => false)
 
+  fun is_array_structure tm =
+    is_array_variable tm orelse is_set_syntax tm orelse is_set_variable tm
+
   fun is_array_family_node tm =
-    combinSyntax.is_update_comb tm orelse is_array_variable tm orelse
-    is_set_syntax tm orelse is_set_variable tm orelse is_function_equality tm
+    combinSyntax.is_update_comb tm orelse is_array_structure tm orelse
+    is_function_equality tm
+
+  datatype rewrite_admission =
+      NoArray
+    | EarlyArray
+    | EarlySimplifiers
+    | DeferredArray
+
+  fun structured_read tm =
+    Term.same_const tm const_array_tm orelse
+    (Term.is_comb tm andalso
+     let val operator = Term.rator tm in
+       Term.is_abs operator orelse boolSyntax.is_cond operator
+     end)
+
+  (* Native Array or Set structure and direct extensionality can use
+     the full early attempt. Opaque array variables alone justify the
+     established simplifiers, with reduction still available later.
+     Under quantified Boolean structure, prefer congruence unless
+     there is a store. Other nested function equalities stay deferred. *)
+  fun classify_rewrite quantified t =
+    if not quantified andalso has_function_equality_disjunct t then EarlyArray
+    else
+      let
+        val variable = ref false
+        val equality = ref false
+        val read = ref false
+        fun early tm =
+          if combinSyntax.is_update_comb tm then true
+          else if is_set_syntax tm then
+            if quantified then (equality := true; false) else true
+          else
+            (if not (!variable) andalso
+                (is_array_variable tm orelse is_set_variable tm)
+             then variable := true else ();
+             if not (!equality) andalso is_function_equality tm
+             then equality := true else ();
+             if not quantified andalso not (!read) andalso structured_read tm
+             then read := true else ();
+             not quantified andalso !variable andalso (!equality orelse !read))
+      in
+        if SmtResource.contains early t then EarlyArray
+        else if !equality orelse (quantified andalso !variable) then
+          DeferredArray
+        else if !variable then EarlySimplifiers
+        else NoArray
+      end
 
   (* Reflexive Boolean or equality conclusions close by kernel truth or
      reflexivity before array-shape admission. *)
@@ -1260,59 +1309,74 @@ struct
       in List.exists cycle (!expansions) end
     end
 
-  fun admitted_array_prove t =
+  fun admitted_array_prove decline t =
     let
       fun extensional sets =
-        if recursive_equations t then unsupported t
+        if recursive_equations t then decline t
         else profile "array(5)(general)" general_prove t
              handle Feedback.HOL_ERR _ =>
                if sets then profile "array(4)(set-extensional)"
                  set_extensional_prove t
-                 handle Feedback.HOL_ERR _ => unsupported t
-               else unsupported t
+                 handle Feedback.HOL_ERR _ => decline t
+               else decline t
     in
-      if has_array_family t then
-        profile "array(2)(beta)" beta_prove t
-        handle Feedback.HOL_ERR _ =>
-          if has_set_term t orelse has_set_variable t then
-            array_fastpath "array(3)(set-simp)"
-              "Array keyed Set simplification" set_simp_prove t
-            handle Feedback.HOL_ERR _ => extensional true
-          else extensional false
-      else unsupported t
+      profile "array(2)(beta)" beta_prove t
+      handle Feedback.HOL_ERR _ =>
+        if has_set_term t orelse has_set_variable t then
+          array_fastpath "array(3)(set-simp)"
+            "Array keyed Set simplification" set_simp_prove t
+          handle Feedback.HOL_ERR _ => extensional true
+        else extensional false
     end
 
-  fun array_prove_update update t =
+  fun array_prove_update update admitted decline t =
     (* E1(c): this redundant cache keeps its pre-admission position so
        base-typed translated store conclusions remain fast and covered. *)
     array_fastpath "array(1)(update-simp)"
       "Array UPDATE simplification" update t
-    handle Feedback.HOL_ERR _ => admitted_array_prove t
+    handle Feedback.HOL_ERR _ =>
+      if admitted t then admitted_array_prove decline t else decline t
 
-  val array_prove_unbounded = array_prove_update simp_prove_update
+  val array_prove_unbounded =
+    array_prove_update simp_prove_update (fn _ => true) unsupported
 
-  fun array_entry prove t =
+  fun array_entry admitted prove t =
     (* Solver preprocessing can erase every Array term from a trivial
        th-lemma conclusion.  Kernel truth/reflexivity is theory-neutral and
        bounded, so retain it before admission; only actual Array/Set work may
        consume the Array-specific resource budget. *)
     profile "array(0)(reflexive)" trivial_prove t
     handle Feedback.HOL_ERR _ =>
-      if has_array_family t then
-        prove t
-      else
-        unsupported t
+      if admitted t then prove t else unsupported t
 
+  fun reduced_prove t =
+    let val (reduced, back) = reduce t
+    in back (propositional_prove reduced) end
 
-  fun array_propositional t =
-    array_prove_unbounded t
+  fun array_propositional simplify t =
+    simplify t
     handle error as Feedback.HOL_ERR _ =>
-      ((let val (reduced, back) = reduce t
-        in back (propositional_prove reduced) end)
-       handle Conv.UNCHANGED => raise error)
+      (reduced_prove t handle Conv.UNCHANGED => raise error)
+
+  fun replay_prove simplify =
+    with_replay_budget "array-replay" (array_propositional simplify)
 
   val array_prove =
-    array_entry (with_replay_budget "array-replay" array_propositional)
+    array_entry has_array_family (replay_prove array_prove_unbounded)
+
+  (* The rewrite ladder already classified the original term and reports
+     the obligation itself if the ladder fails. *)
+  fun decline_rewrite _ = raise ERR "array_prove" "unsupported Array rewrite"
+  val simplify_rewrite =
+    array_prove_update simp_prove_update (fn _ => true) decline_rewrite
+  val admitted_rewrite_prove =
+    array_entry (fn _ => true) (replay_prove simplify_rewrite)
+  val admitted_rewrite_simplify =
+    array_entry (fn _ => true)
+      (with_replay_budget "array-replay" simplify_rewrite)
+  val admitted_rewrite_reduce = with_replay_budget "array-replay" (fn t =>
+    reduced_prove t handle Conv.UNCHANGED =>
+      raise ERR "reduced_prove" "no Array observations")
 
   local
     val label = "array-replay"
@@ -1333,13 +1397,14 @@ struct
     val rules = SmtSharedSimp.rules array_ss
     (* This worker runs only in the existing unbudgeted Array retry. A
        faster bounded attempt could displace a later checked rewrite. *)
-    val retry_update = array_prove_update retry_prove_update
+    val retry_update =
+      array_prove_update retry_prove_update has_array_family unsupported
     fun compact t =
       SmtSharedSimp.on_named_operands
         (fn _ => profile "array(named)" retry_update)
         (fn context => SmtSharedSimp.on_normal_form rules context
           (fn _ => retry_update)) [] t
-    fun routed t = array_entry (fn goal =>
+    fun routed t = array_entry has_array_family (fn goal =>
       case SmtResource.current_budget () of
         SmtResource.Budgeted => budgeted goal
       | SmtResource.Unbudgeted => compact goal) t
