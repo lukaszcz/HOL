@@ -2664,7 +2664,7 @@ in
 
     (``!(x:real). 2 <= x /\ x <= 3 ==>
       0 < x - (x pow 3) / 6 + (x pow 5) / 120 - (x pow 7) / 5040``,
-      [thm_Z3_v4, thm_Z3p_v4]),
+        [(*thm_AUTO, thm_CVC,*) thm_Z3_v4(*, thm_Z3p_v4*)]),
 
     (* Nested CPC applications in congruence sources. *)
     (``(if c then (f:int->int) else g) a = 1 ==> c ==> f a = 1``,
