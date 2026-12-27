@@ -530,6 +530,12 @@ in
       [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
     (``SING (s:num set) <=> ({CHOICE s} = s)``,
       [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``SING (s:num set) ==> (x IN s <=> (x = CHOICE s))``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``!s:int set. SING {CHOICE s} /\ (SING s ==> CHOICE s IN s)``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``!s:num set. SING {CHOICE s} /\ (SING s ==> CHOICE s IN s)``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
     (``(?x:int. s = {x}) ==> SING s``,
       [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
     (``(?s:int set. SING s /\ 0 IN s) <=>

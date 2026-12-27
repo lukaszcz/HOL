@@ -3322,7 +3322,7 @@ QED
   val _ = s ("SKOLEM_FORALL", P ``?a. ~(!x. P x) <=> ~(P a)``)
   val _ = s ("SKOLEM_EXISTS", P ``?a. (?x. P x) <=> P a``)
 
-  val _ = s ("NUM_FORALL_TO_INT",
+  val num_forall_to_int = s ("NUM_FORALL_TO_INT",
     M [integerTheory.INT_POS, integerTheory.NUM_OF_INT,
        integerTheory.INT_OF_NUM]
       ``!P. (!n :num. P n) <=> (!i :int. 0 <= i ==> P (Num i))``)
@@ -3331,9 +3331,23 @@ QED
        integerTheory.INT_OF_NUM]
       ``!P. (?n :num. P n) <=> (?i :int. 0 <= i /\ P (Num i))``)
 
-  val _ = s ("NUM_TO_INT_GUARDED",
+  val num_to_int_guarded = s ("NUM_TO_INT_GUARDED",
     M [integerTheory.INT_OF_NUM]
       ``!i :int. 0 <= i ==> (integer$int_of_num (Num i) = i)``)
+
+(* Use the guarded integer carrier of the ordinary num transfer when
+   a set still accepts natural values as data. *)
+Theorem sing_choice_num:
+  !s:num set. SING s <=> !i:int.
+    0 <= i ==> (s (Num i) <=> (i = &(CHOICE s)))
+Proof
+  GEN_TAC >>
+  PURE_REWRITE_TAC [sing_choice, pred_setTheory.EXTENSION,
+                    pred_setTheory.IN_SING, pred_setTheory.SPECIFICATION] >>
+  CONV_TAC (LAND_CONV (Conv.HO_REWR_CONV num_forall_to_int)) >>
+  PURE_REWRITE_TAC [GSYM integerTheory.INT_INJ] >>
+  SIMP_TAC bool_ss [num_to_int_guarded]
+QED
 
   (* Bags are functions into num.  Relativizing that codomain by the same
      proved R1 pass used for a bare num gives the Int-array representation
