@@ -699,10 +699,14 @@ struct
               in SmtReplayCanon.continue_reduction protect theorem end
         in resume visit tm (Thm.INST substitutions protected) end
 
-      fun no_growth original result =
-        let val size = SmtResource.dag_nodes_up_to
-              (SmtResource.scaled SmtResource.max_bitblast_term_nodes) original
-        in SmtResource.dag_nodes_up_to size result <= size end
+      fun available term =
+        let val (head, _) = strip_comb term in
+          (* Data constructors expose usable fields. FP abstractions
+             become available through the ground-value check. *)
+          value term orelse Term.is_var term orelse Term.is_abs term orelse
+          (Term.is_const head andalso TypeBase.is_constructor head) orelse
+          Lib.can Type.dom_rng (Term.type_of term)
+        end
       val partial = ref (Redblackmap.mkDict constant_order)
       fun outer_evaluator head =
         let
@@ -747,21 +751,20 @@ struct
               end
           val input = Term.list_mk_comb (head, List.map prepare arguments)
           fun applies_operand term =
-            Term.is_comb term andalso Term.is_var (#1 (strip_comb term))
+            case strip_comb term of
+              (operator, _ :: _) =>
+                Term.is_var operator andalso
+                List.exists (fn {redex, ...} =>
+                  Library.same_term operator redex) (!substitutions)
+            | _ => false
           fun finish theorem =
             let val result = SmtReplayCanon.right_side theorem
             in
-              (* A callback may produce a larger intermediate expression.
-                 Leave other stalled expansions in their original form. *)
-              if value result orelse no_growth input result orelse
+              (* A constructor with unresolved fields or a returned function
+                 can still be consumed. Leave stalled expansions opaque. *)
+              if available result orelse
                  SmtResource.exists_dag applies_operand result then
-                (case restore visit tm (!substitutions) theorem of
-                   NONE => NONE
-                 | SOME proof =>
-                     let val rhs = SmtReplayCanon.right_side proof
-                     in if value rhs orelse no_growth tm rhs then SOME proof
-                        else NONE
-                     end)
+                restore visit tm (!substitutions) theorem
               else NONE
             end
         in Option.join (Option.map finish (evaluate evaluator input)) end
