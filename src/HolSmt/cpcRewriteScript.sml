@@ -686,7 +686,169 @@ Proof
   Cases_on `word_msb x` >> Cases_on `word_msb y` >> simp []
 QED
 
-Theorem word_muldiv_laws =
+Theorem word_lo_add_one:
+  !x y:'a word. x <+ y + 1w <=> y <> ~0w /\ ~(y <+ x)
+Proof
+  rpt gen_tac >> Cases_on `y = UINT_MAXw`
+  >- (`y + (1w:'a word) = 0w` by metis_tac [WORD_NEG_1, WORD_ADD_LINV] >>
+      asm_simp_tac std_ss [WORD_NOT_0, WORD_LO_word_0]) >>
+  `w2n (y + 1w) = w2n y + 1` by
+    asm_simp_tac bool_ss [w2n_plus1] >>
+  asm_simp_tac bool_ss [WORD_NOT_0, WORD_LO] >> decide_tac
+QED
+
+Theorem word_add_one_left:
+  !x y:'a word. (x + 1w) + y = (x + y) + 1w
+Proof
+  rpt gen_tac >> CONV_TAC (AC_CONV (WORD_ADD_ASSOC, WORD_ADD_COMM))
+QED
+
+Theorem word_add_one_right:
+  !x y:'a word. x + (y + 1w) = (x + y) + 1w
+Proof
+  simp [WORD_ADD_ASSOC]
+QED
+
+Theorem bitwise_move_middle:
+  (!a b c:'a word. (a && b) && c = (a && c) && b) /\
+  (!a b c:'a word. (a || b) || c = (a || c) || b) /\
+  (!a b c:'a word. (a ?? b) ?? c = (a ?? c) ?? b)
+Proof
+  rpt conj_tac >> rpt gen_tac >| [
+    CONV_TAC (AC_CONV (GSYM WORD_AND_ASSOC, WORD_AND_COMM)),
+    CONV_TAC (AC_CONV (GSYM WORD_OR_ASSOC, WORD_OR_COMM)),
+    CONV_TAC (AC_CONV (GSYM WORD_XOR_ASSOC, WORD_XOR_COMM))]
+QED
+
+Theorem bitwise_concat:
+  (!x:'c word. !y:'a word. !z:'b word. !h k l.
+     FINITE (UNIV:'a set) /\ FINITE (UNIV:'b set) /\
+     dimindex (:'c) = dimindex (:'a) + dimindex (:'b) /\
+     h = dimindex (:'c) - 1 /\ k = dimindex (:'b) /\ l = k - 1 ==>
+     x && (y @@ z) =
+       ((((h >< k) x :'a word) && y) @@ (((l >< 0) x :'b word) && z))) /\
+  (!x:'c word. !y:'a word. !z:'b word. !h k l.
+     FINITE (UNIV:'a set) /\ FINITE (UNIV:'b set) /\
+     dimindex (:'c) = dimindex (:'a) + dimindex (:'b) /\
+     h = dimindex (:'c) - 1 /\ k = dimindex (:'b) /\ l = k - 1 ==>
+     x || (y @@ z) =
+       ((((h >< k) x :'a word) || y) @@ (((l >< 0) x :'b word) || z))) /\
+  (!x:'c word. !y:'a word. !z:'b word. !h k l.
+     FINITE (UNIV:'a set) /\ FINITE (UNIV:'b set) /\
+     dimindex (:'c) = dimindex (:'a) + dimindex (:'b) /\
+     h = dimindex (:'c) - 1 /\ k = dimindex (:'b) /\ l = k - 1 ==>
+     x ?? (y @@ z) =
+       ((((h >< k) x :'a word) ?? y) @@ (((l >< 0) x :'b word) ?? z)))
+Proof
+  rpt conj_tac >> rpt strip_tac >>
+  `dimindex (:'a + 'b) = dimindex (:'c)` by simp [index_sum] >>
+  simp [CART_EQ] >> rpt strip_tac >>
+  Cases_on `i < dimindex (:'b)` >>
+  fs [word_and_def, word_or_def, word_xor_def, FCP_BETA, word_concat_def,
+      w2w, word_join_index, word_extract_def, word_bits_def] >>
+  fs [DECIDE ``0 < (w:num) ==> (j <= w - 1 <=> j < w)``, DIMINDEX_GT_0] >>
+  fs [DECIDE ``b <= i:num ==> i - b + b = i``, NOT_LESS] >>
+  fs [DECIDE ``((b:num) <= i /\ i < a + b) ==> i - b < a``,
+      NOT_LESS] >> metis_tac []
+QED
+
+Theorem concat_adjacent_extracts:
+  !w:'a word h m l k.
+    h - m = dimindex (:'b) /\ m + 1 - l = dimindex (:'c) /\
+    h + 1 - l = dimindex (:'d) /\
+    ~(dimindex (:'b + 'c) = 1) /\ k = m + 1 ==>
+    ((((h >< k) w :'b word) @@ ((m >< l) w :'c word)) :'d word) =
+    (h >< l) w
+Proof
+  rpt strip_tac >> asm_rewrite_tac [] >> irule CONCAT_EXTRACT >> simp []
+QED
+
+Theorem unsigned_add_carry[local]:
+  !x y d:num. x < d /\ y < d ==> ((x + y) MOD d < x <=> d <= x + y)
+Proof
+  rpt strip_tac >> Cases_on `x + y < d` >> simp [LESS_MOD] >>
+  `(x + y) MOD d = x + y - d` by
+    (irule MOD_UNIQUE >> qexists_tac `1` >> simp [] >> decide_tac) >>
+  decide_tac
+QED
+
+Theorem unsigned_sub_borrow[local]:
+  !x y d:num. x < d /\ y < d ==>
+    (d <= (x + (2 * d - y)) MOD (2 * d) <=> x < y)
+Proof
+  rpt strip_tac >> Cases_on `x < y`
+  >- (`x + (2 * d - y) < 2 * d` by decide_tac >>
+      simp [LESS_MOD] >> decide_tac) >>
+  `(x + (2 * d - y)) MOD (2 * d) = x - y` by
+    (irule MOD_UNIQUE >> qexists_tac `1` >> simp [] >> decide_tac) >>
+  decide_tac
+QED
+
+Theorem extract_msb_one[local]:
+  !x:'a word h. h = dimindex (:'a) - 1 ==>
+    (((h >< h) x : word1) = 1w <=> word_msb x)
+Proof
+  rpt strip_tac >> asm_simp_tac bool_ss [extract_sign] >>
+  Cases_on `word_msb x` >> simp []
+QED
+
+Theorem word_uadd_carry:
+  !x y:'a word. !h.
+    h = dimindex (:'a) /\ dimindex (:'b) = dimindex (:'a) + 1 ==>
+    (x + y <+ x <=>
+     ((h >< h) ((w2w x :'b word) + w2w y) :word1) = 1w)
+Proof
+  rpt strip_tac >>
+  `words$INT_MIN (:'b) = dimword (:'a)` by
+    simp [INT_MIN_def, dimword_def] >>
+  `dimword (:'b) = 2 * dimword (:'a)` by
+    metis_tac [dimword_IS_TWICE_INT_MIN] >>
+  `h = dimindex (:'b) - 1` by decide_tac >>
+  `w2n x + w2n y < 2 * dimword (:'a)` by
+    (mp_tac (Q.SPEC `x` w2n_lt) >> mp_tac (Q.SPEC `y` w2n_lt) >>
+     decide_tac) >>
+  `w2n (x + y) = (w2n x + w2n y) MOD dimword (:'a)` by
+    simp [word_add_def] >>
+  asm_simp_tac bool_ss
+    [extract_msb_one, w2w_def, word_add_n2w, w2n_n2w,
+     word_msb_n2w_numeric, WORD_LO, LESS_MOD, unsigned_add_carry, w2n_lt]
+QED
+
+Theorem word_usub_borrow:
+  !x y:'a word. !h.
+    h = dimindex (:'a) /\ dimindex (:'b) = dimindex (:'a) + 1 ==>
+    (x <+ y <=> ((h >< h) ((w2w x :'b word) - w2w y) :word1) = 1w)
+Proof
+  rpt strip_tac >>
+  `words$INT_MIN (:'b) = dimword (:'a)` by
+    simp [INT_MIN_def, dimword_def] >>
+  `dimword (:'b) = 2 * dimword (:'a)` by
+    metis_tac [dimword_IS_TWICE_INT_MIN] >>
+  `h = dimindex (:'b) - 1` by decide_tac >>
+  `w2n y < 2 * dimword (:'a)` by
+    (mp_tac (Q.SPEC `y` w2n_lt) >> decide_tac) >>
+  asm_simp_tac bool_ss
+    [extract_msb_one, w2w_def, word_sub_def, word_2comp_n2w, word_add_n2w,
+     word_msb_n2w_numeric, WORD_LO, LESS_MOD, unsigned_sub_borrow, w2n_lt]
+QED
+
+Theorem word_signed_sub_overflow:
+  !x y:'a word. !h.
+    h = dimindex (:'a) - 1 ==>
+    (word_msb x <> word_msb y /\ word_msb (x - y) <> word_msb x <=>
+     ((((h >< h) x :word1) = 1w /\ ((h >< h) y :word1) = 0w) /\
+       ((h >< h) (x - y) :word1) = 0w) \/
+     ((((h >< h) x :word1) = 0w /\ ((h >< h) y :word1) = 1w) /\
+       ((h >< h) (x - y) :word1) = 1w))
+Proof
+  rpt strip_tac >> asm_simp_tac bool_ss [extract_sign] >>
+  Cases_on `word_msb x` >> Cases_on `word_msb y` >>
+  Cases_on `word_msb (x - y)` >> simp []
+QED
+
+Theorem concat_zero_w2w = concat_zero_high
+
+Theorem word_laws =
   LIST_CONJ (map (CONV_RULE (DEPTH_CONV BETA_CONV) o REWRITE_RULE [LET_THM])
    [bv_mult_slt_mult_1, bv_mult_slt_mult_2,
     bv_mult_pow2_1, bv_mult_pow2_2, bv_mult_pow2_2b,
@@ -698,4 +860,7 @@ Theorem word_muldiv_laws =
     uf_int2bv_bv2nat, uf_bv2nat_geq_elim, uf_int2bv_bvult_equiv,
     uf_int2bv_bvule_equiv, uf_sbv_to_int_elim,
     word_div_pow2_not_one, word_div_1, word_quot_eliminate,
-    word_smod_eliminate])
+    word_smod_eliminate, word_lo_add_one] @ CONJUNCTS bitwise_concat @
+   [concat_adjacent_extracts, word_concat_assoc, WORD_EXTRACT_COMP_THM,
+    word_uadd_carry, word_usub_borrow, word_signed_sub_overflow,
+    concat_zero_w2w])
