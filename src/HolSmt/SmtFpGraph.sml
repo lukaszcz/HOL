@@ -621,6 +621,10 @@ struct
       val values = SmtReplayCanon.new_pointer_table ()
       val smtfp_constructor =
         Term.prim_mk_const {Thy = "smtfloat", Name = "SmtFp"}
+      fun constructor head =
+        Term.is_const head andalso
+        (TypeBase.is_constructor head orelse
+         Term.same_const head smtfp_constructor)
       fun value tm = SmtPointerTable.memo values tm (fn () =>
         Term.is_const tm orelse numSyntax.is_numeral tm orelse
         wordsSyntax.is_word_literal tm orelse
@@ -628,10 +632,7 @@ struct
         smtfloatLib.is_ground_float tm orelse
         (case boolSyntax.strip_comb tm of
            (head, args as _ :: _) =>
-             Term.is_const head andalso
-             (TypeBase.is_constructor head orelse
-              Term.same_const head smtfp_constructor) andalso
-             List.all value args
+             constructor head andalso List.all value args
          | _ => false))
       val let_rule = Conv.REWR_CONV boolTheory.LET_THM
       fun evaluate tm =
@@ -641,6 +642,56 @@ struct
                  if SmtResource.is_limit error then
                    raise Feedback.HOL_ERR error
                  else NONE
+      val dispatching = ref []
+      fun active tm = List.exists (Library.same_term tm) (!dispatching)
+      fun resume visit tm theorem =
+        let val result = SmtReplayCanon.right_side theorem
+        in
+          if Library.same_term tm result orelse active result then NONE
+          else
+            let
+              val pending = !dispatching
+              val _ = dispatching := tm :: pending
+              val next = Exn.capture
+                (SmtReplayCanon.continue_reduction visit) theorem
+              val _ = dispatching := pending
+            in SOME (Exn.release next) end
+        end
+      fun dispatch visit tm head arguments =
+        let
+          val opaque = SmtReplayCanon.new_pointer_table ()
+          val substitutions = ref []
+          (* Keep function bodies and other residual operands out of CBV.
+             A constructor can still dispatch on its outer tag. *)
+          fun compact argument =
+            if value argument then argument
+            else SmtPointerTable.memo opaque argument (fn () =>
+              let val variable = Term.genvar (Term.type_of argument)
+              in
+                substitutions :=
+                  {redex = variable, residue = argument} :: !substitutions;
+                variable
+              end)
+          fun prepare argument =
+            let val (operator, children) = boolSyntax.strip_comb argument in
+              if not (null children) andalso constructor operator then
+                Term.list_mk_comb (operator, List.map compact children)
+              else compact argument
+            end
+          val input = Term.list_mk_comb (head, List.map prepare arguments)
+        in
+          case evaluate input of
+            NONE => NONE
+          | SOME theorem =>
+              resume visit tm (Thm.INST (!substitutions) theorem)
+        end
+      val functions = SmtReplayCanon.new_pointer_table ()
+      fun function_argument term = SmtPointerTable.memo functions term (fn () =>
+        Term.is_abs term orelse Lib.can Type.dom_rng (Term.type_of term) orelse
+        (case boolSyntax.strip_comb term of
+           (head, children as _ :: _) =>
+             constructor head andalso List.exists function_argument children
+         | _ => false))
       fun under_arguments 0 conv = conv
         | under_arguments count conv =
             Conv.RATOR_CONV (under_arguments (count - 1) conv)
@@ -663,13 +714,17 @@ struct
           else if value tm then NONE
           else if Term.is_const head andalso List.all value arguments then
             evaluate tm
-          (* CBV also handles constants that consume a compact function
-             argument. An opaque value must stop evaluation at this node. *)
           else if Term.is_const head andalso
-                  List.all (fn argument =>
-                    value argument orelse Term.is_abs argument) arguments
-                  andalso SmtReplayCanon.small_expression tm andalso
-                  not (open_real tm) then evaluate tm
+                  List.exists function_argument arguments andalso
+                  not (active tm) then
+            if SmtReplayCanon.small_expression tm andalso
+               List.all (fn argument =>
+                 value argument orelse Term.is_abs argument) arguments
+               andalso not (open_real tm) then
+              (case evaluate tm of
+                 NONE => dispatch visit tm head arguments
+               | SOME theorem => resume visit tm theorem)
+            else dispatch visit tm head arguments
           else NONE
         end
       val visit = SmtReplayCanon.new_shared_ground_rewriter
