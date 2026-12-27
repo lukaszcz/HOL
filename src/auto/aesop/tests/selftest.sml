@@ -6615,13 +6615,23 @@ local
   val right = new_definition ("right_test_def",
     ``right_test (i:num) (k:num) (l:num) = T``)
   val ok = new_definition ("case_ok_def", ``case_ok (x:num) (y:num) = T``)
+  val hold = new_definition ("hold_test_def",
+    ``hold_test (j:num) (l:num) (u:num) = T``)
   fun holds tm = Tactical.prove (tm,
-    Rewrite.REWRITE_TAC [joint, left, right, ok])
+    Rewrite.REWRITE_TAC [joint, left, right, ok, hold])
   val ss = simpLib.++ (boolSimps.bool_ss, simpLib.rewrites
     [holds ``joint_tests 0 j k l = left_test j k l``,
      holds ``joint_tests i 1 k l = right_test i k l``, ok])
   fun close test vars = select ss test (``k:num`` :: ``l:num`` :: vars)
     [``k = 2n``, ``l = 3n``] []
+  fun shared premise more =
+    close ``joint_tests i j (combine_cases k u) l`` [``u:num``]
+      ([("agree", holds
+          ``case_ok i k ==> right_test i (combine_cases k 4) 3``),
+        ("left", holds premise),
+        ("other", holds
+          ``case_ok i k ==> right_test i (combine_cases k 5) 3``)] @ more)
+  val delayed = [("delayed", holds ``case_ok j l ==> hold_test j l 4``)]
 in
 val _ =
   check
@@ -6633,13 +6643,31 @@ val _ =
 val _ =
   check
     ("different copies must agree on their shared witness",
-     fn () => close ``joint_tests i j (combine_cases k u) l`` [``u:num``]
-       [("agree", holds
-          ``case_ok i k ==> right_test i (combine_cases k 4) 3``),
+     fn () => shared ``case_ok j l ==> left_test j (combine_cases 2 4) l`` [])
+
+val _ =
+  check
+    ("a copy stays available while a sibling is waiting for its proof",
+     fn () => shared
+       ``hold_test j l 4 ==> left_test j (combine_cases 2 4) l`` delayed)
+
+val _ =
+  check
+    ("a later premise can fix the witness shared by two copies",
+     fn () => shared
+       ``hold_test j l u ==> left_test j (combine_cases 2 u) l`` delayed)
+
+val _ =
+  check
+    ("two individually possible witnesses must not depend on each other",
+     fn () => close ``joint_tests i j (four_cases k u v 0) l``
+       [``u:num``, ``v:num``]
+       [("fixed", holds
+          ``case_ok i k ==> right_test i (four_cases k u 4 0) 3``),
         ("left", holds
-          ``case_ok j l ==> left_test j (combine_cases 2 4) l``),
-        ("other", holds
-          ``case_ok i k ==> right_test i (combine_cases k 5) 3``)])
+          ``case_ok j l ==> left_test j (four_cases 2 (SUC v) v 0) l``),
+        ("right", holds
+          ``case_ok i k ==> right_test i (four_cases k u (SUC u) 0) 3``)])
 end
 end
 

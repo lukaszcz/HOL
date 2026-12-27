@@ -92,7 +92,7 @@ type tree_fields =
    rapps : (rid, rapp) Redblackmap.dict,
    clusters : (cid, cluster) Redblackmap.dict,
    index : parent_index,
-   queue : queue_entry searchHeap.heap,
+   queue : queue_entry searchHeap.heap * queue_entry searchHeap.heap option,
    next_gid : int, next_rid : int, next_cid : int,
    next_insertion : int}
 
@@ -511,86 +511,142 @@ fun has_copy_support tree (current : goal) =
     (Option.isSome o copy_support tree (#parent current) false)
     (reverse_copy_goals tree (#id current))
 
-fun select_copy_supports_with add_path tree goals initial_required =
-  let
-    fun choose paths support required =
-      case seq.cases paths of
-          NONE => NONE
-        | SOME (path, rest) =>
-            (case add_path path required of
-                 NONE => choose rest support required
-               | SOME required' =>
-                   (case support required' of
-                        SOME result => SOME result
-                      | NONE => choose rest support required))
+(* Select the proofs of the actual premises, not of every copy that the
+   winning branches happened to produce. A copy must have a proved path
+   back to the application that emitted the original. The applications
+   on that path constrain the choices of the other premises, but it is
+   the terminal copy that supplies the premise's replay records.
 
-    (* Backtracking changes the required applications. The available
-       paths depend only on the tree, so share each lazy path sequence and
-       its continuation across retries. *)
-    fun prepare [] = SOME
-      | prepare (id :: rest) =
-          let val current = goal tree id
-          in
-            if independently_proved tree current then prepare rest
-            else
-              let
-                val paths =
-                  seq.mapPartial (copy_support_path tree (#parent current))
-                    (seq.fromList (List.rev (reverse_copy_goals tree id)))
-                val support = Portable.HOLSusp.delay (fn () => prepare rest)
-              in
-                choose paths
-                  (fn required => Portable.HOLSusp.force support required)
-              end
-          end
-  in
-    prepare goals initial_required
-  end
-
-(* Different copies may take different rules, but their proofs will be
-   replayed in one store. Compare the direct residues, as absorb will,
-   while there are still other paths to choose. Index only assignments
-   made by the selected applications, not their whole inherited stores. *)
-fun select_copy_supports_map tree goals initial =
+   An ordinary descendant may fix an unknown left open on a copy path.
+   Keep the choice open until all sibling proofs agree, using the same
+   selection for the cluster test and for extraction. *)
+fun select_proofs tree goals initial =
   let
-    exception Conflict
-    fun record residue equal (key, table) =
-      let val value = valOf (residue key)
-      in
-        case Redblackmap.peek (table, key) of
-            NONE => Redblackmap.insert (table, key, value)
-          | SOME old => if equal old value then table else raise Conflict
-      end
-    fun include_rapp rid (terms, types) =
+    (* A conflict names the choices on which it depends. Retry only
+       those choices. In particular, do not enumerate combinations of
+       ordinary and copied proofs of unrelated premises. *)
+    exception Conflict of Inttab.set
+    fun blame id keys = Inttab.insert_set id keys
+    fun require owner equal key value table =
+      case Redblackmap.peek (table, key) of
+          NONE => Redblackmap.insert (table, key, (value, owner))
+        | SOME (old, earlier) =>
+            if equal old value then table
+            else raise Conflict (Inttab.make_set [earlier, owner])
+    fun add owner ((id, rid), (required, (terms, types))) =
       let
+        val path = require owner (Lib.curry op =) id rid required
         val {assigned, store, ...} = rapp tree rid
+        fun record residue equal (key, table) =
+          require owner equal key (valOf (residue key)) table
         val term = record (clasetMeta.term_residue store) Term.aconv
         val ty = record (clasetMeta.type_residue store) (Lib.curry op =)
       in
-        (HOLset.foldl term terms (#terms assigned),
-         HOLset.foldl ty types (#types assigned))
+        (path, (HOLset.foldl term terms (#terms assigned),
+                HOLset.foldl ty types (#types assigned)))
       end
-    fun add ((id, rid), current as (required, bindings)) =
-      case Redblackmap.peek (required, id) of
-          NONE => (Redblackmap.insert (required, id, rid),
-                   include_rapp rid bindings)
-        | SOME other => if rid = other then current else raise Conflict
-    fun extend path current =
-      SOME (List.foldl add current path) handle Conflict => NONE
     val empty = (Redblackmap.mkDict clasetMeta.meta_compare,
                  Redblackmap.mkDict Type.compare)
+    (* Two extensions may be acyclic separately but together assign
+       x := f y and y := g x. Check the combined dependency graph before
+       trying to normalize with the merged store. *)
+    fun check compare variables table =
+      let
+        fun visit path (key, done) =
+          if HOLset.member (done, key) then done
+          else if HOLset.member (path, key) then raise Conflict Inttab.empty
+          else case Redblackmap.peek (table, key) of
+              NONE => done
+            | SOME (value, owner) =>
+                let val follow = visit (HOLset.add (path, key))
+                in HOLset.add (List.foldl follow done (variables value), key)
+                end handle Conflict ids => raise Conflict (blame owner ids)
+        val start = HOLset.empty compare
+      in
+        Redblackmap.foldl (fn (key, _, done) => visit start (key, done))
+          start table
+      end
+    fun solve [] (selected, (required, (terms, types)), stores) =
+          (check clasetMeta.meta_compare Term.free_vars terms;
+           check Type.compare Type.type_vars types;
+           SOME (selected, Redblackmap.map (fn (_, (rid, _)) => rid) required,
+                 stores))
+      | solve ((id, parent) :: pending) (selected, choices, stores) =
+          let
+            val original = goal tree id
+            (* Keep dependencies of failed alternatives local. They are
+               relevant only when this premise runs out of alternatives. *)
+            val failed = ref Inttab.empty
+            fun retry attempt x = attempt x handle Conflict ids =>
+              if Inttab.defined ids id then
+                (failed := Inttab.merge (K (K true)) (!failed, ids); NONE)
+              else raise Conflict ids
+            fun use actual choices =
+              let
+                val selected = Redblackmap.insert (selected, id, actual)
+                fun try_rule rid =
+                  let val application = rapp tree rid
+                  in
+                    if #state application <> Proved then NONE
+                    else
+                      let
+                        val choices = add id ((actual, rid), choices)
+                        val children = map (fn child => (child, id))
+                          (direct_children tree rid)
+                        (* A real child carries this application's store. *)
+                        val leaves = if null children then
+                            #store application :: stores else stores
+                      in
+                        solve (children @ pending) (selected, choices, leaves)
+                      end
+                  end
+              in
+                case #norm (goal tree actual) of
+                    NormProved {store, ...} =>
+                      solve pending (selected, choices, store :: stores)
+                  | _ =>
+                      Lib.get_first (retry try_rule) (child_rapps tree actual)
+              end
+            fun through_copy copy =
+              case copy_support_path tree (#parent original) copy of
+                  NONE => NONE
+                | SOME path => use copy (List.foldl (add id) choices path)
+            val result = case use id choices of
+                SOME answer => SOME answer
+              | NONE => Lib.get_first (retry through_copy)
+                  (List.rev (reverse_copy_goals tree id))
+          in
+            (* Another application of the parent could avoid this premise. *)
+            case result of
+                SOME _ => result
+              | NONE => raise Conflict
+                  (blame parent (Inttab.delete_safe id (!failed)))
+          end
   in
-    let val bindings = Redblackmap.foldl
-          (fn (_, rid, acc) => include_rapp rid acc) empty initial
+    let val fixed = root tree
+        val constraints = Redblackmap.foldl
+          (fn (id, rid, acc) => add fixed ((id, rid), acc))
+          (Redblackmap.mkDict Int.compare, empty) initial
     in
-      Option.map #1
-        (select_copy_supports_with extend tree goals (initial, bindings))
-    end handle Conflict => NONE
+      solve (map (fn id => (id, fixed)) goals)
+        (Redblackmap.mkDict Int.compare, constraints, [])
+    end handle Conflict _ => NONE
   end
 
+fun select_copy_supports_map tree goals initial =
+  Option.map #2 (select_proofs tree goals initial)
+
 fun compatible_copy_supports tree goals =
+  List.all (independently_proved tree o goal tree) goals orelse
   Option.isSome
     (select_copy_supports_map tree goals (Redblackmap.mkDict Int.compare))
+
+fun winning_forest tree =
+  let val id = root tree
+  in
+    if #state (goal tree id) <> Proved then NONE
+    else select_proofs tree [id] (Redblackmap.mkDict Int.compare)
+  end
 
 fun has_copies (Tree {index, ...}) =
   Redblackmap.numItems (#copy_children index) <> 0
@@ -776,9 +832,9 @@ fun refresh_goal id proof_retracted tree =
   if proof_retracted andalso has_copies tree then refresh tree
   else refresh_goal_ancestors id tree
 
-fun queue_goal id prio (queue, insertion) =
-  (searchHeap.add {goal = id, prio = prio, insertion = insertion} queue,
-   insertion + 1)
+fun queue_goal id prio ((queue, held), insertion) =
+  let val entry = {goal = id, prio = prio, insertion = insertion}
+  in ((searchHeap.add entry queue, held), insertion + 1) end
 
 fun enqueue_goal_at percent id
       (tree as Tree (fields as {queue, next_insertion, ...})) =
@@ -821,7 +877,8 @@ fun create {node, unsafe_cursor} =
              rapps = Redblackmap.mkDict Int.compare,
              clusters = Redblackmap.mkDict Int.compare,
              index = empty_index (),
-             queue = queue, next_gid = 2, next_rid = 1,
+             queue = (queue, SOME (searchHeap.empty queue_compare)),
+             next_gid = 2, next_rid = 1,
              next_cid = 1, next_insertion = 1}
         end
     | _ =>
@@ -1273,69 +1330,93 @@ fun exhaust_goal id tree =
       {safe_done = true, unsafe_cursor = [], postponed = []} tree'
   end
 
-fun nonterminal state = state = Unknown
+datatype relevance = Skip | Pending | Ready
 
-fun goal_irrelevant tree id =
+fun relevance tree id =
   let
-    (* An alternative below a proved goal can still be the only way to
-       prove a sibling with compatible bindings. The application must
-       finish all its children, not just the copy that leads back to the
-       unresolved cluster. *)
-    fun wanted child =
+    (* Keep normal priority for a copy already needed to reconcile a
+       cluster. Before then, or below a proof of the copy, the work may
+       still be needed later. Even an independently proved copy can
+       acquire a binding in its descendants that a sibling needs. *)
+    fun wanted now child =
       case #copy_of (goal tree child) of
           NONE => false
         | SOME source =>
-            let
-              val original = goal tree source
-              val group = cluster tree (#cluster original)
+            let val original = goal tree source
+                val group = cluster tree (#cluster original)
             in
               #state group = Unknown andalso
-              List.all (fn id => #state (goal tree id) = Proved)
-                (#goals group) andalso
-              not (independently_proved tree original)
+              (not now orelse
+               not (independently_proved tree original) andalso
+               List.all (fn id => #state (goal tree id) = Proved)
+                 (#goals group))
             end
-    fun goal_path gid =
+    (* The first walk also rules out a stuck ancestor. Only if the
+       ordinary path is closed do we need to look for earlier copies
+       that might still benefit from a different proof. *)
+    exception Dead
+    fun goal_path now gid =
       let val current = goal tree gid
       in
-        not (nonterminal (#state current)) orelse
-        (case #parent current of
-             NONE => false
-           | SOME rid =>
-               let
-                 val application = rapp tree rid
-                 val parent = checked_ancestor gid (#parent application)
-               in
-                 not (nonterminal (#state application)) orelse
-                 (goal_path parent andalso
-                  not (has_copies tree andalso
-                       List.exists wanted (rapp_goals tree rid)))
-               end)
+        case #parent current of
+            NONE => now andalso #state current = Unknown
+          | SOME rid =>
+              let
+                val application = rapp tree rid
+                val parent = checked_ancestor gid (#parent application)
+                val _ = if #state application = Stuck then raise Dead else ()
+                val above = goal_path now parent
+              in
+                (not now orelse #state current = Unknown andalso
+                                #state application = Unknown) andalso
+                (above orelse has_copies tree andalso
+                 List.exists (wanted now) (rapp_goals tree rid))
+              end
       end
   in
-    goal_path id
+    (if #state (goal tree id) <> Unknown then Skip
+     else if goal_path true id then Ready
+     else if has_copies tree andalso goal_path false id then Pending
+     else Skip)
+    handle Dead => Skip
   end
 
-fun pop_goal_with skip tree =
+fun goal_irrelevant tree id = relevance tree id = Skip
+
+fun pop_goal_with consider (tree as Tree (fields as {queue, ...})) =
   let
-    (* Insertion counters are unique, so [queue_compare] is total. *)
-    fun pop (current as Tree (fields as {queue, ...})) =
-      if searchHeap.is_empty queue then (NONE, current)
+    (* Do not lose work that was premature when first popped. If the
+       ordinary frontier runs out, resume these entries with their
+       original priorities and insertion order, rechecking relevance. *)
+    fun finish id queues = (id, Tree (upd_tree fields (Fld #queue queues) $$))
+    fun pop (queues as (active, held)) =
+      if searchHeap.is_empty active then
+        (case held of
+             SOME pending => pop (pending, NONE)
+           | NONE => finish NONE queues)
       else
         let
-          val (entry, queue') = searchHeap.delete_min queue
-          val rest = Tree (upd_tree fields (Fld #queue queue') $$)
+          val (entry, rest) = searchHeap.delete_min active
           val id = #goal entry
         in
-          if skip rest id then pop rest
-          else (SOME id, rest)
+          case (consider tree id, held) of
+              (Skip, _) => pop (rest, held)
+            | (Pending, SOME pending) =>
+                pop (rest, SOME (searchHeap.add entry pending))
+            | _ => finish (SOME id) (rest, held)
         end
   in
-    pop tree
+    pop queue
   end
 
-fun pop_goal tree = pop_goal_with goal_irrelevant tree
+(* Normalization or a safe rule can finish the proof inside the safe
+   phase, before the search loop checks the root again. Do not spend
+   the remaining applications on an alternative proof. *)
+fun pop_goal tree =
+  if #state (goal tree (root tree)) = Proved then (NONE, tree)
+  else pop_goal_with relevance tree
 
 fun pop_goal_including_irrelevant tree =
-  pop_goal_with (fn _ => fn _ => false) tree
+  pop_goal_with (fn _ => fn _ => Ready) tree
 
 end

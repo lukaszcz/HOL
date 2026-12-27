@@ -77,6 +77,12 @@ sig
      obligations, which replay discharges through their originals. *)
   val direct_children : tree -> rid -> gid list
 
+  (* Original goal to chosen representative, actual goal to application,
+     and stores of the replay leaves. *)
+  val winning_forest : tree ->
+    ((gid, gid) Redblackmap.dict * (gid, rid) Redblackmap.dict *
+     store list) option
+
   (* Select one mutually compatible proved-copy path per obligation.
      Candidate choice backtracks when a later obligation conflicts. *)
   val select_copy_supports_map :
