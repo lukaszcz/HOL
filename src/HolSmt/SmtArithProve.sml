@@ -1090,7 +1090,7 @@ struct
       fun refuter budget =
         let
           val time = if euclidean () then
-            SmtResource.max_step_time_for "Arithmetic" else trial
+            SmtResource.base_step_time "Arithmetic" else trial
         in
           SmtResource.limited_rung time (profile "arith(nonlinear)" prove)
             () budget

@@ -5288,14 +5288,17 @@ local
                   in template := SOME result; result end
             end
           val template = abstract target
-          val template_nodes = SmtResource.dag_nodes_up_to 257 template
+          val template_limit = SmtResource.scaled 256
+          val template_nodes = SmtResource.dag_nodes_up_to template_limit
+            template
           val _ =
             case OS.Process.getEnv "HOL4_CPC_REPLAY_SHAPE" of
               SOME "1" => Feedback.HOL_MESG
                 ("CPCBVWORD1 nodes=" ^ Int.toString template_nodes ^
                  " shape=" ^ shape 8 template)
             | _ => ()
-          val _ = SmtResource.check_limit "bv_poly_norm" 256 template_nodes
+          val _ = SmtResource.check_effective_limit "bv_poly_norm"
+            template_limit template_nodes
           (* The graph already knows the word operations. Expose the
              additional Boolean gates directly before trying the full
              word simplifier at every node of the schema. *)
@@ -10482,13 +10485,12 @@ local
                 if List.null source_substitutions then theorem
                 else
                   let
-                    val maximum =
+                    val maximum = SmtResource.scaled
                       SmtResource.max_skeleton_replay_dag_nodes
                     val _ = Option.isSome
                         (#raw_size source_admission maximum
                           (Thm.concl theorem)) orelse
-                      SmtResource.raise_limit "trust"
-                        ("more than " ^ Int.toString maximum ^ " nodes")
+                      SmtResource.node_limit "trust" maximum
                   in observed_inst source_substitutions theorem end
               val schematic_target = target
               val _ = trace_bridge "sources retained"
@@ -15876,8 +15878,9 @@ local
          "; conclusion=" ^ conclusion_text)
     end
 
-  fun replay_step_admitted native_bag datatype_admit record_scope strong_canon state
-      (step : step) =
+  fun replay_step_admitted native_bag datatype_admit record_scope
+      strong_canon state (step : step) =
+    SmtResource.replay_step (#name (#rule step)) (fn state =>
     (* Keep Seq admission failures opaque to every enclosing HOL_ERR rung.
        A graph invocation owns the outer scope when this worker is nested. *)
     SmtSeqProve.with_admission_errors (fn () =>
@@ -16823,7 +16826,7 @@ local
     in
       (state,
        theorem)
-    end)
+    end)) state
 
   (* All legacy/default entries retain the original opaque scope result. *)
   fun replay_step_with_scope_boundary record_scope strong_canon state step =
@@ -17375,7 +17378,9 @@ local
       val context_has_finite_image = Susp.delay (fn () =>
         List.exists has_finite_image context)
       fun prove_finite_image hyp =
-        SmtResource.within_cpu_time SmtResource.max_hypothesis_entailment_time
+        SmtResource.with_cpu_time SmtResource.max_hypothesis_entailment_time
+          (fn _ => SmtResource.raise_limit "prove_finite_image"
+            "opaque image hypothesis entailment timeout")
           (fn () =>
             if Susp.force context_has_finite_image then
               let val (both, sets, bags) = Susp.force finite_image_matches
@@ -17386,9 +17391,6 @@ local
               end
             else raise ERR "remove_extra_hyps" "no finiteness in an opaque image")
           ()
-        handle Timeout.TIMEOUT _ =>
-          SmtResource.raise_limit "prove_finite_image"
-            "opaque image hypothesis entailment timeout"
       val array_set_context = index_context (fn assumption =>
         Thm.EQ_MP ((Susp.force array_set_echo_conv) assumption)
           (Thm.ASSUME assumption))
@@ -17425,10 +17427,11 @@ local
             profile "CPC(remove_extra_hyps:array_set)" prove_array_set_hyp hyp
           fun prove_bag () =
             profile "CPC(remove_extra_hyps:array_bag)"
-              (Timeout.apply SmtResource.max_hypothesis_entailment_time
-                prove_array_bag_hyp) hyp
-            handle Timeout.TIMEOUT _ =>
-              SmtResource.raise_limit "prove_array_bag_hyp" "bag echo timeout"
+              (SmtResource.step_clock Timeout.apply
+                (SmtResource.scaled_time
+                  SmtResource.max_hypothesis_entailment_time)
+                (fn _ => SmtResource.raise_limit "prove_array_bag_hyp"
+                  "bag echo timeout") prove_array_bag_hyp) hyp
         in
           if bag_arrays then SmtResource.or_else prove_bag prove_set
           else prove_set ()
@@ -17522,11 +17525,15 @@ local
     end
 
   (* A hypothesis entailment past its CPU-time budget fails that attempt. *)
-  fun entailment_limit function =
-    SmtResource.raise_limit function
-      ("more than " ^ LargeInt.toString
-         (Time.toSeconds SmtResource.max_hypothesis_entailment_time) ^
-       " s of CPU time")
+  fun with_entailment_time function f x =
+    let val budget = SmtResource.scaled_time
+          SmtResource.max_hypothesis_entailment_time
+    in
+      SmtResource.step_clock SmtThreadClock.apply_within_budget budget
+        (fn _ => SmtResource.raise_limit function
+          ("more than " ^ LargeInt.toString (Time.toSeconds budget) ^
+           " s of CPU time")) f x
+    end
 
   fun reset_fp_memos () =
     (fp_canonical_fact_laws () := Redblackmap.mkDict Type.compare;
@@ -17819,7 +17826,7 @@ in
   fun cpc_fp_bridge_equality substitutions original =
     let
       val admission = SmtSkeletonProve.new_type_admission_context ()
-      val maximum = SmtResource.max_bitblast_term_nodes
+      val maximum = SmtResource.scaled SmtResource.max_bitblast_term_nodes
       val memo = SmtPointerTable.new
         {hint = SmtReplayImport.pointer_code 4, initial = 1, plateau = 4093}
       val visited = ref 0
@@ -17849,8 +17856,8 @@ in
         SmtPointerTable.memo memo current (fn () =>
           let
             val _ = visited := !visited + 1
-            val _ = SmtResource.check_limit "cpc_fp_term_substitution"
-              maximum (!visited)
+            val _ = SmtResource.check_effective_limit
+              "cpc_fp_term_substitution" maximum (!visited)
             val result =
               if Term.is_var current then
                 let val image = variable current in
@@ -17886,8 +17893,7 @@ in
                      all annotation Types before native binder work. *)
                   val _ = Option.isSome
                       (#raw_size admission maximum current) orelse
-                    SmtResource.raise_limit "cpc_fp_term_substitution"
-                      ("more than " ^ Int.toString maximum ^ " nodes")
+                    SmtResource.node_limit "cpc_fp_term_substitution" maximum
                   val _ = #admit_abstraction admission
                     "cpc-fp-substitution-binder" current
                   val (binder,body) = Term.dest_abs current
@@ -18030,16 +18036,14 @@ in
               val transport = cpc_fp_bridge_equality substitutions hypothesis
               val instance = boolSyntax.rhs (Thm.concl transport)
               (* Another assignment is tried if this one fails. *)
-              val proof = SmtResource.within_cpu_time
-                SmtResource.max_hypothesis_entailment_time
+              val proof = with_entailment_time
+                "instantiate_cpc_fp_unbound_markers"
                 (fn () => SmtResource.scoped_rung (fn error => raise error)
                   (fn () => SmtSkeletonProve.exact_conclusion instance
                     (replay_trust_admitted_mode true
                       (SmtDatatypeProve.default_admission ())
                       false true state [] [instance]))
                   SmtResource.Budgeted) ()
-                handle Timeout.TIMEOUT _ => entailment_limit
-                  "instantiate_cpc_fp_unbound_markers"
               val _ = trace_private (fn () =>
                 "bridge proved at exact source endpoint")
             in
@@ -18368,8 +18372,8 @@ in
           SmtResource.scoped_rung record
             (fn () => steering_fp_word_circuit replay) SmtResource.Budgeted
         end
-      fun discharge (hypothesis, result) = (SmtResource.within_cpu_time
-        SmtResource.max_hypothesis_entailment_time (fn () =>
+      fun discharge (hypothesis, result) =
+        with_entailment_time "discharge_later_checked_steps" (fn () =>
         let
           val _ = trace_checked (fn () =>
             (checked_count := !checked_count + 1;
@@ -18427,8 +18431,6 @@ in
           val _ = trace_checked (fn () =>
             "done=" ^ Int.toString (!checked_count))
         in discharged end) ()
-        handle Timeout.TIMEOUT _ =>
-          entailment_limit "discharge_later_checked_steps")
         (* A hypothesis this pass cannot prove within its budget stays
            deferred for remove_extra_hyps. *)
         handle Feedback.HOL_ERR holerr =>
@@ -18439,7 +18441,7 @@ in
          this obligation before enlarging the retained word import. *)
       fun retry hypothesis result =
         if HOLset.member (!limited,hypothesis) then
-          (SOME (SmtResource.within_cpu_time
+          (SmtResource.try_within_cpu_time
             SmtResource.max_hypothesis_entailment_time (fn () =>
               let
                 fun unbounded replay =
@@ -18447,9 +18449,8 @@ in
                     (fn () => retry_fp_word_circuit replay)
                     SmtResource.Unbudgeted
                 val proof = replay_checked unbounded hypothesis
-              in prove_exact_hyp proof result end) ())
-           handle Feedback.HOL_ERR _ => NONE
-                | Timeout.TIMEOUT _ => NONE)
+              in prove_exact_hyp proof result end) ()
+           handle Feedback.HOL_ERR _ => NONE)
         else NONE
       val discharged = HOLset.foldl discharge theorem extra
     in
@@ -18504,20 +18505,29 @@ in
             (Redblackmap.numItems (!(fp_boolean_atom_normalizations ()))))
         else ()
       val _ = reset_replay_memos ()
-      val thm = profile "CPC(check:fp_private_abbreviations)"
-        instantiate_cpc_fp_private_markers thm
+      val thm = SmtResource.replay_step "CPC FP private abbreviations"
+        (profile "CPC(check:fp_private_abbreviations)"
+          instantiate_cpc_fp_private_markers) thm
       val _ = trace_check "private markers instantiated"
-      val thm = profile "CPC(check:fp_private_unbound)"
-        (instantiate_cpc_fp_unbound_markers state allowed) thm
+      val thm = SmtResource.replay_step "CPC FP private markers"
+        (profile "CPC(check:fp_private_unbound)"
+          (instantiate_cpc_fp_unbound_markers state allowed)) thm
       val _ = trace_check "unbound private markers reconstructed"
-      val thm = profile "CPC(check:private_constants)"
-        (instantiate_cpc_private_constants state allowed) thm
-      val (thm,retry) = profile "CPC(check:discharge_later_checked_steps)"
-        (discharge_later_checked_steps state allowed) thm
-      val _ = trace_check "checked hypotheses discharged"
-      val thm = profile "CPC(check:remove_extra_hyps)"
-        (remove_extra_hyps bag_arrays retry)
-        (asl, g, thm)
+      val thm = SmtResource.replay_step "CPC private constants"
+        (profile "CPC(check:private_constants)"
+          (instantiate_cpc_private_constants state allowed)) thm
+      (* The checked pass may defer to one of the source-context bridges.
+         Retry their complete obligation only when none can discharge it. *)
+      fun discharge thm =
+        let
+          val (thm, retry) = profile "CPC(check:discharge_later_checked_steps)"
+            (discharge_later_checked_steps state allowed) thm
+          val _ = trace_check "checked hypotheses discharged"
+        in
+          profile "CPC(check:remove_extra_hyps)"
+            (remove_extra_hyps bag_arrays retry) (asl, g, thm)
+        end
+      val thm = SmtResource.replay_step "CPC remove_extra_hyps" discharge thm
       val _ = trace_check "extra hypotheses removed"
       val _ = profile "CPC(check:hypotheses)" HOLset.isSubset
         (Thm.hypset thm, allowed) orelse

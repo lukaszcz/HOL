@@ -881,7 +881,7 @@ struct
            unsupported := true
          else ())
       val _ = SmtResource.dag_nodes_up_to_with_inspector inspect
-        SmtResource.max_bv_replay_term_nodes term
+        (SmtResource.scaled SmtResource.max_bv_replay_term_nodes) term
       (* A scan truncated at the DAG cap means more tree nodes than the
          goal budget, so this check fails it: never read as "absent". *)
       val _ = SmtResource.check_nodes "fp-graph-stage1"

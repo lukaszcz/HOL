@@ -56,10 +56,10 @@ struct
           fun work target =
             let
               val maximum = SmtResource.max_bv_replay_term_nodes
-              val observed = SmtResource.term_nodes_up_to maximum target
-              val _ = if observed <= maximum then ()
-                      else SmtResource.budget_breached ()
-              val _ = SmtResource.check_limit case_id maximum observed
+              val _ = SmtResource.check_nodes case_id
+                SmtResource.term_nodes_up_to maximum target
+                handle e as Feedback.HOL_ERR _ =>
+                  (SmtResource.budget_breached (); raise e)
             in prove target end
         in
           case SmtResource.try_resource_step_time "BitVector" case_id
@@ -68,7 +68,7 @@ struct
           | NONE =>
               (SmtResource.budget_breached ();
                SmtResource.raise_step_time_limit "BitVector" case_id
-                 SmtResource.max_bv_replay_step_time)
+                 (SmtResource.max_step_time_for "BitVector"))
         end
 
   fun bv_resource_prove case_id prove target =
