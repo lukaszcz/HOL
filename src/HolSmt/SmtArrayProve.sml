@@ -266,6 +266,356 @@ struct
             boolTheory.EQ_SYM_EQ
           ], bossLib.METIS_TAC []))) ()
 
+  val update_tm = Term.prim_mk_const {Thy = "combin", Name = "UPDATE"}
+  val const_array_tm = Term.prim_mk_const {Thy = "combin", Name = "K"}
+
+  val set_reads =
+    let
+      open pred_setTheory pred_setSyntax
+      fun applied th = Drule.SPEC_ALL (Rewrite.REWRITE_RULE [SPECIFICATION] th)
+    in
+      [(insert_tm, applied IN_INSERT), (delete_tm, applied IN_DELETE),
+       (union_tm, applied IN_UNION), (inter_tm, applied IN_INTER),
+       (diff_tm, applied IN_DIFF), (compl_tm, applied IN_COMPL),
+       (empty_tm, EMPTY_applied), (univ_tm, UNIV_applied)]
+    end
+
+  val update_read = Library.specialised_law combinTheory.APPLY_UPDATE_THM
+  val const_read = Drule.SPEC_ALL combinTheory.K_THM
+  val cond_read = Library.specialised_law boolTheory.COND_RATOR
+  val eq_at_choice =
+    Library.specialised_law HolSmtTheory.smt_array_eq_at_choice
+  val cond_eq_left =
+    Library.specialised_law HolSmtTheory.smt_cond_eq_left
+  val cond_eq_right =
+    Library.specialised_law HolSmtTheory.smt_cond_eq_right
+  val membership =
+    Conv.REWR_CONV (Drule.SPEC_ALL pred_setTheory.SPECIFICATION)
+
+  fun function_type t = Lib.total Type.dom_rng (Term.type_of t)
+
+  fun constructor head =
+    Term.same_const head update_tm orelse
+    Term.same_const head const_array_tm orelse
+    Term.same_const head pred_setSyntax.gspec_tm orelse
+    List.exists (fn (operator, _) => Term.same_const head operator) set_reads
+
+  fun select_read t =
+    let
+      val (f, j) = Term.dest_comb t
+    in
+      if combinSyntax.is_update_comb f then
+        let val ((i, v), a) = combinSyntax.dest_update_comb f in
+          Library.law_specl update_read [a, i, v, j]
+        end
+      else if Term.is_abs f then Thm.BETA_CONV t
+      else if boolSyntax.is_cond f then
+        let val (b, l, r) = boolSyntax.dest_cond f in
+          Library.law_specl cond_read [b, l, r, j]
+        end
+      else
+        let val (head, _) = boolSyntax.strip_comb f in
+          if Term.same_const head const_array_tm
+          then Conv.REWR_CONV const_read t
+          else if Term.same_const head pred_setSyntax.gspec_tm then
+            let
+              val member = pred_setSyntax.mk_in (j, f)
+              val theorem = pred_setLib.SET_SPEC_CONV member
+            in Thm.TRANS (Thm.SYM (membership member)) theorem end
+          else case List.find (fn (operator, _) =>
+                        Term.same_const head operator) set_reads of
+            SOME (_, theorem) => Conv.REWR_CONV theorem t
+          | NONE => raise Conv.UNCHANGED
+        end
+    end
+
+  (* Lower each observed read through its store, set constructor, or
+     abstraction. Memoize the conversion at both the source node and the
+     (possibly rebuilt) read, including the reads introduced by a law. *)
+  fun read_normalizer () =
+    let
+      val order = SmtSkeletonProve.new_semantic_order ()
+      val reads = ref (Redblackmap.mkDict order)
+      fun law t =
+        if pred_setSyntax.is_in t then membership t
+        else if pred_setSyntax.is_subset t then
+          Conv.REWR_CONV pred_setTheory.SUBSET_INTER_ABSORPTION t
+        else if boolSyntax.is_eq t then
+          let
+            val (l, r) = boolSyntax.dest_eq t
+            fun branch law conditional other =
+              let val (p, x, y) = boolSyntax.dest_cond conditional in
+                Library.law_specl law [p, x, y, other]
+              end
+          in
+            if Option.isSome (function_type l) then raise Conv.UNCHANGED
+            else if boolSyntax.is_cond l then branch cond_eq_left l r
+            else if boolSyntax.is_cond r then branch cond_eq_right r l
+            else raise Conv.UNCHANGED
+          end
+        else select_read t
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun visit t = SmtPointerTable.memo seen t (fn () =>
+        if boolSyntax.is_select t then NONE
+        else if Term.is_abs t then
+          let val (v, body) = Term.dest_abs t in
+            Option.map (Thm.ABS v) (visit body)
+          end
+        else if Term.is_comb t then
+          let
+            val (f, x) = Term.dest_comb t
+            val below = case (visit f, visit x) of
+                (NONE, NONE) => NONE
+              | (SOME feq, NONE) => SOME (Thm.AP_THM feq x)
+              | (NONE, SOME xeq) => SOME (Thm.AP_TERM f xeq)
+              | (SOME feq, SOME xeq) => SOME (Thm.MK_COMB (feq, xeq))
+            val current = case below of NONE => t
+                        | SOME th => boolSyntax.rhs (Thm.concl th)
+          in
+            case (below, read current) of
+              (SOME first, SOME next) => SOME (Thm.TRANS first next)
+            | (_, SOME next) => SOME next
+            | _ => below
+          end
+        else NONE)
+      and read t =
+        case Redblackmap.peek (!reads, t) of
+          SOME result => result
+        | NONE =>
+            let
+              val result =
+                (let
+                   val equation = law t
+                   val rhs = boolSyntax.rhs (Thm.concl equation)
+                 in
+                   SOME (case visit rhs of
+                           NONE => equation
+                         | SOME rest => Thm.TRANS equation rest)
+                 end
+                 handle Conv.UNCHANGED => NONE
+                      | Feedback.HOL_ERR _ => NONE)
+              val () = reads := Redblackmap.insert (!reads, t, result)
+            in result end
+    in visit end
+
+  (* A function equation is represented by a truth variable. At every
+     observed index, agreement follows from that variable. At its own
+     fresh index, agreement is equivalent to that variable, so this also
+     handles negative occurrences in arbitrary Boolean contexts.
+
+     Names are local to the reduced goal. The inverse discharges their
+     defining equations by existential introduction and elimination. Handle
+     observations of a function-valued read in turn
+     at its smaller range type. *)
+  fun reduce_body target =
+    let
+      val normalize = read_normalizer ()
+      val normal = normalize target
+      val term = case normal of NONE => target
+                | SOME th => boolSyntax.rhs (Thm.concl th)
+      val order = SmtSkeletonProve.new_semantic_order ()
+      val terms = ref (Redblackmap.mkDict order)
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val names = ref []
+      val indices = ref (Redblackmap.mkDict Type.compare)
+      val pending = ref (Redblackmap.mkDict Int.compare)
+      val heights = ref (Redblackmap.mkDict Type.compare)
+      val facts = ref []
+
+      fun name source =
+        case Redblackmap.peek (!terms, source) of
+          SOME opened => opened
+        | NONE =>
+            let
+              val v = Term.genvar (Term.type_of source)
+              val equation = boolSyntax.mk_eq (v, source)
+              val opened = Thm.SYM (Thm.ASSUME equation)
+              val closed = Susp.delay (fn () =>
+                Thm.EXISTS (boolSyntax.mk_exists (v, equation), source)
+                  (Thm.REFL source))
+            in
+              names := (v, closed) :: !names;
+              terms := Redblackmap.insert (!terms, source, opened);
+              opened
+            end
+
+      fun height ty =
+        case Redblackmap.peek (!heights, ty) of
+          SOME n => n
+        | NONE =>
+            let
+              val n = case Lib.total Type.dom_rng ty of
+                NONE => 0
+              | SOME (dom, rng) => 1 + Int.max (height dom, height rng)
+            in heights := Redblackmap.insert (!heights, ty, n); n end
+
+      fun push equation l r =
+        let
+          val rank = ~ (height (Term.type_of l))
+          val todo = Option.getOpt (Redblackmap.peek (!pending, rank), [])
+        in
+          pending := Redblackmap.insert (!pending, rank,
+                       (equation, l, r) :: todo)
+        end
+
+      fun observe j =
+        let
+          val ty = Term.type_of j
+          val known = Option.getOpt (Redblackmap.peek (!indices, ty),
+                                     HOLset.empty order)
+        in indices := Redblackmap.insert (!indices, ty, HOLset.add (known, j))
+        end
+
+      (* Abstractions are opaque while collecting observations; a select
+         from a lambda opens its body at the index before this traversal. *)
+      fun encode t = SmtPointerTable.memo seen t (fn () =>
+        case Redblackmap.peek (!terms, t) of
+          SOME eq => SOME eq
+        | NONE =>
+            if boolSyntax.is_eq t then
+              let val (l, r) = boolSyntax.dest_eq t in
+                case function_type l of
+                  NONE => combination t
+                | SOME _ =>
+                    let val opened = name t in
+                      ignore (encode l);
+                      ignore (encode r);
+                      push t l r;
+                      SOME opened
+                    end
+              end
+            else if Term.is_abs t orelse boolSyntax.is_select t
+            then SOME (name t)
+            else if Term.is_comb t then
+              let
+                val (head, _) = boolSyntax.strip_comb t
+                val j = Term.rand t
+              in
+                if combinSyntax.is_update_comb t then
+                  let val ((i, v), a) = combinSyntax.dest_update_comb t in
+                    observe i;
+                    ignore (encode i);
+                    ignore (encode v);
+                    ignore (encode a);
+                    SOME (name t)
+                  end
+                else if constructor head then SOME (name t)
+                else
+                  (if Term.is_var head orelse Term.is_abs head
+                   then observe j else ();
+                   combination t)
+              end
+            else if constructor t orelse is_set_syntax t
+            then SOME (name t)
+            else NONE)
+      and combination t =
+        let val (f, j) = Term.dest_comb t in
+          case (encode f, encode j) of
+            (NONE, NONE) => NONE
+          | (SOME feq, NONE) => SOME (Thm.AP_THM feq j)
+          | (NONE, SOME jeq) => SOME (Thm.AP_TERM f jeq)
+          | (SOME feq, SOME jeq) => SOME (Thm.MK_COMB (feq, jeq))
+        end
+
+      val view = encode term
+
+      (* Read normalization can erase a store and its key. Include those
+         source indices too, while the pointwise facts are still pending. *)
+      val () =
+        if Redblackmap.numItems (!pending) = 0 then ()
+        else
+          let
+            val visited = SmtReplayCanon.new_pointer_table ()
+            fun index j =
+              observe (case normalize j of NONE => j
+                       | SOME eq => boolSyntax.rhs (Thm.concl eq))
+            fun visit t =
+              if not (SmtPointerTable.mark visited t) orelse
+                 not (Term.is_comb t) then ()
+              else
+                let val (f, x) = Term.dest_comb t in
+                  if combinSyntax.is_update_comb t then
+                    index (#1 (#1 (combinSyntax.dest_update_comb t)))
+                  else if pred_setSyntax.is_in t then
+                    index (#1 (pred_setSyntax.dest_in t))
+                  else ();
+                  visit f;
+                  visit x
+                end
+          in visit target end
+
+      fun fact theorem =
+        let
+          val theorem =
+            case normalize (Thm.concl theorem) of
+              NONE => theorem
+            | SOME equation => Thm.EQ_MP equation theorem
+          val named = case encode (Thm.concl theorem) of
+            NONE => theorem
+          | SOME eq => Thm.EQ_MP eq theorem
+        in facts := named :: !facts end
+
+      fun witness (_, l, r) =
+        let
+          val law = Library.law_specl eq_at_choice [l, r]
+          val selected = Term.rand (boolSyntax.lhs (boolSyntax.rhs
+                           (Thm.concl law)))
+        in ignore (name selected); observe selected; (selected, law) end
+
+      fun project ((equation, l, _), (own, _)) =
+        let
+          val dom = #1 (Type.dom_rng (Term.type_of l))
+          val js = Option.getOpt (Redblackmap.peek (!indices, dom),
+                                  HOLset.empty order)
+          val eq = Thm.ASSUME equation
+        in
+          HOLset.app (fn j =>
+            if order (own, j) = EQUAL then ()
+            else fact (Thm.DISCH equation (Thm.AP_THM eq j))) js
+        end
+
+      fun expand () =
+        if Redblackmap.numItems (!pending) = 0 then ()
+        else
+          let
+            val (rank, batch) = valOf (Redblackmap.firsti (!pending))
+            val (remaining, _) = Redblackmap.remove (!pending, rank)
+            val () = pending := remaining
+            val witnesses = List.map witness batch
+            val () = List.app (fact o #2) witnesses
+            val () = ListPair.app project (batch, witnesses)
+          in expand () end
+
+      val () = expand ()
+      val facts = List.rev (!facts)
+      val introduced = !names
+      fun back theorem =
+        let
+          val observed = Drule.LIST_MP facts theorem
+          val restored = case view of NONE => observed
+                       | SOME eq => Thm.EQ_MP (Thm.SYM eq) observed
+          val closed = List.foldl (fn ((v, exists), th) =>
+            Thm.CHOOSE (v, Susp.force exists) th) restored introduced
+        in
+          case normal of NONE => closed
+          | SOME eq => Thm.EQ_MP (Thm.SYM eq) closed
+        end
+    in
+      if Option.isSome normal orelse not (List.null facts) then
+        let val goal = case view of NONE => term
+                     | SOME eq => boolSyntax.rhs (Thm.concl eq)
+        in (boolSyntax.list_mk_imp (List.map Thm.concl facts, goal), back) end
+      else raise Conv.UNCHANGED
+    end
+
+  fun reduce target =
+    let
+      val (variables, body) = boolSyntax.strip_forall target
+      val (reduced, back) = reduce_body body
+    in
+      (reduced, fn theorem => Thm.GENL variables (back theorem))
+    end
+
   fun has_update_comb t =
     SmtResource.contains combinSyntax.is_update_comb t
 

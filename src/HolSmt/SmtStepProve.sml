@@ -338,13 +338,14 @@ struct
   (* Theories are combined by congruence: each proves the equations of its
      own sort between the arguments of the applications that take part, and
      the equations of those applications follow. *)
-  fun combination theories =
+  fun combination wanted theories =
     SmtCongruence.congruence
       {takes_part = takes_part theories,
        abstract = abstracted theories,
        values = SmtCongruence.distinct_literals closed_type,
-       equation = fn ty => closed_prove (fn theory => carries theory ty),
-       goal = closed_prove (fn _ => true),
+       equation = fn ty =>
+         closed_prove (fn theory => wanted theory andalso carries theory ty),
+       goal = closed_prove wanted,
        counterexample = SmtArithProve.ordered_counterexample}
 
   (* First-order search, which also instantiates quantified premises.  It
@@ -423,21 +424,39 @@ struct
             else []
           val forms =
             (target, Lib.I) :: (if changed then [(normalised, back)] else [])
-          (* Built by the first of the two that runs. *)
+          val arrays = List.exists (fn theory => theory = ArraysSets) theories
+          fun nonarray theory = theory <> ArraysSets
+          val reduction = Susp.delay (fn () =>
+            if arrays then
+              (SOME (SmtArrayProve.reduce normalised)
+               handle Conv.UNCHANGED => NONE)
+            else NONE)
           val methods = Susp.delay (fn () =>
-            Exn.Res (combination (theories @ deferred) normalised)
+            Exn.Res (case Susp.force reduction of
+              NONE => (combination (fn _ => true) (theories @ deferred)
+                         normalised, Lib.I)
+            | SOME (target, undo) =>
+                (combination nonarray
+                   (List.filter nonarray (#1 (theories_of target))) target,
+                 undo))
             handle error as Feedback.HOL_ERR detail =>
               if SmtResource.is_limit detail then raise error
               else Exn.Exn error)
-          fun congruence () = Exn.release (Susp.force methods)
-          fun by name select (_ : SmtResource.step_budget) =
-            SOME (back (profile name
-              (fn () => select (congruence ()) ()) ()))
-          val combined = by "combination" #rounds
+          fun reduced budget =
+            case Susp.force reduction of
+              NONE => raise ERR "array-reduction" "no array observations"
+            | SOME (target, undo) =>
+                SmtResource.budget_rung (fn () => back (undo
+                  (profile "array-reduction" (closed_prove nonarray) target)))
+                  budget
+          fun combined (_ : SmtResource.step_budget) =
+            SOME (back (profile "combination" (fn () =>
+              let val (method, undo) = Exn.release (Susp.force methods)
+              in undo (#rounds method ()) end) ()))
           fun split budget =
-            Option.map back
-              (profile "case-split"
-                 (fn () => #split (congruence ()) budget) ())
+            Option.map back (profile "case-split" (fn () =>
+              let val (method, undo) = Exn.release (Susp.force methods)
+              in Option.map undo (#split method budget) end) ())
           val equations =
             if strings orelse List.exists (fn theory => theory = Sequences)
                                 theories then
@@ -454,7 +473,8 @@ struct
             [fn budget => Option.map back
               (profile "metis" (first_order normalised) budget)]
         in
-          case search @ deferred_rungs deferred forms of
+          case search @ deferred_rungs deferred forms @
+                 (if arrays then [reduced] else []) of
             [] => SmtResource.budget_ladder combined last
           | first :: rest =>
               SmtResource.budget_ladder first (rest @ combined :: last)
