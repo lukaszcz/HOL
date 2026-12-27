@@ -309,16 +309,22 @@ struct
   end
 
   local
+    (* Evaluation needs the actual integer argument of the cast.  Walk
+       the graph and settle a cast as soon as its value is known. *)
     fun evaluate_i2w term =
-      if HOLset.isEmpty (SmtReplayImport.free_variables_dag term) then
-        SmtReplayCanon.ground_evaluate_conv term
-      else raise Conv.UNCHANGED
-    val evaluate = simpLib.std_conv_ss
-      {name = "ground integer to word", pats = [``i2w (i:int) :'a word``],
-       conv = evaluate_i2w}
+      if integer_wordSyntax.is_i2w term andalso
+         not (SmtReplayImport.has_free_variables_dag term) then
+        Option.map SOME (Lib.total SmtReplayCanon.ground_evaluate_conv term)
+      else NONE
+    fun changed (SOME theorem) = theorem
+      | changed NONE = raise Conv.UNCHANGED
+    fun ground_casts term = changed (SmtReplayCanon.rewrite_shared
+      {whole = evaluate_i2w, node = fn _ => NONE} term)
     val rules = SmtSharedSimp.rules (simpLib.++
-      (simpLib.++ (boolSimps.bool_ss, evaluate), simpLib.rewrites
+      (boolSimps.bool_ss, simpLib.rewrites
         [wordsTheory.word_compare_def, HolSmtTheory.word1_conditional_bits]))
+    fun simplify term = changed (SmtSharedSimp.normal_form rules [] term)
+    val normalize = Conv.THENC (ground_casts, simplify)
     val word1 = wordsSyntax.mk_word_type (fcpSyntax.mk_int_numeric_type 1)
     fun relevant term =
       wordsSyntax.is_word_compare term orelse
@@ -327,15 +333,15 @@ struct
   in
     fun normalized_blast base target =
       let
-        val normalized = if SmtResource.exists_dag relevant target then
-            SmtSharedSimp.normal_form rules [] target
-          else NONE
+        fun unchanged () =
+          raise ERR "normalized_blast" "word normalization is unchanged"
+        val theorem =
+          if SmtResource.exists_dag relevant target then
+            (normalize target handle Conv.UNCHANGED => unchanged ())
+          else unchanged ()
       in
-        case normalized of
-          NONE => raise ERR "normalized_blast" "word normalization is unchanged"
-        | SOME theorem =>
-            Thm.EQ_MP (Thm.SYM theorem)
-              (base (boolSyntax.rhs (Thm.concl theorem)))
+        Thm.EQ_MP (Thm.SYM theorem)
+          (base (boolSyntax.rhs (Thm.concl theorem)))
       end
   end
 
