@@ -96,13 +96,30 @@ struct
 
       (* The classes inside an operand are fixed by the time its parent is
          visited. Later classes cannot change a previous schematic query. *)
+      datatype comparison = Compared of Thm.thm option | LimitDecline
+      exception ComparisonBreach
+
       fun compare (left,right) =
         if Portable.pointer_eq (left,right) then SOME (Thm.REFL left)
         else
           let
             fun search () =
-              SOME (abstractly (boolSyntax.mk_eq (left,right)))
-              handle Feedback.HOL_ERR _ => NONE
+              let
+                (* Preserve steering of the caller's budget if a refused
+                   comparison leaves the remaining classes eligible. *)
+                fun on_breach _ =
+                  (SmtResource.budget_breached (); raise ComparisonBreach)
+                fun prove () = abstractly (boolSyntax.mk_eq (left,right))
+              in Compared (SOME (SmtResource.scoped_rung on_breach prove
+                     (SmtResource.current_budget ()))) end
+              handle ComparisonBreach => LimitDecline
+                   | Feedback.HOL_ERR error =>
+                       if SmtResource.is_limit error then LimitDecline
+                       else Compared NONE
+            fun checked save =
+              case search () of
+                Compared result => (save result; result)
+              | LimitDecline => NONE
             fun exact theorem =
               SmtSkeletonProve.exact_equality left right theorem
           in
@@ -112,17 +129,15 @@ struct
                   SOME (SmtSkeletonProve.nodewise_equality left right)
                 else (case Redblackmap.peek (!comparisons,(lhs,rhs)) of
                     SOME result => Option.map exact result
-                  | NONE =>
+                  | NONE => checked (fn result =>
                       let
-                        val result = search ()
                         val table = Redblackmap.insert
                           (!comparisons, (lhs,rhs),result)
-                        val _ = comparisons := Redblackmap.insert
-                          (table,(rhs,lhs),Option.map Thm.SYM result)
-                      in result end)
+                      in comparisons := Redblackmap.insert
+                          (table,(rhs,lhs),Option.map Thm.SYM result) end))
             | _ =>
                 if Term.aconv left right then SOME (Thm.ALPHA left right)
-                else search ()
+                else checked (Lib.K ())
           end
 
       fun same (x,y) =
