@@ -1873,6 +1873,30 @@ val _ =
          valid_closes (clasimpLib.FASTFORCE_TAC [step]) (facts, goal)
        end)
 
+(* A family of length equations for successive maps. Simplifying all
+   their instances as assumptions exhausts the search before it can
+   use the membership test in the insertion equation. *)
+val _ =
+  check
+    ("BESTSIMP uses a key already present before processing all the maps",
+     fn () =>
+       let
+         val insert = new_definition
+           ("insert_new_def",
+            ``insert_new key x xs =
+                if key x IN IMAGE key (set xs) then xs else x::xs``)
+         val f = ``f : num -> num``
+         fun stage i =
+           let val xs = funpow i (fn t => ``MAP ^f ^t``) ``xs : num list``
+           in Drule.GEN_ALL (Drule.ISPECL [xs, f] listTheory.LENGTH_MAP) end
+         val rules = insert :: List.tabulate (50, stage)
+       in
+         valid_closes (clasimpLib.BESTSIMP_TAC rules)
+           ([], ``!key x xs. key x IN IMAGE key (set xs) ==>
+                    LENGTH (MAP (key:num -> num) (insert_new key x xs)) =
+                    LENGTH xs``)
+       end)
+
 (* An arithmetic side condition reaches the arithmetic solver as it
    stands where simplification would leave it outside arithmetic:
    SUB_RIGHT_LESS turns EL_MAP's [LENGTH l - (i + 1) < LENGTH l] into

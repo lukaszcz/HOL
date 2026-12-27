@@ -369,6 +369,13 @@ the total, so the second can overdraw it.
   close an existential with the witnesses its assumptions give. As for
   CLARSIMP, a remaining conjunct can be proved by safe simplification at
   the witness. That simplification comes out of the same share.
+  When the inserted copies of facts are larger than the original goal,
+  FASTFORCE, SLOWSIMP and BESTSIMP can also try safe simplification and
+  safe steps without those copies, keeping the facts as rewrites. Each
+  of the written and viewed rules gets one such trial per call, not per
+  search turn. No trial is made with controls, counted rewrites or a
+  traversal limit. Only a proof is kept; on a miss the share is returned
+  and the search still has all the assumptions.
   When counted rules compete with witnessed equations, a search with
   its own budget can first use one such share to try just the equations
   once on the goal and its assumptions. Each modus ponens attempt and

@@ -1434,12 +1434,31 @@ in
         in SOME ((map (Term.subst names) asl, w), Thm.INST restore) end
     end
 
-  (* Take the same share as a trial with the witnessed rules. If it
-     leaves goals the original pass gets back its budget and counters. *)
+  (* Only a closed proof can replace the ordinary tactic. Return the
+     share and any counted uses if the trial did not find one. *)
+  fun try_proof {mark,within_share} trial otherwise =
+    let
+      val restore = mark ()
+      val (answer,proof) = outcome (fn () => within_share trial)
+    in if proof then answer () else (restore (); otherwise ()) end
+
+  (* A proof of a smaller goal may suffice. Do not spend the first
+     simplification's offer to try names, or record growth on its behalf. *)
+  fun try_smaller checkpoint trial otherwise =
+    let
+      val saved = current_first ()
+      val outer = current_growth ()
+      fun leave () =
+        (ThreadLocal.set (first, saved); ThreadLocal.set (growth, outer))
+      fun attempt () = (ThreadLocal.set (first, NONE); trial ())
+    in
+      try_proof checkpoint (Portable.finally leave attempt) otherwise
+    end
+
   fun try_short (simplify : tactic) goal ctxt =
     case current_first () of
         NONE => simplify goal ctxt
-      | saved as SOME (_, checkpoint as {mark, within_share}) =>
+      | SOME (_, checkpoint) =>
           case short_goal goal of
               NONE =>
                 (case simplify goal ctxt of
@@ -1448,20 +1467,11 @@ in
                         proof)
                    | result => result)
             | SOME (short, restore) =>
-                let
-                  val take_back = mark ()
-                  val outer = current_growth ()
-                  fun trial () =
-                    (ThreadLocal.set (first, NONE);
-                     within_share (fn () => simplify short ctxt))
-                  val (answer, proved) = Portable.finally
-                    (fn () => (ThreadLocal.set (first, saved);
-                               ThreadLocal.set (growth, outer)))
-                    outcome trial
-                in
-                  if proved then ([], restore o #2 (answer ()))
-                  else (take_back (); simplify goal ctxt)
-                end
+                try_smaller checkpoint
+                  (fn () =>
+                     let val (goals, prove) = simplify short ctxt
+                     in (goals, restore o prove) end)
+                  (fn () => simplify goal ctxt)
 
   (* The conditions of the rules at a term come between its refusal and
      the procedure, so each keeps its own refusals. *)
@@ -9400,14 +9410,6 @@ fun read_throughout charge ss rules equations (goal as (asl, w)) ctxt =
     else raise ERR "read_throughout" "instantiated a hypothesis"
   end
 
-(* Only a closed proof can replace the ordinary tactic. Return the
-   share and any counted uses if the trial did not find one. *)
-fun try_proof {mark,within_share} trial otherwise =
-  let
-    val restore = mark ()
-    val (answer,proof) = outcome (fn () => within_share trial)
-  in if proof then answer () else (restore (); otherwise ()) end
-
 (* Only try this where the simpset actually offered a conditional
    reading. Use the same share and checkpoint as for witnessed rewrites.
    A fact's schematic view may have renamed a variable it shares with
@@ -13337,6 +13339,29 @@ fun search_budget () =
   searchBudget.create
     {candidates = NONE, applications = SOME 2000000, normalization = NONE}
 
+(* Inserting instances of the cited facts puts them ahead of the given
+   assumptions. If the copies outweigh the goal itself, try the rewrites
+   without the copies first. A search can return here on every turn, so
+   offer this once for the written rules and once for their views. *)
+fun without_copies (given, _) =
+  let
+    val count = length given
+    val tried = ref []
+    fun smaller viewed (goal as (asl, w)) =
+      let val extra = length asl - count
+      in
+        if extra <= 0 orelse Lib.mem viewed (!tried) then NONE
+        else
+          let val small = (List.drop (asl, extra), w)
+          in
+            tried := viewed :: !tried;
+            if 2 * clasetGoal.goal_size small < clasetGoal.goal_size goal then
+              SOME small
+            else NONE
+          end
+      end
+  in smaller end
+
 fun searching_in_turns name body =
   failing_when_spent name
     (fn goal => fn ctxt =>
@@ -13347,7 +13372,7 @@ fun searching_in_turns name body =
               searchBudget.charge_many (search_budget ())
                 searchBudget.Application,
             budget = budget}
-           (fn turns => body turns budget) goal ctxt
+           (body (without_copies goal) budget) goal ctxt
        end)
 
 (* An existential conclusion whose witnesses the assumptions name is
@@ -13435,7 +13460,7 @@ val CS_CLARSIMP_TAC =
    and [Q c]. Where only [Q c] is given, try simplifying [P c] just as
    CLARSIMP does. Opening the existential first would simplify the same
    assumptions again for each conjunct, with an unknown in place of [c]. *)
-fun search_bound budget name engine viewed
+fun search_bound smaller budget name engine viewed
       (state as BoundSimplification
          {checkpoint,rules=SuppliedRuleBinding data,...}) =
   let
@@ -13450,8 +13475,38 @@ fun search_bound budget name engine viewed
               try_proof saved (fn () => close goal ctxt)
                 (fn () => finish goal ctxt)
             else finish goal ctxt
+    val ordinary = search_driver name engine named driver
+    (* Simplify the whole implication before splitting it: opening an
+       antecedent can hide the very redex that proves the consequent.
+       Safe steps can then expose witnesses for the remaining rewrites. *)
+    fun with_rules saved cs =
+      let
+        val search = ordinary cs
+        val simplify = #safe_simplify driver
+        val close =
+          classicalLib.CS_SAFE_CLOSE_TAC (#charge (#policy driver)) cs simplify
+        val prove = Tactical.THEN (simplify, must_close name close)
+      in
+        fn goal => fn ctxt =>
+          if isSome (clasetLib.reading_budget ctxt) then search goal ctxt
+          else
+            case smaller viewed goal of
+                NONE => search goal ctxt
+              | SOME small =>
+                  try_smaller saved
+                    (fn () => keeping_answers_unless (K true)
+                       (fn () => prove small ctxt))
+                    (fn () => search goal ctxt)
+      end
   in
-    search_driver name engine named driver
+    case checkpoint of
+        SOME saved =>
+          if null (#controls data) andalso null (#counters data) andalso
+             not (null (#rules data)) andalso
+             not (#limited (traversal_flags (#ss driver))) then
+            with_rules saved
+          else ordinary
+      | NONE => ordinary
   end
 
 fun clarsimp_bound budget viewed state =
@@ -13482,10 +13537,10 @@ fun deferred_bound_driver make _ state cs =
 
 fun CS_search name engine cs ss =
   searching_in_turns name
-    (fn turns => fn budget =>
+    (fn smaller => fn budget => fn turns =>
        CS_of_budget (fn () => budget) false
          (fn _ => deferred_bound_driver
-           (search_bound budget name (engine turns))) cs ss)
+           (search_bound smaller budget name (engine turns))) cs ss)
 
 val fast_search = classicalLib.CS_FAST_TAC_IN_TURNS
 val slow_search = classicalLib.CS_SLOW_TAC_IN_TURNS
@@ -13572,9 +13627,10 @@ fun force name =
 
 fun search name engine start arguments =
   searching_in_turns name
-    (fn turns => fn budget =>
+    (fn smaller => fn budget => fn turns =>
        public_bound_using_checked true budget clasetLib.SearchFacts
-         (deferred_bound_driver (search_bound budget name (engine turns)))
+         (deferred_bound_driver
+            (search_bound smaller budget name (engine turns)))
          start arguments)
 
 fun clarsimp name =
