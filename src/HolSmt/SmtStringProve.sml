@@ -1182,6 +1182,10 @@ struct
      set.  In particular, do not include METIS here: each rewrite rung must
      reconstruct the recorded equality by a targeted conversion. *)
   val rewrite_normalizations = [
+    smtstringTheory.smtstr_len_rev,
+    smtstringTheory.smtstr_rev_rev,
+    smtstringTheory.smtstr_rev_concat,
+    listTheory.REVERSE_APPEND,
     smtstringTheory.smtstr_concat_def,
     smtstringTheory.smtstr_substr_def,
     smtstringTheory.smtstr_concat_assoc,

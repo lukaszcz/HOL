@@ -7021,7 +7021,7 @@ local
               built (fn variables => Term.list_mk_comb
                 (List.hd variables, List.tl variables)) prems
         | [] => raise ERR "cong" "expected premises"
-      fun application name parameters =
+      fun application name parameters prems =
         if unchanged prems then Thm.REFL term
         else if name = "<computed-head>" then last_arguments prems
         else if name = "@" orelse name = "_" then applied_function prems
@@ -7036,6 +7036,27 @@ local
       fun split_parameters (ParameterProvenance name :: rest) =
             Lib.apfst (fn names => name :: names) (split_parameters rest)
         | split_parameters operands = ([], operands)
+      (* An indexed operator may cite a reflexive premise for each index.
+         Those premises assert the fixed parameters, not HOL operands. *)
+      fun operand_premises parameters operands =
+        let val count = List.length parameters in
+          if count > 0 andalso arity = count + List.length operands then
+            let
+              fun check (parameter, (left, right)) =
+                let val value =
+                  CPC_ProofParser.parse_parameter (!term_dictionary ())
+                    parameter
+                in
+                  if Term.aconv left value andalso Term.aconv right value
+                  then ()
+                  else raise ERR "cong"
+                    "index premise differs from the fixed parameter"
+                end
+              val _ = ListPair.appEq check
+                (parameters, List.take (endpoints, count))
+            in (List.drop (prems, count), List.drop (rights, count)) end
+          else (prems, rights)
+        end
       (* A quantifier or abstraction has one premise, for the body below
          its whole binder block. *)
       fun under_binders () =
@@ -7081,9 +7102,12 @@ local
           connective boolSyntax.list_mk_disj
             (ApplicationProvenance ("or", rights))
       | ApplicationProvenance (name, children) =>
-          let val (parameters, operands) = split_parameters children in
-            finish (application name parameters)
-              (if List.length operands = arity then
+          let
+            val (parameters, operands) = split_parameters children
+            val (prems, rights) = operand_premises parameters operands
+          in
+            finish (application name parameters prems)
+              (if List.length operands = List.length prems then
                  ApplicationProvenance (name,
                    List.map ParameterProvenance parameters @ rights)
                else UnavailableProvenance
@@ -16301,6 +16325,34 @@ local
              | HEvaluate => NONE
              | _ => (SOME (cached_thm state target)
                  handle Feedback.HOL_ERR _ => NONE))
+      fun check_conclusion result =
+        (profile "CPC(check:step_conclusion)" (fn () =>
+           case conclusion of
+             NONE => ()
+           | SOME target =>
+               if shared_aconv (Thm.concl (result_theorem result)) target
+               then ()
+               else raise ERR "replay_step" ("CPC rule " ^ #name rule ^
+                 " produced a conclusion different from its certificate")) ();
+         result)
+      fun general_step target =
+        case target of
+          SOME located =>
+            located_result "general CPC step"
+              (SmtStepProve.prove prems (#term located)) located
+        | NONE => unsupported_step step
+      fun fallback_target () =
+        if handler = HAciNorm andalso not (Option.isSome located_conclusion)
+        then case located_args of [target] => SOME target | _ => NONE
+        else stated_conclusion step
+      fun recover fast_error =
+        if handler = HAciNorm orelse CPC_RareInstance.is_rule (#name rule) then
+          (general_step (fallback_target ())
+          handle Feedback.HOL_ERR general_error =>
+            raise ERR "replay_step"
+              (Feedback.message_of fast_error ^
+               "; general step prover: " ^ Feedback.message_of general_error))
+        else raise Feedback.HOL_ERR fast_error
       val (state, result) =
         if handler = HScope then
           let
@@ -16309,7 +16361,7 @@ local
                 "/" ^ #name rule ^ ")")
                 (fn () => replay_scope state prems) ()
           in
-            (state, opaque theorem)
+            (state, check_conclusion (opaque theorem))
           end
         else
           let
@@ -16317,13 +16369,16 @@ local
               SOME theorem =>
                 (case located_conclusion of
                    SOME located =>
-                     located_result "cached CPC step" theorem located
+                     check_conclusion
+                       (located_result "cached CPC step" theorem located)
                  | NONE => raise ERR "replay_step"
                      "omitted CPC conclusion unexpectedly used theorem cache")
             | NONE =>
-              (profile ("CPC(handler:" ^ namespace_name (#namespace rule) ^
-                 "/" ^ #name rule ^ ")") (fn () =>
-               (case handler of
+              (let
+                fun fast () =
+                  profile ("CPC(handler:" ^ namespace_name (#namespace rule) ^
+                    "/" ^ #name rule ^ ")") (fn () =>
+                    (case handler of
            HRefl =>
                let
                  val theorem = replay_refl conclusion args
@@ -16728,10 +16783,15 @@ local
                replay_string datatype_admit state (#name rule)
                  prems conclusion args)
            | HArray => unsupported_step step
-           | HStepProve => unsupported_step step
+           | HStepProve => general_step (stated_conclusion step)
            (* Unreachable: scope is replayed above, before the cache
               (the [handler = HScope] branch). *)
            | HScope => unsupported_step step)) ()
+              in
+                if handler = HStepProve then fast ()
+                else (check_conclusion (fast ())
+                  handle Feedback.HOL_ERR fast_error => recover fast_error)
+              end
            handle Conv.UNCHANGED =>
              raise ERR "replay_step"
                ("CPC step " ^ id ^ " (rule " ^ #name rule ^
@@ -16745,13 +16805,6 @@ local
                  | SOME reason => "; " ^ reason)))
           in (state, result) end
       val theorem = result_theorem result
-      val _ = profile "CPC(check:step_conclusion)" (fn () =>
-        case conclusion of
-          NONE => ()
-        | SOME target =>
-            if shared_aconv (Thm.concl theorem) target then () else
-            raise ERR "replay_step" ("CPC rule " ^ #name rule ^
-              " produced a conclusion different from its certificate")) ()
       val result =
         if handler = HSplit orelse handler = HResolution then result
         else case located_conclusion of
@@ -17211,23 +17264,14 @@ local
            after_atoms, SmtReplayCanon.cpc_canon_conv] tm)
     end
 
-  (* cvc5's preprocessing can expose canonical arithmetic spellings, record
-     and datatype eliminators, and FP bit representations in a proof
-     assumption while the HOL goal retains its surface form.  Discharge only
-     hypotheses that follow from the original replay context; this is a
-     checked normalization bridge, never an assumption drop. *)
-  fun remove_extra_hyps bag_arrays retry (asl, g, thm) =
+  fun index_hypotheses reuse_context context prove =
     let
-      val context = boolSyntax.mk_neg g :: asl
-      val expected = HOLset.addList (Term.empty_tmset, context)
-      val bad_hyps = HOLset.difference (Thm.hypset thm, expected)
-      val reuse_context = HOLset.numItems bad_hyps > 1
       fun transport hyp_conv assumption =
         case SmtReplayCanon.transport_hypothesis hyp_conv assumption of
           SOME theorem => theorem
         | NONE => raise ERR "remove_extra_hyps"
             "normalized assumption did not match extra hypothesis"
-      fun index_context prove =
+    in
         if not reuse_context then
           fn hyp_conv => Lib.tryfind (transport hyp_conv o prove) context
         else let
@@ -17273,6 +17317,20 @@ local
                   | NONE => Susp.force sources)
             end
         end
+    end
+
+  (* cvc5's preprocessing can expose canonical arithmetic spellings, record
+     and datatype eliminators, and FP bit representations in a proof
+     assumption while the HOL goal retains its surface form.  Discharge only
+     hypotheses that follow from the original replay context; this is a
+     checked normalization bridge, never an assumption drop. *)
+  fun remove_extra_hyps bag_arrays retry (asl, g, thm) =
+    let
+      val context = boolSyntax.mk_neg g :: asl
+      val expected = HOLset.addList (Term.empty_tmset, context)
+      val bad_hyps = HOLset.difference (Thm.hypset thm, expected)
+      val reuse_context = HOLset.numItems bad_hyps > 1
+      val index_context = index_hypotheses reuse_context context
       (* Match assumptions only after both sides pass through the same proved
          canonical conversion.  In particular, this absorbs cvc5's SMT-LIB
          ceiling-as-negated-floor spelling without a dedicated bridge rung. *)
@@ -18170,6 +18228,21 @@ in
          the final hypothesis guard remains in force. *)
     in close (!obligations) theorem end
 
+  val seq_hyp_rewrites = SmtSharedSimp.rules
+    (simpLib.++ (pureSimps.pure_ss, simpLib.rewrites [listTheory.APPEND]))
+
+  fun sequence_hyp_canon term =
+    let
+      val normalize =
+        case SmtSharedSimp.normal_form seq_hyp_rewrites [] term of
+          SOME theorem => theorem
+        | NONE => Thm.REFL term
+    in
+      Thm.TRANS normalize
+        (Conv.QCONV SmtReplayCanon.cpc_canon_conv
+          (boolSyntax.rhs (Thm.concl normalize)))
+    end
+
   fun discharge_later_checked_steps state allowed theorem =
     let
       val extra = HOLset.difference (Thm.hypset theorem, allowed)
@@ -18206,6 +18279,16 @@ in
         end
       val _ = trace_checked (fn () =>
         "hypotheses=" ^ Int.toString (HOLset.numItems extra))
+      fun is_sequence_equation term =
+        boolSyntax.is_eq term andalso
+        listSyntax.is_list_type (Term.type_of (boolSyntax.lhs term))
+      (* The solver can echo a source list constructor as a unit followed
+         by a concatenation.  Try matching these proved normal forms before
+         asking the general theory provers to derive the hypothesis. *)
+      val sequence_context = Susp.delay (fn () =>
+        index_hypotheses (HOLset.numItems extra > 1)
+          (List.filter is_sequence_equation (HOLset.listItems allowed))
+          (Conv.CONV_RULE sequence_hyp_canon o Thm.ASSUME))
       val dependency_memo = ref (Redblackmap.mkDict Term.compare)
       val limited = ref Term.empty_tmset
       fun prove_exact_hyp proof result =
@@ -18300,6 +18383,13 @@ in
             "shape=" ^ shallow_shape 3 hypothesis)
           fun replay () =
             replay_checked (record_import_limit hypothesis) hypothesis
+          fun from_context_or_replay () =
+            if is_sequence_equation hypothesis then
+              SmtResource.or_else
+                (fn () => Susp.force sequence_context
+                            (sequence_hyp_canon hypothesis))
+                replay
+            else replay ()
           fun checked_proof () =
             let
               val large =
@@ -18307,14 +18397,14 @@ in
                 not (Option.isSome
                   (SmtReplayImport.bounded_raw_size 256 hypothesis))
             in if large then
-              replay ()
+              from_context_or_replay ()
             else
               (SmtResource.or_else
                  (fn () => cached_thm state hypothesis)
                  (fn () =>
                    SmtResource.or_else
                      (fn () => dependency_proof Term.empty_tmset hypothesis)
-                     replay))
+                     from_context_or_replay))
             end
           fun checked_generalization () =
             let

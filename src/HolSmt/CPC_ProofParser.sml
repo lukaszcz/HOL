@@ -4709,6 +4709,9 @@ in
   (* The dictionaries that the terms of a proof are parsed with. *)
   fun proof_term_dictionaries dicts = with_cpc_literals dicts
 
+  fun parse_parameter dicts parameter =
+    #term (elaborate_located_term (ref dicts) (RawAtom parameter))
+
   (* What the parser makes of the operator [name], with [parameters],
      applied to [operands]. *)
   fun parse_application (tydict, tmdict) name parameters operands =
