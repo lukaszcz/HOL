@@ -162,6 +162,7 @@ fun read_out term =
         end
 
 fun write_pair_out unknown store =
+  if not (clasetMeta.is_open_meta store unknown) then NONE else
   let
     val allow = clasetMeta.allowed store unknown
     val (first_type, second_type) = pairSyntax.dest_prod (type_of unknown)
@@ -223,10 +224,11 @@ fun unify store (config : config) pair =
     and confines current (unknown, term) =
       flexible_term config unknown andalso
       isSome (clasetNet.pair_reader term) andalso
+      clasetMeta.is_open_meta current unknown andalso
       let
         val admits = clasetMeta.admits current unknown
         fun kept variable =
-          if clasetMeta.is_meta variable then
+          if clasetMeta.is_open_meta current variable then
             List.all admits (clasetMeta.allowed current variable)
           else admits variable
       in

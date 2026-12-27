@@ -1968,16 +1968,19 @@ fun left_split_results_in ctxt (input as (node, pos)) =
    another spelling, so this comes after the other steps. *)
 fun split_unknown_results_in derive (node, pos) =
   let
+    (* Eta contraction can leave the connective waiting for a component,
+       as in [UNCURRY (\x. $==> (P x))]. Splitting supplies it. *)
     fun taken_apart tm =
       case total dest_abs tm of
           SOME (_, body) => taken_apart body
         | NONE =>
-            is_imp_only tm orelse isSome (forall_bound tm) orelse
-            (case strip_comb tm of
-                 (head, function :: _) =>
-                   same_const head pairSyntax.uncurry_tm andalso
-                   taken_apart function
-               | _ => false)
+            let val (head, args) = strip_comb tm
+            in
+              same_const head boolSyntax.implication orelse
+              same_const head boolSyntax.universal orelse
+              (same_const head pairSyntax.uncurry_tm andalso
+               not (null args) andalso taken_apart (hd args))
+            end
     fun unknown tm =
       if taken_apart tm then
         let val pair = clasetNet.pair_unknown tm

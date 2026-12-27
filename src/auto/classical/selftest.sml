@@ -9241,6 +9241,31 @@ val _ =
      ("ASTAR_TAC", classicalLib.ASTAR_TAC),
      ("DEEPEN_TAC", classicalLib.DEEPEN_TAC)]
 
+(* A wrapper can first try the displayed goal under fewer assumptions.
+   That copy has no permission to instantiate the original pair. *)
+val _ =
+  test
+    ("FAST can fall back after weakening a goal about an unknown pair",
+     fn () =>
+       let
+         fun weaken base (goal as (asl,w)) ctxt =
+           case asl of
+               [] => base goal ctxt
+             | _ :: rest =>
+                 if same_const (fst (boolSyntax.strip_comb w))
+                      pairSyntax.uncurry_tm then base (rest,w) ctxt
+                 else base goal ctxt
+         fun wrap base = NTactical.NORELSE (weaken base, base)
+         val cs = clasetLib.empty_cs
+           |> clasetLib.add_rule {kind=clasetRules.Intro,safe=false,prio=NONE}
+                ("exists", clasetSeedTheory.EXISTS_INTRO_THM)
+           |> clasetLib.add_unsafe_wrapper ("weaken", wrap)
+       in
+         closes_in_time (NTactical.DETERM (classicalLib.CS_FAST_TAC cs))
+           ([``~R (v:'a)``, ``q:bool``],
+            ``?t. (\(a:'a,c:'b). R a ==> (J c:bool)) t``)
+       end)
+
 (* An implication is taken apart by a step of the engine and not by a rule,
    also where it is a tupled abstraction's body applied to a pair the
    search has yet to find. *)
@@ -9266,6 +9291,8 @@ val _ =
            in
              List.all (fn goal => closes_in_time (tactic [dest]) goal)
                [([``~par_p (a : 'a)``], ``?z. ^implication z``),
+                ([``~par_p (a : 'a)``],
+                 ``?z. (\(x : 'a, y : bool). par_p x ==> y) z``),
                 ([``par_q (b : 'b) : bool``], ``?z. ^implication z``),
                 ([``~par_p (a : 'a)``, ``!z. ~(^implication z)``],
                  ``par_g : bool``),

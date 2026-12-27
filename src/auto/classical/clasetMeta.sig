@@ -32,6 +32,9 @@ sig
   val metas_of : store -> term -> meta list
   val metas_of_normalized : store -> term -> meta list
   val is_meta : term -> bool
+  (* A displayed variable may have a metavariable's name but belong to
+     another store, for example when a wrapper changes the goal. *)
+  val is_open_meta : store -> term -> bool
   (* A metavariable is identified by its name alone.  Its type is refined as
      the type metavariables inside it are bound, so one metavariable has
      several spellings as a term: [bindings] reports the one it was created

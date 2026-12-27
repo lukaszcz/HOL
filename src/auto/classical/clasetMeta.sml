@@ -797,14 +797,20 @@ fun register_eigen eigen (store : store) =
         end
     end
 
-fun bind (m, tm) (store : store) =
+fun open_name (store : store) m =
   case meta_name m of
-    NONE => NONE
-  | SOME name =>
-      if not (owns_named_meta store name m) orelse
-         Redblackmap.inDomain (#tm_bindings store, name)
-      then NONE
-      else
+      NONE => NONE
+    | SOME name =>
+        if owns_named_meta store name m andalso
+           not (Redblackmap.inDomain (#tm_bindings store, name))
+        then SOME name else NONE
+
+fun is_open_meta store m = Option.isSome (open_name store m)
+
+fun bind (m, tm) (store : store) =
+  case open_name store m of
+      NONE => NONE
+    | SOME name =>
         let
           val residue = norm store tm
           val variables = free_vars residue
