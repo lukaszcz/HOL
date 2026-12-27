@@ -1388,13 +1388,15 @@ fun attempt prove tm =
 (* The ladder a conversion has to climb: a decision procedure must
    answer T or F, so a term it cannot prove is offered negated before
    [failure] reports the failure. *)
-fun ladder failure prove tm =
+fun ladder negative failure prove tm =
   case attempt prove tm of
       SOME theorem => EQT_INTRO theorem
     | NONE =>
-        (case attempt prove (boolSyntax.mk_neg tm) of
-             SOME theorem => EQF_INTRO theorem
-           | NONE => failure tm)
+        if not (negative tm) then failure tm
+        else
+          (case attempt prove (boolSyntax.mk_neg tm) of
+               SOME theorem => EQF_INTRO theorem
+             | NONE => failure tm)
 
 (* A conversion's failure names its term's carrier where no instance
    covers it. *)
@@ -1405,7 +1407,7 @@ fun hinted_failure function tm = no_proof function (unregistered_hint tm)
    fails without one. *)
 fun reducer_failure (_ : term) : thm = no_proof "LINARITH_DP" ""
 
-fun decide function prove tm = ladder (hinted_failure function) prove tm
+fun decide function = ladder (K true) (hinted_failure function)
 
 fun LINARITH_CONV tm = decide "LINARITH_CONV" linarith_prove tm
 
@@ -1885,35 +1887,23 @@ fun cached_with_source source context tm =
     val _ = global_answers := SOME (envelope, answers)
     val reached = reached_by (#variables envelope) context tm
   in
-    EQT_INTRO
-      (remembered answers reached tm (fn () =>
-         EQT_ELIM
-           (with_envelope envelope
-              (fn extend => cached_prove (extend reached) tm))))
+    remembered answers reached tm (fn () =>
+      EQT_ELIM
+        (with_envelope envelope
+           (fn extend => cached_prove (extend reached) tm)))
   end
 
-(* The ladder of decide, climbed with a cache question per rung: a
-   conversion must answer T or F, so a term the first rung leaves
-   unproved is offered negated before the failure is reported.  F is the
-   contradictory-context case and needs no second rung, and gets none:
-   ~F is a term cache_check declines, so the rung is refused before any
-   search is spent on it.  The failure reported is the first rung's, so
-   that the hint names the term the caller asked about. *)
-fun cached_decide_with failure source context tm =
-  let
-    (* Screen each query before collecting its [arith] context. *)
-    fun ask query =
-      if cache_check query then cached_with_source source context query
-      else decline ""
-  in
-    case attempt ask tm of
-        SOME equation => equation
-      | NONE =>
-          (case attempt ask (boolSyntax.mk_neg tm) of
-               SOME equation => EQF_INTRO (EQT_ELIM equation)
-             | NONE => failure tm)
-  end
-  handle Declined _ => failure tm
+(* [cache_check] admits [~tm] exactly when [tm] decomposes: [~tm] is
+   not F, and any relation it states is stated by [tm] too. F and a
+   double negation can pass the screen without decomposing themselves.
+   Neither needs a second question. In particular a term the screen
+   rejects needs no negation built for it at all. *)
+fun cached_ladder failure prove tm =
+  if cache_check tm then ladder linarithDecomp.is_relevant failure prove tm
+  else failure tm
+
+fun cached_decide_with failure source context =
+  cached_ladder failure (cached_with_source source context)
 
 fun CACHED_LINARITH context tm =
   cached_decide_with (hinted_failure "CACHED_LINARITH") global_envelope
@@ -1978,54 +1968,50 @@ fun memo_budgeted_with_arith ctxt budget =
           (fn () => ThreadLocal.set (budgeted_conversion, outer))
           (budgeted_cached combined) tm
       end
-    (* ask screens every cache question before charging its context. *)
+    (* Both the solver and the reducer screen the query before asking. *)
     fun ask context tm =
-      if not (cache_check tm) then decline ""
-      else
-        let
-          val _ = discard_stale_budgeted ctxt
-          val envelope = arith_envelope facts
-          val answers =
-            case !budgeted_answers of
-                SOME (recorded, answers) =>
-                  if Portable.pointer_eq (recorded, envelope) then answers
-                  else new_answers ()
-              | NONE => new_answers ()
-          val _ = budgeted_answers := SOME (envelope, answers)
-          val reached = reached_by (#variables envelope) context tm
-          fun prove extend =
-            let
-              val _ = deferred := NONE
-              val _ =
-                searchBudget.charge budget searchBudget.Candidate
-              val combined = extend reached
-              val _ =
-                List.app
-                  (fn _ =>
-                    searchBudget.charge budget searchBudget.Candidate)
-                  combined
-              val equation =
-                cached combined tm
-                handle Portable.Interrupt =>
-                         (Cache.clear_cache budgeted_table;
-                          raise Portable.Interrupt)
-                     | error =>
-                         (case !deferred of
-                              SOME original =>
-                                (Cache.clear_cache budgeted_table;
-                                 raise original)
-                            | NONE => decline "")
-            in
-              case !deferred of
-                  SOME original =>
-                    (Cache.clear_cache budgeted_table; raise original)
-                | NONE => EQT_ELIM equation
-            end
-        in
-          (* A remembered answer does no work, so it charges none. *)
-          remembered answers reached tm (fn () =>
-            with_envelope envelope prove)
-        end
+      let
+        val _ = discard_stale_budgeted ctxt
+        val envelope = arith_envelope facts
+        val answers =
+          case !budgeted_answers of
+              SOME (recorded, answers) =>
+                if Portable.pointer_eq (recorded, envelope) then answers
+                else new_answers ()
+            | NONE => new_answers ()
+        val _ = budgeted_answers := SOME (envelope, answers)
+        val reached = reached_by (#variables envelope) context tm
+        fun prove extend =
+          let
+            val _ = deferred := NONE
+            val _ = searchBudget.charge budget searchBudget.Candidate
+            val combined = extend reached
+            val _ =
+              List.app
+                (fn _ => searchBudget.charge budget searchBudget.Candidate)
+                combined
+            val equation =
+              cached combined tm
+              handle Portable.Interrupt =>
+                       (Cache.clear_cache budgeted_table;
+                        raise Portable.Interrupt)
+                   | error =>
+                       (case !deferred of
+                            SOME original =>
+                              (Cache.clear_cache budgeted_table;
+                               raise original)
+                          | NONE => decline "")
+          in
+            case !deferred of
+                SOME original =>
+                  (Cache.clear_cache budgeted_table; raise original)
+              | NONE => EQT_ELIM equation
+          end
+      in
+        (* A remembered answer does no work, so it charges none. *)
+        remembered answers reached tm (fn () =>
+          with_envelope envelope prove)
+      end
   in
     ask
   end
@@ -2064,7 +2050,7 @@ fun LINARITH_ss_by reducer =
 
 fun LINARITH_REDUCER_BUDGETED ctxt budget =
   linarith_reducer
-    (ladder reducer_failure o memo_budgeted_with_arith ctxt budget)
+    (cached_ladder reducer_failure o memo_budgeted_with_arith ctxt budget)
 
 fun LINARITH_ss_budgeted ctxt budget =
   LINARITH_ss_by (LINARITH_REDUCER_BUDGETED ctxt budget)
@@ -2134,10 +2120,8 @@ fun solver_facts theorems =
   solver_facts_for_key (linarithData.generation (), theorems)
 
 (* Mirrors Isabelle's solver setup at lin_arith.ML:949.  Arithmetic side
-   conditions share the reducer's cache; cached_with_source is a
-   conversion, so EQT_ELIM turns its |- tm = T into the |- tm a solver
-   must return, and its HOL_ERR reports an undischarged condition.  Only
-   the provability of the condition is asked: a solver has no use for
+   conditions share the reducer's cache. Only the provability of the
+   condition is asked: a solver has no use for
    the |- tm = F the reducer's second rung would go looking for.
 
    A condition cache_check rejects is one the arithmetic has no row for
@@ -2166,9 +2150,7 @@ fun linarith_solver_core prove : Traverse.ssolver =
      end}
 
 fun linarith_solver_from source =
-  linarith_solver_core
-    (fn context => fn tm =>
-       EQT_ELIM (cached_with_source source context tm))
+  linarith_solver_core (cached_with_source source)
 
 fun linarith_solver_with_facts facts =
   linarith_solver_from (fixed_envelope facts)
