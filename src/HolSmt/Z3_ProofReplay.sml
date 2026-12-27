@@ -5518,29 +5518,112 @@ local
     SmtWordProve.bv_resource_prove_after_admission "rewrite(17)"
       (rewrite17_under_budget normalize decide definitions) target
 
+  datatype comparison_bound = UpperBound of int | TooDeep | UnknownSize
+
+  (* A missed identity can only count a term again. The bounded buckets
+     keep each visit cheap even when many allocated literals are equal.
+     A single application path contains distinct nodes. Binders leave the
+     decision to exact counting and its guarded opening. *)
+  fun comparison_bound limit root =
+    let
+      val seen = SmtReplayCanon.new_pointer_table ()
+      datatype task = Visit of Term.term * int | Finish of Term.term
+      fun remember term = SmtPointerTable.remember seen (Lib.K ()) term
+      fun children term =
+        let val (operator, operand) = Term.dest_comb term in
+          if Term.is_comb operand andalso not (Term.is_comb operator)
+          then (operand, operator)
+          else (operator, operand)
+        end
+      (* Once the upper bound is inconclusive, continue along only one
+         path. This can still establish a depth breach on a long spine. *)
+      fun depth remaining term =
+        if remaining = 0 then TooDeep
+        else if Term.is_comb term then
+          depth (remaining - 1) (#1 (children term))
+        else UnknownSize
+      fun scan [] count = UpperBound count
+        | scan (Finish term :: rest) count =
+            (remember term; scan rest count)
+        | scan (Visit (term, remaining) :: rest) count =
+            if remaining = 0 then TooDeep
+            else if Term.is_abs term then UnknownSize
+            else if Option.isSome (SmtPointerTable.lookup seen term) then
+              scan rest count
+            else if count = limit then depth remaining term
+            else if Term.is_comb term then
+              let val (first, second) = children term
+                  val next = remaining - 1
+              in scan (Visit (first, next) :: Visit (second, next) ::
+                       Finish term :: rest) (count + 1) end
+            else (remember term; scan rest (count + 1))
+    in scan [Visit (root, limit)] 0 end
+
+  (* For an inconclusive bound, retain exact identities. Charge only
+     bucket comparisons to the effective limit: node visits already have
+     their own count. Exhaustion steers replay without giving a size. *)
+  fun comparison_distinct_count limit root =
+    let
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val remaining = ref limit
+      fun scan [] nodes = nodes
+        | scan ((term, under_binder) :: rest) nodes =
+            let
+              val (found, compared) =
+                SmtPointerTable.lookup_counted seen (!remaining) term
+              val () = remaining := !remaining - compared
+              val () = if !remaining > 0 then () else
+                (SmtResource.budget_breached ();
+                 SmtResource.raise_limit "rewrite16"
+                   ("DAG admission used " ^ Int.toString limit ^
+                    " pointer comparisons"))
+            in
+              case found of
+                SOME () => scan rest nodes
+              | NONE =>
+                  let val children =
+                        SmtResource.term_children_under under_binder term
+                  in
+                    if nodes = limit then limit + 1
+                    else
+                      let val under = under_binder orelse Term.is_abs term
+                          val () = SmtPointerTable.insert seen term ()
+                          val pending = List.foldr
+                            (fn (child, todo) => (child, under) :: todo)
+                            rest children
+                      in scan pending (nodes + 1) end
+                  end
+            end
+    in scan [(root, false)] 0 end
+
   (* Within this attempt a completed distinct count answers both
      limits. A tree upper bound admits either one when it fits. *)
   fun comparison_size term =
     let
-      val tree_upper = ref NONE
+      val upper = ref NONE
       val distinct = ref NONE
       fun count_distinct limit =
         let
-          val size = SmtResource.dag_nodes_up_to limit term
+          val size = comparison_distinct_count limit term
           val () = if size <= limit then distinct := SOME size else ()
         in size end
+      fun count_bounded limit =
+        case comparison_bound limit term of
+          UpperBound size => (upper := SOME size; size)
+        | TooDeep => limit + 1
+        | UnknownSize => count_distinct limit
       fun count limit _ =
         case !distinct of
           SOME size => if size <= limit then size else limit + 1
         | NONE =>
-            case !tree_upper of
+            case !upper of
               SOME size =>
-                if size <= limit then size else count_distinct limit
+                if size <= limit then size else count_bounded limit
             | NONE =>
                 let val size = SmtResource.term_nodes_up_to limit term
                 in
-                  if size <= limit then (tree_upper := SOME size; size)
-                  else count_distinct limit
+                  if size <= limit then (upper := SOME size; size)
+                  else count_bounded limit
                 end
     in count end
 
