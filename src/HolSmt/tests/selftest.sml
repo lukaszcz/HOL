@@ -2792,7 +2792,7 @@ in
 
     (``(x:int list) ++ [1] ++ y = x ++ z /\ LENGTH z = 1 ==>
        (y = []) /\ (z = [1])``, [thm_Z3p]),
-    (``w2n (x:word16) < w2n y ==>
+    (``w2n (x:word16) < w2n (y:word16) ==>
        (if b then &(w2n x) else (0:int)) <= &(w2n y)``, [thm_Z3p])
   ]  (* tests *)
 end

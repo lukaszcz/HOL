@@ -1213,26 +1213,50 @@ struct
       val relevant = List.filter (Termtab.defined (!elements))
         (HOLset.listItems (!slices))
       val length_zero = Conv.GSYM listTheory.LENGTH_EQ_0
-      fun bound_facts assumption =
-        List.map (Conv.CONV_RULE (Conv.QCONV
-          (Conv.DEPTH_CONV (Conv.REWR_CONV length_zero))))
-          (SmtSeqEquations.conjunctive_facts (Thm.ASSUME assumption))
-      val premises = Susp.delay (fn () =>
-        List.concat (List.map bound_facts (context @ antecedents)))
-      fun split list index =
+      fun bound_fact theorem =
+        Conv.CONV_RULE (Conv.QCONV
+          (Conv.DEPTH_CONV (Conv.REWR_CONV length_zero))) theorem
+      val premises = Susp.delay (fn () => List.concat (List.map
+        (SmtSeqEquations.conjunctive_facts o Thm.ASSUME)
+        (context @ antecedents)))
+      val numeric = Susp.delay (fn () =>
+        List.map bound_fact (Susp.force premises))
+      fun from prove facts target =
+        Drule.LIST_MP facts (prove (boolSyntax.list_mk_imp
+          (List.map Thm.concl facts, target)))
+      (* If a framed list is known to differ from the empty frame, the
+         concatenation prover can establish nonemptiness. Its checked length
+         fact can then be combined with any other numeric premises. *)
+      fun nonzero list =
+        let
+          val empty = listSyntax.mk_nil
+            (listSyntax.dest_list_type (Term.type_of list))
+          val nonempty = boolSyntax.mk_neg (boolSyntax.mk_eq (list, empty))
+        in bound_fact (from SmtSeqEquations.cancel_prove
+             (Susp.force premises) nonempty) end
+      fun split list nonzero_fact index =
         let
           val rule = Drule.ISPECL [list, index] HolSmtTheory.smt_seq_drop_el
           val (bound, _) = boolSyntax.dest_imp (Thm.concl rule)
-          val facts = Susp.force premises
-          val established = SmtArithProve.prove (boolSyntax.list_mk_imp
-            (List.map Thm.concl facts, bound))
-          val instance = Thm.MP rule (Drule.LIST_MP facts established)
-        in SOME (Thm.SYM instance) end
+          val facts = Susp.force numeric
+          val established = from SmtArithProve.prove facts bound
+            handle failure as Feedback.HOL_ERR _ =>
+              (case Susp.force nonzero_fact of
+                 NONE => raise failure
+               | SOME fact =>
+                   if List.exists (Term.aconv (Thm.concl fact) o Thm.concl)
+                        facts then raise failure
+                   else from SmtArithProve.prove (fact :: facts) bound)
+        in SOME (Thm.SYM (Thm.MP rule established)) end
         handle Feedback.HOL_ERR _ => NONE
       fun splits list =
-        List.mapPartial (split list)
-          (HOLset.listItems (HOLset.fromList Term.compare
-            (Termtab.lookup_list (!elements) list)))
+        let
+          val nonzero_fact = Susp.delay (fn () => Lib.total nonzero list)
+        in
+          List.mapPartial (split list nonzero_fact)
+            (HOLset.listItems (HOLset.fromList Term.compare
+              (Termtab.lookup_list (!elements) list)))
+        end
       val facts = List.concat (List.map splits relevant)
       val _ = not (List.null facts) orelse
         raise ERR "indexed_split_prove" "no bounded list index"
