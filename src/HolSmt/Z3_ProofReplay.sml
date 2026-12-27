@@ -5531,36 +5531,119 @@ local
              else scan rest)
     in scan [root] end
 
-  (* Try a memo grouped by argument depth within one BV size allowance.
-     If that scan cannot finish, check closure with a nonforgetting
-     physical-identity walk. *)
+  (* Speculate by argument depth before racing two postorder searches.
+     The exact search keeps every physical key. Its pointer comparisons
+     also advance a search with constant-cost cache lookups, bounding
+     collision work by the size of the tree. *)
   fun comparison_dag_open root =
     let
       exception OpenComparison
+      exception ClosedComparison
       exception Incomplete
-      val remaining = ref SmtResource.max_bv_replay_term_nodes
-      fun spend () =
-        if !remaining = 0 then raise Incomplete
-        else remaining := !remaining - 1
-      fun code (term, depth) =
-        0w37 * SmtResource.pointer_code term + Word.fromInt depth
-      val complete = SmtPointerTable.new
-        {hint = code, initial = 31, plateau = 4093}
-      fun same ((left, depth), (right, other_depth)) =
-        (spend (); depth = other_depth andalso
-                   Portable.pointer_eq (left, right))
-      fun scan depth term =
-        (spend ();
-         if exposed_comparison_node term then raise OpenComparison
-         else if Term.is_comb term then
-           SmtPointerTable.memo_with same complete (term, depth) (fn () =>
-             let val (operator, operand) = Term.dest_comb term
-             in scan depth operator; scan (depth+1) operand end)
-         else ())
-    in (scan 0 root; false)
-       handle OpenComparison => true
-            | Incomplete =>
-                SmtResource.exists_dag exposed_comparison_node root
+      datatype action = Visit of Term.term * int | Finish of (unit -> unit)
+      val bucket_count = 4093
+      fun probe table same key =
+        case SmtPointerTable.probe_with same table key of
+          SmtPointerTable.Bound () => NONE
+        | SmtPointerTable.Unbound place =>
+            SOME (fn () => SmtPointerTable.settle table place key ())
+      fun new_walk advance lookup =
+        let
+          val pending = ref [Visit (root, 0)]
+          fun step () =
+            case !pending of
+              [] => raise ClosedComparison
+            | Finish save :: rest => (save (); pending := rest)
+            | Visit (term, depth) :: rest =>
+                (advance ();
+                 if exposed_comparison_node term then raise OpenComparison
+                 else case lookup (term, depth) of
+                   NONE => pending := rest
+                 | SOME save =>
+                     if Term.is_comb term then
+                       let val (operator, operand) = Term.dest_comb term
+                       in pending := Visit (operator, depth) ::
+                            Visit (operand, depth+1) :: Finish save :: rest end
+                     else (save (); pending := rest))
+        in step end
+      fun run step = (step (); run step)
+      fun applications lookup (key as (term, _)) =
+        if Term.is_comb term then lookup key else NONE
+      fun speculate () =
+        let
+          val remaining = ref SmtResource.max_bv_replay_term_nodes
+          fun spend () =
+            if !remaining = 0 then raise Incomplete
+            else remaining := !remaining - 1
+          fun code (term, depth) =
+            0w37 * SmtResource.pointer_code term + Word.fromInt depth
+          val table = SmtPointerTable.new
+            {hint = code, initial = 31, plateau = bucket_count}
+          fun same ((left, depth), (right, other_depth)) =
+            (spend (); depth = other_depth andalso
+                       Portable.pointer_eq (left, right))
+        in run (new_walk spend (applications (probe table same))) end
+      fun race () =
+        let
+          val recent = Array.array (bucket_count, NONE)
+          fun remember (term, _) =
+            let val slot = SmtReplayImport.pointer_bucket 4 bucket_count term
+                val hit = case Array.sub (recent, slot) of
+                    SOME saved => Portable.pointer_eq (term, saved)
+                  | NONE => false
+            in if hit then NONE
+               else SOME (fn () => Array.update (recent, slot, SOME term)) end
+          val advance = new_walk (fn () => ()) (applications remember)
+          val complete = SmtPointerTable.new
+            {hint = SmtResource.pointer_code, initial = 1,
+             plateau = Array.maxLen}
+          (* Shared constructors and small applications save little
+             work. A completed, larger curried application is a useful
+             signal to give the exact walk more comparisons per step.
+             This scheduling group never limits either search. *)
+          val group = 128
+          val visits_left_after_hit = ref 0
+          val comparisons_left = ref 1
+          fun substantial saved term =
+            case !saved of
+              SOME large => large
+            | NONE =>
+                let val large = not (SmtReplayCanon.small_expression term)
+                in saved := SOME large; large end
+          fun first_visit () =
+            visits_left_after_hit := Int.max (0, !visits_left_after_hit - 1)
+          fun inspect found term =
+            case found of
+              SmtPointerTable.Bound (SOME saved) =>
+                if substantial saved term then visits_left_after_hit := group
+                else first_visit ()
+            | _ => first_visit ()
+          fun charge stride compared =
+            if compared < !comparisons_left then
+              comparisons_left := !comparisons_left - compared
+            else
+              let val rest = compared - !comparisons_left
+              in advance (); comparisons_left := stride; charge stride rest end
+          fun lookup (term, _) =
+            let
+              val (found, compared) =
+                SmtPointerTable.probe_counted complete term
+              val curried = Term.is_comb term andalso
+                Term.is_comb (Term.rator term)
+              val () = if curried then inspect found term else ()
+              val stride = if !visits_left_after_hit = 0 then 1 else group
+              val () = charge stride compared
+            in
+              case found of
+                SmtPointerTable.Bound _ => NONE
+              | SmtPointerTable.Unbound place => SOME (fn () =>
+                  let val saved =
+                        if curried then SOME (ref NONE) else NONE
+                  in SmtPointerTable.settle complete place term saved end)
+            end
+        in run (new_walk advance lookup) end
+    in (speculate () handle Incomplete => race ())
+       handle OpenComparison => true | ClosedComparison => false
     end
 
   datatype comparison_bound = UpperBound of int | TooDeep | UnknownSize
