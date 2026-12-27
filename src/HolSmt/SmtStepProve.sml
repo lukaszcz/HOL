@@ -338,6 +338,122 @@ struct
        goal = closed_prove wanted,
        counterexample = SmtArithProve.ordered_counterexample}
 
+  (* Try the premises connected to the conclusion before building a
+     large array observation basis. Ground symbols can connect otherwise
+     closed premises, and a conjunction contributes its individual facts.
+     This is a stronger goal: a failure says nothing about the full step. *)
+  fun focused_implication target =
+    let
+      val (binders, body) = boolSyntax.strip_forall target
+      val (premises, conclusion) = boolSyntax.strip_imp_only body
+      val order = SmtSkeletonProve.new_semantic_order ()
+      val empty = HOLset.empty order
+      val conjunctions = SmtReplayCanon.new_pointer_table ()
+      val facts = ref []
+      fun collect t prove =
+        if not (SmtPointerTable.mark conjunctions t) then ()
+        else if boolSyntax.is_conj t then
+          let
+            val (l, r) = boolSyntax.dest_conj t
+            val pair = Susp.delay (fn () => Drule.CONJ_PAIR (prove ()))
+          in
+            collect l (fn () => #1 (Susp.force pair));
+            collect r (fn () => #2 (Susp.force pair))
+          end
+        else facts := (t, prove) :: !facts
+      val () = List.app (fn t => collect t (fn () => Thm.ASSUME t)) premises
+      val facts = Vector.fromList (List.rev (!facts))
+    in
+      if Vector.length facts < 2 then NONE
+      else
+        let
+          val exposed = SmtReplayCanon.new_pointer_table ()
+          val scoped = SmtReplayCanon.new_pointer_table ()
+          val heads = SmtReplayCanon.new_pointer_table ()
+          fun opaque_symbol t = Term.is_var t orelse
+            (Term.is_const t andalso
+             let val {Thy, ...} = Term.dest_thy_const t in
+               Thy <> "min" andalso Thy <> "bool" andalso
+               not (Option.isSome (theory_of_application t))
+             end)
+          fun head t = SmtPointerTable.memo heads t (fn () =>
+            if Term.is_comb t then head (Term.rator t) else t)
+          fun merge ((a, b), (c, d)) =
+            (HOLset.union (a, c), HOLset.union (b, d))
+          fun remove v set =
+            if HOLset.member (set, v) then HOLset.delete (set, v) else set
+          (* A read can require a premise about the entire function, but
+             does not connect to every other read with the same operator.
+             Index premises by actual symbols and applications, and use
+             the operator only as an additional lookup from a read. *)
+          fun symbols under t = SmtPointerTable.memo
+            (if under then scoped else exposed) t (fn () =>
+              if opaque_symbol t then (HOLset.add (empty, t), empty)
+              else if Term.is_comb t then
+                let
+                  val (f, x) = Term.dest_comb t
+                  val (ordinary, operators) = merge
+                    (if opaque_symbol f then (empty, HOLset.add (empty, f))
+                     else symbols under f, symbols under x)
+                in
+                  (if boolSyntax.is_eq t andalso
+                      Lib.can Type.dom_rng (Term.type_of (boolSyntax.lhs t))
+                   then
+                     HOLset.union (ordinary, operators)
+                   else if not under andalso opaque_symbol (head t) then
+                     HOLset.add (ordinary, t) else ordinary, operators)
+                end
+              else if Term.is_abs t then
+                let
+                  val (v, inner) = SmtResource.term_binder_under under t
+                  val (ordinary, operators) = symbols true inner
+                in (remove v ordinary, remove v operators) end
+              else (empty, empty))
+          val dependencies = Vector.map (symbols false o #1) facts
+          fun add symbol (i, index) =
+            let val prior = Option.getOpt (Redblackmap.peek (index, symbol), [])
+            in Redblackmap.insert (index, symbol, i :: prior) end
+          val index = Vector.foldli (fn (i, (ordinary, _), index) =>
+            HOLset.foldl (fn (symbol, ix) => add symbol (i, ix)) index ordinary)
+            (Redblackmap.mkDict order) dependencies
+          fun push (ordinary, operators) pending =
+            HOLset.foldl (op ::)
+              (HOLset.foldl (op ::) pending operators) ordinary
+          val selected = Array.array (Vector.length facts, false)
+          val seen = ref empty
+          fun reach [] = ()
+            | reach (symbol :: rest) =
+                if HOLset.member (!seen, symbol) then reach rest
+                else
+                  let
+                    val () = seen := HOLset.add (!seen, symbol)
+                    fun select (i, pending) =
+                      if Array.sub (selected, i) then pending
+                      else (Array.update (selected, i, true);
+                            push (Vector.sub (dependencies, i)) pending)
+                    val related = Option.getOpt
+                      (Redblackmap.peek (index, symbol), [])
+                  in reach (List.foldl select rest related) end
+          val () = reach (push (symbols false conclusion) [])
+          val used = Vector.foldri (fn (i, fact, keep) =>
+            if Array.sub (selected, i) then fact :: keep else keep) [] facts
+        in
+          if List.null used orelse List.length used = Vector.length facts then
+            NONE
+          else
+            let
+              val focus = boolSyntax.list_mk_imp (List.map #1 used, conclusion)
+              fun weaken theorem =
+                let
+                  val proof = List.foldl (fn ((_, prove), th) =>
+                    SmtReplayTermBridge.match_mp th (prove ())) theorem used
+                  val full = Thm.GENL binders (List.foldr
+                    (fn (premise, th) => Thm.DISCH premise th) proof premises)
+                in SmtReplayTermBridge.align_conclusion target full end
+            in SOME (focus, weaken) end
+        end
+    end
+
   (* First-order search, which also instantiates quantified premises.  It
      reads a term as a tree, so shared subterms are named. *)
   fun first_order target =
@@ -432,20 +548,20 @@ struct
           fun function_operand t =
             Term.is_comb t andalso
             Lib.can Type.dom_rng (Term.type_of (Term.rand t)) andalso opaque t
-          val higher_order = arrays andalso
-            SmtResource.exists_dag function_operand normalised
+          fun has_function_operand t = SmtResource.exists_dag function_operand t
+          val higher_order = arrays andalso has_function_operand normalised
+          fun reduce with_congruence target =
+            let
+              val congruences =
+                if with_congruence then
+                  SmtCongruence.functional_instances opaque
+                else (fn _ => [])
+            in
+              SOME (SmtArrayProve.reduce_with congruences target)
+              handle Conv.UNCHANGED => NONE
+            end
           val reduction = Susp.delay (fn () =>
-            if arrays then
-              let
-                val congruences =
-                  if higher_order then
-                    SmtCongruence.functional_instances opaque
-                  else (fn _ => [])
-              in
-                SOME (SmtArrayProve.reduce_with congruences normalised)
-                handle Conv.UNCHANGED => NONE
-              end
-            else NONE)
+            if arrays then reduce higher_order normalised else NONE)
           val methods = Susp.delay (fn () =>
             case Susp.force reduction of
               NONE => Susp.force original
@@ -463,8 +579,8 @@ struct
             if !reduced_counterexample then
               raise ERR "array-reduction" "scalar observation counterexample"
             else prove budget
-          fun disprove () =
-            (reduced_counterexample := true;
+          fun disprove flag =
+            (flag := true;
              raise ERR "array-reduction" "scalar observation counterexample")
           fun counterexample_at_point goal =
             case SmtArithProve.ordered_instance goal of
@@ -473,19 +589,58 @@ struct
                 (case SmtCongruence.equality_prove instance of
                    SmtCongruence.EqualityCounterexample => true
                  | _ => false)
-          fun prove_reduced goal =
+          fun prove_reduced flag goal =
             case SmtCongruence.equality_prove goal of
               SmtCongruence.OtherTheories =>
-                if counterexample_at_point goal then disprove ()
+                if counterexample_at_point goal then disprove flag
                 else SmtArrayProve.propositional_prove goal
             | SmtCongruence.EqualityProof theorem => theorem
-            | SmtCongruence.EqualityCounterexample => disprove ()
+            | SmtCongruence.EqualityCounterexample => disprove flag
+          val focus = Susp.delay (fn () => focused_implication normalised)
+          fun prove_focus target =
+            let
+              fun prove_scalar t =
+                let
+                  val (premises, conclusion) = boolSyntax.strip_imp_only t
+                  val (equalities, remaining) =
+                    SmtArithProve.order_equalities
+                      (List.map Thm.ASSUME premises)
+                  val facts = equalities @ remaining
+                  val goal = boolSyntax.list_mk_imp
+                    (List.map Thm.concl facts, conclusion)
+                in
+                  case SmtCongruence.equality_prove goal of
+                    SmtCongruence.EqualityProof th =>
+                      let val result = List.foldl (fn (fact, th) =>
+                        SmtReplayTermBridge.match_mp th fact) th facts
+                      in List.foldr (fn (p, theorem) => Thm.DISCH p theorem)
+                           result premises end
+                  | _ => raise ERR "focused-observations"
+                           "focused scalar equality declined"
+                end
+              val use_congruence =
+                higher_order andalso has_function_operand target
+            in
+              case reduce use_congruence target of
+                NONE => prove_scalar target
+              | SOME (small, restore) => restore (prove_scalar small)
+            end
+          fun focused budget =
+            SmtResource.budget_rung (fn () =>
+              case Susp.force focus of
+                NONE => raise ERR "focused-observations"
+                          "no independent premises"
+              | SOME (target, weaken) =>
+                  back (weaken
+                    (profile "focused-observations" prove_focus target)))
+              budget
           fun reduced budget =
             case Susp.force reduction of
               NONE => raise ERR "array-reduction" "no array observations"
             | SOME (target, undo) =>
                 SmtResource.budget_rung (fn () =>
-                  back (undo (profile "array-reduction" prove_reduced target)))
+                  back (undo (profile "array-reduction"
+                    (prove_reduced reduced_counterexample) target)))
                   budget
           fun reduced_theory budget =
             case Susp.force reduction of
@@ -537,6 +692,7 @@ struct
               (profile "metis" (first_order normalised) budget)]
         in
           case search @ deferred_rungs deferred forms @
+                 (if arrays then [focused] else []) @
                  (if higher_order then [combine original] else []) @
                  (if arrays then [reduced] else []) @
                  (if stores then [unless_disproved reduced_theory] else []) of

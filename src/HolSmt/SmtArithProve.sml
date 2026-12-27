@@ -1055,6 +1055,126 @@ struct
                | Feedback.HOL_ERR _ => NONE
   end
 
+  (* An order cycle forces equality of its members. Use paths to and from
+     a representative, retaining one checked equality per other vertex. *)
+  local
+    fun laws (le, ge, reverse, trans, antisym) =
+      (le, ge, Conv.CONV_RULE (Conv.REWR_CONV reverse),
+       Library.specialised_law trans, Library.specialised_law antisym)
+    val orders =
+      [laws (intSyntax.leq_tm, intSyntax.geq_tm, integerTheory.int_ge,
+         integerTheory.INT_LE_TRANS, integerTheory.INT_LE_ANTISYM),
+       laws (realSyntax.leq_tm, realSyntax.geq_tm, realTheory.real_ge,
+         realTheory.REAL_LE_TRANS, realTheory.REAL_LE_ANTISYM),
+       laws (numSyntax.leq_tm, numSyntax.geq_tm, arithmeticTheory.GREATER_EQ,
+         arithmeticTheory.LESS_EQ_TRANS, arithmeticTheory.LE_ANTISYM)]
+    fun edge th =
+      case boolSyntax.strip_comb (Thm.concl th) of
+        (head, [a, b]) =>
+          Portable.first_opt (fn _ => fn (le, ge, reverse, trans, antisym) =>
+            if Term.same_const head le then SOME (a, b, th, trans, antisym)
+            else if Term.same_const head ge then
+              SOME (b, a, reverse th, trans, antisym)
+            else NONE) orders
+      | _ => NONE
+  in
+    fun order_equalities premises =
+      let
+        fun partition (th, (constraints, rest)) =
+          case edge th of SOME e => (e :: constraints, rest)
+          | NONE => (constraints, th :: rest)
+        val (constraints, rest) = List.foldr partition ([], []) premises
+      in
+        if List.null constraints then ([], premises)
+        else
+          let
+            val order = SmtSkeletonProve.new_semantic_order ()
+            val ids = ref (Redblackmap.mkDict order)
+            val next = ref 0
+            fun get t graph =
+              case Redblackmap.peek (!ids, t) of
+                SOME i => (i, graph)
+              | NONE =>
+                  let val i = !next in
+                    next := i + 1;
+                    ids := Redblackmap.insert (!ids, t, i);
+                    (i, Int_Graph.new_node (i, t) graph)
+                  end
+            val pair_order = Lib.pair_compare (Int.compare, Int.compare)
+            fun insert ((a, b, th, trans, antisym), (graph, edges)) =
+              let
+                val (i, graph) = get a graph
+                val (j, graph) = get b graph
+              in
+                (Int_Graph.add_edge (i, j) graph,
+                 Redblackmap.insert (edges, (i, j), (th, trans, antisym)))
+              end
+            val (graph, edges) = List.foldl insert
+              (Int_Graph.empty, Redblackmap.mkDict pair_order) constraints
+            fun term i = Int_Graph.get_node graph i
+            fun relation i j = Redblackmap.find (edges, (i, j))
+            fun component [] = []
+              | component [_] = []
+              | component (root :: rest) =
+                  let
+                    val members = HOLset.fromList Int.compare (root :: rest)
+                    fun paths reverse =
+                      let
+                        val seen = ref
+                          (HOLset.add (HOLset.empty Int.compare, root))
+                        val proofs = ref (Redblackmap.mkDict Int.compare)
+                        fun visits [] = ()
+                          | visits ((i, proof) :: tail) =
+                              let
+                                fun step (j, pending) =
+                                  if HOLset.member (!seen, j) orelse
+                                     not (HOLset.member (members, j)) then
+                                    pending
+                                  else
+                                    let
+                                      val (edge, trans, antisym) =
+                                        if reverse then relation j i
+                                        else relation i j
+                                      val th = case proof of NONE => edge
+                                        | SOME prior =>
+                                            let
+                                              val (l, r, a, b) = if reverse
+                                                then (j, root, edge, prior)
+                                                else (root, j, prior, edge)
+                                            in SmtReplayTermBridge.match_mp
+                                              (Library.law_specl trans
+                                                [term l, term i, term r])
+                                              (Thm.CONJ a b) end
+                                    in
+                                      seen := HOLset.add (!seen, j);
+                                      proofs := Redblackmap.insert (!proofs, j,
+                                        (th, antisym));
+                                      (j, SOME th) :: pending
+                                    end
+                                val neighbours = if reverse then
+                                  Int_Graph.immediate_preds graph i
+                                  else Int_Graph.immediate_succs graph i
+                              in visits (List.foldl step tail neighbours) end
+                        val () = visits [(root, NONE)]
+                      in !proofs end
+                    val from = paths false
+                    val towards = paths true
+                    fun equality i =
+                      let
+                        val (forward, antisym) = Redblackmap.find (from, i)
+                        val (backward, _) = Redblackmap.find (towards, i)
+                      in
+                        SmtReplayTermBridge.match_eq_mp
+                          (Library.law_specl antisym [term root, term i])
+                          (Thm.CONJ forward backward)
+                      end
+                  in List.map equality rest end
+            val equalities = List.concat
+              (List.map component (Int_Graph.strong_conn graph))
+          in (equalities, rest) end
+      end
+  end
+
   (* Instantiating both sides together keeps the first shared operand out
      of the binder that a second specialization would have to reopen. *)
   val implication_antisym = Drule.PART_MATCH (#1 o boolSyntax.dest_imp)

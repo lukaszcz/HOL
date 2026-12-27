@@ -25,6 +25,10 @@ sig
      its ground order predicates. Other atoms remain symbolic. *)
   val ordered_instance : Term.term -> Term.term option
 
+  (* Derive equalities from non-strict order premises, and return the
+     premises that were not read as order constraints. *)
+  val order_equalities : Thm.thm list -> Thm.thm list * Thm.thm list
+
   (* [affine_difference n l r] is [l - r] as a constant and the coefficients
      of its variables, if it is an integer sum of variables and constants of
      at most [n] parts. *)
