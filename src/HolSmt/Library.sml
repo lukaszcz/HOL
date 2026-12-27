@@ -2263,15 +2263,32 @@ struct
      handle Feedback.HOL_ERR _ => false)
 
   (* Does 'tm' contain a nonlinear arithmetic subterm?
-     A multiplication is nonlinear when both operands are non-literal.  A
-     num, int, or real power is nonlinear when its base is non-literal and
-     its exponent is symbolic or a literal at least 2.  Exponents 0 and 1,
-     and powers with literal bases, stay on the linear/evaluation side. *)
-  fun is_nonlinear tm =
+     A multiplication is nonlinear when neither operand is a coefficient.
+     Real coefficients include quotients of integer-valued literals with a
+     nonzero divisor. A num, int, or real power is nonlinear when its base
+     is non-literal and its exponent is symbolic or a literal at least 2.
+     Exponents 0 and 1, and powers with literal bases, stay on the
+     linear/evaluation side. *)
+  val is_nonlinear =
   let
-    fun is_nl_mult dest_mult t =
+    val smt_rdiv = Term.prim_mk_const {Thy = "HolSmt", Name = "smt_rdiv"}
+    fun real_coefficient t =
+      realSyntax.is_real_literal t orelse
+      (case boolSyntax.strip_comb t of
+         (head, [numerator, denominator]) =>
+           (Term.same_const head realSyntax.div_tm orelse
+            Term.same_const head smt_rdiv) andalso
+           realSyntax.is_real_literal numerator andalso
+           (case Lib.total realSyntax.int_of_term denominator of
+              SOME n => n <> Arbint.zero
+            | NONE => false)
+       | (head, [arg]) =>
+           Term.same_const head realSyntax.negate_tm andalso
+           real_coefficient arg
+       | _ => false)
+    fun is_nl_mult coefficient dest_mult t =
       (let val (l, r) = dest_mult t
-       in not (is_numeric_literal l) andalso not (is_numeric_literal r) end)
+       in not (coefficient l) andalso not (coefficient r) end)
       handle Feedback.HOL_ERR _ => false
     fun is_nl_power dest_power t =
       (let
@@ -2285,14 +2302,14 @@ struct
       handle Feedback.HOL_ERR _ => false
     fun check t =
       Term.is_comb t andalso
-      (is_nl_mult realSyntax.dest_mult t orelse
-       is_nl_mult intSyntax.dest_mult t orelse
-       is_nl_mult numSyntax.dest_mult t orelse
+      (is_nl_mult real_coefficient realSyntax.dest_mult t orelse
+       is_nl_mult is_numeric_literal intSyntax.dest_mult t orelse
+       is_nl_mult is_numeric_literal numSyntax.dest_mult t orelse
        is_nl_power realSyntax.dest_pow t orelse
        is_nl_power intSyntax.dest_exp t orelse
        is_nl_power numSyntax.dest_exp t)
   in
-    exists_shared_subterm check tm
+    exists_shared_subterm check
   end
 
   (* e.g., "(A --> B) --> C --> D" acc  ==>  [A, B, C, D] @ acc *)
