@@ -11040,8 +11040,9 @@ in
 
 
   fun check_proof_with_definitions definitions args : Thm.thm =
-    with_def_axiom_cache_boundary
-      (profile "check_proof(total)" (check_proof_impl definitions)) args
+    Library.with_definition_free_variables
+      (with_def_axiom_cache_boundary
+         (profile "check_proof(total)" (check_proof_impl definitions))) args
 
   fun check_proof args : Thm.thm = check_proof_with_definitions [] args
 

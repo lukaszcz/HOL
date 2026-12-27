@@ -1030,7 +1030,31 @@ struct
           {operator : G.node, operand : G.node, result : G.node}
       | DefinitionReplacement of
           {fact : int, rhs : G.node, result : G.node}
+    val definition_free_variables = ThreadCell.new (fn () =>
+      (NONE : Term.term HOLset.set SmtPointerTable.table option))
+
+    fun free_variables_of_definition term =
+      case !(definition_free_variables ()) of
+        NONE => SmtReplayImport.free_variables_dag term
+      | SOME memo =>
+          SmtPointerTable.memo memo term
+            (fn () => SmtReplayImport.free_variables_dag term)
   in
+  (* Reuse the exact free-variable set of a defining value within a proof.
+     Each normalization checks it against its own set of defined names. *)
+  fun with_definition_free_variables f x =
+    let
+      val slot = definition_free_variables ()
+      fun enter () =
+        let val previous = !slot in
+          slot := SOME (SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4, initial = 1,
+             plateau = Array.maxLen});
+          previous
+        end
+    in Portable.bracket enter (fn previous => slot := previous)
+      (fn _ => f x) end
+
   fun checked_definition_rewrite_conv definitions target =
     let
       val operation = "checked_definition_rewrite_conv"
@@ -1387,9 +1411,11 @@ struct
       val residues = Susp.delay (fn () => List.foldl
         (fn ({redex, residue}, map) =>
           Redblackmap.insert (map, redex, (residue, ref false,
-            Susp.delay (fn () => HOLset.isEmpty (HOLset.intersection
-              (Susp.force defined, SmtReplayImport.FVL_dag
-                [boolSyntax.rhs (Thm.concl residue)] Term.empty_tmset))))))
+            Susp.delay (fn () =>
+              let val rhs = boolSyntax.rhs (Thm.concl residue) in
+                HOLset.isEmpty (HOLset.intersection
+                  (Susp.force defined, free_variables_of_definition rhs))
+              end))))
         (Redblackmap.mkDict Term.compare) theta)
       (* The output of a binder-free substitution has no defined variable
          left when no residue it inserted mentions one. *)
