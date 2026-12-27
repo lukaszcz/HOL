@@ -4145,7 +4145,7 @@ fun known_filter fragment =
   end
 
 (* A bundle may have been compiled with a different rewrite maker. *)
-val independent_arguments =
+val unbounded_rewrites =
   memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
     (fn ss =>
        let
@@ -4231,7 +4231,7 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
                Thm.REFL term)
         | NONE => inspect term
     val plain = Susp.delay (fn () =>
-      if independent_arguments base then
+      if unbounded_rewrites base then
         Traverse.NORMALIZE_ARGUMENTS policy argument
       else #arguments prepared [])
     fun candidate theorem =
@@ -7068,6 +7068,7 @@ datatype bound_simplification = BoundSimplification of
   {rules : supplied_rule_binding,policy : Traverse.child_first_policy,
    own_budget : bool,checkpoint : checkpoint option,
    initial : simpLib.simpset,viewed : simpLib.simpset Susp.susp,
+   filtered : bool -> thm list -> simpLib.simpset option,
    written_out : (term -> bool) option,
    pairs : {initial : pair_rewrites Susp.susp,
             viewed : pair_rewrites Susp.susp},
@@ -7079,22 +7080,41 @@ val bound_supplied_views = make_supplied_view_cache_after ()
 fun simpset_rewrites ss =
   List.concat (map simpLib.frag_rewrites (simpLib.ssfrags_of ss))
 
+(* Transport omits the very rewrites whose statements it is deriving.
+   Keep the filtered ambient history, not the procedures of a particular
+   invocation or any rewrite with a counter. The predicate of the history
+   filter uses theorem identity, so the cache must do the same. *)
+fun retained_rewrite excluded th =
+  not (List.exists (fn other => Portable.pointer_eq (th, other)) excluded)
+
+val filtered_ambient =
+  memoUtil.bounded_memo 8
+    (fn (ss, ths) => fn (ss', ths') =>
+       Portable.pointer_eq (ss, ss') andalso
+       ListPair.allEq Portable.pointer_eq (ths, ths'))
+    (fn (ss, excluded) =>
+       simpLib.filter_rewrites_preserving_controls
+         (retained_rewrite excluded o #2) ss)
+
 (* [#without_facts state facts] is [state] prepared without the rewrites
    of these facts of the call, the policy as it was.  Taking them out of
    the finished simpset would replay the whole of its history, so the
    other supplied rules are installed again instead.  The views of an
    invocation's facts and its second reading ask for the same state,
    which is kept. *)
-fun bound_simplification_in budgeting prepared provide_table early =
+fun bound_simplification_in budgeting runtime provide_table early =
   let
+    val (prepared, filter_base) = runtime
     val {own_budget,checkpoint} = budgeting
-    val supplied as SuppliedRuleBinding {rules,witnessed,...} =
+    val supplied as SuppliedRuleBinding {rules,witnessed,originals,...} =
       supplied_converse_rules early
     fun without_facts facts =
-      bound_simplification_in budgeting prepared provide_table
+      bound_simplification_in budgeting runtime provide_table
         (supplied_converse_without facts early)
-    val initial = if supplied_rules_empty supplied then prepared
-      else install_supplied_rules supplied prepared
+    fun install base =
+      if supplied_rules_empty supplied then base
+      else install_supplied_rules supplied base
+    val initial = install prepared
     val binding =
       Susp.delay (fn () => bound_supplied_views (provide_table ()) early)
     val statements =
@@ -7107,7 +7127,7 @@ fun bound_simplification_in budgeting prepared provide_table early =
          rewrites=map #2 (supplied_view_associations entries) @ statements,
          served=map #left witnessed}
       end
-    fun viewed () =
+    fun attach initial =
       let
         val binding = Susp.force binding
         val ambient = supplied_view_associations
@@ -7125,7 +7145,17 @@ fun bound_simplification_in budgeting prepared provide_table early =
               (with_ambient,simpLib.name_ss "SUPPLIED_REWRITE_PRECEDENCE"
                 (simpLib.rewrite_views originals))
       in add_supplied_views binding ordered end
-    val viewed = Susp.delay viewed
+    val viewed = Susp.delay (fn () => attach initial)
+    (* Only replay an unchanged extension of the filtered base. A
+       witnessed procedure closes over the unfiltered simpset, and
+       a suspended source depends on the history it was bound in. *)
+    fun filtered with_views excluded =
+      if not (null witnessed) orelse
+         not (null (supplied_converse_suspended early)) orelse
+         not (List.all (retained_rewrite excluded) originals)
+      then NONE
+      else Option.map ((if with_views then attach else I) o install)
+             (filter_base excluded)
     fun pairs_of ss =
       add_pair_rewrites
         (statements @ map #theorem witnessed @ simpset_rewrites ss)
@@ -7133,7 +7163,7 @@ fun bound_simplification_in budgeting prepared provide_table early =
   in BoundSimplification
        {rules=supplied,policy=supplied_converse_policy early,
         own_budget=own_budget,checkpoint=checkpoint,initial=initial,
-        viewed=viewed,
+        viewed=viewed,filtered=filtered,
         pairs={initial=Susp.delay (fn () => pairs_of initial),
                viewed=Susp.delay (fn () => pairs_of (Susp.force viewed))},
         written_out=supplied_written_out prepared supplied,
@@ -7142,8 +7172,18 @@ fun bound_simplification_in budgeting prepared provide_table early =
   end
 
 fun make_bound_simplification budgeting prepare_runtime provide_table early =
-  bound_simplification_in budgeting
-    (prepare_runtime (supplied_converse_decisions early)) provide_table early
+  let
+    val decisions = supplied_converse_decisions early
+    val prepare = prepare_runtime decisions
+    val base = #stripped decisions
+    fun filtered excluded =
+      if unbounded_rewrites base then
+        SOME (prepare (filtered_ambient (base, excluded)))
+      else NONE
+  in
+    bound_simplification_in budgeting (prepare base, filtered)
+      provide_table early
+  end
 
 fun bound_simplification_simpset viewed (BoundSimplification data) =
   if viewed then Susp.force (#viewed data) else #initial data
@@ -7771,38 +7811,30 @@ fun charge_normalization budget () =
    turn (see [then_reading]) the read statements give back what the
    simplifier charges for the terms they turn down. *)
 fun budgeted_decisions ctxt budget
-      ({stripped, order, linarith, reads, solver} : decision_base) =
+      ({order, linarith, reads, solver, ...} : decision_base) =
   let
+    fun add fragment ss = simpLib.++ (ss, fragment)
     val with_order =
       if order then
-        simpLib.++
-          (stripped,
-           orderLib.ORDER_ss_budgeted linarithLib.decides_relation budget)
-      else stripped
+        add (orderLib.ORDER_ss_budgeted linarithLib.decides_relation budget)
+      else I
     val with_linarith =
       if linarith then
         let val reducer = linarithLib.LINARITH_REDUCER_BUDGETED ctxt budget
-        in
-          simpLib.++
-            (with_order,
-             linarithLib.LINARITH_ss_by
-               (if reads then then_reading reducer else reducer))
-        end
+        in add (linarithLib.LINARITH_ss_by
+                  (if reads then then_reading reducer else reducer)) end
       else if reads then
-        simpLib.++
-          (with_order,
-           read_statements_ss
-             {last = true,
-              declined = fn () =>
-                searchBudget.refund budget searchBudget.Normalization})
-      else with_order
-  in
-    if linarith orelse solver then
-      simpLib.add_unsafe_solver
-        (linarithLib.linarith_solver_budgeted ctxt budget)
-        with_linarith
-    else with_linarith
-  end
+        add (read_statements_ss
+               {last = true,
+                declined = fn () =>
+                  searchBudget.refund budget searchBudget.Normalization})
+      else I
+    val with_solver =
+      if linarith orelse solver then
+        simpLib.add_unsafe_solver
+          (linarithLib.linarith_solver_budgeted ctxt budget)
+      else I
+  in with_solver o with_linarith o with_order end
 
 val bound_converses =
   make_supplied_converse_cache
@@ -10965,9 +10997,13 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
         val rewrites =
           map (fn position => #2 (Vector.sub (entries, position)))
             (HOLset.listItems excluded)
-        fun keep (_, rewrite) =
-          not (List.exists (Lib.curry Portable.pointer_eq rewrite) rewrites)
-      in simpLib.filter_rewrites_preserving_controls keep ss end)
+        val BoundSimplification data = state
+      in
+        case #filtered data viewed rewrites of
+            SOME result => result
+          | NONE => simpLib.filter_rewrites_preserving_controls
+                      (retained_rewrite rewrites o #2) ss
+      end)
     val {find, keep} = bound_transports viewed state ctxt
     fun candidate (index, source) =
       (searchBudget.charge budget searchBudget.Candidate;
@@ -11649,6 +11685,7 @@ fun add_bound_fact_aliases [] state = state
             own_budget= #own_budget data,checkpoint= #checkpoint data,
             initial=install (#initial data),
             viewed=Susp.delay (fn () => install (Susp.force (#viewed data))),
+            filtered=fn viewed => Option.map install o #filtered data viewed,
             pairs={initial=and_aliases initial,viewed=and_aliases viewed},
             written_out= #written_out data,
             additions=Susp.delay (fn () =>
@@ -13195,8 +13232,8 @@ fun public_bound_using_unchecked own_budget budget consumer body start
       if List.exists controlled theorems orelse counts_uses ss theorems
       then witness_subgoaler
       else conjuncts_in_turn witness_subgoaler
-    fun runtime decisions = simpLib.set_subgoaler subgoaler
-      (budgeted_decisions ctxt budget decisions)
+    fun runtime decisions = simpLib.set_subgoaler subgoaler o
+      budgeted_decisions ctxt budget decisions
     fun make base =
       process_clasimp_bound_fact_views true consumer own_budget budget
         runtime (fn reading => fn state => fn cs => fn _ =>
