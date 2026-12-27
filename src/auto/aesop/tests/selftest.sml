@@ -6422,23 +6422,42 @@ val _ =
        end)
 end
 
+local
+  val deny = new_definition ("deny_left_def", ``deny_left i = ~case_P i``)
+  val refuse = new_definition ("deny_right_def", ``deny_right i = ~case_P i``)
+  fun holds tm = Tactical.prove (tm, Rewrite.REWRITE_TAC [deny, refuse])
+  val swap = clasetLib.Intro (holds ``deny_left i ==> deny_right i``)
+  val derive = clasetLib.Dest (holds ``~case_P i ==> deny_left i``)
+in
 val _ =
   check
     ("an opening can make the negated goal available to a destruction rule",
+     fn () => valid_closes (aesopLib.AESOP_TAC [swap, derive])
+       ([``~deny_right 0``], ``case_P 0``))
+
+val _ =
+  check
+    ("an opening that adds facts leaves the swaps needed for each conjunct",
      fn () =>
        let
-         val deny = new_definition ("deny_left_def",
-           ``deny_left i = ~case_P i``)
-         val refuse = new_definition ("deny_right_def",
-           ``deny_right i = ~case_P i``)
-         fun holds tm = Tactical.prove (tm,
-           Rewrite.REWRITE_TAC [deny, refuse])
+         val seven = new_definition ("seven_cases_def",
+           ``seven_cases = (case_P 0 /\ case_P 1 /\ case_P 2 /\
+                            case_P 3 /\ case_P 4 /\ case_P 5 /\ case_P 6)``)
+         val other = new_definition ("other_case_def",
+           ``other_case i = case_P i``)
+         fun holds tm = Tactical.prove (tm, Tactical.THEN
+           (Rewrite.REWRITE_TAC [seven, other, deny], tautLib.TAUT_TAC))
        in
          valid_closes (aesopLib.AESOP_TAC
-           [clasetLib.Intro (holds ``deny_left i ==> deny_right i``),
-            clasetLib.Dest (holds ``~case_P i ==> deny_left i``)])
-           ([``~deny_right 0``], ``case_P 0``)
+           [clasetLib.Intro (holds ``case_P 0 ==> case_P 1 ==> case_P 2 ==>
+              case_P 3 ==> case_P 4 ==> case_P 5 ==> case_P 6 ==>
+              seven_cases``), swap, derive,
+            clasetLib.Dest (holds ``~deny_left i ==> other_case i``)])
+           ([``~deny_right 0``, ``~deny_right 1``, ``~deny_right 2``,
+             ``~deny_right 3``, ``~deny_right 4``, ``~deny_right 5``,
+             ``~deny_right 6``], ``seven_cases``)
        end)
+end
 
 val _ =
   check
@@ -6535,9 +6554,8 @@ local
     (Thm.EXISTS (``?j. case_P i /\ case_Q j``, j) both))
   val expose = Tactical.prove
     (``!i. (case_P i ==> F) ==> reject_case i``, Rewrite.REWRITE_TAC [deny])
-  fun choose t vars extra facts left right =
+  fun select ss test vars extra facts left right =
     let
-      val test = ``~reject_case ^t ==> case_P ^t``
       val rule = List.foldr (fn (v, th) => Thm.GEN v th)
         (List.foldr (fn (u, th) => Thm.DISCH u th) pair
            (test :: p :: q :: extra)) (i :: j :: vars)
@@ -6548,9 +6566,10 @@ local
     in
       valid_closes
         (aesopLib.CS_AESOP_TAC {max_rapps = 200, max_depth = 30} cs
-           simpLib.empty_ss)
+           ss)
         (``case_P 0`` :: ``case_Q 1`` :: facts, ``case_pair``)
     end
+  fun choose t = select simpLib.empty_ss ``~reject_case ^t ==> case_P ^t``
 in
 val _ =
   check
@@ -6565,6 +6584,31 @@ val _ =
        [``case_R k``, ``case_S l``] [``case_R 2``, ``case_S 3``]
        (Thm.SPEC ``four_cases 0 j k l`` expose)
        (Thm.SPEC ``four_cases i 1 k l`` expose))
+
+val _ =
+  check
+    ("two copies can fix different witnesses by different rules",
+     fn () =>
+       let
+         val joint = new_definition ("joint_tests_def",
+           ``joint_tests (i:num) (j:num) (k:num) (l:num) = T``)
+         val left = new_definition ("left_test_def",
+           ``left_test (j:num) (k:num) (l:num) = T``)
+         val right = new_definition ("right_test_def",
+           ``right_test (i:num) (k:num) (l:num) = T``)
+         val ok = new_definition ("case_ok_def",
+           ``case_ok (x:num) (y:num) = T``)
+         fun holds tm = Tactical.prove (tm,
+           Rewrite.REWRITE_TAC [joint, left, right, ok])
+         val ss = simpLib.++ (boolSimps.bool_ss, simpLib.rewrites
+           [holds ``joint_tests 0 j k l = left_test j k l``,
+            holds ``joint_tests i 1 k l = right_test i k l``, ok])
+       in
+         select ss ``joint_tests i j k l`` [``k:num``, ``l:num``]
+           [``k = 2n``, ``l = 3n``] []
+           (holds ``case_ok j l ==> left_test j 2 l``)
+           (holds ``case_ok i k ==> right_test i k 3``)
+       end)
 end
 
 val _ =

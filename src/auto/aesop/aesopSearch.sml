@@ -1235,9 +1235,10 @@ fun winning_forest tree =
        a goal may carry its own proof and also have a proved copy of it
        somewhere in the winning branch.  Both are genuine proofs of that
        single obligation, so replay takes exactly one of them. A required
-       copy has priority, even over another copy visited first. Taking both
-       would make [clasetMeta.absorb] fold two stores for one goal and
-       linearise its records twice. *)
+       copy has priority, even over another copy visited first. Several
+       copies may themselves lead to required proofs of other siblings.
+       Follow all those paths, but select just one representative whose
+       records and ordinary premises will be replayed. *)
     fun select actual
       (accumulated as (selection, rapp_selection, stores, required)) =
       let
@@ -1246,10 +1247,11 @@ fun winning_forest tree =
           case #copy_of current of
               NONE => actual
             | SOME id => id
+        val supporting = isSome (Redblackmap.peek (selection, original))
+        val needed = Redblackmap.peek (required, actual)
       in
-        if Option.isSome (Redblackmap.peek (selection, original)) orelse
-           (not (isSome (Redblackmap.peek (required, actual))) andalso
-            Redblackmap.existsi
+        if not (isSome needed) andalso
+           (supporting orelse Redblackmap.existsi
               (fn (other, _) => other = original orelse
                 #copy_of (aesopTree.goal tree other) = SOME original)
               required) then
@@ -1257,7 +1259,8 @@ fun winning_forest tree =
         else
           let
             val selection' =
-              Redblackmap.insert (selection, original, actual)
+              if supporting then selection
+              else Redblackmap.insert (selection, original, actual)
           in
             case #norm current of
                 aesopTree.NormProved {store, ...} =>
@@ -1265,7 +1268,7 @@ fun winning_forest tree =
               | _ =>
                   let
                     val application =
-                      case Redblackmap.peek (required, actual) of
+                      case needed of
                           NONE => proved_rapp tree actual
                         | SOME required_rid =>
                             let
@@ -1282,8 +1285,8 @@ fun winning_forest tree =
                             end
                     val rid = #id application
                     val rapp_selection' =
-                      Redblackmap.insert
-                        (rapp_selection, actual, rid)
+                      if supporting then rapp_selection
+                      else Redblackmap.insert (rapp_selection, actual, rid)
                     (* A cluster's goals are conjunctive, so every one of
                        them needs a proof in the forest.  The members
                        proved only by copy are picked up where the walk
@@ -1331,10 +1334,13 @@ fun winning_forest tree =
                                      " has no compatible copy-support paths")
                         val prepared =
                           (selection, rapp_selection, stores, required')
+                        fun visit (id, current) =
+                          if not supporting orelse
+                             isSome (Redblackmap.peek (required', id)) orelse
+                             isSome (#copy_of (aesopTree.goal tree id))
+                          then select id current else current
                       in
-                        List.foldl
-                          (fn (id, current) => select id current)
-                          prepared members
+                        List.foldl visit prepared members
                       end
                     val forest as (selected, applications, leaves, needs) =
                       List.foldl select_cluster
@@ -1344,7 +1350,8 @@ fun winning_forest tree =
                     (* A selected child carries its parent's bindings.
                        If all children were copies already proved elsewhere,
                        this application itself is a leaf of the selection. *)
-                    if Redblackmap.numItems selected =
+                    if not supporting andalso
+                       Redblackmap.numItems selected =
                        Redblackmap.numItems selection' then
                       (selected, applications, #store application :: leaves,
                        needs)

@@ -583,8 +583,10 @@ fun opening_tactic close implications (assumptions, conclusion) ctxt =
                  (hd theorems) facts)
   end
 
-(* One rule for all the candidates of one percentage. *)
-fun opening_rules close candidates : rule list =
+(* Batch all the candidates of one percentage. Only an immediate proof
+   should precede the swaps: adding assumptions first could fill the
+   queue with forward consequences before a useful swap is made. *)
+fun opening_rules close assumptions conclusion candidates =
   let
     fun implication ({declaration, opening, ...} : candidate) =
       Option.map (fn theorem => (declaration, theorem)) opening
@@ -599,15 +601,24 @@ fun opening_rules close candidates : rule list =
                    add ((declaration, implication), rest)
           | [] => [(phase, [implication])]
       end
+    val groups = List.foldl add [] (List.mapPartial implication candidates)
+    fun matches th =
+      let val pattern = Thm.concl th
+      in
+        List.exists (fn assumption =>
+          boolSyntax.is_neg assumption andalso
+          can (Term.match_term pattern)
+            (boolSyntax.mk_imp (assumption, conclusion))) assumptions
+      end
+    fun rule (phase, implications) : rule =
+      {name = "negated assumptions", phase = phase, once = true,
+       apply = RenderedTactic
+         (NTactical.LIFT (opening_tactic close (List.rev implications)))}
+    val (early, late) =
+      if close then List.partition (List.exists matches o #2) groups
+      else ([], groups)
   in
-    map
-      (fn (phase, implications) =>
-         {name = "negated assumptions", phase = phase,
-          apply =
-            RenderedTactic
-              (NTactical.LIFT (opening_tactic close (List.rev implications))),
-          once = true})
-      (List.foldl add [] (List.mapPartial implication candidates))
+    (map rule early, map rule late)
   end
 
 (* Retrieval may offer one candidate through several index entries.  Keep
@@ -919,12 +930,14 @@ fun claset_rules_core split_last
        openings, let a batch that proves the goal do so before trying
        a separate swap for every matching assumption. *)
     val close = HOLset.isEmpty qvars andalso not (isSome choices)
+    val (closing, opening) =
+      opening_rules close assumptions conclusion unsafe_candidates
     val (first, later) =
-      if close then List.partition (not o isSome o #opening) unsafe_candidates
-      else (unsafe_candidates, [])
+      if null closing then (unsafe_candidates, [])
+      else List.partition (not o isSome o #opening) unsafe_candidates
     val unsafe_claset =
-      List.mapPartial single first @ opening_rules close unsafe_candidates @
-      map (candidate_rule mode) later
+      List.mapPartial single first @ closing @
+      map (candidate_rule mode) later @ opening
     val norm_declarations =
       map (candidate_rule clasetUnify.Match o main_candidate)
         (clasetLib.norm_rules claset)
