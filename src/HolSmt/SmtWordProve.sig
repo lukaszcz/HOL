@@ -44,6 +44,9 @@ sig
   (* Normalize a word ring equation over its non-ring operands. *)
   val ring_prove : Term.term -> Thm.thm
 
+  (* Checked bit-blasting with the shared word abstractions. *)
+  val bit_blast : Term.term -> Thm.thm
+
   (* Word rewrite laws and arithmetic normalization, followed by checked
      bit-blasting with the shared word abstractions. *)
   val prove : Term.term -> Thm.thm

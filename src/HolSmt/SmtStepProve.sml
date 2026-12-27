@@ -158,7 +158,7 @@ struct
   (* The methods of one theory for [t], as rungs of a budget ladder.  The
      string searches are not among them (see [prove_closed]).  String
      evaluation is left out if not [evaluate]. *)
-  fun theory_rungs evaluate t theory =
+  fun theory_rungs word_prover evaluate t theory =
     let
       fun named name rung budget = profile name rung budget
       fun rung name prove =
@@ -188,7 +188,7 @@ struct
           [rung "datatypes"
              (SmtDatatypeProve.datatype_prove_without_metis_with_admission
                 (admission ()))]
-      | Words => [rung "words" SmtWordProve.prove]
+      | Words => [rung "words" word_prover]
       | Arithmetic => [rung "arithmetic" SmtArithProve.prove]
     end
 
@@ -304,16 +304,28 @@ struct
       (SmtSkeletonDispatch.new_context leaf) t)
 
   fun ladder leaf evaluate theories t =
-    SmtResource.budget_ladder
-      (profile "propositional"
-         (SmtResource.budget_rung (fn () =>
-           SmtSkeletonProve.propositional_prove t)))
-      (profile "skeleton" (SmtResource.budget_rung (fn () => skeleton leaf t))
-       :: List.concat (List.map (theory_rungs evaluate t) theories))
+    let
+      val word_rewrite =
+        if List.exists (fn theory => theory = Words) theories then
+          [profile "words:rewrite" (SmtResource.budget_rung
+             (fn () => SmtWordRewrite.prove t))]
+        else []
+      val skeleton_rung = profile "skeleton"
+        (SmtResource.budget_rung (fn () => skeleton leaf t))
+      val rungs =
+        List.concat (List.map
+          (theory_rungs SmtWordProve.bit_blast evaluate t) theories)
+    in
+      SmtResource.budget_ladder
+        (profile "propositional"
+           (SmtResource.budget_rung (fn () =>
+             SmtSkeletonProve.propositional_prove t)))
+        (word_rewrite @ (skeleton_rung :: rungs))
+    end
 
   (* The theory methods on an atom. *)
   fun theory_prove atom =
-    case List.concat (List.map (theory_rungs true atom)
+    case List.concat (List.map (theory_rungs SmtWordProve.prove true atom)
                         (#1 (theories_of atom))) of
       [] => raise ERR "theory_prove" "the atom belongs to no theory"
     | first :: rest => SmtResource.budget_ladder first rest
@@ -357,7 +369,7 @@ struct
     List.concat (List.map (fn theory =>
         List.concat (List.map (fn (target, back) =>
             List.map (fn rung => fn budget => Option.map back (rung budget))
-              (theory_rungs true target theory))
+              (theory_rungs SmtWordProve.prove true target theory))
           forms))
       theories)
 

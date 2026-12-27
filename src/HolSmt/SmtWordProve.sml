@@ -756,25 +756,23 @@ struct
         raise ERR "ring_prove" "the distributed ring view is too large"
     end
 
-  fun prove target =
+  fun bit_blast target =
     (require_bv_family "bv-th-lemma" target;
      SmtResource.or_else
-       (fn () => SmtWordRewrite.prove target)
        (fn () =>
-          SmtResource.or_else
-            (fn () =>
-              bv_resource_prove_after_admission
-                "bv-th-lemma" bv_concat_schema_prove target)
-            (fn () =>
-              bv_resource_prove_after_admission "bv-th-lemma"
-                (fn t =>
-                  let
-                    val blast =
-                      SmtNonlinearAbstract.prove bv_th_lemma_prove_raw
-                  in
-                    SmtResource.or_else
-                      (fn () => blast t) (fn () => normalized_blast blast t)
-                  end)
-                target)))
+         bv_resource_prove_after_admission
+           "bv-th-lemma" bv_concat_schema_prove target)
+       (fn () =>
+         bv_resource_prove_after_admission "bv-th-lemma"
+           (fn t =>
+             let val blast = SmtNonlinearAbstract.prove bv_th_lemma_prove_raw in
+               SmtResource.or_else
+                 (fn () => blast t) (fn () => normalized_blast blast t)
+             end)
+           target))
+
+  fun prove target =
+    SmtResource.or_else
+      (fn () => SmtWordRewrite.prove target) (fn () => bit_blast target)
 
 end
