@@ -365,21 +365,19 @@ struct
           forms))
       theories)
 
+  val logic_rules = SmtSharedSimp.rules (simpLib.++
+    (boolSimps.bool_ss, simpLib.rewrites
+      [HolSmtTheory.xor_def, listTheory.ALL_DISTINCT, listTheory.MEM]))
   val xor_tm = Term.prim_mk_const {Thy = "HolSmt", Name = "xor"}
 
-  fun unfold_xor target =
-    let
-      fun node term =
-        if Term.is_comb term andalso Term.is_comb (Term.rator term)
-           andalso Term.same_const xor_tm (Term.rator (Term.rator term))
-        then SOME (Conv.REWR_CONV HolSmtTheory.xor_def term)
-        else NONE
-    in
-      case SmtReplayCanon.rewrite_shared {whole = fn _ => NONE, node = node}
-             target of
+  fun normalize_logic target =
+    if SmtResource.exists_dag (fn term =>
+         Term.same_const xor_tm term orelse
+         Term.same_const listSyntax.all_distinct_tm term) target then
+      case SmtSharedSimp.normal_form logic_rules [] target of
         SOME theorem => theorem
       | NONE => raise Conv.UNCHANGED
-    end
+    else raise Conv.UNCHANGED
 
   (* After every method declined [target]: once more on its normal form,
      which has the closed subterms evaluated.  Then the final methods on the
@@ -401,7 +399,7 @@ struct
             val evaluation =
               Conv.QCONV (SmtStringProve.evaluate_closed_conv evaluate) target
             val canon = Conv.QCONV
-              (Conv.THENC (Conv.TRY_CONV unfold_xor,
+              (Conv.THENC (normalize_logic,
                            SmtReplayCanon.cpc_canon_conv))
               (boolSyntax.rhs (Thm.concl evaluation))
           in (evaluation, Thm.TRANS evaluation canon) end) ()
