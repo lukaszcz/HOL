@@ -140,6 +140,13 @@ fun expect_sat name smt_tac t =
         " " ^ locn.toString (top_location_of holerr) ^
         ", message: " ^ message_of holerr ^ ")")
 
+(* terms that no solver may prove *)
+fun expect_no_proof name smt_tac t =
+  if Lib.can (fn () => Tactical.TAC_PROOF (([], t), smt_tac)) () then
+    die ("Test of solver '" ^ name ^ "' proved the term '" ^
+      term_with_types t ^ "'")
+  else ()
+
 local
 
 fun mk_test_fun is_configured expect_fun name smt_tac =
@@ -215,6 +222,7 @@ fun mk_CVC expect_fun =
 
 val thm_CVC = mk_CVC (expect_thm false)
 val sat_CVC = mk_CVC expect_sat
+val no_CVC = mk_CVC expect_no_proof
 
 fun mk_Yices expect_fun =
   mk_test_fun (Yices.is_configured ()) expect_fun "Yices"
@@ -228,6 +236,7 @@ fun mk_Z3 expect_fun =
 
 val thm_Z3 = mk_Z3 (expect_thm false)
 val sat_Z3 = mk_Z3 expect_sat
+val no_Z3 = mk_Z3 expect_no_proof
 
 fun mk_Z3p expect_fun =
   mk_test_fun (Z3.is_configured ()) expect_fun "Z3 (proofs)" HolSmtLib.Z3_TAC
@@ -1707,7 +1716,6 @@ in
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 
     (* constants that the translation states by other word operations *)
-    (``(x:word8) <> UINT_MAXw ==> x <+ x + 1w``, [thm_CVC, thm_Z3]),
     (``(x:word8) <=+ saturate_add x y``, [thm_CVC, thm_Z3, thm_Z3p]),
     (``word_abs (word_abs x) = word_abs (x:word8)``,
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
@@ -1981,6 +1989,10 @@ in
 
     (``x <=+ x``, [thm_AUTO(*, thm_CVC, thm_YO, thm_Z3, thm_Z3p*)]),
 
+    (* Constructor spines remain visible to datatype selectors. *)
+    (``~(TL (x:num list) = x /\ (x = h::t))``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
     (* data types: constructors *)
 
     (``foo <> bar``, [thm_AUTO, thm_CVCp, thm_YO, thm_Z3p, thm_Z3p_v4]),
@@ -2067,6 +2079,214 @@ in
     (``smtstring$reglan_equiv r s /\ smtstring$smt_in_re x r ==>
        smtstring$smt_in_re x s``, [thm_Z3]),
 
+    (* a regular expression is a datatype in HOL and a language for a
+       solver: an oracle question may not let anything else look at one *)
+    (``smtstring$reglan_equiv r s ==>
+       ((f:smtstring$reglan -> int) r = f s)``, [no_CVC, no_Z3]),
+    (``smtstring$reglan_equiv r s ==> (SOME r = SOME s)``, [no_CVC, no_Z3]),
+    (``smtstring$reglan_equiv r s ==> ([r] = [s])``, [no_CVC, no_Z3]),
+    (``smtstring$reglan_equiv r s ==> ({r} = {s})``, [no_CVC, no_Z3]),
+    (``smtstring$reglan_equiv r s /\ P r ==> P s``, [no_CVC, no_Z3]),
+    (``smtstring$reglan_equiv r s /\ r IN P ==> s IN P``, [no_CVC, no_Z3]),
+    (``(f:smtstring$reglan -> int) (smtstring$reglan_union r r) = f r``,
+      [no_CVC, no_Z3]),
+    (``?!r. smtstring$reglan_equiv r smtstring$reglan_none``,
+      [no_CVC, no_Z3]),
+    (``!r. smtstring$smt_in_re x r ==>
+           smtstring$smt_in_re x (smtstring$reglan_union r r)``, [thm_Z3]),
+    (``((f:smtstring$reglan -> int) r = 1) ==> f r <> 2``,
+      [thm_Z3p, thm_CVCp]),
+
+    (* one HOL type of sets or functions gets one sort *)
+    (``!(a:int,b:int). b = b``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(g:int->int->bool) = (\a:int. UNIV:int->bool) ==> 5 IN g 0``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``(g:int->int->bool) = (\a:int. {}) ==> 5 NOTIN g 0``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``(p:(int->bool)#int) = (UNIV, 3) ==> SND p IN FST p``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(l:(int->bool) list) = [{1}; UNIV] ==> 1 IN HD l``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(g:int->int->bool) = (\a. IMAGE (\y. y + a) {0}) ==> 5 IN g 5``,
+      [thm_CVC, thm_Z3]),
+    (``(u:(int->int->bool)->bool) (\a b. T) /\ s = (UNIV:int->bool) ==> u
+      (\a b. T) /\ 3 IN s``,
+      [thm_CVC, thm_Z3, thm_CVCp]),
+
+    (* facts about finite sets *)
+    (``FINITE {x:int}``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``FINITE (s:int->bool) ==> FINITE (x INSERT s) /\ FINITE (IMAGE f s) /\
+      FINITE (s DIFF t)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``FINITE (t:int->bool) /\ s SUBSET t ==> FINITE s``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``FINITE (s:int set) /\ FINITE t ==> FINITE (s UNION t)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
+    (* unique existence of a predicate that is no abstraction *)
+    (``$?! (P:int->bool) ==> ?x. P x``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``$?! (\x:int. x = 0)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
+    (* constants stated by case analysis, lambdas and other constants *)
+    (``SUM_REL (\x y. x < y) (\x y. x < y) (INL (x:int) : int + int) (INL y
+      : int + int) ==> x < y``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``SUM_FIN s t (INL (x:int) : int + int) ==> x IN s``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``sum_case (\a:int. a) (\b:int. b) (INL x) = x``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``measure (f:int->num) x y /\ (f y = 0) ==> F``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(x:int) IN REST s ==> x IN s``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``SET_REL (\x y. F) (s:int set) (t:int set) ==> s = {}``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``p IN common_prefixes {l:int list} ==> p <<= l``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(DEST_STRING s = NONE) ==> (s = "")``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``TOCHAR [c] = c:char``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(char_compare a b = EQUAL) ==> (a = b)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``STR c = [c:char]``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``SWAP (p:int # int) = (SND p, FST p)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``SUB (s,n) = EL n (s:string)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``n < LENGTH (xs:int list) ==> oEL n xs = SOME (EL n xs)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(x:string) = y /\ STRLEN x = 1 ==> SOME x = SOME y``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``STRCAT s "b" = "ab" ==> P s = P "a"``, [thm_CVC, thm_Z3, thm_Z3p]),
+    (``SOME (s UNION {}) = SOME (s:int set)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``s UNION {} IN P ==> (s:int set) IN P``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``COMPL (COMPL s) = (s:int set)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(P:(int->bool)->bool) partitions s ==> ?R. P = partition R s``,
+      [thm_Z3]),
+    (``OPTION_APPLY NONE (x:int option) = (NONE:int option)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``OPTION_IGNORE_BIND (NONE:int option) y = (NONE:int option)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(list_CASE (s:string) 0 (\c r. 1) = 0n) ==> (s = "")``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
+    (* word operations with bounds and amounts that are variables *)
+    (``(n -- 0) (x:word8) <=+ x``, [thm_CVC, thm_Z3, thm_Z3p]),
+    (``(7 '' n) (x:word8) <=+ x``, [thm_CVC, thm_Z3]),
+    (``7 <= h ==> ((h --- 0) (x:word8) = x)``, [thm_CVC, thm_Z3]),
+    (``7 <= h ==> (((h >< 0) (x:word8)) : word8 = x)``, [thm_CVC, thm_Z3]),
+    (``8 <= n ==> ((x:word8) << n = 0w)``, [thm_CVC, thm_Z3]),
+    (``8 <= n ==> ((x:word8) >>> n = 0w)``, [thm_CVC, thm_Z3]),
+    (``8 <= n ==> ((x:word8) >> n = if word_msb x then UINT_MAXw else 0w)``,
+      [thm_CVC, thm_Z3]),
+    (``(x:word8) #>> (8 * n) = x``, [thm_CVC, thm_Z3]),
+    (``word_modify (\i b. ~b) (x:word4) = ~x``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``f = word_abs ==> f (0w:word8) = 0w``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``f = word_reverse ==> f (0w:word8) = 0w``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``(word_reduce (\a b. a <> b) (x:word8) = 1w) ==> x <> 0w``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``reduce_nand (0w:word8) = 1w``, [thm_CVC, thm_Z3, thm_Z3p]),
+
+    (* a value of type num that data holds is arithmetic as any other *)
+    (``((if b then 7 else 0n) = 0) ==> ~b``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(SOME 1n = SOME x) ==> (x = 1)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``([1n;2] = [x;y]) ==> x <> y``, [thm_CVC, thm_Z3]),
+    (``((1n,2n) = p) ==> (FST p <> SND p)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(SOME (x:num) = SOME y) ==> (x = y)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(SOME (n+1) = SOME (2:num)) ==> (n = 1)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(g:num option->bool) (SOME (n+1)) ==> g (SOME (1+n))``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(MAP SUC [1;2] = [x;y]) ==> (y = 3)``, [thm_Z3]),
+    (``MAP (ABS_DIFF 3) [1;5] = [2;2]``, [thm_Z3]),
+    (``(ABS_DIFF 3 = g) ==> (ABS_DIFF 3 x = g x)``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+
+    (* the largest word, which the interpreted question states *)
+    (``(x:word8) <> UINT_MAXw ==> x <+ x + 1w``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``(x:word16) <> UINT_MAXw ==> x <+ x + 1w``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``(x:word32) <> UINT_MAXw ==> x <+ x + 1w``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+
+    (* an equation with a lambda that binds a num holds pointwise *)
+    (``(f = (\n:num. n + 1)) ==> (f 1 = 2)``, [thm_CVC, thm_Z3]),
+    (``(f = (\n:num. n * 2)) ==> (f 3 = 6)``, [thm_CVC, thm_Z3]),
+    (``MAP ($+ (1n)) [1;5] = [2;x] ==> x = 6``, [thm_Z3]),
+    (``(f = ABS_DIFF) ==> (f 2 5 = 3)``, [thm_CVC, thm_Z3]),
+
+    (* a list, string or bag literal is read as written *)
+    (``[1;2] ++ (x:int list) ++ [3] = [1;2] ++ y ++ [3] ==> (x = y)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``[[T;F];[F]] ++ (x:bool list list) = [[T;F];[F]] ++ y ==>
+      (x = y)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(f:int list -> int) [1;2;3] = 0 /\ (x = [1;2;3]) ==>
+      (f x = 0)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``ALL_DISTINCT [1;2;3:int]``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``STRCAT "ab" x = STRCAT "a" (STRCAT "b" x)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``STRLEN (STRCAT "ab" x) = 2 + STRLEN x``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``x = #"a" ==> x <> #"b"``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``BAG_UNION b {|x:int|} = BAG_UNION c {|x|} ==> (b x = c x)``,
+      [thm_CVC, thm_Z3, thm_CVCp]),
+
+    (``BAG_UNION {|1;2|} (b:int bag) = BAG_UNION {|1;2|} c ==> b = c``,
+      [thm_CVC, thm_Z3]),
+
+    (* Carrier images preserve congruence of applications. *)
+    (``(f:num->string) x = "a" /\ (f y = "b") ==> x <> y``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``STRCAT ((f:num->string) x) "b" = "ab" /\ (x = y) ==> (f y = "a")``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``float_is_zero ((f:num->(8,24) float) x) /\ (x = y) ==>
+       float_is_zero (f y)``, [thm_CVC, thm_Z3]),
+
+    (* Sequence operations on HOL lists of strings keep their element sort. *)
+    (``(l:string list) = ["a"] ++ m ==> HD l = "a"``,
+      [thm_CVC, thm_Z3, thm_CVCp]),
+    (``MEM (x:string) (l ++ m) <=> MEM x l \/ MEM x m``, [thm_CVC, thm_Z3]),
+
+    (* strings and characters as data are told apart *)
+    (``(x:string list) = ["a"] /\ (x = ["b"]) ==> F``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``(f:num->string list) x = ["a"] /\ (f y = ["b"]) ==> x <> y``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``(f:num->string option) x = SOME "a" /\ (f y = SOME "b") ==>
+       x <> y``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(f:'a->string # num) x = ("a",1) /\ (f y = ("b",1)) ==> x <> y``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(f:num->char list) x = [#"a"] /\ (f y = [#"b"]) ==> x <> y``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(x:char option) = SOME #"a" /\ (x = SOME #"b") ==> F``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``MEM (x:string) ["a"; "b"] /\ x <> "a" ==> (x = "b")``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
+    (* a solver that lacks an operator leaves it uninterpreted *)
+    (``(s = t) /\ (g (smtstring$smtstr_to_lower s) = (1:int)) ==> (g
+      (smtstring$smtstr_to_lower t) = 1)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(s = t) /\ (g (smtstring$smtstr_to_upper s) = (1:int)) ==> (g
+      (smtstring$smtstr_to_upper t) = 1)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``(s = t) /\ (smtstring$smtstr_indexof_re s re 0 = i) /\
+      (smtstring$smtstr_indexof_re t re 0 = j) ==> (i = j)``,
+      [thm_CVC, thm_Z3, thm_Z3p]),
+    (``float_is_zero (x:(10,5) float) /\ (P:'a->bool) y ==> ~float_is_nan
+      x``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+
     (* case branches that do not depend on the constructor's argument *)
     (``option_CASE (x:int option) T (\a. T)``,
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
@@ -2094,6 +2314,8 @@ in
 
     (``(x = y) <=> (x.employed = y.employed) /\ (x.age = y.age)``,
       [(*thm_AUTO,*) thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
+    (``x.employed = y.employed /\ x.age + 1 = y.age + 1 ==> x = y``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 
     (* predicates on sets, which the interpreted question states by
        membership.  cvc5 has no arrays indexed by sets. *)
@@ -2206,6 +2428,12 @@ in
     (``smtfp_is_nan (x : (4,3) smtfp) /\ smtfp_is_nan y ==>
        smtfp_is_nan (smtfp_min x y)``, [thm_Z3p_v4]),
     (``!x : (4,3) smtfp. ~smtfp_lt x x``, [thm_Z3p_v4, thm_CVCp]),
+    (``(!a. p (smtfp_mul RTZ (a : (23,8) smtfp) m)) =
+       (!a. p (smtfp_mul RTZ (smtfp_neg (smtfp_neg a)) m))``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+    (``p (smtfp_mul RTZ (x : (10,5) smtfp) m) ==>
+       p (smtfp_mul RTZ (smtfp_neg (smtfp_neg x)) m)``,
+      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
 
     (* Tiny symbolic add/sub uses the checked Tier-3 circuit rung.  The add
        row exercises symbolic finite/exceptional dispatch against +0; the
@@ -6015,11 +6243,12 @@ val _ = block (fn () =>
         checked "Finite-only string dependency permissive" drop_proof
           (asms, goal) asms [guard]
       end)
-    val _ = run_test (fn () => check_drop
-      ("Genuinely bound-dependent float image",
-       "non-atomic injected term depends on a bound variable", [finite_set, guard],
-       ``!k:int. smtfp_is_nan
-          (smtfp_intro (if k = 0 then a else b) : (4,3) smtfp)``))
+    val _ = run_test (fn () =>
+      let val asms = [finite_set, guard,
+        ``!k:int. smtfp_is_nan
+          (smtfp_intro (if k = 0 then a else b) : (4,3) smtfp)``]
+      in valid_query ("Bound-dependent float image", raw, (asms, goal), asms)
+      end)
     val set_cond = ``if FINITE (s:int -> bool) then (i:int) < j else p``
     val bag_cond = ``if FINITE_BAG (b:int -> num) then (i:int) < j else p``
     val array_member =
@@ -6420,6 +6649,9 @@ val _ = block (fn () =>
         native_set @ [``(let k = s:bool -> bool in if k = f then 3:num else 0) = n``]),
        ("Genuine equality in lexical array set LET body",
         array_set @ [``(let k = s:int -> bool in if k = f then 3:num else 0) = n``]),
+       ("Nested lambda returning native bag", native @ [ordinary,
+          ``(P:(int -> int -> num) -> bool)
+            (\i:int. \k:int. if k = 1 then 2:num else 0)``]),
        ("Well-sorted partial collection consumer",
         array_bag @
           [``(P:(int -> int) -> bool) (\k. k + 1)``,
@@ -6452,9 +6684,6 @@ val _ = block (fn () =>
        ("Native bag-valued UPDATE", native,
         ``(P:(int -> int -> num) -> bool)
           (((i:int) =+ (\k:int. if k = 1 then 2:num else 0)) (f:int -> int -> num))``),
-       ("Nested lambda returning native bag", native @ [ordinary],
-        ``(P:(int -> int -> num) -> bool)
-          (\i:int. \k:int. if k = 1 then 2:num else 0)``),
        ("Native bag literal in constructor field", native,
         ``(P:((int -> num) # int) -> bool)
           ((\k:int. if k = 1 then 2:num else 0),1i)``)]

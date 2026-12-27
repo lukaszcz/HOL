@@ -1619,18 +1619,36 @@ struct
        HolSmtTheory.word_signed_bits_word,
        LSL_LIMIT, LSR_LIMIT, ASR_LIMIT, WORD_SLICE_THM, WORD_BITS_ZERO,
        HolSmtTheory.word_extract_high, HolSmtTheory.word_bits_high,
-       HolSmtTheory.word_extract_empty,
-       pairTheory.FST, pairTheory.SND, pairTheory.PAIR_EQ]
+       HolSmtTheory.word_extract_empty]
     end
 
-  (* The definitions above that are not equations to rewrite with: they hold
-     for a literal width, argument or bound only.  A constant at a type whose
-     width is not a numeral stays as it is. *)
-  val word_definition_convs = let
+  (* Check the widths in the instantiated signature of a word operator. *)
+  fun fixed_word_widths tm =
+    let
+      fun fixed ty =
+        if wordsSyntax.is_word_type ty then
+          Lib.can fcpSyntax.dest_numeric_type (wordsSyntax.dest_word_type ty)
+        else if Type.is_vartype ty then false
+        else
+          case Type.dest_thy_type ty of
+            {Thy = "bool", Tyop = "itself", Args = [width]} =>
+              fcpSyntax.is_numeric_type width
+          | {Args, ...} => List.all fixed Args
+    in fixed (Term.type_of tm) end
+
+  (* Conversions can require a literal argument or a specific bound. *)
+  val word_definition_conversions = let
     open Conv
 
     fun failed function message =
       raise Feedback.mk_HOL_ERR "Library" function message
+
+    val (shift_left, shift_arithmetic, shift_right) =
+      case Drule.CONJUNCTS HolSmtTheory.word_shifts_smt of
+        [a, b, c] => (a, b, c)
+      | _ => raise Match
+    val (rotate_right, rotate_left) =
+      Drule.CONJ_PAIR HolSmtTheory.word_rotates_smt
 
     (* UINT_MAXw, INT_MAXw and INT_MINw *)
     fun width_constant tm =
@@ -1680,6 +1698,55 @@ struct
        (REWR_CONV HolSmtTheory.word_reverse_bits THENC
         RAND_CONV wordsLib.SIZES_CONV THENC unroll_reverse) tm)
 
+    (* A bit field with a bound that is not a literal; one with literal
+       bounds is translated as an extraction. *)
+    fun variable_bounds theorem tm =
+      let
+        val (field, _) = Term.dest_comb tm
+        val (field, l) = Term.dest_comb field
+        val h = Term.rand field
+      in
+        if numSyntax.is_numeral h andalso numSyntax.is_numeral l
+        then failed "variable_bounds" "literal bounds"
+        else REWR_CONV theorem tm
+      end
+
+    (* A shift or rotation by an amount that is not a literal *)
+    fun variable_shift theorem tm =
+      if numSyntax.is_numeral (Term.rand tm)
+      then failed "variable_shift" "literal amount"
+      else REWR_CONV theorem tm
+
+    (* word_modify f w at a numeral width *)
+    fun unroll_modify tm =
+      if numSyntax.dest_numeral (Term.rand tm) = Arbnum.zero then
+        REWR_CONV (Thm.CONJUNCT1 HolSmtTheory.smt_word_modify_def) tm
+      else
+        (RAND_CONV numLib.num_CONV THENC
+         REWR_CONV (Thm.CONJUNCT2 HolSmtTheory.smt_word_modify_def) THENC
+         FORK_CONV (unroll_modify, ALL_CONV)) tm
+
+    fun word_modify tm =
+      (ignore (word_width (Term.rand tm));
+       (REWR_CONV HolSmtTheory.word_modify_smt THENC
+        RAND_CONV wordsLib.SIZES_CONV THENC unroll_modify) tm)
+
+    (* word_reduce f w at a numeral width *)
+    fun unroll_fold tm =
+      if numSyntax.dest_numeral (Term.rand tm) = Arbnum.zero then
+        REWR_CONV (Thm.CONJUNCT1 HolSmtTheory.smt_word_fold_def) tm
+      else
+        (RAND_CONV numLib.num_CONV THENC
+         REWR_CONV (Thm.CONJUNCT2 HolSmtTheory.smt_word_fold_def) THENC
+         unroll_fold) tm
+
+    fun word_reduce tm =
+      (ignore (word_width (Term.rand tm));
+       (REWR_CONV HolSmtTheory.word_reduce_smt THENC
+        DEPTH_CONV wordsLib.SIZES_CONV THENC
+        reduceLib.REDUCE_CONV THENC
+        RATOR_CONV (RATOR_CONV (RAND_CONV unroll_fold))) tm)
+
     (* saturate_mul a b, through a product of twice the width *)
     fun saturate_mul tm =
       let
@@ -1708,21 +1775,70 @@ struct
         else REWR_CONV HolSmtTheory.word_sdiv_smt_bvsdiv tm
       end
   in
-    map word_convertor
-      [(wordsSyntax.word_T_tm, width_constant),
+    [(wordsSyntax.word_T_tm, width_constant),
        (wordsSyntax.word_H_tm, width_constant),
        (wordsSyntax.word_L_tm, width_constant),
        (wordsSyntax.bit_count_upto_tm, bit_count_upto),
        (wordsSyntax.bit_count_tm, bit_count),
        (wordsSyntax.word_reverse_tm, word_reverse),
+       (wordsSyntax.word_bits_tm,
+        variable_bounds HolSmtTheory.word_bits_shifts),
+       (wordsSyntax.word_extract_tm,
+        variable_bounds HolSmtTheory.word_extract_shifts),
+       (wordsSyntax.word_lsl_tm, variable_shift shift_left),
+       (wordsSyntax.word_asr_tm, variable_shift shift_arithmetic),
+       (wordsSyntax.word_lsr_tm, variable_shift shift_right),
+       (wordsSyntax.word_ror_tm, variable_shift rotate_right),
+       (wordsSyntax.word_rol_tm, variable_shift rotate_left),
+       (wordsSyntax.word_modify_tm, word_modify),
+       (wordsSyntax.word_reduce_tm, word_reduce),
        (wordsSyntax.saturate_mul_tm, saturate_mul),
        (integer_wordSyntax.word_sdiv_tm, sdiv)]
   end
 
+  fun at_fixed_width conv tm =
+    if fixed_word_widths (Lib.fst (boolSyntax.strip_comb tm)) then conv tm
+    else raise Conv.UNCHANGED
+
+  val word_definition_rules =
+    let
+      fun register (clause, bound) =
+        let
+          val theorem = Drule.SPEC_ALL clause
+          val lhs = boolSyntax.lhs (Lib.snd
+            (boolSyntax.strip_imp_only (Thm.concl theorem)))
+          val (head, arguments) = boolSyntax.strip_comb lhs
+          val name = "HolSmt " ^ Lib.fst (Term.dest_const head)
+          val {legacy, ...} =
+            Cond_rewr.runners (Cond_rewr.prepare (name, theorem) bound)
+          val variables = HOLset.listItems
+            (Term.FVL (Thm.hyp theorem) Term.empty_varset)
+          val fragment = simpLib.conv_ss
+            {name = name, key = SOME (variables, lhs), trace = 100,
+             conv = fn solver => fn stack =>
+               at_fixed_width (legacy solver stack)}
+        in ((head, List.length arguments), fragment) end
+    in
+      List.concat (List.map (fn theorem =>
+        List.map register
+          (Cond_rewr.mk_cond_rewrs (theorem, BoundedRewrites.UNBOUNDED)))
+        word_definitions)
+    end
+
+  val word_definition_arities =
+    List.map Lib.fst word_definition_rules @
+    List.map (fn (head, _) =>
+      (head, List.length (Lib.fst (boolSyntax.strip_fun (Term.type_of head)))))
+      word_definition_conversions
+
+  val word_definition_convs = List.map (fn (head, conv) =>
+    word_convertor (head, at_fixed_width conv)) word_definition_conversions
+
   (* The interpreted question unfolds these (SmtLib.INTERPRET_SIMP_TAC). *)
   val word_definition_ss = simpLib.merge_ss
-    (simpLib.rewrites word_definitions :: numSimps.REDUCE_ss ::
-     wordsLib.SIZES_ss :: word_definition_convs)
+    ([simpLib.rewrites [pairTheory.FST, pairTheory.SND, pairTheory.PAIR_EQ],
+      numSimps.REDUCE_ss, wordsLib.SIZES_ss] @
+     List.map Lib.snd word_definition_rules @ word_definition_convs)
 
   (* Lowers constant-index bit operations and shifts to the bit-vector forms
      the translation encodes natively.  Each assumption is rewritten on its

@@ -994,12 +994,11 @@ local
     ("+", SmtLib_Theories.zero_zero (fn token =>
       if token = "+" then intSyntax.plus_tm
       else SmtLib_Theories.decline "<z3_builtin_dict.+>" "not an Int addition")),
-    ("and", SmtLib_Theories.zero_zero (fn token =>
-      if token = "and" then boolSyntax.conjunction
-      else SmtLib_Theories.decline "<z3_builtin_dict.and>" "not a Boolean conjunction")),
-    ("or", SmtLib_Theories.zero_zero (fn token =>
-      if token = "or" then boolSyntax.disjunction
-      else SmtLib_Theories.decline "<z3_builtin_dict.or>" "not a Boolean disjunction")),
+    (* Z3 proofs write the empty conjunction and disjunction as a bare [and]
+       and [or], e.g. when rewriting an equation between equal constants of a
+       datatype.  The same atoms name the functions of an array map, below. *)
+    ("and", SmtLib_Theories.K_zero_zero boolSyntax.T),
+    ("or", SmtLib_Theories.K_zero_zero boolSyntax.F),
     ("not", SmtLib_Theories.zero_zero (fn token =>
       if token = "not" then boolSyntax.negation
       else SmtLib_Theories.decline "<z3_builtin_dict.not>" "not a Boolean negation")),
@@ -1042,7 +1041,10 @@ local
           SmtLib_Theories.decline "<z3_builtin_dict._>" "not an array map"
         val f =
           case indices of
-            [f] => f
+            [f] =>
+              if Term.aconv f boolSyntax.T then boolSyntax.conjunction
+              else if Term.aconv f boolSyntax.F then boolSyntax.disjunction
+              else f
           | _ => SmtLib_Theories.decline "<z3_builtin_dict._>" "map needs one function"
         val first =
           case arrays of
