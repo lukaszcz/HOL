@@ -9,10 +9,9 @@ struct
 
   val ERR = Feedback.mk_HOL_ERR "SmtBagProve"
 
-  fun binder_too_large () =
+  fun binder_too_large maximum =
     SmtResource.raise_limit "binder-opening"
-      ("binder exceeds " ^
-       Int.toString SmtResource.max_bv_replay_term_nodes ^ " raw term nodes")
+      ("binder exceeds " ^ Int.toString maximum ^ " raw term nodes")
 
   fun named thy names tm =
     Term.is_const tm andalso
@@ -27,7 +26,7 @@ struct
   fun mentions predicate root =
     let
       exception Found
-      val maximum = SmtResource.max_bv_replay_term_nodes
+      val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       val check_type = SmtReplayArithmetic.new_type_check (fn () => ())
       fun children depth tm = if not (Term.is_abs tm) then
           SmtResource.term_children tm
@@ -36,7 +35,7 @@ struct
         else
           (case SmtReplayImport.bounded_raw_size_with_type_check
               check_type maximum tm of
-             NONE => binder_too_large ()
+             NONE => binder_too_large maximum
            | SOME _ =>
                [#2 (SmtReplayImport.dest_abs_preserving_names tm)])
       fun inspect tm =
@@ -69,10 +68,11 @@ struct
       (* Recognition is not authority to open an unbounded native binder.
          Use the existing public resource metric and primitive-Type gate. *)
       val check_type = SmtReplayArithmetic.new_type_check (fn () => ())
+      val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       val _ = case SmtReplayImport.bounded_raw_size_with_type_check
-          check_type SmtResource.max_bv_replay_term_nodes tm of
+          check_type maximum tm of
           SOME _ => ()
-        | NONE => binder_too_large ()
+        | NONE => binder_too_large maximum
       val (x, body) = SmtReplayImport.dest_abs_preserving_names tm
       val (head, args) = boolSyntax.strip_comb body
       fun selected_at_x array =
@@ -175,7 +175,7 @@ struct
   fun count_echo_conv tm =
     let
       val check_type = SmtReplayArithmetic.new_type_check (fn () => ())
-      val limit = SmtResource.max_bv_replay_term_nodes
+      val limit = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       val _ =
         case SmtReplayImport.bounded_raw_size_with_type_check
                check_type limit tm of
@@ -1422,11 +1422,10 @@ struct
       case SmtResource.try_resource_step_time "Bag" label
         (fn goal =>
            (prepare goal;
-            if SmtResource.term_nodes_up_to limit goal > limit then
-              (SmtResource.raise_limit label
-                 ("more than " ^ Int.toString limit ^ " nodes")
-               handle e as Feedback.HOL_ERR _ => raise OwnLimit e)
-            else prove goal)) t of
+            (SmtResource.check_nodes label SmtResource.term_nodes_up_to
+               limit goal
+             handle e as Feedback.HOL_ERR _ => raise OwnLimit e);
+            prove goal)) t of
         SOME theorem => theorem
       | NONE =>
           (SmtResource.raise_step_time_limit "Bag" label

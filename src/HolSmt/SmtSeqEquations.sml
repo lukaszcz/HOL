@@ -2228,18 +2228,14 @@ struct
             SmtResource.Unbudgeted => deepen (!next_factor)
           | SmtResource.Budgeted =>
               let
-                val budget = SmtResource.max_step_time_for "Sequence"
-                (* Release exceptions from the proof outside the clock's
-                   handler, so only this clock's expiry records a breach. *)
-                val outcome = SOME (SmtResource.within_cpu_time budget
-                  (Exn.capture (pass refused)) 1)
-                  handle Timeout.TIMEOUT _ => NONE
+                val outcome = SmtResource.try_within_cpu_time
+                  (SmtResource.base_step_time "Sequence") (pass refused) 1
+                  handle Cut => (next_factor := 2;
+                    breach "the search reached its first depth bound")
               in
                 case outcome of
                   SOME result =>
-                    (Exn.release result
-                     handle Cut => (next_factor := 2;
-                       breach "the search reached its first depth bound"))
+                    result
                 | NONE => breach "the search reached its first time bound"
               end
         end

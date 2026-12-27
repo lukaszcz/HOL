@@ -34,9 +34,8 @@ struct
          models, proofs)
      4 - moreover, temporary files (for communication with the SMT solver) are
          not removed after solver invocation *)
-  val {get = trace, flag = trace_flag, ...} =
-      HOLFlags.create_trace ({group = "HolSmtLib", name = "trace"},
-                             {initial = 2, max = 4})
+  val trace = SmtResource.trace
+  val trace_flag = SmtResource.trace_flag
 
   val {get = arith_profile_details, ...} = HOLFlags.create_btrace
     ({group = "HolSmtLib", name = "arith_profile_details"}, false)
@@ -158,57 +157,49 @@ struct
      them.  Exceptions raised by [fastpath] itself are not caught or
      relabelled. *)
   local
-    datatype 'a fastpath_result =
-        FastpathSuccess of 'a
-      | FastpathWorkerTimeout of exn
     fun disabled component =
       fastpath_refusal component "disabled by HOL4_HOLSMT_NO_FASTPATH=1"
-    (* today's bounded fast route; [past] runs before a refusal past a
-       bound *)
-    fun bounded past component target fastpath input =
+    fun bounded steering component target fastpath input =
       if no_fastpath () then disabled component
       else
       let
+        fun past () =
+          if steering then
+            (SmtResource.step_breached (); SmtResource.budget_breached ())
+          else ()
         val limit = SmtResource.max_bitblast_term_nodes
-        val observed = SmtResource.term_nodes_up_to limit target
+        val limit = if steering then SmtResource.scaled limit else limit
         val () =
-          if observed <= limit then ()
-          else (past ();
-                fastpath_refusal component
-                  ("term-size observed=" ^ Int.toString observed ^
-                   " maximum=" ^ Int.toString limit))
-      in
-        case (SmtResource.within_cpu_time
-            SmtResource.max_bitblast_step_time
-            (fn input =>
-               FastpathSuccess (fastpath input)
-               handle timeout as Timeout.TIMEOUT _ =>
-                 FastpathWorkerTimeout timeout)
-            input
-          handle Timeout.TIMEOUT _ =>
-            (past ();
-             fastpath_refusal component
-               ("step-time maximum=" ^
-                LargeInt.toString
-                  (Time.toSeconds SmtResource.max_bitblast_step_time) ^
-                " s"))) of
-          FastpathSuccess result => result
-        | FastpathWorkerTimeout timeout => raise timeout
-      end
+          if SOME limit = Int.maxInt then ()
+          else
+            let val observed = SmtResource.term_nodes_up_to limit target in
+              if observed <= limit then ()
+              else (past ();
+                    fastpath_refusal component
+                      ("term-size observed=" ^ Int.toString observed ^
+                       " maximum=" ^ Int.toString limit))
+            end
+        val budget = SmtResource.max_bitblast_step_time
+        val budget = if steering then SmtResource.scaled_time budget
+                     else budget
+        fun expired _ =
+          (past ();
+           fastpath_refusal component
+             ("step-time maximum=" ^
+              LargeInt.toString (Time.toSeconds budget) ^ " s"))
+      in SmtResource.run_clock
+           (fn work => SmtThreadClock.apply_within_budget budget work input)
+           expired fastpath end
   in
   fun require_fastpath component target fastpath input =
     case SmtResource.current_budget () of
-      SmtResource.Budgeted =>
-        bounded SmtResource.budget_breached component target fastpath input
+      SmtResource.Budgeted => bounded true component target fastpath input
     | SmtResource.Unbudgeted =>
         if no_fastpath () then disabled component else fastpath input
 
-  (* A fast route that is optional at its site: the caller does the step
-     without it.  Its bounds choose between two ways of doing the step, so
-     they hold in both passes and are never a breach: NONE where the
-     bounded route refuses. *)
+  (* Optional fast paths keep independent size and time limits. *)
   fun optional_fastpath component target fastpath input =
-    SOME (bounded (fn () => ()) component target fastpath input)
+    SOME (bounded false component target fastpath input)
     handle Feedback.HOL_ERR holerr =>
       if is_fastpath_refusal holerr then NONE
       else raise Feedback.HOL_ERR holerr
@@ -1044,7 +1035,8 @@ struct
     let
       val operation = "checked_definition_rewrite_conv"
       fun error message = Feedback.mk_HOL_ERR "Library" operation message
-      val limit = SmtResource.max_bv_replay_term_nodes
+      val limit = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
+      val limited = SOME limit <> Int.maxInt
       val source_limit = case Int.maxInt of SOME n => n
         | NONE => SmtResource.max_metric
       fun variable theorem =
@@ -1141,6 +1133,7 @@ struct
          optional memo entries loses reuse, never a checked conversion. *)
       exception ProspectiveBinder
       fun admit_binder_insertions root =
+        if not limited then () else
         let
           val seen = ref (Redblackmap.mkDict Int.compare)
           fun visit term =
@@ -1170,10 +1163,11 @@ struct
          its input and prospective output precede every native invocation. *)
       fun binder remaining term =
         let
-          val _ = case SmtReplayImport.bounded_raw_size limit term of
+          val _ = if not limited then () else
+            case SmtReplayImport.bounded_raw_size limit term of
               SOME _ => ()
             | NONE => binder_refusal ()
-          val _ = if prospective_size term > limit then
+          val _ = if limited andalso prospective_size term > limit then
                     prospective_refusal remaining else ()
           val step = Drule.SUBST_CONV theta term term
           val right = boolSyntax.rhs (Thm.concl step)

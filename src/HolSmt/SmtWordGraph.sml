@@ -211,8 +211,10 @@ struct
 
   fun new_type_admission () =
     let
-      val dimension_limit = Arbnum.fromInt maximum
-      val type_work_limit = SmtResource.max_bv_replay_term_nodes
+      val width_limit = SmtResource.scaled maximum
+      val dimension_limit = Arbnum.fromInt width_limit
+      val type_work_limit =
+        SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       val eager_digit_limit = Int.max (1, (type_work_limit - 3) div 2)
       val eager_digit_limit_num = Arbnum.fromInt eager_digit_limit
       val type_cache = ref ([] : (hol_type * type_info) list)
@@ -238,9 +240,10 @@ struct
         KernelSig.id_compare (left, right) = EQUAL
 
       fun bounded_count_add left right =
-        if left > type_work_limit - Int.min (right, type_work_limit) then
-          type_work_limit + 1
-        else Int.min (type_work_limit + 1, left + right)
+        if left <= type_work_limit andalso right <= type_work_limit - left
+        then left + right
+        else if SOME type_work_limit = Int.maxInt then type_work_limit
+        else type_work_limit + 1
 
       fun bounded_plus (Within left) (Within right) =
             let val result = Arbnum.+ (left, right)
@@ -358,8 +361,8 @@ struct
                 | NONE =>
                     let
                       val _ = type_nodes := !type_nodes + 1
-                      val _ = SmtResource.check_limit
-                        "word-graph-type-dag" maximum (!type_nodes)
+                      val _ = SmtResource.check_effective_limit
+                        "word-graph-type-dag" width_limit (!type_nodes)
                       val tree_work = List.foldl
                         (fn ({tree_work, ...}, total) =>
                           bounded_count_add total tree_work) 1 children
@@ -453,19 +456,18 @@ struct
                         EagerWithin _ => ()
                       | EagerUnknown => raise Conv.UNCHANGED
                       | EagerTooLarge =>
-                          SmtResource.check_limit
-                            "word-graph-dimension-evaluation"
-                            type_work_limit (type_work_limit + 1));
+                          SmtResource.node_limit
+                            "word-graph-dimension-evaluation" type_work_limit);
                      case #cardinality dimension of
                        Within _ => ()
                      | UnknownDimension => raise Conv.UNCHANGED
-                     | TooLarge => SmtResource.check_limit
-                         "word-graph-width" maximum (maximum + 1)
+                     | TooLarge => SmtResource.node_limit
+                         "word-graph-width" width_limit
                    end
                  else if Type.is_vartype nested then ()
                  else List.app check_width (Lib.snd (Type.dest_type nested)))
         in
-          SmtResource.check_limit "word-graph-primitive-type-tree"
+          SmtResource.check_effective_limit "word-graph-primitive-type-tree"
             type_work_limit tree_work;
           check_width ty
         end
@@ -613,9 +615,11 @@ struct
           (input_terms := term :: !input_terms;
            saved_input_terms := !saved_input_terms + 1)
         else ()
+      val input_limit = SmtResource.scaled maximum
       val input_nodes = SmtResource.dag_nodes_up_to_with_inspector
-        remember_input maximum root
-      val _ = SmtResource.check_limit "word-graph-input" maximum input_nodes
+        remember_input input_limit root
+      val _ = SmtResource.check_effective_limit
+        "word-graph-input" input_limit input_nodes
       val bucket_count = 8191
       (* Operator templates are usually tiny.  Allocate their physical
          indexes to match the admitted input, growing only when generated
@@ -1103,10 +1107,8 @@ struct
         in
           case bounded_word_width (Term.type_of word) of
             UnknownDimension => (Thm.REFL term, false)
-          | TooLarge =>
-              (SmtResource.check_limit "word-graph-width" maximum
-                 (maximum + 1);
-               (Thm.REFL term, false))
+          | TooLarge => SmtResource.node_limit
+              "word-graph-width" (SmtResource.scaled maximum)
           | Within width =>
               if not (Arbnum.< (numeric_index, width)) then
                 (Thm.REFL term, false)
@@ -1647,11 +1649,11 @@ struct
 
   and normalize_using_in context reuse admission conversions root =
     let
-      val input_nodes = SmtResource.dag_nodes_up_to maximum root
-      val _ = SmtResource.check_limit "word-graph-input" maximum input_nodes
+      val _ = SmtResource.check_nodes "word-graph-input"
+        SmtResource.dag_nodes_up_to maximum root
       val graph = G.new ()
       val scope = G.root_scope graph
-      val source = G.import graph scope maximum root
+      val source = G.import graph scope (SmtResource.scaled maximum) root
       fun completed_frontier () =
         let
           val holes = ref (Redblackmap.mkDict Int.compare)
@@ -1995,13 +1997,14 @@ struct
   fun import_with_budget graph scope term =
     case SmtResource.current_budget () of
       SmtResource.Unbudgeted => G.import_uncapped graph scope term
-    | SmtResource.Budgeted => G.import graph scope maximum term
+    | SmtResource.Budgeted =>
+        G.import graph scope (SmtResource.scaled maximum) term
         handle Feedback.HOL_ERR error =>
           (if Feedback.top_structure_of error = "SmtReplayGraph" andalso
               Feedback.top_function_of error = "import" andalso
               Feedback.message_of error =
                 "application import DAG budget exhausted" then
-             SmtResource.budget_breached ()
+             (SmtResource.step_breached (); SmtResource.budget_breached ())
            else ();
            raise Feedback.HOL_ERR error)
 
@@ -2363,13 +2366,13 @@ struct
     let
       val _ = #refresh_caches context ()
       val source_maximum = SmtResource.max_bv_replay_term_nodes
-      val _ = SmtResource.check_limit "word-circuit-source" source_maximum
-        (SmtResource.dag_nodes_up_to source_maximum target)
+      val _ = SmtResource.check_nodes "word-circuit-source"
+        SmtResource.dag_nodes_up_to source_maximum target
       val share_thm = SmtReplayCanon.share_conv target
       val shared = boolSyntax.rhs (Thm.concl share_thm)
       val maximum = SmtResource.max_skeleton_replay_dag_nodes
-      val observed = SmtResource.dag_nodes_up_to maximum shared
-      val _ = SmtResource.check_limit "word-circuit-replay" maximum observed
+      val _ = SmtResource.check_nodes "word-circuit-replay"
+        SmtResource.dag_nodes_up_to maximum shared
       (* Reflexivity belongs to this decision procedure, not to the word
          conversion's representation contract.  Check it both before word
          expansion and on reflexive equalities introduced by that expansion. *)
@@ -2480,13 +2483,10 @@ struct
     end
 
   fun prove_with_conversion prove_discovered node_conversion target =
-    let
-      val input = SmtResource.dag_nodes_up_to maximum target
-      val _ = SmtResource.check_limit "word-graph-input" maximum input
-    in
-      prove_using_in prove_discovered (schema_sharing_context (new_context ()))
-        node_conversion target
-    end
+    (SmtResource.check_nodes "word-graph-input"
+       SmtResource.dag_nodes_up_to maximum target;
+     prove_using_in prove_discovered (schema_sharing_context (new_context ()))
+       node_conversion target)
 
   val prove_with_node_conversion = prove_with_conversion prove_discovered_in
 

@@ -1,32 +1,100 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 
-(* Fixed resource budgets for checked theory replay. *)
+(* Resource budgets for checked theory replay. *)
 
 structure SmtResource =
 struct
 
   val ERR = Feedback.mk_HOL_ERR "SmtResource"
 
-  (* A size or time limit that ends one of several methods tried in turn:
-     its breach is an ordinary HOL_ERR, which a caller with a next method
-     recognises by is_limit. *)
+  val {get = trace, flag = trace_flag, ...} =
+    HOLFlags.create_trace ({group = "HolSmtLib", name = "trace"},
+                           {initial = 2, max = 4})
+
+  val step_scope : (IntInf.int * bool ref) option ThreadLocal.t =
+    ThreadLocal.new ()
+
+  fun current_step_scope () = Option.join (ThreadLocal.get step_scope)
+
+  fun step_breached () =
+    case current_step_scope () of
+      SOME (_, reached) => reached := true
+    | NONE => ()
+
+  fun step_factor () =
+    case current_step_scope () of SOME (factor, _) => factor | NONE => 1
+
+  fun replay_step name f x =
+    case current_step_scope () of
+      SOME _ => f x
+    | NONE =>
+        let
+          fun round factor =
+            let
+              val reached = ref false
+              fun enter () =
+                ThreadLocal.set (step_scope, SOME (factor, reached))
+              fun leave () = ThreadLocal.set (step_scope, NONE)
+            in
+              Portable.bracket enter leave (fn () => f x)
+              handle error as Feedback.HOL_ERR _ =>
+                if !reached then
+                  let
+                    val next = 8 * factor
+                    val () = if trace () > 0 then Feedback.HOL_MESG
+                      ("HolSmtLib: repeating " ^ name ^
+                       " with limit factor " ^ IntInf.toString next)
+                      else ()
+                  in round next end
+                else raise error
+            end
+        in round 1 end
+
+  fun scaled limit =
+    let val factor = step_factor () in
+      if factor = 1 then limit
+      else IntInf.toInt (IntInf.fromInt limit * factor)
+           handle Overflow => valOf Int.maxInt
+    end
+
+  fun scaled_time limit =
+    let val factor = step_factor () in
+      if factor = 1 then limit
+      else Time.fromNanoseconds (Time.toNanoseconds limit * factor)
+    end
+
+  (* A limit error may either steer replay or record a format restriction. *)
   val limit_prefix = "limit exceeded: "
 
-  fun raise_limit function_name message =
+  fun refuse_limit function_name message =
     raise ERR function_name (limit_prefix ^ message)
+
+  fun raise_limit function_name message =
+    (step_breached (); refuse_limit function_name message)
 
   fun is_limit holerr =
     Feedback.top_structure_of holerr = "SmtResource" andalso
     String.isPrefix limit_prefix (Feedback.message_of holerr)
 
-  fun check_limit function_name limit observed =
-    if observed <= limit then ()
-    else raise_limit function_name
-      ("more than " ^ Int.toString limit ^ " nodes")
+  fun exceeds limit observed =
+    observed > scaled limit andalso (step_breached (); true)
 
-  (* [measure] is term_nodes_up_to (tree) or dag_nodes_up_to (DAG). *)
+  fun node_limit function_name maximum =
+    raise_limit function_name ("more than " ^ Int.toString maximum ^ " nodes")
+
+  fun check_effective_limit function_name maximum observed =
+    if observed <= maximum then () else node_limit function_name maximum
+
+  fun check_limit function_name limit observed =
+    check_effective_limit function_name (scaled limit) observed
+
+  (* Bounded counters may report limit + 1. At the maximum representable
+     limit the comparison cannot refuse, so do not call the counter. *)
   fun check_nodes function_name measure limit term =
-    check_limit function_name limit (measure limit term)
+    let val maximum = scaled limit in
+      if SOME maximum = Int.maxInt then ()
+      else check_effective_limit function_name maximum (measure maximum term)
+    end
 
   val max_fp_arithmetic_circuit_width = 32
   val max_bitblast_step_time = Time.fromSeconds 10
@@ -86,10 +154,12 @@ struct
     else if maximum <= 3 then String.substring (text, 0, maximum)
     else String.substring (text, 0, maximum - 3) ^ "..."
 
-  fun max_step_time_for category =
+  fun base_step_time category =
     if category = "BitVector" then max_bv_replay_step_time
     else if category = "Skeleton" then max_skeleton_replay_step_time
     else max_bitblast_step_time
+
+  fun max_step_time_for category = scaled_time (base_step_time category)
 
   (* Pointer-cache indexing must distinguish broad, homogeneous application
      DAGs without unfolding their trees.  Two bounded operand paths reach
@@ -243,7 +313,8 @@ struct
               val _ = save term code (1 + left_size + right_size)
             in loop pending end
     in loop [Visit (root, false)] end
-    handle Exceeded => limit + 1 | TreeComplete size => size)
+    handle Exceeded => if SOME limit = Int.maxInt then limit else limit + 1
+         | TreeComplete size => size)
   end
 
   (* Unmetered, owner-local metadata only: exact keys stay in red-black trees
@@ -483,12 +554,16 @@ struct
 
   (* A binder below one already opened needs no extra raw-size check. *)
   fun term_binder_under under term =
-    if under orelse Option.isSome
-        (SmtReplayImport.bounded_raw_size max_bv_replay_term_nodes term)
-    then Term.dest_abs term
-    else raise_limit "term_children"
-      ("binder body of more than " ^
-       Int.toString max_bv_replay_term_nodes ^ " nodes as a tree")
+    if under then Term.dest_abs term
+    else
+      let val maximum = scaled max_bv_replay_term_nodes in
+        if SOME maximum = Int.maxInt orelse Option.isSome
+            (SmtReplayImport.bounded_raw_size maximum term)
+        then Term.dest_abs term
+        else raise_limit "term_children"
+          ("binder body of more than " ^
+           Int.toString maximum ^ " nodes as a tree")
+      end
 
   fun term_children_under under term =
     if Term.is_comb term then
@@ -765,7 +840,7 @@ struct
   fun contains_with_children children predicate root =
     let
       exception Found
-      val maximum = max_bv_replay_term_nodes
+      val maximum = scaled max_bv_replay_term_nodes
       fun inspect node = if predicate node then raise Found else ()
     in
       (let
@@ -786,24 +861,44 @@ struct
 
   val contains = contains_with_pruning (fn _ => false)
 
-  (* The replay limits count the CPU time of the replaying thread, with a
-     wall backstop, rather than wall time: on a machine that runs other
-     work, or swaps, wall-time limits stopped replays that had used a
-     tenth of their budget. *)
-  fun within_cpu_time budget f x =
-    SmtThreadClock.apply_within_budget budget f x
-
-  (* A slice belongs to the calling thread. Preserve a timeout raised by
-     the work, so it is distinct from this envelope expiring. *)
-  fun try_cpu_slice budget work x =
+  (* Separate clock expiration from a timeout raised by the work. The
+     clock's watcher only interrupts the caller, which runs the work in its
+     original replay scope. *)
+  local
+    exception WorkTimeout of Time.time
+  in
+  fun run_clock apply expired f =
     let
-      exception WorkTimeout of Time.time
-      fun protect x = work x handle Timeout.TIMEOUT t => raise WorkTimeout t
+      fun protect x = f x handle Timeout.TIMEOUT t => raise WorkTimeout t
     in
-      (SOME (within_cpu_time budget protect x)
-       handle Timeout.TIMEOUT _ => NONE)
+      (apply protect handle Timeout.TIMEOUT t => expired t)
       handle WorkTimeout t => raise Timeout.TIMEOUT t
     end
+  end
+
+  fun step_clock apply budget expired f x =
+    run_clock (fn work => apply budget work x)
+      (fn t => (step_breached (); expired t)) f
+
+  fun try_step_clock_checking budget f =
+    run_clock (fn work => SmtThreadClock.apply_within_budget_checking
+        budget (fn check => fn () => work check) ())
+      (fn _ => (step_breached (); NONE)) (SOME o f)
+
+  fun with_cpu_time limit expired f x =
+    step_clock SmtThreadClock.apply_within_budget (scaled_time limit)
+      expired f x
+
+  fun within_cpu_time limit f x =
+    with_cpu_time limit (fn t => raise Timeout.TIMEOUT t) f x
+
+  fun try_within_cpu_time limit f x =
+    with_cpu_time limit (fn _ => NONE) (SOME o f) x
+
+  (* Candidate slices already grow within their own search. *)
+  fun try_cpu_slice budget work x =
+    run_clock (fn f => SmtThreadClock.apply_within_budget budget f x)
+      (fn _ => NONE) (SOME o work)
 
   datatype candidate_budget = Initial | Slice of Time.time | Unlimited
   datatype 'a candidate_result = Chosen of 'a | Declined | Deferred
@@ -845,25 +940,15 @@ struct
      runs. *)
   fun with_resource_step_time category case_id f x =
     let val budget = max_step_time_for category in
-      within_cpu_time budget f x
-      handle Timeout.TIMEOUT _ =>
-        raise_step_time_limit category case_id budget
+      step_clock SmtThreadClock.apply_within_budget budget
+        (fn _ => raise_step_time_limit category case_id budget) f x
     end
 
   fun with_bitblast_step_time case_id f x =
     with_resource_step_time "FloatingPoint" case_id f x
 
-  (* NONE records only this clock's expiration. A timeout raised by
-     the work keeps the ordinary step-time failure. *)
-  fun try_resource_step_time category case_id f x =
-    let
-      val budget = max_step_time_for category
-      fun work x =
-        f x handle Timeout.TIMEOUT _ =>
-          raise_step_time_limit category case_id budget
-    in
-      try_cpu_slice budget work x
-    end
+  fun try_resource_step_time category _ f x =
+    try_within_cpu_time (base_step_time category) f x
 
   datatype step_budget = Budgeted | Unbudgeted
 
@@ -909,7 +994,8 @@ struct
             | outcome => budgeted rungs ((rung, outcome) :: steps)
     in
       case rest of
-        [] => retry [(first, Breach)] []
+        [] => if Option.isSome (current_step_scope ()) then budgeted [first] []
+              else retry [(first, Breach)] []
       | _ => budgeted (first :: rest) []
     end
 
@@ -985,7 +1071,9 @@ struct
      is above every target METIS proves in HolSmt's tests and examples. *)
   val metis_max_target_nodes = 1000
   fun metis_admits t =
-    term_nodes_up_to metis_max_target_nodes t <= metis_max_target_nodes
+    let val limit = scaled metis_max_target_nodes in
+      SOME limit = Int.maxInt orelse term_nodes_up_to limit t <= limit
+    end
 
   (* metisTools.limit is global: while any thread is in a timed rung,
      METIS calls on other threads run without a limit their caller set.
@@ -994,17 +1082,16 @@ struct
     SmtSharedFlag.new "metisTools.limit" (metisTools.limit, mlibMeter.unlimited)
 
   fun with_metis_limit f x =
-    within_cpu_time max_metis_time
-      (SmtSharedFlag.with_setting metis_unlimited f) x
-    handle Timeout.TIMEOUT _ =>
-      raise ERR "with_metis_limit" "METIS exceeded 1 s of CPU time"
+    let val budget = scaled_time max_metis_time in
+      step_clock SmtThreadClock.apply_within_budget budget
+        (fn _ => raise ERR "with_metis_limit"
+          ("METIS exceeded " ^ LargeInt.toString (Time.toSeconds budget) ^
+           " s of CPU time"))
+        (SmtSharedFlag.with_setting metis_unlimited f) x
+    end
 
-  (* A rung that may take very long: [Budgeted] it runs under [limit] and
-     returns NONE if that is reached, so that the ladder runs it again without
-     a limit, after every other rung.  It then ends by success, by failure or
-     by the caller's time limit.  A caller that has another method after the
-     ladder runs it under [scoped_rung] [Budgeted]: the run without a limit
-     is then left out. *)
+  (* Inside a replay step the next round supplies more time. Outside one,
+     the enclosing rung may still ask the ladder to leave out its retry. *)
   fun limited_rung limit f x budget =
     let
       fun caller_budgeted () =
@@ -1014,10 +1101,12 @@ struct
     in
       case budget of
         Unbudgeted =>
-          if caller_budgeted () then NONE else SOME (f x)
+          if caller_budgeted () orelse Option.isSome (current_step_scope ())
+          then NONE else SOME (f x)
       | Budgeted =>
-          (SOME (within_cpu_time limit f x)
-           handle Timeout.TIMEOUT _ => (budget_breached (); NONE))
+          case try_within_cpu_time limit f x of
+            SOME result => SOME result
+          | NONE => (budget_breached (); NONE)
     end
 
   (* METIS as the last rung of a ladder. *)
