@@ -198,25 +198,45 @@ structure Z3 = struct
         major = "4" andalso minor = "14" andalso decimal_component patch
     | _ => false
 
+  (* The floating-point logics whose names Z3 knows. *)
+  val z3_floating_point_logics =
+    ["ALL", "FP", "QF_BVFP", "QF_FP", "QF_FPLRA"]
+
+  fun rejects_unknown_fp_logic version =
+    case List.map Int.fromString (String.tokens (fn c => c = #".") version) of
+      SOME major :: SOME minor :: _ => major > 4 orelse
+        major = 4 andalso minor >= 14
+    | _ => false
+
   (* Z3 4.14.1 rejects Array under these seven non-QF logic names with
      "unknown sort 'Array'".  ALL is a sound superset and the unchanged
      queries passed direct probes on every supported Z3 anchor.  This policy
      belongs at the Z3 boundary: the inferred logics remain valid SMT-LIB and
      are accepted by the other supported solvers and Z3 minor versions. *)
-  fun z3_414_logic_policy version
-      ({features = SmtLib.LogicFeatures {arrays, ...}, inferred_logic,
-        reason} : {features : SmtLib.logic_features,
-                   inferred_logic : string, reason : string}) =
-    if (case version of SOME v => is_z3_414_version v | NONE => false) andalso
-       arrays andalso
-       List.exists (fn logic => logic = inferred_logic)
-         z3_414_affected_array_logics
-    then
-      SOME {logic = "ALL",
-        reason = reason ^
-          "; Z3 4.14.x array-logic compatibility widening to ALL"}
-    else
-      NONE
+  fun z3_logic_policy version
+      ({features = SmtLib.LogicFeatures {arrays, floating_point, ...},
+        inferred_logic, reason}
+       : {features : SmtLib.logic_features,
+          inferred_logic : string, reason : string}) =
+    let
+      fun version_is test =
+        case version of SOME v => test v | NONE => false
+      fun widen why =
+        SOME {logic = "ALL", reason = reason ^ "; " ^ why}
+      fun one_of logics =
+        List.exists (fn logic => logic = inferred_logic) logics
+    in
+      if version_is is_z3_414_version andalso arrays andalso
+         one_of z3_414_affected_array_logics
+      then widen "Z3 4.14.x array-logic compatibility widening to ALL"
+      (* No supported Z3 version recognizes the FP array logic names.
+         Older versions ignore them, while newer versions reject the sorts. *)
+      else if floating_point andalso
+              (arrays orelse version_is rejects_unknown_fp_logic) andalso
+              not (one_of z3_floating_point_logics)
+      then widen "Z3 knows no logic of this name, widened to ALL"
+      else NONE
+    end
 
   fun z3_translation_with_policy policy get_proof version =
     SmtLib.goal_to_SmtLib_translation_for_solver
@@ -225,7 +245,7 @@ structure Z3 = struct
        target = SOME {solver = "Z3", version = version}}
 
   fun z3_translation get_proof version =
-    z3_translation_with_policy (z3_414_logic_policy version) get_proof version
+    z3_translation_with_policy (z3_logic_policy version) get_proof version
 
   fun goal_to_SmtLib_translation_for_version version =
     z3_translation false version
@@ -251,7 +271,7 @@ structure Z3 = struct
       val has_quantifiers = ref false
       fun policy (selection as
           {features = SmtLib.LogicFeatures {quantifiers, ...}, ...}) =
-        (has_quantifiers := quantifiers; z3_414_logic_policy version selection)
+        (has_quantifiers := quantifiers; z3_logic_policy version selection)
       val (translation, strings) =
         z3_translation_with_policy policy true version goal
     in
@@ -287,8 +307,8 @@ structure Z3 = struct
       (Lib.K is_sat_file)
 
   val z3_smt_oracle =
-    SmtLib.with_interpreted_question SmtLib.UninterpretedSetAlgebra
-      z3_smt_oracle_with SmtLib.Z3_SIMP_TAC
+    SmtLib.with_interpreted_oracle_question (Lib.K false)
+      SmtLib.UninterpretedSetAlgebra z3_smt_oracle_with SmtLib.Z3_SIMP_TAC
 
   (* Only Z3 4.x is supported: legacy 2.x/3.x proof support (PROOF_MODE) has
      been removed, and those binaries reject the 4.x command line outright.

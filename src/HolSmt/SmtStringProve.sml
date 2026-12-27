@@ -319,6 +319,8 @@ struct
     integerTheory.INT_LE_ADDR
   ]
 
+  val length_nonnegative = Drule.GEN_ALL smtstringTheory.smtstr_len_nonnegative
+
   (* Arithmetic reads a string length as an arbitrary integer, so it is
      given that each one in [t] is not negative. *)
   fun with_lengths_nonnegative arith_prove t =
@@ -335,8 +337,7 @@ struct
           if is_length u then lengths := HOLset.add (!lengths, u) else ()) t
       val facts =
         List.map (fn length =>
-            Thm.SPEC (Term.rand length)
-              smtstringTheory.smtstr_len_nonnegative)
+            Thm.SPEC (Term.rand length) length_nonnegative)
           (HOLset.listItems (!lengths))
       val implication =
         arith_prove
