@@ -1,0 +1,701 @@
+(* Copyright (c) 2026 The HOL4 contributors. *)
+
+Theory cpcRewrite
+Ancestors
+  HolSmt integer_word words bit integer arithmetic fcp
+Libs
+  intLib wordsLib
+
+val _ = intLib.deprecate_int ();
+
+Theorem extract_sign[local]:
+  !x:'a word h.
+    h = dimindex (:'a) - 1 ==>
+    (((h >< h) x : word1) = if word_msb x then 1w else 0w)
+Proof
+  SRW_TAC [fcpLib.FCP_ss, ARITH_ss]
+    [CART_EQ, word_msb_def, word_extract_def, word_bits_def, w2w, word_0,
+     word_index, DIMINDEX_GT_0]
+QED
+
+Theorem bv_sdiv_eliminate:
+  !x y:'a word. !h. h = dimindex (:'a) - 1 ==>
+    smt_bvsdiv x y =
+      let sx = (((h >< h) x : word1) = 1w);
+          sy = (((h >< h) y : word1) = 1w);
+          q = smt_bvudiv (if sx then -x else x) (if sy then -y else y)
+      in if xor sx sy then -q else q
+Proof
+  rpt strip_tac >>
+  asm_simp_tac bool_ss
+    [smt_bvsdiv_smtlib, extract_sign, LET_THM, xor_def, word_1_n2w] >>
+  Cases_on `word_msb x` >> Cases_on `word_msb y` >> simp []
+QED
+
+Theorem bv_srem_eliminate:
+  !x y:'a word. !h. h = dimindex (:'a) - 1 ==>
+    word_rem x y =
+      let sx = (((h >< h) x : word1) = 1w);
+          sy = (((h >< h) y : word1) = 1w);
+          r = word_mod (if sx then -x else x) (if sy then -y else y)
+      in if sx then -r else r
+Proof
+  rpt strip_tac >>
+  asm_simp_tac bool_ss [word_rem_smtlib, extract_sign, LET_THM, word_1_n2w] >>
+  Cases_on `word_msb x` >> Cases_on `word_msb y` >> simp []
+QED
+
+Theorem bv_smod_eliminate:
+  !x y:'a word. !h. h = dimindex (:'a) - 1 ==>
+    smt_bvsmod x y =
+      let sx = (h >< h) x : word1;
+          sy = (h >< h) y : word1;
+          r = word_mod (if sx = 0w then x else -x)
+                       (if sy = 0w then y else -y)
+      in if r = 0w then r
+         else if sx = 0w /\ sy = 0w then r
+         else if sx = 1w /\ sy = 0w then -r + y
+         else if sx = 0w /\ sy = 1w then r + y
+         else -r
+Proof
+  rpt strip_tac >>
+  asm_simp_tac bool_ss
+    [smt_bvsmod_smtlib, extract_sign, LET_THM, word_1_n2w] >>
+  Cases_on `word_msb x` >> Cases_on `word_msb y` >> simp []
+QED
+
+Theorem bv_udiv_zero:
+  !x:'a word. smt_bvudiv x 0w = ~0w
+Proof
+  simp [smt_bvudiv_def, WORD_NOT_0]
+QED
+
+Theorem bv_udiv_one:
+  !x:'a word. smt_bvudiv x 1w = x
+Proof
+  simp [smt_bvudiv_def, word_div_1]
+QED
+
+Theorem bv_urem_one = WORD_MOD_1
+
+Theorem bv_urem_self:
+  !x:'a word. word_mod x x = 0w
+Proof
+  rw [word_mod_def] >> fs [w2n_eq_0, MOD_EQ_0]
+QED
+
+Theorem bv_ugt_urem:
+  !x y:'a word. (word_mod y x >+ x) <=> x = 0w /\ y >+ 0w
+Proof
+  rpt gen_tac >> Cases_on `x = 0w` >> simp [word_mod_def] >>
+  `w2n x <> 0` by simp [w2n_eq_0] >>
+  `w2n y MOD w2n x < w2n x` by simp [MOD_LESS] >>
+  `w2n y MOD w2n x < dimword (:'a)` by
+    metis_tac [w2n_lt, LESS_TRANS] >>
+  simp [WORD_HI, word_mod_def, w2n_n2w, LESS_MOD] >> decide_tac
+QED
+
+Theorem uf_bv2nat_int2bv:
+  !x:'a word. i2w (&w2n x) = x
+Proof
+  simp []
+QED
+
+Theorem concat_zero_high[local]:
+  !x:'a word.
+    dimindex (:'a) <= dimindex (:'b + 'a) ==>
+    (((0w:'b word) @@ x) :'c word) = w2w x
+Proof
+  rpt strip_tac >>
+  `dimindex (:'a) - 1 <= dimindex (:'b + 'a) - 1` by decide_tac >>
+  simp [word_concat_def, word_join_0, w2w_w2w, WORD_BITS_EXTRACT,
+        EXTRACT_ALL_BITS]
+QED
+
+Theorem uf_bv2nat_int2bv_extend:
+  !x:'a word.
+    dimindex (:'c) = dimindex (:'b) + dimindex (:'a) /\
+    FINITE (UNIV:'a set) /\ FINITE (UNIV:'b set) ==>
+    (i2w (&w2n x) :'c word) = (0w:'b word) @@ x
+Proof
+  simp [concat_zero_high, index_sum]
+QED
+
+Theorem uf_bv2nat_int2bv_extract:
+  !x:'a word h.
+    dimindex (:'b) < dimindex (:'a) /\ h = dimindex (:'b) - 1 ==>
+    (i2w (&w2n x) :'b word) = (h >< 0) x
+Proof
+  rw [] >>
+  SRW_TAC [fcpLib.FCP_ss, ARITH_ss]
+    [CART_EQ, word_extract_def, word_bits_def, w2w, DIMINDEX_GT_0]
+QED
+
+Theorem uf_int2bv_bv2nat:
+  !n d:int. d = 2 ** dimindex (:'a) ==>
+    &(w2n (i2w n :'a word)) = smt_emod_total n d
+Proof
+  simp [w2n_i2w, dimword_def, INT_EXP, smt_emod_total_eq_emod,
+        INT_MOD_EMOD]
+QED
+
+Theorem uf_bv2nat_geq_elim:
+  !x:'a word. !n d:int. d = 2 ** dimindex (:'a) ==>
+    (&w2n x >= n <=>
+      if n >= d then F
+      else if n < 0 then T else x >=+ i2w n)
+Proof
+  rpt gen_tac >> disch_then SUBST1_TAC >>
+  rewrite_tac [INT_EXP, GSYM dimword_def, INT_GE, WORD_HS, GREATER_EQ] >>
+  `(&w2n x :int) < &dimword (:'a)` by simp [w2n_lt] >>
+  Cases_on `&(dimword (:'a)) <= n` >> asm_rewrite_tac []
+  >- intLib.ARITH_TAC >>
+  Cases_on `n < 0` >> asm_rewrite_tac []
+  >- intLib.ARITH_TAC >>
+  `&(Num n) = n` by intLib.ARITH_TAC >>
+  `Num n < dimword (:'a)` by intLib.ARITH_TAC >>
+  asm_simp_tac bool_ss [i2w_def, w2n_n2w, LESS_MOD] >> intLib.ARITH_TAC
+QED
+
+Theorem uf_int2bv_bvult_equiv:
+  !x y:'a word. (x <+ y) <=> (&w2n x :int) < &w2n y
+Proof
+  simp [WORD_LO]
+QED
+
+Theorem uf_int2bv_bvule_equiv:
+  !x y:'a word. (x <=+ y) <=> (&w2n x :int) <= &w2n y
+Proof
+  simp [WORD_LS]
+QED
+
+Theorem uf_sbv_to_int_elim:
+  !x:'a word. !h n.
+    h = dimindex (:'a) - 1 /\ n = 2 ** dimindex (:'a) ==>
+    w2i x = if ((h >< h) x : word1) = 0w then &w2n x else &w2n x - n
+Proof
+  rpt strip_tac >>
+  `word_msb x <=> ~(w2n x < words$INT_MIN (:'a))` by
+    (Cases_on `x` >> simp [word_msb_n2w_numeric, w2n_n2w, NOT_LESS]) >>
+  `(1w:word1) <> 0w` by EVAL_TAC >>
+  Cases_on `w2n x < words$INT_MIN (:'a)` >>
+  asm_simp_tac bool_ss [extract_sign, w2i_eq_w2n, INT_EXP, GSYM dimword_def]
+QED
+
+Theorem concat_as_word[local]:
+  !x:'a word. !y:'b word.
+    FINITE (UNIV:'a set) /\ FINITE (UNIV:'b set) /\
+    dimindex (:'c) = dimindex (:'a) + dimindex (:'b) ==>
+    ((x @@ y) :'c word) = n2w (w2n x * 2 ** dimindex (:'b) + w2n y)
+Proof
+  rpt strip_tac >>
+  `dimindex (:'a + 'b) = dimindex (:'c)` by simp [index_sum] >>
+  `dimword (:'a + 'b) = dimword (:'c)` by simp [dimword_def] >>
+  `w2n (w2w y : ('a + 'b) word) < 2 ** dimindex (:'b)` by
+    metis_tac [w2w_lt, dimword_def] >>
+  `(w2w x << dimindex (:'b)) && (w2w y : ('a + 'b) word) = 0w` by
+    metis_tac [word_and_lsl_eq_0, WORD_AND_COMM] >>
+  `word_join x y = w2w x << dimindex (:'b) + w2w y` by
+    (rewrite_tac [word_join_def, LET_THM] >> metis_tac [WORD_ADD_OR]) >>
+  asm_rewrite_tac [word_concat_def] >>
+  simp [WORD_MUL_LSL, w2w_def, word_mul_n2w, word_add_n2w,
+        w2w_n2w, MOD_MOD, AC MULT_COMM MULT_ASSOC]
+QED
+
+Theorem lsl_concat[local]:
+  !x:'a word h.
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) /\
+    dimindex (:'a) = dimindex (:'b) + dimindex (:'c) /\
+    h = dimindex (:'b) - 1 ==>
+    x << dimindex (:'c) = ((h >< 0) x :'b word) @@ (0w:'c word)
+Proof
+  rpt strip_tac >>
+  simp [word_concat_def, word_join_def, LET_THM, w2w_0, WORD_OR_CLAUSES] >>
+  SRW_TAC [fcpLib.FCP_ss, ARITH_ss]
+    [CART_EQ, word_lsl_def, word_extract_def, word_bits_def, w2w, index_sum,
+     DIMINDEX_GT_0]
+QED
+
+Theorem lsr_concat[local]:
+  !x:'a word h.
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) /\
+    dimindex (:'a) = dimindex (:'b) + dimindex (:'c) /\
+    h = dimindex (:'a) - 1 ==>
+    x >>> dimindex (:'b) = (0w:'b word) @@ ((h >< dimindex (:'b)) x :'c word)
+Proof
+  rpt strip_tac >>
+  simp [concat_zero_high, index_sum, word_lsr_n2w, WORD_BITS_EXTRACT] >>
+  SRW_TAC [fcpLib.FCP_ss, ARITH_ss]
+    [CART_EQ, word_extract_def, word_bits_def, w2w, DIMINDEX_GT_0] >>
+  Cases_on `i < dimindex (:'c)` >>
+  SRW_TAC [fcpLib.FCP_ss, ARITH_ss] [w2w]
+QED
+
+Theorem udiv_pow2_shift:
+  !x:'a word k.
+    k < dimindex (:'a) ==>
+    smt_bvudiv x (n2w (2 ** k)) = x >>> k
+Proof
+  rpt strip_tac >>
+  `2 ** k < dimword (:'a)` by simp [dimword_def, TWOEXP_MONO] >>
+  simp [smt_bvudiv_def, n2w_11, LESS_MOD, GSYM WORD_DIV_LSR]
+QED
+
+Theorem urem_pow2_extract:
+  !x:'a word k.
+    0 < k /\ k < dimindex (:'a) ==>
+    word_mod x (n2w (2 ** k)) = ((k - 1) >< 0) x
+Proof
+  rpt strip_tac >>
+  `k = SUC (k - 1) /\ k - 1 < dimindex (:'a) - 1` by decide_tac >>
+  simp [GSYM WORD_BITS_EXTRACT] >>
+  metis_tac [WORD_MOD_POW2]
+QED
+
+Theorem urem_concat[local]:
+  !x:'a word h.
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) /\
+    dimindex (:'a) = dimindex (:'b) + dimindex (:'c) /\
+    h = dimindex (:'c) - 1 ==>
+    (h >< 0) x = (0w:'b word) @@ ((h >< 0) x :'c word)
+Proof
+  rpt strip_tac >>
+  `dimindex (:'c) - 1 <= dimindex (:'a) - 1` by decide_tac >>
+  simp [concat_zero_high, index_sum, WORD_w2w_EXTRACT,
+        WORD_EXTRACT_COMP_THM, MIN_DEF]
+QED
+
+Theorem ispow2_value[local]:
+  !n:int. !k:num. smt_int_ispow2 n /\ smt_int_log2 n = &k ==> n = 2 ** k
+Proof
+  rw [smt_int_ispow2_def, smt_int_log2_def] >>
+  fs [] >> intLib.ARITH_TAC
+QED
+
+Theorem bv_udiv_pow2_not_one:
+  !x:'a word v k h.
+    smt_int_ispow2 (&v) /\ 1 < v /\ smt_int_log2 (&v) = &k /\
+    h = dimindex (:'a) - 1 /\
+    dimindex (:'b) = k /\ dimindex (:'a) = k + dimindex (:'c) /\
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) ==>
+    smt_bvudiv x (n2w v) = (0w:'b word) @@ ((h >< k) x :'c word)
+Proof
+  rpt strip_tac >>
+  `v = 2 ** k` by metis_tac [ispow2_value, INT_EXP, INT_INJ] >>
+  `k < dimindex (:'a)` by simp [] >>
+  metis_tac [udiv_pow2_shift, lsr_concat]
+QED
+
+Theorem bv_urem_pow2_not_one:
+  !x:'a word v h.
+    smt_int_ispow2 (&v) /\ 1 < v /\
+    smt_int_log2 (&v) = &dimindex (:'c) /\
+    dimindex (:'a) = dimindex (:'b) + dimindex (:'c) /\
+    h = dimindex (:'c) - 1 /\
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) ==>
+    word_mod x (n2w v) = (0w:'b word) @@ ((h >< 0) x :'c word)
+Proof
+  rpt strip_tac >>
+  `v = 2 ** dimindex (:'c)` by metis_tac [ispow2_value, INT_EXP, INT_INJ] >>
+  `0 < dimindex (:'c) /\ dimindex (:'c) < dimindex (:'a)` by simp [] >>
+  metis_tac [urem_pow2_extract, urem_concat]
+QED
+
+Theorem bv_mult_pow2_1:
+  !p x s:'a word. !n h.
+    smt_int_ispow2 (&n) /\ smt_int_log2 (&n) = &dimindex (:'c) /\
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) /\
+    dimindex (:'a) = dimindex (:'b) + dimindex (:'c) /\
+    h = dimindex (:'b) - 1 ==>
+    p * x * n2w n * s = ((h >< 0) (p * x * s) :'b word) @@ (0w:'c word)
+Proof
+  rpt strip_tac >>
+  `n = 2 ** dimindex (:'c)` by (drule_all ispow2_value >> simp [INT_EXP]) >>
+  `p * x * n2w n * s = n2w (2 ** dimindex (:'c)) * (p * x * s)` by
+    (asm_rewrite_tac [] >>
+     CONV_TAC (AC_CONV (WORD_MULT_ASSOC, WORD_MULT_COMM))) >>
+  asm_rewrite_tac [] >>
+  CONV_TAC (LAND_CONV (REWR_CONV (GSYM WORD_MUL_LSL))) >>
+  irule lsl_concat >> simp []
+QED
+
+Theorem mult_negative_pow2[local]:
+  !x:'a word n. !k:num.
+    &(dimword (:'a)) - &n = ((2 ** k) :int) ==>
+    x * n2w n = (-x) << k
+Proof
+  rpt strip_tac >>
+  `n + 2 ** k = dimword (:'a)` by
+    (qpat_x_assum `_ - _ = _` mp_tac >> simp [INT_EXP] >> intLib.ARITH_TAC) >>
+  `n2w n + (n2w (2 ** k) :'a word) = 0w` by
+    simp [word_add_n2w, n2w_11, MOD_EQ_0] >>
+  `(n2w n :'a word) = -n2w (2 ** k)` by
+    metis_tac [WORD_ADD_LINV, WORD_EQ_ADD_RCANCEL] >>
+  asm_rewrite_tac [WORD_MUL_LSL, GSYM WORD_NEG_LMUL, GSYM WORD_NEG_RMUL] >>
+  simp [WORD_MULT_COMM]
+QED
+
+Theorem bv_mult_pow2_2:
+  !p x s:'a word. !n h.
+    smt_int_ispow2 (&(dimword (:'a)) - &n) /\
+    smt_int_log2 (&(dimword (:'a)) - &n) = &dimindex (:'c) /\
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) /\
+    dimindex (:'a) = dimindex (:'b) + dimindex (:'c) /\
+    h = dimindex (:'b) - 1 ==>
+    p * x * n2w n * s = ((h >< 0) (-(p * x * s)) :'b word) @@ (0w:'c word)
+Proof
+  rpt strip_tac >>
+  `p * x * n2w n * s = (p * x * s) * n2w n` by
+    CONV_TAC (AC_CONV (WORD_MULT_ASSOC, WORD_MULT_COMM)) >>
+  `&(dimword (:'a)) - &n = ((2 ** dimindex (:'c)) :int)` by
+    (irule ispow2_value >> simp []) >>
+  `(p * x * s) * n2w n = (-(p * x * s)) << dimindex (:'c)` by
+    metis_tac [mult_negative_pow2] >>
+  asm_rewrite_tac [] >> irule lsl_concat >> simp []
+QED
+
+Theorem bv_mult_pow2_2b:
+  !x:'a word. !n h.
+    smt_int_ispow2 (&(dimword (:'a)) - &n) /\
+    smt_int_log2 (&(dimword (:'a)) - &n) = &dimindex (:'c) /\
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) /\
+    dimindex (:'a) = dimindex (:'b) + dimindex (:'c) /\
+    h = dimindex (:'b) - 1 ==>
+    x * n2w n = ((h >< 0) (-x) :'b word) @@ (0w:'c word)
+Proof
+  rpt strip_tac >>
+  `&(dimword (:'a)) - &n = ((2 ** dimindex (:'c)) :int)` by
+    (irule ispow2_value >> simp []) >>
+  `x * n2w n = (-x) << dimindex (:'c)` by metis_tac [mult_negative_pow2] >>
+  asm_rewrite_tac [] >> irule lsl_concat >> simp []
+QED
+
+Theorem extract_small[local]:
+  !x:'a word h l. w2n x < 2 ** l ==> ((h >< l) x = 0w :'b word)
+Proof
+  Cases >> rw [word_extract_n2w, BITS_THM2] >>
+  `!h. n MOD 2 ** SUC h < 2 ** l` by
+    (gen_tac >> `n MOD 2 ** SUC h <= n` by simp [MOD_LESS_EQ] >>
+     decide_tac) >>
+  simp [LESS_DIV_EQ_ZERO]
+QED
+
+Theorem prefix_bound[local]:
+  !x:'a word n.
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'a set) /\
+    dimindex (:'c) = dimindex (:'b) + dimindex (:'a) ==>
+    w2n (((n2w n :'b word) @@ x) :'c word) <
+      2 ** (dimindex (:'a) + if n = 0 then 0 else SUC (LOG2 n))
+Proof
+  rpt strip_tac >>
+  qabbrev_tac `k = if n = 0 then 0 else SUC (LOG2 n)` >>
+  qabbrev_tac `prefix = w2n (n2w n :'b word)` >>
+  `n < 2 ** k` by (rw [Abbr `k`, LT_TWOEXP] >> simp []) >>
+  `prefix <= n` by simp [Abbr `prefix`, w2n_n2w, MOD_LESS_EQ] >>
+  `prefix + 1 <= 2 ** k` by decide_tac >>
+  `w2n x < 2 ** dimindex (:'a)` by simp [GSYM dimword_def, w2n_lt] >>
+  `prefix * 2 ** dimindex (:'a) + w2n x <
+      (prefix + 1) * 2 ** dimindex (:'a)` by
+    (simp [RIGHT_ADD_DISTRIB] >> decide_tac) >>
+  `(prefix + 1) * 2 ** dimindex (:'a) <= 2 ** k * 2 ** dimindex (:'a)` by
+    simp [LE_MULT_RCANCEL] >>
+  `w2n (((n2w n :'b word) @@ x) :'c word) <=
+    prefix * 2 ** dimindex (:'a) + w2n x` by
+    simp [Abbr `prefix`, concat_as_word, w2n_n2w, MOD_LESS_EQ] >>
+  simp [EXP_ADD, Once MULT_COMM] >> decide_tac
+QED
+
+Theorem bv_extract_mult_leading_bit:
+  !x:'a word. !y:'b word. !n m h l.
+    FINITE (UNIV:'a set) /\ FINITE (UNIV:'b set) /\
+    FINITE (UNIV:'c set) /\ FINITE (UNIV:'d set) /\
+    dimindex (:'e) = dimindex (:'c) + dimindex (:'a) /\
+    dimindex (:'e) = dimindex (:'d) + dimindex (:'b) /\
+    64 < dimindex (:'e) /\
+    (dimindex (:'a) + (if n = 0 then 0 else SUC (LOG2 n))) +
+    (dimindex (:'b) + (if m = 0 then 0 else SUC (LOG2 m))) <= l /\
+    dimindex (:'f) = SUC h - l ==>
+    ((h >< l) ((((n2w n :'c word) @@ x) :'e word) *
+              (((n2w m :'d word) @@ y) :'e word)) :'f word) = 0w
+Proof
+  rpt strip_tac >>
+  irule extract_small >>
+  qabbrev_tac `kx = dimindex (:'a) + if n = 0 then 0 else SUC (LOG2 n)` >>
+  qabbrev_tac `ky = dimindex (:'b) + if m = 0 then 0 else SUC (LOG2 m)` >>
+  qabbrev_tac `u = ((n2w n :'c word) @@ x) :'e word` >>
+  qabbrev_tac `v = ((n2w m :'d word) @@ y) :'e word` >>
+  `w2n u < 2 ** kx` by simp [Abbr `u`, Abbr `kx`, prefix_bound] >>
+  `w2n v < 2 ** ky` by simp [Abbr `v`, Abbr `ky`, prefix_bound] >>
+  `w2n (u * v) <= w2n u * w2n v` by
+    simp [word_mul_def, w2n_n2w, MOD_LESS_EQ] >>
+  `w2n u * w2n v <= w2n u * 2 ** ky` by simp [LE_MULT_LCANCEL] >>
+  `w2n u * 2 ** ky < 2 ** kx * 2 ** ky` by simp [LT_MULT_RCANCEL] >>
+  `2 ** kx * 2 ** ky <= 2 ** l` by simp [GSYM EXP_ADD, TWOEXP_MONO2] >>
+  decide_tac
+QED
+
+Theorem signed_range[local]:
+  !x:'a word.
+    -&(2 ** (dimindex (:'a) - 1)) <= w2i x /\
+    w2i x < &(2 ** (dimindex (:'a) - 1))
+Proof
+  gen_tac >>
+  assume_tac (Q.SPEC `x:'a word` w2i_ge) >>
+  assume_tac (Q.SPEC `x:'a word` w2i_le) >>
+  fs [integer_wordTheory.INT_MIN_def, integer_wordTheory.INT_MAX_def,
+      wordsTheory.INT_MIN_def] >>
+  intLib.ARITH_TAC
+QED
+
+Theorem extend_signed[local]:
+  !x:'a word.
+    dimindex (:'a) <= dimindex (:'b) ==>
+    (sw2sw x :'b word) = i2w (w2i x)
+Proof
+  metis_tac [sw2sw_i2w, i2w_w2i, w2i_le, w2i_ge]
+QED
+
+Theorem signed_abs_bound[local]:
+  !x:'a word. ABS (w2i x) < &(2 ** dimindex (:'a))
+Proof
+  gen_tac >>
+  assume_tac (Q.SPEC `x:'a word` signed_range) >>
+  `2 ** (dimindex (:'a) - 1) < 2 ** dimindex (:'a)` by
+    simp [DIMINDEX_GT_0] >>
+  simp [INT_ABS_LT] >> intLib.ARITH_TAC
+QED
+
+Theorem w2i_extended_product[local]:
+  !x:int. !a:'b word. !k:num.
+    ABS x < &(2 ** k) /\ k + dimindex (:'b) <= dimindex (:'c) ==>
+    w2i ((i2w x :'c word) * sw2sw a) = x * w2i a
+Proof
+  rpt strip_tac >>
+  `dimindex (:'b) <= dimindex (:'c)` by decide_tac >>
+  simp [extend_signed, word_i2w_mul] >>
+  irule w2i_i2w >>
+  simp [integer_wordTheory.INT_MIN_def, integer_wordTheory.INT_MAX_def,
+        wordsTheory.INT_MIN_def] >>
+  `ABS (x * w2i a) < &(2 ** (dimindex (:'c) - 1))` suffices_by
+    (simp [INT_ABS_LT] >> intLib.ARITH_TAC) >>
+  assume_tac (Q.ISPEC `a:'b word` signed_range) >>
+  `ABS (w2i a) <= &(2 ** (dimindex (:'b) - 1))` by
+    (simp [INT_ABS_LE] >> intLib.ARITH_TAC) >>
+  `0 < dimindex (:'b)` by simp [] >>
+  `k + (dimindex (:'b) - 1) <= dimindex (:'c) - 1` by decide_tac >>
+  `(2 ** k * 2 ** (dimindex (:'b) - 1)) <= 2 ** (dimindex (:'c) - 1)` by
+    simp [GSYM EXP_ADD, TWOEXP_MONO2] >>
+  Cases_on `w2i a = 0` >> simp [GSYM INT_ABS_MUL] >>
+  `ABS x * ABS (w2i a) < &(2 ** k) * ABS (w2i a)` by
+    (once_rewrite_tac [INT_MUL_COMM] >> simp [INT_LT_MONO]) >>
+  `&(2 ** k) * ABS (w2i a) <= &(2 ** k) * &(2 ** (dimindex (:'b) - 1))` by
+    simp [INT_LE_MONO] >>
+  fs [INT_MUL] >> intLib.ARITH_TAC
+QED
+
+Theorem int_product_lt[local]:
+  !x y a:int.
+    (y * a < x * a) <=> y <> x /\ a <> 0 /\ ((y < x) <=> (0 < a))
+Proof
+  rpt gen_tac >>
+  `(y * a < x * a) <=> 0 < (x - y) * a` by
+    rewrite_tac [INT_SUB_RDISTRIB, INT_SUB_LT] >>
+  asm_rewrite_tac [INT_MUL_SIGN_CASES, INT_SUB_LT, INT_LT_SUB_LADD,
+                   INT_ADD_LID] >>
+  intLib.ARITH_TAC
+QED
+
+(* Each extension leaves enough signed bits for the products. *)
+Theorem bv_mult_slt_mult_1:
+  !x y:'a word. !a:'b word.
+    dimindex (:'b) <= dimindex (:'c) - dimindex (:'a) ==>
+    (((sw2sw y :'c word) * sw2sw a < sw2sw x * sw2sw a) <=>
+     y - x <> 0w /\ a <> 0w /\ ((y < x) <=> (a > 0w)))
+Proof
+  rpt strip_tac >>
+  `0 < dimindex (:'b)` by simp [] >>
+  `dimindex (:'a) <= dimindex (:'c) /\
+    dimindex (:'a) + dimindex (:'b) <= dimindex (:'c)` by decide_tac >>
+  `!u:'a word. w2i ((sw2sw u :'c word) * sw2sw a) = w2i u * w2i a` by
+    (gen_tac >>
+     `(sw2sw u :'c word) = i2w (w2i u)` by simp [extend_signed] >>
+     asm_rewrite_tac [] >> irule w2i_extended_product >>
+     qexists_tac `dimindex (:'a)` >> simp [signed_abs_bound]) >>
+  simp [WORD_LTi, WORD_GTi, int_gt, int_product_lt, WORD_EQ_SUB_ZERO,
+        word_0_w2i, w2i_eq_0]
+QED
+
+Theorem bv_mult_slt_mult_2:
+  !x y:'a word. !a:'b word.
+    dimindex (:'b) <= dimindex (:'c) - dimindex (:'a) ==>
+    (((w2w y :'c word) * sw2sw a < w2w x * sw2sw a) <=>
+     y - x <> 0w /\ a <> 0w /\ ((y <+ x) <=> (a > 0w)))
+Proof
+  rpt strip_tac >>
+  `0 < dimindex (:'b)` by simp [] >>
+  `dimindex (:'a) + dimindex (:'b) <= dimindex (:'c)` by decide_tac >>
+  `!u:'a word. w2i ((w2w u :'c word) * sw2sw a) = &w2n u * w2i a` by
+    (gen_tac >> rewrite_tac [GSYM i2w_w2n_w2w] >>
+     irule w2i_extended_product >>
+     qexists_tac `dimindex (:'a)` >> simp [GSYM dimword_def, w2n_lt]) >>
+  simp [WORD_LTi, WORD_LO, WORD_GTi, int_gt, int_product_lt,
+        WORD_EQ_SUB_ZERO, word_0_w2i, w2i_eq_0, w2n_11]
+QED
+
+Theorem lsl_concat_width:
+  !x:'a word h k.
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) /\
+    dimindex (:'a) = dimindex (:'b) + dimindex (:'c) /\
+    h = dimindex (:'b) - 1 /\ k = dimindex (:'c) ==>
+    x << k = ((h >< 0) x :'b word) @@ (0w:'c word)
+Proof
+  metis_tac [lsl_concat]
+QED
+
+Theorem concat_low_zero_lsl = GSYM lsl_concat
+
+Theorem neg_lsl_concat_width:
+  !x:'a word h k.
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) /\
+    dimindex (:'a) = dimindex (:'b) + dimindex (:'c) /\
+    h = dimindex (:'b) - 1 /\ k = dimindex (:'c) ==>
+    -(x << k) = ((h >< 0) (-x) :'b word) @@ (0w:'c word)
+Proof
+  simp [GSYM WORD_2COMP_LSL, lsl_concat_width]
+QED
+
+Theorem highest_lsl_concat_width:
+  !x:'a word h k.
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) /\
+    dimindex (:'a) = dimindex (:'b) + dimindex (:'c) /\
+    h = dimindex (:'b) - 1 /\ k = dimindex (:'c) /\
+    SUC k = dimindex (:'a) ==>
+    x << k = ((h >< 0) (-x) :'b word) @@ (0w:'c word)
+Proof
+  rpt strip_tac >>
+  `k = dimindex (:'a) - 1` by decide_tac >>
+  qpat_x_assum `k = dimindex (:'a) - 1` SUBST_ALL_TAC >>
+  `-(x << (dimindex (:'a) - 1)) = x << (dimindex (:'a) - 1)` by
+    rewrite_tac [WORD_MUL_LSL, WORD_NEG_LMUL, GSYM wordsTheory.INT_MIN_def,
+                 GSYM word_L_def, WORD_NEG_L] >>
+  metis_tac [neg_lsl_concat_width]
+QED
+
+Theorem lsr_concat_width:
+  !x:'a word h k.
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) /\
+    dimindex (:'a) = dimindex (:'b) + dimindex (:'c) /\
+    h = dimindex (:'a) - 1 /\ k = dimindex (:'b) ==>
+    x >>> k = (0w:'b word) @@ ((h >< k) x :'c word)
+Proof
+  metis_tac [lsr_concat]
+QED
+
+Theorem word_low_concat = urem_concat
+
+Theorem word_product_coefficients:
+  !a b x y:'a word. (a * x) * (b * y) = (a * b) * (x * y)
+Proof
+  rpt gen_tac >> CONV_TAC (AC_CONV (WORD_MULT_ASSOC, WORD_MULT_COMM))
+QED
+
+Theorem word_factor_power_one:
+  !x:'a word. (n2w (w2n x ** 1) :'a word) = x
+Proof
+  simp []
+QED
+
+Theorem word_factor_power_mul:
+  !x:'a word m n.
+    (n2w (w2n x ** m) :'a word) * n2w (w2n x ** n) =
+    n2w (w2n x ** (m + n))
+Proof
+  simp [word_mul_n2w, EXP_ADD]
+QED
+
+Theorem mul_neg_pow2_shift:
+  !x:'a word k. -n2w (2 ** k) * x = -(x << k)
+Proof
+  rewrite_tac [WORD_MUL_LSL, WORD_NEG_LMUL]
+QED
+
+Theorem word_div_nonzero:
+  !x y:'a word. y <> 0w ==> word_div x y = smt_bvudiv x y
+Proof
+  simp [word_div_smt_bvudiv]
+QED
+
+Theorem word_quot_nonzero:
+  !x y:'a word. y <> 0w ==> word_quot x y = smt_bvsdiv x y
+Proof
+  simp [word_quot_smt_bvsdiv]
+QED
+
+Theorem word_smod_nonzero:
+  !x y:'a word. y <> 0w ==> word_smod x y = smt_bvsmod x y
+Proof
+  simp [smt_bvsmod_def]
+QED
+
+Theorem word_div_pow2_not_one:
+  !x:'a word v k h.
+    smt_int_ispow2 (&v) /\ 1 < v /\ smt_int_log2 (&v) = &k /\
+    h = dimindex (:'a) - 1 /\
+    dimindex (:'b) = k /\ dimindex (:'a) = k + dimindex (:'c) /\
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) ==>
+    word_div x (n2w v) = (0w:'b word) @@ ((h >< k) x :'c word)
+Proof
+  rpt strip_tac >>
+  `v = 2 ** k` by metis_tac [ispow2_value, INT_EXP, INT_INJ] >>
+  `2 ** k < dimword (:'a)` by simp [dimword_def] >>
+  `(n2w v :'a word) <> 0w` by simp [n2w_11, LESS_MOD] >>
+  metis_tac [word_div_nonzero, bv_udiv_pow2_not_one]
+QED
+
+Theorem word_quot_eliminate:
+  !x y:'a word h. y <> 0w /\ h = dimindex (:'a) - 1 ==>
+    word_quot x y =
+      let sx = (((h >< h) x : word1) = 1w);
+          sy = (((h >< h) y : word1) = 1w);
+          q = word_div (if sx then -x else x) (if sy then -y else y)
+      in if xor sx sy then -q else q
+Proof
+  rpt strip_tac >>
+  asm_simp_tac bool_ss
+    [word_quot_nonzero, smt_bvsdiv_smtlib, extract_sign, LET_THM] >>
+  Cases_on `word_msb x` >> Cases_on `word_msb y` >>
+  simp [word_div_nonzero, WORD_NEG_EQ_0, xor_def]
+QED
+
+Theorem word_smod_eliminate:
+  !x y:'a word. !h. y <> 0w /\ h = dimindex (:'a) - 1 ==>
+    word_smod x y =
+      let sx = (h >< h) x : word1;
+          sy = (h >< h) y : word1;
+          r = word_mod (if sx = 0w then x else -x)
+                       (if sy = 0w then y else -y)
+      in if r = 0w then r
+         else if sx = 0w /\ sy = 0w then r
+         else if sx = 1w /\ sy = 0w then -r + y
+         else if sx = 0w /\ sy = 1w then r + y
+         else -r
+Proof
+  rpt strip_tac >>
+  asm_simp_tac bool_ss
+    [word_smod_nonzero, smt_bvsmod_smtlib, extract_sign, LET_THM] >>
+  Cases_on `word_msb x` >> Cases_on `word_msb y` >> simp []
+QED
+
+Theorem word_muldiv_laws =
+  LIST_CONJ (map (CONV_RULE (DEPTH_CONV BETA_CONV) o REWRITE_RULE [LET_THM])
+   [bv_mult_slt_mult_1, bv_mult_slt_mult_2,
+    bv_mult_pow2_1, bv_mult_pow2_2, bv_mult_pow2_2b,
+    bv_extract_mult_leading_bit,
+    bv_sdiv_eliminate, bv_smod_eliminate, bv_srem_eliminate,
+    bv_udiv_pow2_not_one, bv_udiv_zero, bv_udiv_one,
+    bv_urem_pow2_not_one, bv_urem_one, bv_urem_self, bv_ugt_urem,
+    uf_bv2nat_int2bv, uf_bv2nat_int2bv_extend, uf_bv2nat_int2bv_extract,
+    uf_int2bv_bv2nat, uf_bv2nat_geq_elim, uf_int2bv_bvult_equiv,
+    uf_int2bv_bvule_equiv, uf_sbv_to_int_elim,
+    word_div_pow2_not_one, word_div_1, word_quot_eliminate,
+    word_smod_eliminate])
