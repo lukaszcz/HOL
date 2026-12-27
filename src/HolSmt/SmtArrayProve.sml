@@ -269,7 +269,8 @@ struct
   fun general_array_prove t =
     let
       val ordered = boolSyntax.is_eq t andalso SmtResource.exists_dag
-        (fn u => boolSyntax.is_cond u andalso Term.type_of u = intSyntax.int_ty)
+        (fn u =>
+          boolSyntax.is_cond u andalso Term.type_of u = intSyntax.int_ty)
         t
       val rewrites = [combinTheory.UPDATE_def, combinTheory.APPLY_UPDATE_THM,
                       boolTheory.EQ_SYM_EQ, boolTheory.FUN_EQ_THM]
@@ -326,7 +327,8 @@ struct
   val set_reads =
     let
       open pred_setTheory pred_setSyntax
-      fun applied th = specialise (Rewrite.PURE_REWRITE_RULE [SPECIFICATION] th)
+      fun applied th =
+        specialise (Rewrite.PURE_REWRITE_RULE [SPECIFICATION] th)
       val insert = applied IN_INSERT
       val delete = applied IN_DELETE
       val compl = applied IN_COMPL
@@ -538,8 +540,10 @@ struct
              else ();
              if Term.is_var left then () else protect left;
              if Term.is_var right then () else protect right;
-             (index + 1, (SOME {left = left, right = right, relation = relation,
-                  theorem = theorem, index = index}, (t, theorem)) :: records))
+             (index + 1,
+              (SOME {left = left, right = right, relation = relation,
+                     theorem = theorem, index = index},
+               (t, theorem)) :: records))
         in
           if boolSyntax.is_imp_only t then
             add Implies (boolSyntax.dest_imp_only t)
@@ -664,8 +668,9 @@ struct
       type trail = (int * int) list
       datatype observation =
           Source | Challenge of int | Projection of int * int * trail
-      type equation = {rank : int, origin : int, support : trail, source : bool,
-                       formula : Term.term, left : Term.term, right : Term.term}
+      type equation =
+        {rank : int, origin : int, support : trail, source : bool,
+         formula : Term.term, left : Term.term, right : Term.term}
       val serial = ref 0
       val edges = ref (Redblackmap.mkDict order :
                         (Term.term, equation list) Redblackmap.dict)
@@ -674,7 +679,8 @@ struct
       val related = ref (Redblackmap.mkDict order)
       val related_nodes = SmtReplayCanon.new_pointer_table ()
       val work = ref ([] : (equation * Term.term * trail) list)
-      val instances = ref (Redblackmap.mkDict (Lib.pair_compare (order, order)))
+      val instances =
+        ref (Redblackmap.mkDict (Lib.pair_compare (order, order)))
 
       fun get table key fallback =
         Option.getOpt (Redblackmap.peek (table, key), fallback)
@@ -952,7 +958,8 @@ struct
               found
             else
               let
-                val below = scan (Term.rator node) (scan (Term.rand node) found)
+                val below =
+                  scan (Term.rator node) (scan (Term.rand node) found)
                 fun key a b =
                   if Term.term_eq v a andalso
                      not (SmtResource.exists_dag (Term.term_eq v) b) then
@@ -1013,7 +1020,8 @@ struct
                         fn a => fn j =>
                           case function_type a of
                             SOME (ty, _) => if ty = Term.type_of j then
-                              demand (normalized a) (normalized j) trail else ()
+                              demand (normalized a) (normalized j) trail
+                            else ()
                           | NONE => ())
         in
           read_indices reader raw;

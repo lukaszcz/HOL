@@ -411,10 +411,12 @@ struct
               else (empty, empty))
           val dependencies = Vector.map (symbols false o #1) facts
           fun add symbol (i, index) =
-            let val prior = Option.getOpt (Redblackmap.peek (index, symbol), [])
+            let
+              val prior = Option.getOpt (Redblackmap.peek (index, symbol), [])
             in Redblackmap.insert (index, symbol, i :: prior) end
           val index = Vector.foldli (fn (i, (ordinary, _), index) =>
-            HOLset.foldl (fn (symbol, ix) => add symbol (i, ix)) index ordinary)
+            HOLset.foldl (fn (symbol, ix) => add symbol (i, ix))
+              index ordinary)
             (Redblackmap.mkDict order) dependencies
           fun push (ordinary, operators) pending =
             HOLset.foldl (op ::)
@@ -453,6 +455,74 @@ struct
             in SOME (focus, weaken) end
         end
     end
+
+  (* A proof from the order consequences is sufficient. A counterexample
+     to that stronger goal does not decide the original order premises.
+     On the full reduction, only try this proof when it adds an equality. *)
+  fun prove_ordered_scalar require_equalities t =
+    let
+      val (premises, conclusion) = boolSyntax.strip_imp_only t
+      val assumptions = List.map Thm.ASSUME premises
+      val (equalities, remaining) = SmtArithProve.order_equalities assumptions
+      fun close facts theorem =
+        let
+          val result = List.foldl (fn (fact, th) =>
+            SmtReplayTermBridge.match_mp th fact) theorem facts
+        in List.foldr (fn (p, th) => Thm.DISCH p th) result premises end
+      fun imply facts =
+        boolSyntax.list_mk_imp (List.map Thm.concl facts, conclusion)
+      fun with_congruence () =
+        let val facts = equalities @ remaining in
+          case SmtCongruence.equality_prove (imply facts) of
+            SmtCongruence.EqualityProof theorem => SOME (close facts theorem)
+          | _ => NONE
+        end
+      (* Use the checked equalities as one-way rewrites first. This can
+         make the scalar read arguments identical without generating
+         congruence instances for every pair of the other applications. *)
+      fun rewritten () =
+        let
+          val order = SmtSkeletonProve.new_semantic_order ()
+          fun orient (th, rules) =
+            Redblackmap.insert
+              (rules, boolSyntax.rhs (Thm.concl th), Thm.SYM th)
+          val rules = List.foldl orient (Redblackmap.mkDict order) equalities
+          fun whole node =
+            if Term.is_abs node then SOME NONE
+            else Option.map (SOME o SmtReplayTermBridge.exact_left node)
+                   (Redblackmap.peek (rules, node))
+          fun reflexive node =
+            if boolSyntax.is_eq node then
+              let val (a, b) = boolSyntax.dest_eq node in
+                if order (a, b) = EQUAL then
+                  SOME (Drule.EQT_INTRO
+                    (SmtReplayTermBridge.nodewise_equality a b))
+                else NONE
+              end
+            else NONE
+        in
+          case SmtReplayCanon.rewrite_shared {whole = whole, node = reflexive}
+                                            (imply remaining) of
+            NONE => NONE
+          | SOME eq =>
+              let
+                val proof = SmtArrayProve.propositional_prove
+                  (boolSyntax.rhs (Thm.concl eq))
+              in
+                SOME (close remaining
+                  (SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) proof))
+              end
+        end handle Feedback.HOL_ERR _ => NONE
+    in
+      if List.null equalities then
+        if require_equalities then NONE else with_congruence ()
+      else
+        case rewritten () of
+          SOME theorem => SOME theorem
+        | NONE => with_congruence ()
+    end
+    handle Feedback.HOL_ERR _ => NONE
+         | Conv.UNCHANGED => NONE
 
   (* First-order search, which also instantiates quantified premises.  It
      reads a term as a tree, so shared subterms are named. *)
@@ -544,11 +614,12 @@ struct
           (* An opaque application can depend on its entire function
              argument. Supply those congruence laws before projection. *)
           fun opaque t = not (Option.isSome (theory_of_application t))
-                           andalso takes_part theories t
+                         andalso takes_part theories t
           fun function_operand t =
             Term.is_comb t andalso
             Lib.can Type.dom_rng (Term.type_of (Term.rand t)) andalso opaque t
-          fun has_function_operand t = SmtResource.exists_dag function_operand t
+          fun has_function_operand t =
+            SmtResource.exists_dag function_operand t
           val higher_order = arrays andalso has_function_operand normalised
           fun reduce with_congruence target =
             let
@@ -592,32 +663,21 @@ struct
           fun prove_reduced flag goal =
             case SmtCongruence.equality_prove goal of
               SmtCongruence.OtherTheories =>
-                if counterexample_at_point goal then disprove flag
-                else SmtArrayProve.propositional_prove goal
+                (case prove_ordered_scalar true goal of
+                   SOME theorem => theorem
+                 | NONE =>
+                     if counterexample_at_point goal then disprove flag
+                     else SmtArrayProve.propositional_prove goal)
             | SmtCongruence.EqualityProof theorem => theorem
             | SmtCongruence.EqualityCounterexample => disprove flag
           val focus = Susp.delay (fn () => focused_implication normalised)
           fun prove_focus target =
             let
               fun prove_scalar t =
-                let
-                  val (premises, conclusion) = boolSyntax.strip_imp_only t
-                  val (equalities, remaining) =
-                    SmtArithProve.order_equalities
-                      (List.map Thm.ASSUME premises)
-                  val facts = equalities @ remaining
-                  val goal = boolSyntax.list_mk_imp
-                    (List.map Thm.concl facts, conclusion)
-                in
-                  case SmtCongruence.equality_prove goal of
-                    SmtCongruence.EqualityProof th =>
-                      let val result = List.foldl (fn (fact, th) =>
-                        SmtReplayTermBridge.match_mp th fact) th facts
-                      in List.foldr (fn (p, theorem) => Thm.DISCH p theorem)
-                           result premises end
-                  | _ => raise ERR "focused-observations"
-                           "focused scalar equality declined"
-                end
+                case prove_ordered_scalar false t of
+                  SOME theorem => theorem
+                | NONE => raise ERR "focused-observations"
+                            "focused scalar equality declined"
               val use_congruence =
                 higher_order andalso has_function_operand target
             in
@@ -683,7 +743,8 @@ struct
               SOME _ => prove budget
             | NONE => raise ERR "combination" "unchanged by array reduction"
           val last =
-            (if arrays andalso not stores then [unless_disproved reduced_theory]
+            (if arrays andalso not stores then
+               [unless_disproved reduced_theory]
              else []) @
             [unless_disproved (split methods)] @
             (if higher_order then [if_projected (split original)] else []) @

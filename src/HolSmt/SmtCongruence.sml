@@ -641,7 +641,8 @@ struct
   fun name_shared t =
     let val (names, facts, goal) = shared_names (fn _ => true) t in
       assuming names
-        (List.map (fn (equation, term) => (equation, Thm.REFL term)) facts) goal
+        (List.map (fn (equation, term) => (equation, Thm.REFL term)) facts)
+        goal
     end
 
   (* Restore array names and shared scalar operands in one instantiation
@@ -914,7 +915,8 @@ struct
         if boolSyntax.is_eq node then
           let val (a, b) = boolSyntax.dest_eq node in
             if Term.type_of a <> Type.bool andalso order (a, b) = EQUAL then
-              SOME (Drule.EQT_INTRO (SmtReplayTermBridge.nodewise_equality a b))
+              SOME
+                (Drule.EQT_INTRO (SmtReplayTermBridge.nodewise_equality a b))
             else NONE
           end
         else NONE

@@ -405,7 +405,8 @@ struct
 
   fun match_mp implication fact =
     Thm.MP implication
-      (align_conclusion (#1 (boolSyntax.dest_imp (Thm.concl implication))) fact)
+      (align_conclusion
+        (#1 (boolSyntax.dest_imp (Thm.concl implication))) fact)
 
   fun match_eq_mp equation fact =
     Thm.EQ_MP equation
