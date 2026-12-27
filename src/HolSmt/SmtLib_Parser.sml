@@ -149,8 +149,7 @@ struct
   }
 
   datatype term_position = OrdinaryTerm | ProofRoot | LetRhs of string
-    | Operand of string * Term.term dict * term_position
-    | Wrapped of term_position * ((unit -> string) -> unit)
+                         | Operand
 
   (* Skip the remaining items and closing parenthesis of a list. *)
   fun skip_list_tail get_token =
@@ -162,12 +161,6 @@ struct
         | _ => skip depth
     in skip 0 end
 
-  fun under_wrapper skip (position as Operand _) = Wrapped (position, skip)
-    | under_wrapper skip (position as Wrapped _) = Wrapped (position, skip)
-    | under_wrapper _ position = position
-
-  fun skip_close next = ignore (next ())
-
   type parser_cfg = {
     mk_let_bindings: dicts * bindings -> Term.term dict,
     mk_let: bindings * Term.term -> Term.term,
@@ -177,8 +170,10 @@ struct
     (* A declining dialect parser must leave the token stream untouched. *)
     parse_term_head: string -> (unit -> string) -> Type.hol_type dict ->
       Term.term option,
-    unknown_term_head: term_position -> string -> Term.term list ->
+    unknown_term_head: term_position -> string -> exn -> Term.term list ->
       Term.term option,
+    apply_operator: (string option -> Term.term dict ->
+      (Term.term list -> Term.term) -> Term.term list -> Term.term) option,
     symbol_key: string -> string,
     type_symbol_key: string -> string,
     parse_choice: bool,
@@ -1711,7 +1706,7 @@ local
     handle error as Feedback.HOL_ERR holerr =>
       if Feedback.top_structure_of holerr = "SmtLib_Parser" andalso
          Feedback.top_function_of holerr = unknown_symbol_origin then
-        (case #unknown_term_head cfg position key args of
+        (case #unknown_term_head cfg position key error args of
            SOME result => result
          | NONE => raise error)
       else raise error
@@ -1880,7 +1875,7 @@ local
         get_indices (parse_index () :: acc)
     end
   in
-    (head, term_at cfg position tmdict head head (get_indices []))
+    (SOME head, term_at cfg position tmdict head head (get_indices []))
   end
 
   and parse_var_bindings cfg get_token (tydict, tmdict)
@@ -1919,7 +1914,7 @@ local
       (fn (key, name, term) =>
         (key, (#mk_bound_var cfg) (name, Term.type_of term), term)) bindings
     val tmdict = (#mk_let_bindings cfg) ((tydict, tmdict), bindings)
-    val body = parse_term_at cfg (under_wrapper skip_close position) get_token
+    val body = parse_term_at cfg position get_token
       (tydict, tmdict)
     val _ = Library.expect_token ")" (get_token ())
   in
@@ -2010,7 +2005,7 @@ local
     val tmdict = if cpc_binders then tmdict else
       (#mk_let_bindings cfg) ((tydict, tmdict),
         List.map (fn (name, var) => (name, var, var)) vars)
-    val body = parse_term_at cfg (under_wrapper skip_close position) get_token
+    val body = parse_term_at cfg position get_token
       (tydict, tmdict)
     val _ = Library.expect_token ")" (get_token ())
     val term = mk_binder (List.map Lib.snd vars, body)
@@ -2021,7 +2016,7 @@ local
 
   and parse_annotated_term cfg position get_token dicts =
     let
-      val term = parse_term_at cfg (under_wrapper skip_list_tail position)
+      val term = parse_term_at cfg position
         get_token dicts
     in skip_list_tail get_token; term end
 
@@ -2148,7 +2143,6 @@ local
   let
     val (head, headfn) =
       parse_term_operator cfg position get_token (tydict, tmdict) token
-    val operand_position = Operand (head, tmdict, position)
     fun operands_before_sort 0 acc =
           let val first = get_token () in
             if first = ")" then List.rev acc
@@ -2157,7 +2151,7 @@ local
                 val ty = parse_type_with_key (#type_symbol_key cfg)
                   (Library.undo_look_ahead [first] get_token) tydict
               in
-                parse_term_operands cfg operand_position get_token
+                parse_term_operands cfg Operand get_token
                   (tydict, tmdict)
                   (Term.mk_var ("@cpc.sort", ty) :: acc)
               end
@@ -2172,9 +2166,11 @@ local
       case #sort_operand cfg token of
         SOME position => operands_before_sort position []
       | NONE =>
-          parse_term_operands cfg operand_position get_token (tydict, tmdict) []
+          parse_term_operands cfg Operand get_token (tydict, tmdict) []
   in
-    headfn operands
+    case #apply_operator cfg of
+      NONE => headfn operands
+    | SOME apply => apply head tmdict headfn operands
   end
 
   and parse_indexed_or_compound_term cfg position get_token (tydict, tmdict) =
@@ -2214,7 +2210,7 @@ local
               Term.subst [{redex = variable, residue = argument}] body
           | NONE => Term.mk_comb (function, argument)
       in
-        ("as", fn [payload] =>
+        (NONE, fn [payload] =>
              if is_const_array t then apply_const_array payload
              else apply_one (payload, t)
           | args => List.foldl apply_one t args)
@@ -2254,7 +2250,7 @@ local
                    token)
       in
         (* compounds don't take arguments *)
-        (token, fn [] => t
+        (NONE, fn [] => t
           | _ => raise ERR "parse_indexed_or_compound_term"
             "compound: no arguments expected")
       end
@@ -2265,7 +2261,7 @@ local
       parse_indexed_or_compound_term cfg position get_token (tydict, tmdict)
     else
       let val key = #symbol_key cfg token
-      in (key, term_at cfg position tmdict token key []) end
+      in (SOME key, term_at cfg position tmdict token key []) end
 
   and parse_term_aux cfg get_token dicts token =
     #2 (parse_term_operator cfg OrdinaryTerm get_token dicts token)
@@ -2305,7 +2301,8 @@ local
     lookup_binder_list = fn _ => NONE,
     record_binder_block = fn _ => (),
     parse_term_head = fn _ => fn _ => fn _ => NONE,
-    unknown_term_head = fn _ => fn _ => fn _ => NONE,
+    unknown_term_head = fn _ => fn _ => fn _ => fn _ => NONE,
+    apply_operator = NONE,
     symbol_key = proof_symbol_text,
     type_symbol_key = Lib.I,
     parse_choice = false,
@@ -2339,7 +2336,8 @@ local
         lookup_binder_list = fn _ => NONE,
         record_binder_block = fn _ => (),
         parse_term_head = fn _ => fn _ => fn _ => NONE,
-        unknown_term_head = fn _ => fn _ => fn _ => NONE,
+        unknown_term_head = fn _ => fn _ => fn _ => fn _ => NONE,
+        apply_operator = NONE,
         symbol_key = proof_symbol_text,
         type_symbol_key = Lib.I,
         parse_choice = false,

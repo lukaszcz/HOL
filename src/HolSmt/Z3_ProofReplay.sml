@@ -8446,7 +8446,7 @@ local
        val previous_attempts = !attempts
        fun unsupported () = profile "rewrite(26)(unsupported)"
          (fn target =>
-           raise unsupported_rewrite (#z3_version state)
+           raise unsupported_rewrite (#supplied_version state)
            previous_attempts target) t
        fun retry pending finish otherwise =
          case Option.mapPartial (fn slot => !slot) pending of
@@ -9806,7 +9806,7 @@ local
   in
     "unsupported th-lemma shape: " ^
     th_lemma_metadata_to_string metadata ^
-    "; z3_version=" ^ #z3_version state ^
+    "; z3_version=" ^ #supplied_version state ^
     "; missing feature: " ^ missing_feature ^
     "; failing case IDs: " ^ String.concatWith ", " failing_case_ids ^
     "; proof-format limitation=Z3 does not emit a checked certificate " ^
@@ -9988,7 +9988,7 @@ local
   in
     "unsupported th-lemma shape: theory=" ^ dispatch_theory ^ "; " ^
     th_lemma_metadata_to_string metadata ^
-    "; z3_version=" ^ #z3_version state ^
+    "; z3_version=" ^ #supplied_version state ^
     "; missing feature: " ^ missing_feature ^
     "; failing case IDs: " ^ String.concatWith ", " failing_case_ids ^
     "; proof-format limitation=the checked string prover has no rung for " ^
