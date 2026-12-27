@@ -10,6 +10,7 @@ sig
   val has_bag_encoding : Term.term -> bool
   val is_bag_encoding_node : Term.term -> bool
   val has_native_bag_encoding : Term.term -> bool
+  val count_array_rewrites : unit -> Thm.thm list
   val count_echo_conv : Conv.conv
 
   (* bag_prove_with_admission on a term that has_bag_encoding holds of *)

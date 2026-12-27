@@ -15,6 +15,9 @@ sig
   type context
   val new_context : unit -> context
   val prove_in : context -> Term.term -> Thm.thm
+  (* Retry in retained mode only when an ordinary input size check declines. *)
+  val prove_with_retained : Term.term -> Thm.thm
+  val prove_with_retained_in : context -> Term.term -> Thm.thm
   (* Retained replay after the ordinary source admission has declined. *)
   val prove_retained_in : context -> Term.term -> Thm.thm
   (* Late recovery for conjunctions with a scoped word binder equality. *)

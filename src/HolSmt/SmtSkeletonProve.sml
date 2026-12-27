@@ -441,11 +441,9 @@ struct
       val next_id = ref 0
       val nodes = ref 0
       val edges = ref 0
-      (* Exact below the allowance; retain the first excessive subtree's
-         lower bound above it, preserving the existing diagnostic. *)
-      fun add_work left right =
-        if left > maximum then left else if right > maximum then right
-        else saturated_add left right
+      (* Keep exact work where representable so a later replay round can
+         reuse summaries at its larger budget. *)
+      val add_work = saturated_add
       (* Both paths use owned child IDs, never native Type comparison.
          The dictionary's comparator is metered only during optional work.
          Commit an ID/counter only after insertion has actually completed. *)
@@ -673,9 +671,10 @@ struct
            limit term)
       fun admit_abstraction operation term =
         let
-          val _ = case raw_size maximum term of
+          val limit = SmtResource.scaled maximum
+          val _ = case raw_size limit term of
               SOME _ => ()
-            | NONE => SmtResource.check_limit operation maximum (maximum + 1)
+            | NONE => SmtResource.node_limit operation limit
           fun atom_rank atom = if Term.is_var atom then 0 else 1
           fun compare_atoms (left, right) =
             case Int.compare (atom_rank left, atom_rank right) of
@@ -787,11 +786,10 @@ struct
          it does not run standard's range-Type classification. *)
       fun before_open ty = if Thm.kernelid = "expknl" then ()
         else #intern admission (#2 (Type.dom_rng ty))
-      val maximum = SmtResource.max_bv_replay_term_nodes
+      val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       val _ = case SmtReplayImport.bounded_raw_size_with_type_check
           before_open maximum term of SOME _ => ()
-        | NONE => SmtResource.check_limit "binder-opening" maximum
-            (maximum + 1)
+        | NONE => SmtResource.node_limit "binder-opening" maximum
     in SmtReplayImport.dest_abs_preserving_names term end
 
   (* Semantic comparison is independent of optional cache reservations.
@@ -1443,12 +1441,11 @@ struct
             end
       fun intern_abstraction occurrence =
         let
+          val limit = SmtResource.scaled maximum
           val size =
-            case #raw_size type_admission maximum occurrence of
+            case #raw_size type_admission limit occurrence of
               SOME size => size
-            | NONE =>
-                (SmtResource.check_limit "skeleton-graph-abstraction" maximum
-                   (maximum + 1); 0)
+            | NONE => SmtResource.node_limit "skeleton-graph-abstraction" limit
           val ty = Term.type_of occurrence
           val _ = admit_abstraction "skeleton-graph-abstraction" occurrence
         in

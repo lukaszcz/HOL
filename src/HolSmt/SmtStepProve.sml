@@ -339,11 +339,10 @@ struct
 
   (* First-order search, which also instantiates quantified premises.  It
      reads a term as a tree, so shared subterms are named. *)
-  fun first_order target budget =
-    let val (named, back) = SmtCongruence.name_shared target in
-      Option.map back
-        (SmtResource.metis_rung (metisLib.METIS_PROVE []) named budget)
-    end
+  fun first_order target =
+    SmtResource.metis_rung (fn target =>
+      let val (named, back) = SmtCongruence.name_shared target
+      in back (metisLib.METIS_PROVE [] named) end) target
 
   (* The rungs of the theories in [theories] on each of [forms], a term with
      the way back from its theorem. *)
