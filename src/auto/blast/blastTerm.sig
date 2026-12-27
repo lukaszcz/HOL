@@ -105,6 +105,9 @@ sig
      differs, so a true can still fail. *)
   val mightUnify : term * term -> bool
   val mightUnifyMeasured : (unit -> unit) -> term * term -> bool
+  (* SOME n only if unification fails with n checkpoints and no
+     assignments, regardless of the values of the arguments. *)
+  val clashCost : term * term -> int option
   val unifyMeasuredWith :
     (exn -> state -> int -> unit) ->
     (unit -> unit) -> state -> var list * term * term -> bool

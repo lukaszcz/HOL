@@ -1270,51 +1270,43 @@ fun closeStep function assumptions (formula, literal) =
 
 (* The two terms that must unify for a formula and a literal to close a
    branch. *)
-fun contradictory (formula, literal) =
+fun contradictory onGoal onNot miss (formula, literal) =
   let
-    val formula_term = trackedTerm formula
-    val literal_term = trackedTerm literal
+    val left = trackedTerm formula
+    val right = trackedTerm literal
   in
-    if isGoal formula_term then SOME (rand formula_term, literal_term)
-    else if isGoal literal_term then SOME (formula_term, rand literal_term)
-    else if isNot formula_term then SOME (rand formula_term, literal_term)
-    else if isNot literal_term then SOME (formula_term, rand literal_term)
-    else NONE
+    if isGoal left then onGoal literal (rand left, right)
+    else if isGoal right then onGoal formula (left, rand right)
+    else if isNot left then onNot (rand left, right)
+    else if isNot right then onNot (left, rand right)
+    else miss
   end
 
 fun tryTrackedCloseWith unifier function assumptions (formula, literal) =
   let
-    val formula_term = trackedTerm formula
-    val literal_term = trackedTerm literal
     fun positioned tracked = Option.isSome (trackedToken tracked)
-    val reconstructible =
-      if isGoal formula_term then positioned literal
-      else if isGoal literal_term then positioned formula
-      else if isNot formula_term orelse isNot literal_term then
-        positioned formula andalso positioned literal
-      else false
-    fun close (left, right) =
-      if reconstructible andalso unifier ([], left, right) then
+    fun close eligible (left, right) =
+      if eligible andalso unifier ([], left, right) then
         SOME (closeStep function assumptions (formula, literal))
       else NONE
+    fun goal tracked = close (positioned tracked)
+    fun neg terms = close (positioned formula andalso positioned literal) terms
   in
-    Option.mapPartial close (contradictory (formula, literal))
+    contradictory goal neg NONE (formula, literal)
   end
 
 (* Whether the two could close a branch once their unknowns have values. *)
 fun mightClose arguments =
-  case contradictory arguments of
-      SOME terms => mightUnify terms
-    | NONE => false
+  contradictory (fn _ => mightUnify) mightUnify false arguments
 
-fun tryTrackedClose state assumptions arguments =
-  tryTrackedCloseWith (unify state) "tryTrackedClose" assumptions
-    arguments
+fun closingUnifier charge unifier (args as (_, left, right)) =
+  case clashCost (left, right) of
+      SOME units => (charge units; false)
+    | NONE => unifier args
 
-fun tryTrackedCloseMeasured cleanup checkpoint state assumptions
-      arguments =
-  tryTrackedCloseWith (unifyMeasuredWith cleanup checkpoint state)
-    "tryTrackedCloseMeasured" assumptions arguments
+fun tryTrackedClose state =
+  tryTrackedCloseWith (closingUnifier (fn _ => ()) (unify state))
+    "tryTrackedClose"
 
 fun foldPremVarsWith checkpoint addVars prems vars =
   let
@@ -1743,6 +1735,25 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                         if null vars then [] else batch budget
                 end
 
+              (* A stop predicate observes every poll. For a budget,
+                 charge_many stops at exactly the first refused unit. *)
+              fun close mark =
+                let
+                  val unify =
+                    unifyMeasuredWith cleanupException (at mark) state
+                  fun charge budget units =
+                    searchBudget.charge_many budget
+                      searchBudget.Candidate units
+                    handle exn => (cleanupException exn state mark; raise exn)
+                  val unifier =
+                    case checks of
+                        Poll _ => unify
+                      | Charge (budget, _) =>
+                          closingUnifier (charge budget) unify
+                in
+                  tryTrackedCloseWith unifier "tryTrackedCloseMeasured"
+                end
+
               val measuredWorkers =
                 {checkpointAt=checkpointRollback,
                  rollbackAt=fn mark =>
@@ -1765,8 +1776,7 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                  (* Keep the polls for the whole prefix before examining
                     assignment shapes. *)
                  chosenAt=fn mark => guessedAt (at mark) state mark,
-                 tryCloseAt=fn mark =>
-                   tryTrackedCloseMeasured cleanupException (at mark) state,
+                 tryCloseAt=close,
                  pruneAt=fn mark =>
                    pruneMeasured (at mark) state pruned,
                  equalSubstAt=fn mark =>

@@ -1145,6 +1145,36 @@ struct
       unifyAux (left, right) orelse (clearTo state mark; false)
     end
 
+  (* Unification compares operators first. Different rigid heads or
+     arities fail without reaching the arguments. Membership, however,
+     can unfold and expose a different head. *)
+  fun clashCost (left, right) =
+    let
+      fun head (f $ _) n = head f (n + 1)
+        | head f n = (f, n)
+      val (a, n) = head left 0
+      val (b, m) = head right 0
+    in
+      if rigid a andalso rigid b andalso
+         not (membership a orelse membership b) andalso
+         (n <> m orelse not (same_rigid_head (a, b)))
+      then
+        let
+          (* wkNormMeasured polls on entry, for membership and once
+             per spine node. The k+1 pairs thus cost n+m+6 down to
+             n+m+6-2k. Each descent polls once, and the final mismatch
+             uses aconvMeasured unless it compares two constants. *)
+          val k = Int.min (n, m)
+          val last =
+            case (a, b) of
+                (Const _, Const _) => if n = m then 0 else 1
+              | _ => 1
+        in
+          SOME ((k + 1) * (n + m + 6 - k) + k + last)
+        end
+      else NONE
+    end handle Overflow => NONE
+
   fun unifyMeasuredWith cleanup checkpoint state (vars, left, right) =
     let
       val State {ntrail, trail, ...} = state
