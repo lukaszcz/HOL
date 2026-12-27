@@ -19541,9 +19541,13 @@ local
             located_result "general CPC step"
               (SmtStepProve.prove prems (#term located)) located
         | NONE => unsupported_step step
+      fun fallback_target () =
+        if handler = HAciNorm andalso not (Option.isSome located_conclusion)
+        then case located_args of [target] => SOME target | _ => NONE
+        else stated_conclusion step
       fun recover fast_error =
-        if CPC_RareInstance.is_rule (#name rule) then
-          (general_step (stated_conclusion step)
+        if handler = HAciNorm orelse CPC_RareInstance.is_rule (#name rule) then
+          (general_step (fallback_target ())
           handle Feedback.HOL_ERR general_error =>
             raise ERR "replay_step"
               (Feedback.message_of fast_error ^
@@ -19977,13 +19981,12 @@ local
                replay_string datatype_admit state (#name rule)
                  prems conclusion args)
            | HArray => unsupported_step step
-           | HStepProve => unsupported_step step
+           | HStepProve => general_step (stated_conclusion step)
            (* Unreachable: scope is replayed above, before the cache
               (the [handler = HScope] branch). *)
            | HScope => unsupported_step step)) ()
               in
-                if handler = HStepProve then
-                  general_step (stated_conclusion step)
+                if handler = HStepProve then fast ()
                 else (check_conclusion (fast ())
                   handle Feedback.HOL_ERR fast_error => recover fast_error)
               end
