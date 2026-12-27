@@ -70,9 +70,10 @@ struct
      children to visit. [node] takes an application with rewritten parts
      and can visit subterms introduced by its own rewrite. Each result is
      finished at memo insertion, shared by all roots of the conversion. *)
-  fun new_shared_rewriter_using memo binder finish {whole, node} =
+  fun new_shared_rewriter_with_binders binder finish {whole, node} =
     let
-      fun visit tm = memo tm (fn () =>
+      val seen = new_pointer_table ()
+      fun visit tm = SmtPointerTable.memo seen tm (fn () =>
         let
           val rewritten = case whole visit tm of
               SOME result => result
@@ -105,10 +106,6 @@ struct
     in
       visit
     end
-
-  fun new_shared_rewriter_with_binders binder finish rules =
-    new_shared_rewriter_using (SmtPointerTable.memo (new_pointer_table ()))
-      binder finish rules
 
   fun shared_rewriter finish {whole, node} =
     let

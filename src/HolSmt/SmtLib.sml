@@ -10587,16 +10587,77 @@ end
     val insert = Conv.REWR_CONV (Rewrite.PURE_REWRITE_RULE
       [pred_setTheory.SPECIFICATION] pred_setTheory.INSERT_applied)
 
+    (* The standard destructor copies applications when it opens a binder.
+       Recover sharing by child ID, with checked transport on demand. *)
+    fun share_applications body =
+      let
+        val atoms =
+          ref (Redblackmap.mkDict (SmtReplayTermBridge.new_term_order ()))
+        val nodes = ref (Redblackmap.mkDict
+          (Lib.pair_compare (Int.compare, Int.compare)))
+        val next = ref 0
+        fun fresh tm =
+          let val id = !next in next := id + 1; (id, tm) end
+        fun intern table key make =
+          case Redblackmap.peek (!table, key) of
+            SOME found => found
+          | NONE =>
+              let val entry = fresh (make ())
+              in table := Redblackmap.insert (!table, key, entry); entry end
+        fun equality tm NONE = Thm.REFL tm
+          | equality _ (SOME derive) = derive ()
+        fun visit tm =
+          if Term.is_comb tm then
+            let
+              val (operator, argument) = Term.dest_comb tm
+              val ((f, fn_term), derive_fn) = visit operator
+              val ((x, arg_term), derive_arg) = visit argument
+              val entry as (_, representative) = intern nodes (f, x)
+                (fn () => if Portable.pointer_eq (operator, fn_term) andalso
+                            Portable.pointer_eq (argument, arg_term)
+                          then tm else Term.mk_comb (fn_term, arg_term))
+              fun transport () =
+                let val theorem = Thm.MK_COMB (equality operator derive_fn,
+                                              equality argument derive_arg)
+                in Thm.TRANS (anchor_preprocessing tm theorem)
+                     (Thm.REFL representative) end
+            in (entry, if Portable.pointer_eq (tm, representative)
+                       then NONE else SOME transport) end
+          else if Term.is_abs tm then (fresh tm, NONE)
+          else
+            let val entry as (_, representative) = intern atoms tm (fn () => tm)
+            in (entry, if Portable.pointer_eq (tm, representative) then NONE
+                       else SOME (fn () => Thm.ALPHA tm representative)) end
+        val ((_, representative), derive) = visit body
+        fun restore theorem =
+          case derive of
+            NONE => theorem
+          | SOME equality => Thm.TRANS (equality ()) theorem
+      in (representative, restore) end
+
+    fun reshare rewrite tm =
+      let val (shared, restore) = share_applications tm
+      in Option.map restore (rewrite shared) end
+
+    fun rewrite_set_binder visit tm =
+      if Thm.kernelid <> "stdknl" then rewrite_preprocessing_binder visit tm
+      else
+        let val (variable, body) = Term.dest_abs tm
+        in Option.map (Thm.ABS variable) (reshare visit body) end
+
+    fun has_shared_applications tm =
+      let
+        fun children t =
+          if Term.is_comb t then [Term.rator t, Term.rand t] else []
+      in SmtPointerTable.shared_enough 32 children
+        {hint = SmtResource.pointer_code, same = Portable.pointer_eq} [tm] end
+
+    fun rewrite_set_root rewrite tm =
+      if has_shared_applications tm then rewrite tm
+      else reshare rewrite tm
+
     fun set_rewriter pointwise =
       let
-        (* Opening a binder can copy shared subterms. Reuse a result on
-           alpha-equivalent copies, with checked transport to each input. *)
-        val cache = SmtPointerTable.memo_deepening
-          {hint = SmtReplayImport.pointer_code,
-           same = fn (left, right) => Term.aconv left right,
-           depth = 4, initial = 31, plateau = 4093}
-        fun memo tm compute =
-          Option.map (anchor_preprocessing tm) (cache tm compute)
         (* Revisit new queries introduced on an INSERT's tail and new
            pointwise applications introduced by functional equality. *)
         fun node visit tm =
@@ -10613,8 +10674,8 @@ end
           | SOME Insert => SOME (continue_normalization visit (insert tm))
           | NONE => NONE
       in
-        SmtReplayCanon.new_shared_rewriter_using memo
-          rewrite_preprocessing_binder (Lib.K Lib.I)
+        SmtReplayCanon.new_shared_rewriter_with_binders
+          rewrite_set_binder anchor_preprocessing
           {whole = fn _ => fn _ => NONE, node = node}
       end
   in
@@ -10625,7 +10686,7 @@ end
       let
         fun conv rewrite tm =
           if Library.exists_shared_subterm (Option.isSome o application) tm
-          then Option.getOpt (rewrite tm, Thm.REFL tm)
+          then Option.getOpt (rewrite_set_root rewrite tm, Thm.REFL tm)
           else Thm.REFL tm
         val assumptions = conv (set_rewriter false)
         val conclusion = if pointwise then conv (set_rewriter true)
