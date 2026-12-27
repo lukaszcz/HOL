@@ -4340,6 +4340,31 @@ val _ =
          closes (clasimpLib.FORCE_TAC rules) ([shorter], goal)
        end)
 
+val _ =
+  check
+    ("a set condition can have a witness even without existential rewrites",
+     fn () =>
+       let
+         val _ = new_constant ("ovr_rel", ``:(num -> bool) -> num -> bool``)
+         val def = new_definition
+           ("ovr_has_def", ``ovr_has s <=> ?y. ovr_rel s y``)
+         val rule = Tactical.prove
+           (``!P. (?y. ovr_rel P y) ==> ovr_has {x | P x}``,
+            Rewrite.REWRITE_TAC [GSPEC_ETA, def])
+         val fragments = simpLib.ssfrags_of (clasimpLib.clasimp_ss ())
+         fun named name =
+           valOf (List.find (fn f => simpLib.frag_name f = SOME name)
+                    fragments)
+         val ss = simpLib.mk_simpset
+           [pureSimps.PURE_ss, named "PREDICATE_MEMBERSHIP",
+            named "READ_STATEMENTS"]
+       in
+         valid_closes
+           (clasimpLib.CS_CLARSIMP_USING_TAC clasetLib.empty_cs ss
+              [clasetLib.Simp rule])
+           ([``ovr_rel s a``], ``ovr_has s``)
+       end)
+
 (* [depth] images of the set of the [x] with [body], each of the set of
    the [x] that [member] says are in the one before. *)
 fun nested_images member depth body =
@@ -8537,6 +8562,32 @@ val _ =
            ``premise_r (a:num)``),
           (``!b n. b /\ premise_q n <=> premise_also n b``,
            ``premise_also a (premise_p a)``)])
+
+val _ =
+  check
+    ("a retained assumption filter can prove the whole conjunction",
+     fn () =>
+       let
+         val fact = ``premise_r 0``
+         val result = Tactical.prove
+           (``premise_r 0 ==> premise_p 0 /\ premise_q 0``,
+            Rewrite.REWRITE_TAC [premise_r_def,premise_p_def,premise_q_def])
+         val whole = Drule.EQT_INTRO (Thm.MP result (Thm.ASSUME fact))
+         fun expand (item as (th,control)) =
+           if boolSyntax.tmem fact (hyp th) andalso
+              aconv (concl th) (boolSyntax.mk_eq (fact,boolSyntax.T)) then
+             [item, (whole,control)]
+           else [item]
+         val fragment = simpLib.SSFRAG
+           {name=NONE,convs=[],rewrs=[],ac=[],congs=[],dprocs=[],
+            filter=SOME expand}
+         val ss = simpLib.clear_rules
+           (simpLib.++ (pureSimps.pure_ss,fragment))
+       in
+         valid_closes
+           (clasimpLib.CS_CLARSIMP_USING_TAC clasetLib.empty_cs ss
+              [premises_rule]) ([fact], ``premise_c 0``)
+       end)
 
 val _ =
   check

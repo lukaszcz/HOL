@@ -6097,6 +6097,11 @@ local
     end
     handle HOL_ERR _ => true
 
+  (* [clear_rules] retains the rewrite maker as a configuration change,
+     without the fragments that supplied its filters. *)
+  fun visible_maker (simpLib.FRAGMENT _ :: _) = true
+    | visible_maker _ = false
+
   (* [rewrite_sources] includes the compiled views too. A filter may
      make further rewrites of a context theorem when it becomes an
      assumption. Leave unknown filters the whole condition. *)
@@ -6104,6 +6109,7 @@ local
     memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
       (fn ss =>
          let
+           val {history,limit,...} = simpLib.dest_simpset ss
            val parts = simpLib.ssfrags_of ss
            val fragments = List.mapPartial known_filter parts
            val {solvers, ...} = simpLib.traverseconfig_for_ss ss
@@ -6115,8 +6121,8 @@ local
              name = linarithLib.linarith_solver_name
          in
            {taken_whole =
+              not (visible_maker history) orelse Option.isSome limit orelse
               length fragments <> length parts orelse
-              Option.isSome (#limit (simpLib.dest_simpset ss)) orelse
               not (List.all is_linarith solvers) orelse
               List.exists is_conjunction_cong congruences orelse
               List.exists
@@ -6270,8 +6276,7 @@ local
            | known _ = true
        in
          null solvers andalso unbounded_rewrites stripped andalso
-         (case history of simpLib.FRAGMENT _ :: _ => true | _ => false)
-         andalso List.all known history
+         visible_maker history andalso List.all known history
        end)
 in
   fun rigid_conditions blocked pure stripped (subgoaler : Traverse.subgoaler)
@@ -6302,7 +6307,8 @@ in
       fn prover => fn term =>
         if is_comb term andalso is_const (rator term) andalso
            can Type.dom_rng (type_of (rand term)) andalso
-           not (is_walked term orelse is_arithmetic term) then
+           not (same_const (rator term) boolSyntax.existential orelse
+                is_walked term orelse is_arithmetic term) then
           case (if pure then SOME stripped else goal_simpset ()) of
               NONE => subgoaler prover term
             | SOME ss => inspect ss prover term
