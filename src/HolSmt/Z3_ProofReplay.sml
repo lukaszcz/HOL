@@ -8915,6 +8915,66 @@ local
     handle PURE_BOOLEAN_DECLINE => NONE
          | Feedback.HOL_ERR _ => NONE
 
+  (* Match the source application spine using checked definitions at its
+     endpoints. Canonical orientation may no longer match their defining
+     values. Leave unrelated binder bodies to the ordinary replay path. *)
+  fun source_definition_rewrite (state : state) target =
+    let
+      val (source, destination) = boolSyntax.dest_eq target
+      val equal = SmtReplayTermBridge.nodewise_equality
+      fun otherwise attempt fallback =
+        attempt () handle Feedback.HOL_ERR error =>
+          if SmtResource.is_limit error then raise Feedback.HOL_ERR error
+          else fallback ()
+      fun decline () = raise ERR "source_definition_rewrite"
+        "source endpoints do not match checked definitions"
+
+      fun definition variable value =
+        let
+          fun prove equation =
+            let
+              val theorem = Thm.ASSUME equation
+              val oriented =
+                if Term.term_eq variable (boolSyntax.lhs equation) then theorem
+                else Thm.SYM theorem
+              val (_, rhs) = boolSyntax.dest_eq (Thm.concl oriented)
+            in Thm.TRANS oriented (equal rhs value) end
+          fun choose [] = decline ()
+            | choose (equation :: rest) =
+                otherwise (fn () => prove equation) (fn () => choose rest)
+        in
+          case Redblackmap.peek (#definitions_by_lhs state, variable) of
+            SOME equations => choose (HOLset.listItems equations)
+          | NONE => decline ()
+        end
+
+      fun pair_code depth (left, right) =
+        0w97 * SmtReplayImport.pointer_code depth left +
+        SmtReplayImport.pointer_code depth right
+      fun same ((left, right), (saved_left, saved_right)) =
+        Portable.pointer_eq (left, saved_left) andalso
+        Portable.pointer_eq (right, saved_right)
+      val memo = SmtPointerTable.memo_deepening
+        {hint = pair_code, same = same, depth = 3, initial = 31,
+         plateau = 4093}
+
+      fun visit (pair as (left, right)) =
+        if Portable.pointer_eq (left, right) then equal left right
+        else memo pair (fn () =>
+          if Term.is_comb left andalso Term.is_comb right then
+            SmtReplayTermBridge.application_bridge left right
+              (visit (Term.rator left, Term.rator right))
+              (visit (Term.rand left, Term.rand right))
+          else if Term.is_var left andalso Term.is_var right then
+            otherwise (fn () => equal left right) (fn () =>
+              otherwise (fn () => definition left right)
+                (fn () => Thm.SYM (definition right left)))
+          else if Term.is_var left then definition left right
+          else if Term.is_var right then Thm.SYM (definition right left)
+          else if Term.is_abs left orelse Term.is_abs right then decline ()
+          else equal left right)
+    in visit (source, destination) end
+
   fun z3_rewrite_entry prove_closed refutation (state, target) =
   if SmtRegLanProve.is_equiv target then
     (state, SmtRegLanProve.rewrite target)
@@ -8948,15 +9008,27 @@ local
       (Feedback.HOL_MESG "Z3 rewrite: canonicalized";
        TextIO.flushOut TextIO.stdOut) else ()
     val canonical = boolSyntax.rhs (Thm.concl orientation)
-    val (state, theorem) =
-      z3_rewrite prove_closed refutation (state, canonical)
+    val from_source =
+      if Portable.pointer_eq (target, canonical) orelse
+         HOLset.isEmpty (#definition_hyps state) then NONE
+      else SmtResource.or_else
+        (fn () => SOME (profile "rewrite(entry)(source-definitions)"
+          (source_definition_rewrite state) target))
+        (fn () => NONE)
+    val result = case from_source of
+        SOME theorem => (state_cache_thm state theorem, theorem)
+      | NONE =>
+          let
+            val (state, theorem) =
+              z3_rewrite prove_closed refutation (state, canonical)
+          in
+            (state, Thm.EQ_MP (Thm.SYM orientation)
+              (SmtSkeletonProve.exact_conclusion canonical theorem))
+          end
     val _ = if trace then
       (Feedback.HOL_MESG "Z3 rewrite: proved";
        TextIO.flushOut TextIO.stdOut) else ()
-  in
-    (state, Thm.EQ_MP (Thm.SYM orientation)
-      (SmtSkeletonProve.exact_conclusion canonical theorem))
-  end)))
+  in result end)))
 
   (* |- ~(!x. P x y) <=> ~(P (sk y) y)
      |- (?x. P x y) <=> P (sk y) y *)
