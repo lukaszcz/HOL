@@ -1648,24 +1648,39 @@ struct
 
   val conditional_prove = conditional_cases prove
 
-  (* Leave the remainder and its divisor opaque. Once the bounds supply
-     their relationship, only Boolean cases and integer linear arithmetic
-     are needed, even if the input operands include products or casts. *)
-  fun remainder_bounds_prove target =
+  (* Collect remainders and conditional magnitudes in the conclusion.
+     The operands of Euclidean operations are opaque: their subterms
+     do not contribute additional bounds to the surrounding clause. *)
+  fun remainder_bounds target =
     let
-      val seen = ref Term.empty_tmset
+      val (_, conclusion) = boolSyntax.strip_imp_only target
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val magnitudes = ref Term.empty_tmset
       val operands = ref []
-      fun record tm =
-        case SmtReplayCanon.dest_raw_euclidean tm of
+      val mixed = ref false
+      fun remember divisor =
+        magnitudes := HOLset.add (!magnitudes, divisor)
+      fun visit term =
+        if not (SmtPointerTable.mark seen term) then ()
+        else case SmtReplayCanon.dest_raw_euclidean term of
           SOME (SmtReplayCanon.Remainder, dividend, divisor) =>
-            if HOLset.member (!seen, tm) then ()
-            else
-              (seen := HOLset.add (!seen, tm);
-               operands := (tm, dividend, divisor) :: !operands)
-        | _ => ()
-      val () = SmtResource.app_dag record target
-      val _ = not (List.null (!operands)) orelse
-        raise ERR "remainder_bounds_prove" "no Euclidean remainder"
+            operands := (term, dividend, divisor) :: !operands
+        | SOME (SmtReplayCanon.Quotient, _, _) => mixed := true
+        | NONE =>
+            if intSyntax.is_absval term then
+              remember (intSyntax.dest_absval term)
+            else if boolSyntax.is_cond term andalso
+                    Term.type_of term = intSyntax.int_ty then
+              let val (guard, yes, no) = boolSyntax.dest_cond term in
+                remember yes; remember no;
+                List.app visit [guard, yes, no]
+              end
+            else if Term.is_comb term then
+              (visit (Term.rator term); visit (Term.rand term))
+            else ()
+      val () = visit conclusion
+      val relevant = List.filter (fn (_, _, divisor) =>
+        HOLset.member (!magnitudes, divisor)) (!operands)
       fun bounds (_, dividend, divisor) =
         let
           val law = Drule.SPECL [dividend, divisor]
@@ -1673,9 +1688,6 @@ struct
           val (guard, _) = boolSyntax.dest_imp (Thm.concl law)
           val instance = Thm.CONJUNCT2 (Thm.MP law (Thm.ASSUME guard))
         in Thm.DISCH guard instance end
-      val facts = List.map bounds (!operands)
-      val opaque = List.concat (List.map (fn (tm, dividend, divisor) =>
-        [tm, dividend, divisor]) (!operands))
       fun linear tm =
         let
           val bridge = Conv.QCONV (Rewrite.PURE_REWRITE_CONV
@@ -1685,8 +1697,17 @@ struct
             handle Feedback.HOL_ERR _ =>
               conditional_cases linear_decision residue
         in Thm.EQ_MP (Thm.SYM bridge) theorem end
-      val proof = Library.prove_abstracting_atoms linear opaque
-        (boolSyntax.list_mk_imp (List.map Thm.concl facts, target))
-    in Drule.LIST_MP facts proof end
+      fun prove () =
+        let
+          val facts = List.map bounds relevant
+          val opaque = List.concat (List.map (fn (tm, dividend, divisor) =>
+            [tm, dividend, divisor]) relevant)
+          val proof = Library.prove_abstracting_atoms linear opaque
+            (boolSyntax.list_mk_imp (List.map Thm.concl facts, target))
+        in Drule.LIST_MP facts proof end
+    in
+      if List.null relevant then NONE
+      else SOME {mixed = !mixed, prove = prove}
+    end
 
 end

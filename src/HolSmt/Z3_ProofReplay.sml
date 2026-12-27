@@ -9093,18 +9093,22 @@ local
           arith_bv_fallback normalized
             (profile "th_lemma[arith](4)(bv)" SmtWordProve.prove) holerr
       fun generic_normalized () =
-        if SmtResource.exists_dag (Term.same_const SmtReplayCanon.emod_tm)
-              normalized then
-          let
-            val prove = profile "th_lemma[arith](remainder-bounds)"
-              SmtArithProve.remainder_bounds_prove
-            fun bounds SmtResource.Budgeted =
-                  SmtResource.try_resource_step_time "Arithmetic"
-                    "z3-remainder-bounds" prove normalized
-              | bounds SmtResource.Unbudgeted = SOME (prove normalized)
-          in SmtResource.budget_ladder bounds
-               [fn _ => SOME (ordinary_arithmetic ())] end
-        else ordinary_arithmetic ()
+        if not (SmtResource.exists_dag (Term.same_const SmtReplayCanon.emod_tm)
+              normalized) then ordinary_arithmetic ()
+        else case SmtArithProve.remainder_bounds normalized of
+          NONE => ordinary_arithmetic ()
+        | SOME {mixed, prove} =>
+            let
+              val prove = profile "th_lemma[arith](remainder-bounds)" prove
+              fun bounds SmtResource.Budgeted =
+                    SmtResource.try_resource_step_time "Arithmetic"
+                      "z3-remainder-bounds" prove ()
+                | bounds SmtResource.Unbudgeted = SOME (prove ())
+              fun ordinary _ = SOME (ordinary_arithmetic ())
+            in
+              if mixed then SmtResource.budget_ladder ordinary [bounds]
+              else SmtResource.budget_ladder bounds [ordinary]
+            end
       fun denied_closed_threshold antecedent =
         let
           val inequality = boolSyntax.dest_neg antecedent
