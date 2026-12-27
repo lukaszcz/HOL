@@ -610,11 +610,24 @@ struct
 
   (* Keep replay evaluation isolated from clients that extend the global
      compset. The conversions installed here all return kernel proofs. *)
-  val ground_compute =
+  val ground_compset = smtfloatLib.add_smtfloat_to_compset
+    (computeLib.copy (computeLib.the_compset ()))
+  val ground_compute = computeLib.CBV_CONV ground_compset
+
+  val constant_order = Lib.pair_compare (String.compare, String.compare)
+  val partial_rules =
     let
-      val compset = smtfloatLib.add_smtfloat_to_compset
-        (computeLib.copy (computeLib.the_compset ()))
-    in computeLib.CBV_CONV compset end
+      fun add ((key, transforms), rules) =
+        let val equations = List.concat (List.mapPartial
+              (fn clauses.RRules equations => SOME equations | _ => NONE)
+              transforms)
+        in if null equations then rules
+           else Redblackmap.insert (rules, key, equations)
+        end
+    in
+      List.foldl add (Redblackmap.mkDict constant_order)
+        (computeLib.listItems ground_compset)
+    end
 
   fun new_value_reduction compute =
     let
@@ -635,8 +648,8 @@ struct
              constructor head andalso List.all value args
          | _ => false))
       val let_rule = Conv.REWR_CONV boolTheory.LET_THM
-      fun evaluate tm =
-        SOME (Conv.CHANGED_CONV compute tm)
+      fun evaluate evaluator tm =
+        SOME (Conv.CHANGED_CONV evaluator tm)
         handle Conv.UNCHANGED => NONE
              | Feedback.HOL_ERR error =>
                  if SmtResource.is_limit error then
@@ -657,12 +670,64 @@ struct
               val _ = dispatching := pending
             in SOME (Exn.release next) end
         end
-      fun dispatch visit tm head arguments =
+      fun restore visit tm substitutions theorem =
+        let
+          val parameters = List.mapPartial (fn {redex, residue} =>
+            if SmtReplayCanon.small_expression residue then NONE
+            else SOME redex) substitutions
+          (* Keep a large captured operand outside a returned abstraction,
+             including when a constructor carries the function to its next
+             application. The delayed application is beta-equivalent. *)
+          fun defer _ abstraction =
+            let val captured = List.filter
+                  (fn parameter => Term.free_in parameter abstraction)
+                  parameters
+            in
+              if null captured then NONE
+              else
+                let
+                  val function = List.foldr Term.mk_abs abstraction captured
+                  val application = Term.list_mk_comb (function, captured)
+                in SOME (Thm.SYM (Drule.LIST_BETA_CONV application)) end
+            end
+          val protected =
+            if null parameters then theorem
+            else
+              let val protect = SmtReplayCanon.new_shared_rewriter_with_binders
+                    defer SmtReplayTermBridge.exact_left
+                    {whole = Lib.K (Lib.K NONE), node = Lib.K (Lib.K NONE)}
+              in SmtReplayCanon.continue_reduction protect theorem end
+        in resume visit tm (Thm.INST substitutions protected) end
+
+      fun no_growth original result =
+        let val size = SmtResource.dag_nodes_up_to
+              (SmtResource.scaled SmtResource.max_bitblast_term_nodes) original
+        in SmtResource.dag_nodes_up_to size result <= size end
+      val partial = ref (Redblackmap.mkDict constant_order)
+      fun outer_evaluator head =
+        let
+          val {Name, Thy, ...} = Term.dest_thy_const head
+          val key = (Name, Thy)
+        in
+          case Redblackmap.peek (!partial, key) of
+            SOME evaluator => evaluator
+          | NONE =>
+              let
+                (* Partial dispatch uses this head's equations. The
+                   shared visitor handles other operations it exposes. *)
+                val evaluator = Option.map
+                  (computeLib.WEAK_CBV_CONV o computeLib.new_compset)
+                  (Redblackmap.peek (partial_rules, key))
+                val _ = partial :=
+                  Redblackmap.insert (!partial, key, evaluator)
+              in evaluator end
+        end
+      fun dispatch evaluator visit tm head arguments =
         let
           val opaque = SmtReplayCanon.new_pointer_table ()
           val substitutions = ref []
-          (* Keep function bodies and other residual operands out of CBV.
-             A constructor can still dispatch on its outer tag. *)
+          (* The outer operation can inspect a constructor tag or discard
+             a field without evaluating the field's residual expression. *)
           fun compact argument =
             if value argument then argument
             else SmtPointerTable.memo opaque argument (fn () =>
@@ -673,58 +738,77 @@ struct
                 variable
               end)
           fun prepare argument =
-            let val (operator, children) = boolSyntax.strip_comb argument in
-              if not (null children) andalso constructor operator then
-                Term.list_mk_comb (operator, List.map compact children)
-              else compact argument
-            end
+            if value argument then argument
+            else
+              let val (operator, children) = boolSyntax.strip_comb argument in
+                if not (null children) andalso constructor operator then
+                  Term.list_mk_comb (operator, List.map compact children)
+                else compact argument
+              end
           val input = Term.list_mk_comb (head, List.map prepare arguments)
-        in
-          case evaluate input of
-            NONE => NONE
-          | SOME theorem =>
-              resume visit tm (Thm.INST (!substitutions) theorem)
-        end
-      val functions = SmtReplayCanon.new_pointer_table ()
-      fun function_argument term = SmtPointerTable.memo functions term (fn () =>
-        Term.is_abs term orelse Lib.can Type.dom_rng (Term.type_of term) orelse
-        (case boolSyntax.strip_comb term of
-           (head, children as _ :: _) =>
-             constructor head andalso List.exists function_argument children
-         | _ => false))
+          fun applies_operand term =
+            Term.is_comb term andalso Term.is_var (#1 (strip_comb term))
+          fun finish theorem =
+            let val result = SmtReplayCanon.right_side theorem
+            in
+              (* A callback may produce a larger intermediate expression.
+                 Leave other stalled expansions in their original form. *)
+              if value result orelse no_growth input result orelse
+                 SmtResource.exists_dag applies_operand result then
+                (case restore visit tm (!substitutions) theorem of
+                   NONE => NONE
+                 | SOME proof =>
+                     let val rhs = SmtReplayCanon.right_side proof
+                     in if value rhs orelse no_growth tm rhs then SOME proof
+                        else NONE
+                     end)
+              else NONE
+            end
+        in Option.join (Option.map finish (evaluate evaluator input)) end
+
       fun under_arguments 0 conv = conv
         | under_arguments count conv =
             Conv.RATOR_CONV (under_arguments (count - 1) conv)
-      fun node visit tm =
+      fun binder_step term =
         let
-          val (head, arguments) = boolSyntax.strip_comb tm
+          val (head, arguments) = strip_comb term
           val arity = List.length arguments
-          fun contract consumed conv =
-            SOME (SmtReplayCanon.continue_reduction visit
-              (under_arguments (arity - consumed) conv tm))
         in
-          (* The rewriter has admitted the binder and reduced its argument.
-             Revisit the contractum with the same cache, including when
-             the substituted value or the unused branch is shared. *)
           if Term.is_abs head andalso arity >= 1 then
-            contract 1 Thm.BETA_CONV
-          else if arity >= 2 andalso
-                  head_name head = SOME ("bool", "LET") then
-            contract 2 let_rule
+            SOME (under_arguments (arity - 1) Thm.BETA_CONV term)
+          else if arity >= 2 andalso head_name head = SOME ("bool", "LET")
+          then SOME (under_arguments (arity - 2) let_rule term)
+          else NONE
+        end
+      fun contract visit tm head arguments =
+        let
+          (* Each eager beta step copies its body. Keep the actual operands
+             out of that body until the applied prefix has been consumed. *)
+          fun parameter operand =
+            {redex = Term.genvar (Term.type_of operand), residue = operand}
+          val substitutions = List.map parameter arguments
+          val input = Term.list_mk_comb (head, List.map #redex substitutions)
+          fun prefix theorem =
+            case binder_step (SmtReplayCanon.right_side theorem) of
+              NONE => theorem
+            | SOME step => prefix (Thm.TRANS theorem step)
+          val contracted = SmtReplayCanon.continue_reduction visit
+            (prefix (Thm.REFL input))
+        in restore visit tm substitutions contracted end
+      fun node visit tm =
+        let val (head, arguments) = strip_comb tm in
+          if active tm then NONE
+          else if Term.is_abs head orelse
+                  (head_name head = SOME ("bool", "LET") andalso
+                   List.length arguments >= 2) then
+            contract visit tm head arguments
           else if value tm then NONE
           else if Term.is_const head andalso List.all value arguments then
-            evaluate tm
-          else if Term.is_const head andalso
-                  List.exists function_argument arguments andalso
-                  not (active tm) then
-            if SmtReplayCanon.small_expression tm andalso
-               List.all (fn argument =>
-                 value argument orelse Term.is_abs argument) arguments
-               andalso not (open_real tm) then
-              (case evaluate tm of
-                 NONE => dispatch visit tm head arguments
-               | SOME theorem => resume visit tm theorem)
-            else dispatch visit tm head arguments
+            evaluate compute tm
+          else if Term.is_const head andalso not (constructor head) then
+            (case outer_evaluator head of
+               NONE => NONE
+             | SOME evaluator => dispatch evaluator visit tm head arguments)
           else NONE
         end
       val visit = SmtReplayCanon.new_shared_ground_rewriter
