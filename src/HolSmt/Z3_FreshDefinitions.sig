@@ -32,6 +32,7 @@ sig
     flexible : Term.term HOLset.set, linked : Term.term HOLset.set} ->
     Term.term -> {hints : unit -> Term.term list,
                   candidates : Term.term list seq.seq}
+  val is_packed_sign_definition : Term.term -> bool
   val numbered : Term.term -> bool
 
   type owner = {id : int, word : Term.term, width : IntInf.int}

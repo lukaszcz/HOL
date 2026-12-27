@@ -392,6 +392,16 @@ struct
 
   type packed_choice = {source : Term.term option, definition : Term.term}
 
+  fun is_packed_sign_definition definition =
+    case Lib.total boolSyntax.dest_eq definition of
+      SOME (left, right) =>
+        Term.is_var left andalso Term.is_comb right andalso
+        let val head = Term.rator right in
+          named_constant "smtfp_min_zero_sign" head orelse
+          named_constant "smtfp_max_zero_sign" head
+        end
+    | NONE => false
+
   (* Prefer distinct new owners before permitting checked aliases.
      Sign choices do not participate in the input ownership constraint. *)
   fun packed_candidates {declared, flexible, linked} target =

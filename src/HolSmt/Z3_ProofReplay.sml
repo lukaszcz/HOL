@@ -6235,16 +6235,28 @@ local
       val (packs, choices) = List.partition
         (Option.isSome o SmtFpProve.dest_packed_definition) definitions
       val state = if List.null packs then state else state_define state packs
-      val state = if List.null choices then state
-                  else define_bits (state, choices, [])
-    in (state, choices) end
+    in
+      if List.null choices then state else define_bits (state, choices, [])
+    end
+
+  fun active_packed_signs (state : state) target =
+    let
+      fun collect (word, signs) =
+        case Redblackmap.peek (#definitions_by_lhs state, word) of
+          SOME definitions =>
+            (case HOLset.listItems definitions of
+               [definition] =>
+                 if Fresh.is_packed_sign_definition definition
+                 then Thm.ASSUME definition :: signs else signs
+             | _ => signs)
+        | NONE => signs
+    in HOLset.foldl collect [] (SmtReplayImport.free_variables_dag target) end
 
   fun prove_in_packed_context (state : state) choices target =
     let
       val convert =
         if List.null choices then Thm.REFL target
-        else Library.checked_definition_rewrite_conv
-          (List.map Thm.ASSUME choices) target
+        else Library.checked_definition_rewrite_conv choices target
       val proof = SmtFpProve.fp_prove_with_packed_witnesses
         (SmtWordGraph.prove_in (#word_context state))
         (packed_facts state) (boolSyntax.rhs (Thm.concl convert))
@@ -6269,12 +6281,13 @@ local
         let
           val context = HOLset.addList (known, definitions)
           val key = (target, HOLset.listItems context)
-          val (provisional, choices) = establish_packs trial definitions
+          val provisional = establish_packs trial definitions
           val theorem =
             case Redblackmap.peek (!cache, key) of
               SOME result => result
             | NONE =>
                 let
+                  val choices = active_packed_signs provisional target
                   val result = prove_in_packed_context provisional choices
                     target
                   val () = cache := Redblackmap.insert (!cache, key, result)
@@ -6290,7 +6303,7 @@ local
                 val next =
                   if List.length used = List.length definitions then
                     provisional
-                  else #1 (establish_packs trial used)
+                  else establish_packs trial used
               in
                 SOME ((next, HOLset.addList (known, used)), theorem)
               end
@@ -6330,7 +6343,7 @@ local
           val used = HOLset.intersection (definitions, Thm.hypset theorem)
           val committed =
             if HOLset.numItems used = HOLset.numItems definitions then trial
-            else #1 (establish_packs state (HOLset.listItems used))
+            else establish_packs state (HOLset.listItems used)
           fun cache (proof, state) =
             if available_hypotheses state proof
             then state_cache_thm state proof
@@ -6363,7 +6376,12 @@ local
             end
     in
       case seq.cases options of
-        NONE => NONE
+        NONE =>
+          let val choices = active_packed_signs state target in
+            if List.null choices then NONE
+            else Option.map (fn thm => (state, thm))
+              (prove_in_packed_context state choices target)
+          end
       | SOME (first, rest) =>
           case seq.cases rest of
             NONE => Option.map (fn ((state, _), thm) => (state, thm))
