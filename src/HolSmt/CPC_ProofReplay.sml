@@ -10394,6 +10394,8 @@ local
           (Thm.EQ_MP (Thm.SYM normalized) proof) end
         handle HolSatLib.SAT_cex _ =>
           raise ERR "trust" "FP word circuit is not valid"
+             | HolSatLib.SAT_satisfiable _ =>
+          raise ERR "trust" "FP word abstraction is satisfiable"
       fun replay_fp_atom_bridge_uncached () =
             let
               val bridge_started = Time.now ()
@@ -21152,14 +21154,23 @@ in
          before the shared arithmetic circuits are lowered.  Every bridge
          is still checked before a witness assignment can be selected. *)
       datatype bridge_result = BridgeProved of Thm.thm | BridgeRejected
-      val bridges = Listsort.sort
+      fun order_bridges goals = Listsort.sort
         (fn ((_, _, left, _), (_, _, right, _)) =>
           Int.compare (Portable.HOLSusp.force left,
                        Portable.HOLSusp.force right))
         (List.map (fn (hypothesis, fields, atom) => (hypothesis,
            HOLset.addList (Term.empty_varset, List.map #1 fields),
            Portable.HOLSusp.delay (fn () => cost atom),
-           ref (Redblackmap.mkDict (Lib.list_compare Int.compare)))) atoms)
+           ref (Redblackmap.mkDict (Lib.list_compare Int.compare)))) goals)
+      val atom_bridges = order_bridges atoms
+      val word_bridges = order_bridges (List.mapPartial (fn (hypothesis,fields) =>
+        case Lib.total boolSyntax.dest_eq hypothesis of
+          SOME (left,_) =>
+            if not (List.null fields) andalso
+               wordsSyntax.is_word_type (Term.type_of left) then
+              SOME (hypothesis,fields,hypothesis)
+            else NONE
+        | NONE => NONE) obligations)
       val witness_index = SmtResource.new_bounded_term_index_with_types
         {admit_binder=fn _ => false, intern_type=NONE} Array.maxLen
       val trace_full = cpc_trace_full ()
@@ -21168,7 +21179,7 @@ in
           (Feedback.HOL_MESG ("CPC private FP " ^ message ());
            TextIO.flushOut TextIO.stdOut)
         else ()
-      fun valid bindings = with_fp_assignment_memos (fn bindings =>
+      fun valid bridges bindings = with_fp_assignment_memos (fn bindings =>
         let
           val substitutions = cpc_fp_private_substitutions bindings
           fun check (hypothesis, fields, cost, cache) =
@@ -21245,7 +21256,7 @@ in
              | HolSatLib.SAT_satisfiable _ =>
           (trace_private (fn () => "bridge counterexample"); NONE)) bindings
       val candidate_index = ref 0
-      fun check candidate =
+      fun check bridges candidate =
         (candidate_index := !candidate_index + 1;
          trace_private (fn () => "candidate " ^
            Int.toString (!candidate_index));
@@ -21255,7 +21266,7 @@ in
              Library.term_to_string (#marker binding) ^ " -> " ^
              Library.term_to_string (#source binding))) candidate
          else ();
-         valid candidate)
+         valid bridges candidate)
 
       (* A well-formedness obligation for one unpacked value mentions one
          marker of each kind. Try these components together. A marker can
@@ -21268,7 +21279,7 @@ in
       fun supports (_, [], _) = NONE
         | supports (_, fields, atom) =
             SOME (List.map #1 fields, fp_bridge_sources atom)
-      fun candidates () =
+      fun candidates bridges =
         let
           val tuples = List.mapPartial tuple obligations
           val covered = List.map #1 (List.concat tuples)
@@ -21287,7 +21298,7 @@ in
                 List.filter (fn y => List.exists (Term.aconv y) xs) ys
             in case sets of [] => sources
               | first :: rest => List.foldl intersect first rest end
-          fun search [] chosen = check chosen
+          fun search [] chosen = check bridges chosen
             | search ((fields, choices) :: remaining) chosen =
               let
                 fun attempt [] = NONE
@@ -21315,18 +21326,29 @@ in
           val grouped = if complete then
               search (List.map (fn t => (t, available t)) tuples) []
             else NONE
-        in case grouped of SOME result => result
+        in case grouped of SOME result => SOME result
+          | NONE => search (List.concat (List.map separate kinds)) []
+        end
+      fun witnesses () =
+        let
+          (* Prefer a witness that already checks its word obligations.
+             If this attempt declines, retain the original contextual
+             closure, which may discharge more than the circuit prover. *)
+          val complete =
+            if List.null word_bridges then NONE
+            else candidates (word_bridges @ atom_bridges)
+        in
+          case complete of SOME result => result
           | NONE =>
-            case search (List.concat (List.map separate kinds)) [] of
-              SOME result => result
-            | NONE => raise ERR "instantiate_cpc_fp_unbound_markers"
-                "no checked assignment discharges private FP bridges"
+              (case candidates atom_bridges of SOME result => result
+               | NONE => raise ERR "instantiate_cpc_fp_unbound_markers"
+                   "no checked assignment discharges private FP bridges")
         end
     in
       if List.null all_markers then theorem
       else
         let
-          val (substitutions,proofs) = candidates ()
+          val (substitutions,proofs) = witnesses ()
           val _ = trace_private (fn () => "cutting checked bridge hypotheses")
           val result = instantiate_cpc_fp_bridge_instances substitutions
             proofs theorem

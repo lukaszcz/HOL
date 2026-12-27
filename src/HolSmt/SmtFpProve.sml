@@ -850,32 +850,19 @@ struct
      whole-term simplifier over a large fpa2bv clause repeatedly traverses
      the same encoded Boolean circuit, even though the circuit contains no
      floating-point producer to rewrite. *)
-  fun symbolic_arithmetic_dag_conv rewrites root =
+  fun symbolic_arithmetic_dag_conv rewrite =
     let
-      val memo = ref (Redblackmap.mkDict Term.compare :
-        (Term.term, Thm.thm) Redblackmap.dict)
-      val arithmetic = fn term =>
-        is_addsub_app term orelse is_mul_app term
-      fun convert term =
-        case Redblackmap.peek (!memo, term) of
-          SOME theorem => theorem
-        | NONE =>
-            let
-              val theorem =
-                if arithmetic term then
-                  (simpLib.SIMP_CONV (bossLib.srw_ss()) rewrites term
-                   handle Conv.UNCHANGED => Thm.REFL term)
-                else if Term.is_comb term then
-                  Thm.MK_COMB
-                    (convert (Term.rator term),
-                     convert (Term.rand term))
-                else if Term.is_abs term then
-                  let val (variable, body) = Term.dest_abs term
-                  in Thm.ABS variable (convert body) end
-                else Thm.REFL term
-              val _ = memo := Redblackmap.insert (!memo, term, theorem)
-            in theorem end
-    in convert root end
+      fun whole term =
+        if is_addsub_app term orelse is_mul_app term then
+          let val theorem = rewrite term
+          in SOME (if SmtReplayCanon.equality_operands_alpha_equal
+                (Thm.concl theorem) then NONE else SOME theorem) end
+          handle Conv.UNCHANGED => SOME NONE
+        else NONE
+    in
+      SmtReplayCanon.new_shared_rewriter SmtSkeletonProve.anchor_left
+        {whole=whole,node=fn _ => NONE}
+    end
 
   fun symbolic_arithmetic_uncapped_with word_prover t =
   let
@@ -899,12 +886,19 @@ struct
     val () = if width < SmtResource.max_fp_arithmetic_circuit_width then ()
       else
       SmtResource.raise_limit case_id "packed width is 32 or more"
+    val rewrite = simpLib.SIMP_CONV (bossLib.srw_ss ()) rewrites
     val normalized =
-      if SmtResource.dag_nodes_up_to 257 t > 256 then
-        symbolic_arithmetic_dag_conv rewrites t
+      if SmtResource.term_nodes_up_to 257 t > 256 then
+        symbolic_arithmetic_dag_conv rewrite t
       else
-        (simpLib.SIMP_CONV (bossLib.srw_ss()) rewrites t
-         handle Conv.UNCHANGED => Thm.REFL t)
+        (let val theorem = rewrite t
+         in if SmtReplayCanon.equality_operands_alpha_equal
+              (Thm.concl theorem) then NONE else SOME theorem end
+         handle Conv.UNCHANGED => NONE)
+    val normalized =
+      case normalized of SOME theorem => theorem
+      | NONE => raise ERR "symbolic_arithmetic_prove"
+          "floating-point arithmetic rewrites did not change the goal"
     val residue = boolSyntax.rhs (Thm.concl normalized)
     val _ = trace_stage (fn () =>
       ("normalized nodes=" ^ Int.toString
