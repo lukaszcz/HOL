@@ -457,11 +457,6 @@ local
   val holsmt_app = Seq.holsmt_app
   val is_z3_string = Seq.is_string
 
-  fun z3_result_type ty =
-    case Lib.total Type.dom_rng ty of
-      SOME (_, range) => z3_result_type range
-    | NONE => ty
-
   fun z3_natural tm =
     numSyntax.mk_numeral (Arbint.toNat (intSyntax.int_of_term tm))
 
@@ -565,48 +560,61 @@ local
           "at most one self index and two arguments expected"
     end
 
-  fun z3_string_witness_specs version =
+  fun sequence_witness_entries remember =
     let
-      val common =
-        ["seq.prefix.c", "seq.prefix.d", "seq.prefix.x",
-         "seq.prefix.y", "seq.prefix.z",
-         "str.<.c", "str.<.d", "str.<.x", "str.<.y", "str.<.z"]
-      val names =
-        case version of
-          "4.11.2" => common
-        | "4.12.4" => common @ ["seq.p.suffix"]
-        | "4.13.0" => common @ ["seq.p.suffix"]
-        | "4.14.1" => common @ ["seq.p.suffix"]
-        | "4.15.3" => common @ ["seq.p.suffix"]
-        | _ => raise ERR "z3_string_witness_specs"
-            ("no pinned string-proof inventory for Z3 " ^ version)
-      fun result_ty name =
-        if String.isSuffix ".c" name orelse String.isSuffix ".d" name then
-          z3_char_ty
-        else z3_string_ty
-      fun witness name =
+      val components =
+        [("c", LeftHead), ("d", RightHead), ("x", CommonPrefix),
+         ("y", LeftRest), ("z", RightRest)]
+      fun family prefix = List.map (fn (suffix, kind) =>
+        (prefix ^ suffix, kind)) components
+      fun entry (name, kind) =
         let
-          val ty = boolSyntax.list_mk_fun
-            ([z3_string_ty, z3_string_ty], result_ty name)
-        in
-          (name, Term.mk_var (name, ty))
-        end
+          val marker = Susp.delay (fn () => Term.genvar Type.alpha)
+          val typed = ref (Redblackmap.mkDict Type.compare)
+          fun character () = kind = LeftHead orelse kind = RightHead
+          fun parse _ indices args =
+            case (indices, args) of
+              ([], []) => Susp.force marker
+            | ([index], [x, y]) =>
+                let
+                  val ty = Term.type_of x
+                  val _ =
+                    if Term.aconv index (Susp.force marker) andalso
+                       Type.compare (ty, Term.type_of y) = EQUAL then ()
+                    else SmtLib_Theories.decline name
+                      "expected the self index and equal operand sorts"
+                  val result =
+                    if ty = z3_string_ty then
+                      if character () then z3_char_ty else ty
+                    else if listSyntax.is_list_type ty then
+                      if character () then listSyntax.dest_list_type ty else ty
+                    else SmtLib_Theories.decline name
+                      "expected String or Seq operands"
+                  val witness =
+                    case Redblackmap.peek (!typed, ty) of
+                      SOME variable => variable
+                    | NONE =>
+                        let
+                          val variable = Term.genvar
+                            (boolSyntax.list_mk_fun ([ty, ty], result))
+                          val _ = typed :=
+                            Redblackmap.insert (!typed, ty, variable)
+                          val _ = remember (variable, kind)
+                          val _ =
+                            if ty = z3_string_ty andalso character () then
+                              let val seen = z3_char_result_terms () in
+                                seen := variable :: !seen
+                              end
+                            else ()
+                        in variable end
+                in Term.list_mk_comb (witness, [x, y]) end
+            | _ => SmtLib_Theories.decline name
+                "expected one self index and two arguments"
+        in (name, parse) end
     in
-      List.map witness names
+      List.map entry (("seq.p.suffix", PrefixSuffix) ::
+        family "seq.prefix." @ family "str.<.")
     end
-
-  fun z3_string_witness_entry (name, witness) =
-    (name, fn _ => fn indices => fn args =>
-      case (indices, args) of
-        ([], []) => witness
-      | ([index], [x, y]) =>
-          if Term.aconv index witness then
-            Term.list_mk_comb (witness, [x, y])
-          else
-            SmtLib_Theories.decline ("<z3_string_dict." ^ name ^ ">")
-              "unexpected self index"
-      | _ => SmtLib_Theories.decline ("<z3_string_dict." ^ name ^ ">")
-          "one self index and two arguments expected")
 
   fun z3_bits2char bits =
     let
@@ -678,9 +686,8 @@ local
     ("Seq Char", SmtLib_Theories.K_zero_one (fn _ => z3_string_seq_ty))
   ]
 
-  fun z3_string_tmdict version =
+  fun z3_string_tmdict remember_witness =
     let
-      val string_witnesses = z3_string_witness_specs version
       val entries = [
         ("_", SmtLib_Theories.zero_zero (fn token =>
           case SmtLib_Parser.proof_string_token token of
@@ -824,7 +831,7 @@ local
       ]
     in
       Library.dict_from_list
-        (entries @ List.map z3_string_witness_entry string_witnesses)
+        (entries @ sequence_witness_entries remember_witness)
     end
 
   fun proof_rule_builtin (rule : proof_rule) =
@@ -1760,11 +1767,8 @@ local
     (* Select the tested dialect for version-specific proof symbols. *)
     val z3_version = resolve_version version
     val _ = z3_char_result_terms () := []
-    val string_witnesses = z3_string_witness_specs z3_version
-    val _ = z3_char_result_terms () :=
-      List.mapPartial (fn (_, witness) =>
-        if Type.compare (z3_result_type (Term.type_of witness), z3_char_ty) =
-           EQUAL then SOME witness else NONE) string_witnesses
+    val witnesses = ref []
+    fun remember_witness pair = witnesses := pair :: !witnesses
     val tydict = Library.union_dict tydict z3_string_tydict
     (* Z3 writes generated sort names (such as [t0]) in the legacy
        term-shaped Seq annotations.  Give each declared proof sort a local
@@ -1783,7 +1787,7 @@ local
        term at an ordinary term position. *)
     val tmdict = Library.union_dict sort_markers tmdict
     val tmdict = Library.union_dict tmdict
-      (z3_string_tmdict z3_version)
+      (z3_string_tmdict remember_witness)
     (* union of user-declared names and Z3's inference rule names *)
     val tmdict = Library.union_dict tmdict z3_builtin_dict
     (* Z3 4.11.2 reads seq.foldli but prints this historical name. *)
@@ -1805,12 +1809,7 @@ local
         Feedback.HOL_MESG "HolSmtLib: parsing Z3 proof"
       else ()
     val get_token = SmtLib_Parser.make_proof_stream_tokenizer instream
-    val initial_proof = update_proof_vars
-      (empty_proof_with_dialect version z3_version)
-      (List.foldl
-        (fn ((_, witness), vars) => HOLset.add (vars, witness))
-        Term.empty_tmset string_witnesses)
-    val graph = ref initial_proof
+    val graph = ref (empty_proof_with_dialect version z3_version)
     val scoped = ref (Redblackmap.mkDict Term.compare)
     val decode = proofterm_decoder (fn variable =>
       Option.map Susp.force (Redblackmap.peek (!scoped, variable)))
@@ -1827,7 +1826,7 @@ local
     val session = {graph = graph, decode = decode, parse_term = parse_term}
     val _ = parse_proof session get_token (tydict, tmdict)
     val _ = finish ()
-    val proof = !graph
+    val proof = update_sequence_witnesses (!graph) (List.rev (!witnesses))
     val _ = if Library.trace () > 0 then
         (WARNING "parse_stream" ("ignoring token '" ^ get_token () ^
           "' (and perhaps others) after proof")

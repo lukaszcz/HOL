@@ -2943,6 +2943,9 @@ val _ = block (fn () =>
    proves z3 ([], ``smtstr_replace_all s t t = s``);
    proves cvc ([], ``smtstr_replace_all s t t = s``)))
 
+val _ = block (fn () =>
+  proves z3 ([], ``(s:string) <<= t ==> STRLEN s <= STRLEN t``))
+
 val _ = new_constant ("eq_num_f", ``:num -> num``)
 val _ = new_constant ("eq_num_g", ``:num -> num``)
 val _ = new_constant ("eq_int_f", ``:int -> num``)

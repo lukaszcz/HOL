@@ -112,10 +112,6 @@ Definition aut_accept_def:
     smt_in_re (aut_state s k) r
 End
 
-(* seq.prefix.c/d/x/y/z are proof-local witnesses, not theory constants.
-   TASK_17 must introduce them through the existing z3name!k
-   definition-recording machinery. *)
-
 (* Evaluation equations consumed by the character and regex replay rungs. *)
 
 Theorem seq_nth_i_unit:
@@ -1323,3 +1319,309 @@ Proof
   simp [seq_tail_def, smtstringTheory.smtstr_len_def,
         smtstringTheory.smtstr_rep_def]
 QED
+(* Prefix witnesses and the two tails after the first unequal elements. *)
+Definition seq_witness_suffix_def:
+  seq_witness_suffix (s : 'a list) t = DROP (LENGTH s) t
+End
+
+Definition seq_witness_head_def:
+  seq_witness_head left (s : 'a list) t =
+    HD (DROP (LENGTH (lcp2 s t)) (if left then s else t))
+End
+
+Definition seq_witness_rest_def:
+  seq_witness_rest left (s : 'a list) t =
+    DROP (SUC (LENGTH (lcp2 s t))) (if left then s else t)
+End
+
+Theorem seq_witness_suffix_split:
+  (s : 'a list) <<= t ==> (t = s ++ seq_witness_suffix s t)
+Proof
+  rw [rich_listTheory.IS_PREFIX_APPEND] >>
+  simp [seq_witness_suffix_def, rich_listTheory.DROP_LENGTH_APPEND]
+QED
+
+Theorem seq_witness_suffix_length:
+  LENGTH (seq_witness_suffix (s : 'a list) t) = LENGTH t - LENGTH s
+Proof
+  simp [seq_witness_suffix_def, listTheory.LENGTH_DROP]
+QED
+
+Theorem seq_witness_peel[local]:
+  !p (x:'a list). p <<= x /\ LENGTH p < LENGTH x ==>
+    (x = p ++ HD (DROP (LENGTH p) x) :: DROP (SUC (LENGTH p)) x)
+Proof
+  rpt strip_tac >>
+  `x = p ++ DROP (LENGTH p) x` by
+    (drule seq_witness_suffix_split >> simp [seq_witness_suffix_def]) >>
+  pop_assum (fn th => CONV_TAC (LAND_CONV (K th))) >>
+  simp [listTheory.HD_DROP, GSYM rich_listTheory.DROP_CONS_EL]
+QED
+
+Theorem seq_witness_decompose:
+  !s t left.
+    LENGTH (lcp2 s t) < LENGTH (if left then s else t) ==>
+    ((if left then s else t) =
+       lcp2 s t ++
+       (seq_witness_head left s t :: seq_witness_rest left s t))
+Proof
+  rpt gen_tac >> Cases_on `left` >>
+  PURE_REWRITE_TAC [seq_witness_head_def, seq_witness_rest_def,
+                    boolTheory.COND_CLAUSES] >>
+  metis_tac [seq_witness_peel, rich_listTheory.lcp2_prefix]
+QED
+
+Theorem seq_witness_mismatch:
+  LENGTH (lcp2 s t) < LENGTH s /\ LENGTH (lcp2 s t) < LENGTH t ==>
+  seq_witness_head T s t <> seq_witness_head F s t
+Proof
+  strip_tac >> strip_tac >>
+  `lcp2 s t ++ [seq_witness_head T s t] <<= s /\
+   lcp2 s t ++ [seq_witness_head T s t] <<= t` by
+    metis_tac [seq_witness_decompose, rich_listTheory.IS_PREFIX_APPEND,
+               listTheory.APPEND, listTheory.APPEND_ASSOC] >>
+  `LENGTH (lcp2 s t ++ [seq_witness_head T s t]) <= LENGTH (lcp2 s t)` by
+    metis_tac [rich_listTheory.lcp2_maximal,
+               rich_listTheory.IS_PREFIX_LENGTH] >>
+  fs []
+QED
+
+Theorem seq_witness_mismatch_lengths:
+  ~(s <<= t) /\ LENGTH s <= LENGTH t ==>
+  LENGTH (lcp2 s t) < LENGTH s /\ LENGTH (lcp2 s t) < LENGTH t
+Proof
+  strip_tac >>
+  `lcp2 s t <<= s /\ lcp2 s t <<= t` by simp [rich_listTheory.lcp2_prefix] >>
+  `LENGTH (lcp2 s t) <= LENGTH s` by
+    metis_tac [rich_listTheory.IS_PREFIX_LENGTH] >>
+  `LENGTH (lcp2 s t) <> LENGTH s` by
+    metis_tac [rich_listTheory.IS_PREFIX_LENGTH_ANTI] >>
+  decide_tac
+QED
+
+Definition smtstr_witness_suffix_def:
+  smtstr_witness_suffix s t =
+    SmtStr (seq_witness_suffix (smtstr_rep s) (smtstr_rep t))
+End
+
+Definition smtstr_witness_prefix_def:
+  smtstr_witness_prefix s t = SmtStr (lcp2 (smtstr_rep s) (smtstr_rep t))
+End
+
+Definition smtstr_witness_head_def:
+  smtstr_witness_head left s t : 18 word =
+    if LENGTH (lcp2 (smtstr_rep s) (smtstr_rep t)) <
+       LENGTH (smtstr_rep (if left then s else t))
+    then n2w (seq_witness_head left (smtstr_rep s) (smtstr_rep t))
+    else 0w
+End
+
+Definition smtstr_witness_rest_def:
+  smtstr_witness_rest left s t =
+    SmtStr (seq_witness_rest left (smtstr_rep s) (smtstr_rep t))
+End
+
+Theorem smtstr_witness_suffix_rep:
+  smtstr_rep (smtstr_witness_suffix s t) =
+    seq_witness_suffix (smtstr_rep s) (smtstr_rep t)
+Proof
+  simp [smtstr_witness_suffix_def, seq_witness_suffix_def,
+        smtstringTheory.smtstr_rep_def, rich_listTheory.EVERY_DROP]
+QED
+
+Theorem smtstr_witness_suffix_split:
+  smtstr_prefixof s t ==>
+  (t = smtstr_concat s (smtstr_witness_suffix s t))
+Proof
+  strip_tac >>
+  irule (iffLR smtstringTheory.smtstr_rep_11) >>
+  PURE_REWRITE_TAC
+    [smtstringTheory.smtstr_rep_concat, smtstr_witness_suffix_rep] >>
+  fs [smtstringTheory.smtstr_prefixof_def] >>
+  metis_tac [seq_witness_suffix_split]
+QED
+
+Theorem smtstr_witness_suffix_length:
+  smtstr_len s <= smtstr_len t ==>
+  (smtstr_len t = smtstr_len s + smtstr_len (smtstr_witness_suffix s t))
+Proof
+  strip_tac >>
+  `LENGTH (smtstr_rep s) <= LENGTH (smtstr_rep t)` by
+    fs [smtstringTheory.smtstr_len_def] >>
+  simp [smtstringTheory.smtstr_len_def, smtstr_witness_suffix_rep,
+        seq_witness_suffix_length, GSYM integerTheory.INT_SUB] >>
+  intLib.ARITH_TAC
+QED
+
+Theorem smtstr_witness_suffix_length_prefix:
+  smtstr_prefixof s t ==>
+  (smtstr_len t = smtstr_len s + smtstr_len (smtstr_witness_suffix s t))
+Proof
+  metis_tac [smtstr_witness_suffix_split,
+             smtstringTheory.smtstr_len_concat]
+QED
+
+Theorem smtstr_witness_prefix_rep:
+  smtstr_rep (smtstr_witness_prefix s t) =
+    lcp2 (smtstr_rep s) (smtstr_rep t)
+Proof
+  `lcp2 (smtstr_rep s) (smtstr_rep t) <<= smtstr_rep s` by
+    metis_tac [rich_listTheory.lcp2_prefix] >>
+  fs [rich_listTheory.IS_PREFIX_APPEND] >>
+  `EVERY (\c. c <= 196607) (smtstr_rep s)` by simp [] >>
+  qpat_x_assum `smtstr_rep s = _` (fn th =>
+    qpat_x_assum `EVERY _ (smtstr_rep s)`
+      (mp_tac o PURE_ONCE_REWRITE_RULE [th])) >>
+  simp [listTheory.EVERY_APPEND, smtstr_witness_prefix_def,
+        smtstringTheory.smtstr_rep_def]
+QED
+
+Theorem smtstr_witness_rest_rep:
+  smtstr_rep (smtstr_witness_rest left s t) =
+    seq_witness_rest left (smtstr_rep s) (smtstr_rep t)
+Proof
+  Cases_on `left` >>
+  simp [smtstr_witness_rest_def, seq_witness_rest_def,
+        smtstringTheory.smtstr_rep_def, rich_listTheory.EVERY_DROP]
+QED
+
+Theorem smtstr_witness_head_bound[local]:
+  LENGTH (lcp2 (smtstr_rep s) (smtstr_rep t)) <
+      LENGTH (smtstr_rep (if left then s else t)) ==>
+  seq_witness_head left (smtstr_rep s) (smtstr_rep t) <= 196607
+Proof
+  strip_tac >>
+  `(if left then smtstr_rep s else smtstr_rep t) =
+    smtstr_rep (if left then s else t)` by (Cases_on `left` >> simp []) >>
+  `EL (LENGTH (lcp2 (smtstr_rep s) (smtstr_rep t)))
+      (smtstr_rep (if left then s else t)) <= 196607` by
+    (qspec_then `LENGTH (lcp2 (smtstr_rep s) (smtstr_rep t))` mp_tac
+      (PURE_REWRITE_RULE [listTheory.EVERY_EL]
+        (Q.INST [`s` |-> `if left then s else t`]
+          smtstringTheory.smtstr_rep_bound)) >> simp []) >>
+  fs [seq_witness_head_def, listTheory.HD_DROP]
+QED
+
+Theorem smtstr_witness_head_decode:
+  smtstr_len (smtstr_witness_prefix s t) <
+      smtstr_len (if left then s else t) ==>
+  (w2n (smtstr_witness_head left s t) =
+     seq_witness_head left (smtstr_rep s) (smtstr_rep t))
+Proof
+  simp [smtstringTheory.smtstr_len_def, smtstr_witness_prefix_rep] >>
+  strip_tac >>
+  drule smtstr_witness_head_bound >> strip_tac >>
+  asm_simp_tac (srw_ss()) [smtstr_witness_head_def, wordsTheory.w2n_n2w,
+                          wordsTheory.dimword_def, arithmeticTheory.LESS_MOD]
+  >> decide_tac
+QED
+
+Theorem smtstr_witness_decompose:
+  smtstr_len (smtstr_witness_prefix s t) <
+      smtstr_len (if left then s else t) ==>
+  ((if left then s else t) =
+    smtstr_concat (smtstr_witness_prefix s t)
+      (smtstr_concat (seq_unit (w2n (smtstr_witness_head left s t)))
+                     (smtstr_witness_rest left s t)))
+Proof
+  strip_tac >>
+  drule smtstr_witness_head_decode >> strip_tac >>
+  `LENGTH (lcp2 (smtstr_rep s) (smtstr_rep t)) <
+     LENGTH (smtstr_rep (if left then s else t))` by
+    fs [smtstringTheory.smtstr_len_def, smtstr_witness_prefix_rep] >>
+  `seq_witness_head left (smtstr_rep s) (smtstr_rep t) <= 196607` by
+    metis_tac [smtstr_witness_head_bound] >>
+  `(if left then smtstr_rep s else smtstr_rep t) =
+     smtstr_rep (if left then s else t)` by (Cases_on `left` >> simp []) >>
+  `smtstr_rep (if left then s else t) =
+     lcp2 (smtstr_rep s) (smtstr_rep t) ++
+     (seq_witness_head left (smtstr_rep s) (smtstr_rep t) ::
+      seq_witness_rest left (smtstr_rep s) (smtstr_rep t))` by
+    metis_tac [seq_witness_decompose] >>
+  irule (iffLR smtstringTheory.smtstr_rep_11) >>
+  PURE_REWRITE_TAC [smtstringTheory.smtstr_rep_concat,
+                    smtstr_witness_prefix_rep, smtstr_witness_rest_rep,
+                    seq_unit_def] >>
+  simp [smtstringTheory.smtstr_rep_def]
+QED
+
+Theorem seq_witness_suffix_characteristic:
+  !s t. (t = s ++ seq_witness_suffix s t) <=> s <<= t
+Proof
+  metis_tac [seq_witness_suffix_split, rich_listTheory.IS_PREFIX_APPEND]
+QED
+
+Theorem smtstr_witness_suffix_characteristic:
+  !s t. (t = smtstr_concat s (smtstr_witness_suffix s t)) <=>
+    smtstr_prefixof s t
+Proof
+  metis_tac [smtstr_witness_suffix_split,
+             smtstringTheory.smtstr_prefixof_decompose]
+QED
+
+Theorem smtstr_witness_suffix_length_characteristic:
+  !s t. (smtstr_len t = smtstr_len s + smtstr_len (smtstr_witness_suffix s t))
+    <=> smtstr_len s <= smtstr_len t
+Proof
+  rpt gen_tac >> eq_tac
+  >- (`0 <= smtstr_len (smtstr_witness_suffix s t)` by
+        simp [smtstringTheory.smtstr_len_nonnegative] >> intLib.ARITH_TAC)
+  >> simp [smtstr_witness_suffix_length]
+QED
+
+Theorem smtstr_witness_prefix_mismatch_lengths:
+  ~smtstr_prefixof s t /\ smtstr_len s <= smtstr_len t ==>
+  smtstr_len (smtstr_witness_prefix s t) < smtstr_len s /\
+  smtstr_len (smtstr_witness_prefix s t) < smtstr_len t
+Proof
+  simp [smtstringTheory.smtstr_prefixof_def, smtstringTheory.smtstr_len_def,
+        smtstr_witness_prefix_rep, seq_witness_mismatch_lengths]
+QED
+
+Theorem smtstr_witness_mismatch:
+  smtstr_len (smtstr_witness_prefix s t) < smtstr_len s /\
+  smtstr_len (smtstr_witness_prefix s t) < smtstr_len t ==>
+  smtstr_witness_head T s t <> smtstr_witness_head F s t
+Proof
+  strip_tac >>
+  `seq_witness_head T (smtstr_rep s) (smtstr_rep t) <>
+     seq_witness_head F (smtstr_rep s) (smtstr_rep t)` by
+    (irule seq_witness_mismatch >>
+     fs [smtstringTheory.smtstr_len_def, smtstr_witness_prefix_rep]) >>
+  `w2n (smtstr_witness_head T s t) =
+     seq_witness_head T (smtstr_rep s) (smtstr_rep t)` by
+    (mp_tac (Q.INST [`left` |-> `T`] smtstr_witness_head_decode) >> simp []) >>
+  `w2n (smtstr_witness_head F s t) =
+     seq_witness_head F (smtstr_rep s) (smtstr_rep t)` by
+    (mp_tac (Q.INST [`left` |-> `F`] smtstr_witness_head_decode) >> simp []) >>
+  metis_tac []
+QED
+
+Theorem smtstr_witness_char_bound:
+  w2n (smtstr_witness_head left s t) <= 196607
+Proof
+  Cases_on `smtstr_len (smtstr_witness_prefix s t) <
+            smtstr_len (if left then s else t)`
+  >- (drule smtstr_witness_head_decode >>
+      simp [] >> strip_tac >> irule smtstr_witness_head_bound >>
+      fs [smtstringTheory.smtstr_len_def, smtstr_witness_prefix_rep])
+  >> fs [smtstringTheory.smtstr_len_def, smtstr_witness_prefix_rep,
+         smtstr_witness_head_def]
+QED
+
+(* A split can rewrite the stated equation directly under its guard. *)
+fun witness_head_tail_characteristic theorem =
+  let
+    fun side value =
+      let
+        val instance = SIMP_RULE bool_ss []
+          (Q.INST [`left` |-> value] (SPEC_ALL theorem))
+        val condition = #1 (boolSyntax.dest_imp (concl instance))
+      in DISCH condition (EQT_INTRO (UNDISCH instance)) end
+  in CONJ (side `T`) (side `F`) end
+
+Theorem seq_witness_head_tail_characteristic =
+  witness_head_tail_characteristic seq_witness_decompose
+
+Theorem smtstr_witness_head_tail_characteristic =
+  witness_head_tail_characteristic smtstr_witness_decompose

@@ -10527,6 +10527,55 @@ local
       (state_cache_thm state thm, thm)
     end)
 
+  val witness_rules = SmtSharedSimp.rules (simpLib.++
+    (boolSimps.bool_ss, simpLib.rewrites
+      [smtstringz3Theory.seq_eq_def,
+       smtstringz3Theory.seq_witness_suffix_characteristic,
+       smtstringz3Theory.seq_witness_suffix_length,
+       smtstringz3Theory.smtstr_witness_suffix_characteristic,
+       smtstringz3Theory.smtstr_witness_suffix_length_characteristic,
+       smtstringz3Theory.seq_witness_head_tail_characteristic,
+       smtstringz3Theory.smtstr_witness_head_tail_characteristic,
+       smtstringz3Theory.smtstr_witness_prefix_mismatch_lengths,
+       smtstringz3Theory.smtstr_witness_mismatch,
+       smtstringz3Theory.smtstr_witness_char_bound]))
+
+  (* Use the definitions of the typed sequence witnesses in the step.
+     Any definition used in its proof is discharged at finalization. *)
+  fun z3_seq_witnesses candidates (state : state, premises, goal) =
+    let
+      fun decline () = raise ERR "z3_seq_witnesses" "no sequence witness occurs"
+      val variables = replay_free_variables goal
+      val definitions = List.filter (fn equation =>
+        HOLset.member (variables, boolSyntax.lhs equation)) candidates
+      val () = if null definitions then decline () else ()
+      val (unfold, term) =
+        checked_definition_normalization (#var_set state) definitions goal
+      fun prove facts =
+        let
+          val implication =
+            boolSyntax.list_mk_imp (List.map Thm.concl facts, term)
+          val rewrite = Option.getOpt
+            (SmtSharedSimp.normal_form witness_rules [] implication,
+             Thm.REFL implication)
+          val reduced = boolSyntax.rhs (Thm.concl rewrite)
+          val theorem =
+            if Term.aconv reduced boolSyntax.T then boolTheory.TRUTH
+            else SmtSeqEquations.cancel_prove reduced
+        in Drule.LIST_MP facts (Thm.EQ_MP (Thm.SYM rewrite) theorem) end
+      fun contextual () =
+        let
+          val assertions = HOLset.union (#asserted_hyps state,
+                                        #allowed_asserted_hyps state)
+          val facts = List.concat (List.map
+            (SmtSeqEquations.conjunctive_facts o Thm.ASSUME)
+            (HOLset.listItems assertions))
+        in prove facts end
+      val theorem = SmtResource.or_else (fn () => prove []) contextual
+    in
+      (state, Drule.LIST_MP premises (Thm.EQ_MP (Thm.SYM unfold) theorem))
+    end
+
   (* Z3's `seq` tag covers both Phase-4 Strings and polymorphic sequences.
      The latter are native HOL lists, while String remains on its dedicated
      carrier.  Keep the existing string wrapper intact for the former and
@@ -10563,21 +10612,28 @@ local
          smtstringz3Theory.smtstr_to_code_length_one_upper_clause,
          smtstringz3Theory.char_seq_unit_inv,
          smtstringz3Theory.seq_head_tail_word18_z3_index]
+      fun ordinary () =
+        if SmtSeqProve.has_seq_type target then z3_th_lemma_native_seq args
+        else
+          case (SmtResource.or_else
+            (fn () => SOME (profile "th_lemma_seq(word-equations)"
+               SmtSeqEquations.cancel_prove target))
+            (fn () => SmtResource.or_else
+               (fn () =>
+                  SOME (SmtStringProve.replay_parametric_seq_prove target))
+               (fn () => NONE))) of
+            SOME theorem => (state, Drule.LIST_MP thms theorem)
+          | NONE => string_route ()
     in
       case direct of
         SOME result => result
-      | NONE => if SmtSeqProve.has_seq_type target then
-        z3_th_lemma_native_seq args
-      else
-        case (SmtResource.or_else
-          (fn () => SOME (profile "th_lemma_seq(word-equations)"
-             SmtSeqEquations.cancel_prove target))
-          (fn () => SmtResource.or_else
-             (fn () =>
-                SOME (SmtStringProve.replay_parametric_seq_prove target))
-             (fn () => NONE))) of
-          SOME theorem => (state, Drule.LIST_MP thms theorem)
-        | NONE => string_route ()
+      | NONE =>
+          case Z3_FreshDefinitions.sequence_definitions (#fresh_data state) of
+            [] => ordinary ()
+          | definitions =>
+              SmtResource.or_else
+                (fn () => z3_seq_witnesses definitions (state, thms, target))
+                ordinary
     end
 
   fun z3_th_lemma_char metadata =
@@ -11856,6 +11912,7 @@ in
     let
       val data = Z3_FreshDefinitions.prepare proof
       val (named, equations) = Z3_FreshDefinitions.named data
+      val equations = equations @ Z3_FreshDefinitions.sequence_definitions data
       val state = new_replay_state_using services allowed definitions proof
         data named
     in
