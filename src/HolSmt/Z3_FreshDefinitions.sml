@@ -426,112 +426,109 @@ struct
         end
     | NONE => false
 
-  fun packed_directions {declared, flexible} eligible target =
+  (* Index the available FP inputs by width on each side of the equation. *)
+  fun packed_directions {declared, flexible} eligible inspect target =
     let
       val (left, right) = boolSyntax.dest_eq target
-      val order = SmtSkeletonProve.new_semantic_order ()
       fun free term = Susp.delay (fn () =>
         HOLset.listItems (SmtReplayImport.free_variables_dag term))
       val left_free = free left
       val right_free = free right
-      fun choices (fp, fp_free, circuit, circuit_free) =
-        let
-          val words = List.filter (fn variable =>
-            is_word variable andalso HOLset.member (flexible, variable)
-            andalso eligible variable)
-            (Susp.force circuit_free)
-          val words = by_occurrence order words [circuit]
-          val signs = ref (HOLset.empty order)
-          fun collect term =
-            if Term.is_comb term andalso Term.is_comb (Term.rator term)
-              andalso Term.is_const (Term.rator (Term.rator term)) then
-              let
-                val head = Term.rator (Term.rator term)
-                val name =
-                  if named_constant "smtfp_min" head then
-                    SOME "smtfp_min_zero_sign"
-                  else if named_constant "smtfp_max" head then
-                    SOME "smtfp_max_zero_sign"
-                  else NONE
-              in
-                case (name, float_dimensions term) of
-                  (SOME name, SOME dimensions) =>
-                    let
-                      val index = boolSyntax.mk_itself
-                        (pairSyntax.mk_prod dimensions)
-                      val ty = Type.mk_type ("fun",
-                        [Term.type_of index, wordsSyntax.mk_int_word_type 1])
-                      val const = Term.mk_thy_const
-                        {Thy="smtfloat", Name=name, Ty=ty}
-                    in
-                      signs := HOLset.add (!signs, Term.mk_comb (const, index))
-                    end
-                | _ => ()
-              end
-            else ()
-          fun add_input (variable, index) =
-            if HOLset.member (declared, variable) then index
-            else
-              case float_width variable of
-                NONE => index
-              | SOME width => Redblackmap.insert (index, width,
-                  variable :: Option.getOpt
-                    (Redblackmap.peek (index, width), []))
-        in
-          if List.null words then []
-          else
-            let
-              val inputs = List.foldr add_input
-                (Redblackmap.mkDict Arbnum.compare) (Susp.force fp_free)
-              val () = if List.exists (fn word =>
-                Term.type_of word = wordsSyntax.mk_int_word_type 1) words
-                then SmtResource.app_dag collect fp else ()
-              fun options word =
-                let val width = wordsSyntax.size_of word in
-                  if width = Arbnum.one then
-                    List.map (fn sign => {source=NONE,
-                      definition=boolSyntax.mk_eq (word, sign)})
-                      (HOLset.listItems (!signs))
-                  else
-                    List.map (fn fp => {source=SOME fp,
-                      definition=SmtFpProve.packed_definition fp word})
-                      (Option.getOpt (Redblackmap.peek (inputs, width), []))
-                end
-              fun eligible_choices word =
-                case options word of [] => NONE
-                | choices => SOME (word, choices)
-            in List.mapPartial eligible_choices words end
-        end
+      fun add_input (variable, index) =
+        if HOLset.member (declared, variable) then index
+        else
+          case float_width variable of
+            NONE => index
+          | SOME width => Redblackmap.insert (index, width,
+              variable :: Option.getOpt (Redblackmap.peek (index, width), []))
+      fun direction (fp, fp_free, circuit, circuit_free) =
+        case List.filter (fn variable =>
+               is_word variable andalso HOLset.member (flexible, variable)
+               andalso eligible variable)
+               (Susp.force circuit_free) of
+          [] => []
+        | words =>
+            inspect fp circuit words (List.foldr add_input
+              (Redblackmap.mkDict Arbnum.compare) (Susp.force fp_free))
         handle Feedback.HOL_ERR _ => []
     in
-      (Susp.delay (fn () => choices (left, left_free, right, right_free)),
-       Susp.delay (fn () => choices (right, right_free, left, left_free)))
+      (Susp.delay (fn () => direction (left, left_free, right, right_free)),
+       Susp.delay (fn () => direction (right, right_free, left, left_free)))
     end
 
-  (* Projected carriers need only a compatible FP source to be eligible
-     for a checked bit proof. Provisional equations are kept per word. *)
-  fun packed_hints context (target, projected) =
+  val sign_word_type = wordsSyntax.mk_int_word_type 1
+
+  (* A projected carrier can own bits if the opposite side has an input
+     of its width. No pack definition is needed to check those bits. *)
+  fun packed_carriers context (target, projected) =
     let
-      fun eligible word = HOLset.member (projected, word) orelse
-        Term.type_of word = wordsSyntax.mk_int_word_type 1
-      val (forward, backward) = packed_directions context eligible target
-      val choices = Susp.force forward @ Susp.force backward
-      fun carrier (word, ({source=SOME _, ...} : packed_choice) :: _) =
-            SOME word
-        | carrier _ = NONE
-      fun definition (_, [{definition, ...} : packed_choice]) = SOME definition
-        | definition _ = NONE
-    in
-      {carriers=List.mapPartial carrier choices,
-       definitions=List.mapPartial definition choices}
-    end
+      fun eligible word = Term.type_of word <> sign_word_type andalso
+        HOLset.member (projected, word)
+      fun carriers _ _ words inputs =
+        List.filter (fn word => Option.isSome
+          (Redblackmap.peek (inputs, wordsSyntax.size_of word))) words
+      val (forward, backward) = packed_directions context eligible carriers
+        target
+    in Susp.force forward @ Susp.force backward end
+
+  fun packed_choices fp circuit words inputs =
+    let
+      val order = SmtSkeletonProve.new_semantic_order ()
+      val words = by_occurrence order words [circuit]
+      val signs = ref (HOLset.empty order)
+      fun collect term =
+        if Term.is_comb term andalso Term.is_comb (Term.rator term)
+          andalso Term.is_const (Term.rator (Term.rator term)) then
+          let
+            val head = Term.rator (Term.rator term)
+            val name =
+              if named_constant "smtfp_min" head then
+                SOME "smtfp_min_zero_sign"
+              else if named_constant "smtfp_max" head then
+                SOME "smtfp_max_zero_sign"
+              else NONE
+          in
+            case (name, float_dimensions term) of
+              (SOME name, SOME dimensions) =>
+                let
+                  val index = boolSyntax.mk_itself
+                    (pairSyntax.mk_prod dimensions)
+                  val ty = Type.mk_type ("fun",
+                    [Term.type_of index, sign_word_type])
+                  val const = Term.mk_thy_const
+                    {Thy="smtfloat", Name=name, Ty=ty}
+                in
+                  signs := HOLset.add (!signs, Term.mk_comb (const, index))
+                end
+            | _ => ()
+          end
+        else ()
+      val () = if List.exists (fn word =>
+          Term.type_of word = sign_word_type) words
+        then SmtResource.app_dag collect fp else ()
+      fun options word =
+        let val width = wordsSyntax.size_of word in
+          if width = Arbnum.one then
+            List.map (fn sign => {source=NONE,
+              definition=boolSyntax.mk_eq (word, sign)})
+              (HOLset.listItems (!signs))
+          else
+            List.map (fn fp => {source=SOME fp,
+              definition=SmtFpProve.packed_definition fp word})
+              (Option.getOpt (Redblackmap.peek (inputs, width), []))
+        end
+      fun eligible_choices word =
+        case options word of [] => NONE
+        | choices => SOME (word, choices)
+    in List.mapPartial eligible_choices words end
 
   (* Prefer distinct new owners before permitting checked aliases.
      Sign choices do not participate in the input ownership constraint. *)
   fun packed_candidates {declared, flexible, linked} target =
     let
       val (forward, backward) = packed_directions
-        {declared=declared, flexible=flexible} (Lib.K true) target
+        {declared=declared, flexible=flexible} (Lib.K true) packed_choices
+        target
       fun search allow_alias used shared have [] =
             if have andalso (not allow_alias orelse shared)
             then seq.result [] else seq.empty

@@ -5896,20 +5896,19 @@ local
 
   (* Provisional evidence lets a word participate in bit allocation.
      The bit theorem still has to hold for that word in its own right. *)
-  fun packed_hints (state : state) words =
+  fun packed_carriers (state : state) words =
     let
       val flexible = #flexible_vars state
       val evidence = Fresh.related_packs (#fresh_data state) flexible words
-    in List.map (Fresh.packed_hints
-      {declared= #var_set state, flexible=flexible}) evidence end
+    in List.concat (List.map (Fresh.packed_carriers
+      {declared= #var_set state, flexible=flexible}) evidence) end
 
   (* A candidate must cover and prove every required rewrite. The indexed
      prefix check looks only at claims that gained a name in this block. *)
   fun choose_bits (state : state) data =
     let
       val (targets, bridges, pending) = fresh_bit_targets state data
-      val hinted =
-        List.concat (List.map #carriers (packed_hints state pending))
+      val hinted = packed_carriers state pending
       val packed = HOLset.addList (Term.empty_tmset,
         Redblackmap.listKeys (#packed_words state) @ hinted)
       val {claims, candidates, owners} = Fresh.proposals
