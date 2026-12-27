@@ -5492,13 +5492,28 @@ local
               raise ERR "bv_poly_norm" "word-constructor schema is not valid"
                  | HolSatLib.SAT_satisfiable _ =>
               raise ERR "bv_poly_norm" "word-constructor schema is not valid"
-          fun prove_template () =
+          fun graph_template () =
             SmtWordGraph.prove_with_node_conversion
               word_gate_conversion template
             handle Feedback.HOL_ERR _ => simplify ()
                  | Conv.UNCHANGED => simplify ()
                  | HolSatLib.SAT_cex _ => simplify ()
                  | HolSatLib.SAT_satisfiable _ => simplify ()
+          fun prove_template () =
+            if Library.no_fastpath () then graph_template ()
+            else
+              (* Constructor-only rewrites often leave a small Boolean
+                 equality after checked word normalization. *)
+              (let
+                val normalized = SmtWordGraph.normalize_with_node_conversion
+                  word_gate_conversion template
+                val residue = boolSyntax.rhs (Thm.concl normalized)
+                val proof = SmtSkeletonProve.propositional_prove residue
+              in Thm.EQ_MP (Thm.SYM normalized) proof end
+               handle Feedback.HOL_ERR _ => graph_template ()
+                    | Conv.UNCHANGED => graph_template ()
+                    | HolSatLib.SAT_cex _ => graph_template ()
+                    | HolSatLib.SAT_satisfiable _ => graph_template ())
           val template_theorem = case laws of
               NONE => prove_template ()
             | SOME (_,cache) => SmtSkeletonProve.cached_sat_proof

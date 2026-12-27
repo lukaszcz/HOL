@@ -600,12 +600,12 @@ struct
       value_rule Conv.REWR_CONV smtfloatTheory.smtfp_mul_neg_neg ::
       List.map (value_rule idempotent) idempotence_laws
 
-    (* Evaluate bottom-up, feeding the evaluator compact values. An opaque
-       result is not handed back to it as part of a larger expression. *)
     val translation_rewrites = List.map (value_rule Conv.REWR_CONV)
       [smtfloatWordMulTheory.smtfp_mul_nan_left,
        smtfloatWordMulTheory.smtfp_mul_nan_right] @ unconditional
 
+    (* Evaluate bottom-up, feeding the evaluator compact values. An opaque
+       result is not handed back to it as part of a larger expression. *)
     fun new_factor_evaluation () =
       let
         val values = SmtReplayCanon.new_pointer_table ()
@@ -855,22 +855,25 @@ struct
     val value_prove = value_prove_using unconditional
     val translation_value_prove = value_prove_using translation_rewrites
 
-    (* Test concrete assignments to the inputs of a mixed equality.
-       Recorded packed definitions determine their word assignments. *)
-    fun refutes_mixed_word_rewrite decompositions target =
+    (* Check that a concrete assignment makes the rewrite false while
+       satisfying every packed definition available to the FP methods. *)
+    fun refutes_word_rewrite decompositions target =
       let
         val (left,right) = boolSyntax.dest_eq target
         val _ = Term.type_of left = Type.bool orelse raise Conv.UNCHANGED
-        val (fp,word) =
-          case (has_fp_theory_term left,has_fp_theory_term right) of
-            (true,false) => (left,right)
-          | (false,true) => (right,left)
-          | _ => raise Conv.UNCHANGED
+        val left_fp = has_fp_theory_term left
+        val right_fp = has_fp_theory_term right
+        val pure_word = not left_fp andalso not right_fp
+        val _ = left_fp <> right_fp orelse
+          (pure_word andalso SmtWordProve.has_word_atom target) orelse
+          raise Conv.UNCHANGED
         fun test () =
           let
-            val fp_variables = SmtReplayImport.free_variables_dag fp
-            val word_variables = SmtReplayImport.free_variables_dag word
-            val free = HOLset.union (fp_variables,word_variables)
+            val _ = SmtResource.check_nodes "concrete-word-rewrite"
+              SmtResource.dag_nodes_up_to SmtResource.max_bv_replay_term_nodes
+              target
+            val left_variables = SmtReplayImport.free_variables_dag left
+            val right_variables = SmtReplayImport.free_variables_dag right
             val word_types = Susp.delay SmtWordGraph.new_type_admission
             fun literal alternate variable =
               let val ty = Term.type_of variable in
@@ -885,29 +888,41 @@ struct
                     if alternate then wordsSyntax.mk_word_T dim
                     else wordsSyntax.mk_n2w (numSyntax.zero_tm,dim)
                   end
-                else if fp_value variable andalso not alternate then
-                  let val zero = Term.prim_mk_const
-                    {Thy="smtfloat",Name="smtfp_pzero"}
-                  in Term.inst (Type.match_type (Term.type_of zero) ty) zero
+                else if fp_value variable then
+                  let
+                    val name = if alternate then "smtfp_pinf" else "smtfp_pzero"
+                    val value = Term.prim_mk_const {Thy="smtfloat",Name=name}
+                  in Term.inst (Type.match_type (Term.type_of value) ty) value
                   end
                 else raise Conv.UNCHANGED
               end
             val evaluate = new_factor_evaluation ()
             fun packed_definition ({fp_var,bv_var,equation} :
                 bit_decomposition) =
-              if HOLset.member (free,bv_var) then
-                case Thm.hyp (bit_decomposition_prove decompositions equation) of
-                  [definition] =>
-                    let val pack = Term.subst [{redex=fp_var,residue=literal false fp_var}]
-                        (boolSyntax.rhs definition)
-                    in SOME (bv_var,boolSyntax.rhs (Thm.concl (evaluate pack)))
-                    end
-                | _ => raise Conv.UNCHANGED
-              else NONE
-            val packed = List.mapPartial packed_definition decompositions
-            val fixed = HOLset.addList (fp_variables,List.map #1 packed)
-            val varied = HOLset.listItems (HOLset.difference
-              (word_variables,fixed))
+              case Thm.hyp (bit_decomposition_prove decompositions equation) of
+                [definition] =>
+                  let
+                    val pack = Term.subst
+                      [{redex=fp_var,residue=literal false fp_var}]
+                      (boolSyntax.rhs definition)
+                    val word = boolSyntax.rhs (Thm.concl (evaluate pack))
+                  in (definition,(bv_var,word)) end
+              | _ => raise Conv.UNCHANGED
+            val (premises,packed) = ListPair.unzip
+              (if pure_word then [] else
+                 List.map packed_definition decompositions)
+            val fixed = List.foldl (fn (premise, variables) =>
+              HOLset.union (SmtReplayImport.free_variables_dag premise,
+                            variables)) (HOLset.empty Term.compare) premises
+            val free = HOLset.union
+              (HOLset.union (left_variables,right_variables),fixed)
+            fun independent fp variables opposite =
+              List.filter (fn variable => not fp orelse fp_value variable)
+                (HOLset.listItems (HOLset.difference
+                  (variables,HOLset.union (opposite,fixed))))
+            val left_inputs = independent left_fp left_variables right_variables
+            val right_inputs =
+              independent right_fp right_variables left_variables
             fun initial variable =
               case List.map #2 (List.filter
                      (fn (word,_) => Term.aconv word variable) packed) of
@@ -925,7 +940,7 @@ struct
               then SOME (compare_fields term) else NONE
             val fields = SmtReplayCanon.new_shared_rewriter
               SmtSkeletonProve.anchor_left {whole=Lib.K NONE,node=expose}
-            fun sample changed =
+            fun assumptions changed =
               let
                 fun assign (variable,value) =
                   let
@@ -935,21 +950,70 @@ struct
                     val chosen =
                       if alternative then literal true variable else value
                   in Thm.ASSUME (boolSyntax.mk_eq (variable,chosen)) end
-                val instance = boolSyntax.rhs (Thm.concl
-                  (Library.checked_definition_rewrite_conv
-                    (List.map assign assignments) target))
-                val exposed = Option.getOpt (fields instance, Thm.REFL instance)
-                val proof = Thm.TRANS exposed
-                  (evaluate (boolSyntax.rhs (Thm.concl exposed)))
+              in List.map assign assignments end
+            fun instance definitions source = boolSyntax.rhs (Thm.concl
+              (Library.checked_definition_rewrite_conv definitions source))
+            val base = assumptions NONE
+            (* The varied variables are absent from these premises. Check
+               their truth once, then reuse it for each possible witness. *)
+            val premise_proofs = List.map (evaluate o instance base) premises
+            val _ = List.all (boolSyntax.Teq o boolSyntax.rhs o Thm.concl)
+              premise_proofs orelse raise Conv.UNCHANGED
+            fun false_implication (premise,result) =
+              let val implication = Thm.MK_COMB
+                (Thm.AP_TERM boolSyntax.implication premise,result)
+              in Thm.TRANS implication
+                (Rewrite.REWRITE_CONV [boolTheory.IMP_CLAUSES]
+                  (boolSyntax.rhs (Thm.concl implication))) end
+            fun evaluate_side definitions source =
+              let
+                val concrete = instance definitions source
+                val exposed = case fields concrete of
+                    SOME proof => proof
+                  | NONE => Thm.REFL concrete
+              in Thm.TRANS exposed
+                (evaluate (boolSyntax.rhs (Thm.concl exposed))) end
+            (* A changed input is exclusive to one side. Reuse the checked
+               valuation of the other side across those assignments. *)
+            val baseline_left = Susp.delay (fn () => evaluate_side base left)
+            val baseline_right = Susp.delay (fn () => evaluate_side base right)
+            val equality = Term.rator (Term.rator target)
+            fun sample left_proof right_proof =
+              let
+                val applied = Thm.MK_COMB
+                  (Thm.AP_TERM equality (left_proof ()),right_proof ())
+                val outcome = Thm.TRANS applied
+                  (evaluate (boolSyntax.rhs (Thm.concl applied)))
               in
-                Library.check_oracle_tags "SmtFpProve" "concrete rewrite" proof;
-                null (Thm.hyp proof) andalso
-                  boolSyntax.Feq (boolSyntax.rhs (Thm.concl proof))
+                if boolSyntax.Feq (boolSyntax.rhs (Thm.concl outcome)) then
+                  let
+                    val proof = List.foldr false_implication outcome
+                      premise_proofs
+                  in
+                    Library.check_oracle_tags "SmtFpProve"
+                      "concrete rewrite" proof;
+                    null (Thm.hyp proof) andalso
+                    boolSyntax.Feq (boolSyntax.rhs (Thm.concl proof))
+                  end
+                else false
               end
               handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
-          in sample NONE orelse List.exists (sample o SOME) varied end
-      in Option.getOpt (SmtResource.try_resource_step_time "FloatingPoint"
-           "fp-concrete-instance" test (), false) end
+            fun vary source variable () =
+              evaluate_side (assumptions (SOME variable)) source
+            fun left_base () = Susp.force baseline_left
+            fun right_base () = Susp.force baseline_right
+            fun check_left () = List.exists (fn variable =>
+              sample (vary left variable) right_base) left_inputs
+            fun check_right () = List.exists (fn variable =>
+              sample left_base (vary right variable)) right_inputs
+          in
+            sample left_base right_base orelse
+            (if right_fp then check_left () orelse check_right ()
+             else check_right () orelse check_left ())
+          end
+        val theory = if pure_word then "BitVector" else "FloatingPoint"
+      in Option.getOpt (SmtResource.try_resource_step_time theory
+           "concrete-word-rewrite" test (), false) end
       handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
 
   end
@@ -1102,11 +1166,9 @@ struct
                 t unsupported_fallback
             else unsupported_fallback ()
         in
-          (* These proofs use only the goal and the recorded decompositions.
-             Without those definitions, a checked false instance refutes
-             the residue independently of how it is lowered. *)
-          if null eligible_decompositions andalso null all_decompositions
-             andalso refuted () then
+          (* The checked witness covers the goal and every recorded
+             decomposition available to the remaining FP methods. *)
+          if refuted () then
             raise ERR "fp_prove" "rewrite has a concrete counterexample"
           else if dag_contains "fp-arithmetic-domain"
               (is_ternary_app

@@ -5484,7 +5484,7 @@ local
 
   fun bv_rewrite_prove_with_word_prover word_prover word_arithmetic
       rewrite_profile direct_bv lowered_bv
-      pre_bblast definitions target =
+      pre_bblast definitions remember_refutation target =
     let
       val route = classify_bv_rewrite
         direct_bv lowered_bv definitions target
@@ -5503,7 +5503,8 @@ local
             handle e as HolSatLib.SAT_cex evaluation =>
               if Portable.pointer_eq (named,original) andalso
                  Term.aconv boolSyntax.F
-                   (boolSyntax.rhs (Thm.concl evaluation)) then raise Refuted
+                   (boolSyntax.rhs (Thm.concl evaluation)) then
+                (remember_refutation evaluation; raise Refuted)
               else raise e
         in SmtWordProve.prove_with_shared_names run target end
       (* The word-graph prover follows the other provers on a small goal and
@@ -6240,14 +6241,14 @@ local
     end
 
   fun bv_rewrite_prove word_arithmetic rewrite_profile pre_bblast
-      (state : state) =
+      remember_refutation (state : state) =
     bv_rewrite_prove_with_word_prover
       (if HOLset.isEmpty (#fresh_bits state) then
          SmtWordGraph.prove_in (#word_context state)
        else fresh_word_prove state) word_arithmetic
       rewrite_profile SmtWordProve.has_word_atom
       (has_allocated_fp_bv_atom state) pre_bblast
-      (#translation_definitions state)
+      (#translation_definitions state) remember_refutation
 
   fun fp_bit_decompositions (state : state) =
     List.map
@@ -7033,13 +7034,13 @@ local
       [if_f_and, if_and_f, Drule.SPEC_ALL boolTheory.NOT_IMP, not_or,
        double_negation]
 
-    fun z3_rewrite_in_step retry_required_rungs under_binder refuted
-        (state, t) =
+    fun z3_rewrite_in_step retry_required_rungs under_binder
+        (refuted, remember_refutation) (state, t) =
   let
     (* Recursive obligations have their own conclusions, distinct from
        the entry rewrite whose concrete assignment can be tested. *)
     fun z3_rewrite input =
-      z3_rewrite_in_step false under_binder (Lib.K false) input
+      z3_rewrite_in_step false under_binder (Lib.K false, Lib.K ()) input
     val free_vars = Susp.delay (fn () => replay_free_variables t)
     fun variables () = Susp.force free_vars
     val (l, r) = boolSyntax.dest_eq t
@@ -7152,7 +7153,8 @@ local
               (fn (left_body, right_body) =>
                 let
                   val (state', body_theorem) =
-                    prove_child (z3_rewrite_in_step false true (Lib.K false))
+                    prove_child (z3_rewrite_in_step false true
+                      (Lib.K false, Lib.K ()))
                       (!state_ref, left, right)
                       (left_body, right_body)
                 in
@@ -7866,7 +7868,7 @@ local
           (fn () => rewrite16 rewrite_profile target)
       val thm =
         (bv_rewrite_prove word_arithmetic (rewrite_profile "bit-vectors")
-           pre_bblast_skeleton state t
+           pre_bblast_skeleton remember_refutation state t
          handle Feedback.HOL_ERR _ =>
 
         (* Before arithmetic, use the semantic bridge whenever simp can
@@ -8188,7 +8190,7 @@ local
          | HolSatLib.SAT_cex _ => NONE
          | HolSatLib.SAT_satisfiable _ => NONE
 
-  fun z3_rewrite_entry refuted (state, target) =
+  fun z3_rewrite_entry refutation (state, target) =
   if SmtRegLanProve.is_equiv target then
     (state, SmtRegLanProve.rewrite target)
   else
@@ -8221,7 +8223,7 @@ local
       (Feedback.HOL_MESG "Z3 rewrite: canonicalized";
        TextIO.flushOut TextIO.stdOut) else ()
     val canonical = boolSyntax.rhs (Thm.concl orientation)
-    val (state, theorem) = z3_rewrite refuted (state, canonical)
+    val (state, theorem) = z3_rewrite refutation (state, canonical)
     val _ = if trace then
       (Feedback.HOL_MESG "Z3 rewrite: proved";
        TextIO.flushOut TextIO.stdOut) else ()
@@ -10059,12 +10061,22 @@ local
   fun z3_rewrite_step (state, target) =
     let
       val counterexample = Susp.delay (fn () =>
-        SmtFpProve.refutes_mixed_word_rewrite
+        SmtFpProve.refutes_word_rewrite
           (fp_bit_decompositions state) target)
-      fun refuted () = Susp.force counterexample
+      (* The word rung can refute the exact rewrite while later native
+         methods can still introduce definitions. Remember the result
+         for the final generic proof, which has no premises. *)
+      val bv_refuted = ref false
+      fun remember_refutation evaluation =
+        if null (Thm.hyp evaluation) then
+          (Library.check_oracle_tags "Z3_ProofReplay" "word rewrite" evaluation;
+           bv_refuted := true)
+          handle Feedback.HOL_ERR _ => ()
+        else ()
+      fun refuted () = !bv_refuted orelse Susp.force counterexample
     in
       with_step_prover "rewrite(step)" [] target state refuted
-        (fn () => z3_rewrite_entry refuted (state, target))
+        (fn () => z3_rewrite_entry (refuted, remember_refutation) (state, target))
     end
 
   fun z3_th_lemma_step handler (state, premises, target) =
