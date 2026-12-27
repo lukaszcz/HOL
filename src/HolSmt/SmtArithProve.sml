@@ -1961,4 +1961,109 @@ struct
 
   val prove_with_cases = with_prepared reject_quantifiers case_search
 
+  fun conditional_cases arithmetic target =
+    let
+      val _ = not (List.null (Library.arith_conditional_atoms target)) orelse
+        raise ERR "conditional_prove" "no numeric conditional"
+      (* Complementary spellings of a guard are one case distinction. *)
+      val normal = Conv.EVERY_CONV
+        [Conv.QCONV SmtReplayCanon.z3_relation_dual_conv,
+         Conv.QCONV (SmtReplayCanon.dag_rewrite_conv
+           SmtReplayCanon.z3_order_cond_polarity_conv)] target
+      fun solve premises term =
+        case Library.arith_conditional_atoms term of
+          [] => Drule.LIST_MP premises
+            (arithmetic
+              (boolSyntax.list_mk_imp (List.map Thm.concl premises, term)))
+        | conditional :: _ =>
+            let
+              val (guard, _, _) = boolSyntax.dest_cond conditional
+              fun branch truth intro prop =
+                let
+                  val assumption = Thm.ASSUME prop
+                  val equality =
+                    case simplify_case guard truth term of
+                      SOME equality => Drule.PROVE_HYP (intro assumption)
+                        equality
+                    | NONE => raise ERR "conditional_prove"
+                        "guard substitution made no progress"
+                  val residue = boolSyntax.rhs (Thm.concl equality)
+                in
+                  Thm.EQ_MP (Thm.SYM equality)
+                    (solve (assumption :: premises) residue)
+                end
+            in
+              Thm.DISJ_CASES (Thm.SPEC guard boolTheory.EXCLUDED_MIDDLE)
+                (branch boolSyntax.T Drule.EQT_INTRO guard)
+                (branch boolSyntax.F Drule.EQF_INTRO (boolSyntax.mk_neg guard))
+            end
+    in
+      Thm.EQ_MP (Thm.SYM normal)
+        (solve [] (boolSyntax.rhs (Thm.concl normal)))
+    end
+
+  val conditional_prove = conditional_cases prove
+
+  (* Collect remainders and conditional magnitudes in the conclusion.
+     The operands of Euclidean operations are opaque: their subterms
+     do not contribute additional bounds to the surrounding clause. *)
+  fun remainder_bounds target =
+    let
+      val (_, conclusion) = boolSyntax.strip_imp_only target
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val magnitudes = ref Term.empty_tmset
+      val operands = ref []
+      val mixed = ref false
+      fun remember divisor =
+        magnitudes := HOLset.add (!magnitudes, divisor)
+      fun visit term =
+        if not (SmtPointerTable.mark seen term) then ()
+        else case SmtReplayCanon.dest_raw_euclidean term of
+          SOME (SmtReplayCanon.Remainder, dividend, divisor) =>
+            operands := (term, dividend, divisor) :: !operands
+        | SOME (SmtReplayCanon.Quotient, _, _) => mixed := true
+        | NONE =>
+            if intSyntax.is_absval term then
+              remember (intSyntax.dest_absval term)
+            else if boolSyntax.is_cond term andalso
+                    Term.type_of term = intSyntax.int_ty then
+              let val (guard, yes, no) = boolSyntax.dest_cond term in
+                remember yes; remember no;
+                List.app visit [guard, yes, no]
+              end
+            else if Term.is_comb term then
+              (visit (Term.rator term); visit (Term.rand term))
+            else ()
+      val () = visit conclusion
+      val relevant = List.filter (fn (_, _, divisor) =>
+        HOLset.member (!magnitudes, divisor)) (!operands)
+      fun bounds (_, dividend, divisor) =
+        let
+          val law = Drule.SPECL [dividend, divisor]
+            HolSmtTheory.smt_ediv_emod_division
+          val (guard, _) = boolSyntax.dest_imp (Thm.concl law)
+          val instance = Thm.CONJUNCT2 (Thm.MP law (Thm.ASSUME guard))
+        in Thm.DISCH guard instance end
+      fun linear tm =
+        let
+          val bridge = Conv.QCONV (Rewrite.PURE_REWRITE_CONV
+            [integerTheory.INT_ABS, integerTheory.INT_GE]) tm
+          val residue = boolSyntax.rhs (Thm.concl bridge)
+          val theorem = linear_decision residue
+            handle Feedback.HOL_ERR _ =>
+              conditional_cases linear_decision residue
+        in Thm.EQ_MP (Thm.SYM bridge) theorem end
+      fun prove () =
+        let
+          val facts = List.map bounds relevant
+          val opaque = List.concat (List.map (fn (tm, dividend, divisor) =>
+            [tm, dividend, divisor]) relevant)
+          val proof = Library.prove_abstracting_atoms linear opaque
+            (boolSyntax.list_mk_imp (List.map Thm.concl facts, target))
+        in Drule.LIST_MP facts proof end
+    in
+      if List.null relevant then NONE
+      else SOME {mixed = !mixed, prove = prove}
+    end
+
 end

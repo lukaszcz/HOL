@@ -4037,6 +4037,26 @@ Proof
 QED
 
 (* Sequence laws (SmtSeqProve) *)
+Theorem smt_seq_drop_el:
+  !l n. n < LENGTH l ==> (DROP n l = EL n l :: DROP (n + 1) l)
+Proof
+  ACCEPT_TAC rich_listTheory.DROP_EL_CONS
+QED
+
+Theorem smt_seq_num_successor:
+  !i:int. 0 <= i ==> (Num (i + 1) = Num i + 1)
+Proof
+  rpt strip_tac
+  >> ‘&(Num i) = i’ by simp [integerTheory.INT_OF_NUM]
+  >> asm_simp_tac bool_ss [integerTheory.NUM_INT_ADD]
+QED
+
+Theorem smt_seq_append_singleton:
+  [h] ++ t = h :: t
+Proof
+  REWRITE_TAC [listTheory.APPEND]
+QED
+
 Theorem smt_seq_head_tail:
   (&LENGTH (s:'a list) = (0:int)) \/ (s = [EL 0 s] ++ DROP 1 s)
 Proof

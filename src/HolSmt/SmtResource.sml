@@ -27,8 +27,8 @@ struct
     case current_step_scope () of SOME (factor, _) => factor | NONE => 1
 
   (* Attribute a limit to this computation even if earlier work already
-     marked the round. Limits reached here still count for the round. *)
-  fun track_step_breach f x =
+     marked the round. Proof attempts propagate their limits to the caller. *)
+  fun track_step_breach_with propagate f x =
     case current_step_scope () of
       NONE => (f x, false)
     | outer as SOME (factor, reached) =>
@@ -37,9 +37,33 @@ struct
           fun enter () = ThreadLocal.set (step_scope, SOME (factor, local_hit))
           fun leave () =
             (ThreadLocal.set (step_scope, outer);
-             if !local_hit then reached := true else ())
+             if propagate andalso !local_hit then reached := true else ())
           val result = Portable.bracket enter leave (fn () => f x)
         in (result, !local_hit) end
+
+  fun track_step_breach f = track_step_breach_with true f
+
+  (* Cache metadata may decline without making the proof round retry. *)
+  fun optional_step_metadata f x =
+    SOME (#1 (track_step_breach_with false f x))
+    handle Feedback.HOL_ERR _ => NONE
+
+  (* An ordinary HOL_ERR may follow a locally bounded refusal. Observe
+     those limits without changing which rungs or rounds are retried. *)
+  val local_limits : bool ref option ThreadLocal.t = ThreadLocal.new ()
+  fun local_limit_scope () = Option.join (ThreadLocal.get local_limits)
+  fun local_limit () =
+    Option.app (fn hit => hit := true) (local_limit_scope ())
+  fun track_local_limits f x =
+    let
+      val outer = local_limit_scope ()
+      val hit = ref false
+      fun enter () = ThreadLocal.set (local_limits, SOME hit)
+      fun leave () =
+        (ThreadLocal.set (local_limits, outer);
+         if !hit then local_limit () else ())
+      val result = Portable.bracket enter leave (fn () => f x)
+    in (result, !hit) end
 
   fun replay_step name f x =
     case current_step_scope () of
@@ -84,7 +108,7 @@ struct
   val limit_prefix = "limit exceeded: "
 
   fun refuse_limit function_name message =
-    raise ERR function_name (limit_prefix ^ message)
+    (local_limit (); raise ERR function_name (limit_prefix ^ message))
 
   fun raise_limit function_name message =
     (step_breached (); refuse_limit function_name message)
@@ -981,7 +1005,7 @@ struct
   fun resume_rung rung =
     case rung Unbudgeted of
       SOME result => result
-    | NONE => exhausted_ladder ()
+    | NONE => (local_limit (); exhausted_ladder ())
 
   (* The procedures for one obligation, in order.  A rung answers SOME,
      declines with a HOL_ERR, or returns NONE when, run [Budgeted], it
@@ -998,7 +1022,9 @@ struct
     let
       datatype 'a outcome = Answer of 'a | Breach | Decline of exn
       fun attempt budget rung =
-        (case rung budget of SOME result => Answer result | NONE => Breach)
+        (case rung budget of
+           SOME result => Answer result
+         | NONE => (local_limit (); Breach))
         handle (error as Feedback.HOL_ERR _) => Decline error
       (* [outcomes], last rung first *)
       fun failure [] = exhausted_ladder ()
@@ -1048,9 +1074,10 @@ struct
      rung's own thread; SmtThreadClock runs the work in its caller and
      only watches it from the thread it forks. *)
   fun budget_breached () =
-    case current_scope () of
-      SOME (_, breached) => breached := true
-    | NONE => ()
+    (local_limit ();
+     case current_scope () of
+       SOME (_, breached) => breached := true
+     | NONE => ())
 
   (* Run with a fresh breach record. Restore the caller's scope before
      continuing after a breach or propagating an exception. *)

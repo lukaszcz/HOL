@@ -2506,6 +2506,8 @@ struct
            SOME {Thy = "HolSmt", Name, ...} =>
              List.exists (Lib.equal Name)
                ["smt_ediv_total", "smt_emod_total", "smt_rdiv"]
+         | SOME {Thy = "integer", Name, ...} =>
+             Name = "ediv" orelse Name = "emod"
          | _ => false)
       fun is_symbolic_power_application head arguments =
         List.exists (Term.same_const head)
