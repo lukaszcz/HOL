@@ -17,10 +17,6 @@ struct
     | term (literal :: rest) = boolSyntax.mk_disj (literal, term rest)
   fun literals (Clause {literals, ...}) = literals
   fun theorem (Clause {thm, ...}) = thm
-  fun pivot_literals ({positive, atom} : pivot) =
-    let val negated = boolSyntax.mk_neg atom in
-      if positive then (atom, negated) else (negated, atom)
-    end
 
   fun check_endpoint endpoint thm =
     (if same endpoint (Thm.concl thm) then ()

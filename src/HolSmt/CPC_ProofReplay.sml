@@ -409,7 +409,7 @@ local
         case Lib.total boolSyntax.dest_conj term of
           SOME children => #1 (reuse term (fn () =>
             let val parts = operands children in
-              (ConjunctionProvenance (ParsedConjunction, parts), parts)
+              (ConjunctionProvenance (RecoveredConjunction, parts), parts)
             end))
         | NONE => leaf
       and operands (left, right) =
@@ -688,15 +688,13 @@ local
     val () = #step_cardinality stats := !(#step_cardinality stats) + 1
     val theorem = result_theorem result
     val located = result_located result
-    (* The replay boundary has already checked the exact conclusion before
-       installing this synchronized theorem/provenance pair. *)
-    (* Compaction drops operand counts of disjunctions, which the right
-       spine of a term that regroups them does not give. *)
+    (* Retain source boundaries when the checked term cannot recover them:
+       compaction can erase an OR operand list inside another application. *)
     val provenance =
       case #provenance located of
         AtomicProvenance => AtomicProvenance
       | full =>
-          if #regroups (term_shape (#term located)) then full
+          if needs_provenance (#term located) then full
           else compact_live_provenance full
     val result = {thm = theorem,
       located = {term = #term located, provenance = provenance},
@@ -1730,6 +1728,7 @@ local
     end
 
   fun conjunction_source_name ParsedConjunction = "parsed"
+    | conjunction_source_name RecoveredConjunction = "recovered"
     | conjunction_source_name AndIntroConjunction = "and_intro"
     | conjunction_source_name ProcessScopeConjunction = "process_scope"
     | conjunction_source_name ArithReductionConjunction =
@@ -15972,16 +15971,24 @@ local
                      ApplicationProvenance (r, rs)) =>
                        if l = r then children ls rs
                        else l <> "or" andalso r <> "or"
+                  | (ConjunctionProvenance (RecoveredConjunction, _), _)
+                  | (_, ConjunctionProvenance (RecoveredConjunction, _)) =>
+                       true
                   | (ConjunctionProvenance (_, ls),
-                     ConjunctionProvenance (_, rs)) =>
-                       List.length ls <> List.length rs orelse children ls rs
+                     ConjunctionProvenance (_, rs)) => children ls rs
                   | (EqualityProvenance (l, r), EqualityProvenance (l', r')) =>
                        same_shape l l' andalso same_shape r r'
-                  | (BinderProvenance (_, l), BinderProvenance (_, r)) =>
-                       same_shape l r
-                  | (BinderBlockProvenance (_, n, l),
-                     BinderBlockProvenance (_, m, r)) =>
-                       n <> m orelse same_shape l r
+                  | (BinderProvenance (head, l),
+                     BinderProvenance (other, r)) =>
+                       head = other andalso same_shape l r
+                  | (BinderBlockProvenance (head, n, l),
+                     BinderBlockProvenance (other, m, r)) =>
+                       head = other andalso n = m andalso same_shape l r
+                  | (BinderProvenance (head, l),
+                     BinderBlockProvenance (other, n, r))
+                  | (BinderBlockProvenance (head, n, l),
+                     BinderProvenance (other, r)) =>
+                       head = other andalso n = 1 andalso same_shape l r
                   | _ => true
                 val {peek, put} = Susp.force shape_memo
                 val bucket = (33 * provenance_bucket left +
@@ -16000,7 +16007,7 @@ local
           fun same_occurrence (left : located_term) (right : located_term) =
             same (#term left) (#term right) andalso
             (Portable.pointer_eq (#provenance left, #provenance right) orelse
-             not (#regroups (term_shape (#term left))) orelse
+             not (needs_provenance (#term left)) orelse
              same_shape (#provenance left) (#provenance right))
 
           (* A missing boundary may use the checked HOL spine locally. *)
