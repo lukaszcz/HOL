@@ -5518,21 +5518,49 @@ local
     SmtWordProve.bv_resource_prove_after_admission "rewrite(17)"
       (rewrite17_under_budget normalize decide definitions) target
 
+  (* Within this attempt a completed distinct count answers both
+     limits. A tree upper bound admits either one when it fits. *)
+  fun comparison_size term =
+    let
+      val tree_upper = ref NONE
+      val distinct = ref NONE
+      fun count_distinct limit =
+        let
+          val size = SmtResource.dag_nodes_up_to limit term
+          val () = if size <= limit then distinct := SOME size else ()
+        in size end
+      fun count limit _ =
+        case !distinct of
+          SOME size => if size <= limit then size else limit + 1
+        | NONE =>
+            case !tree_upper of
+              SOME size =>
+                if size <= limit then size else count_distinct limit
+            | NONE =>
+                let val size = SmtResource.term_nodes_up_to limit term
+                in
+                  if size <= limit then (tree_upper := SOME size; size)
+                  else count_distinct limit
+                end
+    in count end
+
   fun rewrite16 rewrite_profile target =
     let
       (* The shared evaluator also handles closed word comparisons that
          have a Boolean conclusion, outside the symbolic word-ring domain. *)
       fun ground_word equation =
-        if SmtResource.exists_dag
-             (fn node => Term.is_var node orelse Term.is_abs node) equation
+        if SmtReplayImport.has_variable_or_binder equation
         then raise ERR "rewrite16" "word comparison is not closed"
         else Drule.EQT_ELIM (SmtReplayCanon.ground_reduce_conv equation)
       val boolean_equality = boolSyntax.is_eq target andalso
         Term.type_of (boolSyntax.lhs target) = Type.bool
       val (admit, require, name, arithmetic) =
         if boolean_equality then
-          (SmtWordProve.bv_dag_resource_prove_after_admission,
-           Library.require_dag_fastpath, "ground-word", ground_word)
+          let val measure = comparison_size target in
+            (SmtWordProve.bv_resource_prove_after_admission_using measure,
+             Library.require_fastpath_using measure, "ground-word",
+             ground_word)
+          end
         else (SmtWordProve.bv_resource_prove_after_admission,
               Library.require_fastpath, "WORD_ARITH_CONV",
               SmtWordProve.ring_prove)
