@@ -16004,10 +16004,26 @@ local
                       result
                     end
               end
+          (* The negation made by an annotation is a fresh term. It cannot
+             add source boundaries, so query the memo with its operand.
+             Keep the whole literal and its provenance for the comparison. *)
+          fun occurrence_needs_provenance term =
+            case satCommonTools.dest_negation term of
+              SOME operand => needs_provenance operand
+            | NONE => needs_provenance term
+          (* Two unary negations preserve precisely the same source
+             occurrences when their operands share the provenance. *)
+          fun shared_source left right =
+            Portable.pointer_eq (left, right) orelse
+            (case (left, right) of
+               (ApplicationProvenance ("not", [l]),
+                ApplicationProvenance ("not", [r])) =>
+                  Portable.pointer_eq (l, r)
+             | _ => false)
           fun same_occurrence (left : located_term) (right : located_term) =
             same (#term left) (#term right) andalso
-            (Portable.pointer_eq (#provenance left, #provenance right) orelse
-             not (needs_provenance (#term left)) orelse
+            (shared_source (#provenance left) (#provenance right) orelse
+             not (occurrence_needs_provenance (#term left)) orelse
              same_shape (#provenance left) (#provenance right))
 
           (* A missing boundary may use the checked HOL spine locally. *)
