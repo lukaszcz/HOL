@@ -5497,10 +5497,29 @@ local
       (rewrite17_under_budget normalize decide definitions) target
 
   fun rewrite16 rewrite_profile target =
-    SmtWordProve.bv_resource_prove_after_admission "rewrite(16)"
-      (Library.require_fastpath "Z3 rewrite WORD_ARITH_CONV" target
-        (rewrite_profile "rewrite(16)(WORD_ARITH_CONV)"
-          SmtWordProve.ring_prove)) target
+    let
+      (* The shared evaluator also handles closed word comparisons that
+         have a Boolean conclusion, outside the symbolic word-ring domain. *)
+      fun ground_word equation =
+        if SmtResource.exists_dag
+             (fn node => Term.is_var node orelse Term.is_abs node) equation
+        then raise ERR "rewrite16" "word comparison is not closed"
+        else Drule.EQT_ELIM (SmtReplayCanon.ground_reduce_conv equation)
+      val boolean_equality = boolSyntax.is_eq target andalso
+        Term.type_of (boolSyntax.lhs target) = Type.bool
+      val (admit, require, name, arithmetic) =
+        if boolean_equality then
+          (SmtWordProve.bv_dag_resource_prove_after_admission,
+           Library.require_dag_fastpath, "ground-word", ground_word)
+        else (SmtWordProve.bv_resource_prove_after_admission,
+              Library.require_fastpath, "WORD_ARITH_CONV",
+              SmtWordProve.ring_prove)
+      val rule = "rewrite(16)(" ^ name ^ ")"
+    in
+      admit "rewrite(16)"
+        (require ("Z3 rewrite " ^ name) target
+          (rewrite_profile rule arithmetic)) target
+    end
 
   fun budgeted_rewrite pending run =
     case pending of
@@ -6789,8 +6808,36 @@ local
     | NONE => raise ERR "definition_normalization_prove"
         "the oriented equality is not reflexive"
 
-  fun definition_normalization_prove_with remember
-      var_set definitions target =
+  (* Prove one arithmetic proposition before specializing it to the other
+     side of the equivalence. The polarity estimate chooses a proof attempt;
+     only the arithmetic theorem and its kernel instance establish equality. *)
+  fun arithmetic_instance_equivalence target =
+    let
+      val (left, right) = boolSyntax.dest_eq target
+      val _ = Term.type_of left = Type.bool orelse
+        raise ERR "arithmetic_instance_equivalence" "not a Boolean equality"
+      val _ = not (SmtPointerTable.shared_enough 8 SmtResource.term_children
+        {hint = SmtReplayImport.pointer_code 4, same = Portable.pointer_eq}
+        [left, right]) orelse
+        raise ERR "arithmetic_instance_equivalence" "shared arithmetic terms"
+      val (general, instantiation, reversed) =
+        (left, Term.match_term left right, false)
+        handle Feedback.HOL_ERR _ => (right, Term.match_term right left, true)
+      val truth_value =
+        if SmtArithProve.ordered_counterexample general then
+          Drule.EQF_INTRO (SmtArithProve.prove (boolSyntax.mk_neg general))
+        else Drule.EQT_INTRO (SmtArithProve.prove general)
+      val _ = List.null (Thm.hyp truth_value) orelse
+        raise ERR "arithmetic_instance_equivalence"
+          "arithmetic used hypotheses"
+      val instance = Drule.INST_TY_TERM instantiation truth_value
+      val equality = Thm.TRANS truth_value (Thm.SYM instance)
+    in
+      SmtSkeletonProve.exact_conclusion target
+        (if reversed then Thm.SYM equality else equality)
+    end
+
+  fun definition_normalization_prove_with remember var_set definitions target =
     let
       val (normalization, normalized) =
         checked_definition_normalization var_set definitions target
@@ -6803,6 +6850,7 @@ local
         handle Feedback.HOL_ERR _ => NONE
              | Conv.UNCHANGED => NONE)
       val () = remember (normalization, normalized, orientation)
+      fun transport theorem = Thm.EQ_MP (Thm.SYM normalization) theorem
       val decision = reflexive_definition_residue normalized
         handle Feedback.HOL_ERR _ =>
           let
@@ -6825,10 +6873,11 @@ local
                  the unquantified arithmetic owner still handles residue. *)
               orient_definition_residue orientation
                 handle Feedback.HOL_ERR _ => arithmetic ()
-            else arithmetic ()
+            else (arithmetic_instance_equivalence normalized
+                  handle Feedback.HOL_ERR _ => arithmetic ())
           end
     in
-      Thm.EQ_MP (Thm.SYM normalization) decision
+      transport decision
     end
 
   val NEGATED_IMPLICATION_ANTECEDENT =
@@ -7369,13 +7418,71 @@ local
       | equations => state_define state equations
     end
 
-    fun z3_rewrite_in_step retry_required_rungs under_binder
+    fun z3_rewrite_in_step defer_recovery under_binder
         (refuted, remember_refutation) (state, t) =
   let
-    (* Recursive obligations have their own conclusions, distinct from
-       the entry rewrite whose concrete assignment can be tested. *)
-    fun z3_rewrite input =
-      z3_rewrite_in_step false under_binder (Lib.K false, Lib.K ()) input
+    val retry_required_rungs = not (isSome defer_recovery)
+    val deferred_congruences = ref ([] : (unit -> state * thm) list)
+    (* A recursive obligation has its own conclusion and cannot use
+       the entry rewrite's concrete refutation. *)
+    fun recorded_child pending under_binder input =
+      z3_rewrite_in_step (SOME (fn resume => pending := SOME resume))
+        under_binder (Lib.K false, Lib.K ()) input
+    fun required_child under_binder input =
+      let val pending = ref NONE in
+        recorded_child pending under_binder input
+        handle Feedback.HOL_ERR error =>
+          (case !pending of
+             NONE => raise Feedback.HOL_ERR error
+           | SOME resume => resume ())
+      end
+    (* A failed child can have a checked recovery that is too expensive
+       to run for each candidate pairing. Save it with the congruence that
+       requested it. Retain the prefix of ordinary child results so resuming
+       the congruence does not replay those obligations. *)
+    fun with_children prove =
+      let
+        val calls = ref []
+        val can_resume = ref false
+        fun first under_binder input =
+          let
+            val pending = ref NONE
+            val result = Exn.Res (recorded_child pending under_binder input)
+              handle Feedback.HOL_ERR error =>
+                Exn.Exn (Feedback.HOL_ERR error)
+            val needed =
+              case result of
+                Exn.Res _ => NONE
+              | Exn.Exn _ => !pending
+            val () = can_resume := (!can_resume orelse isSome needed)
+            val () = calls := (under_binder, input, result, needed) :: !calls
+          in Exn.release result end
+        fun resume () =
+          let
+            val prefix = ref (List.rev (!calls))
+            fun next under_binder (input as (state, target)) =
+              case !prefix of
+                (bound, (previous, term), result, pending) :: rest =>
+                  (* Rebuild under any state changed by a recovered child. *)
+                  if bound = under_binder andalso
+                     Portable.pointer_eq (previous, state) andalso
+                     Term.aconv term target then
+                    (prefix := rest;
+                     case pending of
+                       NONE => Exn.release result
+                     | SOME finish => finish ())
+                  else
+                    (prefix := []; required_child under_binder input)
+              | [] => required_child under_binder input
+          in prove next end
+      in
+        prove first
+        handle Feedback.HOL_ERR error =>
+          (if !can_resume then
+             deferred_congruences := resume :: !deferred_congruences
+           else ();
+           raise Feedback.HOL_ERR error)
+      end
     val free_vars = Susp.delay (fn () => replay_free_variables t)
     fun variables () = Susp.force free_vars
     val (l, r) = boolSyntax.dest_eq t
@@ -7419,7 +7526,7 @@ local
       if !deferred_array then
         array_rewrite "rewrite(25b)(deferred-array-set)"
       else raise ERR "z3_rewrite" "Array replay was not deferred"
-    fun skeleton_congruence () =
+    fun skeleton_congruence rewrite_child =
       let
         fun same_head (left, right) =
           let
@@ -7453,7 +7560,7 @@ local
             in
               (state', exact)
             end
-        val child = prove_child z3_rewrite
+        val child = prove_child (rewrite_child under_binder)
         fun unary dest (state, left, right) =
           let
             val _ = same_head (left, right)
@@ -7488,8 +7595,7 @@ local
               (fn (left_body, right_body) =>
                 let
                   val (state', body_theorem) =
-                    prove_child (z3_rewrite_in_step false true
-                      (Lib.K false, Lib.K ()))
+                    prove_child (rewrite_child true)
                       (!state_ref, left, right)
                       (left_body, right_body)
                 in
@@ -7824,6 +7930,7 @@ local
       in
         (state_cache_thm state' exact, exact)
       end
+    fun prove_skeleton () = with_children skeleton_congruence
     fun pre_bblast_skeleton _ =
       let
         (* The state update is transactional: recursive definitions and
@@ -7833,7 +7940,7 @@ local
         val _ = pre_bblast_skeleton_attempted := true
         val (state', theorem) =
           rewrite_profile "boolean/binder-skeleton"
-            "rewrite(25a)(skeleton-congruence)" skeleton_congruence ()
+            "rewrite(25a)(skeleton-congruence)" prove_skeleton ()
         val _ = pre_bblast_state := SOME state'
       in
         theorem
@@ -7989,7 +8096,7 @@ local
                      (pre_bblast_skeleton_attempted := true;
                       rewrite_profile "boolean/binder-skeleton"
                         "rewrite(9a)(skeleton-congruence)"
-                        skeleton_congruence ())
+                        prove_skeleton ())
                    else raise ERR "z3_rewrite"
                      "no function-valued application congruence")
                   handle Feedback.HOL_ERR _ =>
@@ -8268,7 +8375,7 @@ local
           else
             (pre_bblast_skeleton_attempted := true;
              SOME (rewrite_profile "boolean/binder-skeleton"
-               "rewrite(21a)(skeleton-first)" skeleton_congruence ()))
+               "rewrite(21a)(skeleton-first)" prove_skeleton ()))
             handle Feedback.HOL_ERR _ => NONE
       in
         if Term.aconv l' r' then transport (state, Thm.REFL l')
@@ -8281,7 +8388,8 @@ local
             | NONE =>
                 case original_skeleton () of
                   SOME result => result
-                | NONE => transport (z3_rewrite (state, target))
+                | NONE => with_children (fn rewrite_child =>
+                    transport (rewrite_child under_binder (state, target)))
           end
       end) ()
     handle Feedback.HOL_ERR _ =>
@@ -8292,7 +8400,8 @@ local
        the shared equality context with a kernel congruence step. *)
     (* E1(a): recursive kernel congruence decides shared Boolean equality. *)
     rewrite_profile "higher-order-congruence/beta/eta"
-      "rewrite(22)(equality-congruence)" (fn () =>
+      "rewrite(22)(equality-congruence)"
+      (fn () => with_children (fn rewrite_child =>
       let
         val (ll, lr) = boolSyntax.dest_eq l
         val (rl, rr) = boolSyntax.dest_eq r
@@ -8307,12 +8416,12 @@ local
               Thm.AP_THM (Thm.AP_TERM (Term.rator (Term.rator l)) sub_thm) lr)
           else raise ERR "z3_rewrite" "no shared equality argument"
         val (state', sub_thm) =
-          z3_rewrite (state, boolSyntax.mk_eq (sub_l, sub_r))
+          rewrite_child under_binder (state, boolSyntax.mk_eq (sub_l, sub_r))
         val lifted = lift sub_thm
         val thm = Thm.EQ_MP (Thm.ALPHA (Thm.concl lifted) t) lifted
       in
         (state_cache_thm state' thm, thm)
-      end) ()
+      end)) ()
     handle Feedback.HOL_ERR _ =>
 
     (* Congruence below a lambda; the shared `abs_congruence` handles the
@@ -8320,19 +8429,21 @@ local
        `z3_rewrite` (threading the state via `state_ref`). *)
     (* E1(a): kernel abstraction congruence decides lambda bodies. *)
     rewrite_profile "higher-order-congruence/beta/eta"
-      "rewrite(23)(abs-congruence)" (fn () =>
+      "rewrite(23)(abs-congruence)"
+      (fn () => with_children (fn rewrite_child =>
       let
         val state_ref = ref state
         val thm = abs_congruence (fn (lbody, rbody) =>
           let
             val (state', body_thm) =
-              z3_rewrite (!state_ref, boolSyntax.mk_eq (lbody, rbody))
+              rewrite_child under_binder
+                (!state_ref, boolSyntax.mk_eq (lbody, rbody))
           in
             state_ref := state'; body_thm
           end) (l, r)
       in
         (!state_ref, thm)
-      end) ()
+      end)) ()
     handle Feedback.HOL_ERR _ =>
 
     (* E1(a): kernel beta conversion decides beta equality. *)
@@ -8354,7 +8465,7 @@ local
          "skeleton congruence already declined before BBLAST"
      else
        rewrite_profile "boolean/binder-skeleton"
-         "rewrite(25a)(skeleton-congruence)" skeleton_congruence ())
+         "rewrite(25a)(skeleton-congruence)" prove_skeleton ())
     handle Feedback.HOL_ERR _ =>
 
     deferred_array_rewrite ()
@@ -8430,25 +8541,44 @@ local
            NONE => otherwise ()
          | SOME rung =>
              finish (rung ()) handle Feedback.HOL_ERR _ => otherwise ()
-       fun normalized_step () =
-         case !checked_normalization of
-           NONE => unsupported ()
-         | SOME (conversion, normalized, orientation) =>
-             let
-               (* Try the established owners of the normalized residue
-                  before speculative orientation can traverse it again. *)
-               val (state, proved) =
-                 (z3_rewrite (state, normalized)
-                  handle Feedback.HOL_ERR _ =>
-                    (state, profile "rewrite(step:defined-names)"
-                      (SmtStepProve.prove []) normalized))
-                 handle Feedback.HOL_ERR _ =>
-                   (state, orient_definition_residue orientation)
-               val theorem = Thm.EQ_MP (Thm.SYM conversion) proved
-             in (state_cache_thm state theorem, theorem) end
-             handle Feedback.HOL_ERR _ => unsupported ()
+       fun normalized_step (conversion, normalized, orientation) =
+         let
+           (* Try the established owners of the normalized residue
+              before speculative orientation can traverse it again. *)
+           val (state, proved) =
+             (required_child under_binder (state, normalized)
+              handle Feedback.HOL_ERR _ =>
+                (state, profile "rewrite(step:defined-names)"
+                  (SmtStepProve.prove []) normalized))
+             handle Feedback.HOL_ERR _ =>
+               (state, orient_definition_residue orientation)
+           val theorem = Thm.EQ_MP (Thm.SYM conversion) proved
+         in (state_cache_thm state theorem, theorem) end
+       fun resume_children [] = unsupported ()
+         | resume_children (next :: rest) =
+             next () handle Feedback.HOL_ERR _ => resume_children rest
+       fun recover () =
+         let
+           fun children () = resume_children (List.rev (!deferred_congruences))
+           fun resume () =
+             case !checked_normalization of
+               NONE => children ()
+             | SOME normalization =>
+                 normalized_step normalization
+                 handle Feedback.HOL_ERR _ => children ()
+         in
+           case defer_recovery of
+             NONE => resume ()
+           | SOME defer =>
+               if isSome (!checked_normalization) orelse
+                  not (List.null (!deferred_congruences)) then
+                 (defer resume;
+                  raise ERR "z3_rewrite"
+                    "checked definition recovery deferred")
+               else unsupported ()
+         end
        fun retry_proforma () =
-         retry proforma_retry (fn theorem => (state, theorem)) normalized_step
+         retry proforma_retry (fn theorem => (state, theorem)) recover
      in
        retry word_arith_retry
          (fn theorem => (state_cache_thm state theorem, theorem))
@@ -8458,7 +8588,7 @@ local
       (deferred_array_rewrite () handle Feedback.HOL_ERR _ => raise error)
   end
 
-  val z3_rewrite = z3_rewrite_in_step true false
+  val z3_rewrite = z3_rewrite_in_step NONE false
 
   (* A Boolean circuit can close before orientation, whose normal form is
      useful for theory rewrites but irrelevant to propositional validity.
