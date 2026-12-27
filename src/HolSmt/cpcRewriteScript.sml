@@ -552,6 +552,8 @@ Proof
   metis_tac [lsl_concat]
 QED
 
+Theorem concat_low_zero_lsl = GSYM lsl_concat
+
 Theorem neg_lsl_concat_width:
   !x:'a word h k.
     FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) /\
