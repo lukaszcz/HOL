@@ -1342,6 +1342,12 @@ in
       [thm_Z3, thm_Z3p_v4, thm_CVCp]),
     (* NRA: square nonneg *)
     (``(x:real) * x >= 0``, [thm_Z3, thm_Z3p_v4, thm_CVCp]),
+    (* Bounded real polynomials of odd and even degree. *)
+    (``2 < (x:real) /\ x <= 3 ==>
+       0 < -(x pow 7) / 3 + 2 * x pow 6 - 8 * x pow 5 / 3 -
+       x pow 2 + 6 * x - 8``, [thm_Z3p_v4]),
+    (``3/2 <= (x:real) /\ x < 5/2 ==> x pow 8 < 390625/256``,
+      [thm_Z3p_v4]),
     (* NRA: strict SOS polynomial, REAL_SOS/CSDP fallback in checked replay *)
     (``0r < 1r + 2r * (x:real) * x * x * x +
               2r * x * x * x * y - x * x * y * y +
@@ -2658,7 +2664,7 @@ in
 
     (``!(x:real). 2 <= x /\ x <= 3 ==>
       0 < x - (x pow 3) / 6 + (x pow 5) / 120 - (x pow 7) / 5040``,
-        [(*thm_AUTO, thm_CVC,*) thm_Z3_v4(*, thm_Z3p_v4*)]),
+      [thm_Z3_v4, thm_Z3p_v4]),
 
     (* Nested CPC applications in congruence sources. *)
     (``(if c then (f:int->int) else g) a = 1 ==> c ==> f a = 1``,
