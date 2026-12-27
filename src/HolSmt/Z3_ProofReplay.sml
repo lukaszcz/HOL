@@ -6042,7 +6042,8 @@ local
       val brief_bit_slice = Time.fromMilliseconds 50
       fun support slice work =
         SmtResource.try_cpu_slice slice
-          (fn () => profile "fresh-bits(support)" work ()) ()
+          (fn () => profile "fresh-bits(support)" work ()
+             handle Feedback.HOL_ERR _ => false) ()
       val variable_owners =
         List.all (fn {word, ...} : Fresh.owner => Term.is_var word) owners
       exception ImpossibleSupport
