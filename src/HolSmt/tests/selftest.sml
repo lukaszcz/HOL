@@ -5006,11 +5006,12 @@ val _ = block (fn () =>
     fun replay declared premises =
       replay_cpc_fixture ([], goal) (Lib.K
         ("(assume @p1 (not " ^ result ^ "))" ^
+         "(step @refl :rule refl :args (v0))" ^
          "(step @p2 " ^ declared ^ " :rule str-contains-refl " ^
            premises ^ " :args (v0))" ^
          "(step @p3 false :rule contra :premises (@p2 @p1))"))
-    fun check declared =
-      let val th = replay declared "" in
+    fun check declared premises =
+      let val th = replay declared premises in
         check_oracle_tags "str-contains-refl" th;
         if Term.aconv goal (Thm.concl th) andalso null (Thm.hyp th)
         then () else die "unexpected str-contains-refl theorem"
@@ -5020,10 +5021,11 @@ val _ = block (fn () =>
       handle Feedback.HOL_ERR e =>
         if String.isSubstring expected (Feedback.message_of e) then ()
         else die (Feedback.message_of e)
-    val _ = check ""
-    val _ = check result
+    val _ = check "" ""
+    val _ = check result ""
+    val _ = check "" ":premises (@p1)"
     val _ = reject "false" "" "conclusion does not match"
-    val _ = reject "" ":premises (@p1)" "premises do not match"
+    val _ = reject "false" ":premises (@refl)" "conclusion does not match"
   in testutils.OK () end)
 
 (* A split preserves the compound pivot as one clause literal. *)
