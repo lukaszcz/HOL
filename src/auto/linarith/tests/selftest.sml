@@ -5190,6 +5190,72 @@ val _ =
          solver_proves given [] tm
        end)
 
+local
+  fun solve facts goal =
+    #solve (linarithLib.linarith_solver_with_facts facts)
+      {stack = [], context_thms = [], recurse = Conv.NO_CONV} goal
+in
+val _ =
+  check
+    ("a proof independent of a supplied fact needs none of its hypotheses",
+     fn () =>
+       let
+         val target = ``1 <= (m:num) + 1``
+         val th = solve [Thm.ASSUME ``(i:num) <= j``] target
+       in null (Thm.hyp th) andalso Term.aconv (Thm.concl th) target end)
+
+val _ =
+  check
+    ("a supplied ground contradiction still refutes the context",
+     fn () =>
+       let
+         val impossible = ``0n < 0``
+         val target = ``(x:num) < y``
+         val th = solve [Thm.ASSUME impossible] target
+       in
+         Lib.list_eq Term.aconv (Thm.hyp th) [impossible] andalso
+         Term.aconv (Thm.concl th) target
+       end)
+end
+
+val _ =
+  check
+    ("constant differences do not crowd out a disequality about the goal",
+     fn () =>
+       let
+         fun extra i =
+           let val k = numSyntax.term_of_int (i + 1)
+           in linarithLib.LINARITH_PROVE ``(x:num) <> x + ^k`` end
+         val facts = List.tabulate (#neq_limit linarithLib.default_config,
+                                    extra)
+         val solver = linarithLib.linarith_solver_with_facts facts
+         val assumptions = [``(x:num) <= 1``, ``(x:num) <> 1``]
+         val goal = ``(x:num) < 1``
+         val proof = #solve solver
+           {stack = [], context_thms = map Thm.ASSUME assumptions,
+            recurse = Conv.NO_CONV} goal
+       in
+         Term.aconv (Thm.concl proof) goal andalso
+         List.all (fn h => boolSyntax.tmem h assumptions) (Thm.hyp proof)
+       end)
+
+val _ =
+  check
+    ("withdrawing disequalities makes room for a needed split",
+     fn () =>
+       let
+         fun extra i =
+           let val k = numSyntax.term_of_int (i + 2)
+           in Thm.ASSUME ``(x:num) <> ^k`` end
+         val facts = List.tabulate (#neq_limit linarithLib.default_config,
+                                    extra)
+         val given = map Thm.ASSUME [``(x:num) <= 1``, ``(x:num) <> 1``]
+         fun ask facts = solver_proves
+           (linarithLib.linarith_solver_with_facts facts) given ``(x:num) < 1``
+         val _ = linarithLib.clear_linarith_caches ()
+         val _ = ask facts
+       in ask [] end)
+
 val _ =
   check
     ("a fixed-fact solver follows changes to its caller's context",

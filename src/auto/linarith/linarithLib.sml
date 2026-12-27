@@ -1709,10 +1709,8 @@ fun clear_linarith_caches () =
    failure without consulting the procedure again.  So it is dropped
    when they move, by the same key compare the split tactic pays.
 
-   The [arith] table needs no entry here.  The entry point that reads
-   it assumes its facts into the context it hands the cache, so a
-   change to the table is a change of context, which is what RCACHE
-   already decides staleness by. *)
+   Changes to the supplied facts, including the [arith] table, are
+   handled when selecting the envelope in [answers_for]. *)
 val discard_stale_results =
   linarithData.memo_with_splits (fn _ => clear_linarith_caches ())
 
@@ -1799,24 +1797,23 @@ fun admissible theorem =
     linarithDecomp.is_relevant (strip_literal_abbrev conclusion)
   end
 
-(* A fact list split into literals, and each literal assumed.  The
-   facts are the only input, so the pair is derived once per fact list
-   rather than once per term -- the trade the carrier rewrites and the
-   split tactic above make against the registry, and the one that
-   matters most here, because the reducer below is offered every boolean
-   subterm of a simplification and would otherwise pay a kernel
-   inference per fact for each.
-
-   A literal with no atom is left out.  The result cache hands a context
-   theorem with no atom to the procedure only on its own, as a candidate
-   contradiction, and a theorem is never one; carried, it cost every
-   question a pass of the cache's contradiction records over it.  Most
-   [arith] facts are closed order axioms of this kind. *)
+(* Split the facts and assume each literal once, not once for every
+   boolean subterm the reducer sees. A fact with hypotheses may itself
+   give a contradiction, even if its arithmetic has no atoms left.
+   An unconditional theorem cannot. In particular a row whose atoms
+   cancel between the sides gives no information; splitting such a
+   disequality can crowd a needed one out of the split allowance. *)
 fun envelope_of_facts facts =
   let
-    val literals =
-      List.filter (not o null o linarith_vars o Thm.concl)
-        (List.concat (map CONJUNCTS facts))
+    fun same_atom (x,a) (y,b) =
+      Term.aconv x y andalso Arbrat.compare (a,b) = EQUAL
+    fun relevant th =
+      not (HOLset.isEmpty (Thm.hypset th)) orelse
+      (case linarithDecomp.decomp (strip_abbrev (Thm.concl th)) of
+           SOME (linarithSolve.Decomp {lhs,rhs,...}) =>
+             not (Lib.list_eq same_atom lhs rhs)
+         | NONE => not (null (linarith_vars (Thm.concl th))))
+    val literals = List.filter relevant (List.concat (map CONJUNCTS facts))
     val assumed = map (Thm.ASSUME o Thm.concl) literals
     (* RCACHE remembers recent hypothesis summaries by context identity.
        Reuse the combined list across questions under the same context. *)
@@ -1859,20 +1856,41 @@ fun fixed_envelope facts =
    to its context. Discharge those assumptions from the result with
    the original facts. *)
 fun with_envelope ({source_facts, extend, ...} : envelope) prove =
-  Lib.rev_itlist PROVE_HYP source_facts (prove extend)
+  let
+    fun discharge fact proof =
+      if HOLset.member (Thm.hypset proof, Thm.concl fact)
+      then PROVE_HYP fact proof
+      else proof
+  in Lib.rev_itlist discharge source_facts (prove extend) end
+
+(* RCACHE can reuse a failure under fewer assumptions. This is not
+   valid across changes of fact list: removing facts can bring a split
+   back within the solver's limit. Forget those entries together with
+   the answers, but keep the component cache for a fresh copy of the
+   same facts. The component cache sees their conclusions as assumptions. *)
+fun answers_for table latest (envelope : envelope) =
+  let
+    fun fresh () =
+      let val answers = new_answers ()
+      in latest := SOME (envelope, answers); answers end
+  in
+    case !latest of
+        NONE => fresh ()
+      | SOME (old, answers) =>
+          if Portable.pointer_eq (old, envelope) then answers
+          else
+            (if memoUtil.same_statements (#source_facts old)
+                  (#source_facts envelope) then ()
+             else Cache.clear_cache table;
+             fresh ())
+  end
 
 (* The conversion and solver screen queries before calling this. *)
 fun cached_with_source source context tm =
   let
     val _ = discard_stale_results (Context.snapshot ())
     val envelope = source ()
-    val answers =
-      case !global_answers of
-          SOME (recorded, answers) =>
-            if Portable.pointer_eq (recorded, envelope) then answers
-            else new_answers ()
-        | NONE => new_answers ()
-    val _ = global_answers := SOME (envelope, answers)
+    val answers = answers_for linarith_cache global_answers envelope
     val reached = reached_by (#variables envelope) context tm
   in
     remembered answers reached tm (fn () =>
@@ -1961,13 +1979,7 @@ fun memo_budgeted_with_arith ctxt budget =
       let
         val _ = discard_stale_budgeted ctxt
         val envelope = arith_envelope facts
-        val answers =
-          case !budgeted_answers of
-              SOME (recorded, answers) =>
-                if Portable.pointer_eq (recorded, envelope) then answers
-                else new_answers ()
-            | NONE => new_answers ()
-        val _ = budgeted_answers := SOME (envelope, answers)
+        val answers = answers_for budgeted_table budgeted_answers envelope
         val reached = reached_by (#variables envelope) context tm
         fun prove extend =
           let
