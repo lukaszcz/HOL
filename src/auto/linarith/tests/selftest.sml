@@ -5201,8 +5201,12 @@ val _ =
      fn () =>
        let
          val target = ``1 <= (m:num) + 1``
-         val th = solve [Thm.ASSUME ``(i:num) <= j``] target
-       in null (Thm.hyp th) andalso Term.aconv (Thm.concl th) target end)
+         fun independent fact =
+           let val th = solve [Thm.ASSUME fact] target
+           in null (Thm.hyp th) andalso Term.aconv (Thm.concl th) target end
+       in
+         List.all independent [``(i:num) <= j``, ``(m:num) <= j``]
+       end)
 
 val _ =
   check
@@ -5211,10 +5215,14 @@ val _ =
        let
          val impossible = ``0n < 0``
          val target = ``(x:num) < y``
-         val th = solve [Thm.ASSUME impossible] target
+         val facts = [Thm.ASSUME impossible]
+         val th = solve facts target
+         val independent = ``2 <= (z:num) + 2``
+         val later = solve facts independent
        in
          Lib.list_eq Term.aconv (Thm.hyp th) [impossible] andalso
-         Term.aconv (Thm.concl th) target
+         Term.aconv (Thm.concl th) target andalso
+         null (Thm.hyp later) andalso Term.aconv (Thm.concl later) independent
        end)
 end
 
@@ -5237,6 +5245,36 @@ val _ =
        in
          Term.aconv (Thm.concl proof) goal andalso
          List.all (fn h => boolSyntax.tmem h assumptions) (Thm.hyp proof)
+       end)
+
+val _ =
+  check
+    ("a supplied equation proves the goal without a disequality split",
+     fn () =>
+       let
+         val fact = Thm.SPEC ``x:num`` arithmeticTheory.ADD1
+         fun noise i =
+           let val k = numSyntax.term_of_int (i + 2)
+           in Thm.ASSUME ``(x:num) <> ^k`` end
+         val facts = List.tabulate (#neq_limit linarithLib.default_config,
+                                    noise)
+         val solver = linarithLib.linarith_solver_with_facts [fact]
+       in solver_proves solver facts (Thm.concl fact) end)
+
+val _ =
+  check
+    ("a common atom connects the bound needed after splitting subtraction",
+     fn () =>
+       let
+         val fact = Thm.REFL ``(x:num) + (x - 1)``
+         val solver = linarithLib.linarith_solver_with_facts [fact]
+         val upper = ``(x:num) <= 1``
+         val goal = ``(x:num) - 1 = 0``
+         val th = #solve solver {stack = [], context_thms = [Thm.ASSUME upper],
+                                 recurse = Conv.NO_CONV} goal
+       in
+         Term.aconv (Thm.concl th) goal andalso
+         Lib.list_eq Term.aconv (Thm.hyp th) [upper]
        end)
 
 val _ =

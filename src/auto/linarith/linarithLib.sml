@@ -827,19 +827,19 @@ fun consistent_with work config decomposed disjunct =
   let
     val _ = normalization work
     val facts =
-      (disjunct, linarithDecomp.decomp disjunct) :: decomposed
+      (disjunct, linarithDecomp.for_refutation disjunct) :: decomposed
   in
     case #budget (work : work) of
         NONE =>
           (case linarithSolve.prove_decomposed (#level work) config
-                  linarithDecomp.decomp linarithDecomp.is_nonnegative
+                  linarithDecomp.for_refutation linarithDecomp.is_nonnegative
                   facts boolSyntax.F of
                (_, SOME _) => false
              | (_, NONE) => true)
       | SOME budget =>
           (case linarithSolve.prove_decomposed_budgeted (#level work)
                   budget config
-                  linarithDecomp.decomp linarithDecomp.is_nonnegative
+                  linarithDecomp.for_refutation linarithDecomp.is_nonnegative
                   facts boolSyntax.F of
                linarithSolve.CertificateFound _ => false
              | linarithSolve.CertificateExhausted => true
@@ -865,7 +865,7 @@ fun disj_elim_tac_with work config (assumptions, conclusion) =
         val decomposed =
           List.map
             (fn tm =>
-              (normalization work; (tm, linarithDecomp.decomp tm)))
+              (normalization work; (tm, linarithDecomp.for_refutation tm)))
             literals
         val consistent = consistent_with work config decomposed
         fun score stop disjunction =
@@ -1288,6 +1288,13 @@ fun exhausted_search exn =
         Feedback.top_function_of error = forward_search_name
     | _ => false
 
+(* PROVE_HYP would import the hypotheses of an unused premise too.
+   Keep the support exact through both atomisation and fact lookup. *)
+fun discharge_used premise proof =
+  if HOLset.member (Thm.hypset proof, Thm.concl premise)
+  then PROVE_HYP premise proof
+  else proof
+
 (* The search on the atomized premises, discharged against them; NONE
    when the search is exhausted. *)
 fun forward_prove_with work function ctxt premises conclusion =
@@ -1300,7 +1307,7 @@ fun forward_prove_with work function ctxt premises conclusion =
       handle exn =>
         if exhausted_search exn then NONE else raise exn
     fun discharge premise theorem =
-      (normalization work; PROVE_HYP premise theorem)
+      (normalization work; discharge_used premise theorem)
   in
     case outcome of
         NONE => NONE
@@ -1417,7 +1424,7 @@ fun context_forward theorems conclusion =
   let
     val theorem = forward_prove (map Thm.concl theorems) conclusion
   in
-    Lib.rev_itlist PROVE_HYP theorems theorem
+    Lib.rev_itlist discharge_used theorems theorem
   end
 
 (* Callers apply this guard before building the cache context. A doubly
@@ -1540,36 +1547,38 @@ val (unguarded_cached_linarith, linarith_cache) =
    questions meet, takes that split each time.
 
    A context is found by its theorems' statements, since what can be
-   proved from it depends on nothing else.  An answer is a theorem or
-   [NONE] for a declined question; any other outcome is not an answer and
-   is not kept.  A theorem is reused only where its hypotheses are the
-   context's, which a context assumed afresh need not repeat. *)
-type answers = thm list -> thm option Termtab.table ref
+   proved from it depends on nothing else. A failure is specific to the
+   facts installed at the time. A proof can survive a change of facts:
+   keep it before discharging the facts, so the hypotheses it used have
+   to be available in the new context too. *)
+datatype answer = Proof of thm | Miss of unit ref
+type answers = thm list -> answer Termtab.table ref
 
 fun new_answers () : answers =
   memoUtil.answer_tables 8 memoUtil.same_statements
 
 (* A recorded answer was proved for an alpha-equivalent question, and is
    restated for this one. *)
-fun remembered (answers : answers) context tm prove =
+fun remembered (answers : answers) source extend context tm prove =
   let
     val table = answers context
     fun answer_afresh () =
       let
-        val answer = SOME (prove ()) handle Declined _ => NONE
+        val answer = Proof (prove ()) handle Declined _ => Miss source
       in
         table := Termtab.update (tm, answer) (!table);
         case answer of
-            SOME theorem => theorem
-          | NONE => decline ""
+            Proof theorem => theorem
+          | Miss _ => decline ""
       end
   in
     case Termtab.lookup (!table) tm of
-        SOME (SOME theorem) =>
-          if memoUtil.within_hypotheses context theorem then
+        SOME (Proof theorem) =>
+          if memoUtil.within_hypotheses (extend context) theorem then
             EQ_MP (ALPHA (concl theorem) tm) theorem
           else answer_afresh ()
-      | SOME NONE => decline ""
+      | SOME (Miss old) =>
+          if source = old then decline "" else answer_afresh ()
       | NONE => answer_afresh ()
   end
 
@@ -1670,7 +1679,7 @@ fun reached_by others context tm =
 
 (* The process-wide answers, for the envelope they were given under. *)
 type envelope =
-  {source_facts : thm list, variables : term HOLset.set,
+  {source : unit ref, source_facts : thm list, variables : term HOLset.set,
    extend : thm list -> thm list}
 
 val global_answers = ref (NONE : (envelope * answers) option)
@@ -1800,19 +1809,14 @@ fun admissible theorem =
 (* Split the facts and assume each literal once, not once for every
    boolean subterm the reducer sees. A fact with hypotheses may itself
    give a contradiction, even if its arithmetic has no atoms left.
-   An unconditional theorem cannot. In particular a row whose atoms
-   cancel between the sides gives no information; splitting such a
-   disequality can crowd a needed one out of the split allowance. *)
+   An unconditional theorem cannot. Keep atoms even when they cancel
+   between the two sides: they connect components of the context and
+   the literal itself may prove the goal directly. *)
 fun envelope_of_facts facts =
   let
-    fun same_atom (x,a) (y,b) =
-      Term.aconv x y andalso Arbrat.compare (a,b) = EQUAL
     fun relevant th =
       not (HOLset.isEmpty (Thm.hypset th)) orelse
-      (case linarithDecomp.decomp (strip_abbrev (Thm.concl th)) of
-           SOME (linarithSolve.Decomp {lhs,rhs,...}) =>
-             not (Lib.list_eq same_atom lhs rhs)
-         | NONE => not (null (linarith_vars (Thm.concl th))))
+      not (null (linarith_vars (Thm.concl th)))
     val literals = List.filter relevant (List.concat (map CONJUNCTS facts))
     val assumed = map (Thm.ASSUME o Thm.concl) literals
     (* RCACHE remembers recent hypothesis summaries by context identity.
@@ -1822,7 +1826,7 @@ fun envelope_of_facts facts =
       else memoUtil.keyed_memo (Lib.curry Portable.pointer_eq)
         (fn context => context @ assumed)
   in
-    {source_facts = literals,
+    {source = ref (), source_facts = literals,
      variables = Term.FVL (map Thm.concl literals) Term.empty_varset,
      extend = extend}
   end
@@ -1852,37 +1856,46 @@ fun global_envelope () = arith_envelope (linarithData.arith_facts ())
 fun fixed_envelope facts =
   linarithData.memo (fn () => envelope_of_facts facts)
 
-(* Pass prove the function that appends the envelope's assumed facts
-   to its context. Discharge those assumptions from the result with
-   the original facts. *)
-fun with_envelope ({source_facts, extend, ...} : envelope) prove =
+(* Ask under the assumed facts, then discharge the assumptions the
+   proof uses with the current facts, including on a cache hit. *)
+fun with_envelope table ({source, source_facts, extend, ...} : envelope)
+      answers context tm prove =
   let
-    fun discharge fact proof =
-      if HOLset.member (Thm.hypset proof, Thm.concl fact)
-      then PROVE_HYP fact proof
-      else proof
-  in Lib.rev_itlist discharge source_facts (prove extend) end
+    (* RCACHE tries a cached contradiction before a direct proof. A
+       ground fact can contribute only through a contradiction. Keep
+       the particular answer but do not let that shortcut add a fact's
+       hypotheses to later proofs that do not need them. *)
+    fun fresh () =
+      let
+        val th = prove extend
+        fun ground_support fact =
+          HOLset.member (Thm.hypset th, Thm.concl fact) andalso
+          null (linarith_vars (Thm.concl fact))
+      in
+        if List.exists ground_support source_facts then Cache.clear_cache table
+        else ();
+        th
+      end
+    val proof = remembered answers source extend context tm fresh
+  in Lib.rev_itlist discharge_used source_facts proof end
 
 (* RCACHE can reuse a failure under fewer assumptions. This is not
    valid across changes of fact list: removing facts can bring a split
-   back within the solver's limit. Forget those entries together with
-   the answers, but keep the component cache for a fresh copy of the
-   same facts. The component cache sees their conclusions as assumptions. *)
+   back within the solver's limit. Keep the separately checked proofs
+   and keep the component cache for a fresh copy of the same facts. *)
 fun answers_for table latest (envelope : envelope) =
   let
-    fun fresh () =
-      let val answers = new_answers ()
-      in latest := SOME (envelope, answers); answers end
+    fun use_answers answers = (latest := SOME (envelope, answers); answers)
   in
     case !latest of
-        NONE => fresh ()
+        NONE => use_answers (new_answers ())
       | SOME (old, answers) =>
           if Portable.pointer_eq (old, envelope) then answers
           else
             (if memoUtil.same_statements (#source_facts old)
                   (#source_facts envelope) then ()
              else Cache.clear_cache table;
-             fresh ())
+             use_answers answers)
   end
 
 (* The conversion and solver screen queries before calling this. *)
@@ -1893,10 +1906,8 @@ fun cached_with_source source context tm =
     val answers = answers_for linarith_cache global_answers envelope
     val reached = reached_by (#variables envelope) context tm
   in
-    remembered answers reached tm (fn () =>
-      EQT_ELIM
-        (with_envelope envelope
-           (fn extend => cached_prove (extend reached) tm)))
+    with_envelope linarith_cache envelope answers reached tm
+      (fn extend => EQT_ELIM (cached_prove (extend reached) tm))
   end
 
 (* [cache_check] admits [~tm] exactly when [tm] decomposes: [~tm] is
@@ -1931,7 +1942,7 @@ fun budgeted_context_prove ctxt budget context tm =
           SOME theorem => theorem
         | NONE => decline ""
     fun discharge premise result =
-      (normalization work; PROVE_HYP premise result)
+      (normalization work; discharge_used premise result)
   in
     Lib.rev_itlist discharge context theorem
   end
@@ -2009,8 +2020,7 @@ fun memo_budgeted_with_arith ctxt budget =
           end
       in
         (* A remembered answer does no work, so it charges none. *)
-        remembered answers reached tm (fn () =>
-          with_envelope envelope prove)
+        with_envelope budgeted_table envelope answers reached tm prove
       end
   in
     ask

@@ -693,7 +693,7 @@ fun mkthm level assumptions justification =
    to test for: decomp canonicalises a negated equality into it (see
    linarithSolve.sig). *)
 fun is_disequality tm =
-  case linarithDecomp.decomp tm of
+  case linarithDecomp.for_refutation tm of
       SOME (Decomp {rel = REL_NEQ, ...}) => true
     | _ => false
 
@@ -882,7 +882,7 @@ fun refute_tac split_neq justifications =
 fun refute level config assumptions conclusion =
   let
     val (split_neq, result) =
-      linarithSolve.prove level config linarithDecomp.decomp
+      linarithSolve.prove level config linarithDecomp.for_refutation
         linarithDecomp.is_nonnegative assumptions conclusion
   in
     Option.map (refute_tac split_neq) result
@@ -900,7 +900,7 @@ fun refute_budgeted level budget config assumptions conclusion =
       searchBudget.charge budget searchBudget.Normalization
   in
     case linarithSolve.prove_budgeted level budget config
-           linarithDecomp.decomp linarithDecomp.is_nonnegative
+           linarithDecomp.for_refutation linarithDecomp.is_nonnegative
            assumptions conclusion of
         linarithSolve.CertificateFound
           {split_neq, justifications} =>
