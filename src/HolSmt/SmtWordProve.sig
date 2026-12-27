@@ -25,6 +25,9 @@ sig
      budgeted rung; without limits in an unbudgeted one. *)
   val bv_resource_prove_after_admission :
     string -> (Term.term -> Thm.thm) -> Term.term -> Thm.thm
+  (* Shared-source variant counts distinct nodes within the same envelope. *)
+  val bv_dag_resource_prove_after_admission :
+    string -> (Term.term -> Thm.thm) -> Term.term -> Thm.thm
 
   (* [require_bv_family], then [bv_resource_prove_after_admission] *)
   val bv_resource_prove :

@@ -5876,7 +5876,10 @@ local
           fun prove () =
             let
               val definitions = List.map (Susp.force o #definition) assignments
-              val prove = SmtWordProve.bv_resource_prove_after_admission
+              (* The checked definition rewrite and retained word graph
+                 consume the shared claim. Keep the same BV envelope
+                 without asking for the size of its unfolded tree. *)
+              val prove = SmtWordProve.bv_dag_resource_prove_after_admission
                 "z3-fresh-bits"
                 (prove_bits definitions)
             in

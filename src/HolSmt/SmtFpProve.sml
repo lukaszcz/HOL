@@ -978,48 +978,186 @@ struct
     val value_prove = value_prove_using unconditional
     val translation_value_prove =
       let
+        open smtfloatTheory
         val prove = value_prove_using translation_rewrites
-        val nan = Term.prim_mk_const {Thy="smtfloat", Name="smtfp_is_nan"}
-        val canonical_nan = Conv.REWR_CONV smtfloatTheory.smtfp_is_nan_unique
-        (* Use only facts obtained from the actual premise. Complex values
-           are matched by exact typed identity, even when separately shared. *)
-        fun under_premise (premise,equation) =
+        fun fp_const name = Term.prim_mk_const {Thy="smtfloat", Name=name}
+        val nan = fp_const "smtfp_is_nan"
+        val zero = fp_const "smtfp_is_zero"
+        val lt = fp_const "smtfp_lt"
+        val gt = fp_const "smtfp_gt"
+        val canonical_nan = Conv.REWR_CONV smtfp_is_nan_unique
+        val bool_rewrite = Conv.FIRST_CONV
+          (List.map Conv.REWR_CONV (List.concat (List.map
+             (Drule.CONJUNCTS o Drule.SPEC_ALL)
+             [boolTheory.NOT_CLAUSES, boolTheory.AND_CLAUSES,
+              boolTheory.OR_CLAUSES, boolTheory.IMP_CLAUSES,
+              boolTheory.COND_CLAUSES, boolTheory.EQ_CLAUSES])))
+        fun predicate name value =
+          Term.mk_comb (Term.mk_thy_const
+            {Thy="smtfloat", Name=name,
+             Ty=Type.--> (Term.type_of value, Type.bool)}, value)
+
+        (* Values and predicates use the same exact, typed application
+           keys. Only facts proved from the original premise enter the map. *)
+        fun under_premise (premise,body) =
           let
             val index = SmtResource.new_bounded_term_index_with_types
               {admit_binder=fn _ => false, intern_type=NONE} Array.maxLen
             val seen = SmtReplayCanon.new_pointer_table ()
-            val values = ref (Redblackmap.mkDict Int.compare)
-            fun collect proof =
-              let val term = Thm.concl proof in
-                if SmtPointerTable.mark seen term then
-                  if boolSyntax.is_conj term then
-                    (collect (Thm.CONJUNCT1 proof);
-                     collect (Thm.CONJUNCT2 proof))
-                  else if Term.is_comb term andalso
-                      Term.same_const (Term.rator term) nan then
-                    Option.app (fn id => values := Redblackmap.insert
-                      (!values,id,Thm.EQ_MP (canonical_nan term) proof))
-                      (index (Term.rand term))
-                  else ()
+            val facts = ref (Redblackmap.mkDict Int.compare)
+            fun save theorem =
+              Option.app (fn id => facts := Redblackmap.insert
+                (!facts,id,theorem))
+                (index (boolSyntax.lhs (Thm.concl theorem)))
+            fun fp_head head =
+              Term.is_const head andalso
+              #Thy (Term.dest_thy_const head) = "smtfloat"
+            fun known term =
+              if fp_value term orelse
+                 (Term.is_comb term andalso Term.type_of term = Type.bool
+                  andalso fp_head (Lib.fst (boolSyntax.strip_comb term)))
+              then Option.mapPartial
+                (fn id => Redblackmap.peek (!facts,id)) (index term)
+              else NONE
+            fun record proof =
+              if boolSyntax.is_neg (Thm.concl proof) then
+                save (Drule.EQF_INTRO proof)
+              else save (Drule.EQT_INTRO proof)
+            fun reflexive_eq not_nan =
+              record (Drule.MATCH_MP (Drule.iffRL smtfp_eq_refl) not_nan)
+            fun order_facts proof =
+              let
+                val comparisons = Drule.MATCH_MP smtfp_lt_comparisons proof
+                val left = Thm.CONJUNCT1 comparisons
+                val right = Thm.CONJUNCT1 (Thm.CONJUNCT2 comparisons)
+              in
+                List.app save (Drule.CONJUNCTS
+                  (Drule.MATCH_MP smtfp_lt_extrema proof));
+                List.app record (Drule.CONJUNCTS comparisons);
+                List.app reflexive_eq [left,right]
+              end
+            fun atomic proof =
+              let
+                val term = Thm.concl proof
+                val positive = not (boolSyntax.is_neg term)
+                val atom = if positive then term else Term.rand term
+                val (head, args) = boolSyntax.strip_comb atom
+              in
+                if fp_head head andalso List.exists fp_value args then
+                  (record proof;
+                   if Term.same_const head nan then
+                     if positive then
+                       save (Thm.EQ_MP (canonical_nan atom) proof)
+                     else reflexive_eq proof
+                   else if positive andalso Term.same_const head lt then
+                     order_facts proof
+                   else if positive andalso Term.same_const head gt then
+                     order_facts (Drule.MATCH_MP (Drule.iffLR smtfp_gt_to_lt)
+                       proof)
+                   else ())
                 else ()
               end
+            fun collect proof =
+              let val term = Thm.concl proof in
+                if not (SmtPointerTable.mark seen term) then ()
+                else if boolSyntax.is_conj term then
+                  (collect (Thm.CONJUNCT1 proof);
+                   collect (Thm.CONJUNCT2 proof))
+                else atomic proof
+              end
             val _ = collect (Thm.ASSUME premise)
-            val _ = Redblackmap.numItems (!values) > 0 orelse
-              raise ERR "translation_value_prove" "no canonical value premise"
-            fun node term =
-              if fp_value term then Option.mapPartial
-                (fn id => Redblackmap.peek (!values,id)) (index term)
+            val _ = Redblackmap.numItems (!facts) > 0 orelse
+              raise ERR "translation_value_prove" "no FP value premise"
+
+            fun use_known introduction term = Option.mapPartial
+              (fn theorem => Lib.total introduction theorem) (known term)
+            val signed_zero = List.map (Drule.PART_MATCH Lib.I)
+              (Drule.CONJUNCTS smtfp_zero_predicates)
+            fun zero_fact value =
+              let val query = predicate "smtfp_is_zero" value in
+                case use_known Drule.EQT_ELIM query of
+                  NONE => Lib.total (Lib.tryfind (fn rule => rule query))
+                    signed_zero
+                | proof => proof
+              end
+            fun finite_fact value =
+              let val query = predicate "smtfp_is_finite" value in
+                case use_known Drule.EQT_ELIM query of
+                  SOME proof => SOME proof
+                | NONE => case zero_fact value of
+                    SOME proof =>
+                      SOME (Drule.MATCH_MP smtfp_zero_is_finite proof)
+                  | NONE =>
+                      (case (use_known Drule.EQF_ELIM
+                                 (predicate "smtfp_is_nan" value),
+                             use_known Drule.EQF_ELIM
+                                 (predicate "smtfp_is_infinite" value)) of
+                         (SOME not_nan, SOME not_infinite) =>
+                           SOME (Drule.MATCH_MP
+                             (Drule.iffRL smtfp_is_finite_expansion)
+                             (Thm.CONJ not_nan not_infinite))
+                       | _ => NONE)
+              end
+            fun zero_product mode select left right =
+              case (zero_fact left, finite_fact right) of
+                (SOME is_zero, SOME is_finite) =>
+                  SOME (Drule.EQT_INTRO (select (Thm.SPEC mode
+                    (Drule.MATCH_MP smtfp_mul_zero_finite
+                       (Thm.CONJ is_zero is_finite)))))
+              | _ => NONE
+            fun producer_fact head arg =
+              if Term.same_const head zero then
+                (case boolSyntax.strip_comb arg of
+                   (mul, [mode,left,right]) =>
+                     if is_mul_const mul then
+                       (case zero_product mode Thm.CONJUNCT1 left right of
+                          NONE => zero_product mode Thm.CONJUNCT2 right left
+                        | proof => proof)
+                     else NONE
+                 | _ => NONE)
               else NONE
+            fun reflexivity left right =
+              if not (fp_value left) then NONE
+              else
+                case (index left, index right) of
+                  (SOME a, SOME b) =>
+                    if a = b then SOME (Drule.EQT_INTRO
+                      (SmtReplayTermBridge.nodewise_equality left right))
+                    else NONE
+                | _ => NONE
+            fun node term =
+              let
+                val (head, arguments) = boolSyntax.strip_comb term
+                fun bool_step () =
+                  if List.exists (fn arg => Term.same_const arg boolSyntax.T
+                          orelse Term.same_const arg boolSyntax.F) arguments
+                  then Lib.total bool_rewrite term else NONE
+              in
+                case known term of
+                  SOME theorem => SOME theorem
+                | NONE =>
+                    case arguments of
+                      [arg] =>
+                        (case producer_fact head arg of
+                           NONE => bool_step () | some => some)
+                    | [left,right] =>
+                        if boolSyntax.is_eq term then
+                          (case reflexivity left right of
+                             NONE => bool_step () | some => some)
+                        else bool_step ()
+                    | _ => bool_step ()
+              end
             fun whole term =
               if Term.is_abs term then SOME NONE
-              else Option.map SOME (node term)
+              else Option.map SOME (known term)
             val rewrite = SmtReplayCanon.new_shared_rewriter
               SmtReplayTermBridge.exact_left {whole=whole,node=node}
-            val conversion = case rewrite equation of
+            val conversion = case rewrite body of
                 SOME theorem => theorem
-              | NONE => raise ERR "translation_value_prove"
-                  "unchanged equation"
-            val theorem = prove (boolSyntax.rhs (Thm.concl conversion))
+              | NONE => raise ERR "translation_value_prove" "unchanged body"
+            val result = boolSyntax.rhs (Thm.concl conversion)
+            val theorem = if Term.same_const result boolSyntax.T
+              then boolTheory.TRUTH else prove result
           in Thm.DISCH premise (Thm.EQ_MP (Thm.SYM conversion) theorem) end
       in fn target => if boolSyntax.is_imp target then
            under_premise (boolSyntax.dest_imp target)

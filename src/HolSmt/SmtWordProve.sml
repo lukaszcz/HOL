@@ -48,7 +48,7 @@ struct
   (* A BV method among several: in the first pass its own size and time
      limits steer the current rung. A worker timeout retains its diagnostic
      without recording a breach of this envelope. *)
-  fun bv_resource_prove_after_admission case_id prove target =
+  fun bv_resource_prove_after_admission_using measure case_id prove target =
     case SmtResource.current_budget () of
       SmtResource.Unbudgeted => prove target
     | SmtResource.Budgeted =>
@@ -56,8 +56,7 @@ struct
           fun work target =
             let
               val maximum = SmtResource.max_bv_replay_term_nodes
-              val _ = SmtResource.check_nodes case_id
-                SmtResource.term_nodes_up_to maximum target
+              val _ = SmtResource.check_nodes case_id measure maximum target
                 handle e as Feedback.HOL_ERR _ =>
                   (SmtResource.budget_breached (); raise e)
             in prove target end
@@ -70,6 +69,12 @@ struct
                SmtResource.raise_step_time_limit "BitVector" case_id
                  (SmtResource.max_step_time_for "BitVector"))
         end
+
+  val bv_resource_prove_after_admission =
+    bv_resource_prove_after_admission_using SmtResource.term_nodes_up_to
+
+  val bv_dag_resource_prove_after_admission =
+    bv_resource_prove_after_admission_using SmtResource.dag_nodes_up_to
 
   fun bv_resource_prove case_id prove target =
     (require_bv_family case_id target;

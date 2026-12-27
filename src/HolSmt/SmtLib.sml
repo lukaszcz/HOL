@@ -11338,11 +11338,35 @@ end
     val fp_neg = smtfloat_const "smtfp_neg"
     val fp_neg_neg = Conv.REWR_CONV smtfloatTheory.smtfp_neg_neg
 
-    fun fixed_fp_equation tm =
-      boolSyntax.is_eq tm andalso
-      let val ty = Term.type_of (boolSyntax.lhs tm) in
+    fun fixed_fp_value tm =
+      let val ty = Term.type_of tm in
         type_has_name "smtfloat" "smtfp" ty andalso Lib.can smtfp_format ty
       end
+
+    fun fixed_fp_equation tm =
+      boolSyntax.is_eq tm andalso fixed_fp_value (boolSyntax.lhs tm)
+
+    (* Only follow the Boolean structure of a contextual conclusion. An
+       admitted FP atom needs no search through its value arguments. *)
+    fun contextual_fp_conclusion () =
+      let
+        val seen = Susp.delay SmtReplayCanon.new_pointer_table
+        val connectives =
+          [boolSyntax.negation, boolSyntax.conjunction, boolSyntax.disjunction,
+           boolSyntax.implication, boolSyntax.conditional]
+        fun visit tm =
+          if not (Term.is_comb tm) then false
+          else SmtPointerTable.memo (Susp.force seen) tm (fn () =>
+            fixed_fp_equation tm orelse
+            let val (head, arguments) = boolSyntax.strip_comb tm in
+              if not (Term.is_const head) then false
+              else if #Thy (Term.dest_thy_const head) = "smtfloat" then
+                Term.type_of tm = Type.bool andalso
+                List.exists fixed_fp_value arguments
+              else List.exists (Term.same_const head) connectives andalso
+                List.exists visit arguments
+            end)
+      in visit end
 
     fun invalid_fp_format term =
       let val ty = Term.type_of term in
@@ -11350,7 +11374,7 @@ end
         not (Lib.can smtfp_format ty)
       end
 
-    fun normalize_checked_leaf compute_selected order tm =
+    fun normalize_checked_leaf compute_selected order contextual_fp tm =
       case boolSyntax.strip_comb tm of
         (head, [operand]) =>
           (* Contract involutions before comparing their parent's operands. *)
@@ -11360,12 +11384,12 @@ end
           else NONE
       | (head, [_, right]) =>
           (* Evaluate last index at its admitted ground inputs, or close
-             an FP value equation using its checked premise when present. *)
+             an FP value equation or predicate from its checked premise. *)
           if Term.same_const head last_indexof then
             (SOME (compute_selected tm) handle Conv.UNCHANGED => NONE)
           else if fixed_fp_equation tm orelse
                   Term.same_const head boolSyntax.implication andalso
-                  fixed_fp_equation right then
+                  contextual_fp right then
             (let val theorem = compute_selected tm in
               if SmtResource.exists_dag invalid_fp_format tm then NONE
               else SOME theorem
@@ -11398,7 +11422,7 @@ end
         (assertion_to_smt (fn sequences => fn tm =>
            z3_assertion_conv sequences (SmtFpNormalize.binder_opener tm)
              (normalize_checked_leaf compute_selected
-               (SmtFpNormalize.operand_order ()))
+               (SmtFpNormalize.operand_order ()) (contextual_fp_conclusion ()))
              prove_z3_roundtrip_expansion tm),
          SET_LITERAL_TAC true))
 
