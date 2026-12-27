@@ -582,6 +582,7 @@ struct
      smtfloatWordRoundTheory.smtfp_word_round_shift_def,
      smtfloatWordRoundTheory.smtfp_word_round_sticky_def,
      smtfloatWordRoundTheory.smtfp_word_round_add_def,
+     smtfloatWordRoundTheory.smtfp_word_round_sum_def,
      smtfloatWordRoundTheory.smtfp_word_round_carry_def,
      smtfloatWordRoundTheory.smtfp_word_round_result_def]
 
