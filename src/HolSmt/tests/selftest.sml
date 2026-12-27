@@ -438,7 +438,7 @@ in
       residual_num_tests),
     (``!b c:bool bag. !x:bool. !n m:num. !i:int. i < 0 ==>
        residual_nat_uf (if &(BAG_UNION b c x) < i then m + n else n) =
-       residual_nat_uf n``, [residual_num_cvc]),
+       residual_nat_uf n``, [residual_num_cvc, residual_num_z3]),
     (``!b c:bool bag. !x:bool. !n m:num. !i:int. i < 0 ==>
        residual_nat_uf ((if &(BAG_UNION b c x) < i then m else 0) + n) =
        residual_nat_uf n``, [residual_num_cvc]),
@@ -545,7 +545,8 @@ in
         FINITE_BAG b ==> BAG_IN x b ==> 0i < &(b x)``, [thm_CVCp_ho]),
     (``!(p:(int -> int) -> bool) (b:int -> num) x.
         p (\k. k + 1) ==> FINITE_BAG b ==> BAG_IN x b ==>
-        (if &(b x) <= 0i then 0i else 1i) = 1i``, [thm_CVCp_ho]),
+        (if &(b x) <= 0i then 0i else 1i) = 1i``, [thm_CVCp_ho, thm_Z3p]),
+    (Thm.concl combinTheory.UPDATE_def, [thm_Z3p]),
     (``(smt_set_of (a : 'a) = (s : 'b set)) /\ (a = b) ==>
         (s = smt_set_of b)``, [thm_Z3p_v4, thm_CVCp]),
     (* Sets in cvc5's array encoding: a singleton, an applied set and an
