@@ -1163,12 +1163,40 @@ struct
   fun lower_words term = SmtWordGraph.normalize_with_node_conversion
     (new_projection_conversion ()) term
 
-  fun lower_atom term =
+  fun lower_using normalize_words convert_atom term =
     SmtResource.with_bitblast_step_time "fp-graph-stage1"
       (fn term =>
         let
-          val converted = convert_atom_internal term
+          val converted = convert_atom term
           val right = boolSyntax.rhs (Thm.concl converted)
-          val lowered = Conv.QCONV lower_words right
+          val lowered = Conv.QCONV normalize_words right
         in Thm.TRANS converted lowered end) term
+
+  val lower_atom = lower_using lower_words convert_atom
+
+  (* Each context belongs to a single proof step with fixed operands.
+     Only the common projection itself is reused: callers retain their
+     different word rules, lexical stops and endpoint checks. *)
+  type lowering =
+    {atoms : thm SmtPointerTable.table, projection : Conv.conv}
+
+  fun new_lowering () : lowering =
+    let
+      fun table () = SmtPointerTable.new
+        {hint=SmtReplayImport.pointer_code 4, initial=1, plateau=4093}
+      val projections = table ()
+      val convert = Susp.delay new_projection_conversion
+      fun projection term = SmtPointerTable.memo projections term
+        (fn () => Susp.force convert term)
+    in {atoms=table (),projection=projection} end
+
+  fun convert_atom_in (context : lowering) term =
+    SmtPointerTable.memo (#atoms context) term (fn () => convert_atom term)
+
+  fun convert_word_projection_in (context : lowering) = #projection context
+
+  fun lower_atom_in context = lower_using
+    (SmtWordGraph.normalize_with_node_conversion
+       (convert_word_projection_in context))
+    (convert_atom_in context)
 end

@@ -11082,11 +11082,24 @@ end
       SolverSpec.with_retries (List.map question algebras) first goal
     end
 
+  (* A native sequence cons is emitted as a unit followed by its tail. *)
+  val seq_cons_append_conv =
+    let
+      val element = Term.mk_var ("element", Type.alpha)
+      val tail = Term.mk_var ("tail", listSyntax.mk_list_type Type.alpha)
+      val singleton = listSyntax.mk_list ([element], Type.alpha)
+      val append = listSyntax.mk_append (singleton, tail)
+      val law = Conv.THENC
+        (Conv.REWR_CONV (Thm.CONJUNCT2 listTheory.APPEND),
+         Conv.RAND_CONV (Conv.REWR_CONV (Thm.CONJUNCT1 listTheory.APPEND)))
+        append
+    in Conv.REWR_CONV (Thm.SYM law) end
+
   datatype z3_roundtrip_expansion =
       Z3Inverse of Term.term
     | Z3Ceiling of Term.term
-    | Z3SymbolicCons of Term.term * Term.term
-    | Z3PartialRanked of Term.term * Term.term list * Type.hol_type list
+    | Z3SymbolicCons
+    | Z3PartialRanked of Type.hol_type list
 
   fun paired_let_pattern pending tm =
     pending > 0 andalso pairSyntax.is_uncurry tm andalso pairSyntax.is_pabs tm
@@ -11116,9 +11129,8 @@ end
             is_native_sequence_type (Term.type_of tm) then
       (* Z3 proofs write a sequence constructor spine as a concatenation.
          Datatype constructors need their original spine for selectors. *)
-      let val (element, tail) = listSyntax.dest_cons tm in
-        if listSyntax.is_nil tail then NONE
-        else SOME (Z3SymbolicCons (element, tail))
+      let val (_, tail) = listSyntax.dest_cons tm in
+        if listSyntax.is_nil tail then NONE else SOME Z3SymbolicCons
       end
     else
       let
@@ -11127,9 +11139,11 @@ end
         if not (Term.is_const head) then NONE
         else
           let
-            val {Thy, Name, ...} = Term.dest_thy_const head
+            (* Bare builtins may be operator arguments of an encoded
+               combinator. A partial application of a ranked builtin needs
+               a lambda at the remaining rank, not a select of a lambda. *)
             val has_direct_encoding =
-              Redblackset.member (builtin_const_names, (Thy, Name)) orelse
+              (List.null arguments andalso has_ranked_semantics head) orelse
               is_native_set_head head orelse is_native_bag_head head
             val rank = declared_const_arity head
             val missing = rank - List.length arguments
@@ -11137,7 +11151,7 @@ end
           in
             if has_direct_encoding orelse TypeBase.is_constructor head orelse
                missing <= 0 orelse List.length domains <> missing then NONE
-            else SOME (Z3PartialRanked (head, arguments, domains))
+            else SOME (Z3PartialRanked domains)
           end
       end
 
@@ -11197,17 +11211,8 @@ end
       in
         Thm.SPEC argument generic
       end
-    | Z3SymbolicCons (element, tail) =>
-      let
-        val singleton = listSyntax.mk_list
-          ([element], Term.type_of element)
-        val appended = listSyntax.mk_append (singleton, tail)
-        val reduction = simpLib.SIMP_PROVE (bossLib.srw_ss ())
-          [listTheory.APPEND] (boolSyntax.mk_eq (appended, tm))
-      in
-        Thm.SYM reduction
-      end
-    | Z3PartialRanked (_, _, domains) =>
+    | Z3SymbolicCons => seq_cons_append_conv tm
+    | Z3PartialRanked domains =>
         eta_expansion_theorem tm domains
 
   (* Explicit terminating postorder/revisit traversal.  Every admitted
@@ -11333,7 +11338,43 @@ end
     val fp_neg = smtfloat_const "smtfp_neg"
     val fp_neg_neg = Conv.REWR_CONV smtfloatTheory.smtfp_neg_neg
 
-    fun normalize_checked_leaf compute_last_index order tm =
+    fun fixed_fp_value tm =
+      let val ty = Term.type_of tm in
+        type_has_name "smtfloat" "smtfp" ty andalso Lib.can smtfp_format ty
+      end
+
+    fun fixed_fp_equation tm =
+      boolSyntax.is_eq tm andalso fixed_fp_value (boolSyntax.lhs tm)
+
+    (* Only follow the Boolean structure of a contextual conclusion. An
+       admitted FP atom needs no search through its value arguments. *)
+    fun contextual_fp_conclusion () =
+      let
+        val seen = Susp.delay SmtReplayCanon.new_pointer_table
+        val connectives =
+          [boolSyntax.negation, boolSyntax.conjunction, boolSyntax.disjunction,
+           boolSyntax.implication, boolSyntax.conditional]
+        fun visit tm =
+          if not (Term.is_comb tm) then false
+          else SmtPointerTable.memo (Susp.force seen) tm (fn () =>
+            fixed_fp_equation tm orelse
+            let val (head, arguments) = boolSyntax.strip_comb tm in
+              if not (Term.is_const head) then false
+              else if #Thy (Term.dest_thy_const head) = "smtfloat" then
+                Term.type_of tm = Type.bool andalso
+                List.exists fixed_fp_value arguments
+              else List.exists (Term.same_const head) connectives andalso
+                List.exists visit arguments
+            end)
+      in visit end
+
+    fun invalid_fp_format term =
+      let val ty = Term.type_of term in
+        type_has_name "smtfloat" "smtfp" ty andalso
+        not (Lib.can smtfp_format ty)
+      end
+
+    fun normalize_checked_leaf compute_selected order contextual_fp tm =
       case boolSyntax.strip_comb tm of
         (head, [operand]) =>
           (* Contract involutions before comparing their parent's operands. *)
@@ -11341,11 +11382,18 @@ end
              Term.same_const (Term.rator operand) fp_neg
           then SOME (fp_neg_neg tm)
           else NONE
-      | (head, [_, _]) =>
-          (* Some Z3 rewriters compute the last index incorrectly. *)
+      | (head, [_, right]) =>
+          (* Evaluate last index at its admitted ground inputs, or close
+             an FP value equation or predicate from its checked premise. *)
           if Term.same_const head last_indexof then
-            (SOME (compute_last_index tm)
-             handle Conv.UNCHANGED => NONE)
+            (SOME (compute_selected tm) handle Conv.UNCHANGED => NONE)
+          else if fixed_fp_equation tm orelse
+                  Term.same_const head boolSyntax.implication andalso
+                  contextual_fp right then
+            (let val theorem = compute_selected tm in
+              if SmtResource.exists_dag invalid_fp_format tm then NONE
+              else SOME theorem
+             end handle Conv.UNCHANGED => NONE)
           else NONE
       | application => Option.map (fn rewrite => rewrite tm)
           (order application)
@@ -11369,12 +11417,12 @@ end
       Tactical.THEN (z3_base_simp_tac simp_let,
         Tactical.THEN (Z3_ASSERTION_TO_SMT_TAC, SET_LITERAL_TAC true))
 
-    fun Z3_CHECKED_SIMP_TAC compute_last_index =
+    fun Z3_CHECKED_SIMP_TAC compute_selected =
       Tactical.THEN (z3_base_simp_tac true, Tactical.THEN
         (assertion_to_smt (fn sequences => fn tm =>
            z3_assertion_conv sequences (SmtFpNormalize.binder_opener tm)
-             (normalize_checked_leaf compute_last_index
-               (SmtFpNormalize.operand_order ()))
+             (normalize_checked_leaf compute_selected
+               (SmtFpNormalize.operand_order ()) (contextual_fp_conclusion ()))
              prove_z3_roundtrip_expansion tm),
          SET_LITERAL_TAC true))
 
