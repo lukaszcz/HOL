@@ -67,11 +67,11 @@ struct
     {hint = SmtResource.pointer_code, initial = 31, plateau = 4093}
 
   (* Rewrites a term to |- tm = new, or NONE, with no theorem built where
-     nothing changes.  [whole] may settle a node without its parts; otherwise
-     [node] takes it once its parts, the head and arguments of an
-     application, are rewritten. Each result is finished at memo insertion.
-     All roots passed to the returned conversion share this traversal. *)
-  fun new_shared_rewriter finish {whole, node} =
+     nothing changes. [whole] can choose which children to visit; otherwise
+     [node] takes an application after its head and arguments are rewritten.
+     Each result is finished at memo insertion. All roots passed to the
+     returned conversion share this traversal. *)
+  fun shared_rewriter finish {whole, node} =
     let
       val seen = new_pointer_table ()
       fun visit tm =
@@ -79,7 +79,7 @@ struct
           SmtPointerTable.Bound result => result
         | SmtPointerTable.Unbound place =>
             let
-              val rewritten = case whole tm of
+              val rewritten = case whole visit tm of
                   SOME result => result
                 | NONE => rebuild tm
               val result = Option.map (fn th => finish tm th) rewritten
@@ -116,6 +116,9 @@ struct
     in
       visit
     end
+
+  fun new_shared_rewriter finish {whole, node} =
+    shared_rewriter finish {whole = Lib.K whole, node = node}
 
   fun rewrite_shared rules tm =
     new_shared_rewriter (Lib.K Lib.I) rules tm
@@ -294,7 +297,7 @@ struct
 
   fun is_ground_total tm =
     is_total_application tm andalso
-    (admit_native "canon-ground-total" tm; null (Term.free_vars tm))
+    not (SmtReplayImport.has_free_variables_dag tm)
 
   val ediv_tm = Term.prim_mk_const {Thy = "integer", Name = "ediv"}
   val emod_tm = Term.prim_mk_const {Thy = "integer", Name = "emod"}
@@ -414,28 +417,114 @@ struct
       Lib.total string () = SOME true
     end
 
-  (* EVAL, then the reductions that it leaves, until nothing changes. *)
-  fun ground_reduce_conv tm =
+  val residue = Conv.QCONV (fn tm =>
+    ground_residue_conv tm handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED)
+  val eval = Conv.QCONV bossLib.EVAL
+  val rational = Conv.QCONV RealField.REAL_RAT_REDUCE_CONV
+
+  fun right_side theorem = boolSyntax.rhs (Thm.concl theorem)
+
+  fun continue_reduction next theorem =
+    case next (right_side theorem) of
+      NONE => theorem
+    | SOME further => Thm.TRANS theorem further
+
+  (* Keep the stock evaluator's fast path for small terms. The size check
+     also prevents that path from expanding a large shared expression. *)
+  fun small_expression tm =
+    Option.isSome (SmtReplayImport.bounded_raw_size 128 tm)
+
+  fun small_ground_reduce tm =
     let
       val round = Conv.EVERY_CONV
-        [Conv.DEPTH_CONV ground_residue_conv,
-         Conv.QCONV bossLib.EVAL,
-         Conv.QCONV RealField.REAL_RAT_REDUCE_CONV]
+        [Conv.DEPTH_CONV ground_residue_conv, eval, rational]
       fun finish theorem =
-        let val result = boolSyntax.rhs (Thm.concl theorem)
-        in
+        let val result = right_side theorem in
           if is_literal result then theorem
           else
-            let val next = Conv.QCONV round result
-            in
-              if Term.aconv (boolSyntax.rhs (Thm.concl next)) result then
-                theorem
+            let val next = Conv.QCONV round result in
+              if Term.aconv (right_side next) result then theorem
               else finish (Thm.TRANS theorem next)
             end
         end
-    in
-      finish (Conv.QCONV bossLib.EVAL tm)
+    in finish (eval tm) end
+
+  fun shared_ground_reduce root =
+    let
+      (* Lifting a reduction with an opaque operand keeps residual shared
+         expressions out of EVAL's tree traversal. Computed literals stay
+         visible to the evaluator, irrespective of their size. *)
+      val opaque = new_pointer_table ()
+      fun prepare operand =
+        if numSyntax.is_numeral operand orelse is_literal operand orelse
+           small_expression operand then
+          (operand, NONE)
+        else
+          let val variable = SmtPointerTable.memo opaque operand
+                (fn () => Term.genvar (Term.type_of operand))
+          in (variable, SOME {redex = variable, residue = operand}) end
+      fun node tm =
+        let
+          val (head, operands) = boolSyntax.strip_comb tm
+          val (values, substitutions) = ListPair.unzip
+            (List.map prepare operands)
+          val substitutions = List.mapPartial Lib.I substitutions
+          val input = if null substitutions then tm
+                      else Term.list_mk_comb (head, values)
+          val theorem = eval input
+          val result = if is_literal (right_side theorem) then theorem
+            else Conv.CONV_RULE (Conv.RHS_CONV
+              (Conv.EVERY_CONV [residue, eval, rational])) theorem
+        in
+          if Term.aconv input (right_side result) then NONE
+          else if null substitutions then SOME result
+          else SOME (Thm.INST substitutions result)
+        end
+      val (choose_true, choose_false) =
+        Drule.CONJ_PAIR (Drule.SPEC_ALL boolTheory.COND_CLAUSES)
+      fun whole visit tm =
+        if boolSyntax.is_cond tm then
+          let
+            val (guard, _, _) = boolSyntax.dest_cond tm
+            val guard_eq = visit guard
+            val value = case guard_eq of
+                SOME theorem => right_side theorem
+              | NONE => guard
+            fun lift theorem =
+              Conv.RATOR_CONV (Conv.RATOR_CONV
+                (Conv.RAND_CONV (Lib.K theorem))) tm
+            val rewritten = Option.map lift guard_eq
+            fun select law =
+              let val theorem = Option.getOpt (rewritten, Thm.REFL tm)
+                  val selected = Conv.REWR_CONV law (right_side theorem)
+              in SOME (continue_reduction visit
+                   (Thm.TRANS theorem selected)) end
+          in SOME
+            (if Term.aconv value boolSyntax.T then select choose_true
+             else if Term.aconv value boolSyntax.F then select choose_false
+             else rewritten)
+          end
+        else NONE
+      val visit = shared_rewriter exact_left {whole = whole, node = node}
+      fun finish theorem =
+        let val result = right_side theorem in
+          if is_literal result then theorem
+          else case visit result of
+              SOME next =>
+                if Library.same_term result (right_side next) then theorem
+                else finish (Thm.TRANS theorem next)
+            | NONE => theorem
+        end
+    in case visit root of
+         SOME theorem => finish theorem
+       | NONE => Thm.REFL root
     end
+
+  fun ground_reduce_conv tm =
+    if small_expression tm andalso
+       not (SmtResource.exists_dag boolSyntax.is_cond tm) then
+      small_ground_reduce tm
+    else shared_ground_reduce tm
 
   fun ground_total_conv tm =
     if is_ground_total tm then ground_reduce_conv tm

@@ -324,9 +324,8 @@ local
         (fn () => (context := save_parse_state (); restore ())) action input
     end
 
-  (* @list is CPC's compact representation for a list of binders or
-     resolution annotations.  It is not an SMT-LIB term, so retain only the
-     binder-list payload needed when it is referenced by a later quantifier. *)
+  (* Named CPC lists retain the source occurrences of their elements.
+     Binder consumers only need the elaborated terms. *)
   val cpc_list_definitions =
     parse_table (fn () => (Redblackmap.mkDict String.compare))
   val cpc_list_names = parse_table (fn () => ([] : string list))
@@ -412,10 +411,14 @@ local
     cpc_bv_empty_names () :=
       HOLset.add (!(cpc_bv_empty_names ()), provenance_key name)
 
-  fun lookup_cpc_list name =
+  fun lookup_located_cpc_list name =
     SOME (Redblackmap.find
       (!(cpc_list_definitions ()), provenance_key name))
     handle Redblackmap.NotFound => NONE
+
+  fun lookup_cpc_list name =
+    Option.map (List.map (fn (item : located_term) => #term item))
+      (lookup_located_cpc_list name)
 
   (* The raw terms of the definitions whose operands or spelling an
      instance of a rewrite rule may need: those of the list operators, atoms,
@@ -3821,7 +3824,7 @@ local
                 fun list_terms acc =
                   let val token = get_token () in
                     if token = ")" then List.rev acc
-                    else list_terms (parse_list_element dicts_ref
+                    else list_terms (parse_argument dicts_ref
                       (Library.undo_look_ahead [token] get_token) :: acc)
                   end
                 val terms = list_terms []
@@ -4018,17 +4021,6 @@ local
       (* The arguments of a step, from the tokens after their "(". *)
       fun parse_args get_token =
         let
-          (* Resolution annotations such as @list are proof-search hints,
-             not premises of the kernel replay.  Preserve the rule step
-             while consuming their full s-expression syntax; this avoids
-             pretending that cvc5's private annotation vocabulary is an
-             SMT-LIB term language. *)
-          fun ignore_terms () =
-            let val token = get_token () in
-              if token = ")" then []
-              else (if token = "(" then skip_sexp get_token else ();
-                    ignore_terms ())
-            end
           fun resolution_args () =
             let
               val first = get_token ()
@@ -4043,7 +4035,7 @@ local
                   val polarity = parse_located_term dicts_ref
                     (Library.undo_look_ahead [first] get_token)
                   val pivot = parse_located_term dicts_ref get_token
-                  val _ = ignore_terms ()
+                  val _ = Library.expect_token ")" (get_token ())
                 in [polarity, pivot] end
             end
           fun parse_list_after_open () =
@@ -4061,10 +4053,8 @@ local
                 val _ = Library.expect_token "@list" (get_token ())
               in parse_list_after_open () end
             else
-              case lookup_cpc_list token of
-                SOME terms => List.map
-                  (unavailable_term
-                    "expanded CPC resolution-list alias") terms
+              case lookup_located_cpc_list token of
+                SOME terms => terms
               | NONE => raise ERR "parse_step"
                   ("undefined CPC resolution @list alias " ^ token)
           fun chain_resolution_args () =
@@ -4093,6 +4083,9 @@ local
                       val polarities = parse_list next
                       val pivots = parse_list (get_token ())
                       val _ = Library.expect_token ")" (get_token ())
+                      val _ = if List.length polarities = List.length pivots
+                        then () else raise ERR "parse_step"
+                          "CPC macro resolution annotation lengths differ"
                     in target :: polarities @ pivots end
                 end
             end
@@ -4164,9 +4157,8 @@ local
                  (intSyntax.mk_injected
                    (numSyntax.mk_numeral (Arbnum.fromInt index)))]
             end
-          fun exists_elim_args () =
+          fun exists_elim_inline () =
             let
-              val _ = Library.expect_token "(" (get_token ())
               val _ = Library.expect_token "=" (get_token ())
               val first = get_token ()
               val (lhs, rhs) = if first = "(" then
@@ -4192,12 +4184,19 @@ local
                      (Library.undo_look_ahead [first] get_token),
                    parse_recorded_term dicts_ref get_token)
               val _ = Library.expect_token ")" (get_token ())
-              val _ = Library.expect_token ")" (get_token ())
             in
-              [unavailable_term
+              unavailable_term
                 "CPC exists-elim argument reconstructed from metadata"
-                (boolSyntax.mk_eq (lhs, rhs))]
+                (boolSyntax.mk_eq (lhs, rhs))
             end
+          fun exists_elim_args () =
+            let
+              val token = get_token ()
+              val equality = if token = "(" then exists_elim_inline ()
+                else parse_located_term dicts_ref
+                  (Library.undo_look_ahead [token] get_token)
+              val _ = Library.expect_token ")" (get_token ())
+            in [equality] end
           (* Some rules take a sort as an argument, e.g. [(Seq Int)].
              It is proof metadata, not a HOL term; keep it only as a
              variable [@cpc.sort] of that type. *)
