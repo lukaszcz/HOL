@@ -5746,3 +5746,36 @@ Proof
    n MOD dimindex(:'a)` by decide_tac >>
   asm_simp_tac bool_ss []
 QED
+
+Theorem smt_array_eq_at_choice =
+let
+  open HolKernel
+  val t = ``!f g:'a->'b. (f = g) <=>
+                (f (@x. f x <> g x) = g (@x. f x <> g x))``
+  val (vars, core) = boolSyntax.strip_forall t
+  val (whole, point) = boolSyntax.dest_eq core
+  val witness = rand (boolSyntax.lhs point)
+  val ext = Conv.REWR_CONV boolTheory.FUN_EQ_THM whole
+  val not_all = Thm.AP_TERM boolSyntax.negation ext
+  val exists = Conv.CONV_RULE
+    (Conv.NOT_FORALL_CONV)
+    (Thm.EQ_MP not_all (Thm.ASSUME (boolSyntax.mk_neg whole)))
+  val differs = Drule.SELECT_RULE exists
+  val falsehood = Thm.MP (Thm.NOT_ELIM differs) (Thm.ASSUME point)
+  val forward = Thm.DISCH whole (Thm.AP_THM (Thm.ASSUME whole) witness)
+  val backward = Thm.DISCH point (Thm.CCONTR whole falsehood)
+in Thm.GENL vars (Drule.IMP_ANTISYM_RULE forward backward) end
+
+Theorem smt_cond_eq_left:
+  !p (x:'a) y z.
+    ((if p then x else y) = z) <=> ((p /\ (x = z)) \/ (~p /\ (y = z)))
+Proof
+  Cases >> simp []
+QED
+
+Theorem smt_cond_eq_right:
+  !p (x:'a) y z.
+    (z = (if p then x else y)) <=> ((p /\ (z = x)) \/ (~p /\ (z = y)))
+Proof
+  Cases >> simp []
+QED

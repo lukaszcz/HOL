@@ -2510,6 +2510,10 @@ in
     (``smtfp_lt (x : (4,3) smtfp) y /\ smtfp_lt y z ==> smtfp_lt x z``,
       [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_eq (x : (4,3) smtfp) y ==> ~smtfp_lt x y``, [thm_Z3p, thm_CVCp]),
+    (``smtfp_eq (x : (10,5) smtfp) x \/ smtfp_is_nan x``, [thm_Z3p_v4]),
+    (``smtfp_min x x = (x : (4,3) smtfp)``, [thm_Z3p_v4]),
+    (``smtfp_min x smtfp_ninf = (smtfp_ninf : (4,3) smtfp)``,
+      [thm_Z3p_v4]),
     (* cvc5 gives this proof only with another decision heuristic. *)
     (``smtfp_lt (x : (10,5) smtfp) y /\ smtfp_lt y z ==> smtfp_lt x z``,
       [thm_CVCp_retry]),
@@ -2538,10 +2542,11 @@ in
     (* Symbolic multiplication through the word circuit: a special case of
        the dispatch and a law of the sign over every finite product. *)
     (``smtfp_is_nan (smtfp_mul m (x : (4,3) smtfp) smtfp_nan)``,
-      [thm_Z3p_v4]),
+      [thm_Z3p_v4, thm_CVCp]),
     (``~smtfp_is_negative (smtfp_mul RNE x (x : (4,3) smtfp))``, [thm_CVCp]),
     (* A bare equation between two applications of an operation. *)
-    (``smtfp_mul RNE x y = smtfp_mul RNE y (x : (4,3) smtfp)``, [thm_CVCp]),
+    (``smtfp_mul RNE x y = smtfp_mul RNE y (x : (4,3) smtfp)``,
+      [thm_Z3p_v4, thm_CVCp]),
 
     (* A native binary_ieee comparison is rewritten through the proved
        transfer kit and then replays over the SMT FloatingPoint sort.  This
@@ -7257,6 +7262,23 @@ val _ = block (fn () =>
   in
     List.app (check z3) [``1/3:real``, negative, ``2/3:real``, ``1/2:real``];
     check cvc negative
+  end)
+
+val _ = block (fn () =>
+  let
+    val goal = ([],
+      ``(i:int) = j + 1 ==> k <= j ==> j <= k ==>
+         (((i =+ a) (f:int -> int -> int)) k) n = f j n``)
+  in
+    List.app (fn solver => run_test (fn () => proves solver goal)) [z3, cvc]
+  end)
+
+val _ = block (fn () =>
+  let
+    val goal = ([``?s:int set. SING s /\ 0 IN s``],
+      ``?s:int set. 0 IN s /\ s = {CHOICE s}``)
+  in
+    List.app (fn solver => run_test (fn () => proves solver goal)) [z3, cvc]
   end)
 
 val () =

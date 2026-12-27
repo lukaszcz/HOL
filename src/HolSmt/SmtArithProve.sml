@@ -926,17 +926,13 @@ struct
               (evaluate true (Vector.length chosen) variable goal)
           end
 
-    (* Try distinct values, ordered by premises that compare variables.
-       Variables without such premises still get values.  The evaluator
-       checks the entire goal.
-       A type variable can be instantiated to [int]; unsupported ground
-       types and operations remain unknown. *)
-    fun ordered_counterexample goal =
+    val comes_before = [intSyntax.leq_tm, intSyntax.less_tm,
+                        realSyntax.leq_tm, realSyntax.less_tm]
+    val comes_after = [intSyntax.geq_tm, intSyntax.greater_tm,
+                       realSyntax.geq_tm, realSyntax.greater_tm]
+
+    fun order_edges goal =
       let
-        val comes_before = [intSyntax.leq_tm, intSyntax.less_tm,
-                            realSyntax.leq_tm, realSyntax.less_tm]
-        val comes_after = [intSyntax.geq_tm, intSyntax.greater_tm,
-                           realSyntax.geq_tm, realSyntax.greater_tm]
         fun edge premise =
           case boolSyntax.strip_comb premise of
             (head, [a, b]) =>
@@ -947,8 +943,10 @@ struct
               then SOME (b, a)
               else NONE
           | _ => NONE
-        val edges = List.mapPartial edge (#1 (boolSyntax.strip_imp_only goal))
+      in List.mapPartial edge (#1 (boolSyntax.strip_imp_only goal)) end
 
+    fun ordered_variables edges goal =
+      let
         fun neighbours graph v =
           Option.getOpt (Redblackmap.peek (graph, v), [])
         val graph = List.foldl (fn ((a, b), graph) =>
@@ -959,9 +957,15 @@ struct
           if HOLset.member (!seen, v) then ordered
           else (seen := HOLset.add (!seen, v);
                 v :: List.foldl visit ordered (neighbours graph v))
-        val variables = SmtReplayImport.free_variables_dag goal
-        val ordered = HOLset.foldl (fn (v, ordered) => visit (v, ordered))
-          [] variables
+      in HOLset.foldl visit [] (SmtReplayImport.free_variables_dag goal) end
+
+    (* Try distinct values, ordered by premises that compare variables.
+       Variables without such premises still get values. The evaluator
+       checks the entire goal. A type variable can be instantiated to
+       [int]; unsupported ground types and operations remain unknown. *)
+    fun ordered_counterexample goal =
+      let
+        val ordered = ordered_variables (order_edges goal) goal
         fun assign (v, (n, table)) =
           let
             val ty = Term.type_of v
@@ -982,6 +986,269 @@ struct
         case Vector.sub (evaluate false 1 variable goal, 0) of
           SOME (Truth false) => true
         | _ => false
+      end
+
+    val point_orders =
+      [(false, false, [intSyntax.leq_tm, realSyntax.leq_tm, numSyntax.leq_tm]),
+       (true, false,
+        [intSyntax.less_tm, realSyntax.less_tm, numSyntax.less_tm]),
+       (false, true, [intSyntax.geq_tm, realSyntax.geq_tm, numSyntax.geq_tm]),
+       (true, true, [intSyntax.greater_tm, realSyntax.greater_tm,
+                     numSyntax.greater_tm])]
+    fun point_order head =
+      Portable.first_opt (fn _ => fn (strict, reverse, heads) =>
+        if List.exists (Term.same_const head) heads then SOME (strict, reverse)
+        else NONE) point_orders
+
+    (* Rank the variable comparisons after collapsing the already checked
+       order components. Check the rank even on strict or cyclic inputs.
+       The components choose values; they never replace any premise. *)
+    fun ordered_instance equalities goal =
+      let
+        fun edge premise =
+          case boolSyntax.strip_comb premise of
+            (head, [a, b]) =>
+              if Term.is_var a andalso Term.is_var b then
+                Option.map (fn (strict, reverse) =>
+                  if reverse then (b, a, strict) else (a, b, strict))
+                  (point_order head)
+              else NONE
+          | _ => NONE
+        val edges = List.mapPartial edge
+          (#1 (boolSyntax.strip_imp_only goal))
+      in
+        if List.null edges then NONE
+        else
+          let
+            val order = SmtSkeletonProve.new_semantic_order ()
+            fun alias (th, table) =
+              let val (a, b) = boolSyntax.dest_eq (Thm.concl th)
+              in Redblackmap.insert (table, b, a) end
+            val aliases = List.foldl alias (Redblackmap.mkDict order)
+              equalities
+            fun representative v =
+              Option.getOpt (Redblackmap.peek (aliases, v), v)
+            val components = ref (Redblackmap.mkDict order)
+            fun numeric ty = ty = intSyntax.int_ty orelse
+              ty = realSyntax.real_ty orelse ty = numSyntax.num
+            val variables = List.filter (numeric o Term.type_of)
+              (HOLset.listItems (SmtReplayImport.free_variables_dag goal))
+            fun node (v, graph) =
+              let val key = representative v in
+                case Redblackmap.peek (!components, key) of
+                  SOME _ => graph
+                | NONE =>
+                    let val i = Redblackmap.numItems (!components) in
+                      components := Redblackmap.insert (!components, key, i);
+                      Int_Graph.new_node (i, ()) graph
+                    end
+              end
+            fun component v =
+              Redblackmap.find (!components, representative v)
+            val graph = List.foldl node Int_Graph.empty variables
+            val comparisons = List.map (fn (a, b, strict) =>
+              (component a, component b, strict)) edges
+            fun connect ((a, b, _), graph) =
+              if a = b then graph else Int_Graph.add_edge (a, b) graph
+            val graph = List.foldl connect graph comparisons
+            val ranked = Int_Graph.all_succs graph (Int_Graph.keys graph)
+            val ranks = Array.array (Redblackmap.numItems (!components), 0)
+            fun number (i, n) = (Array.update (ranks, i, n); n + 1)
+            val _ = List.foldl number 0 ranked
+            fun rank i = Array.sub (ranks, i)
+            fun satisfies (a, b, strict) =
+              if strict then rank a < rank b else rank a <= rank b
+            fun numeral ty n =
+              if ty = intSyntax.int_ty then intSyntax.term_of_int
+                (Arbint.fromInt n)
+              else if ty = realSyntax.real_ty then realSyntax.term_of_int
+                (Arbint.fromInt n)
+              else numSyntax.mk_numeral (Arbnum.fromInt n)
+          in
+            if not (List.all satisfies comparisons) then NONE
+            else
+              let
+                fun assign (v, table) =
+                  Redblackmap.insert (table, v,
+                    numeral (Term.type_of v) (rank (component v)))
+                val table = List.foldl assign (Redblackmap.mkDict order)
+                  variables
+                val seen = SmtReplayCanon.new_pointer_table ()
+                val evaluated = ref false
+                fun order_literal t = intSyntax.is_int_literal t orelse
+                  realSyntax.is_real_literal t orelse numSyntax.is_numeral t
+                fun evaluate t =
+                  let val (operator, b) = Term.dest_comb t in
+                    if not (Term.is_comb operator) orelse not (order_literal b)
+                    then t
+                    else
+                      let val (head, a) = Term.dest_comb operator in
+                        if order_literal a andalso
+                           Option.isSome (point_order head) then
+                          let
+                            val rhs =
+                              boolSyntax.rhs (Thm.concl (bossLib.EVAL t))
+                          in
+                            if Term.term_eq rhs boolSyntax.T orelse
+                               Term.term_eq rhs boolSyntax.F then
+                              (evaluated := true; rhs)
+                            else t
+                          end
+                        else t
+                      end
+                  end
+                fun specialize t = SmtPointerTable.memo seen t (fn () =>
+                  if Term.is_var t then
+                    Option.getOpt (Redblackmap.peek (table, t), t)
+                  else if Term.is_abs t then raise Conv.UNCHANGED
+                  else if Term.is_comb t then
+                    let
+                      val (f, x) = Term.dest_comb t
+                      val (g, y) = (specialize f, specialize x)
+                      val instance = if Portable.pointer_eq (f, g) andalso
+                        Portable.pointer_eq (x, y) then t
+                        else Term.mk_comb (g, y)
+                    in evaluate instance end
+                  else t)
+                val instance = specialize goal
+              in if !evaluated then SOME instance else NONE end
+          end
+      end
+      handle Conv.UNCHANGED => NONE
+           | error as Feedback.HOL_ERR detail =>
+               if SmtResource.is_limit detail then raise error else NONE
+
+  end
+
+  (* An order cycle forces equality of its members. Use paths to and from
+     a representative, retaining one checked equality per other vertex. *)
+  local
+    fun laws (le, ge, reverse, trans, antisym) =
+      (le, ge, Conv.CONV_RULE (Conv.REWR_CONV reverse),
+       Library.specialised_law trans, Library.specialised_law antisym)
+    val orders =
+      [laws (intSyntax.leq_tm, intSyntax.geq_tm, integerTheory.int_ge,
+         integerTheory.INT_LE_TRANS, integerTheory.INT_LE_ANTISYM),
+       laws (realSyntax.leq_tm, realSyntax.geq_tm, realTheory.real_ge,
+         realTheory.REAL_LE_TRANS, realTheory.REAL_LE_ANTISYM),
+       laws (numSyntax.leq_tm, numSyntax.geq_tm, arithmeticTheory.GREATER_EQ,
+         arithmeticTheory.LESS_EQ_TRANS, arithmeticTheory.LE_ANTISYM)]
+    fun edge th =
+      case boolSyntax.strip_comb (Thm.concl th) of
+        (head, [a, b]) =>
+          Portable.first_opt (fn _ => fn (le, ge, reverse, trans, antisym) =>
+            if Term.same_const head le then SOME (a, b, th, trans, antisym)
+            else if Term.same_const head ge then
+              SOME (b, a, reverse th, trans, antisym)
+            else NONE) orders
+      | _ => NONE
+  in
+    fun order_equalities premises =
+      let
+        fun partition (th, (constraints, rest)) =
+          case edge th of SOME e => (e :: constraints, rest)
+          | NONE => (constraints, th :: rest)
+        val (constraints, rest) = List.foldr partition ([], []) premises
+      in
+        if List.null constraints then
+          {equalities = [], remaining = premises, preserves_orders = true}
+        else
+          let
+            val order = SmtSkeletonProve.new_semantic_order ()
+            val ids = ref (Redblackmap.mkDict order)
+            val next = ref 0
+            fun get t graph =
+              case Redblackmap.peek (!ids, t) of
+                SOME i => (i, graph)
+              | NONE =>
+                  let val i = !next in
+                    next := i + 1;
+                    ids := Redblackmap.insert (!ids, t, i);
+                    (i, Int_Graph.new_node (i, t) graph)
+                  end
+            val pair_order = Lib.pair_compare (Int.compare, Int.compare)
+            fun insert ((a, b, th, trans, antisym), (graph, edges)) =
+              let
+                val (i, graph) = get a graph
+                val (j, graph) = get b graph
+              in
+                (Int_Graph.add_edge (i, j) graph,
+                 Redblackmap.insert (edges, (i, j), (th, trans, antisym)))
+              end
+            val (graph, edges) = List.foldl insert
+              (Int_Graph.empty, Redblackmap.mkDict pair_order) constraints
+            fun term i = Int_Graph.get_node graph i
+            fun relation i j = Redblackmap.find (edges, (i, j))
+            fun component [] = []
+              | component [_] = []
+              | component (root :: rest) =
+                  let
+                    val members = HOLset.fromList Int.compare (root :: rest)
+                    fun paths reverse =
+                      let
+                        val seen = ref
+                          (HOLset.add (HOLset.empty Int.compare, root))
+                        val proofs = ref (Redblackmap.mkDict Int.compare)
+                        fun visits [] = ()
+                          | visits ((i, proof) :: tail) =
+                              let
+                                fun step (j, pending) =
+                                  if HOLset.member (!seen, j) orelse
+                                     not (HOLset.member (members, j)) then
+                                    pending
+                                  else
+                                    let
+                                      val (edge, trans, antisym) =
+                                        if reverse then relation j i
+                                        else relation i j
+                                      val th = case proof of NONE => edge
+                                        | SOME prior =>
+                                            let
+                                              val (l, r, a, b) = if reverse
+                                                then (j, root, edge, prior)
+                                                else (root, j, prior, edge)
+                                            in SmtReplayTermBridge.match_mp
+                                              (Library.law_specl trans
+                                                [term l, term i, term r])
+                                              (Thm.CONJ a b) end
+                                    in
+                                      seen := HOLset.add (!seen, j);
+                                      proofs := Redblackmap.insert (!proofs, j,
+                                        (th, antisym));
+                                      (j, SOME th) :: pending
+                                    end
+                                val neighbours = if reverse then
+                                  Int_Graph.immediate_preds graph i
+                                  else Int_Graph.immediate_succs graph i
+                              in visits (List.foldl step tail neighbours) end
+                        val () = visits [(root, NONE)]
+                      in !proofs end
+                    val from = paths false
+                    val towards = paths true
+                    fun equality i =
+                      let
+                        val (forward, antisym) = Redblackmap.find (from, i)
+                        val (backward, _) = Redblackmap.find (towards, i)
+                      in
+                        SmtReplayTermBridge.match_eq_mp
+                          (Library.law_specl antisym [term root, term i])
+                          (Thm.CONJ forward backward)
+                      end
+                  in List.map equality rest end
+            val components = Int_Graph.strong_conn graph
+            val equalities = List.concat (List.map component components)
+            val roots = Array.tabulate (!next, Lib.I)
+            fun record [] = ()
+              | record (root :: members) =
+                  List.app (fn i => Array.update (roots, i, root)) members
+            val () = List.app record components
+            fun root t = Array.sub (roots, Redblackmap.find (!ids, t))
+            val preserves_orders =
+              List.all (fn (a, b, _, _, _) => root a = root b) constraints
+          in
+            {equalities = equalities, remaining = rest,
+             preserves_orders = preserves_orders}
+          end
       end
   end
 
