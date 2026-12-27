@@ -184,6 +184,8 @@ struct
       Alias of Term.term
     | Conditional of Term.term * Term.term * Term.term
 
+  exception NoWordNames
+
   (* Keep theory arguments opaque to the name inventory. A repeated
      long Boolean guard has one definition, even when both branches of
      a named word conditional refer to it. *)
@@ -193,14 +195,37 @@ struct
         if boolSyntax.is_forall tm then boolSyntax.strip_forall tm
         else ([], tm)
       val source_seen = SmtReplayCanon.new_pointer_table ()
-      val repeated = SmtReplayCanon.new_pointer_table ()
+      val eligibility = SmtReplayCanon.new_pointer_table ()
+      val has_alias = ref false
+      val has_word_conditional = ref false
+      fun scalar term = Term.type_of term = Type.bool orelse
+        wordsSyntax.is_word_type (Term.type_of term)
+      fun compound term = Term.is_comb term andalso
+        not (wordsSyntax.is_word_literal term)
+      fun word_conditional term =
+        name_conditionals andalso boolSyntax.is_cond term andalso
+        wordsSyntax.is_word_type (Term.type_of term)
       fun record term =
         if Term.is_comb term then
           if SmtPointerTable.mark source_seen term then
-            (record (Term.rator term); record (Term.rand term))
-          else ignore (SmtPointerTable.mark repeated term)
+            (if not (!has_word_conditional) andalso word_conditional term
+             then has_word_conditional := true else ();
+             record (Term.rator term);
+             record (Term.rand term))
+          else ignore (SmtPointerTable.memo eligibility term (fn () =>
+            let
+              val eligible = compound term andalso scalar term andalso
+                List.exists compound (#2 (boolSyntax.strip_comb term))
+              val () = if eligible then has_alias := true else ()
+            in eligible end))
         else ()
       val _ = record body
+      (* No alias or word conditional needs a name, so there is no need
+         to traverse the inputs again or build a substitution. *)
+      val _ =
+        if not (!has_alias orelse !has_word_conditional)
+        then raise NoWordNames
+        else ()
       val visited = SmtReplayCanon.new_pointer_table ()
       val physical_names = SmtReplayCanon.new_pointer_table ()
       val named = ref ([] : (Term.term * Term.term * name_constraint) list)
@@ -224,15 +249,10 @@ struct
                      in names := Redblackmap.insert (!names,identity,name);
                         name end)
           end)
-      fun scalar term = Term.type_of term = Type.bool orelse
-        wordsSyntax.is_word_type (Term.type_of term)
-      fun compound term = Term.is_comb term andalso
-        not (wordsSyntax.is_word_literal term)
       fun visit term =
         SmtPointerTable.memo visited term (fn () =>
           if not (compound term) then term
-          else if name_conditionals andalso boolSyntax.is_cond term andalso
-                  wordsSyntax.is_word_type (Term.type_of term) then
+          else if word_conditional term then
             let
               val (condition,yes,no) = boolSyntax.dest_cond term
               val guard = visit condition
@@ -249,12 +269,9 @@ struct
                 if Portable.pointer_eq (operator,left) andalso
                    Portable.pointer_eq (operand,right)
                 then term else Term.mk_comb (left,right)
-              val shared = Option.isSome (SmtPointerTable.lookup repeated term)
+              val shared = SmtPointerTable.lookup eligibility term = SOME true
             in
-              if shared andalso scalar term andalso
-                 List.exists compound (#2 (boolSyntax.strip_comb term)) then
-                name_of term (Alias below)
-              else below
+              if shared then name_of term (Alias below) else below
             end)
       val renamed = visit body
       fun condition_cases (name,condition,yes,no) =
@@ -299,6 +316,7 @@ struct
               binders
         in SOME (goal,justify) end
     end
+    handle NoWordNames => NONE
 
   fun prove_with_shared_names prove target =
     case name_word_circuit false target of
