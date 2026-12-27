@@ -6639,12 +6639,10 @@ local
        String.concatWith ", " attempts ^
        "]; parsed HOL conclusion=" ^ Library.term_to_string target)
 
-  (* Normalize only with definitions that replay has already checked.  Each
-     theorem is oriented away from its proof-local Z3 name, and PURE_REWRITE
-     builds the congruence proof while instantiating that theorem.  The
-     normalized proposition is discharged by its arithmetic owner (including
-     the ediv/emod ladder) or by kernel reflexivity; definitions never become
-     a general-purpose contextual rewrite set. *)
+  (* Orient checked definitions away from their proof-local Z3 names.
+     Library.checked_definition_rewrite_conv proves the equality to the
+     normalized target. The caller saves this conversion to transport
+     theorems from normalized replay and deferred orientation. *)
   fun checked_definition_normalization var_set definitions target =
     let
       fun oriented definition =
@@ -6696,13 +6694,13 @@ local
       val (normalization, normalized) =
         checked_definition_normalization var_set definitions target
       val orientation = Susp.delay (fn () =>
-        Lib.total (fn () =>
-          let val theorem = SmtReplayCanon.z3_rewrite_canon_conv normalized in
-            Thm.EQ_MP (Thm.SYM theorem) (reflexive_definition_residue
-              (boolSyntax.rhs (Thm.concl theorem)))
-          end handle Conv.UNCHANGED =>
-            raise ERR "definition_normalization_prove" "unchanged orientation")
-          ())
+        let
+          val theorem = SmtReplayCanon.z3_rewrite_canon_conv normalized
+          val reflexive = reflexive_definition_residue
+            (boolSyntax.rhs (Thm.concl theorem))
+        in SOME (Thm.EQ_MP (Thm.SYM theorem) reflexive) end
+        handle Feedback.HOL_ERR _ => NONE
+             | Conv.UNCHANGED => NONE)
       val () = remember (normalization, normalized, orientation)
       val decision = reflexive_definition_residue normalized
         handle Feedback.HOL_ERR _ =>
@@ -6720,8 +6718,8 @@ local
                       variables) then
               raise ERR "definition_normalization_prove"
                 "normalized target has no selected arithmetic owner"
-            else if Lib.total (SmtResource.exists_dag quantifier) normalized =
-                      SOME true then
+            else if (SmtResource.exists_dag quantifier normalized
+                     handle Feedback.HOL_ERR _ => false) then
               (* A quantified arithmetic guard may need only orientation;
                  the unquantified arithmetic owner still handles residue. *)
               orient_definition_residue orientation
