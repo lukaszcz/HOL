@@ -50,6 +50,15 @@ sig
     (Term.term -> bool) -> Term.term list -> Term.term ->
     bool * injust list option
 
+  (* As prove, omitting disequalities the caller will not split during
+     replay. Try without splitting first if the original set exceeded
+     the limit. Propagates LimitReached from a supplied budget. *)
+  val prove_omitting :
+    traceUtil.level -> searchBudget.budget option -> linarith_config ->
+    (decomp -> bool) -> (Term.term -> decomp option) ->
+    (Term.term -> bool) -> Term.term list -> Term.term ->
+    bool * injust list option
+
   (* prove is this applied to its decomposed hypotheses.  A caller that
      asks the same question repeatedly about one fixed hypothesis set
      decomposes that set once and calls this directly; the negated

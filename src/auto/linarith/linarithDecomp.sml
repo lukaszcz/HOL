@@ -405,22 +405,26 @@ fun decomp tm =
    for direct proofs. Only at the case split can we forget a disequality
    whose difference is a nonzero constant. The two polynomials list
    each atom once but not necessarily in the same order. *)
+fun constant_difference (linarithSolve.Decomp {lhs,rhs,...}) =
+  let
+    fun same (x,a) (y,b) = a = b andalso Term.aconv x y
+    fun reordered () =
+      let val index = List.foldl (fn (entry,table) =>
+                Termtab.update entry table) Termtab.empty lhs
+      in List.all (fn (x,a) => Termtab.lookup index x = SOME a) rhs end
+  in
+    length lhs = length rhs andalso
+    (Lib.list_eq same lhs rhs orelse reordered ())
+  end
+
+fun vacuous (row as linarithSolve.Decomp {rel,lhs_const,rhs_const,...}) =
+  rel = linarithSolve.REL_NEQ andalso lhs_const <> rhs_const andalso
+  constant_difference row
+
 fun for_refutation tm =
   case decomp tm of
-      row as SOME (linarithSolve.Decomp
-        {rel=linarithSolve.REL_NEQ,lhs,rhs,lhs_const,rhs_const,...}) =>
-        let
-          fun same (x,a) (y,b) = a = b andalso Term.aconv x y
-          fun reordered () =
-            let val index = List.foldl (fn (entry,table) =>
-                      Termtab.update entry table) Termtab.empty lhs
-            in List.all (fn (x,a) => Termtab.lookup index x = SOME a) rhs end
-        in
-          if lhs_const <> rhs_const andalso length lhs = length rhs andalso
-             (Lib.list_eq same lhs rhs orelse reordered ())
-          then NONE else row
-        end
-    | row => row
+      SOME row => if vacuous row then NONE else SOME row
+    | NONE => NONE
 
 fun is_nonnegative tm =
   case linarithData.instance_for (Term.type_of tm) of

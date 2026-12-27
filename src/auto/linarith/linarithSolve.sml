@@ -977,7 +977,7 @@ fun negate tm =
   if boolSyntax.is_neg tm then boolSyntax.dest_neg tm
   else boolSyntax.mk_neg tm
 
-fun prove_decomposed_with work
+fun search_with work omit
       ({neq_limit, split_limit = _} : linarith_config)
                      decompose is_nonnegative hypotheses conclusion =
   case (SOME (negate conclusion)
@@ -986,36 +986,58 @@ fun prove_decomposed_with work
     | SOME negated_conclusion =>
         let
           val _ = normalization work
-          val items =
-            hypotheses @
-            [(negated_conclusion, decompose negated_conclusion)]
-          fun neq (_, SOME decomp) =
-                (candidate work; is_neq decomp)
-            | neq (_, NONE) = (candidate work; false)
-          val neq_count =
-            List.foldl (fn (item, count) =>
-              if neq item then count + 1 else count) 0 items
-          val split_neq = neq_count <= neq_limit
+          (* A skipped row keeps its slot: replay numbers the original
+             premises, including the ones it does not split. *)
+          fun add (item as (tm,row), (items,kept,skipped)) =
+            (candidate work;
+             case row of
+                 SOME d =>
+                   if not (is_neq d) then (item :: items, kept, skipped)
+                   else if omit d then ((tm,NONE) :: items, kept, skipped + 1)
+                   else (item :: items, kept + 1, skipped)
+               | NONE => (item :: items, kept, skipped))
+          val last = (negated_conclusion, decompose negated_conclusion)
+          val (items,neq_count,omitted) =
+            List.foldr add (add (last, ([],0,0))) hypotheses
+          fun run split_neq =
+            (split_neq,
+             refutes_with work is_nonnegative {split_neq, neq_count, neq_limit}
+               items)
         in
-          (split_neq,
-           refutes_with work is_nonnegative {split_neq, neq_count, neq_limit}
-             items)
+          if neq_count > neq_limit then run false
+          else if neq_count = 0 orelse neq_count + omitted <= neq_limit
+          then run true
+          else
+            (* Omitting vacuous disequalities has brought the remaining
+               cases within reach. Keep the unsplit attempt first: it may
+               avoid an exponential replay and unnecessary hypotheses. *)
+            case run false of
+                (_, NONE) => run true
+              | proof => proof
         end
+
+fun prove_decomposed_with work = search_with work (fn _ => false)
 
 fun prove_decomposed level config decompose is_nonnegative hypotheses
       conclusion =
   prove_decomposed_with (free_work level)
     config decompose is_nonnegative hypotheses conclusion
 
-fun prove_with work config decompose is_nonnegative hypotheses conclusion =
-  prove_decomposed_with work config decompose is_nonnegative
+fun search work omit config decompose is_nonnegative hypotheses conclusion =
+  search_with work omit config decompose is_nonnegative
     (List.map
       (fn tm => (normalization work; (tm, decompose tm)))
       hypotheses) conclusion
 
-fun prove level config decompose is_nonnegative hypotheses conclusion =
-  prove_with (free_work level)
-    config decompose is_nonnegative hypotheses conclusion
+fun prove_with work = search work (fn _ => false)
+
+fun prove level = prove_with (free_work level)
+
+fun prove_omitting level budget config omit =
+  let
+    val work = case budget of NONE => free_work level
+                            | SOME b => budget_work b level
+  in search work omit config end
 
 datatype budget_outcome =
     CertificateFound of {split_neq : bool, justifications : injust list}

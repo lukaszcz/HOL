@@ -1551,7 +1551,7 @@ val (unguarded_cached_linarith, linarith_cache) =
    facts installed at the time. A proof can survive a change of facts:
    keep it before discharging the facts, so the hypotheses it used have
    to be available in the new context too. *)
-datatype answer = Proof of thm | Miss of unit ref
+datatype answer = Proof of unit ref * thm | Miss of unit ref
 type answers = thm list -> answer Termtab.table ref
 
 fun new_answers () : answers =
@@ -1559,27 +1559,40 @@ fun new_answers () : answers =
 
 (* A recorded answer was proved for an alpha-equivalent question, and is
    restated for this one. *)
-fun remembered (answers : answers) source extend context tm prove =
+fun remembered (answers : answers) source extend discharge context tm prove =
   let
     val table = answers context
-    fun answer_afresh () =
+    fun answer_afresh previous =
       let
-        val answer = Proof (prove ()) handle Declined _ => Miss source
+        val answer = Proof (source, prove ())
+          handle Declined _ =>
+            case previous of
+                SOME theorem => Proof (source, theorem)
+              | NONE => Miss source
       in
         table := Termtab.update (tm, answer) (!table);
         case answer of
-            Proof theorem => theorem
+            Proof (_, theorem) => discharge theorem
           | Miss _ => decline ""
       end
   in
     case Termtab.lookup (!table) tm of
-        SOME (Proof theorem) =>
+        SOME (Proof (old, theorem)) =>
           if memoUtil.within_hypotheses (extend context) theorem then
-            EQ_MP (ALPHA (concl theorem) tm) theorem
-          else answer_afresh ()
+            let val current = discharge theorem
+            in
+              (* A change of facts can make an independent proof possible.
+                 Do not commit the caller to a formerly needed premise. *)
+              if source = old orelse
+                 memoUtil.within_hypotheses context current then
+                EQ_MP (ALPHA (concl current) tm) current
+              else answer_afresh (SOME (EQ_MP (ALPHA (concl theorem) tm)
+                                               theorem))
+            end
+          else answer_afresh NONE
       | SOME (Miss old) =>
-          if source = old then decline "" else answer_afresh ()
-      | NONE => answer_afresh ()
+          if source = old then decline "" else answer_afresh NONE
+      | NONE => answer_afresh NONE
   end
 
 (* A context less the definitions a question does not reach.
@@ -1680,7 +1693,7 @@ fun reached_by others context tm =
 (* The process-wide answers, for the envelope they were given under. *)
 type envelope =
   {source : unit ref, source_facts : thm list, variables : term HOLset.set,
-   extend : thm list -> thm list}
+   extend : thm list -> thm list, smaller : (thm list -> thm list) option}
 
 val global_answers = ref (NONE : (envelope * answers) option)
 
@@ -1818,17 +1831,25 @@ fun envelope_of_facts facts =
       not (HOLset.isEmpty (Thm.hypset th)) orelse
       not (null (linarith_vars (Thm.concl th)))
     val literals = List.filter relevant (List.concat (map CONJUNCTS facts))
-    val assumed = map (Thm.ASSUME o Thm.concl) literals
+    fun bridge th =
+      HOLset.isEmpty (Thm.hypset th) andalso
+      (case linarithDecomp.decomp (Thm.concl th) of
+           SOME row => linarithDecomp.constant_difference row
+         | NONE => false)
+    val essential = List.filter (not o bridge) literals
     (* RCACHE remembers recent hypothesis summaries by context identity.
        Reuse the combined list across questions under the same context. *)
-    val extend =
-      if null assumed then I
-      else memoUtil.keyed_memo (Lib.curry Portable.pointer_eq)
-        (fn context => context @ assumed)
+    fun extend [] = I
+      | extend facts =
+          let val assumed = map (Thm.ASSUME o Thm.concl) facts
+          in memoUtil.keyed_memo (Lib.curry Portable.pointer_eq)
+               (fn context => context @ assumed) end
   in
     {source = ref (), source_facts = literals,
      variables = Term.FVL (map Thm.concl literals) Term.empty_varset,
-     extend = extend}
+     extend = extend literals,
+     smaller = if length essential = length literals then NONE
+               else SOME (extend essential)}
   end
 
 (* Both the solver's context filter and [linarith_vars] read the
@@ -1858,7 +1879,8 @@ fun fixed_envelope facts =
 
 (* Ask under the assumed facts, then discharge the assumptions the
    proof uses with the current facts, including on a cache hit. *)
-fun with_envelope table ({source, source_facts, extend, ...} : envelope)
+fun with_envelope table
+      ({source, source_facts, extend, smaller, ...} : envelope)
       answers context tm prove =
   let
     (* RCACHE tries a cached contradiction before a direct proof. A
@@ -1867,7 +1889,13 @@ fun with_envelope table ({source, source_facts, extend, ...} : envelope)
        hypotheses to later proofs that do not need them. *)
     fun fresh () =
       let
-        val th = prove extend
+        (* A constant difference can also join two unrelated components,
+           putting a necessary split out of reach. A cached miss on that
+           larger component says nothing about the smaller one. *)
+        val th = prove extend handle error as Declined _ =>
+          (case smaller of
+               NONE => raise error
+             | SOME reduced => (Cache.clear_cache table; prove reduced))
         fun ground_support fact =
           HOLset.member (Thm.hypset th, Thm.concl fact) andalso
           null (linarith_vars (Thm.concl fact))
@@ -1876,8 +1904,8 @@ fun with_envelope table ({source, source_facts, extend, ...} : envelope)
         else ();
         th
       end
-    val proof = remembered answers source extend context tm fresh
-  in Lib.rev_itlist discharge_used source_facts proof end
+    val discharge = Lib.rev_itlist discharge_used source_facts
+  in remembered answers source extend discharge context tm fresh end
 
 (* RCACHE can reuse a failure under fewer assumptions. This is not
    valid across changes of fact list: removing facts can bring a split

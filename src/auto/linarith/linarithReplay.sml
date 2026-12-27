@@ -879,11 +879,14 @@ fun refute_tac_with checkpoint split_neq justifications =
 fun refute_tac split_neq justifications =
   refute_tac_with NONE split_neq justifications
 
+fun certificates level budget config =
+  linarithSolve.prove_omitting level budget config linarithDecomp.vacuous
+    linarithDecomp.decomp linarithDecomp.is_nonnegative
+
 fun refute level config assumptions conclusion =
   let
     val (split_neq, result) =
-      linarithSolve.prove level config linarithDecomp.for_refutation
-        linarithDecomp.is_nonnegative assumptions conclusion
+      certificates level NONE config assumptions conclusion
   in
     Option.map (refute_tac split_neq) result
   end
@@ -899,17 +902,14 @@ fun refute_budgeted level budget config assumptions conclusion =
     fun charge () =
       searchBudget.charge budget searchBudget.Normalization
   in
-    case linarithSolve.prove_budgeted level budget config
-           linarithDecomp.for_refutation linarithDecomp.is_nonnegative
-           assumptions conclusion of
-        linarithSolve.CertificateFound
-          {split_neq, justifications} =>
-            RefutationReady
-              (refute_tac_with (SOME charge) split_neq justifications)
-      | linarithSolve.CertificateExhausted => RefutationExhausted
-      | linarithSolve.CertificateLimitReached {kind, usage} =>
-          RefutationLimitReached {kind = kind, usage = usage}
+    case certificates level (SOME budget) config assumptions conclusion of
+        (split_neq, SOME justifications) =>
+          RefutationReady
+            (refute_tac_with (SOME charge) split_neq justifications)
+      | (_, NONE) => RefutationExhausted
   end
+  handle searchBudget.LimitReached (kind, usage) =>
+    RefutationLimitReached {kind = kind, usage = usage}
 
 (* The forward proof is the tactic replay run on a goal made of the
    premises' own conclusions.  Reproducing the disequality case split a

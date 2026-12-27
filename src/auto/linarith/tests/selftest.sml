@@ -5224,7 +5224,55 @@ val _ =
          Term.aconv (Thm.concl th) target andalso
          null (Thm.hyp later) andalso Term.aconv (Thm.concl later) independent
        end)
+
+val _ =
+  check
+    ("a new fact can replace the use of a contradiction on the same goal",
+     fn () =>
+       let
+         val _ = linarithLib.clear_linarith_caches ()
+         val impossible = Thm.ASSUME ``0n < 0``
+         val goal = Thm.concl nonlinear_closed_fact
+         val _ = solve [impossible] goal
+         val th = solve [impossible, nonlinear_closed_fact] goal
+       in null (Thm.hyp th) andalso Term.aconv (Thm.concl th) goal end)
 end
+
+val _ =
+  check
+    ("a reflexive equation cannot bury a needed disequality split",
+     fn () =>
+       let
+         val solver = linarithLib.linarith_solver_with_facts
+           [Thm.REFL ``(x:num) + y``]
+         fun noise i =
+           let val k = numSyntax.term_of_int (i + 2)
+           in Thm.ASSUME ``(y:num) <> ^k`` end
+         val facts = List.tabulate (#neq_limit linarithLib.default_config,
+                                    noise)
+         val given = map Thm.ASSUME [``(x:num) <= 1``, ``(x:num) <> 1``]
+       in solver_proves solver (given @ facts) ``(x:num) < 1`` end)
+
+val _ =
+  check
+    ("discarding a constant difference need not introduce a case split",
+     fn () =>
+       let
+         fun noise i =
+           let val k = numSyntax.term_of_int (i + 2)
+           in ``(x:num) <> ^k`` end
+         val facts = List.tabulate (#neq_limit linarithLib.default_config,
+                                    noise)
+         val given = ``(x:num) + y <> x + y + 1`` :: facts
+         val goal = ``1 <= (x:num) + 1``
+       in
+         case linarithLib.LINARITH_TAC [] (given, goal)
+                (Context.snapshot ()) of
+             ([], proof) =>
+               let val th = proof []
+               in null (Thm.hyp th) andalso Term.aconv (Thm.concl th) goal end
+           | _ => false
+       end)
 
 val _ =
   check
