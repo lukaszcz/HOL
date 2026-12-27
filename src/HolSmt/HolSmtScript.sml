@@ -3,7 +3,8 @@
 (* Various theorems for HolSmtLib *)
 Theory HolSmt
 Ancestors[qualified]
-  bool realax real intreal integer combin words integer_word rich_list
+  bool realax real intreal real_of_rat
+  integer combin words integer_word rich_list
   blast divides option sum pair list string bitstring
 
   val op >> = Tactical.>>
@@ -3394,6 +3395,28 @@ Proof
           (0r <= r - f /\ r - f < 1r)``]
 QED
 
+Theorem real_of_int_eq_floor:
+  !i r. (real_of_int i = r) <=>
+        (i = intreal$INT_FLOOR r) /\ intreal$is_int r
+Proof
+  PURE_REWRITE_TAC [intrealTheory.is_int_def] >>
+  metis_tac [real_of_ratTheory.INT_FLOOR_REAL_OF_INT]
+QED
+
+Theorem real_of_int_ge_ceiling:
+  !i r. real_of_int i >= r <=> i >= intreal$INT_CEILING r
+Proof
+  rw [realTheory.real_ge, integerTheory.INT_GE] >>
+  reverse eq_tac >-
+    metis_tac [intrealTheory.INT_CEILING_BOUNDS,
+               intrealTheory.real_of_int_le, realTheory.REAL_LE_TRANS] >>
+  strip_tac >> CCONTR_TAC >>
+  `i <= intreal$INT_CEILING r - 1` by intLib.ARITH_TAC >>
+  metis_tac [intrealTheory.INT_CEILING_BOUNDS,
+             intrealTheory.real_of_int_le,
+             realTheory.REAL_LET_TRANS, realTheory.REAL_NOT_LT]
+QED
+
 Theorem int_floor_zero[local]:
     intreal$INT_FLOOR 0r = 0i
 Proof
@@ -4608,6 +4631,37 @@ Proof
   asm_simp_tac (srw_ss()) [smt_emod_total_def, integerTheory.EMOD_DEF] >>
   strip_tac >>
   metis_tac [INT_MOD_MUL_MOD, integerTheory.INT_MUL_COMM]
+QED
+
+(* The zero divisor also respects congruence: its remainder is the input. *)
+Theorem smt_emod_total_congruence:
+  (!c r. smt_emod_total (smt_emod_total r c) c = smt_emod_total r c) /\
+  (!c a b s. (smt_emod_total a c = smt_emod_total b c) ==>
+            (smt_emod_total (a + s) c = smt_emod_total (b + s) c)) /\
+  (!c a b s. (smt_emod_total a c = smt_emod_total b c) ==>
+            (smt_emod_total (s + a) c = smt_emod_total (s + b) c)) /\
+  (!c a b s. (smt_emod_total a c = smt_emod_total b c) ==>
+            (smt_emod_total (a * s) c = smt_emod_total (b * s) c)) /\
+  (!c a b s. (smt_emod_total a c = smt_emod_total b c) ==>
+            (smt_emod_total (s * a) c = smt_emod_total (s * b) c))
+Proof
+  rpt conj_tac >> rpt gen_tac >> Cases_on `c = 0` >>
+  simp [smt_emod_total_zero] >>
+  metis_tac [smt_emod_total_absorb,
+             smt_emod_total_add_left, smt_emod_total_add_right,
+             smt_emod_total_mult_left, smt_emod_total_mult_right]
+QED
+
+Theorem smt_emod_total_divides:
+  !c r. c int_divides r <=> (smt_emod_total r c = 0)
+Proof
+  rpt gen_tac >> Cases_on `c = 0` >-
+    simp [smt_emod_total_zero, integerTheory.INT_DIVIDES_MOD0] >>
+  `ABS c <> 0` by simp [] >>
+  `ABS c int_divides r <=> c int_divides r` by
+    rw [integerTheory.INT_ABS, integerTheory.INT_DIVIDES_NEG] >>
+  ASM_SIMP_TAC pureSimps.pure_ss [smt_emod_total_compute] >>
+  metis_tac [integerTheory.INT_DIVIDES_MOD0]
 QED
 
 (* Z3's indexed sequence operations take an arbitrary integer start index. *)
