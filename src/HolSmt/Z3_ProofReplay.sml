@@ -5531,49 +5531,36 @@ local
              else scan rest)
     in scan [root] end
 
-  (* When admission supplied no bound, race a small-bucket postorder scan
-     against a nonforgetting one. Each pointer comparison in the exact
-     scan advances the other. The exact memo keeps completed terms at
-     each argument depth, separating equal hints from different layers.
-     Curried operators stay at the same depth as their application. *)
+  (* Try a memo grouped by argument depth within one BV size allowance.
+     If that scan cannot finish, check closure with a nonforgetting
+     physical-identity walk. *)
   fun comparison_dag_open root =
     let
       exception OpenComparison
-      exception ClosedComparison
-      datatype action = Visit of Term.term | Finish of Term.term
-      val pending = ref [Visit root]
-      val recent = SmtReplayCanon.new_pointer_table ()
+      exception Incomplete
+      val remaining = ref SmtResource.max_bv_replay_term_nodes
+      fun spend () =
+        if !remaining = 0 then raise Incomplete
+        else remaining := !remaining - 1
       fun code (term, depth) =
         0w37 * SmtResource.pointer_code term + Word.fromInt depth
       val complete = SmtPointerTable.new
         {hint = code, initial = 31, plateau = 4093}
-      fun detect term =
-        if exposed_comparison_node term then raise OpenComparison else ()
-      fun advance () =
-        case !pending of
-          [] => raise ClosedComparison
-        | Finish term :: rest =>
-            (SmtPointerTable.remember recent (Lib.K ()) term; pending := rest)
-        | Visit term :: rest =>
-            (detect term;
-             if Term.is_comb term andalso
-                not (Option.isSome (SmtPointerTable.lookup recent term))
-             then let val (operator, operand) = Term.dest_comb term
-                  in pending := Visit operator :: Visit operand ::
-                                Finish term :: rest end
-             else pending := rest)
       fun same ((left, depth), (right, other_depth)) =
-        (advance (); depth = other_depth andalso
-                     Portable.pointer_eq (left, right))
+        (spend (); depth = other_depth andalso
+                   Portable.pointer_eq (left, right))
       fun scan depth term =
-        (advance (); detect term;
-         if Term.is_comb term then
+        (spend ();
+         if exposed_comparison_node term then raise OpenComparison
+         else if Term.is_comb term then
            SmtPointerTable.memo_with same complete (term, depth) (fn () =>
              let val (operator, operand) = Term.dest_comb term
              in scan depth operator; scan (depth+1) operand end)
          else ())
     in (scan 0 root; false)
-       handle OpenComparison => true | ClosedComparison => false
+       handle OpenComparison => true
+            | Incomplete =>
+                SmtResource.exists_dag exposed_comparison_node root
     end
 
   datatype comparison_bound = UpperBound of int | TooDeep | UnknownSize
