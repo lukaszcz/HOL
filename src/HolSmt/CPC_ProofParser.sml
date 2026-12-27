@@ -4018,17 +4018,6 @@ local
       (* The arguments of a step, from the tokens after their "(". *)
       fun parse_args get_token =
         let
-          (* Resolution annotations such as @list are proof-search hints,
-             not premises of the kernel replay.  Preserve the rule step
-             while consuming their full s-expression syntax; this avoids
-             pretending that cvc5's private annotation vocabulary is an
-             SMT-LIB term language. *)
-          fun ignore_terms () =
-            let val token = get_token () in
-              if token = ")" then []
-              else (if token = "(" then skip_sexp get_token else ();
-                    ignore_terms ())
-            end
           fun resolution_args () =
             let
               val first = get_token ()
@@ -4043,7 +4032,7 @@ local
                   val polarity = parse_located_term dicts_ref
                     (Library.undo_look_ahead [first] get_token)
                   val pivot = parse_located_term dicts_ref get_token
-                  val _ = ignore_terms ()
+                  val _ = Library.expect_token ")" (get_token ())
                 in [polarity, pivot] end
             end
           fun parse_list_after_open () =
@@ -4093,6 +4082,9 @@ local
                       val polarities = parse_list next
                       val pivots = parse_list (get_token ())
                       val _ = Library.expect_token ")" (get_token ())
+                      val _ = if List.length polarities = List.length pivots
+                        then () else raise ERR "parse_step"
+                          "CPC macro resolution annotation lengths differ"
                     in target :: polarities @ pivots end
                 end
             end
