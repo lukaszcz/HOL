@@ -1414,7 +1414,7 @@ struct
     val fold_integrality = Conv.REWR_CONV
       (Drule.GEN_ALL (Thm.SYM (Drule.SPEC_ALL intrealTheory.is_int_def)))
     val unpack_cast = Conv.REWR_CONV HolSmtTheory.real_of_int_eq_floor
-    val cast_order = Conv.REWR_CONV HolSmtTheory.real_of_int_ge_ceiling
+    val cast_order = Conv.REWR_CONV HolSmtTheory.real_of_int_ge_floor
     val cast_leq = Conv.THENC (Conv.REWR_CONV
       (Thm.SYM (Drule.SPEC_ALL realTheory.real_ge)), cast_order)
     fun applies head term =

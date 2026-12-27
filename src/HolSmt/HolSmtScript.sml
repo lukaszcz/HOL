@@ -3417,6 +3417,21 @@ Proof
              realTheory.REAL_LET_TRANS, realTheory.REAL_NOT_LT]
 QED
 
+Theorem real_of_int_ge_floor:
+  !i r. real_of_int i >= r <=>
+        i > intreal$INT_FLOOR r \/
+        (i = intreal$INT_FLOOR r) /\ intreal$is_int r
+Proof
+  rpt gen_tac >>
+  `intreal$is_int r = (real_of_int (intreal$INT_FLOOR r) = r)` by
+    metis_tac [intrealTheory.is_int_def] >>
+  Cases_on `real_of_int (intreal$INT_FLOOR r) = r` >>
+  ASM_SIMP_TAC boolSimps.bool_ss
+    [real_of_int_ge_ceiling, intrealTheory.INT_CEILING_INT_FLOOR,
+     boolTheory.LET_THM] >>
+  intLib.ARITH_TAC
+QED
+
 Theorem int_floor_zero[local]:
     intreal$INT_FLOOR 0r = 0i
 Proof
