@@ -152,11 +152,12 @@ struct
     end)
 
   val count_array_operators =
-    [bagTheory.BAG_IN, bagTheory.BAG_INN, bagTheory.BAG_INSERT,
-     bagTheory.BAG_UNION, bagTheory.BAG_DIFF, bagTheory.BAG_MERGE,
-     bagTheory.BAG_INTER, bagTheory.EMPTY_BAG]
+    [bagTheory.BAG_IN, bagTheory.BAG_INN, bagTheory.BAG_UNION,
+     bagTheory.BAG_DIFF, bagTheory.BAG_MERGE, bagTheory.BAG_INTER,
+     bagTheory.EMPTY_BAG]
 
-  fun count_array_rewrites () = count_array_operators @
+  fun count_array_rewrites () =
+    count_array_operators @
     [arithmeticTheory.GREATER_EQ, Susp.force one_le_count,
      Conv.GSYM integerTheory.INT_OF_NUM_LT,
      Conv.GSYM integerTheory.INT_OF_NUM_ADD,
@@ -168,7 +169,7 @@ struct
       val zero_eq_num = Drule.GEN_ALL (Conv.CONV_RULE
         (Conv.BINOP_CONV Conv.SYM_CONV) (Drule.SPEC_ALL integerTheory.NUM_EQ0))
     in
-      count_array_operators @ [bagTheory.SUB_BAG_LEQ,
+      count_array_operators @ [bagTheory.BAG_INSERT, bagTheory.SUB_BAG_LEQ,
        combinTheory.APPLY_UPDATE_THM, boolTheory.FUN_EQ_THM, boolTheory.LET_THM,
        boolTheory.COND_RAND, boolTheory.COND_RATOR, boolTheory.EQ_SYM_EQ,
        pred_setTheory.SPECIFICATION, pred_setTheory.SUBSET_applied,

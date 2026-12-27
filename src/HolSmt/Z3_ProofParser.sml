@@ -1377,7 +1377,7 @@ local
       | _ => NONE
     end
 
-  fun discover_proof_metadata proof =
+  fun discover_bit_decompositions proof =
   let
     val vars = proof_vars proof
     val version = proof_version proof
@@ -1395,7 +1395,6 @@ local
              (!equations, bv_var, equation :: seen);
            decomposition :: decompositions)
       end
-    val introductions = ref []
     fun collect (pt, decompositions) =
       (case pt of
         PROOF_BIND (_, body) => collect (body, decompositions)
@@ -1409,8 +1408,6 @@ local
                  SOME decomposition =>
                    add_decomposition decomposition decompositions
                | NONE => decompositions)
-          | INTRO_DEF target =>
-              (introductions := target :: !introductions; decompositions)
           | _ => decompositions
       in
         List.foldl collect decompositions (proofterm_premises pt)
@@ -1418,14 +1415,10 @@ local
     val decompositions = Redblackmap.foldl
       (fn (_, pt, found) => collect (pt, found)) [] (proof_steps proof)
   in
-    update_proof_introductions
-      (update_proof_bit_decompositions proof (List.rev decompositions))
-      (List.rev (!introductions))
+    update_proof_bit_decompositions proof (List.rev decompositions)
   end
 
-  fun extend_proof proof (id, proofterm) =
-    update_proof_steps proof
-      (Redblackmap.insert (proof_steps proof, id, proofterm))
+  val extend_proof = append_proof_step
 
   (* Z3's proof dialect permits verbatim lambda terms in let bindings.  Keep
      the ordinary SMT-LIB term parser conservative, but enable genuine binder
@@ -1640,7 +1633,7 @@ local
         (fn ((_, witness), vars) => HOLset.add (vars, witness))
         Term.empty_tmset string_witnesses)
     val parsed = parse_proof get_token (tydict, tmdict, initial_proof)
-    val proof = discover_proof_metadata parsed
+    val proof = discover_bit_decompositions parsed
     val _ = if Library.trace () > 0 then
         (WARNING "parse_stream" ("ignoring token '" ^ get_token () ^
           "' (and perhaps others) after proof")

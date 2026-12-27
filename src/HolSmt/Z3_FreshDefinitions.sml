@@ -124,7 +124,8 @@ struct
   fun polarity term =
     let
       fun strip positive tm =
-        if boolSyntax.is_neg tm then strip (not positive) (boolSyntax.dest_neg tm)
+        if boolSyntax.is_neg tm then
+          strip (not positive) (boolSyntax.dest_neg tm)
         else (positive, tm)
     in strip true term end
 
@@ -134,15 +135,20 @@ struct
       val (other_sign, other_atom) = polarity right
     in sign <> other_sign andalso Term.aconv atom other_atom end
 
+  datatype introduction =
+      Directed of Term.term
+    | Reversible of Term.term * Term.term
+
   (* Read only the definition-bearing positions of the printed formula.
-     A pointwise name must be applied to exactly the variables it binds. *)
+     A pointwise name takes exactly the distinct variables it binds. *)
   fun introduced vars target =
     let
       val (binders, body) = boolSyntax.strip_forall target
+      val bound = HOLset.addList (Term.empty_tmset, binders)
       fun name_of term =
         let val (name, arguments) = boolSyntax.strip_comb term in
-          if declared vars name andalso Lib.list_eq Term.aconv arguments binders
-             andalso not (List.exists (Term.aconv name) binders)
+          if declared vars name andalso not (HOLset.member (bound, name))
+             andalso Lib.list_eq Term.aconv arguments binders
           then SOME name else NONE
         end
       fun definition (name, body) =
@@ -150,11 +156,18 @@ struct
           if HOLset.member (SmtReplayImport.free_variables_dag value, name)
           then NONE else SOME (boolSyntax.mk_eq (name, value))
         end
-      fun equality term =
-        Option.mapPartial
-          (either (fn (left, right) =>
-            Option.mapPartial (fn name => definition (name, right))
-              (name_of left))) (Lib.total boolSyntax.dest_eq term)
+      fun orientation (named, value) =
+        let val (positive, named) = polarity named in
+          Option.mapPartial (fn name => definition (name,
+            if positive then value else boolSyntax.mk_neg value))
+            (name_of named)
+        end
+      fun relation (left, right) =
+        case (orientation (left, right), orientation (right, left)) of
+          (SOME eq, SOME rev_eq) => SOME (Reversible (eq, rev_eq))
+        | (SOME eq, NONE) => SOME (Directed eq)
+        | (NONE, SOME eq) => SOME (Directed eq)
+        | _ => NONE
       fun alternatives clause =
         case Lib.total boolSyntax.dest_disj clause of
           SOME (left, right) => [(left, right), (right, left)]
@@ -163,13 +176,11 @@ struct
         let
           val (positive, named) = polarity literal
           val (other_positive, other_named) = polarity other_literal
-          val (negative_value, positive_value) =
-            if positive then (value, other_value) else (other_value, value)
+          val positive_value = if positive then other_value else value
         in
           if positive <> other_positive andalso Term.aconv named other_named
-             andalso opposite (positive_value, negative_value)
-          then Option.mapPartial (fn name => definition (name, positive_value))
-                 (name_of named)
+             andalso opposite (value, other_value)
+          then relation (named, positive_value)
           else NONE
         end
       fun equations term =
@@ -185,11 +196,17 @@ struct
       fun conditional pair =
         either (fn ((negated, yes), (test, no)) =>
           if Term.aconv (boolSyntax.mk_neg test) negated then
-            first (fn (name, then_value) =>
-              first (fn (other_name, else_value) =>
-                if Term.aconv name other_name then definition (name,
-                  boolSyntax.mk_cond (test, then_value, else_value)) else NONE)
-                (equations no)) (equations yes)
+            let
+              fun from_then (name, then_value) =
+                first (fn (other_name, else_value) =>
+                  if Term.aconv name other_name then definition (name,
+                    boolSyntax.mk_cond (test, then_value, else_value))
+                  else NONE) (equations no)
+            in
+              case List.mapPartial from_then (equations yes) of
+                [equation] => SOME (Directed equation)
+              | _ => NONE
+            end
           else NONE) pair
       fun clauses (left, right) =
         let val rights = alternatives right in
@@ -198,20 +215,23 @@ struct
               NONE => conditional (left, right)
             | found => found) rights) (alternatives left)
         end
+      fun single_clause (literal, value) =
+        if boolSyntax.is_neg literal then
+          Option.mapPartial (fn name => definition (name, value))
+            (name_of (boolSyntax.dest_neg literal))
+        else NONE
     in
-      case equality body of
-        NONE =>
-          (case Lib.total boolSyntax.dest_conj body of
-             SOME pair => clauses pair
-           | NONE =>
-               (case List.mapPartial (fn (literal, value) =>
-                      if boolSyntax.is_neg literal then
-                        Option.mapPartial (fn name => definition (name, value))
-                          (name_of (boolSyntax.dest_neg literal))
-                      else NONE) (alternatives body) of
-                  [equation] => SOME equation
-                | _ => NONE))
-      | found => found
+      if HOLset.numItems bound <> List.length binders then NONE
+      else
+        case Lib.total boolSyntax.dest_eq body of
+          SOME sides => relation sides
+        | NONE =>
+            (case Lib.total boolSyntax.dest_conj body of
+               SOME pair => clauses pair
+             | NONE =>
+                 (case List.mapPartial single_clause (alternatives body) of
+                    [equation] => SOME (Directed equation)
+                  | _ => NONE))
     end
 
   (* A rewrite can state which input atom a fresh Boolean names.
@@ -234,7 +254,8 @@ struct
                  else boolSyntax.mk_neg atom))
           else NONE
         end
-    in Option.mapPartial (either orient) (Lib.total boolSyntax.dest_eq equation)
+    in Option.mapPartial (either orient)
+         (Lib.total boolSyntax.dest_eq equation)
     end
 
   (* References have no premises here; their entries are visited in order.
@@ -265,28 +286,50 @@ struct
 
   fun intro_definitions vars targets =
     let
-      val links = List.foldl (fn (target, links) =>
-        case introduced vars target of
-          NONE => links
-        | SOME equation => Termtab.update (target, equation) links)
-        Termtab.empty targets
-      fun add (_, equation) (fixed, edges) =
-        let val (name, value) = boolSyntax.dest_eq equation in
-          if declared vars value then
-            (fixed, Termtab.cons_list (name, value)
-              (Termtab.cons_list (value, name) edges))
-          else (Termtab.default (name, equation) fixed, edges)
-        end
-      val (fixed, edges) = Termtab.fold add links (Termtab.empty, Termtab.empty)
+      fun read (target, (forms, introductions)) =
+        case Termtab.lookup forms target of
+          SOME _ => (forms, introductions)
+        | NONE =>
+            case introduced vars target of
+              NONE => (forms, introductions)
+            | SOME relation =>
+                let val equations = case relation of
+                    Directed equation => [equation]
+                  | Reversible (equation, reverse) => [equation, reverse]
+                in (Termtab.update (target, equations) forms,
+                    relation :: introductions) end
+      val (forms, introductions) =
+        List.foldl read (Termtab.empty, []) targets
+      fun add (Directed equation, (fixed, edges, roots, endpoints)) =
+            let val name = boolSyntax.lhs equation in
+              case Termtab.lookup fixed name of
+                SOME _ => (fixed, edges, roots, endpoints)
+              | NONE => (Termtab.update (name, equation) fixed,
+                         edges, name :: roots, endpoints)
+            end
+        | add (Reversible (equation, reverse),
+               (fixed, edges, roots, endpoints)) =
+            let
+              val name = boolSyntax.lhs equation
+              val neighbor = boolSyntax.lhs reverse
+              val edges = Termtab.cons_list (name, reverse)
+                (Termtab.cons_list (neighbor, equation) edges)
+            in (fixed, edges, roots, neighbor :: name :: endpoints) end
+      val (fixed, edges, roots, endpoints) =
+        List.foldl add (Termtab.empty, Termtab.empty, [], [])
+          (List.rev introductions)
       (* Grow one forest from all concrete assignments, then root each
-         component still unassigned at one of its declared variables. *)
+         unanchored component in its first printed endpoint. *)
       fun grow (name, (seen, assignments, children)) =
         let
-          fun attach (neighbor, (seen, assignments, children)) =
-            if HOLset.member (seen, neighbor) then (seen, assignments, children)
-            else (HOLset.add (seen, neighbor),
-              Termtab.update (neighbor, boolSyntax.mk_eq (neighbor, name))
-                assignments, neighbor :: children)
+          fun attach (equation, (seen, assignments, children)) =
+            let val neighbor = boolSyntax.lhs equation in
+              if HOLset.member (seen, neighbor) then
+                (seen, assignments, children)
+              else (HOLset.add (seen, neighbor),
+                Termtab.update (neighbor, equation) assignments,
+                neighbor :: children)
+            end
         in List.foldl attach (seen, assignments, children)
              (Termtab.lookup_list edges name) end
       fun breadth [] (seen, assignments) = (seen, assignments)
@@ -294,11 +337,12 @@ struct
             let val (seen, assignments, children) =
               List.foldl grow (seen, assignments, []) roots
             in breadth (List.rev children) (seen, assignments) end
-      val roots = Termtab.keys fixed
-      val anchored = breadth roots (HOLset.addList (Term.empty_tmset, roots), fixed)
-      val (_, names) = Termtab.fold (fn (name, _) => fn (seen, assignments) =>
+      val anchored = breadth (List.rev roots)
+        (HOLset.addList (Term.empty_tmset, roots), fixed)
+      val (_, names) = List.foldl (fn (name, (seen, assignments)) =>
         if HOLset.member (seen, name) then (seen, assignments)
-        else breadth [name] (HOLset.add (seen, name), assignments)) edges anchored
+        else breadth [name] (HOLset.add (seen, name), assignments))
+        anchored (List.rev endpoints)
       fun visit name (visiting, (visited, order)) =
         if HOLset.member (visited, name) then (visited, order)
         else case Termtab.lookup names name of
@@ -317,7 +361,7 @@ struct
             in (HOLset.add (visited, name), equation :: order) end
       val (_, reversed) = Termtab.fold (fn (name, _) => fn state =>
         visit name (Term.empty_tmset, state)) names (Term.empty_tmset, [])
-    in (links, List.rev reversed) end
+    in (forms, List.rev reversed) end
 
   fun consistent_literals vars targets =
     let
@@ -340,7 +384,7 @@ struct
                   variables : Term.term HOLset.set Susp.susp}
   type proof_data = {rewrites : rewrite list Susp.susp,
                      stated : link list Susp.susp,
-                     named : (Term.term Termtab.table * Term.term list)
+                     named : (Term.term list Termtab.table * Term.term list)
                        Susp.susp,
                      boolean_aliases : Term.term Termtab.table Susp.susp}
 

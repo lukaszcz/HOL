@@ -4,7 +4,7 @@
 Theory HolSmt
 Ancestors[qualified]
   bool realax real intreal integer combin words integer_word rich_list
-  blast divides option sum pair list string bitstring
+  blast divides option sum pair list string bitstring bag int_arith
 
   val op >> = Tactical.>>
 
@@ -4084,6 +4084,17 @@ Theorem z3_set_in_univ:
   ((x:'a) IN UNIV) <=> T
 Proof
   rw [pred_setTheory.IN_UNIV]
+QED
+
+(* In the count-array encoding, a bag insertion stores the incremented
+   integer count at one index. *)
+Theorem z3_bag_count_insert:
+  &(bag$BAG_INSERT (e:'a) b x) : int =
+  ((e =+ (&(b e) + 1i)) (\k. &(b k))) x
+Proof
+  simp [bagTheory.BAG_INSERT, combinTheory.APPLY_UPDATE_THM,
+        int_arithTheory.INT_NUM_COND, GSYM integerTheory.INT_OF_NUM_ADD,
+        EQ_SYM_EQ]
 QED
 
 (* How the Z3 set encoding writes INSERT and DELETE: as array stores *)

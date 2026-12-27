@@ -671,7 +671,8 @@ local
     Unsearched of Z3_FreshDefinitions.proof_data
   | Searched of chosen_bits option
 
-  datatype assertion_projection = Surface | Store | CountArrays
+  datatype assertion_projection =
+      Surface | Store | CountArrays | CountArraysWithStore
 
   type state = {
     (* The exact assertions emitted for the original goal.  An [asserted]
@@ -711,7 +712,7 @@ local
     (* Fresh names that [Z3_FreshDefinitions] has defined. *)
     fresh_bits : Term.term HOLset.set,
     (* The stated definitions of introduced names and Boolean literals. *)
-    named_definitions : Term.term Termtab.table,
+    named_definitions : Term.term list Termtab.table,
     boolean_aliases : Term.term Termtab.table Susp.susp,
     (* The definitions of the fresh Booleans that the proof states no link
        for. *)
@@ -838,7 +839,8 @@ local
       asserted_hyps = #asserted_hyps s,
       definition_hyps = HOLset.addList (#definition_hyps s, terms),
       definitions_by_lhs =
-        List.foldl (index_definition (#var_set s)) (#definitions_by_lhs s) terms,
+        List.foldl (index_definition (#var_set s))
+          (#definitions_by_lhs s) terms,
       fp_context = #fp_context s,
       definition_occurrences_rev =
         case #definition_occurrences_rev s of NONE => NONE
@@ -1687,9 +1689,8 @@ local
     (state, Library.conj_elim (thm, t))
 
   (* SMT's n-ary [distinct] and width-annotated word literals can parse
-     back with different HOL wrappers.  Normalize only these proved
-     encoding identities and Boolean units, never arbitrary consequences
-     of an assertion.  In particular, do not solve the asserted formula. *)
+     back with different HOL wrappers. These Boolean unit laws normalize
+     the shape of the assertions stored in the projection table. *)
   val assertion_unit_rewrites =
     List.take (Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.AND_CLAUSES), 2) @
     List.take (List.drop
@@ -1731,43 +1732,76 @@ local
   val assertion_number_rewrites =
     [integerTheory.NUM_OF_INT, HolSmtTheory.z3_num_abs]
 
+  fun expands_stores mode = mode = Store orelse mode = CountArraysWithStore
+
+  (* Extensionality removes the arguments of a pointwise combinator law.
+     Keeping this closed form also covers an unapplied combinator. *)
+  fun combinator_abstraction law =
+    let
+      val theorem = Drule.SPEC_ALL law
+      val (_, arguments) = boolSyntax.strip_comb
+        (boolSyntax.lhs (Thm.concl theorem))
+      fun abstract (variable, proof) =
+        let
+          val lifted = Thm.ABS variable proof
+          val eta = Drule.ETA_CONV (boolSyntax.lhs (Thm.concl lifted))
+        in Thm.TRANS (Thm.SYM eta) lifted end
+    in List.foldr abstract theorem arguments end
+
+  val assertion_combinators =
+    [(combinSyntax.K_tm, 2, Conv.REWR_CONV combinTheory.K_THM,
+      Conv.REWR_CONV combinTheory.K_DEF),
+     (combinSyntax.o_tm, 3, Conv.REWR_CONV combinTheory.o_THM,
+      Conv.REWR_CONV (combinator_abstraction combinTheory.o_THM))]
+  val assertion_store = (combinSyntax.update_tm, 4,
+    Conv.REWR_CONV combinTheory.APPLY_UPDATE_THM,
+    Conv.REWR_CONV (combinator_abstraction combinTheory.APPLY_UPDATE_THM))
+  val assertion_bag_insert = Conv.REWR_CONV HolSmtTheory.z3_bag_count_insert
+
   fun new_assertion_encoding_conv mode =
     let
-      val count_arrays = mode = CountArrays
-      val updates = mode <> Surface
-      val count_rewrites = if count_arrays then SmtBagProve.count_array_rewrites ()
-                           else []
-      val count_operator = if count_arrays then [
-          (bagSyntax.BAG_UNION_tm, Conv.REWR_CONV bagTheory.BAG_UNION),
-          (bagSyntax.BAG_INSERT_tm, Conv.REWR_CONV bagTheory.BAG_INSERT)]
-        else []
-      val array_rewrites = [combinTheory.K_THM, combinTheory.o_THM,
-        combinTheory.K_DEF, combinTheory.o_DEF] @
-        (if updates then [combinTheory.APPLY_UPDATE_THM] else [])
+      val count_arrays = mode = CountArrays orelse mode = CountArraysWithStore
+      val count_rewrites = if count_arrays
+        then SmtBagProve.count_array_rewrites () else []
+      val operators = if expands_stores mode
+        then assertion_store :: assertion_combinators
+        else assertion_combinators
       val numeric_rewrites =
         [integerTheory.Num_EQ_ABS, Conv.GSYM integerTheory.INT_ABS]
-      (* The maximal application can include operands beyond the beta
-         redex or the arity of a pointwise combinator law. *)
+      (* Apply a compact law when its prefix is saturated. Below its arity,
+         expand the combinator, then let checked beta consume operands. *)
       fun lift theorem arguments =
         List.foldl (fn (argument, theorem) => Thm.AP_THM theorem argument)
           theorem arguments
-      val compose = Conv.REWR_CONV combinTheory.o_DEF
-      fun binary_operator head =
-        if Term.same_const head combinSyntax.o_tm then SOME compose
-        else Option.map Lib.snd
-          (List.find (fn (operator, _) => Term.same_const head operator)
-            count_operator)
+      fun prefix head arguments rank convert =
+        lift (convert (Term.list_mk_comb (head, List.take (arguments, rank))))
+          (List.drop (arguments, rank))
+      fun combinator tm =
+        let val (head, arguments) = boolSyntax.strip_comb tm in
+          case List.find (fn (operator, _, _, _) =>
+              Term.same_const head operator) operators of
+            SOME (_, rank, applied, bare) =>
+              if List.length arguments >= rank then
+                SOME (prefix head arguments rank applied)
+              else SOME (lift (bare head) arguments)
+          | NONE => NONE
+        end
+      val conditional = Rewrite.GEN_REWRITE_CONV Lib.I Rewrite.empty_rewrites
+        [boolTheory.COND_CLAUSES]
       fun application tm =
         case boolSyntax.strip_comb tm of
           (head, first :: rest) =>
             if Term.is_abs head then
               lift (Thm.BETA_CONV (Term.mk_comb (head, first))) rest
-            else
-              (case (binary_operator head, rest) of
-                 (SOME convert, second :: surplus) =>
-                   lift (convert (Term.list_mk_comb (head, [first, second])))
-                     surplus
-               | _ => raise ERR "assertion_application" "no application to unfold")
+            else if Term.same_const head boolSyntax.conditional andalso
+                    (Teq first orelse Feq first) andalso List.length rest >= 2
+            then prefix head (first :: rest) 3 conditional
+            else if count_arrays andalso
+                    Term.same_const head bagSyntax.BAG_UNION_tm andalso
+                    not (List.null rest) then
+              prefix head (first :: rest) 2
+                (Conv.REWR_CONV bagTheory.BAG_UNION)
+            else raise ERR "assertion_application" "no application to unfold"
         | _ => raise ERR "assertion_application" "no application to unfold"
       fun split_cons tm =
         if listSyntax.is_cons tm andalso
@@ -1778,46 +1812,55 @@ local
         (wordsTheory.w2w_id :: listTheory.APPEND_NIL :: AND_IMP_INTRO_SYM ::
          assertion_unit_rewrites @ assertion_set_rewrites @
          assertion_sequence_rewrites @ assertion_number_rewrites @
-         numeric_rewrites @ array_rewrites @ count_rewrites)
+         numeric_rewrites @ count_rewrites @
+         [boolTheory.REFL_CLAUSE, boolTheory.COND_CLAUSES])
       val at_root = Conv.FIRST_CONV
-        ([application, split_cons, ALL_DISTINCT_CONV,
-          assertion_word_literal_conv, assertion_char_literal_conv] @
-         (if updates then [Conv.REWR_CONV combinTheory.UPDATE_APPLY1] else []) @
-         [rewrite_root])
+        [application, split_cons, ALL_DISTINCT_CONV,
+         assertion_word_literal_conv, assertion_char_literal_conv,
+         rewrite_root]
       val descend = ref (Lib.K NONE : Term.term -> Thm.thm option)
+      fun revisit descend step =
+        let val next = boolSyntax.rhs (Thm.concl step) in
+          case descend next of NONE => step
+                             | SOME theorem => Thm.TRANS step theorem
+        end
       fun reduce tm =
         let
           val step = at_root tm
           val next = boolSyntax.rhs (Thm.concl step)
         in
-          if Term.aconv tm next then NONE
-          else SOME (case !descend next of NONE => step
-                     | SOME theorem => Thm.TRANS step theorem)
+          if Term.aconv tm next then NONE else SOME (revisit (!descend) step)
         end
         handle Feedback.HOL_ERR _ => NONE
              | Conv.UNCHANGED => NONE
       fun whole visit tm =
-        if listSyntax.is_all_distinct tm then
-          (case Lib.total ALL_DISTINCT_CONV tm of
-             NONE => NONE
-           | SOME expansion =>
-               SOME (SOME (case visit (boolSyntax.rhs (Thm.concl expansion)) of
-                   NONE => expansion
-                 | SOME theorem => Thm.TRANS expansion theorem)))
-        else if Term.is_abs tm then
-          let
-            val _ = SmtResource.term_children tm
-            val (var, body) = Term.dest_abs tm
-            val children = Option.map (Thm.ABS var) (visit body)
-            val next = case children of NONE => tm
-              | SOME theorem => boolSyntax.rhs (Thm.concl theorem)
-          in
-            SOME (case Lib.total Drule.ETA_CONV next of
-              NONE => children
-            | SOME step => SOME (case children of NONE => step
-                                 | SOME thm => Thm.TRANS thm step))
-          end
-        else if Term.is_const tm then SOME (reduce tm) else NONE
+        let
+          val before_children =
+            if listSyntax.is_all_distinct tm then
+              Lib.total ALL_DISTINCT_CONV tm
+            else if count_arrays andalso intSyntax.is_injected tm then
+              Lib.total assertion_bag_insert tm
+            else if Term.is_var tm orelse Term.is_abs tm then NONE
+            else combinator tm
+        in
+          case before_children of
+            SOME step => SOME (SOME (revisit visit step))
+          | NONE =>
+              if Term.is_abs tm then
+                let
+                  val _ = SmtResource.term_children tm
+                  val (var, body) = Term.dest_abs tm
+                  val children = Option.map (Thm.ABS var) (visit body)
+                  val next = case children of NONE => tm
+                    | SOME theorem => boolSyntax.rhs (Thm.concl theorem)
+                in
+                  SOME (case Lib.total Drule.ETA_CONV next of
+                    NONE => children
+                  | SOME step => SOME (case children of NONE => step
+                                       | SOME thm => Thm.TRANS thm step))
+                end
+              else if Term.is_const tm then SOME (reduce tm) else NONE
+        end
       val rewrite = SmtReplayCanon.shared_rewriter (Lib.K Lib.I)
         {whole = whole, node = reduce}
       val () = descend := rewrite
@@ -1847,7 +1890,8 @@ local
     fun prove_echo () =
       let
         val assertions = Susp.delay (fn () => HOLset.listItems allowed)
-        fun has_update term = SmtArrayProve.has_update_comb term
+        fun has_update term =
+          SmtResource.contains (Term.same_const combinSyntax.update_tm) term
         fun projections mode =
           let
             val cache = #assertion_projections state
@@ -1860,18 +1904,22 @@ local
                     val seen = SmtReplayCanon.new_pointer_table ()
                     fun index (theorem, sources) =
                       let val conclusion = Thm.concl theorem in
-                        if not (SmtPointerTable.mark seen conclusion) then sources
+                        if not (SmtPointerTable.mark seen conclusion)
+                        then sources
                         else if boolSyntax.is_conj conclusion then
                           let val (left, right) = Drule.CONJ_PAIR theorem
                           in index (right, index (left, sources)) end
                         else Termtab.default (conclusion, theorem) sources
                       end
                     fun add (source, sources) =
-                      if mode = Store andalso not (has_update source) then sources
+                      if expands_stores mode andalso not (has_update source)
+                      then sources
                       else index (Thm.EQ_MP (convert source)
                         (Thm.ASSUME source), sources)
-                    val original = if mode = Store then #2 (projections Surface)
-                                   else Termtab.empty
+                    val original = case mode of
+                        Store => #2 (projections Surface)
+                      | CountArraysWithStore => #2 (projections CountArrays)
+                      | _ => Termtab.empty
                     val sources = List.foldl add original
                       (Susp.force assertions)
                   in cache := (mode, (convert, sources)) :: !cache;
@@ -1892,7 +1940,8 @@ local
                     case Lib.total boolSyntax.dest_conj target of
                       SOME (left, right) =>
                         Thm.CONJ (derive left) (derive right)
-                    | NONE => raise ERR "z3_asserted" "no assertion projection")
+                    | NONE =>
+                        raise ERR "z3_asserted" "no assertion projection")
           in
             Thm.EQ_MP (Thm.SYM conversion)
               (derive (boolSyntax.rhs (Thm.concl conversion)))
@@ -1906,7 +1955,11 @@ local
         fun count_arrays () =
           if List.exists SmtBagProve.has_native_bag_encoding
               (Susp.force assertions) then
-            (regroup CountArrays handle Feedback.HOL_ERR _ => prove_consequence ())
+            (regroup CountArrays handle Feedback.HOL_ERR _ =>
+               if has_update t then
+                 (regroup CountArraysWithStore
+                  handle Feedback.HOL_ERR _ => prove_consequence ())
+               else prove_consequence ())
           else prove_consequence ()
       in
         regroup Surface handle Feedback.HOL_ERR _ =>
@@ -4731,15 +4784,14 @@ local
   fun z3_intro_def (state : state, target) =
     let
       val stated = case Termtab.lookup (#named_definitions state) target of
-          SOME equation => equation
+          SOME equations => equations
         | NONE =>
             raise ERR "z3_intro_def" "no stated definition of a proof name"
-      val (left, right) = boolSyntax.dest_eq stated
-      val reversed = boolSyntax.mk_eq (right, left)
       val known = #definition_hyps state
       fun other_claim () =
         let
-          val equations = definition_closure state (replay_free_variables target)
+          val equations =
+            definition_closure state (replay_free_variables target)
           val assumptions = List.map Thm.ASSUME equations
           fun normalize () =
             let
@@ -4770,7 +4822,8 @@ local
           else term
         fun propositional atoms premise =
           let
-            val names = List.map (fn atom => (atom, Term.genvar Type.bool)) atoms
+            val names =
+              List.map (fn atom => (atom, Term.genvar Type.bool)) atoms
             fun abstract term =
               case List.find (fn (atom, _) => Term.aconv term atom) names of
                 SOME (_, variable) => variable
@@ -4818,10 +4871,10 @@ local
              | HolSatLib.SAT_satisfiable _ => fallback ()
       end
       val theorem =
-        if HOLset.member (known, stated) then prove (Thm.ASSUME stated)
-        else if HOLset.member (known, reversed) then
-          prove (Thm.SYM (Thm.ASSUME reversed))
-        else other_claim ()
+        case List.find (fn equation => HOLset.member (known, equation))
+          stated of
+          SOME equation => prove (Thm.ASSUME equation)
+        | NONE => other_claim ()
     in (state, theorem) end
 
   (*  [l1, ..., ln] |- F
@@ -4888,23 +4941,22 @@ local
      ----------------------------
      |- f l1 ... ln = f r1 ... rn
 
-     C1 also exercises this rule below abstractions.  The ABS branch keeps the
-     binder explicit, while beta and eta are closing rungs after structural
-     application congruence has failed. *)
+     Beta and eta are closing rungs after structural application congruence
+     has failed. *)
   (* Congruence below a lambda: `|- (\x. lbody) = (\x. rbody)` from a proof of
      `|- lbody = rbody`.  Both binders are alpha-converted to a fresh variable
      first, so a free variable on either side cannot be captured.  `prove_body`
      supplies the body equality. *)
-  fun abs_congruence_with_binder prove_body (l, r) =
+  fun abs_congruence_avoiding avoid prove_body (l, r) =
   let
     val (lvar, _) = Term.dest_abs l
     val (rvar, _) = Term.dest_abs r
     val _ = if Term.type_of lvar = Term.type_of rvar then ()
       else raise ERR "abs_congruence" "lambda binder type mismatch"
     val var =
-      if not (Term.var_occurs lvar r) then
+      if not (avoid lvar orelse Term.var_occurs lvar r) then
         lvar
-      else if not (Term.var_occurs rvar l) then
+      else if not (avoid rvar orelse Term.var_occurs rvar l) then
         rvar
       else
         Term.genvar (Term.type_of lvar)
@@ -4921,7 +4973,8 @@ local
     Thm.TRANS lalpha (Thm.TRANS (Thm.ABS var body_thm) (Thm.SYM ralpha))
   end
 
-  fun abs_congruence prove_body = abs_congruence_with_binder (Lib.K prove_body)
+  fun abs_congruence prove_body =
+    abs_congruence_avoiding (Lib.K false) (Lib.K prove_body)
 
   fun monotonicity_prove (thms, t) =
   let
@@ -4964,57 +5017,91 @@ local
       else [(Term.rator l, Term.rator r), (Term.rand l, Term.rand r)]
     val undecided = ref 64
     val decided = ref NONE
-    fun abs_equal (l, r) =
-      abs_congruence make_equal (l, r)
-      handle Feedback.HOL_ERR primary =>
-        abs_congruence_with_binder (fn variable => fn (left, right) =>
-          let
-            (* A map congruence can supply equations between functions whose
-               bodies occur in the result. Specialize at the aligned binder. *)
-            fun apply theorem =
+    val next_scope = ref 0
+    val premises_free = Susp.delay (fn () =>
+      SmtReplayImport.FVL_dag (List.concat (List.map Thm.hyp thms))
+        Term.empty_tmset)
+    (* Recover operands either from the application as printed, or by
+       matching just the bound variables of a beta-reduced premise side. *)
+    fun arguments_of endpoint target =
+      let
+        fun prefix current args =
+          if Term.aconv endpoint current then SOME args
+          else if Term.is_comb current then
+            prefix (Term.rator current) (Term.rand current :: args)
+          else NONE
+        fun opened () =
+          if not (Term.is_abs endpoint) then NONE
+          else
+            let
+              val (binders, body) = boolSyntax.strip_abs endpoint
+              val bound = HOLset.addList (Term.empty_tmset, binders)
+              val outer = HOLset.difference (replay_free_variables body, bound)
+              val (inst, _) = Term.match_terml (Term.type_vars_in_term body)
+                outer body target
+              fun argument variable =
+                case List.find
+                  (fn {redex, ...} => Term.aconv variable redex) inst of
+                  SOME {residue, ...} => residue
+                | NONE =>
+                    raise ERR "monotonicity_prove" "unmatched lambda binder"
+            in SOME (List.map argument binders) end
+            handle Feedback.HOL_ERR _ => NONE
+      in
+        case prefix target [] of NONE => opened () | found => found
+      end
+    fun from_pointwise (l, r) =
+      let
+        fun apply target other endpoint theorem =
+          case arguments_of endpoint target of
+            SOME (arguments as _ :: _) =>
               let
-                val (_, value) = boolSyntax.dest_eq (Thm.concl theorem)
-              in
-                case Lib.total Type.dom_rng (Term.type_of value) of
-                  SOME (domain, _) =>
-                    if domain = Term.type_of variable then SOME
-                      (Conv.CONV_RULE (Conv.BINOP_CONV (Conv.TRY_CONV Thm.BETA_CONV))
-                        (Thm.AP_THM theorem variable))
-                    else NONE
-                | NONE => NONE
-              end
-            val pointwise = List.mapPartial apply thms
-          in
-            if List.null pointwise then raise Feedback.HOL_ERR primary
-            else monotonicity_prove (pointwise @ thms, boolSyntax.mk_eq (left, right))
-          end) (l, r)
-    and comb_equal (l, r) =
+                fun specialize (argument, proof) =
+                  Conv.CONV_RULE
+                    (Conv.BINOP_CONV (Conv.TRY_CONV Thm.BETA_CONV))
+                    (Thm.AP_THM proof argument)
+                val result = List.foldl specialize theorem arguments
+                val (left, right) = boolSyntax.dest_eq (Thm.concl result)
+              in between (target, other) (left, right) result end
+          | _ => raise ERR "monotonicity_prove" "no pointwise premise instance"
+        fun try ((left, right), theorem) =
+          apply l r left theorem
+          handle Feedback.HOL_ERR _ => apply l r right (Thm.SYM theorem)
+          handle Feedback.HOL_ERR _ =>
+            Thm.SYM (apply r l right (Thm.SYM theorem))
+          handle Feedback.HOL_ERR _ => Thm.SYM (apply r l left theorem)
+      in Lib.tryfind try l_r_thms end
+    fun abs_equal (l, r) =
+      abs_congruence_avoiding (fn variable =>
+        HOLset.member (Susp.force premises_free, variable))
+        (fn _ => fn bodies =>
+          (next_scope := !next_scope + 1; make_equal (!next_scope) bodies))
+        (l, r)
+    and comb_equal scope (l, r) =
       let
         val (l_op, l_arg) = Term.dest_comb l
         val (r_op, r_arg) = Term.dest_comb r
       in
-        (* The same operator or operand object is equal by ALPHA, which
-           is what equal would give it. *)
+        (* The same operator or operand object is equal by ALPHA. *)
         if Portable.pointer_eq (l_op, r_op) then
-          Thm.AP_TERM l_op (make_equal (l_arg, r_arg))
+          Thm.AP_TERM l_op (make_equal scope (l_arg, r_arg))
         else if Portable.pointer_eq (l_arg, r_arg) then
-          Thm.AP_THM (equal congruence (l_op, r_op)) l_arg
-        else Thm.MK_COMB (equal congruence (l_op, r_op),
-          make_equal (l_arg, r_arg))
+          Thm.AP_THM (make_equal scope (l_op, r_op)) l_arg
+        else Thm.MK_COMB (make_equal scope (l_op, r_op),
+          make_equal scope (l_arg, r_arg))
       end
-    and congruence (l, r) =
-      (if Term.is_abs l andalso Term.is_abs r then
-         abs_equal (l, r) handle Feedback.HOL_ERR _ => comb_equal (l, r)
-       else comb_equal (l, r))
+    and congruence scope (l, r) =
+      (if Term.is_abs l andalso Term.is_abs r then abs_equal (l, r)
+       else comb_equal scope (l, r))
       handle Feedback.HOL_ERR _ => beta_equal (l, r)
       handle Feedback.HOL_ERR _ => eta_equal (l, r)
-    and decided_congruence pair =
+    and decided_congruence scope pair =
       case !decided of
-        SOME table => remembered_congruence table pair
+        SOME table => remembered_congruence table scope pair
       | NONE =>
           if !undecided > 0 then
-            (undecided := !undecided - 1; congruence pair)
-          else if !undecided < 0 then congruence pair
+            (undecided := !undecided - 1; congruence scope pair)
+          else if !undecided < 0 then congruence scope pair
           else
             (undecided := ~1;
              if SmtPointerTable.shared_enough 8 operand_pairs
@@ -5027,15 +5114,16 @@ local
                  {hint = SmtReplayImport.pointer_code 4, initial = 31,
                   plateau = 4093})
              else ();
-             decided_congruence pair)
-    and remembered_congruence table (l, r) =
+             decided_congruence scope pair)
+    and remembered_congruence table scope (l, r) =
       let
         val known = Option.getOpt (SmtPointerTable.lookup table l, [])
         fun remember verdict =
-          SmtPointerTable.insert table l ((r, verdict) :: known)
+          SmtPointerTable.insert table l ((scope, r, verdict) :: known)
       in
-        case SmtPointerTable.peek known r of
-          SOME (Portable.PASS theorem) =>
+        case List.find (fn (previous, right, _) =>
+            previous = scope andalso Portable.pointer_eq (right, r)) known of
+          SOME (_, _, Portable.PASS theorem) =>
             let val (l', r') = boolSyntax.dest_eq (Thm.concl theorem) in
               if Portable.pointer_eq (l, l') andalso
                  Portable.pointer_eq (r, r') then theorem
@@ -5046,20 +5134,22 @@ local
                     theorem
                 in remember (Portable.PASS theorem); theorem end
             end
-        | SOME (Portable.FAIL error) => raise error
+        | SOME (_, _, Portable.FAIL error) => raise error
         | NONE =>
-            let val theorem = congruence (l, r)
+            let val theorem = congruence scope (l, r)
               handle error as Feedback.HOL_ERR _ =>
                 (remember (Portable.FAIL error); raise error)
             in remember (Portable.PASS theorem); theorem end
       end
-    and equal decide (l, r) =
+    and make_equal scope (l, r) =
       Thm.ALPHA l r
       handle Feedback.HOL_ERR _ => from_premise (l, r)
-      handle Feedback.HOL_ERR _ => decide (l, r)
-    and make_equal pair = equal decided_congruence pair
+      handle Feedback.HOL_ERR _ =>
+        if scope = 0 then decided_congruence scope (l, r)
+        else (from_pointwise (l, r)
+              handle Feedback.HOL_ERR _ => decided_congruence scope (l, r))
   in
-    equal congruence (l, r)
+    make_equal 0 (l, r)
     handle Feedback.HOL_ERR _ =>
       (* Z3 also labels the injectivity of seq.unit followed by Char
          repacking as monotonicity.  The sequence characters in this schema
@@ -5094,7 +5184,7 @@ local
         val th1 = Thm.INST substs AND_IMP_INTRO_SYM
         val l' = Lib.snd (boolSyntax.dest_eq (Thm.concl th1))
       in
-        Thm.TRANS th1 (make_equal (l', r))
+        Thm.TRANS th1 (make_equal 0 (l', r))
       end
   end
 
@@ -10458,9 +10548,7 @@ local
                         ("HolSmtLib: updating proof at ID " ^
                          Int.toString id)
                     else ()
-                  val steps = Redblackmap.insert
-                    (proof_steps proof, id, THEOREM thm)
-                  val proof = update_proof_steps proof steps
+                  val proof = cache_proof_theorem proof (id, thm)
                   val _ =
                     trace_proof_step id rule "end"
                   val _ = replay_completed_steps () :=

@@ -389,17 +389,18 @@ struct
     introductions : Term.term list Susp.susp
   }
 
+  fun collect_introductions (INTRO_DEF target, found) = target :: found
+    | collect_introductions (node, found) =
+        List.foldl collect_introductions found (proofterm_premises node)
+
   fun mk_proof (steps, vars, bit_decompositions, z3_version) : proof = {
     steps = steps,
     vars = vars,
     bit_decompositions = bit_decompositions,
     z3_version = z3_version,
     introductions = Susp.delay (fn () =>
-      let
-        fun visit (INTRO_DEF target, found) = target :: found
-          | visit (node, found) = List.foldl visit found (proofterm_premises node)
-      in List.rev (Redblackmap.foldl (fn (_, node, found) => visit (node, found))
-           [] steps) end)
+      Redblackmap.foldl (fn (_, node, found) =>
+        collect_introductions (node, found)) [] steps)
   }
 
   fun empty_proof z3_version = mk_proof
@@ -409,23 +410,44 @@ struct
   fun proof_vars (proof : proof) = #vars proof
   fun proof_bit_decompositions (proof : proof) = #bit_decompositions proof
   fun proof_version (proof : proof) = #z3_version proof
-  fun proof_introductions (proof : proof) = Susp.force (#introductions proof)
+  fun proof_introductions (proof : proof) =
+    List.rev (Susp.force (#introductions proof))
 
-  fun update_proof_introductions (proof : proof) introductions = {
-    steps = #steps proof,
-    vars = #vars proof,
-    bit_decompositions = #bit_decompositions proof,
-    z3_version = #z3_version proof,
-    introductions = Susp.delay (fn () => introductions)
-  }
+  (* Replacing the step map can add or remove any source inference. *)
+  fun update_proof_steps (proof : proof) steps =
+    mk_proof (steps, #vars proof, [], #z3_version proof)
 
-  fun update_proof_steps (proof : proof) steps = {
+  fun put_steps (proof : proof) steps introductions : proof = {
     steps = steps,
     vars = #vars proof,
     bit_decompositions = #bit_decompositions proof,
     z3_version = #z3_version proof,
-    introductions = #introductions proof
+    introductions = introductions
   }
+
+  (* Parsed IDs normally extend the map. Any replacement needs an index
+     derived from the new map, even if a different spelling reused an ID. *)
+  fun append_proof_step (proof : proof) (id, node) =
+    let
+      val old_steps = #steps proof
+      val steps = Redblackmap.insert (old_steps, id, node)
+    in
+      if Redblackmap.numItems steps = Redblackmap.numItems old_steps then
+        update_proof_steps proof steps
+      else
+        let
+          val old = #introductions proof
+          val introductions = case collect_introductions (node, []) of
+              [] => old
+            | fresh => Susp.delay (fn () => fresh @ Susp.force old)
+        in put_steps proof steps introductions end
+    end
+
+  (* Replay replaces nodes by checked theorems while retaining source
+     metadata for the lifetime of the replay. *)
+  fun cache_proof_theorem (proof : proof) (id, theorem) =
+    put_steps proof (Redblackmap.insert (#steps proof, id, THEOREM theorem))
+      (#introductions proof)
 
   fun update_proof_vars (proof : proof) vars = {
     steps = #steps proof,
