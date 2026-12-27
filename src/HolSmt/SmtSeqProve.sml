@@ -1190,6 +1190,58 @@ struct
       Thm.EQ_MP (Thm.SYM normalization) proof
     end
 
+  (* Fuse the matching element and suffix back into the original list.
+     Integer sequence indices already occur as Num in the parsed EL. *)
+  fun indexed_split_prove t =
+    let
+      val (antecedents, conclusion) = boolSyntax.strip_imp_only t
+      val elements = ref Termtab.empty
+      val slices = ref Term.empty_tmset
+      fun add tm =
+        if listSyntax.is_el tm then
+          let val (index, list) = listSyntax.dest_el tm in
+            elements := Termtab.cons_list (list, index) (!elements)
+          end
+        else
+          case if listSyntax.is_drop tm then SOME (listSyntax.dest_drop tm)
+               else if listSyntax.is_take tm then
+                 SOME (listSyntax.dest_take tm)
+               else NONE of
+            SOME (_, list) => slices := HOLset.add (!slices, list)
+          | NONE => ()
+      val _ = SmtResource.app_dag add t
+      val relevant = HOLset.listItems (!slices)
+      val premises = List.concat (List.map
+        (SmtSeqEquations.conjunctive_facts o Thm.ASSUME) antecedents)
+      val length_zero = Conv.GSYM listTheory.LENGTH_EQ_0
+      fun bound_fact theorem =
+        Conv.CONV_RULE (Conv.QCONV
+          (Conv.DEPTH_CONV (Conv.REWR_CONV length_zero))) theorem
+      val premises = Susp.delay (fn () => List.map bound_fact premises)
+      fun split list index =
+        let
+          val rule = Drule.ISPECL [list, index] HolSmtTheory.smt_seq_drop_el
+          val bound = boolSyntax.lhs (Thm.concl rule)
+          val facts = Susp.force premises
+          val established = SmtArithProve.prove (boolSyntax.list_mk_imp
+            (List.map Thm.concl facts, bound))
+          val instance = Thm.MP rule (Drule.LIST_MP facts established)
+        in SOME (Thm.SYM instance) end
+        handle Feedback.HOL_ERR _ => NONE
+      fun splits list =
+        List.mapPartial (split list)
+          (HOLset.listItems (HOLset.fromList Term.compare
+            (Termtab.lookup_list (!elements) list)))
+      val facts = List.concat (List.map splits relevant)
+      val _ = not (List.null facts) orelse
+        raise ERR "indexed_split_prove" "no bounded list index"
+      val result = simp_prove_with
+        (facts @ [listTheory.DROP_0, listTheory.TAKE_DROP] @ list_rewrites)
+        conclusion
+    in
+      theorem (List.foldr (Lib.uncurry Thm.DISCH) result antecedents)
+    end
+
   fun nth_decomposition_prove t =
     if mentions is_access t then
       (admit t;ignore (theorem head_tail_thm);
@@ -1226,6 +1278,7 @@ struct
          in
            witness_consequence ()
          end
+         handle Feedback.HOL_ERR _ => indexed_split_prove t
          handle Feedback.HOL_ERR _ =>
          let
            val normalized = simplify list_rewrites t
