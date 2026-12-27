@@ -10671,10 +10671,11 @@ end
 
     (* The standard destructor copies applications when it opens a binder.
        Recover sharing by child ID, with checked transport on demand. *)
-    fun share_applications body =
+    fun share_applications {share_abstractions} body =
       let
-        val atoms =
-          ref (Redblackmap.mkDict (SmtReplayTermBridge.new_term_order ()))
+        val atom_order =
+          SmtReplayTermBridge.new_term_order_with_binder_order Term.compare ()
+        val atoms = ref (Redblackmap.mkDict atom_order)
         val nodes = ref (Redblackmap.mkDict
           (Lib.pair_compare (Int.compare, Int.compare)))
         val seen = SmtReplayCanon.new_pointer_table ()
@@ -10706,7 +10707,8 @@ end
                      (Thm.REFL representative) end
             in (entry, if Portable.pointer_eq (tm, representative)
                        then NONE else SOME (Susp.delay transport)) end
-          else if Term.is_abs tm then (fresh tm, NONE)
+          else if Term.is_abs tm andalso not share_abstractions
+          then (fresh tm, NONE)
           else
             let val entry as (_, representative) = intern atoms tm (fn () => tm)
             in (entry, if Portable.pointer_eq (tm, representative) then NONE
@@ -10719,15 +10721,15 @@ end
           | SOME equality => Thm.TRANS (Susp.force equality) theorem
       in (representative, restore) end
 
-    fun reshare rewrite tm =
-      let val (shared, restore) = share_applications tm
+    fun reshare options rewrite tm =
+      let val (shared, restore) = share_applications options tm
       in Option.map restore (rewrite shared) end
 
     fun rewrite_set_binder visit tm =
       if Thm.kernelid <> "stdknl" then rewrite_preprocessing_binder visit tm
       else
         let val (variable, body) = Term.dest_abs tm
-        in Option.map (Thm.ABS variable) (reshare visit body) end
+        in Option.map (Thm.ABS variable) (reshare {share_abstractions = false} visit body) end
 
     fun has_shared_applications tm =
       let
@@ -10738,7 +10740,7 @@ end
 
     fun rewrite_set_root rewrite tm =
       if has_shared_applications tm then rewrite tm
-      else reshare rewrite tm
+      else reshare {share_abstractions = false} rewrite tm
 
     fun set_rewriter pointwise =
       let
@@ -10816,7 +10818,7 @@ end
             let val (left, right) = boolSyntax.dest_eq tm in
               if matched left right orelse matched right left then
                 Lib.total contract tm
-              else reshare (Lib.total contract) tm
+              else reshare {share_abstractions = true} (Lib.total contract) tm
             end
           else NONE
         val rewrite = new_shared_preprocessor node
