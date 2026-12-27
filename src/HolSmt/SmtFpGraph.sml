@@ -839,25 +839,27 @@ struct
                 (tm, Susp.delay (fn () => Term.type_of tm))
               else
                 case SmtPointerTable.probe spines tm of
-                  SmtPointerTable.Bound {shape, repeated, ...} =>
+                  SmtPointerTable.Bound
+                      {shape, repeated,
+                       children = (operator, argument), ...} =>
                     (if !repeated then ()
                      else
-                       let val (operator, argument) = Term.dest_comb tm in
-                         repeated := true;
-                         ignore (count_prefix operator);
-                         count_operand argument
-                       end;
+                       (repeated := true;
+                        ignore (count_prefix operator);
+                        count_operand argument);
                      shape)
                 | SmtPointerTable.Unbound place =>
                     let
-                      val (operator, argument) = Term.dest_comb tm
+                      (* Opening a delayed substitution can allocate
+                         fresh children. Reuse this pair in both passes. *)
+                      val children as (operator, argument) = Term.dest_comb tm
                       val (head, operator_type) = count_prefix operator
                       val _ = count_operand argument
                       val shape = (head, Susp.delay (fn () =>
                         #2 (Type.dom_rng (Susp.force operator_type))))
                       val _ = SmtPointerTable.settle spines place tm
-                        {shape = shape, repeated = ref false,
-                         suffix = ref NONE}
+                        {children = children, shape = shape,
+                         repeated = ref false, suffix = ref NONE}
                     in shape end
             val _ = count_operand term
             fun spine tm = valOf (SmtPointerTable.lookup spines tm)
@@ -907,12 +909,14 @@ struct
             and sketch_prefix tm =
               if not (Term.is_comb tm) then (sketch tm, [])
               else
-                let val saved = #suffix (spine tm) in
+                let
+                  val {children = (operator, argument), suffix = saved, ...} =
+                    spine tm
+                in
                   case !saved of
                     SOME result => result
                   | NONE =>
                       let
-                        val (operator, argument) = Term.dest_comb tm
                         val (prefix, suffix) = sketch_prefix operator
                         val next = sketch argument
                         val result =
