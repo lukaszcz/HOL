@@ -574,9 +574,11 @@ struct
         | (SOME _, NONE) => LESS
         | (NONE, SOME _) => GREATER
         | _ => EQUAL
-      val words = Listsort.sort allocation_order
-          (by_occurrence compare packed terms) @
-        by_occurrence compare words terms
+      val packed_set = HOLset.addList (Term.empty_tmset, packed)
+      val (packed, words) = List.partition
+        (fn word => HOLset.member (packed_set, word))
+        (by_occurrence compare (packed @ words) terms)
+      val words = Listsort.sort allocation_order packed @ words
       val widths = List.mapPartial (fn word =>
         Option.map (fn width => (word, Arbnum.toLargeInt width))
           (Lib.total wordsSyntax.size_of word)) words

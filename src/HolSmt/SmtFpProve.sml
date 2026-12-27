@@ -250,7 +250,9 @@ struct
       else Thm.INST [{redex=input, residue=word}] fact
     end
 
-  fun packed_link_prove facts target =
+  fun packed_link_prove [] _ =
+        raise ERR "packed_link_prove" "no checked packed link"
+    | packed_link_prove facts target =
     let
       val (left, right) = boolSyntax.dest_eq target
       val compare = SmtSkeletonProve.new_semantic_order ()
@@ -1104,6 +1106,8 @@ struct
           (to_real_arith_prove arith_prove)) t later))))
     end
 
+  (* A change of witnesses affects field lowering and the word obligation.
+     The preceding value and arithmetic rungs already saw the source. *)
   fun fp_prove_with_packed_witnesses word_prover facts t =
     packed_link_prove facts t
     handle Feedback.HOL_ERR _ =>
