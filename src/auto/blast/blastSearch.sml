@@ -112,7 +112,6 @@ exception PROOF_FAILED
 exception PROVE
 exception DEST_EQ
 exception NEWBRANCHES
-exception LEVELS_TRIED
 
 (* Assumption tokens are local to one [runGoal] invocation.  Search queues
    may rotate, partition, normalize and deduplicate formulae, so neither a
@@ -2071,24 +2070,33 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
        back to the entry mark. Restart that action with precisely the
        assignments with which it was started. Its recovery runs outside
        the handler, with the assignments at the time of recovery. *)
+    fun restartable mark work () =
+      let
+        val assignments =
+          if trailSize state = mark then [] else assignmentsSince state mark
+      in
+        work ()
+        handle searchBudget.LimitReached limit =>
+          (suspended_limit := SOME limit;
+           suspended := SOME (fn () =>
+             (restoreAssignments state (mark, assignments);
+              restartable mark work ()));
+           raise YIELDED)
+      end
+
+    (* A phase needs a restart point, but only an alternative needs a
+       handler on the backtracking stack. *)
+    fun phase mark action =
+      if resumable then Next (restartable mark action) else action ()
+
     fun preserve mark handler action =
       let
-        fun restartable work () =
-          let val assignments = assignmentsSince state mark
-          in
-            work ()
-            handle searchBudget.LimitReached limit =>
-              (suspended_limit := SOME limit;
-               suspended := SOME (fn () =>
-                 (restoreAssignments state (mark, assignments);
-                  restartable work ()));
-               raise YIELDED)
-          end
+        val recover =
+          if resumable then Option.map (restartable mark) o handler
+          else handler
       in
-        if resumable then
-          (pending := (Option.map restartable o handler) :: !pending;
-           Next (restartable action))
-        else (pending := handler :: !pending; action ())
+        pending := recover :: !pending;
+        phase mark action
       end
 
     (* The rule loop both expansion arms share.  [fire] receives each rule
@@ -2300,9 +2308,8 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                 if taken then seq.empty else rulesLeft mark formula rules
               (* With other values for the unknowns in between they may
                  give more, but each time is charged. *)
-              val again =
-                not (seq.null rules) andalso
-                openedEarlier mark formula
+              val has_rules = not (seq.null rules)
+              val again = has_rules andalso openedEarlier mark formula
               val rule_count = ruleCountAt mark rules
 
               val spent = spentOn formula
@@ -2552,11 +2559,11 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                       (fn () => descend lim' rule)
                 end
 
-              val deeper =
+              fun deeper () =
                 tryRules
                   {mark = mark, formula = formula, lim = lim,
                    rule_count = rule_count, copy = copy,
-                   noteAttempt = noteSafeRuleAttempt, fire = fire}
+                   noteAttempt = noteSafeRuleAttempt, fire = fire} rules
 
               (* The formula closes against each literal in turn, then
                  against each formula queued at each level, safe before
@@ -2564,14 +2571,12 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                  that the search backtracks over resumes with the next
                  candidate.  A resumable search restarts a suspended
                  phase from its start, so the levels and the rules are
-                 each a phase of their own.  The levels leave theirs by
-                 raising [LEVELS_TRIED], so the rules, and the search they
-                 go on with, run outside it, and a backtrack passes no
-                 more handlers than the rules phase itself sets. *)
+                 each a phase of their own. *)
+              val close = tryCloseAt mark assumptions
               fun attempt literal =
                 (checkpointAt mark;
                  noteLiteralAttempt ();
-                 case tryCloseAt mark assumptions (formula, literal) of
+                 case close (formula, literal) of
                      NONE =>
                        (if undecided (!attempted) andalso
                            mightClose (formula, literal)
@@ -2619,12 +2624,8 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                 end
 
               fun closeLits [] =
-                    if resumable then
-                      preserve entry_mark
-                        (fn LEVELS_TRIED => SOME (fn () => deeper rules)
-                          | _ => NONE)
-                        (fn () => closeLevels ((safe, unsafe) :: pairs))
-                    else closeLevels ((safe, unsafe) :: pairs)
+                    phase entry_mark
+                      (fn () => closeLevels ((safe, unsafe) :: pairs))
                 | closeLits (literal :: rest) =
                     case attempt literal of
                         NONE => closeLits rest
@@ -2633,7 +2634,11 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                             (fn () => closeLits rest)
 
               and closeLevels [] =
-                    if resumable then raise LEVELS_TRIED else deeper rules
+                    if has_rules then
+                      preserve entry_mark
+                        (fn NEWBRANCHES => SOME fallback | _ => NONE)
+                        deeper
+                    else phase entry_mark fallback
                 | closeLevels ((level_safe, level_unsafe) :: rest) =
                     (checkpointAt mark;
                      closeSafe level_safe level_unsafe rest)
@@ -2655,47 +2660,7 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                            closedBy (queued, step)
                              (fn () => closeUnsafe items rest))
 
-              fun cascade () =
-                if lim < 0 then (cut := true; backtrack choices)
-                else
-                  preserve entry_mark
-                    (fn DEST_EQ =>
-                          SOME (fn () =>
-                            closeLits (closingAgainst formula lits))
-                      | _ => NONE)
-                    (fn () =>
-                      let
-                        val _ = checkpointAt mark
-                        val _ =
-                          if undecided (!attempted) then
-                            noteValueServes (!attempted)
-                              (unknownsNeeded (trackedTerm formula))
-                          else ()
-                        val _ = noteEqualityAttempt ()
-                        val (equality, changed, side, substituted) =
-                          equalSubstAt mark
-                            (formula,
-                             {pairs = (safe, unsafe) :: pairs,
-                              lits = lits, vars = vars, lim = lim,
-                              assumptions = assumptions,
-                              states = states})
-                        val _ =
-                          attempted :=
-                            useLeaders [trackedTerm formula] (!attempted)
-                        val _ = noteSubstitution (!attempted)
-                        val _ = noteDecided state (!followed)
-                        val _ = noteEqualitySuccess ()
-                        val _ = noteInference ()
-                      in
-                        prv
-                          (HypSubst
-                             {equality = equality, changed = changed,
-                              side = side} :: tacs,
-                           remember brs0 trace, choices, open_count,
-                           substituted :: brs)
-                      end)
-
-              fun fallback () =
+              and fallback () =
                 if taken orelse
                    not (hasUnsafeRulesFor vars (trackedTerm formula))
                 then
@@ -2736,10 +2701,44 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                         states = states} :: brs)
                   end
 
+              fun cascade () =
+                let
+                  val _ = checkpointAt mark
+                  val _ =
+                    if undecided (!attempted) then
+                      noteValueServes (!attempted)
+                        (unknownsNeeded (trackedTerm formula))
+                    else ()
+                  val _ = noteEqualityAttempt ()
+                  val result =
+                    SOME (equalSubstAt mark
+                      (formula,
+                       {pairs = (safe, unsafe) :: pairs,
+                        lits = lits, vars = vars, lim = lim,
+                        assumptions = assumptions, states = states}))
+                    handle DEST_EQ => NONE
+                in
+                  case result of
+                      NONE =>
+                        phase entry_mark
+                          (fn () => closeLits (closingAgainst formula lits))
+                    | SOME (equality, changed, side, substituted) =>
+                        (attempted :=
+                           useLeaders [trackedTerm formula] (!attempted);
+                         noteSubstitution (!attempted);
+                         noteDecided state (!followed);
+                         noteEqualitySuccess ();
+                         noteInference ();
+                         prv
+                           (HypSubst
+                              {equality = equality, changed = changed,
+                               side = side} :: tacs,
+                            remember brs0 trace, choices, open_count,
+                            substituted :: brs))
+                end
             in
-              preserve entry_mark
-                (fn NEWBRANCHES => SOME fallback | _ => NONE)
-                cascade
+              if lim < 0 then (cut := true; backtrack choices)
+              else phase entry_mark cascade
             end
         | ({pairs = ([], unsafe) :: (safe, unsafe') :: pairs,
             lits, vars, lim, assumptions, states} : search_branch) :: brs =>
