@@ -106,35 +106,7 @@ datatype node =
            search : leaving option,
            context : term list}
 
-fun norm_term store tm =
-  let
-    (* Preserve structure sharing when the store leaves a term alone. *)
-    fun recurse current =
-      case dest_term current of
-          COMB (operator, operand) =>
-            let
-              val operator' = recurse operator
-              val operand' = recurse operand
-              val combination =
-                if Portable.pointer_eq (operator', operator) andalso
-                   Portable.pointer_eq (operand', operand)
-                then current
-                else mk_comb (operator', operand')
-            in
-              if is_abs operator' then recurse (beta_conv combination)
-              else combination
-            end
-        | LAMB (bvar, body) =>
-            let
-              val body' = recurse body
-            in
-              if Portable.pointer_eq (body', body) then current
-              else mk_abs (bvar, body')
-            end
-        | _ => current
-  in
-    recurse (clasetMeta.instantiate store tm)
-  end
+val norm_term = clasetMeta.norm_beta
 
 val term_size = HolKernel.term_size
 fun goal_size (asl, w) =

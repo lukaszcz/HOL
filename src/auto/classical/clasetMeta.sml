@@ -383,53 +383,34 @@ fun walk_with (store : store) instantiate tm =
 
 fun walk store tm = walk_with store (inst_types store) tm
 
-type normalization_operations =
-  {inspect : term -> lambda,
-   combination : term * term -> term,
-   abstraction : term * term -> term,
-   beta : term -> term,
-   eta : term -> term,
-   abstraction_operator : term -> bool}
+(* Goal shapes keep abstractions that matching may contract. In either
+   case preserve unchanged subterms and inspect only applications and
+   abstractions, without unpacking the constants at their leaves. *)
+fun normalize contract current =
+  if is_comb current then
+    let
+      val (f, x) = dest_comb current
+      val f' = normalize contract f
+      val x' = normalize contract x
+      val combined =
+        if Portable.pointer_eq (f, f') andalso Portable.pointer_eq (x, x')
+        then current else mk_comb (f', x')
+    in
+      if is_abs f' then normalize contract (beta_conv combined)
+      else combined
+    end
+  else if is_abs current then
+    let
+      val (v, body) = dest_abs current
+      val body' = normalize contract body
+    in
+      contract (if Portable.pointer_eq (body, body') then current
+                else mk_abs (v, body'))
+    end
+  else current
 
-fun beta_eta_normalize
-      ({inspect, combination, abstraction, beta, eta,
-        abstraction_operator} : normalization_operations) tm =
-  let
-    fun recurse current =
-      case inspect current of
-          COMB (rator, rand) =>
-            let
-              val rator' = recurse rator
-              val rand' = recurse rand
-              val combined =
-                if Portable.pointer_eq (rator', rator) andalso
-                   Portable.pointer_eq (rand', rand)
-                then current
-                else combination (rator', rand')
-            in
-              if abstraction_operator rator' then recurse (beta combined)
-              else combined
-            end
-        | LAMB (bvar, body) =>
-            let
-              val body' = recurse body
-            in
-              eta
-                (if Portable.pointer_eq (body', body) then current
-                 else abstraction (bvar, body'))
-            end
-        | _ => current
-  in
-    recurse tm
-  end
-
-val ordinary_normalization : normalization_operations =
-  {inspect = dest_term,
-   combination = mk_comb,
-   abstraction = mk_abs,
-   beta = beta_conv,
-   eta = fn abs => Term.eta_conv abs handle HOL_ERR _ => abs,
-   abstraction_operator = is_abs}
+val beta_eta_normalize =
+  normalize (fn abs => Term.eta_conv abs handle HOL_ERR _ => abs)
 
 (* Most metavariables a term holds are unbound, and the binding table
    answers that alone: the registration, which compares normalized
@@ -668,8 +649,9 @@ fun instantiate store tm =
         instantiated
   end
 
-fun norm store tm =
-  beta_eta_normalize ordinary_normalization (instantiate store tm)
+fun norm_beta store tm = normalize I (instantiate store tm)
+
+fun norm store tm = beta_eta_normalize (instantiate store tm)
 
 fun insert_meta store (m, metas) =
   case meta_name m of
@@ -1033,7 +1015,7 @@ fun instantiate_thm (store : store) theorem =
     fun term_binding variable =
       Option.map
         (fn {redex, residue} =>
-          redex |-> beta_eta_normalize ordinary_normalization residue)
+          redex |-> beta_eta_normalize residue)
         (expanded store (inst_types store variable))
     val term_subst = List.mapPartial term_binding (free_varsl terms)
   in

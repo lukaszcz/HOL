@@ -23,6 +23,8 @@ sig
   (* Capture-safe transitive store substitution, without beta/eta
      normalization. *)
   val instantiate : store -> term -> term
+  (* Substitute and beta-reduce, retaining eta redexes. *)
+  val norm_beta : store -> term -> term
   val norm : store -> term -> term
   val norm_type : store -> hol_type -> hol_type
   val has_term_metas : store -> bool
