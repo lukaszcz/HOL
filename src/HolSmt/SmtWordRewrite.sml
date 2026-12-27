@@ -136,7 +136,8 @@ struct
     [w2n_tm, integer_wordSyntax.i2w_tm, integer_wordSyntax.w2i_tm]
   val binary_heads =
     [word_mul_tm, word_div_tm, word_mod_tm, word_rem_tm, word_quot_tm,
-     word_lo_tm, word_concat_tm, word_xor_tm, integer_wordSyntax.word_smod_tm,
+     word_lo_tm, word_concat_tm, word_and_tm, word_or_tm, word_xor_tm,
+     integer_wordSyntax.word_smod_tm,
      smt_div, holsmt "smt_bvsdiv",
      holsmt "smt_bvsmod"]
 
@@ -545,20 +546,20 @@ struct
         (List.map Conv.REWR_CONV bitwise_move,
          ListPair.zip (bitwise_assoc, bitwise_commute))))
 
-  (* Expose a concatenation as the final operand of one associative
-     bitwise operation. The other operands keep their source order. *)
-  fun bitwise_slices lookup =
+  (* Move a selected associative operand to the final position, retaining
+     the source order and grouping of the other operands. *)
+  fun bitwise_pull selected head (middle, (assoc, commute)) =
     let
       val moved = SmtReplayCanon.new_pointer_table ()
-      fun pull (methods as (middle, (assoc, commute))) head tm =
+      fun pull tm =
         case binary tm of
           SOME (opn, a, b) =>
             if not (Term.same_const opn head) then NONE
             else SmtPointerTable.memo moved tm (fn () =>
-              if is_word_concat b then SOME (Thm.REFL tm)
-              else if is_word_concat a then SOME (commute tm)
+              if selected b then SOME (Thm.REFL tm)
+              else if selected a then SOME (commute tm)
               else
-                case pull methods head a of
+                case pull a of
                   SOME theorem =>
                     let val step = Thm.AP_THM (Thm.AP_TERM
                       (Term.rator (Term.rator tm)) theorem) b
@@ -567,14 +568,20 @@ struct
                     Option.map (fn theorem =>
                       let val step = Thm.AP_TERM (Term.rator tm) theorem
                       in Thm.TRANS step (assoc (right step)) end)
-                      (pull methods head b))
+                      (pull b))
         | NONE => NONE
+    in pull end
+
+  fun bitwise_slices lookup =
+    let
+      val methods = List.map (fn (head, (law, methods)) =>
+        (head, (law, bitwise_pull is_word_concat head methods))) bitwise
       fun apply tm =
         case binary tm of
           SOME (opn, _, _) =>
-            (case List.find (Term.same_const opn o #1) bitwise of
-               SOME (head, (law, methods)) =>
-                 (case pull methods head tm of
+            (case List.find (Term.same_const opn o #1) methods of
+               SOME (_, (law, pull)) =>
+                 (case pull tm of
                     SOME moved =>
                       let
                         val (operand, split) = (Term.rand
@@ -594,6 +601,105 @@ struct
              | NONE => NONE)
         | NONE => NONE
     in apply end
+
+  val [and_cancel, or_cancel, xor_same, xor_cancel] =
+    List.map Conv.REWR_CONV
+      (Drule.CONJUNCTS cpcRewriteTheory.word_bitwise_cancellation)
+  val xor_equal = Conv.REWR_CONV
+    (List.last (Drule.CONJUNCTS (Drule.SPEC_ALL wordsTheory.WORD_XOR_CLAUSES)))
+  val bitwise_cancellations = [
+    (word_and_tm, (Conv.REWR_CONV wordsTheory.WORD_AND_COMP, and_cancel)),
+    (word_or_tm, (Conv.REWR_CONV wordsTheory.WORD_OR_COMP, or_cancel)),
+    (word_xor_tm, (Conv.REWR_CONV wordsTheory.WORD_XOR_COMP, xor_cancel))]
+
+  (* Traverse each shared operand once when looking for a cancelling pair.
+     Record both whole operands and their associative factors. *)
+  fun cancelling_pair id head tm =
+    let
+      val xor = Term.same_const head word_xor_tm
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val factors = ref (Redblackmap.mkDict Int.compare)
+      fun find word =
+        let
+          val negative = is_word_1comp word
+          val key = id (if negative then dest_word_1comp word else word)
+          val prior = Redblackmap.peek (!factors, key)
+          fun below () =
+            if not (SmtPointerTable.mark seen word) then NONE
+            else case binary word of
+              SOME (opn, a, b) =>
+                if not (Term.same_const opn head) then NONE
+                else (case find a of SOME pair => SOME pair | NONE => find b)
+            | NONE => NONE
+        in
+          case prior of
+            SOME (other, neg) =>
+              if negative <> neg then
+                SOME (if negative then (other, word, false)
+                      else (word, other, false))
+              else if xor then SOME (word, other, true)
+              else below ()
+          | NONE =>
+              (factors := Redblackmap.insert (!factors, key, (word, negative));
+               below ())
+        end
+    in
+      case binary tm of
+        SOME (_, a, b) =>
+          (case find a of SOME pair => SOME pair | NONE => find b)
+      | NONE => NONE
+    end
+
+  fun cancel_bitwise id tm =
+    case binary tm of
+      SOME (head, _, _) =>
+        (case List.find (Term.same_const head o #1) bitwise_cancellations of
+           SOME (_, (pair_law, nested_law)) =>
+             (case cancelling_pair id head tm of
+                SOME (first, last, same) =>
+                  let
+                    val (_, (_, methods)) =
+                      valOf (List.find (Term.same_const head o #1) bitwise)
+                    fun matches x = fn y => id x = id y
+                    fun pull selected = bitwise_pull (matches selected)
+                      head methods
+                    fun cancel outer =
+                      let
+                        val (opn, left, b) = valOf (binary (right outer))
+                      in
+                        if matches first left then
+                          Thm.TRANS outer
+                            ((if same then xor_equal else pair_law)
+                              (right outer))
+                        else
+                          let
+                            val inner = valOf (pull first left)
+                            val grouped = Thm.AP_THM (Thm.AP_TERM opn inner) b
+                          in
+                            Thm.TRANS outer (Thm.TRANS grouped
+                              ((if same then xor_same else nested_law)
+                                (right grouped)))
+                          end
+                      end
+                  in Option.map cancel (pull last tm) end
+              | NONE => NONE)
+         | NONE => NONE)
+    | NONE => NONE
+
+  fun cancel_bitwise_equality id tm =
+    if is_eq tm then
+      let
+        val (left, right) = dest_eq tm
+        val a = cancel_bitwise id left
+        val b = cancel_bitwise id right
+      in
+        if Option.isSome a orelse Option.isSome b then
+          SOME (Thm.MK_COMB (Thm.AP_TERM (Term.rator (Term.rator tm))
+            (Option.getOpt (a, Thm.REFL left)),
+            Option.getOpt (b, Thm.REFL right)))
+        else NONE
+      end
+    else NONE
 
   val compose_extract = Conv.REWR_CONV wordsTheory.WORD_EXTRACT_COMP_THM
   val index_reduce = simpLib.SIMP_CONV
@@ -662,13 +768,13 @@ struct
     wordsLib.SIZES_ss ++ numSimps.REDUCE_ss ++
     simpLib.rewrites [wordsTheory.WORD_ADD_0, wordsTheory.WORD_SUB_RZERO,
                       wordsTheory.WORD_2COMP_LSL, wordsTheory.SHIFT_ZERO,
-                      wordsTheory.WORD_LO_word_0, wordsTheory.EXTRACT_ALL_BITS,
+                      wordsTheory.WORD_NOT_0, wordsTheory.WORD_LO_word_0, wordsTheory.EXTRACT_ALL_BITS,
                       wordsTheory.w2w_id])
   val word_logic_rules = SmtSharedSimp.rules (boolSimps.bool_ss ++
     wordsLib.WORD_UINT_MAX_ss ++ simpLib.rewrites
       [wordsTheory.WORD_NEG_1, wordsTheory.WORD_AND_CLAUSES,
        wordsTheory.WORD_OR_CLAUSES, wordsTheory.WORD_XOR_CLAUSES,
-       wordsTheory.WORD_NOT_XOR])
+       wordsTheory.WORD_NOT_XOR, wordsTheory.WORD_NOT_0])
 
   fun relevant tm =
     Term.is_comb tm andalso
@@ -794,7 +900,8 @@ struct
             | conclude (SOME theorem) =
                 Option.map (Thm.EQ_MP (Thm.SYM theorem))
                   (reflexive (right theorem))
-          val result = simplify (apply law_rewrite coefficients)
+          val cancelled = apply (cancel_bitwise_equality id) coefficients
+          val result = simplify (apply law_rewrite cancelled)
         in
           case conclude result of
             SOME theorem => theorem

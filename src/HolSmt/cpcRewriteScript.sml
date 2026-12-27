@@ -976,6 +976,95 @@ Proof
   simp [word_lsl_bv_def, word_lsr_bv_def, word_asr_bv_def, ZERO_SHIFT]
 QED
 
+Theorem word_bitwise_cancellation:
+  (!p x:'a word. (p && x) && ~x = 0w) /\
+  (!p x:'a word. (p || x) || ~x = UINT_MAXw) /\
+  (!p x:'a word. (p ?? x) ?? x = p) /\
+  (!p x:'a word. (p ?? x) ?? ~x = ~p)
+Proof
+  rpt conj_tac >> rpt gen_tac >| [
+    CONV_TAC (LAND_CONV (REWR_CONV WORD_AND_ASSOC)) >>
+    REWRITE_TAC [WORD_AND_COMP, WORD_AND_CLAUSES],
+    CONV_TAC (LAND_CONV (REWR_CONV WORD_OR_ASSOC)) >>
+    REWRITE_TAC [WORD_OR_COMP, WORD_OR_CLAUSES],
+    CONV_TAC (LAND_CONV (REWR_CONV WORD_XOR_ASSOC)) >>
+    REWRITE_TAC [WORD_XOR_CLAUSES],
+    CONV_TAC (LAND_CONV (REWR_CONV WORD_XOR_ASSOC)) >>
+    REWRITE_TAC [WORD_XOR_COMP, WORD_XOR_CLAUSES]
+  ]
+QED
+
+Theorem word_concat_signed_min:
+  dimindex (:'a) = dimindex (:'b) + 1 /\ FINITE (UNIV:'b set) ==>
+  (((1w:word1) @@ (0w:'b word)) :'a word) = INT_MINw
+Proof
+  strip_tac >>
+  simp [concat_as_word, finite_one, index_one, word_L_def, INT_MIN_def,
+        ADD_COMM]
+QED
+
+Theorem word_replicate_sign[local]:
+  !x:'a word h n.
+    h = dimindex (:'a) - 1 /\ n = dimindex (:'a) ==>
+    (word_replicate n ((h >< h) x :word1) :'a word) =
+    if word_msb x then UINT_MAXw else 0w
+Proof
+  rpt strip_tac >> asm_simp_tac bool_ss [extract_sign] >>
+  `(1w:word1) ' 0 = T` by EVAL_TAC >>
+  Cases_on `word_msb x` >>
+  fs [word_replicate_def, CART_EQ, FCP_BETA, index_one, word_0,
+      word_T, WORD_NEG_1_T]
+QED
+
+Theorem word_asr_bv_limit:
+  !x amt:'a word h n.
+    dimindex (:'a) <= w2n amt /\ h = dimindex (:'a) - 1 /\
+    n = dimindex (:'a) ==>
+    x >>~ amt = word_replicate n ((h >< h) x :word1)
+Proof
+  simp [word_asr_bv_def, ASR_LIMIT, word_replicate_sign]
+QED
+
+Theorem word_lo_all_ones:
+  !x:'a word n. n = dimword (:'a) - 1 ==>
+    (x <+ n2w n <=> x <> n2w n)
+Proof
+  rpt strip_tac >>
+  `(n2w n :'a word) = -1w` by simp [WORD_NEG_1, word_T_def, UINT_MAX_def] >>
+  simp [WORD_LO_word_T]
+QED
+
+Theorem word_extract_complement:
+  !x:'a word h l.
+    h < dimindex (:'a) /\ dimindex (:'b) = h + 1 - l ==>
+    (((h >< l) (~x) :'b word) = ~((h >< l) x))
+Proof
+  rpt strip_tac >> simp [CART_EQ] >> rpt strip_tac >>
+  `i + l <= h /\ i + l < dimindex (:'a)` by decide_tac >>
+  fs [word_extract_def, word_bits_def, word_1comp_def, FCP_BETA, w2w] >>
+  fs [DECIDE ``0 < (d:num) ==> (j <= d - 1 <=> j < d)``, DIMINDEX_GT_0]
+QED
+
+Theorem word_extract_concat_high:
+  !x:'a word. !y:'b word. !h l k m.
+    FINITE (UNIV:'a set) /\ FINITE (UNIV:'b set) /\
+    dimindex (:'c) = dimindex (:'a) + dimindex (:'b) /\
+    dimindex (:'b) <= l /\ h < dimindex (:'c) /\
+    dimindex (:'d) = h + 1 - l /\
+    k = h - dimindex (:'b) /\ m = l - dimindex (:'b) ==>
+    (((h >< l) ((x @@ y) :'c word)) :'d word) = (k >< m) x
+Proof
+  rpt strip_tac >>
+  `dimindex (:'a + 'b) = dimindex (:'c)` by simp [index_sum] >>
+  simp [CART_EQ] >> rpt strip_tac >>
+  `i + l <= h /\ i + l < dimindex (:'c) /\
+    dimindex (:'b) <= i + l /\ i + m < dimindex (:'a) /\ i + m <= k /\
+    i + l - dimindex (:'b) = i + m` by decide_tac >>
+  fs [word_extract_def, word_bits_def, word_concat_def, FCP_BETA, w2w,
+      word_join_index, NOT_LESS,
+      DECIDE ``0 < (d:num) ==> (j <= d - 1 <=> j < d)``, DIMINDEX_GT_0]
+QED
+
 Theorem word_laws =
   LIST_CONJ (map (CONV_RULE (DEPTH_CONV BETA_CONV) o REWRITE_RULE [LET_THM])
    [bv_mult_slt_mult_1, bv_mult_slt_mult_2,
@@ -992,7 +1081,10 @@ Theorem word_laws =
    [concat_adjacent_extracts, word_concat_assoc, WORD_EXTRACT_COMP_THM,
     word_uadd_carry, word_uadd_carry_unsigned_order,
     word_usub_borrow, word_signed_sub_overflow, concat_zero_w2w,
-    word_all_ones_literal] @
+    word_all_ones_literal, word_concat_signed_min,
+    word_asr_bv_limit, word_lo_all_ones, word_extract_complement,
+    word_extract_concat_high] @
+   CONJUNCTS word_bitwise_cancellation @
    CONJUNCTS (SPEC_ALL WORD_XOR_CLAUSES) @ CONJUNCTS (SPEC_ALL WORD_NOT_XOR) @
    CONJUNCTS sign_extend_compare_laws @
    CONJUNCTS (SPEC_ALL word_zero_bv_shifts))
