@@ -1532,9 +1532,21 @@ fun linarith_vars tm =
     List.rev (#2 (recurse Termtab.empty (Termtab.empty, []) tm))
   end
 
-val (unguarded_cached_linarith, linarith_cache) =
-  Cache.RCACHE {capacity = 2000, per_key_cap = 50}
-    (linarith_vars, K true, cache_visible_procedure)
+(* RCACHE can answer a smaller component with a miss on a larger one.
+   Keep the retry without redundant links separate: clearing the main
+   table on a miss would evict proofs of unrelated questions as well. *)
+fun component_caches procedure =
+  let
+    fun make () = Cache.RCACHE {capacity = 2000, per_key_cap = 50}
+      (linarith_vars, K true, procedure)
+    val (all, full) = make ()
+    val (smaller, reduced) = make ()
+    fun query narrow = if narrow then smaller else all
+    fun clear () = (Cache.clear_cache full; Cache.clear_cache reduced)
+  in (query, clear) end
+
+val (unguarded_cached_linarith, clear_components) =
+  component_caches cache_visible_procedure
 
 (* The answers given under the last few contexts, each answer by its
    question.  The simplifier asks a decision procedure about every
@@ -1559,35 +1571,45 @@ fun new_answers () : answers =
 
 (* A recorded answer was proved for an alpha-equivalent question, and is
    restated for this one. *)
-fun remembered (answers : answers) source extend discharge context tm prove =
+fun remembered (answers : answers) source facts extend discharge context tm
+               prove =
   let
     val table = answers context
     fun answer_afresh previous =
       let
-        val answer = Proof (source, prove ())
-          handle Declined _ =>
+        fun choose () =
+          let
+            val raw = prove ()
+            val result = discharge raw
+          in
             case previous of
-                SOME theorem => Proof (source, theorem)
-              | NONE => Miss source
+                SOME (_, current) =>
+                  if memoUtil.within_hypotheses (current :: context) result
+                  then SOME (raw, result) else previous
+              | NONE => SOME (raw, result)
+          end handle Declined _ => previous
+        val chosen = choose ()
+        val answer = case chosen of SOME (raw, _) => Proof (source, raw)
+                                  | NONE => Miss source
       in
         table := Termtab.update (tm, answer) (!table);
-        case answer of
-            Proof (_, theorem) => discharge theorem
-          | Miss _ => decline ""
+        case chosen of SOME (_, result) => result | NONE => decline ""
       end
   in
     case Termtab.lookup (!table) tm of
         SOME (Proof (old, theorem)) =>
           if memoUtil.within_hypotheses (extend context) theorem then
-            let val current = discharge theorem
+            let
+              val raw = EQ_MP (ALPHA (concl theorem) tm) theorem
+              val current = discharge raw
             in
-              (* A change of facts can make an independent proof possible.
-                 Do not commit the caller to a formerly needed premise. *)
-              if source = old orelse
-                 memoUtil.within_hypotheses context current then
-                EQ_MP (ALPHA (concl current) tm) current
-              else answer_afresh (SOME (EQ_MP (ALPHA (concl theorem) tm)
-                                               theorem))
+              (* A new fact may supply an independent proof. Do not spend
+                 work looking for one among further conditional facts or
+                 exchange the caller's support for a new assumption. *)
+              if source = old orelse memoUtil.within_hypotheses context current
+                 orelse null context andalso
+                   not (List.exists (HOLset.isEmpty o Thm.hypset) facts)
+              then current else answer_afresh (SOME (raw, current))
             end
           else answer_afresh NONE
       | SOME (Miss old) =>
@@ -1709,18 +1731,16 @@ fun asked_conversion () =
       SOME (SOME conversion) => conversion
     | _ => (fn _ => fn _ => decline "")
 
-val (budgeted_cached, budgeted_table) =
-  Cache.RCACHE {capacity = 2000, per_key_cap = 50}
-    (linarith_vars, fn _ => true,
-     fn context => fn tm => asked_conversion () context tm)
+val (budgeted_cached, clear_budgeted_components) =
+  component_caches (fn context => fn tm => asked_conversion () context tm)
 
 val budgeted_answers = ref (NONE : (envelope * answers) option)
 
 fun clear_budgeted_caches () =
-  (budgeted_answers := NONE; Cache.clear_cache budgeted_table)
+  (budgeted_answers := NONE; clear_budgeted_components ())
 
 fun clear_linarith_caches () =
-  (global_answers := NONE; Cache.clear_cache linarith_cache;
+  (global_answers := NONE; clear_components ();
    clear_budgeted_caches ())
 
 (* The result cache is derived from the instance and injection
@@ -1736,7 +1756,7 @@ fun clear_linarith_caches () =
 val discard_stale_results =
   linarithData.memo_with_splits (fn _ => clear_linarith_caches ())
 
-fun cached_prove context tm =
+fun cached_prove narrow context tm =
   let
     val slot = ref (NONE : exn option)
     val outer_slots = !cached_error_slots
@@ -1749,7 +1769,7 @@ fun cached_prove context tm =
     val _ = discard_stale_results (Context.snapshot ())
     val _ = cached_error_slots := slot :: outer_slots
     val result =
-      unguarded_cached_linarith context tm
+      unguarded_cached_linarith narrow context tm
       handle Portable.Interrupt => (leave (); raise Portable.Interrupt)
            | error => (leave (); raise_recorded error)
     val _ = leave ()
@@ -1834,8 +1854,9 @@ fun envelope_of_facts facts =
     fun bridge th =
       HOLset.isEmpty (Thm.hypset th) andalso
       (case linarithDecomp.decomp (Thm.concl th) of
-           SOME row => linarithDecomp.constant_difference row
-         | NONE => false)
+           SOME (row as linarithSolve.Decomp {lhs = _ :: _ :: _, ...}) =>
+             linarithDecomp.constant_difference row
+         | _ => false)
     val essential = List.filter (not o bridge) literals
     (* RCACHE remembers recent hypothesis summaries by context identity.
        Reuse the combined list across questions under the same context. *)
@@ -1879,7 +1900,7 @@ fun fixed_envelope facts =
 
 (* Ask under the assumed facts, then discharge the assumptions the
    proof uses with the current facts, including on a cache hit. *)
-fun with_envelope table
+fun with_envelope clear
       ({source, source_facts, extend, smaller, ...} : envelope)
       answers context tm prove =
   let
@@ -1892,26 +1913,28 @@ fun with_envelope table
         (* A constant difference can also join two unrelated components,
            putting a necessary split out of reach. A cached miss on that
            larger component says nothing about the smaller one. *)
-        val th = prove extend handle error as Declined _ =>
+        val th = prove false extend handle error as Declined _ =>
           (case smaller of
                NONE => raise error
-             | SOME reduced => (Cache.clear_cache table; prove reduced))
+             | SOME reduced => prove true reduced)
         fun ground_support fact =
           HOLset.member (Thm.hypset th, Thm.concl fact) andalso
           null (linarith_vars (Thm.concl fact))
       in
-        if List.exists ground_support source_facts then Cache.clear_cache table
+        if List.exists ground_support source_facts then clear ()
         else ();
         th
       end
     val discharge = Lib.rev_itlist discharge_used source_facts
-  in remembered answers source extend discharge context tm fresh end
+  in
+    remembered answers source source_facts extend discharge context tm fresh
+  end
 
 (* RCACHE can reuse a failure under fewer assumptions. This is not
    valid across changes of fact list: removing facts can bring a split
    back within the solver's limit. Keep the separately checked proofs
    and keep the component cache for a fresh copy of the same facts. *)
-fun answers_for table latest (envelope : envelope) =
+fun answers_for clear latest (envelope : envelope) =
   let
     fun use_answers answers = (latest := SOME (envelope, answers); answers)
   in
@@ -1922,7 +1945,7 @@ fun answers_for table latest (envelope : envelope) =
           else
             (if memoUtil.same_statements (#source_facts old)
                   (#source_facts envelope) then ()
-             else Cache.clear_cache table;
+             else clear ();
              use_answers answers)
   end
 
@@ -1931,11 +1954,12 @@ fun cached_with_source source context tm =
   let
     val _ = discard_stale_results (Context.snapshot ())
     val envelope = source ()
-    val answers = answers_for linarith_cache global_answers envelope
+    val answers = answers_for clear_components global_answers envelope
     val reached = reached_by (#variables envelope) context tm
   in
-    with_envelope linarith_cache envelope answers reached tm
-      (fn extend => EQT_ELIM (cached_prove (extend reached) tm))
+    with_envelope clear_components envelope answers reached tm
+      (fn narrow => fn extend =>
+         EQT_ELIM (cached_prove narrow (extend reached) tm))
   end
 
 (* [cache_check] admits [~tm] exactly when [tm] decomposes: [~tm] is
@@ -2005,22 +2029,23 @@ fun memo_budgeted_with_arith ctxt budget =
       EQT_INTRO (budgeted_context_prove ctxt budget context tm)
       handle Declined _ => decline ""
            | error => (deferred := SOME error; raise error)
-    fun cached combined tm =
+    fun cached narrow combined tm =
       let val outer = Option.join (ThreadLocal.get budgeted_conversion)
       in
         ThreadLocal.set (budgeted_conversion, SOME conversion);
         Portable.finally
           (fn () => ThreadLocal.set (budgeted_conversion, outer))
-          (budgeted_cached combined) tm
+          (budgeted_cached narrow combined) tm
       end
     (* Both the solver and the reducer screen the query before asking. *)
     fun ask context tm =
       let
         val _ = discard_stale_budgeted ctxt
         val envelope = arith_envelope facts
-        val answers = answers_for budgeted_table budgeted_answers envelope
+        val answers =
+          answers_for clear_budgeted_components budgeted_answers envelope
         val reached = reached_by (#variables envelope) context tm
-        fun prove extend =
+        fun prove narrow extend =
           let
             val _ = deferred := NONE
             val _ = searchBudget.charge budget searchBudget.Candidate
@@ -2030,25 +2055,26 @@ fun memo_budgeted_with_arith ctxt budget =
                 (fn _ => searchBudget.charge budget searchBudget.Candidate)
                 combined
             val equation =
-              cached combined tm
+              cached narrow combined tm
               handle Portable.Interrupt =>
-                       (Cache.clear_cache budgeted_table;
+                       (clear_budgeted_components ();
                         raise Portable.Interrupt)
                    | error =>
                        (case !deferred of
                             SOME original =>
-                              (Cache.clear_cache budgeted_table;
+                              (clear_budgeted_components ();
                                raise original)
                           | NONE => decline "")
           in
             case !deferred of
                 SOME original =>
-                  (Cache.clear_cache budgeted_table; raise original)
+                  (clear_budgeted_components (); raise original)
               | NONE => EQT_ELIM equation
           end
       in
         (* A remembered answer does no work, so it charges none. *)
-        with_envelope budgeted_table envelope answers reached tm prove
+        with_envelope clear_budgeted_components envelope answers reached tm
+          prove
       end
   in
     ask

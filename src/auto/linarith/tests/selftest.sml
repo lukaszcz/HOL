@@ -5236,7 +5236,43 @@ val _ =
          val _ = solve [impossible] goal
          val th = solve [impossible, nonlinear_closed_fact] goal
        in null (Thm.hyp th) andalso Term.aconv (Thm.concl th) goal end)
+
+val _ =
+  check
+    ("a new exclusion need not become a hypothesis of an existing bound",
+     fn () =>
+       let
+         val _ = linarithLib.clear_linarith_caches ()
+         val goal = ``1 <= FACT n``
+         val bound = Thm.ASSUME ``0 < FACT n``
+         val _ = solve [bound] goal
+         val th = solve [bound, Thm.ASSUME ``FACT n <> 2``] goal
+       in
+         Term.aconv (Thm.concl th) goal andalso
+         Lib.list_eq Term.aconv (Thm.hyp th) [Thm.concl bound]
+       end)
 end
+
+val _ =
+  check
+    ("an unrelated question preserves a proof under further exclusions",
+     fn () =>
+       let
+         val _ = linarithLib.clear_linarith_caches ()
+         val solver = linarithLib.linarith_solver_with_facts
+           [Thm.REFL ``(z:num) + y``]
+         fun noise i =
+           let val k = numSyntax.term_of_int (i + 2)
+           in Thm.ASSUME ``(x:num) <> ^k`` end
+         val facts = List.tabulate (#neq_limit linarithLib.default_config,
+                                    noise)
+         val given = map Thm.ASSUME [``(x:num) <= 1``, ``(x:num) <> 1``]
+         val goal = ``(x:num) < 1``
+       in
+         solver_proves solver given goal andalso
+         not (solver_proves solver [] ``(a:num) < b``) andalso
+         solver_proves solver (given @ facts) goal
+       end)
 
 val _ =
   check
