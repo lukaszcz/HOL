@@ -12671,7 +12671,8 @@ local
             in saved := SOME (entry, view); entry end
         in case !saved of
              SOME (proof, old) =>
-               if ListPair.allEq (fn (l, r) => Library.same_term l r)
+               if Portable.pointer_eq (old, view) orelse
+                  ListPair.allEq (fn (l, r) => Library.same_term l r)
                     (old, view) then proof
                else build ()
            | NONE => build ()
@@ -12705,9 +12706,16 @@ local
               val both = Thm.EQ_MP (deny_disjunction [left, right]) proof
             in deny rest right (Thm.CONJUNCT2 both)
                  (deny_literal left (Thm.CONJUNCT1 both) result) end
-      val result = Thm.CCONTR target
-        (deny target_literals target
-          (Thm.ASSUME (boolSyntax.mk_neg target)) contradiction)
+      val supported = case target_literals of
+          [] => contradiction
+        | [literal] =>
+            if boolSyntax.is_neg literal then
+              deny_literal literal (Thm.ASSUME (boolSyntax.mk_neg target))
+                contradiction
+            else contradiction
+        | _ => deny target_literals target
+                 (Thm.ASSUME (boolSyntax.mk_neg target)) contradiction
+      val result = Thm.CCONTR target supported
       fun allowed () = List.foldl (fn ((th, _, _), hyps) =>
         HOLset.union (Thm.hypset th, hyps)) Term.empty_tmset prems
     in
@@ -15963,18 +15971,6 @@ local
             else case Int.compare (hash left, hash right) of
                 EQUAL => Term.compare (left, right)
               | order => order
-          val empty = Redblackmap.mkDict compare
-          fun add counts term =
-            Redblackmap.insertWith (op +) (counts, term, 1)
-          fun difference counts clause =
-            let
-              fun take (literal, (remaining, kept)) =
-                case Redblackmap.peek (remaining, literal) of
-                  SOME count => if count > 0 then
-                    (Redblackmap.insert (remaining, literal, count - 1), kept)
-                    else (remaining, literal :: kept)
-                | NONE => (remaining, literal :: kept)
-            in List.rev (#2 (List.foldl take (counts, []) clause)) end
           (* CPC collects the left pivots in reverse proof order. Each such
              pivot is erased once from each earlier clause. The right pivot
              is additionally erased from its own premise. *)
@@ -15991,20 +15987,66 @@ local
                 let val term = Thm.concl (step_theorem step) in
                   if same whole term then [term]
                   else premise_literals
-                    (fn tm => HOLset.member (stops, tm)) step
+                    (fn tm => boolSyntax.is_disj tm andalso
+                              HOLset.member (stops, tm)) step
                 end
               val first_view = view initial first
               val rest_views = ListPair.mapEq
                 (fn (step, (_, right)) => view right step) (rest, pairs)
-              fun add_clause ((literals, (left, right)), (pending, suffix)) =
-                (add pending left,
-                 difference (add pending right) literals @ suffix)
-              val (pending, suffix) = List.foldr add_clause (empty, [])
+
+              (* Pending pivot counts are shared by all earlier clauses.
+                 A clause consumes a local copy of each count it meets. *)
+              type count = {pending : int ref, remaining : int ref,
+                            clause : int ref}
+              val size = 2 * Int.min (2046, List.length pivots) + 1
+              val slot = SmtReplayImport.pointer_bucket 4 size
+              val table = Array.array (size, [] : (Term.term * count) list)
+              fun find literal bucket =
+                Option.map #2 (List.find (fn (tm, _) => same tm literal)
+                  bucket)
+              fun count literal =
+                let
+                  val index = slot literal
+                  val bucket = Array.sub (table, index)
+                in case find literal bucket of
+                    SOME count => count
+                  | NONE =>
+                      let
+                        val count = {pending = ref 0, remaining = ref 0,
+                                     clause = ref 0}
+                        val _ = Array.update
+                          (table, index, (literal, count) :: bucket)
+                      in count end
+                end
+              val ordinal = ref 0
+              fun difference literals =
+                let
+                  val _ = ordinal := !ordinal + 1
+                  val current = !ordinal
+                  fun keep literal =
+                    case find literal (Array.sub (table, slot literal)) of
+                      NONE => true
+                    | SOME {pending, remaining, clause} =>
+                        let
+                          val _ = if !clause = current then ()
+                            else (clause := current; remaining := !pending)
+                        in
+                          if !remaining = 0 then true
+                          else (remaining := !remaining - 1; false)
+                        end
+                in List.filter keep literals end
+              fun add_clause ((literals, (left, right)), suffix) =
+                let
+                  val remove = #pending (count right)
+                  val _ = remove := !remove + 1
+                  val kept = difference literals
+                  val _ = remove := !remove - 1
+                  val retain = #pending (count left)
+                  val _ = retain := !retain + 1
+                in kept @ suffix end
+              val suffix = List.foldr add_clause []
                 (ListPair.zipEq (rest_views, pairs))
-            in
-              (first_view :: rest_views,
-               difference pending first_view @ suffix)
-            end
+            in (first_view :: rest_views, difference first_view @ suffix) end
           fun chain recorded annotations_args =
             case premise_steps of
               first :: rest =>
