@@ -2938,6 +2938,11 @@ val _ = block (fn () =>
     [``string_lt x y /\ string_lt y z ==> string_lt x z``,
      ``string_le x y /\ string_le y x ==> x = y``])
 
+val _ = block (fn () =>
+  (proves z3 ([], ``smtstr_replace_all s (SmtStr []) u = s``);
+   proves z3 ([], ``smtstr_replace_all s t t = s``);
+   proves cvc ([], ``smtstr_replace_all s t t = s``)))
+
 val _ = new_constant ("eq_num_f", ``:num -> num``)
 val _ = new_constant ("eq_num_g", ``:num -> num``)
 val _ = new_constant ("eq_int_f", ``:int -> num``)

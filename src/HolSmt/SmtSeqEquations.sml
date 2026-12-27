@@ -40,6 +40,10 @@ struct
   val string_lt_tm = const "string" "string_lt"
   val string_le_tm = const "string" "string_le"
   val linear_order_tm = const "relation" "StrongLinearOrder"
+  val replace_all_heads =
+    [const "HolSmt" "smt_seq_replace_all",
+     const "HolSmt" "smt_seq_z3_replace_all",
+     const "smtstring" "smtstr_replace_all"]
   val ord_tm = const "string" "ORD"
 
   val smtstr_ty = #1 (Type.dom_rng (Term.type_of smtstr_rep_tm))
@@ -2747,6 +2751,42 @@ struct
          llex_tm, lex_le_tm, smtstr_lt_tm, smtstr_le_tm,
          string_lt_tm, string_le_tm]) goal
 
+  fun has_replacement goal =
+    SmtResource.exists_dag (fn t =>
+      Term.is_const t andalso List.exists (Term.same_const t) replace_all_heads)
+      goal
+
+  val replacement_rules = SmtSharedSimp.rules (simpLib.++
+    (boolSimps.bool_ss, simpLib.rewrites
+      [HolSmtTheory.smt_seq_z3_replace_all_def,
+       HolSmtTheory.smt_seq_replace_all_empty,
+       HolSmtTheory.smt_seq_replace_all_nil,
+       HolSmtTheory.smt_seq_replace_all_self,
+       HolSmtTheory.smt_seq_replace_all_id,
+       HolSmtTheory.smt_seq_replace_all_absent,
+       HolSmtTheory.smt_seq_replace_all_prefix,
+       smtstringTheory.smtstr_replace_all_empty_pattern,
+       smtstringTheory.smtstr_replace_all_nil,
+       smtstringTheory.smtstr_replace_all_match,
+       smtstringTheory.smtstr_replace_all_id,
+       smtstringTheory.smtstr_replace_all_absent,
+       smtstringTheory.smtstr_replace_all_prefix]))
+
+  fun replacement_normal_form goal =
+    if has_replacement goal then
+      SmtSharedSimp.normal_form replacement_rules [] goal
+    else NONE
+
+  fun with_replacements normal run goal =
+    case normal of
+      NONE => run goal
+    | SOME theorem =>
+        let
+          val reduced = rhs_of theorem
+          val proof = if Term.aconv reduced boolSyntax.T then boolTheory.TRUTH
+                      else run reduced
+        in Thm.EQ_MP (Thm.SYM theorem) proof end
+
   fun cancel_fact theorem =
     let val equation = Thm.concl theorem in
       if not (has_concatenation_equation equation) then []
@@ -2760,10 +2800,6 @@ struct
     end
     handle Feedback.HOL_ERR _ => []
 
-  fun require_sequence_constraint name goal =
-    if has_sequence_constraint goal then ()
-    else raise ERR name "no sequence constraint"
-
   (* |- goal, by refuting its negation *)
   fun by_refutation goal refute =
     Thm.CCONTR goal
@@ -2771,13 +2807,19 @@ struct
 
   fun cancel_prove goal =
     let
-      val () = require_sequence_constraint "cancel_prove" goal
-    in
-      by_refutation goal
+      fun run target = by_refutation target
         (refute_state (ref (HOLset.empty Term.compare), NONE))
-      handle Open =>
-        raise ERR "cancel_prove" "no contradiction without splitting"
-    end
+      fun fallback message =
+        case replacement_normal_form goal of
+          SOME theorem => with_replacements (SOME theorem) run goal
+        | NONE => raise ERR "cancel_prove" message
+      val stuck = "no contradiction without splitting"
+    in
+      if has_sequence_constraint goal then
+        (run goal handle Open => fallback stuck)
+      else fallback "no sequence constraint"
+    end handle Open =>
+      raise ERR "cancel_prove" "no contradiction without splitting"
 
   fun order_prove goal =
     if has_order_constraint goal then cancel_prove goal
@@ -2785,14 +2827,20 @@ struct
 
   fun timed_search goal =
     let
-      val admit = Susp.delay (fn () => require_sequence_constraint "split_prove" goal)
+      val prepared = Susp.delay (fn () =>
+        let val normal = replacement_normal_form goal in
+          if Option.isSome normal orelse has_sequence_constraint goal then normal
+          else raise ERR "split_prove" "no sequence constraint"
+        end)
       val original = Susp.delay (fn () => variables_of goal)
       val next_factor = ref 1
       fun pass refused factor =
-        by_refutation goal
-          (refute_state (refused, SOME
-             {original = Susp.force original, refused = refused,
-              split_before = [], depth = 0, factor = factor, limit = NONE}))
+        with_replacements (Susp.force prepared) (fn goal =>
+          by_refutation goal
+            (refute_state (refused, SOME
+               {original = Susp.force original, refused = refused,
+                split_before = [], depth = 0, factor = factor, limit = NONE})))
+          goal
       fun run () =
         let
           val refused = ref (HOLset.empty Term.compare)
@@ -2824,7 +2872,7 @@ struct
         handle Open =>
           raise ERR "split_prove" "the search ended without a contradiction"
     in
-      fn () => (Susp.force admit; run ())
+      run
     end
 
   fun split_rung goal = SmtResource.budget_rung (timed_search goal)

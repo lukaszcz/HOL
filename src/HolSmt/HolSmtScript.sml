@@ -2247,6 +2247,49 @@ Proof
   Cases >> simp [smt_seq_replace_all_aux_def]
 QED
 
+Theorem smt_seq_replace_all_nil:
+  smt_seq_replace_all ([] : 'a list) t u = []
+Proof
+  simp [smt_seq_replace_all_def, smt_seq_replace_all_aux_nil]
+QED
+
+Theorem smt_seq_replace_all_aux_fuel[local]:
+  !fuel s (t : 'a list) u other.
+    t <> [] /\ LENGTH s <= fuel /\ LENGTH s <= other ==>
+    (smt_seq_replace_all_aux fuel s t u =
+      smt_seq_replace_all_aux other s t u)
+Proof
+  Induct >> rpt gen_tac >> strip_tac >>
+  Cases_on `s` >> fs [smt_seq_replace_all_aux_nil] >>
+  Cases_on `other` >> fs [smt_seq_replace_all_aux_def] >>
+  rw [] >> first_x_assum irule >> fs [listTheory.LENGTH_DROP] >>
+  Cases_on `t` >> fs [] >> decide_tac
+QED
+
+Theorem smt_seq_replace_all_prefix:
+  (t : 'a list) <> [] ==>
+  (smt_seq_replace_all (t ++ s) t u = u ++ smt_seq_replace_all s t u)
+Proof
+  strip_tac >>
+  Cases_on `t` >> fs [] >>
+  simp [smt_seq_replace_all_def, smt_seq_replace_all_aux_def,
+        rich_listTheory.IS_PREFIX_APPEND,
+        rich_listTheory.DROP_LENGTH_APPEND] >>
+  irule smt_seq_replace_all_aux_fuel >> simp []
+QED
+
+Theorem smt_seq_replace_all_every:
+  EVERY P (s : 'a list) /\ EVERY P u ==>
+  EVERY P (smt_seq_replace_all s t u)
+Proof
+  `!n s. EVERY P s /\ EVERY P u ==>
+     EVERY P (smt_seq_replace_all_aux n s t u)` suffices_by
+    (strip_tac >> rw [smt_seq_replace_all_def] >> metis_tac []) >>
+  Induct >> Cases_on `s` >>
+  rw [smt_seq_replace_all_aux_def, listTheory.EVERY_APPEND,
+      rich_listTheory.EVERY_DROP]
+QED
+
 Theorem smt_seq_replace_all_self:
   (s : 'a list) <> [] ==> (smt_seq_replace_all s s u = u)
 Proof

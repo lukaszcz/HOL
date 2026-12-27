@@ -1790,7 +1790,9 @@ struct
     HolSmtTheory.smt_seq_replace_all_empty,
     HolSmtTheory.smt_seq_replace_all_self,
     HolSmtTheory.smt_seq_replace_all_absent,
-    HolSmtTheory.smt_seq_replace_all_id
+    HolSmtTheory.smt_seq_replace_all_id,
+    HolSmtTheory.smt_seq_replace_all_nil,
+    HolSmtTheory.smt_seq_replace_all_prefix
   ]
 
   val extension_ground_rewrites = [
