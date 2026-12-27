@@ -422,8 +422,8 @@ search starts with a depth bound based on the equation system. A retry deepens
 the search under the caller's time budget. Sequence replay also normalizes
 numeral spellings and searches append-boundary witnesses.
 Set and bag replay harvests facts from operator-keyed tables whose keys are
-checked against every operator the translation can emit. The first cvc5 query
-uses the proved equation `SING s <=> (s = {CHOICE s})`. The solver treats
+checked against every operator the translation can emit. The first solver query
+uses the proved equation `SING s <=> (s = {CHOICE s})`. Both solvers treat
 `CHOICE` as an uninterpreted function. The interpreted retry expands
 `SING` through its existential definition.
 Arithmetic replay can reject a goal using a sampled counterexample. Early

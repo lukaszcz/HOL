@@ -9794,11 +9794,16 @@ local
           new_term_backend_selection ()
     in needs_set_expansion (native_set_term,finite_set_term) end
 
+  val sing_choice = HolSmtTheory.sing_choice
+  val sing_conv = Conv.REWR_CONV sing_choice
+
   fun new_set_preprocess_conv expand_native finite_terms =
     let
       val needs_expansion = new_set_expansion_test () expand_native finite_terms
       fun convert tm =
-        if needs_expansion tm then
+        if Term.is_comb tm andalso
+           same_const (Term.rator tm) pred_setSyntax.sing_tm then sing_conv tm
+        else if needs_expansion tm then
           simpLib.SIMP_CONV
             (simpLib.mk_simpset [pred_setSimps.SET_SPEC_ss])
             [simpLib.Cong card_operand_cong,
@@ -9829,7 +9834,8 @@ in
   val PREDICATE_SET_SIMP_TAC =
     let
       val ss = simpLib.mk_simpset [pred_setSimps.SET_SPEC_ss]
-      val thms = [pred_setTheory.SPECIFICATION, pred_setTheory.GSPEC_ETA,
+      val thms = [sing_choice, pred_setTheory.SPECIFICATION,
+        pred_setTheory.GSPEC_ETA,
         pred_setTheory.EMPTY_applied,
         Drule.EQT_INTRO (Drule.SPEC_ALL pred_setTheory.UNIV_applied),
         pred_setTheory.UNION_DEF, pred_setTheory.INTER_DEF]
@@ -10637,14 +10643,12 @@ end
        which does not have a native SMT Set translation. *)
     (if simp_let then CHECKED_SET_SIMP_TAC preserve_native_bags
        else NATIVE_SET_SIMP_TAC) THEN
-    (* Use membership for complements instead of a quantified array
-       definition.  A singleton uses the same choice term as the context. *)
+    (* cvc5 never represents a complement natively, and its array encoding
+       defines one by a quantified formula.  Membership needs neither. *)
     (if preserve_native_bags then
-       let val rewrites = [pred_setTheory.IN_COMPL, HolSmtTheory.sing_choice]
-       in
-         Tactic.RULE_ASSUM_TAC (Rewrite.PURE_REWRITE_RULE rewrites) THEN
-         Rewrite.PURE_REWRITE_TAC rewrites
-       end
+       Tactic.RULE_ASSUM_TAC (Rewrite.PURE_REWRITE_RULE
+         [pred_setTheory.IN_COMPL]) THEN
+       Rewrite.PURE_REWRITE_TAC [pred_setTheory.IN_COMPL]
      else ALL_TAC) THEN
     Tactic.RULE_ASSUM_TAC
       (Conv.CONV_RULE (Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV)) THEN
