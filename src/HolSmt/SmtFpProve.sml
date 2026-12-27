@@ -985,7 +985,51 @@ struct
         val zero = fp_const "smtfp_is_zero"
         val lt = fp_const "smtfp_lt"
         val gt = fp_const "smtfp_gt"
-        val canonical_nan = Conv.REWR_CONV smtfp_is_nan_unique
+        (* Compile the matchers only on closed schemas whose antecedent
+           determines every term parameter. MATCH_MP also walks their
+           actual operands and hypotheses for free variables. *)
+        fun from_premise law =
+          let
+            val specialize = Drule.PART_MATCH
+              (Lib.fst o boolSyntax.dest_imp) law
+          in fn premise => Thm.MP (specialize (Thm.concl premise)) premise end
+        val canonical_nan = from_premise (Drule.iffLR smtfp_is_nan_unique)
+        val eq_refl = from_premise (Drule.iffRL smtfp_eq_refl)
+        val strict_comparisons = from_premise smtfp_lt_comparisons
+        val strict_extrema = from_premise smtfp_lt_extrema
+        val greater_to_less = from_premise
+          (Drule.iffLR (Thm.CONJUNCT1 (Thm.CONJUNCT2 smtfp_comparison_duals)))
+        val zero_disjunction = from_premise (Drule.iffLR
+          (Thm.CONJUNCT1 (Drule.SPEC_ALL boolTheory.DE_MORGAN_THM)))
+        val zero_is_finite = from_premise smtfp_zero_is_finite
+        val finite_from_not_nan = from_premise
+          (Conv.CONV_RULE Conv.ANTE_CONJ_CONV
+            (Drule.iffRL smtfp_is_finite_expansion))
+
+        (* Open the mode binder on the small schema. Simultaneous
+           substitution then leaves every inserted term, including a mode
+           depending on either operand, untouched. *)
+        val product_mode = #1 (boolSyntax.dest_forall
+          (Thm.concl smtfp_mul_zero_finite))
+        val product_schema = Thm.SPEC product_mode smtfp_mul_zero_finite
+        val (product_zero, product_finite) =
+          let
+            val (premise, _) = boolSyntax.dest_imp (Thm.concl product_schema)
+            val (is_zero, is_finite) = boolSyntax.dest_conj premise
+          in (Term.rand is_zero, Term.rand is_finite) end
+        fun product_zero_fact mode zero_fact finite_fact =
+          let
+            val zero_operand = Term.rand (Thm.concl zero_fact)
+            val finite_operand = Term.rand (Thm.concl finite_fact)
+            val types = Type.match_type
+              (Term.type_of product_zero) (Term.type_of zero_operand)
+            fun binding variable value =
+              {redex = Term.inst types variable, residue = value}
+            val instance = Thm.INST
+              [binding product_mode mode, binding product_zero zero_operand,
+               binding product_finite finite_operand]
+              (Thm.INST_TYPE types product_schema)
+          in Thm.MP instance (Thm.CONJ zero_fact finite_fact) end
         val bool_rewrite = Conv.FIRST_CONV
           (List.map Conv.REWR_CONV (List.concat (List.map
              (Drule.CONJUNCTS o Drule.SPEC_ALL)
@@ -1001,8 +1045,19 @@ struct
            keys. Only facts proved from the original premise enter the map. *)
         fun under_premise (premise,body) =
           let
-            val index = SmtResource.new_bounded_term_index_with_types
+            val index_term = SmtResource.new_bounded_term_index_with_types
               {admit_binder=fn _ => false, intern_type=NONE} Array.maxLen
+            (* Binder refusal is permanent in this scope. Remember it on
+               each shared subtree without caching failures of the index. *)
+            val binder_checks = SmtReplayCanon.new_pointer_table ()
+            fun binder_free term =
+              SmtPointerTable.memo binder_checks term (fn () =>
+                not (Term.is_abs term) andalso
+                (not (Term.is_comb term) orelse
+                 binder_free (Term.rator term) andalso
+                 binder_free (Term.rand term)))
+            fun index term = if binder_free term then index_term term
+                             else NONE
             val seen = SmtReplayCanon.new_pointer_table ()
             val facts = ref (Redblackmap.mkDict Int.compare)
             fun save theorem =
@@ -1012,10 +1067,23 @@ struct
             fun fp_head head =
               Term.is_const head andalso
               #Thy (Term.dest_thy_const head) = "smtfloat"
+            fun zero_atom term =
+              Term.is_comb term andalso Term.same_const (Term.rator term) zero
+            fun negated_zero term =
+              boolSyntax.is_neg term andalso zero_atom (Term.rand term)
+            fun joint_zero term =
+              if boolSyntax.is_conj term then
+                let val (left,right) = boolSyntax.dest_conj term
+                in zero_atom left andalso zero_atom right end
+              else if boolSyntax.is_disj term then
+                let val (left,right) = boolSyntax.dest_disj term
+                in negated_zero left andalso negated_zero right end
+              else false
             fun known term =
               if fp_value term orelse
                  (Term.is_comb term andalso Term.type_of term = Type.bool
                   andalso fp_head (Lib.fst (boolSyntax.strip_comb term)))
+                 orelse joint_zero term
               then Option.mapPartial
                 (fn id => Redblackmap.peek (!facts,id)) (index term)
               else NONE
@@ -1023,18 +1091,19 @@ struct
               if boolSyntax.is_neg (Thm.concl proof) then
                 save (Drule.EQF_INTRO proof)
               else save (Drule.EQT_INTRO proof)
-            fun reflexive_eq not_nan =
-              record (Drule.MATCH_MP (Drule.iffRL smtfp_eq_refl) not_nan)
             fun order_facts proof =
               let
-                val comparisons = Drule.MATCH_MP smtfp_lt_comparisons proof
+                val comparisons = strict_comparisons proof
                 val left = Thm.CONJUNCT1 comparisons
-                val right = Thm.CONJUNCT1 (Thm.CONJUNCT2 comparisons)
+                val remaining = Thm.CONJUNCT2 comparisons
+                val right = Thm.CONJUNCT1 remaining
+                val excluded = Thm.CONJUNCT1 (Thm.CONJUNCT2 remaining)
               in
-                List.app save (Drule.CONJUNCTS
-                  (Drule.MATCH_MP smtfp_lt_extrema proof));
+                record proof;
+                List.app save (Drule.CONJUNCTS (strict_extrema proof));
                 List.app record (Drule.CONJUNCTS comparisons);
-                List.app reflexive_eq [left,right]
+                record (zero_disjunction excluded);
+                List.app (record o eq_refl) [left,right]
               end
             fun atomic proof =
               let
@@ -1043,18 +1112,18 @@ struct
                 val atom = if positive then term else Term.rand term
                 val (head, args) = boolSyntax.strip_comb atom
               in
-                if fp_head head andalso List.exists fp_value args then
-                  (record proof;
-                   if Term.same_const head nan then
-                     if positive then
-                       save (Thm.EQ_MP (canonical_nan atom) proof)
-                     else reflexive_eq proof
-                   else if positive andalso Term.same_const head lt then
-                     order_facts proof
-                   else if positive andalso Term.same_const head gt then
-                     order_facts (Drule.MATCH_MP (Drule.iffLR smtfp_gt_to_lt)
-                       proof)
-                   else ())
+                if fp_head head andalso List.exists fp_value args andalso
+                   binder_free atom then
+                  if positive andalso Term.same_const head lt then
+                    order_facts proof
+                  else if positive andalso Term.same_const head gt then
+                    order_facts (greater_to_less proof)
+                  else
+                    (record proof;
+                     if Term.same_const head nan then
+                       if positive then save (canonical_nan proof)
+                       else record (eq_refl proof)
+                     else ())
                 else ()
               end
             fun collect proof =
@@ -1086,25 +1155,29 @@ struct
                   SOME proof => SOME proof
                 | NONE => case zero_fact value of
                     SOME proof =>
-                      SOME (Drule.MATCH_MP smtfp_zero_is_finite proof)
+                      SOME (zero_is_finite proof)
                   | NONE =>
                       (case (use_known Drule.EQF_ELIM
                                  (predicate "smtfp_is_nan" value),
                              use_known Drule.EQF_ELIM
                                  (predicate "smtfp_is_infinite" value)) of
                          (SOME not_nan, SOME not_infinite) =>
-                           SOME (Drule.MATCH_MP
-                             (Drule.iffRL smtfp_is_finite_expansion)
-                             (Thm.CONJ not_nan not_infinite))
+                           let
+                             val rule = finite_from_not_nan not_nan
+                             val antecedent = Lib.fst
+                               (boolSyntax.dest_imp (Thm.concl rule))
+                             val proof = SmtSkeletonProve.exact_conclusion
+                               antecedent not_infinite
+                           in SOME (Thm.MP rule proof) end
                        | _ => NONE)
               end
             fun zero_product mode select left right =
-              case (zero_fact left, finite_fact right) of
-                (SOME is_zero, SOME is_finite) =>
-                  SOME (Drule.EQT_INTRO (select (Thm.SPEC mode
-                    (Drule.MATCH_MP smtfp_mul_zero_finite
-                       (Thm.CONJ is_zero is_finite)))))
-              | _ => NONE
+              case zero_fact left of
+                NONE => NONE
+              | SOME is_zero =>
+                  Option.map (fn is_finite => Drule.EQT_INTRO
+                    (select (product_zero_fact mode is_zero is_finite)))
+                    (finite_fact right)
             fun producer_fact head arg =
               if Term.same_const head zero then
                 (case boolSyntax.strip_comb arg of
@@ -1125,7 +1198,7 @@ struct
                       (SmtReplayTermBridge.nodewise_equality left right))
                     else NONE
                 | _ => NONE
-            fun node term =
+            fun node_result term =
               let
                 val (head, arguments) = boolSyntax.strip_comb term
                 fun bool_step () =
@@ -1150,6 +1223,11 @@ struct
             fun whole term =
               if Term.is_abs term then SOME NONE
               else Option.map SOME (known term)
+            (* A local step follows child congruence before the shared
+               rewriter anchors the whole result. Give TRANS the rebuilt
+               occurrence even when the indexed fact shares it differently. *)
+            fun node term = Option.map (SmtReplayTermBridge.exact_left term)
+              (node_result term)
             val rewrite = SmtReplayCanon.new_shared_rewriter
               SmtReplayTermBridge.exact_left {whole=whole,node=node}
             val conversion = case rewrite body of

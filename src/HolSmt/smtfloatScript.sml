@@ -4429,19 +4429,9 @@ QED
 Theorem float_compare_lt_gt[local]:
   (float_compare x y = LT) <=> (float_compare y x = GT)
 Proof
-  Cases_on `float_value x` >> Cases_on `float_value y` >>
-  simp [binary_ieeeTheory.float_compare_def] >>
-  rpt COND_CASES_TAC >> fs [] >>
-  (realLib.REAL_ASM_ARITH_TAC ORELSE
-   (rpt (pop_assum mp_tac) >> wordsLib.WORD_DECIDE_TAC))
-QED
-
-Theorem smtfp_gt_to_lt:
-  smtfp_gt y x <=> smtfp_lt x y
-Proof
-  simp [smtfp_gt_def, smtfp_lt_def,
-        binary_ieeeTheory.float_greater_than_def,
-        binary_ieeeTheory.float_less_than_def, float_compare_lt_gt]
+  metis_tac [cj 2 float_comparison_duals,
+             binary_ieeeTheory.float_less_than_def,
+             binary_ieeeTheory.float_greater_than_def]
 QED
 
 Theorem smtfp_lt_comparisons:
@@ -11814,11 +11804,11 @@ Proof
 QED
 
 Theorem smtfp_mul_zero_finite:
-  smtfp_is_zero x /\ smtfp_is_finite y ==>
-  !mode. smtfp_is_zero (smtfp_mul mode x y) /\
-  smtfp_is_zero (smtfp_mul mode y x)
+  !mode. smtfp_is_zero x /\ smtfp_is_finite y ==>
+    smtfp_is_zero (smtfp_mul mode x y) /\
+    smtfp_is_zero (smtfp_mul mode y x)
 Proof
-  strip_tac >> gen_tac >>
+  gen_tac >> strip_tac >>
   `float_is_finite (smtfp_rep x)` by
     metis_tac [smtfp_zero_is_finite, smtfp_is_finite_def] >>
   `float_to_real (smtfp_rep x) = 0` by
