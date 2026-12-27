@@ -1450,7 +1450,7 @@ fun context_prove work ctxt limited context tm =
     fun discharge premise result =
       (normalization work; discharge_used premise result)
   in
-    EQT_INTRO (Lib.rev_itlist discharge context theorem)
+    (theorem, EQT_INTRO (Lib.rev_itlist discharge context theorem))
   end
 
 (* RCACHE calls its procedure through Lib.total, because its ordinary
@@ -1532,8 +1532,33 @@ fun linarith_vars tm =
    a proof possible. Keep using that table only where the component is
    still present: adding premises can join components but not split one.
    Keep the smaller retry separate so it cannot hide earlier successes. *)
+type component_proofs = thm list Termtab.table ref
+val cache_size = {capacity = 2000, per_key_cap = 50}
+val recent_contexts = 8
+
 fun component_caches procedure =
   let
+    (* Save the proof before discharging even the local context. Its
+       hypotheses now say exactly which statements must be available,
+       including facts supplied as closed theorems. Keep alternatives
+       per question: many components can contribute in a single call.
+       In particular, a proof of F can settle a different question. *)
+    val proved : component_proofs = ref Termtab.empty
+    fun remember tm th =
+      let
+        val table = !proved
+        val old = Termtab.lookup table tm
+        val kept =
+          if isSome old orelse Termtab.size table < #capacity cache_size
+          then table else Termtab.empty
+        fun keep [] _ = []
+          | keep _ 0 = []
+          | keep (p :: ps) n =
+              if HOLset.equal (Thm.hypset p, Thm.hypset th) then ps
+              else p :: keep ps (n - 1)
+        val others =
+          keep (Option.getOpt (old, [])) (#per_key_cap cache_size - 1)
+      in proved := Termtab.update (tm, th :: others) kept end
     (* Opening the same existential twice can introduce two different
        witnesses. Count occurrences, not just distinct statements. *)
     fun counts context =
@@ -1546,15 +1571,18 @@ fun component_caches procedure =
           Termtab.map_default (tm, n) (fn m => Int.max (m, n))
         fun limited context =
           required := Termtab.fold include_count (counts context) (!required)
+        fun ask context tm =
+          let val (proof, equation) = procedure limited context tm
+          in remember tm proof; equation end
       in
-        #1 (Cache.RCACHE {capacity = 2000, per_key_cap = 50}
-              (linarith_vars, K true, procedure limited))
+        #1 (Cache.RCACHE cache_size
+              (linarith_vars, K true, ask))
       end
     fun accepts (required, _) (_, offered) =
       Termtab.fold (fn (tm, n) => fn ok => ok andalso
         Option.getOpt (Termtab.lookup (Portable.HOLSusp.force offered) tm, 0)
           >= n) (!required) true
-    fun tables () = memoUtil.bounded_memo 8 accepts make
+    fun tables () = memoUtil.bounded_memo recent_contexts accepts make
     val full = ref (tables ()) and reduced = ref (tables ())
     fun clear () = (full := tables (); reduced := tables ())
     fun query narrow context =
@@ -1562,9 +1590,9 @@ fun component_caches procedure =
         val recent = if narrow then !reduced else !full
         val offered = Portable.HOLSusp.delay (fn () => counts context)
       in recent (ref Termtab.empty, offered) context end
-  in (query, clear) end
+  in (query, clear, proved) end
 
-val (unguarded_cached_linarith, clear_components) =
+val (unguarded_cached_linarith, clear_components, global_proofs) =
   component_caches cache_visible_procedure
 
 (* The answers given under the last few contexts, each answer by its
@@ -1583,34 +1611,17 @@ val (unguarded_cached_linarith, clear_components) =
    keep it before discharging the facts, so the hypotheses it used have
    to be available in the new context too. *)
 datatype answer = Proof of unit ref * thm | Miss of unit ref
-type answer_table = answer Termtab.table ref
-type answers = {under : thm list -> answer_table,
-                proved : (answer_table * thm list) list ref}
-
-val recent_contexts = 8
+type answers = thm list -> answer Termtab.table ref
 
 fun new_answers () : answers =
-  {under = memoUtil.answer_tables recent_contexts memoUtil.same_statements,
-   proved = ref []}
-
-(* The component tables are separated by their limited misses, not by
-   their successes. Retain the recent tables that actually gave proofs
-   so a miss in an unrelated component cannot hide a usable theorem. *)
-fun note_proof proved table context =
-  let
-    val others = List.filter (fn (old, _) => old <> table) (!proved)
-  in
-    proved := (table, context) ::
-      (if length others < recent_contexts then others
-       else List.take (others, recent_contexts - 1))
-  end
+  memoUtil.answer_tables recent_contexts memoUtil.same_statements
 
 (* A recorded answer was proved for an alpha-equivalent question, and is
    restated for this one. *)
 fun remembered (answers : answers) source facts extend discharge context tm
                prove =
   let
-    val table = #under answers context
+    val table = answers context
     fun answer_afresh previous =
       let
         fun choose () =
@@ -1629,10 +1640,7 @@ fun remembered (answers : answers) source facts extend discharge context tm
                                   | NONE => Miss source
       in
         table := Termtab.update (tm, answer) (!table);
-        case chosen of
-            SOME (_, result) =>
-              (note_proof (#proved answers) table context; result)
-          | NONE => decline ""
+        case chosen of SOME (_, result) => result | NONE => decline ""
       end
   in
     case Termtab.lookup (!table) tm of
@@ -1762,7 +1770,8 @@ val global_answers = ref (NONE : (envelope * answers) option)
    these are (see memo_budgeted_with_arith).  A miss runs the asking
    invocation's budgeted search, which [budgeted_conversion] names for
    the duration of its question, in the thread that asks it. *)
-type component_prover = (thm list -> unit) -> thm list -> conv
+type component_prover =
+  (thm list -> unit) -> thm list -> term -> thm * thm
 val budgeted_conversion : component_prover option ThreadLocal.t =
   ThreadLocal.new ()
 
@@ -1771,17 +1780,18 @@ fun asked_conversion () =
       SOME (SOME conversion) => conversion
     | _ => (fn _ => fn _ => fn _ => decline "")
 
-val (budgeted_cached, clear_budgeted_components) =
+val (budgeted_cached, clear_budgeted_components, budgeted_proofs) =
   component_caches (fn limited => fn context => fn tm =>
     asked_conversion () limited context tm)
 
 val budgeted_answers = ref (NONE : (envelope * answers) option)
 
 fun clear_budgeted_caches () =
-  (budgeted_answers := NONE; clear_budgeted_components ())
+  (budgeted_answers := NONE; budgeted_proofs := Termtab.empty;
+   clear_budgeted_components ())
 
 fun clear_linarith_caches () =
-  (global_answers := NONE; clear_components ();
+  (global_answers := NONE; global_proofs := Termtab.empty; clear_components ();
    clear_budgeted_caches ())
 
 (* The result cache is derived from the instance and injection
@@ -1941,34 +1951,43 @@ fun fixed_envelope facts =
 
 (* Ask under the assumed facts, then discharge the assumptions the
    proof uses with the current facts, including on a cache hit. *)
-fun with_envelope clear
+fun with_envelope clear (proofs : component_proofs)
       ({source, source_facts, extend, smaller, ...} : envelope)
       (answers : answers) context tm prepare prove =
   let
     val discharge = Lib.rev_itlist discharge_used source_facts
-    (* A context can contain a closed theorem supplied just to this
-       invocation. Its use is not recorded among a proof's hypotheses.
-       Share with extensions of that context, never with a sibling that
-       lacks one of its statements. *)
-    val statements = Portable.HOLSusp.delay (fn () =>
-      HOLset.addList (Term.empty_tmset, map Thm.concl context))
-    fun retained th =
-      HOLset.member (Portable.HOLSusp.force statements, Thm.concl th)
-    fun known combined (table, earlier) =
-      case Termtab.lookup (!table) tm of
-          SOME (Proof (_, raw)) =>
-            if List.all retained earlier andalso
-               memoUtil.within_hypotheses combined raw andalso
-               memoUtil.within_hypotheses context (discharge raw)
-            then SOME (EQ_MP (ALPHA (Thm.concl raw) tm) raw)
-            else NONE
-        | _ => NONE
+    val previous = ref NONE
+    fun restate raw = EQ_MP (ALPHA (Thm.concl raw) tm) raw
     fun query narrow extend =
-      let val combined = prepare (extend context)
+      let
+        val combined = prepare (extend context)
+        val statements = Portable.HOLSusp.delay (fn () =>
+          HOLset.addList (Term.empty_tmset, map Thm.concl combined))
+        fun known direct proof =
+          if not (HOLset.isSubset (Thm.hypset proof,
+                                   Portable.HOLSusp.force statements))
+          then NONE
+          else
+            let val raw = Lib.rev_itlist discharge_used context proof
+            in
+              if memoUtil.within_hypotheses context (discharge raw)
+              then SOME raw
+              else
+                (* Take a conditional answer only if both searches fail.
+                   Do not import a contradiction's extra premises. *)
+                (if direct andalso not (isSome (!previous)) then
+                   previous := SOME raw else ();
+                 NONE)
+            end
+        fun find direct target = Lib.get_first (known direct)
+          (Option.getOpt (Termtab.lookup (!proofs) target, []))
       in
-        case Lib.get_first (known combined) (!(#proved answers)) of
-            SOME proof => proof
-          | NONE => prove narrow combined
+        case find true tm of
+            SOME th => restate th
+          | NONE =>
+              (case find false boolSyntax.F of
+                   SOME th => Drule.CONTR tm th
+                 | NONE => prove narrow combined)
       end
     (* RCACHE tries a cached contradiction before a direct proof. A
        ground fact can contribute only through a contradiction. Keep
@@ -1979,10 +1998,12 @@ fun with_envelope clear
         (* A constant difference can also join two unrelated components,
            putting a necessary split out of reach. A cached miss on that
            larger component says nothing about the smaller one. *)
-        val th = query false extend handle error as Declined _ =>
+        fun search () = query false extend handle error as Declined _ =>
           (case smaller of
                NONE => raise error
              | SOME reduced => query true reduced)
+        val th = search () handle error as Declined _ =>
+          (case !previous of SOME th => restate th | NONE => raise error)
         fun ground_support fact =
           HOLset.member (Thm.hypset th, Thm.concl fact) andalso
           null (linarith_vars (Thm.concl fact))
@@ -2021,7 +2042,7 @@ fun cached_with_source source context tm =
     val answers = answers_for clear_components global_answers envelope
     val reached = reached_by (#variables envelope) context tm
   in
-    with_envelope clear_components envelope answers reached tm I
+    with_envelope clear_components global_proofs envelope answers reached tm I
       (fn narrow => fn combined => EQT_ELIM (cached_prove narrow combined tm))
   end
 
@@ -2123,8 +2144,8 @@ fun memo_budgeted_with_arith ctxt budget =
           end
       in
         (* A remembered answer does no work, so it charges none. *)
-        with_envelope clear_budgeted_components envelope answers reached tm
-          prepare prove
+        with_envelope clear_budgeted_components budgeted_proofs envelope
+          answers reached tm prepare prove
       end
   in
     ask

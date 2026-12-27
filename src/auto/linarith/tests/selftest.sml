@@ -5190,6 +5190,21 @@ val _ =
          solver_proves given [] tm
        end)
 
+val _ =
+  check
+    ("withdrawing a supplied fact also withdraws its earlier local use",
+     fn () =>
+       let
+         val _ = linarithLib.clear_linarith_caches ()
+         val fact = Thm.SPEC ``n:num`` arithmeticTheory.FACT_LESS
+         val goal = ``1 <= FACT n``
+         val solver = linarithLib.linarith_solver_with_facts
+       in
+         solver_proves (solver []) [fact] goal andalso
+         solver_proves (solver [fact]) [] goal andalso
+         not (solver_proves (solver []) [] goal)
+       end)
+
 local
   fun solve facts goal =
     #solve (linarithLib.linarith_solver_with_facts facts)
@@ -5276,7 +5291,7 @@ val _ =
 
 val _ =
   check
-    ("a missed split does not hide a bound proved in another conjunct",
+    ("an unrelated premise and split leave another conjunct's bound usable",
      fn () =>
        let
          fun extra v count = boolSyntax.list_mk_conj
@@ -5287,13 +5302,13 @@ val _ =
          val xs = extra ``x:num`` n
          val ys = extra ``y:num`` (n + 1)
          val ss = simpLib.++ (boolSimps.bool_ss, linarithLib.LINARITH_ss)
-         val _ = linarithLib.clear_linarith_caches ()
-       in
-         valid_closes (simpLib.SIMP_TAC ss [])
-           ([], ``((x:num) <= 20 ==> x <> 20 ==> x < 20) /\
-                  (^ys ==> ~(y + 1 < y)) /\
-                  (x <= 20 ==> x <> 20 ==> ^xs ==> x < 20)``)
-       end)
+         val first = ``(x:num) <= 20 ==> x <> 20 ==> x < 20``
+         fun closes start =
+           (linarithLib.clear_linarith_caches ();
+            valid_closes (simpLib.SIMP_TAC ss [])
+              ([], ``^start /\ (^ys ==> ~(y + 1 < y)) /\
+                     (x <= 20 ==> x <> 20 ==> ^xs ==> x < 20)``))
+       in closes first andalso closes ``(u:num) <= v ==> ^first`` end)
 
 val _ =
   check
@@ -5336,6 +5351,38 @@ val _ =
          val premise = Thm.ASSUME ``?a:num. (x:num) <> a``
          val _ = bound [] (map (fn _ => premise) many)
        in bound [] [premise] end)
+
+val _ =
+  check
+    ("adding a reflexivity preserves a bound from conditional facts",
+     fn () =>
+       let
+         val _ = linarithLib.clear_linarith_caches ()
+         val goal = ``(x:num) < 1``
+         val extra = boolSyntax.list_mk_conj (map Thm.concl many)
+         fun closes facts tm =
+           valid_closes (simpLib.SIMP_TAC (simpLib.++ (boolSimps.bool_ss,
+             linarithLib.LINARITH_ss_with facts)) []) (map Thm.concl given, tm)
+       in
+         closes given goal andalso
+         closes (given @ [Thm.REFL ``z:num``]) ``^extra ==> ^goal``
+       end)
+
+val _ =
+  check
+    ("a contradiction still closes a different goal after a missed split",
+     fn () =>
+       let
+         val _ = linarithLib.clear_linarith_caches ()
+         val solver = linarithLib.linarith_solver
+         val impossible = Thm.ASSUME ``1 <= (x:num)`` :: given
+         val other = Thm.ASSUME ``(y:num) <> 1`` :: exclusions ``y:num``
+         val first = solver_proves solver impossible ``(a:num) < b``
+         val _ = solver_proves solver (hd other :: other) ``(y:num) < 0``
+       in
+         first andalso solver_proves solver (impossible @ many @ other)
+           ``(c:num) < d``
+       end)
 
 val _ =
   check
