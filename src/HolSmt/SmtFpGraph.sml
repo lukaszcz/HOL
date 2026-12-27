@@ -1163,12 +1163,27 @@ struct
   fun lower_words term = SmtWordGraph.normalize_with_node_conversion
     (new_projection_conversion ()) term
 
-  fun lower_atom term =
+  fun lower_using convert_atom term =
     SmtResource.with_bitblast_step_time "fp-graph-stage1"
       (fn term =>
         let
-          val converted = convert_atom_internal term
+          val converted = convert_atom term
           val right = boolSyntax.rhs (Thm.concl converted)
           val lowered = Conv.QCONV lower_words right
         in Thm.TRANS converted lowered end) term
+
+  val lower_atom = lower_using convert_atom
+
+  (* Each context belongs to a single proof step with fixed operands.
+     Retain only successful checked conversions. *)
+  type lowering = thm SmtPointerTable.table
+
+  fun new_lowering () : lowering =
+    SmtPointerTable.new
+      {hint=SmtReplayImport.pointer_code 4, initial=1, plateau=4093}
+
+  fun convert_atom_in (context : lowering) term =
+    SmtPointerTable.memo context term (fn () => convert_atom term)
+
+  fun lower_atom_in context = lower_using (convert_atom_in context)
 end

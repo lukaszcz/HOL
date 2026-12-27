@@ -33,4 +33,10 @@ sig
   val lower_atom_domain : term -> bool
   (* Compose FP conversion with sharing-preserving field and word lowering. *)
   val lower_atom : term -> thm
+  (* Proof-step cache for the atom-to-word equality. Its callers still own
+     the subsequent word normalization and any local source abstraction. *)
+  type lowering
+  val new_lowering : unit -> lowering
+  val convert_atom_in : lowering -> term -> thm
+  val lower_atom_in : lowering -> term -> thm
 end

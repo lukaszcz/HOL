@@ -575,7 +575,15 @@ struct
   (* Graph producers run this worker only on bounded operator templates:
      their INST residues are schema holes, never actual graph operands.
      The independent term-facing FP adapter below retains its old contract. *)
-  fun normalize_template_stopping_using_in stop
+  val add_to_bsum = blastTheory.BITWISE_ADD
+  val bsum_conv = Conv.REWR_CONV
+    (Rewrite.REWRITE_RULE [blastTheory.bsum_def] blastTheory.BSUM_def)
+  val carry_zero_conv = Conv.REWR_CONV (Thm.CONJUNCT1 blastTheory.BCARRY_def)
+  val carry_suc_conv = Conv.REWR_CONV (Rewrite.REWRITE_RULE
+    [blastTheory.bcarry_def] (Thm.CONJUNCT2 blastTheory.BCARRY_def))
+  val carry_head = Term.prim_mk_const {Thy="blast", Name="BCARRY"}
+
+  fun normalize_template_stopping_using_in stop share_ripple
       (context : context) reuse type_admission
       protect_callbacks
       {word_conversion, bit_conversion, node_conversion, callback_failed}
@@ -1096,11 +1104,9 @@ struct
           end
         handle Conv.UNCHANGED => (Thm.REFL term, false)
 
-      fun projection_conversion term =
-        let
-          val (word, index) = wordsSyntax.dest_index term
-          val numeric_index = numSyntax.dest_numeral index
-        in
+      val ripple_schemas = ref (Redblackmap.mkDict Term.compare)
+
+      fun projection_conversion term word index numeric_index =
           case bounded_word_width (Term.type_of word) of
             UnknownDimension => (Thm.REFL term, false)
           | TooLarge =>
@@ -1121,21 +1127,36 @@ struct
                         head arguments
                         (fn schematic_word =>
                           wordsSyntax.mk_index (schematic_word, index))
+                      val ripple = share_ripple andalso
+                        wordsSyntax.is_word_add word
+                      fun bit term = Conv.THENC
+                        (simpLib.SIMP_CONV (simpLib.++
+                          (bossLib.std_ss, fcpLib.FCP_ss))
+                          [add_to_bsum, fcpLib.DIMINDEX width],
+                         bsum_conv) term
                       val reduced =
-                        schema_conversion (#bit_schemas context)
-                          bit_conversion schematic
+                        if not ripple then schema_conversion
+                          (#bit_schemas context) bit_conversion schematic
+                        else case Redblackmap.peek (!ripple_schemas, schematic) of
+                          SOME theorem => theorem
+                        | NONE =>
+                            let val theorem = bit schematic
+                            in
+                              ripple_schemas := Redblackmap.insert
+                                (!ripple_schemas, schematic, theorem);
+                              theorem
+                            end
                       val changed = not (Term.aconv schematic
                         (boolSyntax.rhs (Thm.concl reduced)))
                     in
                       if not changed then (Thm.REFL term, false)
                       else
-                        if projection_closed schematic reduced then
+                        if ripple orelse projection_closed schematic reduced then
                           instantiate_changed term schematic substitutions
                             reduced
                         else (Thm.REFL term, false)
                     end
                 end
-        end
         handle Conv.UNCHANGED => (Thm.REFL term, false)
 
       val expand_cache : (thm option * int) SmtPointerTable.table =
@@ -1143,117 +1164,149 @@ struct
       val bit_cache = ref
         (Redblackmap.mkDict (pair_compare (Int.compare, Arbnum.compare)))
 
+      val carry_cache = ref (Redblackmap.mkDict
+        (pair_compare (pair_compare (Int.compare, Int.compare), Arbnum.compare)))
+
+      fun projection term =
+        if is_word_projection term then
+          let val (word, index) = wordsSyntax.dest_index term in
+            if numSyntax.is_numeral index then
+              SOME (word, index, numSyntax.dest_numeral index)
+            else NONE
+          end
+        else NONE
+
+      (* The streams in an addition carry are the index functions of its two
+         original word operands. Reuse an expanded prefix across projected
+         sums before rebuilding any of its Boolean gates. *)
+      fun carry term =
+        if not share_ripple orelse Term.type_of term <> Type.bool orelse
+           not (Term.is_comb term) orelse
+           not (Term.same_const (Term.rand term) boolSyntax.F)
+        then NONE
+        else
+          case boolSyntax.strip_comb term of
+            (head, [index, left, right, _]) =>
+              if Term.is_const head andalso Term.same_const head carry_head
+                 andalso numSyntax.is_numeral index andalso
+                 Term.is_comb left andalso Term.is_comb right andalso
+                 Term.same_const (Term.rator left) wordsSyntax.fcp_index_tm
+                 andalso
+                 Term.same_const (Term.rator right) wordsSyntax.fcp_index_tm
+              then SOME (node_id (Term.rand left), node_id (Term.rand right),
+                         numSyntax.dest_numeral index)
+              else NONE
+          | _ => NONE
+
+      fun carry_conversion term index =
+        if index = Arbnum.zero then carry_zero_conv term
+        else
+          let
+            val previous = numSyntax.mk_numeral (Arbnum.less1 index)
+            val index_eq = Thm.SYM
+              (numLib.REDUCE_CONV (numSyntax.mk_suc previous))
+            val expose_index = Conv.RATOR_CONV (Conv.RATOR_CONV
+              (Conv.RATOR_CONV (Conv.RAND_CONV (fn _ => index_eq))))
+          in Conv.THENC (expose_index, carry_suc_conv) term end
+
       fun expand_uncached term =
         let
-          val _ = reusable ()
-          fun ordinary () =
-            case SmtPointerTable.lookup expand_cache term of
-              SOME result => result
+          fun ordinary initial =
+            case initial of
+              SOME _ =>
+                let val (tail, identity) = expand (right term initial)
+                in (compose initial tail, identity) end
             | NONE =>
-                let
-                  val initial =
-                    if is_word_projection term andalso
-                            numSyntax.is_numeral
-                              (Lib.snd (wordsSyntax.dest_index term)) then
-                      changed (projection_conversion term)
-                    else if word_relation term then
-                      changed (relation_conversion term) else NONE
-                  val (result, identity) =
-                    case initial of SOME _ =>
-                      let
-                        val (tail, right_id) = expand (right term initial)
-                      in (compose initial tail, right_id) end
-                    | NONE =>
-                    if Term.is_comb term andalso not (literal term) then
-                      let
-                        val (operator, operand) = Term.dest_comb term
-                        val (operator_result, operator_id) = expand operator
-                        val (operand_result, operand_id) = expand operand
-                      in
-                        if isSome operator_result orelse
-                            isSome operand_result then
-                          let
-                            val rebuilt = SmtSkeletonProve.anchor_left term
-                              (Thm.MK_COMB
-                                (proof operator operator_result,
-                                 proof operand operand_result))
-                            val tyid = #identity
-                              (type_info (Term.type_of term))
-                            val (canonical, identity) = canonicalize_key
-                              (ApplicationKey
-                                (operator_id, operand_id, tyid)) rebuilt
-                          in (SOME canonical, identity) end
-                        else (NONE, node_id term)
-                      end
-                    else if Term.is_abs term then
-                      let
-                        val (binder, body) = Term.dest_abs term
-                        val (body_result, body_id) = expand body
-                      in
-                        case body_result of NONE => (NONE, node_id term)
-                        | SOME theorem =>
-                          let
-                            val _ = SmtResource.check_nodes
-                              "word-graph-binder-body"
-                              SmtResource.term_nodes_up_to term_maximum body
-                            val _ = SmtResource.check_nodes
-                              "word-graph-binder-result"
-                              SmtResource.term_nodes_up_to term_maximum
-                              (right body body_result)
-                            val rebuilt = SmtSkeletonProve.anchor_left term
-                              (Thm.ABS binder theorem)
-                            val tyid = #identity
-                              (type_info (Term.type_of term))
-                            val (canonical, identity) = canonicalize_key
-                              (AbstractionKey
-                                (node_id binder, body_id, tyid)) rebuilt
-                          in (SOME canonical, identity) end
-                      end
-                    else (NONE, node_id term)
-                  val _ = SmtPointerTable.insert expand_cache term
-                    (result, identity)
-                in (result, identity) end
-        in
-          if is_word_projection term andalso
-             numSyntax.is_numeral (Lib.snd (wordsSyntax.dest_index term)) then
-            let
-              val (word, index) = wordsSyntax.dest_index term
-              val word_id = node_id word
-              val numeric_index = numSyntax.dest_numeral index
-            in
-              case Redblackmap.peek (!bit_cache, (word_id, numeric_index)) of
-                SOME (result, identity) =>
-                  (Option.map (SmtSkeletonProve.anchor_left term) result,
-                   identity)
-              | NONE =>
+                if Term.is_comb term andalso not (literal term) then
                   let
-                    val result = ordinary ()
-                    val _ = bit_cache := Redblackmap.insert
-                      (!bit_cache, (word_id, numeric_index), result)
-                  in result end
-            end
-          else ordinary ()
+                    val (operator, operand) = Term.dest_comb term
+                    val (operator_result, operator_id) = expand operator
+                    val (operand_result, operand_id) = expand operand
+                  in
+                    if isSome operator_result orelse isSome operand_result then
+                      let
+                        val rebuilt = SmtSkeletonProve.anchor_left term
+                          (Thm.MK_COMB
+                            (proof operator operator_result,
+                             proof operand operand_result))
+                        val tyid = #identity (type_info (Term.type_of term))
+                        val (canonical, identity) = canonicalize_key
+                          (ApplicationKey (operator_id, operand_id, tyid))
+                          rebuilt
+                      in (SOME canonical, identity) end
+                    else (NONE, node_id term)
+                  end
+                else if Term.is_abs term then
+                  let
+                    val (binder, body) = Term.dest_abs term
+                    val (body_result, body_id) = expand body
+                  in
+                    case body_result of NONE => (NONE, node_id term)
+                    | SOME theorem =>
+                        let
+                          val _ = SmtResource.check_nodes "word-graph-binder-body"
+                            SmtResource.term_nodes_up_to term_maximum body
+                          val _ = SmtResource.check_nodes
+                            "word-graph-binder-result"
+                            SmtResource.term_nodes_up_to term_maximum
+                            (right body body_result)
+                          val rebuilt = SmtSkeletonProve.anchor_left term
+                            (Thm.ABS binder theorem)
+                          val tyid = #identity (type_info (Term.type_of term))
+                          val (canonical, identity) = canonicalize_key
+                            (AbstractionKey (node_id binder, body_id, tyid))
+                            rebuilt
+                        in (SOME canonical, identity) end
+                  end
+                else (NONE, node_id term)
+          fun use cache key first =
+            case Redblackmap.peek (!cache, key) of
+              SOME (result, identity) =>
+                (Option.map (SmtSkeletonProve.anchor_left term) result,
+                 identity)
+            | NONE =>
+                let val result = ordinary (first ())
+                in cache := Redblackmap.insert (!cache, key, result);
+                   result end
+        in
+          case projection term of
+            SOME (word, index, numeric_index) =>
+              use bit_cache (node_id word, numeric_index)
+                (fn () => changed
+                  (projection_conversion term word index numeric_index))
+          | NONE =>
+              case carry term of
+                SOME (left, right, index) =>
+                  use carry_cache ((left, right), index)
+                    (fn () => SOME (carry_conversion term index))
+              | NONE => ordinary
+                  (if word_relation term then
+                     changed (relation_conversion term)
+                   else NONE)
         end
 
       and expand term =
         if stopped term then (NONE, node_id term)
-        else let val _ = reusable () in
-        case SmtPointerTable.lookup expand_cache term of
-          SOME result => result
-        | NONE =>
-            (case (if reuse andalso reusable () then
-                     context_lookup context (#expanded context) term
-                   else NONE) of
-               SOME (theorem, _) =>
-                 let val result = (SOME theorem,
-                   node_id (boolSyntax.rhs (Thm.concl theorem)))
-                 in SmtPointerTable.insert expand_cache term result; result end
-             | NONE =>
-                 let
-                   val result as (equality, _) = expand_uncached term
-                   val _ = save_result (#expanded context) term equality
-                 in result end)
-        end
+        else
+          let val _ = reusable () in
+            case SmtPointerTable.probe expand_cache term of
+              SmtPointerTable.Bound result => result
+            | SmtPointerTable.Unbound place =>
+                let
+                  val result =
+                    case if reuse andalso reusable () then
+                        context_lookup context (#expanded context) term
+                      else NONE of
+                      SOME (theorem, _) =>
+                        (SOME theorem, node_id (boolSyntax.rhs (Thm.concl theorem)))
+                    | NONE =>
+                        let
+                          val result as (equality, _) = expand_uncached term
+                          val _ = save_result (#expanded context) term equality
+                        in result end
+                  val _ = SmtPointerTable.settle expand_cache place term result
+                in result end
+          end
 
       val _ = reset_local := (fn () =>
         (normalize_index := SmtResource.new_bounded_term_index maximum;
@@ -1261,8 +1314,11 @@ struct
          SmtPointerTable.clear reflexive;
          SmtPointerTable.clear normalize_physical;
          SmtPointerTable.clear expand_cache;
+         ripple_schemas := Redblackmap.mkDict Term.compare;
          bit_cache := Redblackmap.mkDict
-           (pair_compare (Int.compare, Arbnum.compare))))
+           (pair_compare (Int.compare, Arbnum.compare));
+         carry_cache := Redblackmap.mkDict (pair_compare
+           (pair_compare (Int.compare, Int.compare), Arbnum.compare))))
 
       val normalized = normalize_source root
       val normalized_right = right root normalized
@@ -1278,7 +1334,8 @@ struct
 
   (* Existing consumers have no lexical stops and retain their cache and
      callback policy verbatim. *)
-  val normalize_template_using_in = normalize_template_stopping_using_in NONE
+  val normalize_template_using_in =
+    normalize_template_stopping_using_in NONE false
 
   structure G = SmtReplayGraph
   structure C = SmtReplayCanonGraph
@@ -1891,7 +1948,7 @@ struct
      Preserve its existing local-binder and projection-first contract;
      graph word consumers retain the discovery recipe instead. *)
   fun normalize_with_stops stop node_conversion root =
-    normalize_template_stopping_using_in stop
+    normalize_template_stopping_using_in stop true
       (schema_sharing_context (new_context ())) false (new_type_admission ())
       false {callback_failed = ref false,
        word_conversion = builtin_word_conversion,
@@ -2361,7 +2418,7 @@ struct
 
   (* Normalize a shared finite-word circuit once, retaining shared operator
      projection proofs, then replay a checked SAT certificate for its Boolean
-     graph.  Only the two input admissions select retained replay. *)
+     graph. Only ordinary input-size refusals select retained replay. *)
   fun prove_using_context retry prove_discovered (context : context) target =
     let
       val _ = #refresh_caches context ()
@@ -2378,6 +2435,11 @@ struct
           val observed = SmtResource.dag_nodes_up_to maximum shared
           fun full_circuit () =
             prove_using_in prove_discovered context unchanged_node shared
+            handle error as Feedback.HOL_ERR detail =>
+              if retry andalso SmtResource.is_limit detail andalso
+                 Feedback.top_function_of detail = "word-graph-input" then
+                prove_retained_shared context shared
+              else raise error
         in
           if retry andalso observed > maximum then
             prove_retained_shared context shared

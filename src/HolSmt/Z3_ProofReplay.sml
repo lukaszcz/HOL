@@ -7182,7 +7182,8 @@ local
                 val thm = rewrite_profile "floating-point"
                   "rewrite(4)(fp)"
                   (SmtFpProve.fp_prove_with_word_prover
-                    (SmtWordGraph.prove_with_retained_in (#word_context state))
+                    (SmtWordGraph.prove_with_retained_in
+                       (#word_context state))
                     SmtArithProve.prove
                     eligible_decompositions all_decompositions) t
                   handle Feedback.HOL_ERR holerr =>
@@ -7449,7 +7450,8 @@ local
                   bit_definition_prove state definitions
                 else
                   SmtFpProve.definition_bitblast_prove_with
-                    (SmtWordGraph.prove_with_retained_in (#word_context state))
+                    (SmtWordGraph.prove_with_retained_in
+                       (#word_context state))
                     definitions) t)
            (fn () =>
              rewrite_profile "bit-vectors"
@@ -7463,9 +7465,6 @@ local
     handle Feedback.HOL_ERR _ =>
 
     let
-      (* This semantic bridge is shared before and after arithmetic.  Word
-         counterexamples are normalized to the ladder's ordinary failure, so
-         they cannot bypass either occurrence or the later general rungs. *)
       fun smt_rdiv_prove () =
         (* E1(a): proved normalization decides side-condition-closed rdiv. *)
         rewrite_profile "linear-real-division" "rewrite(19)(smt-rdiv)"

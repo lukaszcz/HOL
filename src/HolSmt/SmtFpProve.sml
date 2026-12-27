@@ -419,15 +419,7 @@ struct
              SmtResource.max_bitblast_term_nodes t;
            tier2_bitblast_uncapped decompositions t)) t
 
-  (* The error of the FP prover when it has lowered the whole target to
-     words and the word step declines them.  A caller has no need to lower
-     the target again. *)
-  val lowered_id = "tier2-lowered-words"
-
-  fun declined_after_lowering detail =
-    Feedback.top_function_of detail = lowered_id
-
-  fun tier2_retained_prove word_prover declined decompositions target =
+  fun tier2_retained_prove lower_atom word_prover decompositions target =
     let
       val facts = List.map (fn ({equation, ...} : bit_decomposition) =>
         bit_decomposition_prove decompositions equation) decompositions
@@ -441,7 +433,7 @@ struct
       fun lower term =
         if Term.is_comb term andalso candidate (Term.rator term) andalso
            SmtFpGraph.lower_atom_domain term then
-          (SmtFpGraph.lower_atom term
+          (lower_atom term
            handle SmtFpGraph.Declined _ => raise Conv.UNCHANGED)
         else raise Conv.UNCHANGED
       val lowered = SmtReplayCanon.dag_orientation_conv lower
@@ -449,9 +441,6 @@ struct
       val equality = Thm.TRANS packed lowered
       val residue = boolSyntax.rhs (Thm.concl equality)
       val proof = word_circuit_prove_with word_prover residue
-        handle e =>
-          (if has_fp_theory_term residue then () else declined := true;
-           raise e)
     in Thm.EQ_MP (Thm.SYM equality) proof end
     handle HolSatLib.SAT_cex _ =>
         raise ERR "tier2_retained_prove" "word residue is not valid"
@@ -968,7 +957,8 @@ struct
       (trace_rung ("declined=" ^ name);
        continuation ())
 
-  fun fp_prove_with_context_mode word_prover symbolic_prover arith_prove
+  fun fp_prove_with_context_mode lower_atom word_prover symbolic_prover
+      arith_prove
       eligible_decompositions all_decompositions t =
     let
       fun symbolic continuation =
@@ -977,11 +967,7 @@ struct
              handles selected add/sub/mul goals, subject to D4. *)
           (profile "fp(6)(symbolic-arithmetic)" symbolic_prover) t
           continuation
-      val declined = ref false
-      fun unsupported_fallback () =
-        if !declined then
-          raise ERR lowered_id "the lowered words are not proved"
-        else profile "fp(7)(unsupported)" unsupported t
+      fun unsupported_fallback () = profile "fp(7)(unsupported)" unsupported t
       fun later () =
         let
           val retry_tier2 = ref false
@@ -1009,7 +995,7 @@ struct
             if !retry_tier2 then
               next_named_rung "tier2-retained"
                 (profile "fp(5a)(tier2-retained)"
-                  (tier2_retained_prove word_prover declined
+                  (tier2_retained_prove lower_atom word_prover
                      all_decompositions))
                 t unsupported_fallback
             else unsupported_fallback ()
@@ -1049,12 +1035,15 @@ struct
 
   fun fp_prove_with_word_prover word_prover arith_prove
       eligible_decompositions all_decompositions =
-    fp_prove_with_context_mode word_prover
+    fp_prove_with_context_mode SmtFpGraph.lower_atom word_prover
       (symbolic_arithmetic_prove_with word_prover) arith_prove
       eligible_decompositions all_decompositions
 
-  fun fp_prove_with_decompositions_and_arith arith_prove decompositions =
-    fp_prove_with_context_mode SmtWordGraph.prove_with_retained
+  fun fp_prove_with_atom_lowering lower_atom arith_prove decompositions =
+    fp_prove_with_context_mode lower_atom SmtWordGraph.prove_with_retained
       symbolic_arithmetic_prove arith_prove decompositions decompositions
+
+  val fp_prove_with_decompositions_and_arith =
+    fp_prove_with_atom_lowering SmtFpGraph.lower_atom
 
 end

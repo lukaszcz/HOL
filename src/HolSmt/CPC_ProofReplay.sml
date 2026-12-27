@@ -10107,16 +10107,11 @@ local
           raise ERR "trust"
             ("unsupported CPC Bag step: rule=trust; theory=bag; " ^
              "conclusion=" ^ Library.term_to_string target)
-      (* Set when [replay_fp] has lowered the target and not proved it. *)
-      val lowering_declined = ref false
+      val fp_lowering = Portable.HOLSusp.delay SmtFpGraph.new_lowering
       fun replay_fp () =
-        SmtFpProve.fp_prove_with_decompositions_and_arith
+        SmtFpProve.fp_prove_with_atom_lowering
+          (SmtFpGraph.lower_atom_in (Portable.HOLSusp.force fp_lowering))
           arith_prove [] target
-        handle error as Feedback.HOL_ERR detail =>
-          (if SmtFpProve.declined_after_lowering detail then
-             lowering_declined := true
-           else ();
-           raise error)
       fun replay_fp_word_bridge () =
         let
           val sources = fp_bridge_sources target
@@ -10647,7 +10642,9 @@ local
                    else specialize_local theorem)
                 end
               val convert_fp_atom =
-                local_conversion SmtFpGraph.convert_atom
+                if List.null source_substitutions then
+                  SmtFpGraph.convert_atom_in (Portable.HOLSusp.force fp_lowering)
+                else local_conversion SmtFpGraph.convert_atom
               (* Actual FP/rounding sources are lexical data leaves, not
                  programs to normalize. Use the same exact stop list for
                  every word pass, including the small/cost-1 path. *)
@@ -11068,9 +11065,6 @@ local
           if candidate_validation then raise FpBindingCounterexample
           else raise ERR "trust" "normalized FP atom bridge is not valid"
       fun replay_fp_atom_bridge () =
-        if !lowering_declined then
-          raise ERR "trust" "the lowered target is not proved"
-        else
         let
           (* Matching a concrete cached bridge against a large FP circuit
              may traverse its unfolded tree.  This bounded rigid-skeleton
@@ -21157,12 +21151,17 @@ in
       (* Cheap atom bridges filter impossible private-symbol assignments
          before the shared arithmetic circuits are lowered.  Every bridge
          is still checked before a witness assignment can be selected. *)
+      datatype bridge_result = BridgeProved of Thm.thm | BridgeRejected
       val bridges = Listsort.sort
-        (fn ((_, left), (_, right)) =>
+        (fn ((_, _, left, _), (_, _, right, _)) =>
           Int.compare (Portable.HOLSusp.force left,
                        Portable.HOLSusp.force right))
-        (List.map (fn (hypothesis, _, atom) => (hypothesis,
-           Portable.HOLSusp.delay (fn () => cost atom))) atoms)
+        (List.map (fn (hypothesis, fields, atom) => (hypothesis,
+           HOLset.addList (Term.empty_varset, List.map #1 fields),
+           Portable.HOLSusp.delay (fn () => cost atom),
+           ref (Redblackmap.mkDict (Lib.list_compare Int.compare)))) atoms)
+      val witness_index = SmtResource.new_bounded_term_index_with_types
+        {admit_binder=fn _ => false, intern_type=NONE} Array.maxLen
       val trace_full = cpc_trace_full ()
       fun trace_private message =
         if trace_full then
@@ -21172,31 +21171,59 @@ in
       fun valid bindings = with_fp_assignment_memos (fn bindings =>
         let
           val substitutions = cpc_fp_private_substitutions bindings
-          fun check (hypothesis, cost) =
+          fun check (hypothesis, fields, cost, cache) =
             let
-              val _ = trace_private (fn () =>
-                ("bridge cost=" ^
-                 Int.toString (Portable.HOLSusp.force cost) ^ " begin"))
-              val transport = cpc_fp_bridge_equality substitutions hypothesis
-              val instance = boolSyntax.rhs (Thm.concl transport)
-              (* Another assignment is tried if this one fails. *)
-              val proof = SmtResource.within_cpu_time
-                SmtResource.max_hypothesis_entailment_time
-                (fn () => SmtResource.scoped_rung (fn error => raise error)
-                  (fn () => SmtSkeletonProve.exact_conclusion instance
-                    (replay_trust_admitted_mode true
-                      (SmtDatatypeProve.default_admission ())
-                      false true state [] [instance]))
-                  SmtResource.Budgeted) ()
-                handle Timeout.TIMEOUT _ => entailment_limit
-                  "instantiate_cpc_fp_unbound_markers"
-              val _ = trace_private (fn () =>
-                "bridge proved at exact source endpoint")
-            in
-              if Term.aconv (Thm.concl proof) instance andalso
-                 HOLset.isSubset (Thm.hypset proof, allowed) then
-                SOME (Thm.EQ_MP (Thm.SYM transport) proof)
-              else NONE
+              (* Resolve all bindings before projecting onto this theorem's
+                 free markers. A witness can itself depend on another
+                 binding. The state, premises and proof budget are fixed. *)
+              val relevant = List.filter (fn {redex, ...} =>
+                HOLset.member (fields, redex)) substitutions
+              val ordered = Listsort.sort
+                (fn (left, right) =>
+                  Term.var_compare (#redex left, #redex right)) relevant
+              fun index [] ids = SOME (List.rev ids)
+                | index ({redex,residue} :: rest) ids =
+                    case (witness_index redex, witness_index residue) of
+                      (SOME name, SOME image) => index rest (image::name::ids)
+                    | _ => NONE
+              val key = index ordered []
+              fun remember result =
+                case key of
+                  NONE => ()
+                | SOME key => cache := Redblackmap.insert (!cache,key,result)
+              fun prove () =
+                let
+                  val _ = trace_private (fn () =>
+                    ("bridge cost=" ^
+                     Int.toString (Portable.HOLSusp.force cost) ^ " begin"))
+                  val transport = cpc_fp_bridge_equality relevant hypothesis
+                  val instance = boolSyntax.rhs (Thm.concl transport)
+                  val proof = SmtResource.within_cpu_time
+                    SmtResource.max_hypothesis_entailment_time
+                    (fn () => SmtResource.scoped_rung (fn error => raise error)
+                      (fn () => SmtSkeletonProve.exact_conclusion instance
+                        (replay_trust_admitted_mode true
+                          (SmtDatatypeProve.default_admission ())
+                          false true state [] [instance]))
+                      SmtResource.Budgeted) ()
+                    handle Timeout.TIMEOUT _ => entailment_limit
+                      "instantiate_cpc_fp_unbound_markers"
+                  val _ = trace_private (fn () =>
+                    "bridge proved at exact source endpoint")
+                in
+                  if Term.aconv (Thm.concl proof) instance andalso
+                     HOLset.isSubset (Thm.hypset proof, allowed) then
+                    let val proof = Thm.EQ_MP (Thm.SYM transport) proof
+                    in remember (BridgeProved proof); SOME proof end
+                  else NONE
+                end
+                handle FpBindingCounterexample =>
+                  (remember BridgeRejected; raise FpBindingCounterexample)
+            in case Option.mapPartial
+                (fn key => Redblackmap.peek (!cache,key)) key of
+                 SOME (BridgeProved proof) => SOME proof
+               | SOME BridgeRejected => raise FpBindingCounterexample
+               | NONE => prove ()
             end
           fun prove [] proofs = SOME (substitutions,List.rev proofs)
             | prove (bridge :: rest) proofs =
