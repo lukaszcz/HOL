@@ -5648,24 +5648,23 @@ local
           fun same ((left, depth), (right, other_depth)) =
             (spend (); depth = other_depth andalso
                        Portable.pointer_eq (left, right))
-          (* Let the bounded walk lead while the depth memo only tracks
-             fresh applications. A hit on a multi-argument application
-             signals reuse beyond a shared unary constructor. The batch
-             sets the pace within the same speculative allowance. *)
+          (* Let the bounded walk lead until the depth memo saves a
+             batch of work. A completed entry records whether its scan
+             spent at least that much of the speculative allowance. *)
           val found_sharing = ref false
           val miss_stride = 16
           fun advance_miss 0 = ()
             | advance_miss n = (companion (); advance_miss (n-1))
           fun lookup term depth =
             case SmtPointerTable.probe_with same table (term, depth) of
-              SmtPointerTable.Bound () =>
-                (if !found_sharing orelse not (Term.is_comb (Term.rator term))
-                 then () else found_sharing := true; NONE)
+              SmtPointerTable.Bound saves_work =>
+                (if saves_work then found_sharing := true else (); NONE)
             | SmtPointerTable.Unbound place =>
                 (if !found_sharing then () else advance_miss miss_stride;
-                 SOME (place, depth))
-          fun save term (place, depth) =
-            SmtPointerTable.settle table place (term, depth) ()
+                 SOME (place, depth, !remaining))
+          fun save term (place, depth, start) =
+            SmtPointerTable.settle table place (term, depth)
+              (not (!found_sharing) andalso start - !remaining >= miss_stride)
           fun visit () = (companion (); spend ())
           val (step, _) = new_walk Done (unchecked ()) visit lookup save
         in run step end
