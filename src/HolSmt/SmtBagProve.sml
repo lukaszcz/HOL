@@ -9,10 +9,9 @@ struct
 
   val ERR = Feedback.mk_HOL_ERR "SmtBagProve"
 
-  fun binder_too_large () =
+  fun binder_too_large maximum =
     SmtResource.raise_limit "binder-opening"
-      ("binder exceeds " ^
-       Int.toString SmtResource.max_bv_replay_term_nodes ^ " raw term nodes")
+      ("binder exceeds " ^ Int.toString maximum ^ " raw term nodes")
 
   fun named thy names tm =
     Term.is_const tm andalso
@@ -27,7 +26,7 @@ struct
   fun mentions predicate root =
     let
       exception Found
-      val maximum = SmtResource.max_bv_replay_term_nodes
+      val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       val check_type = SmtReplayArithmetic.new_type_check (fn () => ())
       fun children depth tm = if not (Term.is_abs tm) then
           SmtResource.term_children tm
@@ -36,7 +35,7 @@ struct
         else
           (case SmtReplayImport.bounded_raw_size_with_type_check
               check_type maximum tm of
-             NONE => binder_too_large ()
+             NONE => binder_too_large maximum
            | SOME _ =>
                [#2 (SmtReplayImport.dest_abs_preserving_names tm)])
       fun inspect tm =
@@ -69,10 +68,11 @@ struct
       (* Recognition is not authority to open an unbounded native binder.
          Use the existing public resource metric and primitive-Type gate. *)
       val check_type = SmtReplayArithmetic.new_type_check (fn () => ())
+      val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       val _ = case SmtReplayImport.bounded_raw_size_with_type_check
-          check_type SmtResource.max_bv_replay_term_nodes tm of
+          check_type maximum tm of
           SOME _ => ()
-        | NONE => binder_too_large ()
+        | NONE => binder_too_large maximum
       val (x, body) = SmtReplayImport.dest_abs_preserving_names tm
       val (head, args) = boolSyntax.strip_comb body
       fun selected_at_x array =
@@ -141,24 +141,40 @@ struct
      boolTheory.IN_DEF,
      boolTheory.FUN_EQ_THM]
 
-  val count_echo_rewrites = Susp.delay (fn () =>
+  val one_le_count = Susp.delay (fn () =>
     let
       val n = Term.mk_var ("n", numSyntax.num)
       val one = numSyntax.mk_numeral Arbnum.one
-      val positive = Tactical.TAC_PROOF
-        (([], boolSyntax.mk_eq (numSyntax.mk_leq (one, n),
-            numSyntax.mk_less (numSyntax.zero_tm, n))),
-         Rewrite.REWRITE_TAC [arithmeticTheory.LESS_EQ, arithmeticTheory.ONE])
+    in Tactical.TAC_PROOF
+      (([], boolSyntax.mk_eq (numSyntax.mk_leq (one, n),
+          numSyntax.mk_less (numSyntax.zero_tm, n))),
+       Rewrite.REWRITE_TAC [arithmeticTheory.LESS_EQ, arithmeticTheory.ONE])
+    end)
+
+  val count_array_operators =
+    [bagTheory.BAG_IN, bagTheory.BAG_INN, bagTheory.BAG_UNION,
+     bagTheory.BAG_DIFF, bagTheory.BAG_MERGE, bagTheory.BAG_INTER,
+     bagTheory.EMPTY_BAG]
+
+  fun count_array_rewrites () =
+    count_array_operators @
+    [arithmeticTheory.GREATER_EQ, Susp.force one_le_count,
+     Conv.GSYM integerTheory.INT_OF_NUM_LT,
+     Conv.GSYM integerTheory.INT_OF_NUM_ADD,
+     int_arithTheory.INT_NUM_COND, integerTheory.INT_ADD_LID,
+     integerTheory.INT_ADD_RID]
+
+  val count_echo_rewrites = Susp.delay (fn () =>
+    let
       val zero_eq_num = Drule.GEN_ALL (Conv.CONV_RULE
         (Conv.BINOP_CONV Conv.SYM_CONV) (Drule.SPEC_ALL integerTheory.NUM_EQ0))
     in
-      [bagTheory.BAG_IN, bagTheory.BAG_INN, bagTheory.BAG_INSERT,
-       bagTheory.BAG_UNION, bagTheory.BAG_DIFF, bagTheory.BAG_MERGE,
-       bagTheory.BAG_INTER, bagTheory.EMPTY_BAG, bagTheory.SUB_BAG_LEQ,
+      count_array_operators @ [bagTheory.BAG_INSERT, bagTheory.SUB_BAG_LEQ,
        combinTheory.APPLY_UPDATE_THM, boolTheory.FUN_EQ_THM, boolTheory.LET_THM,
        boolTheory.COND_RAND, boolTheory.COND_RATOR, boolTheory.EQ_SYM_EQ,
        pred_setTheory.SPECIFICATION, pred_setTheory.SUBSET_applied,
-       arithmeticTheory.GREATER_EQ, arithmeticTheory.NOT_LESS_EQUAL, positive,
+       arithmeticTheory.GREATER_EQ, arithmeticTheory.NOT_LESS_EQUAL,
+       Susp.force one_le_count,
        Thm.SYM (Drule.SPEC_ALL arithmeticTheory.NOT_ZERO_LT_ZERO),
        integerTheory.INT_OF_NUM_EQ, integerTheory.INT_OF_NUM_LE,
        integerTheory.INT_OF_NUM_LT, integerTheory.INT_OF_NUM_ADD,
@@ -175,7 +191,7 @@ struct
   fun count_echo_conv tm =
     let
       val check_type = SmtReplayArithmetic.new_type_check (fn () => ())
-      val limit = SmtResource.max_bv_replay_term_nodes
+      val limit = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       val _ =
         case SmtReplayImport.bounded_raw_size_with_type_check
                check_type limit tm of
@@ -1422,11 +1438,10 @@ struct
       case SmtResource.try_resource_step_time "Bag" label
         (fn goal =>
            (prepare goal;
-            if SmtResource.term_nodes_up_to limit goal > limit then
-              (SmtResource.raise_limit label
-                 ("more than " ^ Int.toString limit ^ " nodes")
-               handle e as Feedback.HOL_ERR _ => raise OwnLimit e)
-            else prove goal)) t of
+            (SmtResource.check_nodes label SmtResource.term_nodes_up_to
+               limit goal
+             handle e as Feedback.HOL_ERR _ => raise OwnLimit e);
+            prove goal)) t of
         SOME theorem => theorem
       | NONE =>
           (SmtResource.raise_step_time_limit "Bag" label

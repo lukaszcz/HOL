@@ -1303,9 +1303,7 @@ local
           ("Z3 proof rule registry has no parser wrapper for replay handler '" ^
            handler ^ "'")
 
-  fun extend_proof proof (id, proofterm) =
-    update_proof_steps proof
-      (Redblackmap.insert (proof_steps proof, id, proofterm))
+  val extend_proof = append_proof_step
 
   (* Z3's proof dialect permits verbatim lambda terms in let bindings.  Keep
      the ordinary SMT-LIB term parser conservative, but enable genuine binder

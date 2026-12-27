@@ -379,11 +379,11 @@ struct
     fun budgeted t =
       case SmtResource.try_resource_step_time "Array" label
         (fn goal =>
-           (if SmtResource.term_nodes_up_to limit goal > limit then
-              (SmtResource.budget_breached ();
-               SmtResource.raise_limit label
-                 ("more than " ^ Int.toString limit ^ " nodes"))
-            else array_prove_unbounded goal)) t of
+           ((SmtResource.check_nodes label SmtResource.term_nodes_up_to
+               limit goal
+             handle e as Feedback.HOL_ERR _ =>
+               (SmtResource.budget_breached (); raise e));
+            array_prove_unbounded goal)) t of
         SOME theorem => theorem
       | NONE =>
           (SmtResource.budget_breached ();

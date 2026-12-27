@@ -13,10 +13,11 @@ sig
      and last by bounded searches for strings, by the combination of
      theories, its case splits, and first-order search.  A step that says
      that one string occurs in another tries the string lemmas first.  A
-     HOL_ERR means that every method declined.  The first-order search runs
-     without a bound of its own once every other method has declined, up to
-     the caller's time limit, unless the caller runs this under
-     [SmtResource.scoped_rung] with [Budgeted]. *)
+     HOL_ERR means that every method declined. Within a replay round, the
+     final first-order search uses the round's scaled time limit. Replay
+     can repeat the step with a larger allowance. Outside a replay round,
+     this search uses the caller's time limit, with a local bound when
+     called under [SmtResource.scoped_rung] with [Budgeted]. *)
   val prove : Thm.thm list -> Term.term -> Thm.thm
 
   (* some subterm has type num, int or real, the numbers inside word

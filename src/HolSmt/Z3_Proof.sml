@@ -321,39 +321,6 @@ struct
      Additionally, Z3 also defines variables in proofs, which we keep
      keep track of in a set, so we can properly replay the proof. *)
 
-  type proof_steps = (int, proofterm) Redblackmap.dict
-
-  type proof = {
-    steps : proof_steps,
-    vars : Term.term HOLset.set,
-    z3_version : string
-  }
-
-  fun mk_proof (steps, vars, z3_version) : proof = {
-    steps = steps,
-    vars = vars,
-    z3_version = z3_version
-  }
-
-  fun empty_proof z3_version = mk_proof
-    (Redblackmap.mkDict Int.compare, Term.empty_tmset, z3_version)
-
-  fun proof_steps (proof : proof) = #steps proof
-  fun proof_vars (proof : proof) = #vars proof
-  fun proof_version (proof : proof) = #z3_version proof
-
-  fun update_proof_steps (proof : proof) steps = {
-    steps = steps,
-    vars = #vars proof,
-    z3_version = #z3_version proof
-  }
-
-  fun update_proof_vars (proof : proof) vars = {
-    steps = #steps proof,
-    vars = vars,
-    z3_version = #z3_version proof
-  }
-
   fun proofterm_premises (AND_ELIM (pt, _)) = [pt]
     | proofterm_premises (APPLY_DEF (pt, _)) = [pt]
     | proofterm_premises (IFF_FALSE (pt, _)) = [pt]
@@ -380,5 +347,79 @@ struct
     | proofterm_premises (TRANS_STAR (pts, _)) = pts
     | proofterm_premises (UNIT_RESOLUTION (pts, _)) = pts
     | proofterm_premises _ = []
+
+  type proof_steps = (int, proofterm) Redblackmap.dict
+
+  type proof = {
+    steps : proof_steps,
+    vars : Term.term HOLset.set,
+    z3_version : string,
+    introductions : Term.term list Susp.susp
+  }
+
+  fun collect_introductions (INTRO_DEF target, found) = target :: found
+    | collect_introductions (node, found) =
+        List.foldl collect_introductions found (proofterm_premises node)
+
+  fun mk_proof (steps, vars, z3_version) : proof = {
+    steps = steps,
+    vars = vars,
+    z3_version = z3_version,
+    introductions = Susp.delay (fn () =>
+      Redblackmap.foldl (fn (_, node, found) =>
+        collect_introductions (node, found)) [] steps)
+  }
+
+  fun empty_proof z3_version = mk_proof
+    (Redblackmap.mkDict Int.compare, Term.empty_tmset, z3_version)
+
+  fun proof_steps (proof : proof) = #steps proof
+  fun proof_vars (proof : proof) = #vars proof
+  fun proof_version (proof : proof) = #z3_version proof
+  fun proof_introductions (proof : proof) =
+    List.rev (Susp.force (#introductions proof))
+
+  (* Replacing the step map can add or remove any source inference. *)
+  fun update_proof_steps (proof : proof) steps =
+    mk_proof (steps, #vars proof, #z3_version proof)
+
+  fun put_steps (proof : proof) steps introductions : proof = {
+    steps = steps,
+    vars = #vars proof,
+    z3_version = #z3_version proof,
+    introductions = introductions
+  }
+
+  (* Parsed IDs normally extend the map. Any replacement needs an index
+     derived from the new map, even if a different spelling reused an ID. *)
+  fun append_proof_step (proof : proof) (id, node) =
+    let
+      val old_steps = #steps proof
+      val steps = Redblackmap.insert (old_steps, id, node)
+    in
+      if Redblackmap.numItems steps = Redblackmap.numItems old_steps then
+        update_proof_steps proof steps
+      else
+        let
+          val old = #introductions proof
+          val introductions = case collect_introductions (node, []) of
+              [] => old
+            | fresh => Susp.delay (fn () => fresh @ Susp.force old)
+        in put_steps proof steps introductions end
+    end
+
+  (* Replay replaces nodes by checked theorems while retaining source
+     metadata for the lifetime of the replay. *)
+  fun cache_proof_theorem (proof : proof) (id, theorem) =
+    put_steps proof (Redblackmap.insert (#steps proof, id, THEOREM theorem))
+      (#introductions proof)
+
+  fun update_proof_vars (proof : proof) vars = {
+    steps = #steps proof,
+    vars = vars,
+    z3_version = #z3_version proof,
+    introductions = #introductions proof
+  }
+
 
 end

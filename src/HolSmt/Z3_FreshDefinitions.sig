@@ -35,6 +35,8 @@ sig
     flexible : Term.term HOLset.set} -> Term.term * Term.term HOLset.set ->
     Term.term list
   val is_packed_sign_definition : Term.term -> bool
+  val named : proof_data -> Term.term list Termtab.table * Term.term list
+  val boolean_aliases : proof_data -> Term.term Termtab.table
   val numbered : Term.term -> bool
 
   type owner = {id : int, word : Term.term, width : IntInf.int}
