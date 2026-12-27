@@ -141,24 +141,39 @@ struct
      boolTheory.IN_DEF,
      boolTheory.FUN_EQ_THM]
 
-  val count_echo_rewrites = Susp.delay (fn () =>
+  val one_le_count = Susp.delay (fn () =>
     let
       val n = Term.mk_var ("n", numSyntax.num)
       val one = numSyntax.mk_numeral Arbnum.one
-      val positive = Tactical.TAC_PROOF
-        (([], boolSyntax.mk_eq (numSyntax.mk_leq (one, n),
-            numSyntax.mk_less (numSyntax.zero_tm, n))),
-         Rewrite.REWRITE_TAC [arithmeticTheory.LESS_EQ, arithmeticTheory.ONE])
+    in Tactical.TAC_PROOF
+      (([], boolSyntax.mk_eq (numSyntax.mk_leq (one, n),
+          numSyntax.mk_less (numSyntax.zero_tm, n))),
+       Rewrite.REWRITE_TAC [arithmeticTheory.LESS_EQ, arithmeticTheory.ONE])
+    end)
+
+  val count_array_operators =
+    [bagTheory.BAG_IN, bagTheory.BAG_INN, bagTheory.BAG_INSERT,
+     bagTheory.BAG_UNION, bagTheory.BAG_DIFF, bagTheory.BAG_MERGE,
+     bagTheory.BAG_INTER, bagTheory.EMPTY_BAG]
+
+  fun count_array_rewrites () = count_array_operators @
+    [arithmeticTheory.GREATER_EQ, Susp.force one_le_count,
+     Conv.GSYM integerTheory.INT_OF_NUM_LT,
+     Conv.GSYM integerTheory.INT_OF_NUM_ADD,
+     int_arithTheory.INT_NUM_COND, integerTheory.INT_ADD_LID,
+     integerTheory.INT_ADD_RID]
+
+  val count_echo_rewrites = Susp.delay (fn () =>
+    let
       val zero_eq_num = Drule.GEN_ALL (Conv.CONV_RULE
         (Conv.BINOP_CONV Conv.SYM_CONV) (Drule.SPEC_ALL integerTheory.NUM_EQ0))
     in
-      [bagTheory.BAG_IN, bagTheory.BAG_INN, bagTheory.BAG_INSERT,
-       bagTheory.BAG_UNION, bagTheory.BAG_DIFF, bagTheory.BAG_MERGE,
-       bagTheory.BAG_INTER, bagTheory.EMPTY_BAG, bagTheory.SUB_BAG_LEQ,
+      count_array_operators @ [bagTheory.SUB_BAG_LEQ,
        combinTheory.APPLY_UPDATE_THM, boolTheory.FUN_EQ_THM, boolTheory.LET_THM,
        boolTheory.COND_RAND, boolTheory.COND_RATOR, boolTheory.EQ_SYM_EQ,
        pred_setTheory.SPECIFICATION, pred_setTheory.SUBSET_applied,
-       arithmeticTheory.GREATER_EQ, arithmeticTheory.NOT_LESS_EQUAL, positive,
+       arithmeticTheory.GREATER_EQ, arithmeticTheory.NOT_LESS_EQUAL,
+       Susp.force one_le_count,
        Thm.SYM (Drule.SPEC_ALL arithmeticTheory.NOT_ZERO_LT_ZERO),
        integerTheory.INT_OF_NUM_EQ, integerTheory.INT_OF_NUM_LE,
        integerTheory.INT_OF_NUM_LT, integerTheory.INT_OF_NUM_ADD,

@@ -10747,11 +10747,24 @@ end
       SolverSpec.with_retries (List.map question algebras) first goal
     end
 
+  (* A native sequence cons is emitted as a unit followed by its tail. *)
+  val seq_cons_append_conv =
+    let
+      val element = Term.mk_var ("element", Type.alpha)
+      val tail = Term.mk_var ("tail", listSyntax.mk_list_type Type.alpha)
+      val singleton = listSyntax.mk_list ([element], Type.alpha)
+      val append = listSyntax.mk_append (singleton, tail)
+      val law = Conv.THENC
+        (Conv.REWR_CONV (Thm.CONJUNCT2 listTheory.APPEND),
+         Conv.RAND_CONV (Conv.REWR_CONV (Thm.CONJUNCT1 listTheory.APPEND)))
+        append
+    in Conv.REWR_CONV (Thm.SYM law) end
+
   datatype z3_roundtrip_expansion =
       Z3Inverse of Term.term
     | Z3Ceiling of Term.term
-    | Z3SymbolicCons of Term.term * Term.term
-    | Z3PartialRanked of Term.term * Term.term list * Type.hol_type list
+    | Z3SymbolicCons
+    | Z3PartialRanked of Type.hol_type list
 
   fun paired_let_pattern pending tm =
     pending > 0 andalso pairSyntax.is_uncurry tm andalso pairSyntax.is_pabs tm
@@ -10781,9 +10794,8 @@ end
             is_native_sequence_type (Term.type_of tm) then
       (* Z3 proofs write a sequence constructor spine as a concatenation.
          Datatype constructors need their original spine for selectors. *)
-      let val (element, tail) = listSyntax.dest_cons tm in
-        if listSyntax.is_nil tail then NONE
-        else SOME (Z3SymbolicCons (element, tail))
+      let val (_, tail) = listSyntax.dest_cons tm in
+        if listSyntax.is_nil tail then NONE else SOME Z3SymbolicCons
       end
     else
       let
@@ -10792,9 +10804,11 @@ end
         if not (Term.is_const head) then NONE
         else
           let
-            val {Thy, Name, ...} = Term.dest_thy_const head
+            (* Bare builtins may be operator arguments of an encoded
+               combinator. A partial application of a ranked builtin needs
+               a lambda at the remaining rank, not a select of a lambda. *)
             val has_direct_encoding =
-              Redblackset.member (builtin_const_names, (Thy, Name)) orelse
+              (List.null arguments andalso has_ranked_semantics head) orelse
               is_native_set_head head orelse is_native_bag_head head
             val rank = declared_const_arity head
             val missing = rank - List.length arguments
@@ -10802,7 +10816,7 @@ end
           in
             if has_direct_encoding orelse TypeBase.is_constructor head orelse
                missing <= 0 orelse List.length domains <> missing then NONE
-            else SOME (Z3PartialRanked (head, arguments, domains))
+            else SOME (Z3PartialRanked domains)
           end
       end
 
@@ -10862,17 +10876,8 @@ end
       in
         Thm.SPEC argument generic
       end
-    | Z3SymbolicCons (element, tail) =>
-      let
-        val singleton = listSyntax.mk_list
-          ([element], Term.type_of element)
-        val appended = listSyntax.mk_append (singleton, tail)
-        val reduction = simpLib.SIMP_PROVE (bossLib.srw_ss ())
-          [listTheory.APPEND] (boolSyntax.mk_eq (appended, tm))
-      in
-        Thm.SYM reduction
-      end
-    | Z3PartialRanked (_, _, domains) =>
+    | Z3SymbolicCons => seq_cons_append_conv tm
+    | Z3PartialRanked domains =>
         eta_expansion_theorem tm domains
 
   (* Explicit terminating postorder/revisit traversal.  Every admitted
