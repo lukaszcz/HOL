@@ -9541,16 +9541,40 @@ in
       val ground = ref Term.empty_tmset
       val has_bound_image = ref false
       val roundtrip_facts = ref empty_thmset
+      val choice_facts = ref ([] : Thm.thm list)
+      val bound_nodes = SmtReplayCanon.new_pointer_table ()
+      val next_bound_node = ref 0
+      fun bound_node tm = SmtPointerTable.memo bound_nodes tm (fn () =>
+        let val id = !next_bound_node in next_bound_node := id + 1; id end)
+      (* Distinct abstractions may give duplicate facts. Comparing their
+         bodies is unnecessary for deduplicating the common set spines. *)
+      val compare_choices = Susp.delay (fn () =>
+        SmtReplayTermBridge.new_term_order_with_binder_order
+          (fn (l, r) => Int.compare (bound_node l, bound_node r)) ())
+      fun choice_table () = Susp.delay (fn () => ref (Redblackset.empty
+        (Lib.pair_compare (Susp.force compare_choices,
+                           Portable.list_compare Term.compare))))
+      val choice_ranges = choice_table ()
+      val choice_values = choice_table ()
+      val nat_set = pred_setSyntax.mk_set_type numSyntax.num
+      val has_natural_singleton = Susp.delay (fn () =>
+        List.exists (Library.exists_shared_subterm (fn tm =>
+          pred_setSyntax.is_sing tm andalso
+          same_type (Term.type_of (Term.rand tm), nat_set)))
+          (#2 goal :: #1 goal))
       val lower = simpLib.SIMP_CONV pureSimps.pure_ss num_transfer_rewrites
       fun arithmetic tm =
         same_type (Term.type_of tm, numSyntax.num) andalso
         (numSyntax.is_numeral tm orelse
          not entangled andalso
          is_num_transfer_const (Lib.fst (boolSyntax.strip_comb tm)))
+      fun scoped_variables bound tm =
+        if HOLset.isEmpty bound then []
+        else List.filter (fn v => HOLset.member (bound, v))
+          (HOLset.listItems (SmtReplayImport.free_variables_dag tm))
       fun remember_image bound tm =
         let val argument = intSyntax.dest_Num tm in
-          if List.exists (fn v => HOLset.member (bound, v))
-               (Term.free_vars argument)
+          if not (null (scoped_variables bound argument))
           then has_bound_image := true
           else ground := HOLset.add (!ground, argument)
         end
@@ -9591,8 +9615,7 @@ in
 
       fun remember_data_facts bound tm theorems =
         let
-          val variables = List.filter (fn v => HOLset.member (bound, v))
-            (Term.free_vars tm)
+          val variables = scoped_variables bound tm
           fun remember theorem =
             let val fact = List.foldr (fn (v, th) => Thm.GEN v th)
               (Thm.SPEC tm theorem) variables
@@ -9607,26 +9630,43 @@ in
             remember_data_facts bound tm [integerTheory.NUM_OF_INT]
         | _ => ()
 
-      (* The guarded singleton representation reads the integer image of
-         CHOICE. Its natural value can still occur in data positions. *)
-      fun choice_roundtrip bound tm head arguments =
-        case arguments of
-          [set] =>
-            if same_const head pred_setSyntax.sing_tm andalso
-               same_type (set_element_type set, numSyntax.num) then
-              remember_data_facts bound (pred_setSyntax.mk_choice set)
-                [integerTheory.NUM_OF_INT, integerTheory.INT_POS]
-            else if same_const head pred_setSyntax.choice_tm andalso
-                    same_type (Term.type_of tm, numSyntax.num) then
-              remember_data_facts bound tm
-                [integerTheory.NUM_OF_INT, integerTheory.INT_POS]
-            else ()
-        | _ => ()
+      (* Arithmetic reads need the range of CHOICE. Its natural value
+         also needs the roundtrip when used as data, such as a set index. *)
+      fun choice_roundtrip bound application =
+        let
+          val value = Term.rand application
+          val operator = Term.rator application
+        in
+          if pred_setSyntax.is_choice value andalso
+             same_type (Term.type_of value, numSyntax.num) then
+            let
+              val set = Term.rand value
+              val variables = scoped_variables bound set
+              val key = (set, variables)
+              fun remember table law =
+                let val seen = Susp.force table in
+                  if Redblackset.member (!seen, key) then ()
+                  else
+                    let val fact = List.foldr (fn (v, th) => Thm.GEN v th)
+                      (Thm.SPEC value law) variables
+                    in
+                      seen := Redblackset.add (!seen, key);
+                      choice_facts := fact :: !choice_facts
+                    end
+                end
+            in
+              remember choice_ranges integerTheory.INT_POS;
+              if same_const operator int_of_num_tm orelse
+                 same_const operator intSyntax.int_injection then ()
+              else remember choice_values integerTheory.NUM_OF_INT
+            end
+          else ()
+        end
 
       fun data_term bound tm =
         let
           val (head, arguments) = boolSyntax.strip_comb tm
-          val _ = choice_roundtrip bound tm head arguments
+          val _ = choice_roundtrip bound tm
           fun image_arguments () = List.foldl (fn (argument, theorem) =>
             Thm.MK_COMB (theorem, image bound argument))
             (Thm.REFL head) arguments
@@ -9639,6 +9679,15 @@ in
               then lower tm
               else image_arguments ()
             end
+          else if same_const head pred_setSyntax.in_tm andalso
+                  same_type (Term.type_of (Term.rand tm), nat_set)
+          then
+            if Susp.force has_natural_singleton
+            then Conv.LAND_CONV (image bound) tm else Thm.REFL tm
+          else if same_type (Term.type_of (Term.rator tm), nat_set)
+          then
+            if Susp.force has_natural_singleton
+            then Conv.RAND_CONV (image bound) tm else Thm.REFL tm
           else if pred_setSyntax.is_insert tm orelse
              same_const head stringSyntax.chr_tm orelse
              (Term.is_const head andalso TypeBase.is_constructor head andalso
@@ -9683,7 +9732,8 @@ in
             Thm.SPEC argument integerTheory.INT_OF_NUM)
             (HOLset.listItems (!ground))
           val facts =
-            HOLset.listItems (!roundtrip_facts) @
+            List.revAppend (!choice_facts,
+              HOLset.listItems (!roundtrip_facts)) @
             (if !has_bound_image then integerTheory.INT_OF_NUM :: facts
              else facts)
         in Tactical.MAP_EVERY Tactic.ASSUME_TAC facts goal end
@@ -10610,7 +10660,8 @@ end
       else NONE
 
     val sing = Conv.REWR_CONV HolSmtTheory.sing_choice
-    val sing_num = Conv.REWR_CONV HolSmtTheory.sing_choice_num
+    val sing_pointwise = Conv.REWR_CONV HolSmtTheory.sing_choice_pointwise
+    val sing_num = Conv.REWR_CONV HolSmtTheory.sing_choice_num_range
     val sing_literal = Conv.REWR_CONV
       (Drule.EQT_INTRO (Drule.SPEC_ALL pred_setTheory.SING))
     val choice = Conv.REWR_CONV pred_setTheory.CHOICE_SING
@@ -10626,6 +10677,7 @@ end
           ref (Redblackmap.mkDict (SmtReplayTermBridge.new_term_order ()))
         val nodes = ref (Redblackmap.mkDict
           (Lib.pair_compare (Int.compare, Int.compare)))
+        val seen = SmtReplayCanon.new_pointer_table ()
         val next = ref 0
         fun fresh tm =
           let val id = !next in next := id + 1; (id, tm) end
@@ -10636,8 +10688,8 @@ end
               let val entry = fresh (make ())
               in table := Redblackmap.insert (!table, key, entry); entry end
         fun equality tm NONE = Thm.REFL tm
-          | equality _ (SOME derive) = derive ()
-        fun visit tm =
+          | equality _ (SOME derive) = Susp.force derive
+        fun visit tm = SmtPointerTable.memo seen tm (fn () =>
           if Term.is_comb tm then
             let
               val (operator, argument) = Term.dest_comb tm
@@ -10653,17 +10705,18 @@ end
                 in Thm.TRANS (anchor_preprocessing tm theorem)
                      (Thm.REFL representative) end
             in (entry, if Portable.pointer_eq (tm, representative)
-                       then NONE else SOME transport) end
+                       then NONE else SOME (Susp.delay transport)) end
           else if Term.is_abs tm then (fresh tm, NONE)
           else
             let val entry as (_, representative) = intern atoms tm (fn () => tm)
             in (entry, if Portable.pointer_eq (tm, representative) then NONE
-                       else SOME (fn () => Thm.ALPHA tm representative)) end
+                       else SOME (Susp.delay
+                         (fn () => Thm.ALPHA tm representative))) end)
         val ((_, representative), derive) = visit body
         fun restore theorem =
           case derive of
             NONE => theorem
-          | SOME equality => Thm.TRANS (equality ()) theorem
+          | SOME equality => Thm.TRANS (Susp.force equality) theorem
       in (representative, restore) end
 
     fun reshare rewrite tm =
@@ -10689,24 +10742,48 @@ end
 
     fun set_rewriter pointwise =
       let
-        (* Revisit new queries introduced on an INSERT's tail and new
-           pointwise applications introduced by functional equality. *)
-        fun singleton tm =
-          let val set = Term.rand tm in
+        fun applied_literal set =
+          pred_setSyntax.is_empty set orelse pred_setSyntax.is_insert set
+
+        (* Normalize the newly exposed reads using a schematic INSERT
+           chain. The actual elements and tail enter after the local
+           conversion, so its binder never opens a shared set operand. *)
+        fun normalize_singleton visit unfold tm set =
+          let
+            fun abstract term =
+              let val variable = Term.genvar (Term.type_of term)
+              in (variable, [{redex = variable, residue = term}]) end
+            fun literal term =
+              if pred_setSyntax.is_insert term then
+                let
+                  val (element, tail) = pred_setSyntax.dest_insert term
+                  val (element, element_inst) = abstract element
+                  val (tail, tail_inst) = literal tail
+                in (pred_setSyntax.mk_insert (element, tail),
+                    element_inst @ tail_inst) end
+              else if pred_setSyntax.is_empty term then (term, [])
+              else abstract term
+            val (template, inst) = literal set
+            val theorem = unfold (Term.mk_comb (Term.rator tm, template))
+          in Thm.INST inst (continue_normalization visit theorem) end
+
+        fun singleton visit tm =
+          let
+            val set = Term.rand tm
+            fun pointwise_proof unfold =
+              if applied_literal set
+              then normalize_singleton visit unfold tm set else unfold tm
+          in
             if is_singleton set then sing_literal tm
             else if set_element_type set = numSyntax.num then
-              sing_num tm
-            else
-              let val theorem = sing tm in
-                if pointwise then Thm.TRANS theorem (fun_eq_preprocess_conv
-                  false (boolSyntax.rhs (Thm.concl theorem)))
-                else theorem
-              end
+              pointwise_proof sing_num
+            else if pointwise then pointwise_proof sing_pointwise
+            else sing tm
           end
         fun node visit tm =
           case application tm of
-            SOME Singleton => SOME (continue_normalization visit (singleton tm))
-          | SOME Choice => SOME (continue_normalization visit (choice tm))
+            SOME Singleton => SOME (singleton visit tm)
+          | SOME Choice => SOME (choice tm)
           | SOME Empty => SOME (empty tm)
           | SOME Insert => SOME (continue_normalization visit (insert tm))
           | NONE => NONE
@@ -10716,6 +10793,42 @@ end
           {whole = fn _ => fn _ => NONE, node = node}
       end
   in
+    fun CONTRACT_SINGLETON_ASSUMPTIONS_TAC (goal as (asms, _)) =
+      let
+        val nat_set = pred_setSyntax.mk_set_type numSyntax.num
+        val contract = Conv.ORELSEC (Conv.REWR_CONV singleton_equation,
+          Conv.REWR_CONV symmetric_singleton_equation)
+        fun literal tm =
+          is_singleton tm andalso
+        pred_setSyntax.is_choice (Term.rand (Term.rator tm))
+        fun candidate tm =
+          case binary_application tm of
+            SOME (head, left, right) =>
+              same_const head boolSyntax.equality andalso
+              same_type (Term.type_of left, nat_set) andalso
+              (literal left orelse literal right)
+          | _ => false
+        fun choice_set single = Term.rand (Term.rand (Term.rator single))
+        fun matched set single = literal single andalso
+          Portable.pointer_eq (set, choice_set single)
+        fun node _ tm =
+          if candidate tm then
+            let val (left, right) = boolSyntax.dest_eq tm in
+              if matched left right orelse matched right left then
+                Lib.total contract tm
+              else reshare (Lib.total contract) tm
+            end
+          else NONE
+        val rewrite = new_shared_preprocessor node
+        fun conv tm =
+          if Library.exists_shared_subterm candidate tm then
+            Option.getOpt (rewrite tm, Thm.REFL tm)
+          else Thm.REFL tm
+      in
+        if null asms then Tactical.ALL_TAC goal
+        else Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv) goal
+      end
+
     (* Delay set expansion until the other preprocessing has run. The
        conclusion follows the same functional equality convention as
        explicit singleton equations. Assumptions keep native set equality. *)
@@ -10771,6 +10884,7 @@ end
        HolSmtTheory.num_sub_assoc, HolSmtTheory.num_floor_zero,
        HolSmtTheory.num_ceiling_zero, arithmeticTheory.MAX_0,
        arithmeticTheory.MIN_0, boolTheory.REFL_CLAUSE]) THEN
+    CONTRACT_SINGLETON_ASSUMPTIONS_TAC THEN
     num_to_int THEN
     HOL_STRING_TO_SMT_TAC THEN
     (if simp_let then Library.LET_SIMP_TAC else ALL_TAC) THEN

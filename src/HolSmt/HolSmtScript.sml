@@ -3349,6 +3349,21 @@ Proof
   SIMP_TAC bool_ss [num_to_int_guarded]
 QED
 
+Theorem sing_choice_pointwise:
+  !s:'a set. SING s <=> !x. s x <=> (x = CHOICE s)
+Proof
+  PURE_REWRITE_TAC [sing_choice, pred_setTheory.EXTENSION,
+                    pred_setTheory.IN_SING, pred_setTheory.SPECIFICATION] >>
+  simp []
+QED
+
+Theorem sing_choice_num_range:
+  !s:num set. SING s <=> ((0:int) <= &(CHOICE s) /\
+    (!i:int. 0 <= i ==> (s (Num i) <=> (i = &(CHOICE s)))))
+Proof
+  simp [integerTheory.INT_POS, sing_choice_num]
+QED
+
   (* Bags are functions into num.  Relativizing that codomain by the same
      proved R1 pass used for a bare num gives the Int-array representation
      exactly its required pointwise non-negativity condition. *)

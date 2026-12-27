@@ -532,6 +532,10 @@ in
       [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
     (``SING (s:num set) ==> (x IN s <=> (x = CHOICE s))``,
       [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``SING (s:num set) ==> (3 IN s <=> (3 = CHOICE s))``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``SING (s:num set) ==> (x + 2 IN s <=> (x + 2 = CHOICE s))``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
     (``!s:int set. SING {CHOICE s} /\ (SING s ==> CHOICE s IN s)``,
       [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
     (``!s:num set. SING {CHOICE s} /\ (SING s ==> CHOICE s IN s)``,
@@ -3147,6 +3151,10 @@ val _ = bossLib.Hol_datatype
   `smt_outer_bool = SmtOuterBool of smt_wrapped_bool`
 
 val proved_goals = [
+  ([z3, cvc], ([``(s:num set) = {CHOICE s}``],
+    ``x IN (s:num set) <=> (x = CHOICE s)``)),
+  ([z3, cvc], ([``{CHOICE s} = (s:num set)``],
+    ``x + 2 IN (s:num set) <=> (x + 2 = CHOICE s)``)),
   ([z3, cvc], ([``SING (s:int set)``], ``(s:int set) = {CHOICE s}``)),
   (* A definition that mentions no num goes to Z3 as an assertion; held_f
      is uninterpreted, so the proof must cite it. *)
