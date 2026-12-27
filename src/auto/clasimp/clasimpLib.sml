@@ -4010,6 +4010,16 @@ fun is_procedure_fragment fragment =
     not has_extensions
   end
 
+(* A procedure sees only the rewrites installed after it. Comparing the
+   procedures alone misses a fact moved from one side of a procedure to
+   the other, even when the core has exactly the same rewrite sources.
+   Keep their history up to the last procedure. Later additions are
+   handled by the ordinary rewrite dependency check. *)
+fun procedure_history [] = []
+  | procedure_history (history as fragment :: older) =
+      if is_procedure_fragment fragment then history
+      else procedure_history older
+
 (* The fragments, oldest first, whose rewrites the procedure fragments
    [procedures] were last found not to read, under the declarations
    [declared].  Scopes of one simpset share most fragments. *)
@@ -4124,8 +4134,7 @@ fun strip_view_procedures ss : view_base =
     {core = core,
      derivation = derivation,
      ordered = Susp.delay (fn () => order_sees_order (Susp.force derivation)),
-     procedures =
-       Susp.delay (fn () => List.filter is_procedure_fragment fragments),
+     procedures = Susp.delay (fn () => procedure_history fragments),
      reads = reads}
   end
 
@@ -4145,8 +4154,7 @@ fun layered_view_base add ({core, derivation, reads, ...} : view_base)
     {core = core, derivation = derivation,
      ordered = Susp.delay (fn () => order_sees_order (Susp.force derivation)),
      procedures = Susp.delay (fn () =>
-       List.filter is_procedure_fragment
-         (simpLib.ssfrags_of (Susp.force derivation))),
+       procedure_history (simpLib.ssfrags_of (Susp.force derivation))),
      reads = reads}
   end
 

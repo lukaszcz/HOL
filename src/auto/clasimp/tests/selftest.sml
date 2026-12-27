@@ -10515,10 +10515,12 @@ fun order_reads_fixture () =
             (type_vars_in_term (concl relationTheory.RSUBSET_WeakOrder)))
           relationTheory.RSUBSET_WeakOrder
         val named = named_rewrite
-        fun ordered () =
-          named "order_axiom" axiom
-            (named "order_source" source
-              (simpLib.++ (boolSimps.bool_ss,orderLib.ORDER_ss)))
+        fun with_order ss = simpLib.++ (ss,orderLib.ORDER_ss)
+        fun start ss =
+          named "order_axiom" axiom (named "order_source" source ss)
+        fun ordered () = start (with_order boolSimps.bool_ss)
+        fun late () =
+          with_order (named "order_first" first (start boolSimps.bool_ss))
         fun also name theorem make () = named name theorem (make ())
         val ordered_ss = ordered ()
         val first_ss = named "order_first" first ordered_ss
@@ -10527,7 +10529,13 @@ fun order_reads_fixture () =
                         (also "order_first" first ordered)
       in
         follows_views ``order_p (order_o T)`` ``order_p order_k``
-          [(ordered_ss,ordered,false),
+          [(late (),late,false),
+           (named "order_equal" equal first_ss,
+            also "order_equal" equal (also "order_first" first ordered),
+            true),
+           (also "order_equal" equal late (),also "order_equal" equal late,
+            false),
+           (ordered_ss,ordered,false),
            (first_ss,also "order_first" first ordered,false),
            (named "order_equal" equal first_ss,
             also "order_equal" equal (also "order_first" first ordered),
