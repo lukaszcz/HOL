@@ -604,7 +604,9 @@ fun align_goal (asl, w) theorem =
   let
     val aligned = align_conclusion w theorem
     fun posed hypothesis = tmem hypothesis asl
-    val assumptions = map readings asl
+    (* Most steps use the assumptions as posed. Prepare other readings
+       only when a hypothesis actually needs a bridge. *)
+    val assumptions = Portable.HOLSusp.delay (fn () => map readings asl)
     fun restore (hypothesis, th) =
       let
         val restated = restating (readings hypothesis)
@@ -615,7 +617,7 @@ fun align_goal (asl, w) theorem =
                     Drule.PROVE_HYP (rule (ASSUME (#term assumption))) th
                 | NONE => bridge rest
       in
-        bridge assumptions
+        bridge (Portable.HOLSusp.force assumptions)
       end
   in
     List.foldl restore aligned (List.filter (not o posed) (hyp aligned))

@@ -2196,6 +2196,30 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
          states = states}
       end
 
+    (* Two positive assumptions cannot close a branch. A rule can add
+       many such literals at the front of the same list. Remember where
+       that prefix ended, so the next positive formula need only look at
+       the new literals. Like [contradictory], inspect the outer constructor
+       only: assignments and backtracking cannot change it. Measured runs
+       still poll and count every attempt. *)
+    val last_prefix = ref ([], [])
+    fun closingAgainst formula lits =
+      let
+        fun positive f =
+          let val term = trackedTerm f
+          in not (isGoal term orelse isNot term) end
+        val (last, after) = !last_prefix
+        fun skip [] = []
+          | skip (items as lit :: rest) =
+              if Portable.pointer_eq (items, last) then after
+              else if positive lit then skip rest else items
+      in
+        if measured orelse not (positive formula) then lits
+        else
+          let val remaining = skip lits
+          in last_prefix := (lits, remaining); remaining end
+      end
+
     fun prv input =
       if not resumable then advance 0 (!attempted) (!followed) input
       else Next (fn () =>
@@ -2628,7 +2652,9 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                 if lim < 0 then (cut := true; backtrack choices)
                 else
                   preserve entry_mark
-                    (fn DEST_EQ => SOME (fn () => closeLits lits)
+                    (fn DEST_EQ =>
+                          SOME (fn () =>
+                            closeLits (closingAgainst formula lits))
                       | _ => NONE)
                     (fn () =>
                       let
