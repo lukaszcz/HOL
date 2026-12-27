@@ -802,12 +802,23 @@ struct
                    Lib.can Type.dom_rng (Term.type_of term)
           in guard (SmtReplayImport.count_body binder) end)
 
+      fun reduce_arguments reduce head arguments =
+        let val equations = List.map reduce arguments in
+          if List.exists Option.isSome equations then
+            SOME (rebuild head (ListPair.mapEq
+              (fn (argument, eq) => Option.getOpt (eq, Thm.REFL argument))
+              (arguments, equations)))
+          else NONE
+        end
+
+      val arguments_evaluated = SmtReplayCanon.new_pointer_table ()
       (* Expose the full constructor spine to stock CBV. Unfolding a shared
          residual or calling a floating-point primitive on one is left to
          the shared visitor. *)
       val stock_trials = SmtReplayCanon.new_pointer_table ()
       fun stock_argument visit term =
-        SmtPointerTable.memo stock_trials term (fn () =>
+        if active term then (NONE, false)
+        else SmtPointerTable.memo stock_trials term (fn () =>
           let
             val seen = SmtReplayCanon.new_pointer_table ()
             val shared = SmtReplayCanon.new_pointer_table ()
@@ -848,32 +859,46 @@ struct
                   else Term.mk_comb (left, right)
                 end
             val input = sketch term
+            val bindings = !substitutions
+            fun retains_parameter result =
+              if null bindings then false
+              else
+                let val free = SmtReplayImport.free_variables_dag result in
+                  List.exists (fn {redex, ...} => HOLset.member (free, redex))
+                    bindings
+                end
+            fun continue residual =
+              case ground_argument visit residual of
+                SOME theorem => SOME theorem
+              | NONE =>
+                  case visit residual of
+                    NONE => NONE
+                  | SOME theorem =>
+                      let val result = SmtReplayCanon.right_side theorem in
+                        if value result then SOME theorem
+                        else if Library.same_term residual result then NONE
+                        else Option.map (Thm.TRANS theorem)
+                          (ground_argument visit result)
+                      end
             fun finish theorem =
               let val result = SmtReplayCanon.right_side theorem in
-                if value result then SOME (Thm.INST (!substitutions) theorem)
-                else if SmtResource.exists_dag
-                    (applies_parameter (!substitutions)) result then
+                if value result then SOME (Thm.INST bindings theorem)
+                else if retains_parameter result then
+                  (* A selection can leave a masked value in a smaller
+                     demand. Re-sketch that result before falling back to
+                     the shared visitor. *)
                   Option.join (Option.map
                     (Option.filter (value o SmtReplayCanon.right_side))
-                    (restore visit term (!substitutions) theorem))
+                    (restore continue term bindings theorem))
                 else NONE
               end
           in (Option.join (Option.map finish (evaluate compute input)),
               not (null (!substitutions)))
           end)
 
-      fun reduce_arguments reduce head arguments =
-        let val equations = List.map reduce arguments in
-          if List.exists Option.isSome equations then
-            SOME (rebuild head (ListPair.mapEq
-              (fn (argument, eq) => Option.getOpt (eq, Thm.REFL argument))
-              (arguments, equations)))
-          else NONE
-        end
-
-      val arguments_evaluated = SmtReplayCanon.new_pointer_table ()
-      fun ground_argument visit term =
-        SmtPointerTable.memo arguments_evaluated term (fn () =>
+      and ground_argument visit term =
+        if active term then NONE
+        else SmtPointerTable.memo arguments_evaluated term (fn () =>
           if value term orelse open_real term then NONE
           else
             case stock_argument visit term of
