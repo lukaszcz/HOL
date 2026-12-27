@@ -277,6 +277,10 @@ val z3_checked_division = z3_checked_with_preparation (Z3.is_v4_configured ())
   (STRIP_TAC THEN ASM_SIMP_TAC (bool_ss ++ intSimps.INT_ARITH_ss)
     [integerTheory.INT_DIV_EDIV])
 
+val z3_checked_set_implication =
+  z3_checked_with_preparation (Z3.is_configured ())
+    (MATCH_MP_TAC boolTheory.EQ_IMPLIES THEN AP_THM_TAC THEN AP_TERM_TAC)
+
 (* Z3 4.12--4.15 report "proof is not available" on the proof-enabled
    command for the genuine satisfiable HO witness below.  Z3 4.11 returns
    SAT, so retain that boundary check without treating later versions'
@@ -2266,7 +2270,7 @@ in
     (``SOME (s UNION {}) = SOME (s:int set)``,
       [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
     (``s UNION {} IN P ==> (s:int set) IN P``,
-      [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
+      [thm_CVC, thm_Z3, z3_checked_set_implication, thm_CVCp]),
     (``COMPL (COMPL s) = (s:int set)``, [thm_CVC, thm_Z3, thm_Z3p, thm_CVCp]),
     (``(P:(int->bool)->bool) partitions s ==> ?R. P = partition R s``,
       [thm_Z3]),

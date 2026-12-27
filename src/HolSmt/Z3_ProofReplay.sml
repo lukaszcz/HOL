@@ -7263,7 +7263,60 @@ local
       | equations => state_define state equations
     end
 
-    fun z3_rewrite_in_step defer_recovery under_binder
+  fun prove_closed_step name target =
+    profile name (SmtStepProve.prove []) target
+
+  (* The caller shares this prover only within one replay of a rewrite.
+     Contextual calls have their own premises and never enter this table. *)
+  fun new_closed_step_prover () =
+    let
+      val order = SmtSkeletonProve.new_semantic_order ()
+      val attempts = ref (Redblackmap.mkDict (Lib.pair_compare
+        (Lib.pair_compare (IntInf.compare, Int.compare), order)))
+      fun budget () =
+        case SmtResource.current_scope () of
+          NONE => 0
+        | SOME (SmtResource.Budgeted, _) => 1
+        | SOME (SmtResource.Unbudgeted, _) => 2
+      fun prove name target =
+        let
+          val key = ((SmtResource.step_factor (), budget ()), target)
+          fun attempt target =
+            Exn.Res (prove_closed_step name target)
+            handle failure as Feedback.HOL_ERR _ => Exn.Exn failure
+          fun run () =
+            let
+              val ((outcome, step_limit), local_limit) =
+                SmtResource.track_local_limits
+                  (SmtResource.track_step_breach attempt) target
+              val ordinary =
+                case outcome of
+                  Exn.Res theorem => null (Thm.hyp theorem)
+                | Exn.Exn (Feedback.HOL_ERR error) =>
+                    not (SmtResource.is_limit error)
+                | Exn.Exn _ => false
+              val _ =
+                if ordinary andalso not (step_limit orelse local_limit) then
+                  ignore (SmtResource.optional_step_metadata
+                    (fn () => attempts :=
+                      Redblackmap.insert (!attempts, key, outcome)) ())
+                else ()
+            in Exn.release outcome end
+        in
+          case SmtResource.optional_step_metadata
+            (fn () => Redblackmap.peek (!attempts, key)) () of
+            SOME (SOME (Exn.Res theorem)) =>
+              (case SmtResource.optional_step_metadata
+                  (SmtSkeletonProve.exact_conclusion target) theorem of
+                 SOME checked => checked
+               | NONE => prove_closed_step name target)
+          | SOME (SOME (Exn.Exn error)) => raise error
+          | SOME NONE => run ()
+          | NONE => prove_closed_step name target
+        end
+    in prove end
+
+    fun z3_rewrite_in_step prove_closed defer_recovery under_binder
         (refuted, remember_refutation) (state, t) =
   let
     val retry_required_rungs = not (isSome defer_recovery)
@@ -7271,8 +7324,9 @@ local
     (* A recursive obligation has its own conclusion and cannot use
        the entry rewrite's concrete refutation. *)
     fun recorded_child pending under_binder input =
-      z3_rewrite_in_step (SOME (fn resume => pending := SOME resume))
-        under_binder (Lib.K false, Lib.K ()) input
+      z3_rewrite_in_step prove_closed
+        (SOME (fn resume => pending := SOME resume)) under_binder
+        (Lib.K false, Lib.K ()) input
     fun required_child under_binder input =
       let val pending = ref NONE in
         recorded_child pending under_binder input
@@ -8409,8 +8463,8 @@ local
            val (state, proved) =
              (required_child under_binder (state, normalized)
               handle Feedback.HOL_ERR _ =>
-                (state, profile "rewrite(step:defined-names)"
-                  (SmtStepProve.prove []) normalized))
+                (state, prove_closed "rewrite(step:defined-names)"
+                  normalized))
              handle Feedback.HOL_ERR _ =>
                (state, orient_definition_residue orientation)
            val theorem = Thm.EQ_MP (Thm.SYM conversion) proved
@@ -8447,7 +8501,7 @@ local
      end) end))
   end
 
-  val z3_rewrite = z3_rewrite_in_step NONE false
+  fun z3_rewrite prove_closed = z3_rewrite_in_step prove_closed NONE false
 
   (* Operand orientation preserves the unfolded circuit. When equally
      sized circuits have different sharing, try orientation first so that
@@ -8508,7 +8562,7 @@ local
     handle PURE_BOOLEAN_DECLINE => NONE
          | Feedback.HOL_ERR _ => NONE
 
-  fun z3_rewrite_entry refutation (state, target) =
+  fun z3_rewrite_entry prove_closed refutation (state, target) =
   if SmtRegLanProve.is_equiv target then
     (state, SmtRegLanProve.rewrite target)
   else
@@ -8541,7 +8595,8 @@ local
       (Feedback.HOL_MESG "Z3 rewrite: canonicalized";
        TextIO.flushOut TextIO.stdOut) else ()
     val canonical = boolSyntax.rhs (Thm.concl orientation)
-    val (state, theorem) = z3_rewrite refutation (state, canonical)
+    val (state, theorem) =
+      z3_rewrite prove_closed refutation (state, canonical)
     val _ = if trace then
       (Feedback.HOL_MESG "Z3 rewrite: proved";
        TextIO.flushOut TextIO.stdOut) else ()
@@ -10350,19 +10405,9 @@ local
         ("HolSmtLib: " ^ name ^ " proved: " ^ Library.thm_to_string thm)
     else ()
 
-  (* The shared step prover is the last method of a rewrite or th-lemma
-     step.  If it declines too, the step fails with the diagnostic of the
-     rule's own handler. *)
-  fun with_step_prover name premises target state refuted replay =
-    replay ()
-    handle failure as Feedback.HOL_ERR _ =>
-      if refuted () then raise failure
-      else ((state, profile name (SmtStepProve.prove premises) target)
-        handle Feedback.HOL_ERR _ => raise failure)
-
   (* Some certificates use a goal fact without printing a proof premise
      for it. Substitution and the context proof retain their hypotheses. *)
-  fun prove_from_assertions (state : state) target =
+  fun prove_from_assertions prove_closed (state : state) target =
     let
       val assertions = HOLset.union (#asserted_hyps state,
                                     #allowed_asserted_hyps state)
@@ -10381,21 +10426,23 @@ local
         (indexed_assertion_conv Forward indices normalized)
       val residue = boolSyntax.rhs (Thm.concl substitution)
       fun substituted () = Thm.EQ_MP (Thm.SYM substitution)
-        (profile "step(assertion-substitution)"
-           (SmtStepProve.prove []) residue)
+        (prove_closed "step(assertion-substitution)" residue)
     in
       if SmtReplayCanon.equality_operands_alpha_equal
            (Thm.concl substitution) then contextual ()
       else SmtResource.or_else substituted contextual
     end
 
-  fun finish_with_assertions name state target =
+  fun finish_with_assertions prove_closed name state target =
     SmtResource.or_else
-      (fn () => profile name (SmtStepProve.prove []) target)
-      (fn () => prove_from_assertions state target)
+      (fn () => prove_closed name target)
+      (fn () => prove_from_assertions prove_closed state target)
 
   fun z3_rewrite_step (state, target) =
     let
+      val closed_step = Susp.delay new_closed_step_prover
+      fun prove_closed name target =
+        Susp.force closed_step name target
       val counterexample = Susp.delay (fn () =>
         SmtFpProve.refutes_word_rewrite
           (fn () => packed_facts state) target)
@@ -10412,25 +10459,31 @@ local
         else ()
       fun refuted () = !bv_refuted orelse Susp.force counterexample
     in
-      z3_rewrite_entry (refuted, remember_refutation) (state, target)
+      z3_rewrite_entry prove_closed (refuted, remember_refutation)
+        (state, target)
       handle failure as Feedback.HOL_ERR _ =>
         ((state,
-          if refuted () then prove_from_assertions state target
-          else finish_with_assertions "rewrite(step)" state target)
+          if refuted () then prove_from_assertions prove_closed state target
+          else finish_with_assertions prove_closed "rewrite(step)"
+                 state target)
          handle Feedback.HOL_ERR _ => raise failure)
     end
 
-  fun z3_th_lemma_step handler (state, premises, target) =
-    with_step_prover "th_lemma(step)" premises target state
-      (fn () => false)
-      (fn () => handler (state, premises, target))
+  (* Keep the rule's diagnostic if the shared step prover also declines. *)
+  fun z3_th_lemma_step handler (args as (state, premises, target)) =
+    handler args
+    handle failure as Feedback.HOL_ERR _ =>
+      ((state, profile "th_lemma(step)" (SmtStepProve.prove premises) target)
+       handle Feedback.HOL_ERR _ => raise failure)
 
   fun z3_array_th_lemma_step (args as (state, premises, _)) =
     z3_th_lemma_array args
     handle failure as Feedback.HOL_ERR _ =>
       (let
          val target = th_lemma_target args
-         val theorem = finish_with_assertions "th_lemma(step)" state target
+         val theorem =
+           finish_with_assertions prove_closed_step "th_lemma(step)"
+             state target
        in (state, Drule.LIST_MP premises theorem) end
        handle Feedback.HOL_ERR _ => raise failure)
 
