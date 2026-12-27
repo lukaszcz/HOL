@@ -365,6 +365,22 @@ struct
           forms))
       theories)
 
+  val xor_tm = Term.prim_mk_const {Thy = "HolSmt", Name = "xor"}
+
+  fun unfold_xor target =
+    let
+      fun node term =
+        if Term.is_comb term andalso Term.is_comb (Term.rator term)
+           andalso Term.same_const xor_tm (Term.rator (Term.rator term))
+        then SOME (Conv.REWR_CONV HolSmtTheory.xor_def term)
+        else NONE
+    in
+      case SmtReplayCanon.rewrite_shared {whole = fn _ => NONE, node = node}
+             target of
+        SOME theorem => theorem
+      | NONE => raise Conv.UNCHANGED
+    end
+
   (* After every method declined [target]: once more on its normal form,
      which has the closed subterms evaluated.  Then the final methods on the
      normal form: the string searches, the [deferred] theories, the
@@ -384,7 +400,9 @@ struct
           let
             val evaluation =
               Conv.QCONV (SmtStringProve.evaluate_closed_conv evaluate) target
-            val canon = Conv.QCONV SmtReplayCanon.cpc_canon_conv
+            val canon = Conv.QCONV
+              (Conv.THENC (Conv.TRY_CONV unfold_xor,
+                           SmtReplayCanon.cpc_canon_conv))
               (boolSyntax.rhs (Thm.concl evaluation))
           in (evaluation, Thm.TRANS evaluation canon) end) ()
       val normalised = boolSyntax.rhs (Thm.concl normalisation)
