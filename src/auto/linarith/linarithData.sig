@@ -228,10 +228,8 @@ sig
      and read from the table rather than counted at the delta sites,
      because a wholesale ancestry replacement applies no delta.
      Neither is offered for the [arith] table: a tactic reads it once
-     per call, and the reducer path, which does derive from it, keys on
-     the fact list itself rather than on a generation -- it memoizes
-     with memoUtil.keyed_memo, the cell memo and memo_with_splits are
-     built from. *)
+     per call, and the reducer path keys on the fact list it is given
+     and the registry generation using memoUtil.keyed_memo. *)
   val memo : (unit -> 'a) -> unit -> 'a
   val memo_with_splits : (thm list -> 'a) -> Context.t -> 'a
 

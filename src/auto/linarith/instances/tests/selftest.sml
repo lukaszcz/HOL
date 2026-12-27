@@ -1192,6 +1192,25 @@ val _ =
          ordinary_declines andalso result
        end)
 
+(* A solver can already have been used on numbers when a client
+   installs the integer order that one of its facts is about. *)
+val _ =
+  check
+    ("a solver uses its fixed facts at a newly registered order",
+     fn () =>
+       let
+         val square = Thm.SPEC ix integerTheory.INT_LE_SQUARE
+         val solver = linarithLib.linarith_solver_with_facts [square]
+         fun solves tm =
+           let val th = #solve solver
+                 {stack=[],context_thms=[],recurse=Conv.NO_CONV} tm
+           in null (Thm.hyp th) andalso Term.aconv (Thm.concl th) tm end
+         val _ = linarithData.register_instance renamed_instance
+         val warm = Portable.finally
+           (fn () => linarithData.register_instance int_instance)
+           solves (numSyntax.mk_leq (m,m))
+       in warm andalso solves (Thm.concl square) end)
+
 (* This carrier is a fresh datatype, not another spelling of int.  Its
    arithmetic laws are proved by reducing the wrapper to integer laws;
    the generic solver only sees the registered, wrapped theorems. *)

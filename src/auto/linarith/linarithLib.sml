@@ -1830,42 +1830,30 @@ fun envelope_of_facts facts =
      extend = extend}
   end
 
-(* The global [arith] set's envelope, keyed on the facts themselves,
-   compared by pointer: the set is a value behind an Sref, so an entry
-   stays the same object until something replaces it, and a set rebuilt
-   into equal but fresh theorems recomputes rather than answering out of
-   the old one.  That is a key the caller brings and no equality type, so
-   this is keyed_memo rather than one of the generation memos above.
+(* Both the solver's context filter and [linarith_vars] read the
+   registry. A declaration can turn a fact we left out into an arithmetic
+   literal even if every theorem in the list is still the same object. *)
+fun memo_facts compute =
+  let
+    fun same (generation : int, facts) (other, facts') =
+      generation = other andalso
+      Lib.list_eq (Lib.curry Portable.pointer_eq) facts facts'
+    val get = memoUtil.keyed_memo same (compute o #2)
+  in fn facts => get (linarithData.generation (), facts) end
 
-   Assuming the facts is also what tells the result cache that the set
-   has moved -- a fact of it is a hypothesis of the context, and context
-   is what RCACHE decides staleness by -- so the memo has to track the
-   set exactly, which is what a key that is the facts themselves does.
-   The memo holds one entry: it serves a fact list read from a table
-   (the global set, or a budgeted installation's context set), and
-   alternating sources recompute it.  A constructor's fixed fact list
-   keeps its own envelope (fixed_envelope). *)
-val arith_envelope = memoUtil.keyed_memo
-  (Lib.list_eq (Lib.curry Portable.pointer_eq)) envelope_of_facts
+(* One entry serves the global set or a budgeted installation's context
+   set. Assuming the selected facts also makes changes visible to RCACHE,
+   which checks the hypotheses in the resulting context. *)
+val arith_envelope = memo_facts envelope_of_facts
 
 (* An envelope source is read when a procedure needs its facts, not
    before.  The global one reads the table at each use, so a fact
    declared after a constructor ran is used. *)
 fun global_envelope () = arith_envelope (linarithData.arith_facts ())
 
-(* A fixed fact list's source: its envelope is built on first use, once
-   per constructed value. *)
+(* Only the registry can change which of a fixed list's facts we use. *)
 fun fixed_envelope facts =
-  let
-    val cell = ref NONE
-  in
-    fn () =>
-      case !cell of
-          SOME envelope => envelope
-        | NONE =>
-            let val envelope = envelope_of_facts facts
-            in cell := SOME envelope; envelope end
-  end
+  linarithData.memo (fn () => envelope_of_facts facts)
 
 (* Pass prove the function that appends the envelope's assumed facts
    to its context. Discharge those assumptions from the result with
@@ -2100,14 +2088,9 @@ fun LINARITH_ss_with facts =
    too, because shell_relevant reads the registry.  The fact list is
    returned as stored, so a hit hands the search the same list and its
    caches keyed on that list hit too. *)
-fun same_context_key (left_generation : int, left_thms)
-                     (right_generation, right_thms) =
-  left_generation = right_generation andalso
-  Lib.list_eq (Lib.curry Portable.pointer_eq) left_thms right_thms
-
-val solver_facts_for_key =
-  memoUtil.keyed_memo same_context_key
-    (fn (_, theorems) =>
+val solver_facts =
+  memo_facts
+    (fn theorems =>
       let
         val facts =
           List.filter context_fact
@@ -2115,9 +2098,6 @@ val solver_facts_for_key =
       in
         (facts, List.exists (shell_relevant o Thm.concl) facts)
       end)
-
-fun solver_facts theorems =
-  solver_facts_for_key (linarithData.generation (), theorems)
 
 (* Mirrors Isabelle's solver setup at lin_arith.ML:949.  Arithmetic side
    conditions share the reducer's cache. Only the provability of the
