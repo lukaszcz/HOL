@@ -10293,6 +10293,7 @@ local
     | proofterm_replay_handler (TRANS_STAR _) = "trans_star"
     | proofterm_replay_handler (TRUE_AXIOM _) = "true_axiom"
     | proofterm_replay_handler (UNIT_RESOLUTION _) = "unit_resolution"
+    | proofterm_replay_handler (UNKNOWN_RULE (name, _, _)) = name
     | proofterm_replay_handler (ID id) = "@" ^ Int.toString id
     | proofterm_replay_handler (THEOREM _) = "<replayed theorem>"
 
@@ -10314,6 +10315,7 @@ local
         th_lemma_rule_name metadata
     | proofterm_rule (TH_LEMMA_ADVANCED (metadata, _, _)) =
         th_lemma_rule_name metadata
+    | proofterm_rule (UNKNOWN_RULE (name, _, _)) = name
     | proofterm_rule pt =
         (case lookup_rule_by_handler (proofterm_replay_handler pt) of
           SOME rule => #name rule
@@ -10355,6 +10357,7 @@ local
     | proofterm_concl (TRANS_STAR (_, concl)) = SOME concl
     | proofterm_concl (TRUE_AXIOM concl) = SOME concl
     | proofterm_concl (UNIT_RESOLUTION (_, concl)) = SOME concl
+    | proofterm_concl (UNKNOWN_RULE (_, _, concl)) = SOME concl
     | proofterm_concl (ID _) = NONE
     | proofterm_concl (THEOREM thm) = SOME (Thm.concl thm)
 
@@ -10720,6 +10723,12 @@ local
     | thm_of_proofterm (state_proof, UNIT_RESOLUTION x) continuation =
         list_prems state_proof "unit_resolution" z3_unit_resolution x
           continuation []
+    | thm_of_proofterm (state_proof, UNKNOWN_RULE (name, pts, concl))
+        continuation =
+        list_prems state_proof name
+          (fn (state, thms, target) =>
+            (state, SmtStepProve.prove thms target))
+          (pts, concl) continuation []
     | thm_of_proofterm ((state, proof), ID id) continuation =
         (case Redblackmap.peek (proof_steps proof, id) of
           SOME (THEOREM thm) =>

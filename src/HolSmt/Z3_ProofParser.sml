@@ -282,6 +282,7 @@ local
      its own. *)
 
   val pt_ty = Type.mk_vartype "'pt"
+  val pt_list_ty = listSyntax.mk_list_type pt_ty
   val th_lemma_metadata_ty = listSyntax.mk_list_type stringSyntax.string_ty
 
   fun zero_prems name =
@@ -305,7 +306,7 @@ local
   fun list_prems name =
     SmtLib_Theories.K_zero_list (Lib.uncurry (Lib.curry Term.mk_comb o
       (Lib.curry Term.mk_comb (Term.mk_var (name, boolSyntax.list_mk_fun
-      ([listSyntax.mk_list_type pt_ty, Type.bool], pt_ty))))) o
+      ([pt_list_ty, Type.bool], pt_ty))))) o
       Lib.apfst (Lib.C (Lib.curry listSyntax.mk_list) pt_ty) o Lib.front_last)
 
   fun th_lemma_normalize_index_string s =
@@ -353,7 +354,7 @@ local
   let
     val (pts, concl) = Lib.front_last prems
     val t = Term.mk_var (name, boolSyntax.list_mk_fun
-      ([th_lemma_metadata_ty, listSyntax.mk_list_type pt_ty, Type.bool], pt_ty))
+      ([th_lemma_metadata_ty, pt_list_ty, Type.bool], pt_ty))
   in
     Term.list_mk_comb (t, [th_lemma_metadata_term metadata,
       listSyntax.mk_list (pts, pt_ty), concl])
@@ -1161,21 +1162,34 @@ local
         PROOF_BIND (_, body) => if accepts_bind then pt else body
       | _ => pt
   in
-    case lookup_rule name of
-      SOME rule =>
-        (checked (proofterm_maker (#replay_handler rule) args)
-          handle Feedback.HOL_ERR holerr =>
-            raise ERR "proofterm_of_term"
-              ("malformed Z3 proof rule '" ^ name ^ "' in local proof subterm <" ^
-               Library.term_to_string t ^ ">: " ^ Feedback.message_of holerr))
-    | NONE =>
-        if List.null args andalso String.isPrefix "@x" name then
-          ID (proofterm_id name)
-        else
-          raise ERR "proofterm_of_term"
-            (registry_lookup_failure name ^
-             " in local proof subterm <" ^ Library.term_to_string t ^ ">")
+    (case lookup_rule name of
+       SOME rule => checked (proofterm_maker (#replay_handler rule) args)
+     | NONE =>
+         if List.null args andalso String.isPrefix "@x" name then
+           ID (proofterm_id name)
+         else unknown_proofterm name args)
+    handle Feedback.HOL_ERR holerr =>
+      raise ERR "proofterm_of_term"
+        ("malformed Z3 proof rule '" ^ name ^ "' in local proof subterm <" ^
+         Library.term_to_string t ^ ">: " ^ Feedback.message_of holerr)
   end
+
+  and unknown_proofterm name args =
+    let
+      val (args, concl) = case args of
+        [] => raise ERR "unknown_proofterm" "missing Boolean conclusion"
+      | _ => Lib.front_last args
+      val _ = if Term.type_of concl = Type.bool then ()
+        else raise ERR "unknown_proofterm" "conclusion is not Boolean"
+      fun premises arg =
+        let val ty = Term.type_of arg in
+          if ty = pt_ty then [arg]
+          else if ty = pt_list_ty then Lib.fst (listSyntax.dest_list arg)
+          else []
+        end
+      val pts =
+        List.map (proofterm_of_term_for false) (List.concat (List.map premises args))
+    in UNKNOWN_RULE (name, pts, concl) end
 
   and one_prem_pt accepts_bind f =
     SmtLib_Theories.two_args
@@ -1437,13 +1451,42 @@ local
   fun z3_mk_let (bindings, body) =
     reduce_z3_lets (SmtLib_Parser.smtlib_mk_let (bindings, body))
 
-  val z3_proof_cfg : SmtLib_Parser.parser_cfg = {
+  fun unknown_proof_rule peek position name args =
+    let
+      fun proof_argument arg =
+        let val ty = Term.type_of arg in ty = pt_ty orelse ty = pt_list_ty end
+      fun has_premises head =
+        head = "th-lemma" orelse
+        (case lookup_rule head of
+           SOME {premise_shape = OnePremise, ...} => true
+         | SOME {premise_shape = TwoPremises, ...} => true
+         | SOME {premise_shape = ListPremises, ...} => true
+         | _ => false)
+      val proof_position = case position of
+        SmtLib_Parser.ProofRoot => true
+      | SmtLib_Parser.LetRhs key => String.isPrefix "@x" key
+      | SmtLib_Parser.Operand (head, depth) =>
+          head = "proof-bind" orelse
+          (has_premises head andalso peek depth <> ")")
+      | SmtLib_Parser.OrdinaryTerm => false
+    in
+      if not (String.isPrefix "@x" name) andalso
+         (proof_position orelse List.exists proof_argument args) then
+        let
+          val rule_ty = boolSyntax.list_mk_fun
+            (List.map Term.type_of args, pt_ty)
+        in SOME (Term.list_mk_comb (Term.mk_var (name, rule_ty), args)) end
+      else NONE
+    end
+
+  fun z3_proof_cfg peek : SmtLib_Parser.parser_cfg = {
     mk_let_bindings = SmtLib_Parser.smtlib_mk_let_bindings,
     mk_let = z3_mk_let,
     mk_bound_var = Term.mk_var,
     lookup_binder_list = fn _ => NONE,
     record_binder_block = fn _ => (),
     parse_term_head = fn _ => fn _ => fn _ => NONE,
+    unknown_term_head = unknown_proof_rule peek,
     symbol_key = SmtLib_Parser.proof_symbol_text,
     type_symbol_key = Lib.I,
     parse_choice = false,
@@ -1451,25 +1494,22 @@ local
     sort_operand = fn _ => NONE
   }
 
-  fun unknown_proof_rule token _ args =
+  fun parse_term position get_token dicts =
     let
-      val arg_types = List.map Term.type_of args
-      val rule_ty = boolSyntax.list_mk_fun (arg_types, pt_ty)
-    in
-      Term.list_mk_comb (Term.mk_var (token, rule_ty), args)
-    end
+      val pending = ref ([] : string list)
+      fun next () = case !pending of
+        token :: rest => (pending := rest; token)
+      | [] => get_token ()
+      fun peek depth =
+        let
+          val before_peek = List.tabulate (depth, fn _ => next ())
+          val token = next ()
+          val _ = pending := before_peek @ (token :: !pending)
+        in token end
+    in SmtLib_Parser.parse_term_at (z3_proof_cfg peek) position next dicts end
 
-  fun parse_proof_term_with_unknown_rule head get_token (tydict, tmdict) =
-    let
-      val tmdict = Library.extend_dict
-        ((head, unknown_proof_rule), tmdict)
-    in
-      SmtLib_Parser.parse_term_with_cfg z3_proof_cfg get_token
-        (tydict, tmdict)
-    end
-
-  fun parse_known_proof_term head get_token state =
-    (SmtLib_Parser.parse_term_with_cfg z3_proof_cfg get_token state)
+  fun parse_proof_term head get_token state =
+    parse_term SmtLib_Parser.ProofRoot get_token state
     handle Feedback.HOL_ERR holerr =>
       if Feedback.top_structure_of holerr = "SmtLib_Parser" andalso
          Feedback.top_function_of holerr =
@@ -1489,7 +1529,7 @@ local
       val _ = Library.expect_token "(" (get_token ())
       val _ = Library.expect_token "(" (get_token ())
       val name = get_token ()
-      val term = SmtLib_Parser.parse_term_with_cfg z3_proof_cfg
+      val term = parse_term (SmtLib_Parser.LetRhs name)
         get_token (tydict, tmdict)
       val _ = Library.expect_token ")" (get_token ())
       val _ = Library.expect_token ")" (get_token ())
@@ -1524,12 +1564,7 @@ local
       else
         let
           val get_token' = Library.undo_look_ahead ["(", head] get_token
-          val term =
-            if Option.isSome (lookup_rule head) then
-              parse_known_proof_term head get_token' (tydict, tmdict)
-            else
-              parse_proof_term_with_unknown_rule head get_token'
-                (tydict, tmdict)
+          val term = parse_proof_term head get_token' (tydict, tmdict)
         in
           extend_proof proof
             (0, proofterm_of_term term) before Lib.funpow rpars

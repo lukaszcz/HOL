@@ -148,6 +148,14 @@ struct
       datatype_decl_ast located list -> datatype_elaboration_result
   }
 
+  datatype term_position = OrdinaryTerm | ProofRoot | LetRhs of string
+                         | Operand of string * int
+
+  (* A transparent wrapper adds a closing parenthesis before the next
+     operand of the enclosing application. *)
+  fun under_wrapper (Operand (head, depth)) = Operand (head, depth + 1)
+    | under_wrapper position = position
+
   type parser_cfg = {
     mk_let_bindings: dicts * bindings -> Term.term dict,
     mk_let: bindings * Term.term -> Term.term,
@@ -156,6 +164,8 @@ struct
     record_binder_block: string * int * Term.term -> unit,
     (* A declining dialect parser must leave the token stream untouched. *)
     parse_term_head: string -> (unit -> string) -> Type.hol_type dict ->
+      Term.term option,
+    unknown_term_head: term_position -> string -> Term.term list ->
       Term.term option,
     symbol_key: string -> string,
     type_symbol_key: string -> string,
@@ -1684,6 +1694,16 @@ local
     t_with_term_args_raw_key dict marked_token key indices args
     handle SmtLib_Theories.ParseDecline exn => raise exn
 
+  fun term_at (cfg : parser_cfg) position dict token key indices args =
+    t_with_term_args_key dict token key indices args
+    handle error as Feedback.HOL_ERR holerr =>
+      if Feedback.top_structure_of holerr = "SmtLib_Parser" andalso
+         Feedback.top_function_of holerr = unknown_symbol_origin then
+        (case #unknown_term_head cfg position key args of
+           SOME result => result
+         | NONE => raise error)
+      else raise error
+
   (***************************************************************************)
   (* type-specific parsing functions                                         *)
   (***************************************************************************)
@@ -1825,8 +1845,7 @@ local
     intSyntax.term_of_int (Arbint.fromNat value)
   end
 
-  fun parse_indexed_term cfg get_token (tydict, tmdict)
-    : Term.term list -> Term.term =
+  fun parse_indexed_term cfg position get_token (tydict, tmdict) =
   let
     val head = get_token ()
 
@@ -1849,7 +1868,7 @@ local
         get_indices (parse_index () :: acc)
     end
   in
-    t_with_term_args tmdict head (get_indices [])
+    (head, term_at cfg position tmdict head head (get_indices []))
   end
 
   and parse_var_bindings cfg get_token (tydict, tmdict)
@@ -1871,7 +1890,7 @@ local
               "string literal used as a let binding name"
           val key = (#symbol_key cfg) marked_symbol
           val name = proof_symbol_text marked_symbol
-          val term = parse_term_with_cfg cfg get_token (tydict, tmdict)
+          val term = parse_term_at cfg (LetRhs key) get_token (tydict, tmdict)
           val _ = Library.expect_token ")" (get_token ())
         in
           aux ((key, name, term) :: acc)
@@ -1881,14 +1900,15 @@ local
     aux []
   end
 
-  and parse_let_term cfg get_token (tydict, tmdict) : Term.term =
+  and parse_let_term cfg position get_token (tydict, tmdict) : Term.term =
   let
     val bindings = parse_var_bindings cfg get_token (tydict, tmdict)
     val bindings = List.map
       (fn (key, name, term) =>
         (key, (#mk_bound_var cfg) (name, Term.type_of term), term)) bindings
     val tmdict = (#mk_let_bindings cfg) ((tydict, tmdict), bindings)
-    val body = parse_term_with_cfg cfg get_token (tydict, tmdict)
+    val body = parse_term_at cfg (under_wrapper position) get_token
+      (tydict, tmdict)
     val _ = Library.expect_token ")" (get_token ())
   in
     (#mk_let cfg) (bindings, body)
@@ -1923,7 +1943,7 @@ local
     aux []
   end
 
-  and parse_binder_term cfg get_token (tydict, tmdict) name mk_binder
+  and parse_binder_term cfg position get_token (tydict, tmdict) name mk_binder
       : Term.term =
   let
     (* CVC's CPC printer represents a binder list as ``(@list @t1 ...)``.
@@ -1978,7 +1998,8 @@ local
     val tmdict = if cpc_binders then tmdict else
       (#mk_let_bindings cfg) ((tydict, tmdict),
         List.map (fn (name, var) => (name, var, var)) vars)
-    val body = parse_term_with_cfg cfg get_token (tydict, tmdict)
+    val body = parse_term_at cfg (under_wrapper position) get_token
+      (tydict, tmdict)
     val _ = Library.expect_token ")" (get_token ())
     val term = mk_binder (List.map Lib.snd vars, body)
     val _ = (#record_binder_block cfg) (name, List.length vars, term)
@@ -2103,11 +2124,12 @@ local
     else
       (* Preserve proof-dialect qualified identifiers already supplied by
          the Z3 dictionary, notably [(as seq.empty (Seq A))]. *)
-      parse_compound_term cfg (Library.undo_look_ahead [name] get_token)
+      parse_compound_term cfg OrdinaryTerm
+        (Library.undo_look_ahead [name] get_token)
         (tydict, tmdict) "as"
   end
 
-  and parse_term_operands cfg get_token (tydict, tmdict) acc : Term.term list =
+  and parse_term_operands cfg position get_token (tydict, tmdict) acc =
   let
     val token = get_token ()
   in
@@ -2116,16 +2138,20 @@ local
     else
       let
         (* operands don't take arguments *)
-        val operand = parse_term_aux cfg get_token (tydict, tmdict) token []
+        val (_, parse_operand) =
+          parse_term_operator cfg position get_token (tydict, tmdict) token
+        val operand = parse_operand []
       in
-        parse_term_operands cfg get_token (tydict, tmdict) (operand :: acc)
+        parse_term_operands cfg position get_token (tydict, tmdict)
+          (operand :: acc)
       end
   end
 
-  and parse_compound_term cfg get_token (tydict, tmdict) (token : string)
-    : Term.term =
-   let
-    val headfn = parse_term_aux cfg get_token (tydict, tmdict) token
+  and parse_compound_term cfg position get_token (tydict, tmdict) token =
+  let
+    val (head, headfn) =
+      parse_term_operator cfg position get_token (tydict, tmdict) token
+    val operand_position = Operand (head, 0)
     fun operands_before_sort 0 acc =
           let val first = get_token () in
             if first = ")" then List.rev acc
@@ -2134,7 +2160,8 @@ local
                 val ty = parse_type_with_key (#type_symbol_key cfg)
                   (Library.undo_look_ahead [first] get_token) tydict
               in
-                parse_term_operands cfg get_token (tydict, tmdict)
+                parse_term_operands cfg operand_position get_token
+                  (tydict, tmdict)
                   (Term.mk_var ("@cpc.sort", ty) :: acc)
               end
           end
@@ -2147,18 +2174,17 @@ local
     val operands =
       case #sort_operand cfg token of
         SOME position => operands_before_sort position []
-      | NONE => parse_term_operands cfg get_token (tydict, tmdict) []
+      | NONE => parse_term_operands cfg operand_position get_token (tydict, tmdict) []
   in
     headfn operands
   end
 
-  and parse_indexed_or_compound_term cfg get_token (tydict, tmdict)
-    : Term.term list -> Term.term =
+  and parse_indexed_or_compound_term cfg position get_token (tydict, tmdict) =
   let
     val token = get_token ()
   in
     if token = "_" then
-      parse_indexed_term cfg get_token (tydict, tmdict)
+      parse_indexed_term cfg position get_token (tydict, tmdict)
     else if token = "as" then
       let
         val t = parse_ascribed_term cfg get_token (tydict, tmdict)
@@ -2190,23 +2216,26 @@ local
               Term.subst [{redex = variable, residue = argument}] body
           | NONE => Term.mk_comb (function, argument)
       in
-        fn [payload] =>
+        ("as", fn [payload] =>
              if is_const_array t then apply_const_array payload
              else apply_one (payload, t)
-          | args => List.foldl apply_one t args
+          | args => List.foldl apply_one t args)
       end
     else
       let
         val t = if token = "let" then
-            parse_let_term cfg get_token (tydict, tmdict)
+            parse_let_term cfg position get_token (tydict, tmdict)
           else if token = "forall" then
-            parse_binder_term cfg get_token (tydict, tmdict) "forall"
+            parse_binder_term cfg OrdinaryTerm get_token (tydict, tmdict)
+              "forall"
               boolSyntax.list_mk_forall
           else if token = "exists" then
-            parse_binder_term cfg get_token (tydict, tmdict) "exists"
+            parse_binder_term cfg OrdinaryTerm get_token (tydict, tmdict)
+              "exists"
               boolSyntax.list_mk_exists
           else if token = "choice" andalso #parse_choice cfg then
-            parse_binder_term cfg get_token (tydict, tmdict) "choice"
+            parse_binder_term cfg OrdinaryTerm get_token (tydict, tmdict)
+              "choice"
               (fn (vars, body) =>
                 List.foldr (fn (v, acc) => boolSyntax.mk_select (v, acc))
                   body vars)
@@ -2215,31 +2244,41 @@ local
              binder as a genuine HOL abstraction so bound variables cannot
              escape as free variables. *)
           else if token = "lambda" andalso #parse_lambda cfg then
-            parse_binder_term cfg get_token (tydict, tmdict) "lambda"
+            parse_binder_term cfg position get_token (tydict, tmdict) "lambda"
               (fn (vars, body) => Term.list_mk_abs (vars, body))
           else if token = "!" then
             parse_annotated_term cfg get_token (tydict, tmdict)
           else
             (case #parse_term_head cfg token get_token tydict of
                SOME tm => tm
-             | NONE => parse_compound_term cfg get_token (tydict, tmdict) token)
+             | NONE =>
+                 parse_compound_term cfg position get_token (tydict, tmdict)
+                   token)
       in
         (* compounds don't take arguments *)
-        fn [] => t
+        (token, fn [] => t
           | _ => raise ERR "parse_indexed_or_compound_term"
-            "compound: no arguments expected"
+            "compound: no arguments expected")
       end
   end
 
-  and parse_term_aux cfg get_token (tydict, tmdict) (token : string)
-    : Term.term list -> Term.term =
+  and parse_term_operator cfg position get_token (tydict, tmdict) token =
     if token = "(" then
-      parse_indexed_or_compound_term cfg get_token (tydict, tmdict)
+      parse_indexed_or_compound_term cfg position get_token (tydict, tmdict)
     else
-      t_with_term_args_key tmdict token ((#symbol_key cfg) token) []
+      let val key = #symbol_key cfg token
+      in (key, term_at cfg position tmdict token key []) end
 
-  and parse_term_with_cfg cfg get_token (tydict, tmdict) : Term.term =
-    parse_term_aux cfg get_token (tydict, tmdict) (get_token ()) []
+  and parse_term_aux cfg get_token dicts token =
+    #2 (parse_term_operator cfg OrdinaryTerm get_token dicts token)
+
+  and parse_term_at cfg position get_token dicts =
+    let val (_, parse) = parse_term_operator cfg position get_token dicts
+          (get_token ())
+    in parse [] end
+
+  and parse_term_with_cfg cfg get_token dicts =
+    parse_term_at cfg OrdinaryTerm get_token dicts
 
   (* the SMT-LIB version of `mk_let_bindings` binds each name to a HOL4 variable
      with the same name *)
@@ -2268,6 +2307,7 @@ local
     lookup_binder_list = fn _ => NONE,
     record_binder_block = fn _ => (),
     parse_term_head = fn _ => fn _ => fn _ => NONE,
+    unknown_term_head = fn _ => fn _ => fn _ => NONE,
     symbol_key = proof_symbol_text,
     type_symbol_key = Lib.I,
     parse_choice = false,
@@ -2301,6 +2341,7 @@ local
         lookup_binder_list = fn _ => NONE,
         record_binder_block = fn _ => (),
         parse_term_head = fn _ => fn _ => fn _ => NONE,
+        unknown_term_head = fn _ => fn _ => fn _ => NONE,
         symbol_key = proof_symbol_text,
         type_symbol_key = Lib.I,
         parse_choice = false,
@@ -2325,7 +2366,7 @@ local
   fun parse_term_list get_token (tydict, tmdict) : Term.term list =
   (
     Library.expect_token "(" (get_token ());
-    parse_term_operands smtlib_cfg get_token (tydict, tmdict) []
+    parse_term_operands smtlib_cfg OrdinaryTerm get_token (tydict, tmdict) []
   )
 
   (* returns an extended 'tmdict' *)
@@ -6915,6 +6956,7 @@ in
   val unknown_symbol_diagnostic = unknown_symbol_diagnostic
   val unknown_symbol_origin = unknown_symbol_origin
 
+  val parse_term_at = parse_term_at
   val parse_term_with_cfg = parse_term_with_cfg
   val parse_term = parse_term
   val parse_generated_lambda = parse_generated_lambda

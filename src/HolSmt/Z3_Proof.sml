@@ -95,6 +95,7 @@ struct
                      | TRANS_STAR of proofterm list * Term.term
                      | TRUE_AXIOM of Term.term
                      | UNIT_RESOLUTION of proofterm list * Term.term
+                     | UNKNOWN_RULE of string * proofterm list * Term.term
                      | ID of int
                      | THEOREM of Thm.thm
 
@@ -136,6 +137,7 @@ struct
     | TRANS_STAR _ => "trans*"
     | TRUE_AXIOM _ => "true-axiom"
     | UNIT_RESOLUTION _ => "unit-resolution"
+    | UNKNOWN_RULE (name, _, _) => name
     | ID _ => "id"
     | THEOREM _ => "theorem"
 
@@ -286,9 +288,6 @@ struct
     List.find (fn (rule : proof_rule) => #replay_handler rule = handler)
       proof_rule_registry
 
-  fun registry_lookup_failure name =
-    "Z3 proof rule registry lookup failed: unknown rule " ^ name
-
   (* The Z3 proof is a directed acyclic graph of inference steps.  A
      unique integer ID is assigned to each inference step.  Note that
      Z3 assigns no ID to the proof's root node, which derives the
@@ -322,6 +321,7 @@ struct
     | proofterm_premises (TRANS (pt1, pt2, _)) = [pt1, pt2]
     | proofterm_premises (TRANS_STAR (pts, _)) = pts
     | proofterm_premises (UNIT_RESOLUTION (pts, _)) = pts
+    | proofterm_premises (UNKNOWN_RULE (_, pts, _)) = pts
     | proofterm_premises _ = []
 
   type proof_steps = (int, proofterm) Redblackmap.dict

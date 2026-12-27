@@ -629,6 +629,7 @@ local
     record_binder_block = record_cpc_binder_block,
     parse_term_head = fn head => fn get_token => fn tydict =>
       if head = "@var" then SOME (parse_cpc_var get_token tydict) else NONE,
+    unknown_term_head = fn _ => fn _ => fn _ => NONE,
     symbol_key = quoted_symbol_key,
     type_symbol_key = quoted_symbol_key,
     parse_choice = false,
