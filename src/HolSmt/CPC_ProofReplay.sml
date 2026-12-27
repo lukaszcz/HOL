@@ -5109,6 +5109,57 @@ local
   val constructor_laws = ThreadCell.new (fn () =>
     NONE : (Term.term list * SmtSkeletonProve.sat_context) option)
 
+  (* Share the fixed word simplifier's checked equalities and unchanged
+     results across graph steps of this replay. A signature change drops
+     the old index before the next proof. *)
+  fun simplify_graph_node () =
+    simpLib.SIMP_CONV
+      (simpLib.++ (bossLib.srw_ss(), wordsLib.WORD_BIT_EQ_ss))
+      [wordsTheory.word_compare_def]
+
+  fun new_graph_node_normalizer () =
+    let
+      fun new_conversion () =
+        let
+          val signature_stamp = SmtSkeletonProve.cache_signature ()
+          val simplify = simplify_graph_node ()
+          val index = SmtResource.new_bounded_term_index_with_types
+            {admit_binder=fn _ => false, intern_type=NONE}
+            SmtResource.max_bv_replay_term_nodes
+          val cache = SmtResource.new_key_map Int.compare Word.fromInt
+          fun convert term =
+            case index term of
+              NONE => simplify term
+            | SOME identity =>
+                let
+                  val result =
+                    case #peek cache identity of
+                      SOME saved => saved
+                    | NONE =>
+                        let
+                          val result = SOME (simplify term)
+                            handle Conv.UNCHANGED => NONE
+                        in #insert cache (identity,result); result end
+                in
+                  case result of
+                    NONE => raise Conv.UNCHANGED
+                  | SOME theorem => SmtSkeletonProve.anchor_left term theorem
+                end
+        in (signature_stamp, convert) end
+      val current = ref (new_conversion ())
+    in fn () =>
+      let val (signature_stamp, convert) = !current in
+        if SmtSkeletonProve.cache_signature_matches signature_stamp
+        then convert
+        else
+          let val next as (_,convert) = new_conversion ()
+          in current := next; convert end
+      end
+    end
+
+  val graph_node_normalizer = ThreadCell.new
+    (fn () => NONE : (unit -> Conv.conv) Susp.susp option)
+
   datatype bv_poly_norm_rungs = Whole_ladder | Operand_schematic_rungs
 
   fun bv_poly_norm_rungs rungs target =
@@ -5193,6 +5244,12 @@ local
       fun xor_conversion term =
         if is_holsmt_xor term then Conv.REWR_CONV HolSmtTheory.xor_def term
         else raise Conv.UNCHANGED
+      fun word_gate_conversion term =
+        xor_conversion term
+        handle Conv.UNCHANGED =>
+          if wordsSyntax.is_word_compare term then
+            Conv.REWR_CONV wordsTheory.word_compare_def term
+          else raise Conv.UNCHANGED
       fun singleton_bit word =
         let
           val (bit, then_word, else_word) = boolSyntax.dest_cond word
@@ -5206,10 +5263,12 @@ local
         end
         handle Feedback.HOL_ERR _ => NONE
       fun graph_proof prove =
-        (decline_rejected_word_input ();
-         prove (simpLib.SIMP_CONV
-           (simpLib.++ (bossLib.srw_ss(), wordsLib.WORD_BIT_EQ_ss))
-           [wordsTheory.word_compare_def]) target)
+        let
+          val _ = decline_rejected_word_input ()
+          val conversion = case !(graph_node_normalizer ()) of
+              NONE => simplify_graph_node ()
+            | SOME normalize => Susp.force normalize ()
+        in prove conversion target end
       (* Count the same operand tree as [shared_below] while making the
          one-bit template. A replaced bit contributes its original tree. *)
       fun one_bit_abstraction stop bit_term =
@@ -5275,8 +5334,22 @@ local
               (profile "CPC(rung:word/poly_norm_one_bit_template)"
                 (prove_one_bit_template bit_term) template)
           fun graph () =
-            profile "CPC(rung:word/poly_norm_one_bit_graph)"
-              graph_proof SmtWordGraph.prove_with_node_conversion_outcome
+            let
+              fun full () =
+                graph_proof SmtWordGraph.prove_with_node_conversion_outcome
+              fun compact () =
+                (decline_rejected_word_input ();
+                 (SmtWordGraph.prove_with_node_conversion_outcome
+                   word_gate_conversion target
+                  handle failure as Feedback.HOL_ERR error =>
+                    if SmtResource.is_limit error andalso
+                       Feedback.top_function_of error = "word-graph-input"
+                    then raise failure else full ()
+                       | Conv.UNCHANGED => full ()
+                       | HolSatLib.SAT_cex _ => full ()
+                       | HolSatLib.SAT_satisfiable _ => full ()))
+              val prove = if Library.no_fastpath () then full else compact
+            in profile "CPC(rung:word/poly_norm_one_bit_graph)" prove () end
           fun graph_or fallback =
             graph ()
             handle Feedback.HOL_ERR _ => fallback ()
@@ -5410,11 +5483,6 @@ local
           (* The graph already knows the word operations. Expose the
              additional Boolean gates directly before trying the full
              word simplifier at every node of the schema. *)
-          fun expand term =
-            xor_conversion term
-            handle Conv.UNCHANGED =>
-              (Conv.REWR_CONV wordsTheory.word_compare_def term
-               handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED)
           fun simplify () =
             SmtWordGraph.prove_with_node_conversion
               (simpLib.SIMP_CONV
@@ -5425,7 +5493,8 @@ local
                  | HolSatLib.SAT_satisfiable _ =>
               raise ERR "bv_poly_norm" "word-constructor schema is not valid"
           fun prove_template () =
-            SmtWordGraph.prove_with_node_conversion expand template
+            SmtWordGraph.prove_with_node_conversion
+              word_gate_conversion template
             handle Feedback.HOL_ERR _ => simplify ()
                  | Conv.UNCHANGED => simplify ()
                  | HolSatLib.SAT_cex _ => simplify ()
@@ -20626,6 +20695,8 @@ local
   fun reset_replay_memos () =
     (resolution_literal_normalizations () := Redblackmap.mkDict Term.compare;
      reset_fp_memos ();
+     graph_node_normalizer () := (if Library.no_fastpath () then NONE
+       else SOME (Susp.delay new_graph_node_normalizer));
      constructor_laws () := (if Library.no_fastpath () then NONE else
        SOME (List.tabulate (max_constructor_inputs,
                             fn _ => Term.genvar Type.bool),
@@ -21657,6 +21728,7 @@ in
       val bridges = !(fp_atom_bridge_laws ())
       val checks = !(fp_source_checks ())
       val constructors = !(constructor_laws ())
+      val graph_nodes = !(graph_node_normalizer ())
       fun restore () =
         (resolution_literal_normalizations () := literals;
          fp_canonical_fact_laws () := facts;
@@ -21664,7 +21736,8 @@ in
          fp_boolean_atom_normalizations () := booleans;
          fp_source_checks () := checks;
          fp_atom_bridge_laws () := bridges;
-         constructor_laws () := constructors)
+         constructor_laws () := constructors;
+         graph_node_normalizer () := graph_nodes)
       (* Word schemas are shared within this replay only. *)
       fun run () = SmtWordGraph.with_shared_schemas
         (fn input => (reset_replay_memos (); action input)) input
