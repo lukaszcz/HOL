@@ -2908,6 +2908,7 @@ fun block action =
     if index mod shard_n = shard_k then run_test action else ()
   end
 
+
 (* Goals with assumptions: a checked tactic proves the goal's conclusion
    from some of its assumptions, with no oracle tags. *)
 val z3 = ("Z3_TAC", Z3.is_configured (), HolSmtLib.Z3_TAC)
@@ -2926,6 +2927,12 @@ fun prove_with prove (name, configured, tac) (goal as (asms, concl)) =
   end
 
 val proves = prove_with Tactical.TAC_PROOF
+
+val _ = block (fn () =>
+  List.app (fn goal => proves z3 ([], goal))
+    [``(x:int list) <<= y /\ y <<= z ==> x <<= z``,
+     ``IS_SUFFIX (x:int list) y /\ IS_SUFFIX y z ==> IS_SUFFIX x z``,
+     ``(x:int list) <<= y /\ y <<= x ==> x = y``])
 
 val _ = new_constant ("eq_num_f", ``:num -> num``)
 val _ = new_constant ("eq_num_g", ``:num -> num``)

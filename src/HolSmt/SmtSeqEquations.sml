@@ -29,6 +29,10 @@ struct
   val seq_eq_tm = const "smtstringz3" "seq_eq"
   val seq_unit_tm = const "smtstringz3" "seq_unit"
   val seq_nth_i_tm = const "smtstringz3" "seq_nth_i"
+  val prefix_tm = const "list" "isPREFIX"
+  val suffix_tm = const "rich_list" "IS_SUFFIX"
+  val smtstr_prefix_tm = const "smtstring" "smtstr_prefixof"
+  val smtstr_suffix_tm = const "smtstring" "smtstr_suffixof"
   val ord_tm = const "string" "ORD"
 
   val smtstr_ty = #1 (Type.dom_rng (Term.type_of smtstr_rep_tm))
@@ -137,6 +141,14 @@ struct
   fun same_component (Element a, Element b) = Term.aconv a b
     | same_component (Segment a, Segment b) = Term.aconv a b
     | same_component _ = false
+
+  fun common_components equal left right =
+    let
+      fun collect (xs as x :: xt) (ys as y :: yt) prefix =
+            if equal (x, y) then collect xt yt (x :: prefix)
+            else (List.rev prefix, xs, ys)
+        | collect xs ys prefix = (List.rev prefix, xs, ys)
+    in collect left right [] end
 
   fun list_of element_ty components =
     List.foldr
@@ -546,13 +558,10 @@ struct
       val right = flatten opaque rhs
       val equality = Term.rator (Term.rator (boolSyntax.mk_eq (lhs, rhs)))
       val flat = Thm.MK_COMB (Thm.AP_TERM equality left, right)
-      fun common (x :: xs) (y :: ys) acc =
-            if same_component (x, y) then common xs ys (x :: acc)
-            else (List.rev acc, x :: xs, y :: ys)
-        | common xs ys acc = (List.rev acc, xs, ys)
+      val common = common_components same_component
       val (front, m, n) =
-        common (components (rhs_of left)) (components (rhs_of right)) []
-      val (back, m', n') = common (List.rev m) (List.rev n) []
+        common (components (rhs_of left)) (components (rhs_of right))
+      val (back, m', n') = common (List.rev m) (List.rev n)
       val (m, n, back) = (List.rev m', List.rev n', List.rev back)
       val cancelled =
         if null front andalso null back then flat
@@ -839,6 +848,119 @@ struct
   (* |- t = t', where strings are read as lists of code points, lengths of
      lists are sums, and solved terms are replaced.  Each shared subterm is
      rewritten once. *)
+  datatype end_relation = Prefix | Suffix
+
+  fun end_relation t =
+    case args_of prefix_tm 2 t of
+      SOME [short, long] => SOME (Prefix, short, long)
+    | _ =>
+      case args_of suffix_tm 2 t of
+        SOME [long, short] => SOME (Suffix, short, long)
+      | _ => NONE
+
+  fun end_existence Prefix = rich_listTheory.IS_PREFIX_APPEND
+    | end_existence Suffix = rich_listTheory.IS_SUFFIX_APPEND
+
+  fun relation_congruence r (left, right) =
+    Thm.MK_COMB (Thm.AP_TERM r left, right)
+
+  (* Cancel identical components at the selected end. A remaining component
+     with an unknown length stays symbolic. *)
+  fun normal_end (direction, short, long) =
+    let
+      val ty = listSyntax.dest_list_type (Term.type_of short)
+      val nil_tm = listSyntax.mk_nil ty
+      val op_tm = case direction of Prefix => prefix_tm | Suffix => suffix_tm
+      val r = Term.inst [Type.alpha |-> ty] op_tm
+      fun orient_pair (short, long) =
+        case direction of Prefix => (short, long) | Suffix => (long, short)
+      fun rel pair =
+        let val (a, b) = orient_pair pair in Term.list_mk_comb (r, [a, b]) end
+      fun lift pair = relation_congruence r (orient_pair pair)
+      val opaque = opaque_for [short, long]
+      val flat_s = flatten opaque short
+      val flat_l = flatten opaque long
+      val flat = lift (flat_s, flat_l)
+      fun orient pieces =
+        case direction of Prefix => pieces | Suffix => List.rev pieces
+      val order = Susp.delay SmtReplayTermBridge.new_term_order
+      fun same (Element a, Element b) = Susp.force order (a, b) = EQUAL
+        | same (Segment a, Segment b) = Susp.force order (a, b) = EQUAL
+        | same _ = false
+      val (front, xs, ys) = common_components same
+        (orient (components (rhs_of flat_s)))
+        (orient (components (rhs_of flat_l)))
+      val (p, x, y) = (list_of ty (orient front),
+                       list_of ty (orient xs), list_of ty (orient ys))
+      fun join tail =
+        case direction of Prefix => listSyntax.mk_append (p, tail)
+        | Suffix => listSyntax.mk_append (tail, p)
+      val cancelled =
+        if null front then flat
+        else
+          let
+            val joined = lift
+              (Thm.SYM (flatten opaque (join x)),
+               Thm.SYM (flatten opaque (join y)))
+            val law =
+              case direction of Prefix => rich_listTheory.IS_PREFIX_APPENDS
+              | Suffix => HolSmtTheory.smt_list_suffix_appends
+          in Thm.TRANS flat (Thm.TRANS joined (at ty [p, x, y] law)) end
+      fun decide () =
+        if null xs then
+          let
+            val th = case direction of
+              Prefix => at ty [y]
+                (Drule.GEN_ALL (Thm.CONJUNCT1 listTheory.isPREFIX_THM))
+            | Suffix => Drule.EQT_INTRO (Thm.CONJUNCT1
+                (at ty [y] HolSmtTheory.smt_list_suffix_nil))
+          in SOME th end
+        else if null ys then
+          let
+            val th = case direction of
+              Prefix => Drule.GEN_ALL listTheory.isPREFIX_NILR
+            | Suffix => Drule.GEN_ALL (Thm.CONJUNCT2
+                          (Drule.SPEC_ALL HolSmtTheory.smt_list_suffix_nil))
+          in SOME (at ty [x] th) end
+        else
+          case (xs, ys) of
+            (Element a :: rest_a, Element b :: rest_b) =>
+              if not (distinct_literals (Element a, Element b)) then NONE
+              else
+                let
+                  val proof =
+                    case direction of
+                      Prefix =>
+                        rewr (List.last (Drule.CONJUNCTS
+                          listTheory.isPREFIX_THM)) (rel (x, y))
+                    | Suffix =>
+                        let
+                          val a' = list_of ty (List.rev rest_a)
+                          val b' = list_of ty (List.rev rest_b)
+                          fun snoc (tail, h) = flatten opaque
+                            (listSyntax.mk_append
+                               (tail, listSyntax.mk_cons (h, nil_tm)))
+                          val joined = lift
+                            (Thm.SYM (snoc (a', a)),
+                             Thm.SYM (snoc (b', b)))
+                        in
+                          Thm.TRANS joined
+                            (at ty [a, b, a', b']
+                               HolSmtTheory.smt_list_suffix_snoc)
+                        end
+                  val reduced = Thm.TRANS proof
+                    (evaluate_distinct (rhs_of proof))
+                in
+                  if Term.aconv (rhs_of reduced) boolSyntax.F then SOME reduced
+                  else NONE
+                end
+          | _ => NONE
+    in
+      case decide () of
+        SOME decision => SOME (Thm.TRANS cancelled decision)
+      | NONE => if null front then NONE else SOME cancelled
+    end
+
   fun tidy (known : knowledge) =
     let
       val reps = SmtReplayCanon.new_pointer_table ()
@@ -996,7 +1118,32 @@ struct
           else raise ERR "word_value" "not a character word"
         end
 
+      fun string_end direction definition s u =
+        let
+          val step = Drule.ISPECL [s, u] definition
+          val r = Term.rator (Term.rator (rhs_of step))
+          val pair =
+            case direction of Prefix => (rep s, rep u)
+            | Suffix => (rep u, rep s)
+          val represented = Thm.TRANS step (join r pair)
+        in
+          case Option.mapPartial normal_end (end_relation (rhs_of represented)) of
+            SOME theorem => Thm.TRANS represented theorem
+          | NONE => represented
+        end
+
       fun node t =
+        case end_relation t of
+          SOME ends => normal_end ends
+        | NONE =>
+        case args_of smtstr_prefix_tm 2 t of
+          SOME [s, u] => SOME (string_end Prefix
+                         smtstringTheory.smtstr_prefixof_def s u)
+        | _ =>
+        case args_of smtstr_suffix_tm 2 t of
+          SOME [s, u] => SOME (string_end Suffix
+                         smtstringTheory.smtstr_suffixof_def s u)
+        | _ =>
         if boolSyntax.is_eq t then
           let val (a, b) = boolSyntax.dest_eq t in
             if is_string a then SOME (string_equation (a, b))
@@ -1085,7 +1232,7 @@ struct
   (* The proofs                                                          *)
   (* ------------------------------------------------------------------ *)
 
-  datatype kind = Equation | Disequation | Literal | Pending
+  datatype kind = Equation | Disequation | End | Literal | Pending
 
   type fact =
     {kind : kind, theorem : Thm.thm, variables : Term.term HOLset.set}
@@ -1241,6 +1388,8 @@ struct
             solve st b (Thm.SYM th)
           else keep Literal th
         end
+      else if Option.isSome (end_relation c) then
+        if Option.isSome (stated st c) then st else keep End th
       else keep Literal th
     end
 
@@ -1977,10 +2126,10 @@ struct
     end
 
   (* The first Boolean case to consider and the state without it. *)
-  fun take_pending (st : state) =
+  fun take_fact kind (st : state) =
     let
       fun split (passed, (fact : fact) :: ahead) =
-            if #kind fact = Pending then
+            if #kind fact = kind then
               SOME (#theorem fact,
                     with_facts (List.rev (List.revAppend (passed, ahead))) st)
             else split (fact :: passed, ahead)
@@ -2037,13 +2186,22 @@ struct
       case known_length st of
         SOME found => split_length again st found
       | NONE =>
+      case take_fact End st of
+        SOME (end_fact, without) =>
+          let
+            val (direction, _, _) = Option.valOf
+              (end_relation (Thm.concl end_fact))
+            val exists = Conv.CONV_RULE
+              (rewr (end_existence direction)) end_fact
+          in choose exists (fn equation => extend without equation again) end
+      | NONE =>
       case history of
         NONE =>
           (case Lib.get_first boolean_contradiction (of_kind Pending st) of
              SOME theorem => theorem
            | NONE => raise Open)
       | SOME history =>
-          case take_pending st of
+          case take_fact Pending st of
             SOME (pending, without) => branch again without pending
           | NONE => search history st
     end
@@ -2187,6 +2345,13 @@ struct
           else Option.getOpt (args_of seq_eq_tm 2 t, [])
       in List.exists is_concatenation sides end) goal
 
+  fun has_sequence_constraint goal =
+    SmtResource.exists_dag (fn t =>
+      Option.isSome (end_relation t) orelse
+      Option.isSome (args_of smtstr_prefix_tm 2 t) orelse
+      Option.isSome (args_of smtstr_suffix_tm 2 t)) goal orelse
+    has_concatenation_equation goal
+
   fun cancel_fact theorem =
     let val equation = Thm.concl theorem in
       if not (has_concatenation_equation equation) then []
@@ -2200,9 +2365,9 @@ struct
     end
     handle Feedback.HOL_ERR _ => []
 
-  fun require_concatenation name goal =
-    if has_concatenation_equation goal then ()
-    else raise ERR name "no equation between concatenations"
+  fun require_sequence_constraint name goal =
+    if has_sequence_constraint goal then ()
+    else raise ERR name "no sequence constraint"
 
   (* |- goal, by refuting its negation *)
   fun by_refutation goal refute =
@@ -2211,7 +2376,7 @@ struct
 
   fun cancel_prove goal =
     let
-      val () = require_concatenation "cancel_prove" goal
+      val () = require_sequence_constraint "cancel_prove" goal
     in
       by_refutation goal
         (refute_state (ref (HOLset.empty Term.compare), NONE))
@@ -2221,7 +2386,7 @@ struct
 
   fun timed_search goal =
     let
-      val admit = Susp.delay (fn () => require_concatenation "split_prove" goal)
+      val admit = Susp.delay (fn () => require_sequence_constraint "split_prove" goal)
       val original = Susp.delay (fn () => variables_of goal)
       val next_factor = ref 1
       fun pass refused factor =
@@ -2353,15 +2518,15 @@ struct
         let
           fun describe (is_goal, tm, vars) =
             {is_goal = is_goal, term = tm, vars = vars,
-             concatenation = has_concatenation_equation tm}
+             sequence = has_sequence_constraint tm}
           val facts = describe (true, target, target_vars) ::
             List.map (fn (tm, vars) => describe (false, tm, vars)) retained
           fun relevant facts =
-            if List.exists #concatenation facts then
+            if List.exists #sequence facts then
               List.mapPartial (fn fact =>
                 if #is_goal fact then NONE else SOME (#term fact)) facts
             else []
-          val selected = if List.exists #concatenation facts then
+          val selected = if List.exists #sequence facts then
               List.concat (List.map relevant (connected #vars facts))
             else []
           val () = if null selected then

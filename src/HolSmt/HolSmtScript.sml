@@ -5731,3 +5731,23 @@ Proof
    n MOD dimindex(:'a)` by decide_tac >>
   asm_simp_tac bool_ss []
 QED
+
+Theorem smt_list_suffix_nil:
+  !p : 'a list. IS_SUFFIX p [] /\ (IS_SUFFIX [] p <=> (p = []))
+Proof
+  simp [rich_listTheory.IS_SUFFIX_APPEND] >> metis_tac [listTheory.APPEND_NIL]
+QED
+
+Theorem smt_list_suffix_appends:
+  !p x y : 'a list. IS_SUFFIX (y ++ p) (x ++ p) <=> IS_SUFFIX y x
+Proof
+  simp [rich_listTheory.IS_SUFFIX_APPEND, listTheory.APPEND_ASSOC,
+        listTheory.APPEND_11]
+QED
+
+Theorem smt_list_suffix_snoc:
+  !a b (x : 'a list) y.
+    IS_SUFFIX (y ++ [b]) (x ++ [a]) <=> (b = a) /\ IS_SUFFIX y x
+Proof
+  simp [GSYM listTheory.SNOC_APPEND, rich_listTheory.IS_SUFFIX]
+QED
