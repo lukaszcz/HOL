@@ -709,19 +709,20 @@ struct
           NONE => SOME first
         | SOME second => SOME (Thm.TRANS first second)
 
+    fun fp_value tm =
+      let val ty = Term.type_of tm in
+        not (Type.is_vartype ty) andalso
+        let val {Thy, Tyop, ...} = Type.dest_thy_type ty in
+          Thy = "smtfloat" andalso Tyop = "smtfp"
+        end
+      end
+
     (* Value laws can change floating-point subterms only. Compare the
        surrounding applications before normalizing their operands, so an
        equation relating a value operation to a word circuit can decline
        at the first differing operator. *)
     fun compatible_value_context pair =
       let
-        fun fp_value tm =
-          let val ty = Term.type_of tm in
-            not (Type.is_vartype ty) andalso
-            let val {Thy, Tyop, ...} = Type.dest_thy_type ty in
-              Thy = "smtfloat" andalso Tyop = "smtfp"
-            end
-          end
         val seen = Susp.delay (fn () => SmtPointerTable.new
           {hint = fn (left, right) => Word.xorb
              (SmtResource.pointer_code left, SmtResource.pointer_code right),
@@ -846,6 +847,98 @@ struct
       in
         List.foldr (fn (variable, th) => Thm.GEN variable th) proof variables
       end
+
+    (* Test concrete assignments to the inputs of a mixed equality.
+       Recorded packed definitions determine their word assignments. *)
+    fun refutes_mixed_word_rewrite decompositions target =
+      let
+        val (left,right) = boolSyntax.dest_eq target
+        val _ = Term.type_of left = Type.bool orelse raise Conv.UNCHANGED
+        val (fp,word) =
+          case (has_fp_theory_term left,has_fp_theory_term right) of
+            (true,false) => (left,right)
+          | (false,true) => (right,left)
+          | _ => raise Conv.UNCHANGED
+        fun test () =
+          let
+            val fp_variables = SmtReplayImport.free_variables_dag fp
+            val word_variables = SmtReplayImport.free_variables_dag word
+            val free = HOLset.union (fp_variables,word_variables)
+            fun literal alternate variable =
+              let val ty = Term.type_of variable in
+                if ty = Type.bool then
+                  if alternate then boolSyntax.T else boolSyntax.F
+                else if wordsSyntax.is_word_type ty then
+                  wordsSyntax.mk_n2w
+                    (if alternate then numSyntax.term_of_int 1 else numSyntax.zero_tm,
+                     wordsSyntax.dest_word_type ty)
+                else if fp_value variable andalso not alternate then
+                  let val zero = Term.prim_mk_const
+                    {Thy="smtfloat",Name="smtfp_pzero"}
+                  in Term.inst (Type.match_type (Term.type_of zero) ty) zero
+                  end
+                else raise Conv.UNCHANGED
+              end
+            val evaluate = new_factor_evaluation ()
+            fun packed_definition ({fp_var,bv_var,equation} :
+                bit_decomposition) =
+              if HOLset.member (free,bv_var) then
+                case Thm.hyp (bit_decomposition_prove decompositions equation) of
+                  [definition] =>
+                    let val pack = Term.subst [{redex=fp_var,residue=literal false fp_var}]
+                        (boolSyntax.rhs definition)
+                    in SOME (bv_var,boolSyntax.rhs (Thm.concl (evaluate pack)))
+                    end
+                | _ => raise Conv.UNCHANGED
+              else NONE
+            val packed = List.mapPartial packed_definition decompositions
+            val fixed = HOLset.addList (fp_variables,List.map #1 packed)
+            val varied = HOLset.listItems (HOLset.difference
+              (word_variables,fixed))
+            fun initial variable =
+              case List.map #2 (List.filter
+                     (fn (word,_) => Term.aconv word variable) packed) of
+                [] => literal false variable
+              | first::rest =>
+                  if List.all (Term.aconv first) rest then first
+                  else raise Conv.UNCHANGED
+            val assignments = List.map (fn variable =>
+              (variable,initial variable)) (HOLset.listItems free)
+            val compare_fields = Conv.EVERY_CONV
+              [Conv.REWR_CONV (Thm.SYM smtfloatTheory.smtfp_rep_11),
+               Conv.REWR_CONV binary_ieeeTheory.float_component_equality]
+            fun expose term =
+              if boolSyntax.is_eq term andalso fp_value (boolSyntax.lhs term)
+              then SOME (compare_fields term) else NONE
+            val fields = SmtReplayCanon.new_shared_rewriter
+              SmtSkeletonProve.anchor_left {whole=Lib.K NONE,node=expose}
+            fun sample changed =
+              let
+                fun assign (variable,value) =
+                  let
+                    val alternative = case changed of
+                        SOME selected => Term.aconv variable selected
+                      | NONE => false
+                    val chosen =
+                      if alternative then literal true variable else value
+                  in Thm.ASSUME (boolSyntax.mk_eq (variable,chosen)) end
+                val instance = boolSyntax.rhs (Thm.concl
+                  (Library.checked_definition_rewrite_conv
+                    (List.map assign assignments) target))
+                val exposed = Option.getOpt (fields instance, Thm.REFL instance)
+                val proof = Thm.TRANS exposed
+                  (evaluate (boolSyntax.rhs (Thm.concl exposed)))
+              in
+                Library.check_oracle_tags "SmtFpProve" "concrete rewrite" proof;
+                null (Thm.hyp proof) andalso
+                  boolSyntax.Feq (boolSyntax.rhs (Thm.concl proof))
+              end
+              handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
+          in sample NONE orelse List.exists (sample o SOME) varied end
+      in Option.getOpt (SmtResource.try_resource_step_time "FloatingPoint"
+           "fp-concrete-instance" test (), false) end
+      handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
+
   end
 
   (* Rewrite only arithmetic producers in a shared proof graph.  Running a

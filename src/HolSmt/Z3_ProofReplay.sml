@@ -10046,18 +10046,24 @@ local
   (* The shared step prover is the last method of a rewrite or th-lemma
      step.  If it declines too, the step fails with the diagnostic of the
      rule's own handler. *)
-  fun with_step_prover name premises target state replay =
+  fun with_step_prover name premises target state refuted replay =
     replay ()
     handle failure as Feedback.HOL_ERR _ =>
-      ((state, profile name (SmtStepProve.prove premises) target)
-       handle Feedback.HOL_ERR _ => raise failure)
+      if refuted () then raise failure
+      else ((state, profile name (SmtStepProve.prove premises) target)
+        handle Feedback.HOL_ERR _ => raise failure)
 
   fun z3_rewrite_step (state, target) =
+    (* Direct replay has already tried the contextual methods. The generic
+       rewrite attempt below has no premises or proof-local definitions. *)
     with_step_prover "rewrite(step)" [] target state
+      (fn () => SmtFpProve.refutes_mixed_word_rewrite
+        (fp_bit_decompositions state) target)
       (fn () => z3_rewrite_entry (state, target))
 
   fun z3_th_lemma_step handler (state, premises, target) =
     with_step_prover "th_lemma(step)" premises target state
+      (fn () => false)
       (fn () => handler (state, premises, target))
 
   fun z3_datatype_th_lemma_step (args as (state, premises, target)) =
