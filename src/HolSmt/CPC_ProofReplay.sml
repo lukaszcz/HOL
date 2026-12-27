@@ -19501,6 +19501,30 @@ local
              | HIteRewrite => NONE
              | _ => (SOME (cached_thm state target)
                  handle Feedback.HOL_ERR _ => NONE))
+      fun check_conclusion result =
+        (profile "CPC(check:step_conclusion)" (fn () =>
+           case conclusion of
+             NONE => ()
+           | SOME target =>
+               if shared_aconv (Thm.concl (result_theorem result)) target
+               then ()
+               else raise ERR "replay_step" ("CPC rule " ^ #name rule ^
+                 " produced a conclusion different from its certificate")) ();
+         result)
+      fun general_step target =
+        case target of
+          SOME located =>
+            located_result "general CPC step"
+              (SmtStepProve.prove prems (#term located)) located
+        | NONE => unsupported_step step
+      fun recover fast_error =
+        if CPC_RareInstance.is_rule (#name rule) then
+          (general_step (stated_conclusion step)
+          handle Feedback.HOL_ERR general_error =>
+            raise ERR "replay_step"
+              (Feedback.message_of fast_error ^
+               "; general step prover: " ^ Feedback.message_of general_error))
+        else raise Feedback.HOL_ERR fast_error
       val (state, result) =
         if handler = HScope then
           let
@@ -19509,7 +19533,7 @@ local
                 "/" ^ #name rule ^ ")")
                 (fn () => replay_scope state prems) ()
           in
-            (state, opaque theorem)
+            (state, check_conclusion (opaque theorem))
           end
         else
           let
@@ -19517,13 +19541,16 @@ local
               SOME theorem =>
                 (case located_conclusion of
                    SOME located =>
-                     located_result "cached CPC step" theorem located
+                     check_conclusion
+                       (located_result "cached CPC step" theorem located)
                  | NONE => raise ERR "replay_step"
                      "omitted CPC conclusion unexpectedly used theorem cache")
             | NONE =>
-              (profile ("CPC(handler:" ^ namespace_name (#namespace rule) ^
-                 "/" ^ #name rule ^ ")") (fn () =>
-               (case handler of
+              (let
+                fun fast () =
+                  profile ("CPC(handler:" ^ namespace_name (#namespace rule) ^
+                    "/" ^ #name rule ^ ")") (fn () =>
+                    (case handler of
            HRefl =>
                let
                  val theorem = replay_refl conclusion args
@@ -19930,6 +19957,12 @@ local
            (* Unreachable: scope is replayed above, before the cache
               (the [handler = HScope] branch). *)
            | HScope => unsupported_step step)) ()
+              in
+                if handler = HStepProve then
+                  general_step (stated_conclusion step)
+                else (check_conclusion (fast ())
+                  handle Feedback.HOL_ERR fast_error => recover fast_error)
+              end
            handle Conv.UNCHANGED =>
              raise ERR "replay_step"
                ("CPC step " ^ id ^ " (rule " ^ #name rule ^
@@ -19943,13 +19976,6 @@ local
                  | SOME reason => "; " ^ reason)))
           in (state, result) end
       val theorem = result_theorem result
-      val _ = profile "CPC(check:step_conclusion)" (fn () =>
-        case conclusion of
-          NONE => ()
-        | SOME target =>
-            if shared_aconv (Thm.concl theorem) target then () else
-            raise ERR "replay_step" ("CPC rule " ^ #name rule ^
-              " produced a conclusion different from its certificate")) ()
       val result =
         if handler = HSplit then result
         else case located_conclusion of
