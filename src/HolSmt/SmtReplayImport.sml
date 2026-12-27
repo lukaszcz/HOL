@@ -128,7 +128,8 @@ struct
     | CollectShared of (traversal -> Term.term * Term.term HOLset.set ->
         Term.term HOLset.set)
     | Witness of {dag : Term.term list ref, tree : Term.term list ref}
-  exception ExposedFreeVariable
+    | VariableOrBinder
+  exception WitnessFound
 
   fun binder_cache new_entry =
     let
@@ -166,11 +167,13 @@ struct
     let
       exception TreeComplete
       fun variable (term, free) = case query of
-          Witness _ => raise ExposedFreeVariable
+          Witness _ => raise WitnessFound
+        | VariableOrBinder => raise WitnessFound
         | _ => HOLset.add (free, term)
       fun abstraction traversal (term, free) = case query of
           Collect => Term.FVL [term] free
         | CollectShared add => add traversal (term, free)
+        | VariableOrBinder => raise WitnessFound
         | Witness {dag, tree} =>
             let val binders = case traversal of Dag => dag | Tree => tree
             in binders := term :: !binders; free end
@@ -251,8 +254,14 @@ struct
     in
       (ignore (free_variables query [root] Term.empty_tmset);
        any_binder (!binders))
-      handle ExposedFreeVariable => true
+      handle WitnessFound => true
     end
+
+  (* Ground-only evaluators can treat a binder itself as a witness. *)
+  fun has_variable_or_binder root =
+    (ignore (free_variables VariableOrBinder [root] Term.empty_tmset);
+     false)
+    handle WitnessFound => true
 
   (* Stock standard dest_abs rebuilds its body. Beta on an atomic argument
      exposes the same syntax lazily, including when the input is a closure.

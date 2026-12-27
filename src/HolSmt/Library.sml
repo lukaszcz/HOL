@@ -211,18 +211,17 @@ struct
       in SmtResource.run_clock
            (fn work => SmtThreadClock.apply_within_budget budget work input)
            expired fastpath end
-    fun require_using measure component target fastpath input =
-      case SmtResource.current_budget () of
-        SmtResource.Budgeted => bounded measure true component target
-          fastpath input
-      | SmtResource.Unbudgeted =>
-          if no_fastpath () then disabled component else fastpath input
   in
-  fun require_fastpath component target fastpath input =
-    require_using SmtResource.term_nodes_up_to component target fastpath input
+  fun require_fastpath_using measure component target fastpath input =
+    case SmtResource.current_budget () of
+      SmtResource.Budgeted => bounded measure true component target
+        fastpath input
+    | SmtResource.Unbudgeted =>
+        if no_fastpath () then disabled component else fastpath input
 
-  fun require_dag_fastpath component target fastpath input =
-    require_using SmtResource.dag_nodes_up_to component target fastpath input
+  fun require_fastpath component target fastpath input =
+    require_fastpath_using SmtResource.term_nodes_up_to component target
+      fastpath input
 
   (* Optional fast paths keep independent size and time limits. *)
   fun optional_fastpath component target fastpath input =
