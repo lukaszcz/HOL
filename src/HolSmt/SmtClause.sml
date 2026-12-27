@@ -108,34 +108,24 @@ struct
       | _ => nonempty left left_term
     end
 
-  fun resolve (pivot as {positive, atom}) first second =
-    let val (left_pivot, right_pivot) = pivot_literals pivot in
-      case (find left_pivot first, find right_pivot second) of
-        (SOME first_index, SOME second_index) =>
-          let
-            val first_thm = theorem first
-            val (left, first_eq) =
-              extract first_index (literals first) (Thm.concl first_thm)
-            val second_thm = theorem second
-            val (right, second_eq) =
-              extract second_index (literals second) (Thm.concl second_thm)
-            fun residual equality =
-              #2 (boolSyntax.dest_disj (boolSyntax.rhs (Thm.concl equality)))
-            val left_term = residual first_eq
-            val right_term = residual second_eq
-            val law = Library.law_specl
-              (if positive then positive_resolution else negative_resolution)
-              [atom, left_term, right_term]
-            val resolved = SmtReplayRuleObservation.MP
-              (SmtReplayRuleObservation.MP law
-                (SmtReplayRuleObservation.EQ_MP
-                  first_eq first_thm))
-              (SmtReplayRuleObservation.EQ_MP
-                second_eq second_thm)
-            val merged = SmtReplayRuleObservation.EQ_MP
-              (merge left right left_term right_term) resolved
-          in SOME (from_literals (left @ right) merged) end
-      | _ => NONE
+  fun resolve_at ({positive, atom} : pivot)
+      (first, first_thm, first_index) (second, second_thm, second_index) =
+    let
+      val (left, first_eq) = extract first_index first (Thm.concl first_thm)
+      val (right, second_eq) = extract second_index second (Thm.concl second_thm)
+      fun residual equality =
+        #2 (boolSyntax.dest_disj (boolSyntax.rhs (Thm.concl equality)))
+      val left_term = residual first_eq
+      val right_term = residual second_eq
+      val law = Library.law_specl
+        (if positive then positive_resolution else negative_resolution)
+        [atom, left_term, right_term]
+      val resolved = SmtReplayRuleObservation.MP
+        (SmtReplayRuleObservation.MP law
+          (SmtReplayRuleObservation.EQ_MP first_eq first_thm))
+        (SmtReplayRuleObservation.EQ_MP second_eq second_thm)
+    in SmtReplayRuleObservation.EQ_MP
+      (merge left right left_term right_term) resolved
     end
 
   (* Reordering, contraction and weakening are checked by mapping each

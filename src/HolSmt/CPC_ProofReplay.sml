@@ -512,13 +512,39 @@ local
   type replayed_step = {
     rule_name : string,
     result : replay_result,
+    occurrences : located_term list option Susp.susp,
     refutation : (Thm.thm * Term.term list) option ref
   }
 
   (* A refutation belongs to the exact premise, including its hypotheses.
      Replacing or retiring the live step also retires its refutation. *)
-  fun replayed_step name result : replayed_step =
-    {rule_name = name, result = result, refutation = ref NONE}
+  fun unavailable_occurrence reason term : located_term =
+    {term = term, provenance = UnavailableProvenance reason}
+
+  fun resolution_occurrences ({provenance, ...} : located_term)
+      terms =
+    let
+      fun missing t = unavailable_occurrence
+        "clause lacks child occurrence provenance" t
+    in
+      case provenance of
+        ApplicationProvenance ("or", operands) =>
+          (ListPair.mapEq (fn (t, p) => {term = t, provenance = p})
+             (terms, operands)
+           handle ListPair.UnequalLengths => List.map missing terms)
+      | _ =>
+          case terms of
+            [] => []
+          | [only] => [{term = only, provenance = provenance}]
+          | _ => List.map missing terms
+    end
+
+  fun replayed_step name (result : replay_result) : replayed_step =
+    {rule_name = name, result = result,
+     occurrences = Susp.delay (fn () => Option.map
+       (resolution_occurrences (#located result) o SmtClause.literals)
+       (#clause result)),
+     refutation = ref NONE}
 
   fun result_theorem ({thm, ...} : replay_result) = thm
 
@@ -15913,13 +15939,71 @@ local
             else if same polarity boolSyntax.F then
               {positive = false, atom = pivot}
             else bad "resolution polarity is not Boolean"
+          fun annotation (polarity : located_term) (pivot : located_term) =
+            let
+              val sign = annotated (#term polarity) (#term pivot)
+              val negative = {term = boolSyntax.mk_neg (#term pivot),
+                provenance = ApplicationProvenance ("not",
+                  [#provenance pivot])}
+              val pair =
+                if #positive sign then (pivot, negative)
+                else (negative, pivot)
+            in (sign, pair) end
           fun annotations count args =
             if count < 1 orelse List.length args <> 2 * count then
               bad "wrong number of resolution annotations"
-            else ListPair.mapEq (fn (p, t) => annotated p t)
+            else ListPair.mapEq (fn (p, t) => annotation p t)
               (List.take (args, count), List.drop (args, count))
-          (* Prefer source occurrences, which distinguish nested clauses.
-             An omitted conclusion may only supply the HOL right spine. *)
+
+          (* The CPC boundaries may differ even at identical HOL terms.
+             Only compare visible operand shells. Pairs of shared children
+             reuse the same comparison within this resolution step. *)
+          val shape_memo = Susp.delay (fn () =>
+            SmtSkeletonProve.new_sparse_buckets provenance_bucket_count)
+          fun same_shape left right =
+            if Portable.pointer_eq (left, right) then true
+            else
+              let
+                fun children ls rs = ListPair.allEq
+                  (fn (l, r) => same_shape l r) (ls, rs)
+                fun compare () =
+                  case (left, right) of
+                    (ApplicationProvenance (l, ls),
+                     ApplicationProvenance (r, rs)) =>
+                       if l = r then children ls rs
+                       else l <> "or" andalso r <> "or"
+                  | (ConjunctionProvenance (_, ls),
+                     ConjunctionProvenance (_, rs)) =>
+                       List.length ls <> List.length rs orelse children ls rs
+                  | (EqualityProvenance (l, r), EqualityProvenance (l', r')) =>
+                       same_shape l l' andalso same_shape r r'
+                  | (BinderProvenance (_, l), BinderProvenance (_, r)) =>
+                       same_shape l r
+                  | (BinderBlockProvenance (_, n, l),
+                     BinderBlockProvenance (_, m, r)) =>
+                       n <> m orelse same_shape l r
+                  | _ => true
+                val {peek, put} = Susp.force shape_memo
+                val bucket = (33 * provenance_bucket left +
+                  provenance_bucket right) mod provenance_bucket_count
+                fun entries () = Option.getOpt (peek bucket, [])
+              in case List.find (fn (l, r, _) =>
+                    Portable.pointer_eq (left, l) andalso
+                    Portable.pointer_eq (right, r)) (entries ()) of
+                  SOME (_, _, result) => result
+                | NONE =>
+                    let val result = compare () in
+                      put (bucket, (left, right, result) :: entries ());
+                      result
+                    end
+              end
+          fun same_occurrence (left : located_term) (right : located_term) =
+            same (#term left) (#term right) andalso
+            (Portable.pointer_eq (#provenance left, #provenance right) orelse
+             not (#regroups (term_shape (#term left))) orelse
+             same_shape (#provenance left) (#provenance right))
+
+          (* A missing boundary may use the checked HOL spine locally. *)
           fun spine stop term =
             let
               fun walk tm =
@@ -15928,71 +16012,85 @@ local
                     SOME (first, rest) => first :: walk rest
                   | NONE => [tm]
             in if same term boolSyntax.F then [] else walk term end
-          fun literals stop term view =
-            case view of SOME clause => clause | NONE => spine stop term
-          fun premise_literals stop step =
-            literals stop (Thm.concl (step_theorem step))
-              (Option.map SmtClause.literals (#clause (#result step)))
-          fun first_operand pivot step =
-            let val theorem = step_theorem step
-                val term = Thm.concl theorem
-            in
-              if same pivot term then SmtClause.from_literals [term] theorem
-              else case #clause (#result step) of
-                  SOME clause => clause
-                | NONE => SmtClause.from_literals (spine (same pivot) term)
-                    theorem
+          fun semantic stop term =
+            List.map (unavailable_occurrence "resolution operand boundary missing")
+              (spine stop term)
+          fun view stop whole step =
+            let val source = step_located step in
+              if same_occurrence whole source then [source]
+              else case Susp.force (#occurrences step) of
+                SOME operands => operands
+              | NONE => semantic stop (#term source)
             end
-          fun check_declared term =
-            case conclusion of
-              SOME stated => if same term stated then ()
-                else bad "direct result differs from the declared conclusion"
-            | NONE => ()
-          fun finish result =
-            (check_declared (Thm.concl (SmtClause.theorem result));
-             clause_result "resolution has ordered occurrences" result)
+          fun project term (occurrences : located_term list) : located_term =
+            case occurrences of
+              [] => {term = term, provenance = AtomicProvenance}
+            | [literal] => {term = term, provenance = #provenance literal}
+            | _ => {term = term, provenance = ApplicationProvenance
+                ("or", List.map #provenance occurrences)}
+          fun same_declared_view result stated =
+            case (source_clause_literals result,
+                  source_clause_literals stated) of
+              (SOME left, SOME right) =>
+                ListPair.allEq (fn (l, r) => same_occurrence l r)
+                  (resolution_occurrences result left,
+                   resolution_occurrences stated right)
+            | _ => same_occurrence result stated
+          fun check_declared (result : located_term) =
+            case located_conclusion of
+              SOME stated =>
+                if not (same (#term result) (#term stated)) then
+                  bad "direct result differs from the declared conclusion"
+                else if not (same_declared_view result stated) then
+                  bad "declared clause changes source occurrences"
+                else stated
+            | NONE => result
+          fun finish theorem occurrences =
+            located_result name theorem
+              (check_declared (project (Thm.concl theorem) occurrences))
           fun binary () =
-            case (args, premise_steps) of
+            case (located_args, premise_steps) of
               ([polarity, term], [first, second]) =>
                 let
-                  val pivot = annotated polarity term
-                  val (left, right) = SmtClause.pivot_literals pivot
-                in
-                  case SmtClause.resolve pivot
-                      (first_operand left first)
-                      (first_operand right second) of
-                    SOME result => finish result
-                  | NONE => bad "annotated pivot is absent from its clause"
-                end
+                  val (pivot, (left, right)) = annotation polarity term
+                  fun operand sought step =
+                    view (same (#term sought)) sought step
+                  fun remove pivot occurrences =
+                    let
+                      fun seek _ _ [] =
+                            bad "annotated pivot is absent from its clause"
+                        | seek index kept (literal :: rest) =
+                            if same_occurrence pivot literal then
+                              (index, List.revAppend (kept, rest))
+                            else seek (index + 1) (literal :: kept) rest
+                    in seek 0 [] occurrences end
+                  val left_view = operand left first
+                  val right_view = operand right second
+                  val (left_index, left_tail) = remove left left_view
+                  val (right_index, right_tail) = remove right right_view
+                  val theorem = SmtClause.resolve_at pivot
+                    (List.map #term left_view, step_theorem first, left_index)
+                    (List.map #term right_view, step_theorem second, right_index)
+                in finish theorem (left_tail @ right_tail) end
             | _ => bad "expected two premises, a polarity and a pivot"
-          val hash = SmtReplayImport.pointer_bucket 4 4093
-          fun compare (left, right) =
-            if Portable.pointer_eq (left, right) then EQUAL
-            else case Int.compare (hash left, hash right) of
-                EQUAL => Term.compare (left, right)
-              | order => order
+
           (* CPC collects the left pivots in reverse proof order. Each such
              pivot is erased once from each earlier clause. The right pivot
              is additionally erased from its own premise. *)
-          fun chain_views first rest pivots =
+          fun chain_views first rest pivots pairs =
             let
-              val pairs = List.map SmtClause.pivot_literals pivots
               val (initial, _) = List.hd pairs
               val stops = List.foldl
                 (fn ({atom, ...} : SmtClause.pivot, saved) =>
                   if boolSyntax.is_disj atom then
                     HOLset.add (saved, atom)
                   else saved) Term.empty_tmset pivots
-              fun view whole step =
-                let val term = Thm.concl (step_theorem step) in
-                  if same whole term then [term]
-                  else premise_literals
-                    (fn tm => boolSyntax.is_disj tm andalso
-                              HOLset.member (stops, tm)) step
-                end
-              val first_view = view initial first
+              fun boundary tm = boolSyntax.is_disj tm andalso
+                HOLset.member (stops, tm)
+              val first_view = view boundary initial first
               val rest_views = ListPair.mapEq
-                (fn (step, (_, right)) => view right step) (rest, pairs)
+                (fn (step, (_, right)) => view boundary right step)
+                (rest, pairs)
 
               (* Pending pivot counts are shared by all earlier clauses.
                  A clause consumes a local copy of each count it meets. *)
@@ -16000,13 +16098,13 @@ local
                             clause : int ref}
               val size = 2 * Int.min (2046, List.length pivots) + 1
               val slot = SmtReplayImport.pointer_bucket 4 size
-              val table = Array.array (size, [] : (Term.term * count) list)
+              val table = Array.array (size, [] : (located_term * count) list)
               fun find literal bucket =
-                Option.map #2 (List.find (fn (tm, _) => same tm literal)
+                Option.map #2 (List.find (fn (tm, _) => same_occurrence tm literal)
                   bucket)
               fun count literal =
                 let
-                  val index = slot literal
+                  val index = slot (#term literal)
                   val bucket = Array.sub (table, index)
                 in case find literal bucket of
                     SOME count => count
@@ -16024,7 +16122,7 @@ local
                   val _ = ordinal := !ordinal + 1
                   val current = !ordinal
                   fun keep literal =
-                    case find literal (Array.sub (table, slot literal)) of
+                    case find literal (Array.sub (table, slot (#term literal))) of
                       NONE => true
                     | SOME {pending, remaining, clause} =>
                         let
@@ -16051,47 +16149,64 @@ local
             case premise_steps of
               first :: rest =>
                 let
-                  val pivots = annotations (List.length rest) annotations_args
-                  val (views, expected) = chain_views first rest pivots
+                  val annotated = annotations (List.length rest) annotations_args
+                  val (pivots, pairs) = ListPair.unzip annotated
+                  val (views, expected) = chain_views first rest pivots pairs
                   val inputs = ListPair.mapEq
                     (fn (step, view) => (step_theorem step, #refutation step,
-                      view)) (premise_steps, views)
+                      List.map #term view)) (premise_steps, views)
                   fun prove target literals =
                     profile "CPC(chain:refute)"
                       (fn () => refute_chain inputs pivots target literals) ()
                 in case recorded of
-                    NONE => finish (SmtClause.from_literals expected
-                      (prove (SmtClause.term expected) expected))
+                    NONE =>
+                      let val terms = List.map #term expected in
+                        finish (prove (SmtClause.term terms) terms) expected
+                      end
                   | SOME target =>
                       let
                         val target_term = #term target
-                        val _ = check_declared target_term
-                        val target_literals =
-                          literals (Lib.K false) target_term
-                            (source_clause_literals target)
-                        val target_set = List.foldl
-                          (fn (tm, set) => HOLset.add (set, tm))
-                          (HOLset.empty compare) target_literals
-                        fun unique [] _ = []
-                          | unique (tm :: rest) seen =
-                              if HOLset.member (seen, tm) then unique rest seen
-                              else tm :: unique rest (HOLset.add (seen, tm))
-                        val _ =
-                          if List.all (fn tm => HOLset.member (target_set, tm))
-                              expected orelse
-                             same (SmtClause.term
-                               (unique expected (HOLset.empty compare)))
-                               target_term then ()
-                          else bad "recorded clause omits a surviving literal"
-                      in located_result name (prove target_term target_literals) target end
+                        val checked = check_declared target
+                        val target_view = case source_clause_literals target of
+                            SOME terms => resolution_occurrences target terms
+                          | NONE => semantic (Lib.K false) target_term
+                        val size = 2 * Int.min (2046, List.length target_view) + 1
+                        val slot = SmtReplayImport.pointer_bucket 4 size
+                        val index =
+                          Array.array (size, [] : located_term list)
+                        fun remember item =
+                          let val i = slot (#term item) in
+                            Array.update (index, i, item :: Array.sub (index,i))
+                          end
+                        fun member item =
+                          List.exists (same_occurrence item)
+                            (Array.sub (index, slot (#term item)))
+                        val _ = List.app remember target_view
+                        val proof_view =
+                          if List.all member expected then
+                            List.map #term target_view
+                          else
+                            (* Setification can turn the clause back into a
+                               single disjunction-valued formula. *)
+                            case expected of
+                              first :: rest =>
+                                if same_occurrence first target andalso
+                                   List.all (same_occurrence first) rest
+                                then [target_term]
+                                else bad
+                                  "recorded clause omits a surviving literal"
+                            | [] => List.map #term target_view
+                      in located_result name
+                        (prove target_term proof_view) checked
+                      end
                 end
             | [] => bad "expected a resolution premise"
         in
           case name of
             "resolution" => binary ()
-          | "chain_resolution" => chain NONE args
-          | "chain_m_resolution" => (case (located_args, args) of
-                (target :: _, _ :: rest) => chain (SOME target) rest
+          | "chain_resolution" => chain NONE located_args
+          | "chain_m_resolution" => (case located_args of
+                target :: rest => chain (SOME target) rest
               | _ => bad "macro resolution lacks its target clause")
           | _ => bad "unknown resolution rule"
         end
@@ -16330,8 +16445,8 @@ local
                         | _ => NONE)
                    | _ => NONE
                in case direct of
-                   SOME clause => clause_result
-                     "reordering has explicit occurrences" clause
+                   SOME clause => located_result "reordering"
+                     (SmtClause.theorem clause) (List.hd located_args)
                  | NONE =>
                      let
                        val theorem = SmtResource.or_else
@@ -16354,9 +16469,11 @@ local
                (case (prems, args) of
                   ([], [p]) =>
                     if Term.type_of p = Type.bool then
-                      clause_result "CPC split has explicit occurrences"
-                        (SmtClause.from_literals [p, boolSyntax.mk_neg p]
-                          (Thm.SPEC p boolTheory.EXCLUDED_MIDDLE))
+                      exact_result (ApplicationProvenance ("or",
+                        [#provenance (List.hd located_args),
+                         ApplicationProvenance ("not",
+                           [#provenance (List.hd located_args)])]))
+                        (Thm.SPEC p boolTheory.EXCLUDED_MIDDLE)
                     else raise ERR "replay_split"
                       "split expects no premises and one Boolean argument"
                 | _ => raise ERR "replay_split"
@@ -16610,7 +16727,7 @@ local
             raise ERR "replay_step" ("CPC rule " ^ #name rule ^
               " produced a conclusion different from its certificate")) ()
       val result =
-        if handler = HSplit then result
+        if handler = HSplit orelse handler = HResolution then result
         else case located_conclusion of
           SOME located =>
             let

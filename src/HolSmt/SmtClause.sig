@@ -8,6 +8,7 @@ sig
   val theorem : clause -> Thm.thm
   type pivot = {positive : bool, atom : Term.term}
   val pivot_literals : pivot -> Term.term * Term.term
-  val resolve : pivot -> clause -> clause -> clause option
+  val resolve_at : pivot ->
+    Term.term list * Thm.thm * int -> Term.term list * Thm.thm * int -> Thm.thm
   val align : Term.term list -> clause -> clause option
 end

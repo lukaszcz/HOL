@@ -324,9 +324,8 @@ local
         (fn () => (context := save_parse_state (); restore ())) action input
     end
 
-  (* @list is CPC's compact representation for a list of binders or
-     resolution annotations.  It is not an SMT-LIB term, so retain only the
-     binder-list payload needed when it is referenced by a later quantifier. *)
+  (* Named CPC lists retain the source occurrences of their elements.
+     Binder consumers only need the elaborated terms. *)
   val cpc_list_definitions =
     parse_table (fn () => (Redblackmap.mkDict String.compare))
   val cpc_list_names = parse_table (fn () => ([] : string list))
@@ -412,10 +411,14 @@ local
     cpc_bv_empty_names () :=
       HOLset.add (!(cpc_bv_empty_names ()), provenance_key name)
 
-  fun lookup_cpc_list name =
+  fun lookup_located_cpc_list name =
     SOME (Redblackmap.find
       (!(cpc_list_definitions ()), provenance_key name))
     handle Redblackmap.NotFound => NONE
+
+  fun lookup_cpc_list name =
+    Option.map (List.map (fn (item : located_term) => #term item))
+      (lookup_located_cpc_list name)
 
   (* The raw terms of the definitions whose operands or spelling an
      instance of a rewrite rule may need: those of the list operators, atoms,
@@ -3821,7 +3824,7 @@ local
                 fun list_terms acc =
                   let val token = get_token () in
                     if token = ")" then List.rev acc
-                    else list_terms (parse_list_element dicts_ref
+                    else list_terms (parse_argument dicts_ref
                       (Library.undo_look_ahead [token] get_token) :: acc)
                   end
                 val terms = list_terms []
@@ -4050,10 +4053,8 @@ local
                 val _ = Library.expect_token "@list" (get_token ())
               in parse_list_after_open () end
             else
-              case lookup_cpc_list token of
-                SOME terms => List.map
-                  (unavailable_term
-                    "expanded CPC resolution-list alias") terms
+              case lookup_located_cpc_list token of
+                SOME terms => terms
               | NONE => raise ERR "parse_step"
                   ("undefined CPC resolution @list alias " ^ token)
           fun chain_resolution_args () =
