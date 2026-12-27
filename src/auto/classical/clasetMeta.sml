@@ -35,7 +35,8 @@ fun tymeta_name ty =
    comparison reads the whole prefix first.  The tables need only some
    total order. *)
 fun string_compare (left : string, right) =
-  case Int.compare (size left, size right) of
+  if Portable.pointer_eq (left, right) then EQUAL
+  else case Int.compare (size left, size right) of
       EQUAL =>
         let
           fun from index =

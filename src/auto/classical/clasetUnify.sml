@@ -118,16 +118,15 @@ fun uncross application =
         else NONE
     | _ => NONE
 
-(* The heads [unify] compares a term under: its own and, for a
-   membership, those of the application crossing unfolds it to.  A
-   component of a variable is read under the variable, which may stand for
-   the pair. *)
+(* A membership can also meet the application crossing unfolds it to.
+   A pair reader can expose another head altogether, even when the pair
+   is already written out. Keep the application itself: it is not rigid
+   for [rigid_apart]. *)
 fun head_readings tm =
   let
     val application as (head, _) = strip_comb tm
-    val unknown = clasetNet.pair_unknown tm
   in
-    if is_var unknown then [unknown]
+    if clasetNet.reads_pairs head then [tm]
     else
       head ::
       (case uncross application of

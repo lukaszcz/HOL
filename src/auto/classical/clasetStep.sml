@@ -789,7 +789,6 @@ fun loosened_by node pos {store, created, met} =
 fun try_rule_admitting admit note_skip mode imitate origin node pos
     (tag, (is_elim, theorem)) prepared assumption =
   let
-    val _ = clasetGoal.note_attempt node
     val (asl, w) = clasetGoal.render node pos
     val fresh = freshen_prepared node pos (Portable.HOLSusp.force prepared)
     val config = {mode = mode, rule_metas = #metas fresh, imitate = imitate}
@@ -922,9 +921,6 @@ fun try_rule_admitting admit note_skip mode imitate origin node pos
   handle Match => raise Match
        | HOL_ERR _ => raise Match
        | Empty => raise Match
-
-fun try_rule note_skip mode =
-  try_rule_admitting (fn _ => true) note_skip mode clasetUnify.NoImitation
 
 val empty_rule_metas : clasetUnify.rule_metas = {terms = [], types = []}
 val unify_config =
@@ -1354,10 +1350,39 @@ fun held_back_candidates mode part (input as (node, _)) held =
    the rule's. *)
 fun major_premise_heads ({variables, body, ...} : clasetLib.prepared_form) =
   let
-    val heads = clasetUnify.head_readings (hd (#1 (strip_imp_only body)))
     fun variable head = List.exists (aconv head) variables
   in
-    if List.exists variable heads then NONE else SOME heads
+    case #1 (strip_imp_only body) of
+        [] => SOME []
+      | major :: _ =>
+          let val heads = clasetUnify.head_readings major
+          in if List.exists variable heads then NONE else SOME heads end
+  end
+
+fun meets_major node pos prepared =
+  let
+    val rule_heads = Portable.HOLSusp.delay
+      (fn () => major_premise_heads (Portable.HOLSusp.force prepared))
+    fun meets major_pos major =
+      case Portable.HOLSusp.force rule_heads of
+          NONE => true
+        | SOME heads =>
+            let
+              fun eligible reading =
+                not (List.all (fn head =>
+                  clasetUnify.rigid_apart (head, reading)) heads)
+              fun possible form =
+                List.exists eligible (clasetUnify.head_readings form)
+            in
+              possible major orelse
+              (case clasetGoal.written_spellings node pos of
+                   NONE => false
+                 | SOME {assumptions, ...} =>
+                     List.exists possible
+                       (List.nth (assumptions, major_pos - 1)))
+            end
+  in
+    meets
   end
 
 (* [major_admitted] says which assumptions, numbered from 1, an
@@ -1378,33 +1403,11 @@ fun rule_applications_admitting admit major_admitted note_skip mode imitate
               is_elim andalso
               (case asl of _ :: _ :: _ => true | _ => false)
             val origin = replay_origin many_majors cs duplicated theorem
-            val attempt = total
-              (try_rule_admitting admit note_skip mode imitate origin
-                 node pos entry prepared)
-            val rule_heads =
-              Portable.HOLSusp.delay
-                (fn () =>
-                  major_premise_heads (Portable.HOLSusp.force prepared))
-            fun meets major_pos major =
-              case Portable.HOLSusp.force rule_heads of
-                  NONE => true
-                | SOME heads =>
-                    let
-                      val forms =
-                        case clasetGoal.written_spellings node pos of
-                            NONE => [major]
-                          | SOME {assumptions, ...} =>
-                              major :: List.nth (assumptions, major_pos - 1)
-                      val readings =
-                        List.concat (map clasetUnify.head_readings forms)
-                      fun apart head =
-                        List.all
-                          (fn reading =>
-                            clasetUnify.rigid_apart (head, reading))
-                          readings
-                    in
-                      not (List.all apart heads)
-                    end
+            val meets = meets_major node pos prepared
+            fun attempt assumption =
+              (clasetGoal.note_attempt node;
+               total (try_rule_admitting admit note_skip mode imitate origin
+                        node pos entry prepared) assumption)
           in
             if is_elim then
               seq.flatten
@@ -1742,18 +1745,25 @@ fun supplied_rule_results_with charge note_skip mode cs
     val entry = (tag, (elim, theorem))
     val prepared = prepare_rule elim theorem
     val origin = replay_origin elim cs false theorem
+    val meets = meets_major node pos prepared
+    fun eligible NONE = true
+      | eligible (SOME (i, major)) = meets i major
+    val try_rule =
+      try_rule_admitting (fn _ => true) note_skip mode clasetUnify.NoImitation
+        origin node pos entry prepared
+    fun apply assumption =
+      if eligible assumption then SOME (try_rule assumption) else NONE
 
+    (* A supplied elimination still spends one attempt per assumption,
+       including a mismatch detected before freshening. *)
     fun attempt assumption =
       seq.delay
         (fn () =>
           (charge ();
-           case total
-            (fn () =>
-              try_rule note_skip mode origin node pos entry prepared
-                assumption) ()
-          of
-              SOME result => postponed_first result
-            | NONE => seq.empty))
+           clasetGoal.note_attempt node;
+           case total apply assumption of
+               SOME (SOME result) => postponed_first result
+             | _ => seq.empty))
 
   in
     rule_attempts attempt elim node pos

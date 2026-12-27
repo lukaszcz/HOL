@@ -16,9 +16,9 @@ sig
   type config = {mode : mode, rule_metas : rule_metas, imitate : imitation}
 
   val unify_types : store -> config -> hol_type * hol_type -> store option
-  (* [unify] meets two terms only where some pair of their readings is
-     not [rigid_apart]: a term reads under its head and, a membership,
-     under the heads of the application crossing unfolds it to. *)
+  (* Two formulas can meet only if some pair of their readings is not
+     [rigid_apart]. A membership may also read as an application, and
+     a pair reader may expose an unknown head. *)
   val head_readings : term -> term list
   val rigid_apart : term * term -> bool
   (* An unknown pair bound to a pair of two new unknowns, which may hold
