@@ -55,7 +55,7 @@ sig
 
   (* As prove, omitting disequalities the caller will not split during
      replay. If the original set exceeded the limit, try without the
-     split first and leave the split to the caller's choice of time.
+     split first. Defer a product of splits to the caller.
      Propagates LimitReached from a supplied budget. *)
   val prove_omitting :
     traceUtil.level -> searchBudget.budget option -> linarith_config ->

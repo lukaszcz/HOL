@@ -5311,6 +5311,28 @@ val _ =
 
 val _ =
   check
+    ("a single exclusion can settle a bound before further case splits",
+     fn () =>
+       let
+         val given = ``(x:num) <= 1`` :: ``(x:num) <> 1`` ::
+           List.tabulate (#neq_limit linarithLib.default_config,
+             fn i => let val k = numSyntax.term_of_int (i + 1)
+                     in ``(x:num) <> x + ^k`` end)
+         val more = boolSyntax.list_mk_conj (tl facts)
+         val choice = ``(x:num) = 0 \/ ^more``
+         val goal = ``(x:num) < 1``
+       in
+         case linarithLib.LINARITH_TAC [] (choice :: given, goal)
+                (Context.snapshot ()) of
+             ([], proof) =>
+               let val th = proof []
+               in Term.aconv (Thm.concl th) goal andalso
+                  not (HOLset.member (Thm.hypset th, choice)) end
+           | _ => false
+       end)
+
+val _ =
+  check
     ("division can give a bound independently of case assumptions",
      fn () => independent
        (``x DIV 2 <= x + 1`` :: ``x DIV 2 <> x + 1`` :: tl facts)

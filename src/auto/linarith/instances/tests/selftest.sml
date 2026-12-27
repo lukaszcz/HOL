@@ -234,7 +234,7 @@ val _ =
          valid_closes (linarithLib.LINARITH_TAC [])
            ([ileq i0 ix], pruned_abs_goal) andalso
          first = proof_applications statement andalso
-         first = SOME 11
+         first = SOME 7
        end)
 
 val _ =
@@ -261,7 +261,7 @@ val _ =
              ([], nine_abs_recurrence)
        in
          closed andalso
-         proof_applications nine_abs_recurrence = SOME 11513
+         proof_applications nine_abs_recurrence = SOME 11391
        end)
 
 val imod3 = intSyntax.mk_mod (ix, i3)

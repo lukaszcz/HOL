@@ -816,15 +816,6 @@ fun fold_neq_pass_with work discrete_only visit state items =
     pass [] state items []
   end
 
-fun elim_neq_with work items =
-  let
-    fun cases discrete_only items =
-      List.rev (valOf (fold_neq_pass_with work discrete_only
-        (fn one => fn reversed => SOME (one :: reversed)) [] items))
-  in
-    List.concat (List.map (cases false) (cases true items))
-  end
-
 fun ignore_neq_with work (tm, NONE) =
       (candidate work; (tm, NONE))
   | ignore_neq_with work (tm, SOME decomp) =
@@ -841,15 +832,6 @@ fun number_hyps_with work items =
            (decomp, n) :: number (n + 1) rest)
   in
     number 0 items
-  end
-
-fun split_items_with work split_neq items =
-  let
-    val cases =
-      if split_neq then elim_neq_with work items
-      else [List.map (ignore_neq_with work) items]
-  in
-    List.map (fn one => (candidate work; number_hyps_with work one)) cases
   end
 
 (* Coefficient rows follow this order, so every row built for one
@@ -941,17 +923,13 @@ fun refute_system_with (work : work) is_nonnegative items justs =
 fun refutes_with (work : work) is_nonnegative
       {split_neq, neq_count, neq_limit} items =
   let
-    fun refute [] justs = SOME (List.rev justs)
-      | refute (system :: rest) justs =
-          case refute_system_with work is_nonnegative system justs of
-              SOME next => refute rest next
-            | NONE => NONE
     fun visit one =
-      refute_system_with work is_nonnegative (number_hyps_with work one)
+      (candidate work;
+       refute_system_with work is_nonnegative (number_hyps_with work one))
   in
     if split_neq andalso not (#metered work) andalso neq_count = 0 then
       Option.map List.rev (visit items [])
-    else if split_neq andalso not (#metered work) then
+    else if split_neq then
       (* Replay expects all dense branches of each discrete branch in
          order. Stop generating systems as soon as one fails to refute. *)
       Option.map List.rev
@@ -960,16 +938,12 @@ fun refutes_with (work : work) is_nonnegative
             fold_neq_pass_with work false visit justs one) [] items)
     else
       let
-        val systems = split_items_with work split_neq items
-        val _ =
-          if split_neq then ()
-          else trace work
-                 (fn () =>
-                    "neq_limit exceeded (current value is " ^
-                    Int.toString neq_limit ^
-                    "); ignoring disequalities")
+        val unsplit = List.map (ignore_neq_with work) items
+        val _ = trace work
+          (fn () => "neq_limit exceeded (current value is " ^
+                    Int.toString neq_limit ^ "); ignoring disequalities")
       in
-        refute systems []
+        visit unsplit []
       end
   end
 
@@ -1017,7 +991,10 @@ fun search_with work omit
                cases within reach. Keep the unsplit attempt first: it may
                avoid an exponential replay and unnecessary hypotheses. *)
             case run false of
-                (_, NONE) => Deferred (fn () => run true)
+                (* One binary split is no larger than branching on an
+                   operator and may already discharge both branches. *)
+                (_, NONE) => if neq_count = 1 then Immediate (run true)
+                             else Deferred (fn () => run true)
               | proof => Immediate proof
         end
 
