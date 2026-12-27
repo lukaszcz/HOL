@@ -7129,7 +7129,7 @@ local
               built (fn variables => Term.list_mk_comb
                 (List.hd variables, List.tl variables)) prems
         | [] => raise ERR "cong" "expected premises"
-      fun application name parameters =
+      fun application name parameters prems =
         if unchanged prems then Thm.REFL term
         else if name = "<computed-head>" then last_arguments prems
         else if name = "@" orelse name = "_" then applied_function prems
@@ -7144,6 +7144,27 @@ local
       fun split_parameters (ParameterProvenance name :: rest) =
             Lib.apfst (fn names => name :: names) (split_parameters rest)
         | split_parameters operands = ([], operands)
+      (* An indexed operator may cite a reflexive premise for each index.
+         Those premises assert the fixed parameters, not HOL operands. *)
+      fun operand_premises parameters operands =
+        let val count = List.length parameters in
+          if count > 0 andalso arity = count + List.length operands then
+            let
+              fun check (parameter, (left, right)) =
+                let val value =
+                  CPC_ProofParser.parse_parameter (!term_dictionary ())
+                    parameter
+                in
+                  if Term.aconv left value andalso Term.aconv right value
+                  then ()
+                  else raise ERR "cong"
+                    "index premise differs from the fixed parameter"
+                end
+              val _ = ListPair.appEq check
+                (parameters, List.take (endpoints, count))
+            in (List.drop (prems, count), List.drop (rights, count)) end
+          else (prems, rights)
+        end
       (* A quantifier or abstraction has one premise, for the body below
          its whole binder block. *)
       fun under_binders () =
@@ -7189,9 +7210,12 @@ local
           connective boolSyntax.list_mk_disj
             (ApplicationProvenance ("or", rights))
       | ApplicationProvenance (name, children) =>
-          let val (parameters, operands) = split_parameters children in
-            finish (application name parameters)
-              (if List.length operands = arity then
+          let
+            val (parameters, operands) = split_parameters children
+            val (prems, rights) = operand_premises parameters operands
+          in
+            finish (application name parameters prems)
+              (if List.length operands = List.length prems then
                  ApplicationProvenance (name,
                    List.map ParameterProvenance parameters @ rights)
                else UnavailableProvenance
