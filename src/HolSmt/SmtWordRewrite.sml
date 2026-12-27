@@ -491,8 +491,16 @@ struct
 
   fun width word = fcpLib.index_to_num (dim_of word)
 
-  fun instantiate_widths types args theorem =
-    Drule.SPECL args (Thm.INST_TYPE types theorem)
+  (* Set all widths before inserting the operands, including widths that
+     appear only in the conclusion or guards. *)
+  fun instantiate_widths types args (variables, theorem) =
+    Library.law_specl
+      (List.map (Term.inst types) variables, Thm.INST_TYPE types theorem)
+      args
+
+  val concat_assoc = Library.specialised_law wordsTheory.word_concat_assoc
+  val adjacent_extracts =
+    Library.specialised_law cpcRewriteTheory.concat_adjacent_extracts
 
   fun guarded lookup theorem =
     Thm.MP theorem (guard lookup (#1 (dest_imp (Thm.concl theorem))))
@@ -506,8 +514,8 @@ struct
       val types = [alpha |-> dim_of a, beta |-> dim_of b, gamma |-> dim_of c,
                    delta |-> dim_of ab, mk_vartype "'e" |-> dim_of bc,
                    mk_vartype "'f" |-> dim_of tm]
-    in Thm.SYM (guarded lookup (instantiate_widths types [a, b, c]
-         wordsTheory.word_concat_assoc)) end
+    in Thm.SYM (guarded lookup
+         (instantiate_widths types [a, b, c] concat_assoc)) end
 
   fun compact_pair share lookup tm =
     let val (a, b) = dest_word_concat tm in
@@ -526,12 +534,13 @@ struct
           open Type
           val types = [beta |-> dim_of a, gamma |-> dim_of b,
                        delta |-> dim_of tm]
-          val theorem = Drule.ISPECL [x, hi, mid, lo, a_lo]
-            (Thm.INST_TYPE types cpcRewriteTheory.concat_adjacent_extracts)
+          val theorem =
+            instantiate_widths types [x, hi, mid, lo, a_lo] adjacent_extracts
         in guarded lookup theorem end
     end
 
-  val bitwise_distribute = Drule.CONJUNCTS cpcRewriteTheory.bitwise_concat
+  val bitwise_distribute = List.map Library.specialised_law
+    (Drule.CONJUNCTS cpcRewriteTheory.bitwise_concat)
   val bitwise_move = Drule.CONJUNCTS cpcRewriteTheory.bitwise_move_middle
   val bitwise_assoc = List.map (Conv.REWR_CONV o Conv.GSYM)
     [wordsTheory.WORD_AND_ASSOC, wordsTheory.WORD_OR_ASSOC,
@@ -768,8 +777,8 @@ struct
     wordsLib.SIZES_ss ++ numSimps.REDUCE_ss ++
     simpLib.rewrites [wordsTheory.WORD_ADD_0, wordsTheory.WORD_SUB_RZERO,
                       wordsTheory.WORD_2COMP_LSL, wordsTheory.SHIFT_ZERO,
-                      wordsTheory.WORD_NOT_0, wordsTheory.WORD_LO_word_0, wordsTheory.EXTRACT_ALL_BITS,
-                      wordsTheory.w2w_id])
+                      wordsTheory.WORD_NOT_0, wordsTheory.WORD_LO_word_0,
+                      wordsTheory.EXTRACT_ALL_BITS, wordsTheory.w2w_id])
   val word_logic_rules = SmtSharedSimp.rules (boolSimps.bool_ss ++
     wordsLib.WORD_UINT_MAX_ss ++ simpLib.rewrites
       [wordsTheory.WORD_NEG_1, wordsTheory.WORD_AND_CLAUSES,

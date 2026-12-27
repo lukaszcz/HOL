@@ -765,7 +765,9 @@ struct
        (fn () =>
          bv_resource_prove_after_admission "bv-th-lemma"
            (fn t =>
-             let val blast = SmtNonlinearAbstract.prove bv_th_lemma_prove_raw in
+             let
+               val blast = SmtNonlinearAbstract.prove bv_th_lemma_prove_raw
+             in
                SmtResource.or_else
                  (fn () => blast t) (fn () => normalized_blast blast t)
              end)
