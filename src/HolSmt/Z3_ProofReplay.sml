@@ -9081,6 +9081,12 @@ local
                     [integerTheory.int_ge])))
         end
       fun generic_normalized () =
+        (if SmtResource.exists_dag (Term.same_const SmtReplayCanon.emod_tm)
+              normalized then
+           profile "th_lemma[arith](remainder-bounds)"
+             SmtArithProve.remainder_bounds_prove normalized
+         else raise ERR "z3_th_lemma_arith" "no Euclidean remainder")
+        handle Feedback.HOL_ERR _ =>
         profile "th_lemma[arith](3)" SmtArithProve.prove normalized
         handle Feedback.HOL_ERR holerr =>
           (* E1(a): legacy arith-tagged BV failures end in complete

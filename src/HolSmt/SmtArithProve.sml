@@ -1606,14 +1606,14 @@ struct
     handle Counterexample =>
       raise ERR "prove" "the goal is false for some values of its variables"
 
-  fun conditional_prove target =
+  fun conditional_cases arithmetic target =
     let
       val _ = not (List.null (Library.arith_conditional_atoms target)) orelse
         raise ERR "conditional_prove" "no numeric conditional"
       fun solve premises term =
         case Library.arith_conditional_atoms term of
           [] => Drule.LIST_MP premises
-            (prove (boolSyntax.list_mk_imp (List.map Thm.concl premises, term)))
+            (arithmetic (boolSyntax.list_mk_imp (List.map Thm.concl premises, term)))
         | conditional :: _ =>
             let
               val (guard, _, _) = boolSyntax.dest_cond conditional
@@ -1637,5 +1637,48 @@ struct
                 (branch boolSyntax.F Drule.EQF_INTRO (boolSyntax.mk_neg guard))
             end
     in solve [] target end
+
+  val conditional_prove = conditional_cases prove
+
+  (* Leave the remainder and its divisor opaque. Once the bounds supply
+     their relationship, only Boolean cases and integer linear arithmetic
+     are needed, even if the input operands include products or casts. *)
+  fun remainder_bounds_prove target =
+    let
+      val seen = ref Term.empty_tmset
+      val operands = ref []
+      fun record tm =
+        case SmtReplayCanon.dest_raw_euclidean tm of
+          SOME (SmtReplayCanon.Remainder, dividend, divisor) =>
+            if HOLset.member (!seen, tm) then ()
+            else
+              (seen := HOLset.add (!seen, tm);
+               operands := (tm, dividend, divisor) :: !operands)
+        | _ => ()
+      val () = SmtResource.app_dag record target
+      val _ = not (List.null (!operands)) orelse
+        raise ERR "remainder_bounds_prove" "no Euclidean remainder"
+      fun bounds (_, dividend, divisor) =
+        let
+          val law = Drule.SPECL [dividend, divisor]
+            HolSmtTheory.smt_ediv_emod_division
+          val (guard, _) = boolSyntax.dest_imp (Thm.concl law)
+          val instance = Thm.CONJUNCT2 (Thm.MP law (Thm.ASSUME guard))
+        in Thm.DISCH guard instance end
+      val facts = List.map bounds (!operands)
+      val opaque = List.concat (List.map (fn (tm, dividend, divisor) =>
+        [tm, dividend, divisor]) (!operands))
+      fun linear tm =
+        let
+          val bridge = Conv.QCONV (Rewrite.PURE_REWRITE_CONV
+            [integerTheory.INT_ABS, integerTheory.INT_GE]) tm
+          val residue = boolSyntax.rhs (Thm.concl bridge)
+          val theorem = linear_decision residue
+            handle Feedback.HOL_ERR _ =>
+              conditional_cases linear_decision residue
+        in Thm.EQ_MP (Thm.SYM bridge) theorem end
+      val proof = Library.prove_abstracting_atoms linear opaque
+        (boolSyntax.list_mk_imp (List.map Thm.concl facts, target))
+    in Drule.LIST_MP facts proof end
 
 end
