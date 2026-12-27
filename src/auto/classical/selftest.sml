@@ -8061,8 +8061,16 @@ val _ =
     ("depth search stops when a fresh predicate repeats the same cases",
      fn () =>
        let
-         val search = classicalLib.CS_DEPTH_SOLVE_TAC {dup = false} 2
-                        (clasetLib.the_claset ())
+         (* A witness can make p t be ~b \/ b. Splitting its negation
+            recreates the cases with a fresh b. Isolate that cycle from
+            the unrelated constructor pairs of the datatypes above. *)
+         val cs = clasetLib.empty_cs
+           |> add_sintros [("conjI", boolTheory.AND_INTRO_THM),
+                           ("notI", boolTheory.IMP_F),
+                           ("disjCI", clasetSeedTheory.DISJ_CINTRO_THM)]
+           |> clasetLib.add_selims [("disjE", boolTheory.OR_ELIM_THM)]
+           |> add_intros [("exI", clasetSeedTheory.EXISTS_INTRO_THM)]
+         val search = classicalLib.CS_DEPTH_SOLVE_TAC {dup = false} 2 cs
          val goal = ([], ``?z. (\(x:ind,p:ind->bool). !t. p t) z /\
                                ~SND z (FST z)``)
        in
