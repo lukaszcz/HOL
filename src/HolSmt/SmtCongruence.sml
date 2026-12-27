@@ -3,6 +3,17 @@
 structure SmtCongruence :> SmtCongruence =
 struct
 
+  fun propositional_prove t =
+    let
+      fun decline () = raise Feedback.mk_HOL_ERR "SmtCongruence"
+        "propositional_prove"
+        "the propositional abstraction has a counterexample"
+    in
+      SmtSkeletonProve.propositional_prove t
+      handle HolSatLib.SAT_cex _ => decline ()
+           | HolSatLib.SAT_satisfiable _ => decline ()
+    end
+
   val literal_value_types =
     [numSyntax.num, intSyntax.int_ty, realSyntax.real_ty]
 
@@ -194,6 +205,44 @@ struct
            (Redblackmap.listItems (!collected)))
     end
 
+  fun application_instances compatible applications =
+    let
+      fun instances ([], _, found) = List.rev found
+        | instances (first :: rest, heads, found) =
+            let
+              val (head, arguments) = boolSyntax.strip_comb first
+              val key = (head, List.length arguments)
+              val others = Option.getOpt (Redblackmap.peek (heads, key), [])
+              val found =
+                List.foldl (fn (other, found) =>
+                    if compatible (other, first) then
+                      (case congruence_instance (other, first) of
+                         NONE => found | SOME instance => instance :: found)
+                    else found)
+                  found others
+            in
+              instances
+                (rest, Redblackmap.insert (heads, key, first :: others),
+                 found)
+            end
+    in
+      instances (applications,
+        Redblackmap.mkDict (Lib.pair_compare (Term.compare, Int.compare)), [])
+    end
+
+  (* Relate applications before eliminating their functional arguments. *)
+  fun functional_instances takes_part t =
+    let
+      fun function tm = Lib.can Type.dom_rng (Term.type_of tm)
+      fun has_function t = takes_part t andalso List.exists function
+        (#2 (boolSyntax.strip_comb t))
+      fun differ (l, r) =
+        ListPair.exists (fn (a, b) => function a andalso not (Term.aconv a b))
+          (#2 (boolSyntax.strip_comb l), #2 (boolSyntax.strip_comb r))
+    in
+      application_instances differ (applications has_function t)
+    end
+
   (* An instance of congruence, read in the new goal: the equations it needs
      and the one it gives. *)
   type instance =
@@ -208,26 +257,7 @@ struct
   fun expand takes_part abstract t =
     let
       val applications = applications takes_part t
-      fun instances ([], _, found) = List.rev found
-        | instances (first :: rest, heads, found) =
-            let
-              val (head, arguments) = boolSyntax.strip_comb first
-              val key = (head, List.length arguments)
-              val others = Option.getOpt (Redblackmap.peek (heads, key), [])
-              val found =
-                List.foldl (fn (other, found) =>
-                    case congruence_instance (other, first) of
-                      NONE => found
-                    | SOME instance => instance :: found)
-                  found others
-            in
-              instances
-                (rest, Redblackmap.insert (heads, key, first :: others),
-                 found)
-            end
-      val facts =
-        instances (applications,
-          Redblackmap.mkDict (Lib.pair_compare (Term.compare, Int.compare)), [])
+      val facts = application_instances (fn _ => true) applications
       val (names, replace) =
         name_terms (List.filter abstract applications)
       val rename = #whole (rebuild replace)
@@ -631,10 +661,14 @@ struct
           let val (f, x) = Term.dest_comb t
           in Term.mk_comb (restore f, restore x) end
         else t)
+      val sigma = List.map (fn (v, source) => {redex = v, residue = source})
+        (substitutions @ List.map (fn (v, t) => (v, restore t)) names)
+      fun back theorem =
+        List.foldl (fn ((_, term), th) =>
+          SmtReplayTermBridge.match_mp th (Thm.REFL (restore term)))
+          (Thm.INST sigma theorem) facts
     in
-      assuming (substitutions @ List.map (fn (v, t) => (v, restore t)) names)
-        (List.map (fn (equation, term) => (equation, Thm.REFL (restore term)))
-          facts) goal
+      (boolSyntax.list_mk_imp (List.map #1 facts, goal), back)
     end
 
   fun oriented (a, b) =

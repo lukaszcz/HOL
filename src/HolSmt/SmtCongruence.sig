@@ -10,9 +10,15 @@
 signature SmtCongruence =
 sig
 
+  (* Propositional proof with ordinary HOL_ERR on a counterexample. *)
+  val propositional_prove : Term.term -> Thm.thm
+
   (* The value of a numeric, word, truth value or string literal.  Two
      literals of one type are distinct if their values are. *)
   val literal_value : Term.term -> string option
+
+  (* Congruence laws for applications with differing function arguments. *)
+  val functional_instances : (Term.term -> bool) -> Term.term -> Thm.thm list
 
   (* [congruence ... t] gives two methods
      that prove [t] by congruence.  They take the applications [f a1 .. an] in

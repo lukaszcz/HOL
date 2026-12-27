@@ -291,17 +291,6 @@ struct
     reading theories t = SmtArithProve.Unread andalso
     not (TypeBase.is_constructor (#1 (boolSyntax.strip_comb t)))
 
-  fun propositional t =
-    let
-      fun counterexample () =
-        raise ERR "propositional"
-          "the propositional abstraction has a counterexample"
-    in
-      SmtSkeletonProve.propositional_prove t
-      handle HolSatLib.SAT_cex _ => counterexample ()
-           | HolSatLib.SAT_satisfiable _ => counterexample ()
-    end
-
   (* [leaf] proves the arithmetic atoms of the skeleton. *)
   fun skeleton leaf t =
     #theorem (SmtSkeletonDispatch.prove
@@ -310,7 +299,8 @@ struct
   fun ladder leaf evaluate theories t =
     SmtResource.budget_ladder
       (profile "propositional"
-         (SmtResource.budget_rung (fn () => propositional t)))
+         (SmtResource.budget_rung (fn () =>
+           SmtCongruence.propositional_prove t)))
       (profile "skeleton" (SmtResource.budget_rung (fn () => skeleton leaf t))
        :: List.concat (List.map (theory_rungs evaluate t) theories))
 
@@ -426,39 +416,79 @@ struct
             (target, Lib.I) :: (if changed then [(normalised, back)] else [])
           val arrays = List.exists (fn theory => theory = ArraysSets) theories
           fun nonarray theory = theory <> ArraysSets
-          val reduction = Susp.delay (fn () =>
-            if arrays then
-              (SOME (SmtArrayProve.reduce normalised)
-               handle Conv.UNCHANGED => NONE)
-            else NONE)
-          val methods = Susp.delay (fn () =>
-            Exn.Res (case Susp.force reduction of
-              NONE => (combination (fn _ => true) (theories @ deferred)
-                         normalised, Lib.I)
-            | SOME (target, undo) =>
-                (combination nonarray
-                   (List.filter nonarray (#1 (theories_of target))) target,
-                 undo))
+          fun guarded build =
+            Exn.Res (build ())
             handle error as Feedback.HOL_ERR detail =>
               if SmtResource.is_limit detail then raise error
-              else Exn.Exn error)
+              else Exn.Exn error
+          val original = Susp.delay (fn () =>
+            guarded (fn () =>
+              (combination (fn _ => true) (theories @ deferred) normalised,
+               Lib.I)))
+          (* An opaque application can depend on its entire function
+             argument. Supply those congruence laws before projection. *)
+          fun opaque t = not (Option.isSome (theory_of_application t))
+                           andalso takes_part theories t
+          fun function_operand t =
+            Term.is_comb t andalso
+            Lib.can Type.dom_rng (Term.type_of (Term.rand t)) andalso opaque t
+          val higher_order = arrays andalso
+            SmtResource.exists_dag function_operand normalised
+          val reduction = Susp.delay (fn () =>
+            if arrays then
+              let
+                val congruences =
+                  if higher_order then
+                    SmtCongruence.functional_instances opaque
+                  else (fn _ => [])
+              in
+                SOME (SmtArrayProve.reduce_with congruences normalised)
+                handle Conv.UNCHANGED => NONE
+              end
+            else NONE)
+          val methods = Susp.delay (fn () =>
+            case Susp.force reduction of
+              NONE => Susp.force original
+            | SOME (target, undo) =>
+                guarded (fn () =>
+                  (combination nonarray
+                     (List.filter nonarray (#1 (theories_of target))) target,
+                   undo)))
+          fun combine saved (_ : SmtResource.step_budget) =
+            SOME (back (profile "combination" (fn () =>
+              let val (method, undo) = Exn.release (Susp.force saved)
+              in undo (#rounds method ()) end) ()))
           fun reduced budget =
             case Susp.force reduction of
               NONE => raise ERR "array-reduction" "no array observations"
             | SOME (target, undo) =>
                 SmtResource.budget_rung (fn () =>
                   back (undo (profile "array-reduction"
-                    (fn goal => SmtArrayProve.propositional_prove goal
-                      handle Feedback.HOL_ERR _ =>
-                        closed_prove nonarray goal)
-                    target))) budget
-          fun combined (_ : SmtResource.step_budget) =
-            SOME (back (profile "combination" (fn () =>
-              let val (method, undo) = Exn.release (Susp.force methods)
-              in undo (#rounds method ()) end) ()))
-          fun split budget =
+                    SmtArrayProve.propositional_prove target))) budget
+          fun reduced_theory budget =
+            case Susp.force reduction of
+              NONE => raise ERR "array-reduction" "no array observations"
+            | SOME (target, undo) =>
+                SmtResource.budget_rung (fn () =>
+                  let
+                    val (closed, reopen) =
+                      SmtCongruence.close_equalities closed_type target
+                    val theories =
+                      List.filter nonarray (#1 (theories_of closed))
+                    val rungs = List.concat
+                      (List.map (theory_rungs true closed) theories)
+                    val theorem = SmtResource.budget_ladder
+                      (SmtResource.budget_rung (fn () =>
+                        skeleton theory_prove closed)) rungs
+                  in back (undo (reopen theorem)) end) budget
+          val stores = arrays andalso SmtArrayProve.has_update_comb normalised
+          fun combined budget =
+            if higher_order andalso not (Option.isSome (Susp.force reduction))
+            then raise ERR "combination" "unchanged by array reduction"
+            else combine methods budget
+          fun split saved budget =
             Option.map back (profile "case-split" (fn () =>
-              let val (method, undo) = Exn.release (Susp.force methods)
+              let val (method, undo) = Exn.release (Susp.force saved)
               in Option.map undo (#split method budget) end) ())
           val equations =
             if strings orelse List.exists (fn theory => theory = Sequences)
@@ -471,13 +501,22 @@ struct
           val retry = if strings then
                         [profile "strings:lemmas:retry" string_retry]
                       else []
+          fun if_projected prove budget =
+            case Susp.force reduction of
+              SOME _ => prove budget
+            | NONE => raise ERR "combination" "unchanged by array reduction"
           val last =
-            split :: equations @ retry @
+            (if arrays andalso not stores then [reduced_theory] else []) @
+            [split methods] @
+            (if higher_order then [if_projected (split original)] else []) @
+            equations @ retry @
             [fn budget => Option.map back
               (profile "metis" (first_order normalised) budget)]
         in
           case search @ deferred_rungs deferred forms @
-                 (if arrays then [reduced] else []) of
+                 (if higher_order then [combine original] else []) @
+                 (if arrays then [reduced] else []) @
+                 (if stores then [reduced_theory] else []) of
             [] => SmtResource.budget_ladder combined last
           | first :: rest =>
               SmtResource.budget_ladder first (rest @ combined :: last)

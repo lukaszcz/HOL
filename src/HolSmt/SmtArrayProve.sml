@@ -207,15 +207,8 @@ struct
          prove t)) t
 
   fun propositional_prove t =
-    let
-      val (closed, back) = SmtCongruence.close_equalities (fn _ => true) t
-      fun decline () = raise ERR "propositional_prove"
-        "pointwise equations do not refute the goal"
-    in
-      back (SmtSkeletonProve.propositional_prove closed)
-      handle HolSatLib.SAT_cex _ => decline ()
-           | HolSatLib.SAT_satisfiable _ => decline ()
-    end
+    let val (closed, back) = SmtCongruence.close_equalities (fn _ => true) t
+    in back (SmtCongruence.propositional_prove closed) end
 
   fun propositional_tac (asms, target) context =
     let
@@ -266,12 +259,59 @@ struct
         pats = [pat], conv = wordsLib.word_EQ_CONV})
   end
 
+  val integer_atoms =
+    [integerTheory.int_ge, integerTheory.int_gt, integerTheory.int_le,
+     integerTheory.int_sub, Conv.GSYM integerTheory.INT_NEG_MINUS1,
+     integerTheory.INT_LT_ANTISYM, integerTheory.INT_NEG_LT0,
+     integerTheory.INT_NEG_GT0, integerTheory.INT_NEGNEG,
+     HolSmtTheory.COND_NEG]
+
   fun general_array_prove t =
-    Tactical.default_prover (t, Tactical.THEN
-      (bossLib.RW_TAC array_ss
-         [combinTheory.UPDATE_def, combinTheory.APPLY_UPDATE_THM,
-          boolTheory.EQ_SYM_EQ, boolTheory.FUN_EQ_THM],
-       propositional_tac))
+    let
+      val ordered = boolSyntax.is_eq t andalso SmtResource.exists_dag
+        (fn u => boolSyntax.is_cond u andalso Term.type_of u = intSyntax.int_ty)
+        t
+      val rewrites = [combinTheory.UPDATE_def, combinTheory.APPLY_UPDATE_THM,
+                      boolTheory.EQ_SYM_EQ, boolTheory.FUN_EQ_THM]
+      fun prove finish goal = Tactical.default_prover (goal,
+        Tactical.THEN (bossLib.RW_TAC array_ss rewrites, finish))
+    in
+      if ordered then
+        let
+          val normalized = simpLib.SIMP_CONV array_ss integer_atoms t
+          val finish = Tactical.THEN (Tactical.TRY
+            (bossLib.ASM_SIMP_TAC array_ss integer_atoms),
+            Tactical.ORELSE (propositional_tac, intLib.ARITH_TAC))
+        in Thm.EQ_MP (Thm.SYM normalized)
+             (prove finish (boolSyntax.rhs (Thm.concl normalized)))
+        end
+      else prove propositional_tac t
+    end
+
+  val quantified_simplify =
+    let
+      open boolTheory
+      (* The standard Boolean simpset can fold a disjunction back into
+         an implication. Run the directed NNF laws before that simpset. *)
+      val nnf = Rewrite.PURE_REWRITE_TAC
+        [IMP_DISJ_THM, NOT_FORALL_THM, NOT_EXISTS_THM, DE_MORGAN_THM]
+      val simplify = simpLib.SIMP_TAC boolSimps.bool_ss
+        [simpLib.AC CONJ_ASSOC CONJ_COMM, simpLib.AC DISJ_ASSOC DISJ_COMM,
+         integerTheory.int_ge]
+    in
+      fn t => Tactical.default_prover (t, Tactical.THEN (nnf, simplify))
+    end
+
+  (* Normalization of quantified Boolean formulas stays local to the
+     existing array ladder, whose predicate applications can be opaque. *)
+  fun general_prove t =
+    if boolSyntax.is_eq t andalso
+       Term.type_of (boolSyntax.lhs t) = Type.bool andalso
+       SmtResource.exists_dag
+         (fn s => boolSyntax.is_forall s orelse boolSyntax.is_exists s) t then
+      quantified_simplify t
+      handle Feedback.HOL_ERR _ => general_array_prove t
+    else general_array_prove t
 
   val update_tm = Term.prim_mk_const {Thy = "combin", Name = "UPDATE"}
   val const_array_tm = Term.prim_mk_const {Thy = "combin", Name = "K"}
@@ -356,8 +396,9 @@ struct
              | _ => raise Conv.UNCHANGED)
           else if Term.same_const head pred_setSyntax.gspec_tm then
             let
-              val member = pred_setSyntax.mk_in (j, f)
-              val theorem = pred_setLib.SET_SPEC_CONV member
+              val x = Term.genvar (Term.type_of j)
+              val theorem = Thm.INST [{redex = x, residue = j}]
+                (pred_setLib.SET_SPEC_CONV (pred_setSyntax.mk_in (x, f)))
             in Thm.TRANS (Thm.SYM (instance membership [f, j])) theorem end
           else case List.find (fn (operator, _) =>
                         Term.same_const head operator) set_reads of
@@ -457,7 +498,7 @@ struct
      Names are local to the reduced goal. The inverse substitutes their
      source terms and applies the observation theorems. Observe a
      function-valued read in turn at its smaller range type. *)
-  fun reduce_body target =
+  fun reduce_body congruences target =
     let
       val normalize = read_normalizer ()
       val normal = normalize target
@@ -470,9 +511,11 @@ struct
       val names = ref []
       val indices = ref (Redblackmap.mkDict Type.compare)
       val array_heads = ref (HOLset.empty order)
-      val pending = ref (Redblackmap.mkDict Int.compare)
-      val negative = ref (HOLset.empty order)
-      val expanded = ref (HOLset.empty order)
+      val equations = ref (HOLset.empty order)
+      val challenged = ref (HOLset.empty order)
+      val projected = ref (HOLset.empty order)
+      val projections = ref []
+      val challenges = ref []
       val heights = ref (Redblackmap.mkDict Type.compare)
       val facts = ref []
 
@@ -501,59 +544,73 @@ struct
               | SOME (dom, rng) => 1 + Int.max (height dom, height rng)
             in heights := Redblackmap.insert (!heights, ty, n); n end
 
-      fun push equation l r =
+      datatype observation = Source | Challenge of int | Projection of int
+
+      fun register role positive equation l r =
         let
+          val rank = height (Term.type_of l)
+          val admitted = case role of Source => true
+                     | Challenge level => rank < level
+                     | Projection level => rank < level
+          val seek_witness = case role of Projection _ => false | _ => true
+          val item = (rank, equation, l, r)
           fun record t =
             let val (head, _) = boolSyntax.strip_comb t in
-              if Term.is_const head then
+              if Term.is_const head andalso not (constructor head) andalso
+                 not (boolSyntax.is_cond t) then
                 array_heads := HOLset.add (!array_heads, head)
               else ()
             end
-          val rank = ~ (height (Term.type_of l))
-          val todo = Option.getOpt (Redblackmap.peek (!pending, rank), [])
         in
-          record l;
-          record r;
-          pending := Redblackmap.insert (!pending, rank,
-                       (equation, l, r) :: todo)
+          if admitted andalso not (HOLset.member (!equations, equation)) then
+            (record l; record r;
+             equations := HOLset.add (!equations, equation))
+          else ();
+          if positive andalso HOLset.member (!equations, equation) andalso
+             not (HOLset.member (!projected, equation)) then
+            (projected := HOLset.add (!projected, equation);
+             projections := item :: !projections)
+          else ();
+          if seek_witness andalso not positive andalso
+             HOLset.member (!equations, equation) andalso
+             not (HOLset.member (!challenged, equation)) then
+            (challenged := HOLset.add (!challenged, equation);
+             challenges := item :: !challenges)
+          else ()
         end
 
-      (* The negated target asserts positive occurrences and challenges
-         negative ones. Only the latter need a choice witness. In a
-         Boolean argument of an opaque operator, either sign may matter. *)
-      val positive_nodes = SmtReplayCanon.new_pointer_table ()
-      val negative_nodes = SmtReplayCanon.new_pointer_table ()
-      fun polarity positive t =
-        if not (SmtPointerTable.mark
-             (if positive then positive_nodes else negative_nodes) t) then ()
-        else if boolSyntax.is_neg t then
-          polarity (not positive) (boolSyntax.dest_neg t)
-        else if boolSyntax.is_imp_only t then
-          let val (l, r) = boolSyntax.dest_imp_only t in
-            polarity (not positive) l; polarity positive r
-          end
-        else if boolSyntax.is_conj t orelse boolSyntax.is_disj t then
-          (polarity positive (Term.rand (Term.rator t));
-           polarity positive (Term.rand t))
-        else if Term.is_comb t then
-          let
-            val () =
-              if not positive andalso boolSyntax.is_eq t andalso
-                 not (HOLset.member (!negative, t))
-              then
-                let val (l, r) = boolSyntax.dest_eq t in
-                  case function_type l of NONE => ()
-                  | SOME _ =>
-                      (negative := HOLset.add (!negative, t);
-                       if HOLset.member (!expanded, t) then push t l r
-                       else ())
-                end
-              else ()
-            val (_, operands) = boolSyntax.strip_comb t
-          in List.app (fn u => (polarity true u; polarity false u)) operands
-          end
-        else ()
-      val () = polarity false term
+      (* Read a Boolean context by polarity. Arguments of an opaque
+         operator can use an equality in either polarity. *)
+      fun inventory role signs target =
+        let
+          val yes = SmtReplayCanon.new_pointer_table ()
+          val no = SmtReplayCanon.new_pointer_table ()
+          fun visit positive t =
+            if not (SmtPointerTable.mark (if positive then yes else no) t)
+            then ()
+            else if boolSyntax.is_neg t then
+              visit (not positive) (boolSyntax.dest_neg t)
+            else if boolSyntax.is_imp_only t then
+              let val (l, r) = boolSyntax.dest_imp_only t in
+                visit (not positive) l; visit positive r
+              end
+            else if boolSyntax.is_conj t orelse boolSyntax.is_disj t then
+              (visit positive (Term.rand (Term.rator t));
+               visit positive (Term.rand t))
+            else if Term.is_comb t then
+              let
+                val () =
+                  if boolSyntax.is_eq t then
+                    let val (l, r) = boolSyntax.dest_eq t in
+                      if Option.isSome (function_type l)
+                      then register role positive t l r else ()
+                    end
+                  else ()
+                val (_, operands) = boolSyntax.strip_comb t
+              in List.app (fn u => (visit true u; visit false u)) operands
+              end
+            else ()
+        in List.app (fn sign => visit sign target) signs end
 
       fun observe j =
         let
@@ -579,34 +636,12 @@ struct
                 let val (l, r) = boolSyntax.dest_eq t in
                   case function_type l of
                     NONE => combination t
-                  | SOME _ =>
-                      let val v = name t in
-                        ignore (encode l);
-                        ignore (encode r);
-                        push t l r;
-                        v
-                      end
+                  | SOME _ => name t
                 end
               else if Term.is_abs t orelse boolSyntax.is_select t then name t
-              else if Term.is_comb t then
-                let
-                  val (head, _) = boolSyntax.strip_comb t
-                  val j = Term.rand t
-                in
-                  if combinSyntax.is_update_comb t then
-                    let val ((i, v), a) = combinSyntax.dest_update_comb t in
-                      observe i;
-                      ignore (encode i);
-                      ignore (encode v);
-                      ignore (encode a);
-                      name t
-                    end
-                  else if constructor head then name t
-                  else
-                    (if Term.is_var head orelse Term.is_abs head
-                     then observe j else ();
-                     combination t)
-                end
+              else if Term.is_comb t andalso
+                      constructor (#1 (boolSyntax.strip_comb t)) then name t
+              else if Term.is_comb t then combination t
               else if constructor t orelse is_set_syntax t then name t
               else t)
       and combination t =
@@ -619,47 +654,73 @@ struct
           then t else Term.mk_comb (f', x')
         end
 
+      (* Collect source keys, elements and reads even when normalization
+         erases them. A witness comparison can expose reads under beta
+         reduction. Ordinary projections never grow this index inventory. *)
+      val read_nodes = SmtReplayCanon.new_pointer_table ()
+      fun read_indices root =
+        let
+          fun index j =
+            observe (case normalize j of NONE => j | SOME eq => thm_rhs eq)
+          fun visit t =
+            if not (SmtPointerTable.mark read_nodes t) orelse
+               not (Term.is_comb t) orelse boolSyntax.is_select t then ()
+            else
+              let
+                val (f, x) = Term.dest_comb t
+                val (head, _) = boolSyntax.strip_comb f
+              in
+                if combinSyntax.is_update_comb t then
+                  index (#1 (#1 (combinSyntax.dest_update_comb t)))
+                else if pred_setSyntax.is_in t then
+                  index (#1 (pred_setSyntax.dest_in t))
+                else if pred_setSyntax.is_insert t then
+                  index (#1 (pred_setSyntax.dest_insert t))
+                else if pred_setSyntax.is_delete t then
+                  index (#2 (pred_setSyntax.dest_delete t))
+                else if Term.is_var head orelse Term.is_abs head orelse
+                        combinSyntax.is_update_comb f orelse
+                        boolSyntax.is_cond f orelse
+                        Term.is_comb f andalso
+                          (Term.same_const head const_array_tm orelse
+                           Term.same_const head pred_setSyntax.gspec_tm) orelse
+                        pred_setSyntax.is_insert f orelse
+                        pred_setSyntax.is_delete f orelse
+                        pred_setSyntax.is_union f orelse
+                        pred_setSyntax.is_inter f orelse
+                        pred_setSyntax.is_diff f orelse
+                        pred_setSyntax.is_compl f orelse
+                        Term.same_const f pred_setSyntax.empty_tm orelse
+                        Term.same_const f pred_setSyntax.univ_tm orelse
+                        HOLset.member (!array_heads, head) then index x
+                else ();
+                visit f; visit x
+              end
+        in visit root end
+
+      val () = inventory Source [false] term
+      val () = List.app (inventory Source [true] o Thm.concl) congruences
+      val () =
+        if HOLset.isEmpty (!equations) then ()
+        else (read_indices target; read_indices term;
+              List.app (read_indices o Thm.concl) congruences)
       val view = encode term
 
-      (* Include store keys erased by read normalization and arguments of
-         named array constants, including curried selections. *)
-      val () =
-        if Redblackmap.numItems (!pending) = 0 then ()
-        else
-          let
-            val visited = SmtReplayCanon.new_pointer_table ()
-            fun index j =
-              observe (case normalize j of NONE => j
-                       | SOME eq => boolSyntax.rhs (Thm.concl eq))
-            fun visit t =
-              if not (SmtPointerTable.mark visited t) orelse
-                 not (Term.is_comb t) then ()
-              else
-                let val (f, x) = Term.dest_comb t in
-                  if combinSyntax.is_update_comb t then
-                    index (#1 (#1 (combinSyntax.dest_update_comb t)))
-                  else if pred_setSyntax.is_in t then
-                    index (#1 (pred_setSyntax.dest_in t))
-                  else if not (HOLset.isEmpty (!array_heads)) andalso
-                          HOLset.member (!array_heads,
-                            #1 (boolSyntax.strip_comb f)) then index x
-                  else ();
-                  visit f;
-                  visit x
-                end
-          in visit target end
-
-      fun fact note theorem =
+      fun fact role signs theorem =
         let
-          val theorem =
-            case normalize (Thm.concl theorem) of
-              NONE => theorem
-            | SOME equation => Thm.EQ_MP equation theorem
-          val () = note (Term.rand (Thm.concl theorem))
-          val named = encode (Thm.concl theorem)
-        in facts := (named, theorem) :: !facts end
+          val raw = Thm.concl theorem
+          val theorem = case normalize raw of NONE => theorem
+                      | SOME equation => Thm.EQ_MP equation theorem
+          val actual = Thm.concl theorem
+          val result = Term.rand actual
+          val () = inventory role signs result
+          val () = case role of
+               Challenge _ =>
+                 (read_indices (Term.rand raw); read_indices result)
+             | _ => ()
+        in facts := (encode actual, theorem) :: !facts end
 
-      fun witness (_, l, r) =
+      fun witness (rank, _, l, r) =
         let
           val law = Library.law_specl eq_at_choice [l, r]
           val comparison = boolSyntax.rhs (Thm.concl law)
@@ -670,42 +731,42 @@ struct
         in
           SmtPointerTable.insert witnesses selected (fresh selected);
           observe selected;
-          (selected, Thm.TRANS law alignment)
+          fact (Challenge rank) [true, false] (Thm.TRANS law alignment)
         end
 
-      fun project ((equation, l, _), own) =
+      (* Freeze the set of challenges before projecting equations. New
+         equalities from either phase descend to a smaller function type.
+         Each equation is projected once, over the complete index basis. *)
+      fun discover () =
+        case !challenges of
+          [] => ()
+        | item :: rest => (challenges := rest; witness item; discover ())
+      val () = discover ()
+      val () = List.app (fn theorem =>
+        facts := (encode (Thm.concl theorem), theorem) :: !facts) congruences
+      val defaults = ref (Redblackmap.mkDict Type.compare)
+      fun representative dom =
+        case Redblackmap.peek (!defaults, dom) of
+          SOME j => j
+        | NONE =>
+            let val j = Term.genvar dom in
+              defaults := Redblackmap.insert (!defaults, dom, j); j
+            end
+      fun project (rank, equation, l, _) =
         let
           val dom = #1 (Type.dom_rng (Term.type_of l))
-          val js = Option.getOpt (Redblackmap.peek (!indices, dom),
-                                  Redblackmap.mkDict order)
           val eq = Thm.ASSUME equation
+          fun at j = fact (Projection rank) [true]
+            (Thm.DISCH equation (Thm.AP_THM eq j))
         in
-          Redblackmap.app (fn (_, j) =>
-            if (case own of SOME selected => Portable.pointer_eq (selected, j)
-                            | NONE => false) then ()
-            else fact (polarity true) (Thm.DISCH equation (Thm.AP_THM eq j)))
-            js
+          case Redblackmap.peek (!indices, dom) of
+            SOME indices => Redblackmap.app (at o #2) indices
+          | NONE => at (representative dom)
         end
-
       fun expand () =
-        if Redblackmap.numItems (!pending) = 0 then ()
-        else
-          let
-            val (rank, batch) = valOf (Redblackmap.firsti (!pending))
-            val (remaining, _) = Redblackmap.remove (!pending, rank)
-            val () = pending := remaining
-            fun challenge (item as (equation, _, _)) =
-              if HOLset.member (!negative, equation) then SOME (witness item)
-              else NONE
-            val witnesses = List.map challenge batch
-            val () = expanded := HOLset.addList (!expanded, List.map #1 batch)
-            fun both t = (polarity true t; polarity false t)
-            val () = List.app (fn (_, law) => fact both law)
-                       (List.mapPartial Lib.I witnesses)
-            val () = ListPair.app project (batch,
-                       List.map (Option.map #1) witnesses)
-          in expand () end
-
+        case !projections of
+          [] => ()
+        | item :: rest => (projections := rest; project item; expand ())
       val () = expand ()
       val facts = List.rev (!facts)
     in
@@ -714,24 +775,28 @@ struct
           val (goal, restore) = SmtCongruence.instantiate_shared (!names)
             (boolSyntax.list_mk_imp (List.map #1 facts, view))
           fun back theorem =
-            let val restored = Drule.LIST_MP (List.map #2 facts)
-                                  (restore theorem)
+            let val restored = List.foldl
+                  (fn ((_, fact), th) => SmtReplayTermBridge.match_mp th fact)
+                  (restore theorem) facts
             in case normal of NONE => restored
-               | SOME eq => Thm.EQ_MP (Thm.SYM eq) restored
+               | SOME eq =>
+                   SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) restored
             end
         in (goal, back) end
       else raise Conv.UNCHANGED
     end
 
-  fun reduce target =
+  fun reduce_with congruences target =
     let
       val (variables, body) =
         if boolSyntax.is_forall target then boolSyntax.strip_forall target
         else ([], target)
-      val (reduced, back) = reduce_body body
+      val (reduced, back) = reduce_body (congruences body) body
     in
       (reduced, fn theorem => Thm.GENL variables (back theorem))
     end
+
+  val reduce = reduce_with (fn _ => [])
 
   fun has_update_comb t =
     SmtResource.contains combinSyntax.is_update_comb t
@@ -787,23 +852,42 @@ struct
     has_function_equality_disjunct t orelse
     SmtResource.contains is_array_family_node t
 
+  (* Extensional rewriting may use an equation as a rewrite at every
+     argument. A recursive function equation belongs in the finite set of
+     observations, where its applications are taken only at source indices. *)
+  fun recursive_equation t =
+    boolSyntax.is_eq t andalso
+    let
+      val (l, r) = boolSyntax.dest_eq t
+      fun recursive variable body =
+        Term.is_var variable andalso not (Term.is_var body) andalso
+        SmtResource.exists_dag (Term.term_eq variable) body
+    in
+      Option.isSome (function_type l) andalso
+      (recursive l r orelse recursive r l)
+    end
+
   fun admitted_array_prove t =
-    if has_array_family t then
-      profile "array(2)(beta)" beta_prove t
-      handle Feedback.HOL_ERR _ =>
-      if has_set_term t orelse has_set_variable t then
-        array_fastpath "array(3)(set-simp)"
-          "Array keyed Set simplification" set_simp_prove t
+    let
+      fun extensional sets =
+        if SmtResource.exists_dag recursive_equation t then unsupported t
+        else profile "array(5)(general)" general_prove t
+             handle Feedback.HOL_ERR _ =>
+               if sets then profile "array(4)(set-extensional)"
+                 set_extensional_prove t
+                 handle Feedback.HOL_ERR _ => unsupported t
+               else unsupported t
+    in
+      if has_array_family t then
+        profile "array(2)(beta)" beta_prove t
         handle Feedback.HOL_ERR _ =>
-        profile "array(5)(general)" general_array_prove t
-        handle Feedback.HOL_ERR _ =>
-        profile "array(4)(set-extensional)" set_extensional_prove t
-        handle Feedback.HOL_ERR _ => unsupported t
-      else
-        profile "array(5)(general)" general_array_prove t
-        handle Feedback.HOL_ERR _ => unsupported t
-    else
-      unsupported t
+          if has_set_term t orelse has_set_variable t then
+            array_fastpath "array(3)(set-simp)"
+              "Array keyed Set simplification" set_simp_prove t
+            handle Feedback.HOL_ERR _ => extensional true
+          else extensional false
+      else unsupported t
+    end
 
   fun array_prove_update update t =
     (* E1(c): this redundant cache keeps its pre-admission position so

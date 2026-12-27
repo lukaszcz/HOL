@@ -399,6 +399,18 @@ struct
       else slow ()
     end
 
+  fun align_conclusion target theorem =
+    if Portable.pointer_eq (target, Thm.concl theorem) then theorem
+    else Thm.EQ_MP (nodewise_equality (Thm.concl theorem) target) theorem
+
+  fun match_mp implication fact =
+    Thm.MP implication
+      (align_conclusion (#1 (boolSyntax.dest_imp (Thm.concl implication))) fact)
+
+  fun match_eq_mp equation fact =
+    Thm.EQ_MP equation
+      (align_conclusion (boolSyntax.lhs (Thm.concl equation)) fact)
+
   fun exact_left term theorem =
     let val left = boolSyntax.lhs (Thm.concl theorem) in
       if Portable.pointer_eq (term,left) then theorem
