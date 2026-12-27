@@ -4120,6 +4120,43 @@ fun steps_left own_budget budget () =
     searchBudget.remaining budget searchBudget.Normalization
   else NONE
 
+fun is_bounded theorem =
+  case BoundedRewrites.dest_tagged_rewrite theorem of
+      (_,BoundedRewrites.BOUNDED _) => true
+    | _ => false
+
+(* A memo hit charges the units the derivation it replaces charged,
+   including those spent before a cutoff. *)
+fun replay_normalization charge units =
+  let fun loop 0 = () | loop n = (charge (); loop (n-1))
+  in loop units end
+
+(* An unfamiliar filter may introduce new rewrites or bounds. *)
+fun known_filter fragment =
+  let
+    val data = simpLib.dest_ssfrag fragment
+    val familiar = [assumption_orientation_ss, assumed_emptiness_ss,
+                    pureSimps.PURE_ss, predicate_membership_ss,
+                    numeral_successor_ss, successor_ss]
+  in
+    if Option.isSome (#filter data) andalso
+       not (List.exists (fn f => Portable.pointer_eq (fragment,f)) familiar)
+    then NONE else SOME data
+  end
+
+(* A bundle may have been compiled with a different rewrite maker. *)
+val independent_arguments =
+  memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+    (fn ss =>
+       let
+         val {history,limit,...} = simpLib.dest_simpset ss
+         fun independent (simpLib.FRAGMENT {fragment,has_prepared_rules}) =
+               not has_prepared_rules andalso
+               Option.isSome (known_filter fragment) andalso
+               not (List.exists is_bounded (simpLib.frag_rewrites fragment))
+           | independent _ = true
+       in not (Option.isSome limit) andalso List.all independent history end)
+
 (* A view restates a source with its left-hand side's arguments in the
    normal form of [base].  Every source of the inventory is a candidate,
    whatever the goal.  Each source has an allowance of 20000
@@ -4151,6 +4188,52 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
       observed_position_policy consult (#charge allowance) positions
     val prepared =
       simpLib.prepare_child_first_observed remember policy base
+    (* Many left-hand sides have the very same arguments. In the absence
+       of premises, keep the ones the traversal leaves unchanged, with
+       their dependencies and work. Keep no binders: the terms visited
+       under one depend on the name it opens with. A walk that runs out
+       of steps records only the part it reaches. A bounded rewrite has
+       one allowance for all the arguments together, so those traversals
+       are never taken apart. *)
+    val unchanged = ref Termtab.empty
+    val normalize = #normalize prepared []
+    fun inspect term =
+      let
+        val earlier = !footprint and positions = !consulted
+        val start = #used allowance ()
+        fun restore () =
+          (footprint := HOLset.union (earlier, !footprint);
+           consulted := HOLset.union (positions, !consulted))
+        fun walk () =
+          let
+            val _ = footprint := Term.empty_tmset
+            val _ = consulted := no_positions
+            val th = normalize term
+            val cost = #used allowance () - start
+          in
+            if null (hyp th) andalso aconv term (rand (concl th)) andalso
+               not (Lib.can (find_term is_abs) term) then
+              unchanged := Termtab.update
+                (term, (cost, !footprint, !consulted)) (!unchanged)
+            else ();
+            th
+          end
+      in Portable.finally restore walk () end
+    fun argument term =
+      case Termtab.lookup (!unchanged) term of
+          SOME (cost,read,asked) =>
+            if cost > view_allowance_steps - #used allowance () then
+              normalize term
+            else
+              (replay_normalization (#charge allowance) cost;
+               footprint := HOLset.union (!footprint,read);
+               consulted := HOLset.union (!consulted,asked);
+               Thm.REFL term)
+        | NONE => inspect term
+    val plain = Susp.delay (fn () =>
+      if independent_arguments base then
+        Traverse.NORMALIZE_ARGUMENTS policy argument
+      else #arguments prepared [])
     fun candidate theorem =
       let
         val specialised = Drule.SPEC_ALL theorem
@@ -4165,7 +4248,9 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
         else
           let
             val assumptions = map Thm.ASSUME premises
-            val normal = #arguments prepared assumptions left
+            val normal =
+              if null assumptions then Susp.force plain left
+              else #arguments prepared assumptions left
             val left' = boolSyntax.rhs (concl normal)
             val _ = inventory left'
           in
@@ -5871,23 +5956,12 @@ local
   (* [rewrite_sources] includes the compiled views too. A filter may
      make further rewrites of a context theorem when it becomes an
      assumption. Leave unknown filters the whole condition. *)
-  val familiar = [assumption_orientation_ss, assumed_emptiness_ss,
-                  pureSimps.PURE_ss, predicate_membership_ss,
-                  numeral_successor_ss, successor_ss]
-  fun inspect fragment =
-    let val data = simpLib.dest_ssfrag fragment
-    in
-      if Option.isSome (#filter data) andalso
-         not (List.exists (fn f => Portable.pointer_eq (fragment,f)) familiar)
-      then NONE else SOME data
-    end
-
   val simpset_conjunctions : simpLib.simpset -> conjunctions =
     memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
       (fn ss =>
          let
            val parts = simpLib.ssfrags_of ss
-           val fragments = List.mapPartial inspect parts
+           val fragments = List.mapPartial known_filter parts
            val {solvers, ...} = simpLib.traverseconfig_for_ss ss
            val congruences =
              List.concat
@@ -6225,11 +6299,6 @@ fun with_witnessed_rewrites ss [] = ss
                      filter = NONE, rewrs = [], congs = congruences}])
       end
 
-fun is_bounded theorem =
-  case BoundedRewrites.dest_tagged_rewrite theorem of
-      (_,BoundedRewrites.BOUNDED _) => true
-    | _ => false
-
 (* Whether one of these theorems states what the given one does. *)
 fun stated_by theorems =
   let
@@ -6357,12 +6426,6 @@ type 'a supplied_memo =
    positions : abstraction_position HOLset.set,
    sources : (simpLib.thname option * thm) list,
    result : 'a}
-
-(* A memo hit charges the units the derivation it replaces charged,
-   including those spent before a cutoff. *)
-fun replay_normalization charge units =
-  let fun loop 0 = () | loop n = (charge (); loop (n-1))
-  in loop units end
 
 fun converse_sources caller_charge patterns sources =
   let
