@@ -41,7 +41,15 @@ struct
         project left (Thm.CONJUNCT1 theorem) @
         project right (Thm.CONJUNCT2 theorem)
 
-  fun unify_with_binders graph discover {scope,flexible,equations,binders} =
+  fun pair_key left right = if G.node_id left < G.node_id right then
+      (G.node_id left,G.node_id right)
+    else (G.node_id right,G.node_id left)
+
+  type substitution = (int, assignment) Redblackmap.dict
+  val empty_substitution : substitution = Redblackmap.mkDict Int.compare
+
+  fun search_with_binders graph discover {scope,flexible,equations,binders}
+      seed decline matched =
     let
       exception Mismatch of failure
       fun allowed (node,table) =
@@ -51,9 +59,6 @@ struct
         | _ => raise ERR "unify" "permission to assign a rigid variable"
       val permitted = List.foldl allowed
         (Redblackset.empty Int.compare) flexible
-      fun pair_key left right = if G.node_id left < G.node_id right then
-          (G.node_id left,G.node_id right)
-        else (G.node_id right,G.node_id left)
       fun binder ((left,right),table) =
         let
           fun valid node =
@@ -66,8 +71,7 @@ struct
         in Redblackmap.insert (table,pair_key left right,(left,right)) end
       val admitted = List.foldl binder (Redblackmap.mkDict pair_compare) binders
       val used_binders = ref (Redblackmap.mkDict pair_compare)
-      val substitution = ref
-        (Redblackmap.mkDict Int.compare : (int,assignment) Redblackmap.dict)
+      val substitution = ref seed
       fun flexible_node node =
         Redblackset.member (permitted,G.node_id node)
       fun assigned node =
@@ -198,8 +202,22 @@ struct
       val searched = (search equations;NONE)
         handle Mismatch reason => SOME reason
     in case searched of
-        SOME reason => NoMatch reason
-      | NONE =>
+        SOME reason => decline reason
+      | NONE => matched (assigned, !substitution, !used_binders)
+    end
+
+  fun refine graph {scope,flexible} =
+    fn (seed, equations) =>
+      search_with_binders graph (fn _ => NONE)
+        {scope=scope,flexible=flexible,equations=equations,binders=[]}
+        seed
+        (fn NeedsBinderAdmission => SOME seed | _ => NONE)
+        (fn (_, substitution, _) => SOME substitution)
+
+  fun unify_with_binders graph discover
+      (input as {equations,...}) =
+    search_with_binders graph discover input empty_substitution NoMatch
+      (fn (assigned, substitution, used_binders) =>
         let
           (* Order dependencies before users without constructing normalized
              expanded residues or retaining variable sets at every node. *)
@@ -216,7 +234,7 @@ struct
                | G.AdmittedBinder {body,...} => order body
                | _ => ())
           val _ = Redblackmap.app
-            (fn (_, {variable,...}) => order variable) (!substitution)
+            (fn (_, {variable,...}) => order variable) substitution
           val assignments = List.rev (!ordered)
           (* Callback assignments can name variables found only beneath a
              binder boundary. Every name in the compact assignment context
@@ -228,7 +246,7 @@ struct
              List.concat (List.map (fn {variable,residue} =>
                [variable,residue]) assignments))
           val binder_relations = List.map #2
-            (Redblackmap.listItems (!used_binders))
+            (Redblackmap.listItems used_binders)
           fun name node = G.placeholder graph node
           fun constructor node = case G.view graph node of
               G.Application (operator,operand) =>
@@ -304,6 +322,5 @@ struct
         in Unified (Result
           {assignments = assignments,
            assumptions = assumptions,roots = roots,
-           context = context,proofs = proofs,projections = projections}) end
-    end
+           context = context,proofs = proofs,projections = projections}) end)
 end

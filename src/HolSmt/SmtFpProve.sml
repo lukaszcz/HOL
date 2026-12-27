@@ -321,9 +321,11 @@ struct
         SmtWordGraph.prove_retained_in (SmtWordGraph.new_context ()) t
       else raise error
 
+  fun use_word_graph t = SmtResource.term_nodes_up_to 257 t > 256
+
   fun word_circuit_prove_with word_prover t =
     if Term.aconv t boolSyntax.T then boolTheory.TRUTH
-    else if SmtResource.term_nodes_up_to 257 t > 256 then
+    else if use_word_graph t then
       let
         (* Opaque word atoms suffice for purely Boolean certificate steps.
            Their embedded word circuits need not enter the word normalizer

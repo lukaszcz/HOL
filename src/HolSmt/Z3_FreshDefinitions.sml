@@ -117,7 +117,7 @@ struct
 
   (* The rewrite conclusions of the steps of [proof], in step order, each
      once. *)
-  fun rewrites proof =
+  fun collect_rewrites proof =
     let
       fun add equation (seen, found) =
         if HOLset.member (seen, equation) then (seen, found)
@@ -133,14 +133,32 @@ struct
         end
       val (_, found) =
         Redblackmap.foldl (fn (_, node, found) => visit (node, found))
-          (Term.empty_tmset, [])
+          (HOLset.empty (SmtSkeletonProve.new_semantic_order ()), [])
           (Z3_Proof.proof_steps proof)
     in
       List.rev found
     end
 
-  fun stated proof =
-    List.mapPartial (link (Z3_Proof.proof_vars proof)) (rewrites proof)
+  type rewrite = {target : Term.term,
+                  variables : Term.term HOLset.set Susp.susp}
+  type proof_data = {rewrites : rewrite list Susp.susp,
+                     stated : link list Susp.susp}
+
+  fun prepare proof =
+    let
+      val rewrites = Susp.delay (fn () =>
+        List.map (fn target =>
+          {target=target, variables=Susp.delay (fn () =>
+            SmtReplayImport.free_variables_dag target)})
+          (collect_rewrites proof))
+    in
+      {rewrites=rewrites, stated=Susp.delay (fn () =>
+         List.mapPartial (link (Z3_Proof.proof_vars proof) o #target)
+           (Susp.force rewrites))}
+    end
+
+  fun rewrites (data : proof_data) = Susp.force (#rewrites data)
+  fun stated (data : proof_data) = Susp.force (#stated data)
 
   val is_word = wordsSyntax.is_word_type o Term.type_of
 
@@ -159,48 +177,67 @@ struct
 
   (* The words that Z3 has to invent bits for: the maximal word terms of
      [assertions] that are no operation and have no bound variable. *)
-  fun words_of assertions =
+  fun words_of compare assertions =
     let
-      fun add assertion found =
+      val seen = ref (HOLset.empty compare)
+      val found = ref []
+      fun record term =
+        if HOLset.member (!seen, term) then ()
+        else (seen := HOLset.add (!seen, term); found := term :: !found)
+      fun visit assertion =
         let
-          val free = SmtReplayImport.free_variables_dag assertion
-          val owners = ref found
-          fun owner term =
-            is_word term andalso not (is_operation term) andalso
-            HOLset.isSubset (SmtReplayImport.free_variables_dag term, free)
-          fun record term =
-            owner term andalso
-            (if Lib.op_mem Term.aconv term (!owners) then ()
-             else owners := term :: !owners;
-             true)
+          val free = Susp.delay (fn () =>
+            SmtReplayImport.free_variables_dag assertion)
+          fun children depth term =
+            if is_word term andalso not (is_operation term) andalso
+               HOLset.isSubset (SmtReplayImport.free_variables_dag term,
+                 Susp.force free)
+            then (record term; [])
+            else if Term.is_abs term then
+              let
+                val (binder, body) =
+                  SmtResource.term_binder_under (depth > 0) term
+              in
+                if HOLset.member (Susp.force free, binder) then
+                  let
+                    val used = SmtReplayImport.FVL_dag [body] (Susp.force free)
+                    val fresh = Term.variant (HOLset.listItems used) binder
+                  in [Term.subst [{redex=binder, residue=fresh}] body] end
+                else [body]
+              end
+            else SmtResource.term_children_under (depth > 0) term
         in
-          SmtResource.app_dag_with_pruning record (fn _ => ()) assertion;
-          !owners
+          ignore (SmtResource.walk_dag children ignore (fn _ => true) assertion)
         end
     in
-      List.rev (List.foldl (fn (assertion, found) => add assertion found)
-        [] assertions)
+      List.app visit assertions;
+      List.rev (!found)
     end
 
   (* [words] in the order in which they first occur in [terms]; those that
      do not occur come last. *)
-  fun by_occurrence words terms =
+  fun by_occurrence _ [] _ = []
+    | by_occurrence compare words terms =
     let
-      val wanted = HOLset.addList (Term.empty_tmset, words)
+      val wanted = HOLset.addList (HOLset.empty compare, words)
       val found = ref []
-      val seen = ref wanted
-      fun visit term =
-        if HOLset.member (!seen, term) then
-          (seen := HOLset.delete (!seen, term);
-           found := term :: !found)
-        else ()
-      val _ = List.app (fn term =>
-        SmtResource.app_dag_with_pruning
-          (fn node => HOLset.member (wanted, node) andalso (visit node; true))
-          (fn _ => ()) term) terms
+      val remaining = ref wanted
+      exception Ordered
+      fun children depth node =
+        if is_word node andalso HOLset.member (wanted, node) then
+          (if HOLset.member (!remaining, node) then
+             (remaining := HOLset.delete (!remaining, node);
+              found := node :: !found;
+              if HOLset.isEmpty (!remaining) then raise Ordered else ())
+           else ();
+           [])
+        else SmtResource.term_children_under (depth > 0) node
     in
-      List.rev (!found) @
-      List.filter (fn word => HOLset.member (!seen, word)) words
+      (List.app (fn term =>
+         ignore (SmtResource.walk_dag children ignore (fn _ => true) term))
+         terms handle Ordered => ());
+      List.revAppend (!found,
+        List.filter (fn word => HOLset.member (!remaining, word)) words)
     end
 
   (* The number in the name of [variable], from the digits that end it. *)
@@ -210,8 +247,10 @@ struct
       val digits = Substring.string
         (Substring.taker Char.isDigit (Substring.full name))
     in
-      Int.fromString digits handle Overflow => NONE
+      IntInf.fromString digits
     end
+
+  val numbered = Option.isSome o number
 
   (* Z3 writes the digit 0 after the number that it counts with. *)
   fun positions variables =
@@ -229,234 +268,318 @@ struct
         (Redblackmap.mkDict Term.compare) numbered
     end
 
-  (* The proposals that give the first block of [words] the position
-     [start].  [names] are the positions and variables that need a
-     definition; [fixed] are the blocks, as first position and width, that
-     the proof states. *)
-  fun blocks viable fixed names words start =
+  type assignment = {owner : int, bit : IntInf.int,
+                     definition : Term.term Susp.susp}
+  type proposal = (Term.term, assignment) Redblackmap.dict
+  type owner = {id : int, word : Term.term, width : IntInf.int}
+
+  fun assign ({id, word, ...} : owner) start (position, name) =
     let
-      val last = List.foldl (fn ((i, _), m) => Int.max (i, m)) ~1 names
-      (* The first position from [i] where [width] positions are free. *)
-      fun free width i =
-        case List.find (fn (j, w) => i < j + w andalso j < i + width) fixed
-        of
-          NONE => i
-        | SOME (j, w) => free width (j + w)
-      fun from (i, owners, definitions) =
-        if i > last orelse List.null owners then
-          if List.null definitions then seq.empty
-          else seq.result definitions
-        else choose (i, definitions) ([], owners)
-      and choose _ (_, []) = seq.empty
-        | choose (state as (i, definitions)) (before, owner :: after) =
-            let
-              fun this () =
-                let
-                  val width = Arbnum.toInt (wordsSyntax.size_of owner)
-                  val s = free width i
-                  val new = List.mapPartial
-                    (fn (j, name) =>
-                       if j < s orelse j >= s + width then NONE
-                       else SOME (boolSyntax.mk_eq (name,
-                         fcpSyntax.mk_fcp_index
-                           (owner, numSyntax.term_of_int (j - s)))))
-                    names
-                  val definitions = definitions @ new
-                in
-                  if List.null new orelse viable definitions then
-                    from (s + width, List.revAppend (before, after),
-                      definitions)
-                  else seq.empty
-                end
-            in
-              seq.append (seq.delay this)
-                (seq.delay (fn () =>
-                   choose state (owner :: before, after)))
-            end
+      val bit = position - start
     in
-      seq.delay (fn () => from (start, words, []))
+      (name, {owner=id, bit=bit, definition=Susp.delay (fn () =>
+        boolSyntax.mk_eq (name, fcpSyntax.mk_fcp_index
+          (word, numSyntax.mk_numeral (Arbnum.fromLargeInt bit))))})
     end
 
-  fun proposals {proof, defined, assertions} =
+  (* Fixed intervals are sorted, disjoint and half-open. *)
+  fun intervals blocks =
     let
-      val vars = Z3_Proof.proof_vars proof
-      val terms = rewrites proof
-      fun undefined_bool variable =
-        Term.type_of variable = Type.bool andalso
-        HOLset.member (vars, variable) andalso
-        not (HOLset.member (defined, variable))
-      fun bools term =
-        List.filter undefined_bool
-          (HOLset.listItems (SmtReplayImport.free_variables_dag term))
-      val with_bools = List.mapPartial
-        (fn term =>
-           case bools term of
-             [] => NONE
-           | found =>
-               if SmtResource.exists_dag is_word term
-               then SOME (term, found)
-               else NONE) terms
-      val names = HOLset.listItems (List.foldl
-        (fn ((_, found), names) => HOLset.addList (names, found))
-        Term.empty_tmset with_bools)
-      (* The words that a stated link gives bits to, and their blocks. *)
+      val order = Lib.pair_compare (IntInf.compare, IntInf.compare)
+      fun insert ((start, stop), (low, high) :: rest) =
+            if start <= high then (low, IntInf.max (stop, high)) :: rest
+            else (start, stop) :: (low, high) :: rest
+        | insert (block, []) = [block]
+    in
+      List.rev (List.foldl insert [] (Listsort.sort order blocks))
+    end
+
+  (* Grow one contiguous owner block at a time. At each position, the
+     unassigned names must fit in the unoccupied space before the last name.
+     Missing a numbered bit cannot be repaired by any later block. *)
+  fun blocks fixed names (words : owner list) active viable =
+    let
+      val (smallest, _) = List.hd names
+      val (largest, _) = List.last names
+      val word_width = List.foldl
+        (fn ({width, ...}, total) => width + total) 0 words
+      (* A block may skip a gap before a fixed interval. Only the free
+         suffix through the final name is necessarily filled by owners. *)
+      val suffix_start = List.foldl
+        (fn ((_, stop), start) => if stop <= largest then stop else start)
+        0 fixed
+      fun room i = largest + 1 - IntInf.max (i, suffix_start)
+      fun first_free i width [] = i
+        | first_free i width ((start, stop) :: rest) =
+            if i + width <= start then i
+            else first_free (IntInf.max (i, stop)) width rest
+      fun split stop pending =
+        let
+          fun take (pending as (entry as (i, _)) :: rest) hits =
+                if i < stop then take rest (entry :: hits)
+                else (List.rev hits, pending)
+            | take [] hits = (List.rev hits, [])
+        in take pending [] end
+
+      val compare_assignment = Lib.pair_compare (Int.compare, IntInf.compare)
+      val compare_entry = Lib.pair_compare (Term.compare, compare_assignment)
+      val compare_state = Lib.pair_compare (IntInf.compare,
+        Lib.pair_compare (List.collate Int.compare,
+                          List.collate compare_entry))
+      val visited = ref (Redblackset.empty compare_state)
+      fun identity (name, {owner, bit, ...} : assignment) =
+        (name, (owner, bit))
+      (* Only prefixes that used an empty block can repeat a state. *)
+      fun seen i owners definitions =
+        let
+          val ids = List.map #id owners
+          val assignments =
+            List.map identity (Redblackmap.listItems definitions)
+          val key = (i, (ids, assignments))
+        in
+          if Redblackset.member (!visited, key) then true
+          else (visited := Redblackset.add (!visited, key); false)
+        end
+      fun place preferred (i, capacity, owners, pending, hits, empty_block) =
+        case pending of
+          [] => seq.result hits
+        | (next, _) :: _ =>
+            if i > next orelse room i > capacity orelse List.null owners
+            then seq.empty
+            else if not preferred andalso empty_block andalso seen i owners hits
+            then seq.empty
+            else
+              let
+                fun rank owner =
+                  let val start = first_free i (#width owner) fixed
+                  in
+                    not (Redblackset.member (active, #id owner)) =
+                    (start + #width owner <= next)
+                  end
+                val (first, rest) =
+                  if preferred then ([List.hd owners], [])
+                  else List.partition rank owners
+                fun step owner =
+                  let
+                    val width = #width owner
+                    val start = first_free i width fixed
+                    val stop = start + width
+                  in
+                    if start > next then seq.empty
+                    else
+                      let
+                        val (covered, remaining) = split stop pending
+                        val new = List.map (assign owner start) covered
+                        val hits = List.foldl
+                          (fn ((name, value), index) =>
+                             Redblackmap.insert (index, name, value)) hits new
+                        val owners = List.filter
+                          (fn other => #id other <> #id owner) owners
+                      in
+                        if List.null new orelse viable (List.map #1 new, hits)
+                        then place preferred (stop, capacity - width, owners,
+                          remaining, hits, empty_block orelse List.null new)
+                        else seq.empty
+                      end
+                  end
+              in seq.bind (seq.fromList (first @ rest)) step end
+      fun start preferred i =
+        seq.delay (fn () =>
+          place preferred (i, word_width, words, names,
+            Redblackmap.mkDict Term.compare, false))
+      val completed = ref (Redblackset.empty (List.collate compare_entry))
+      fun first_visit proposal =
+        let val key = List.map identity (Redblackmap.listItems proposal)
+        in
+          if Redblackset.member (!completed, key) then false
+          else (completed := Redblackset.add (!completed, key); true)
+        end
+      val preferred = seq.append (start true 0)
+        (if smallest = 0 then seq.empty else start true smallest)
+      (* After the proof order, try the alignment that starts at the first
+         observed name before exploring permutations with leading holes. *)
+      val remaining = seq.append
+        (if smallest = 0 then seq.empty else start false smallest)
+        (start false 0)
+    in seq.filter first_visit (seq.append preferred remaining) end
+
+  fun proposals {targets=[], ...} =
+        {claims=[], owners=[], candidates=fn _ => seq.empty}
+    | proposals {data, defined, assertions, targets} =
+    let
       val links = List.filter
         (fn {definitions, ...} : link =>
            List.all (fn definition =>
              HOLset.member (defined, boolSyntax.lhs definition)) definitions)
-        (stated proof)
+        (stated data)
       val linked = HOLset.addList
         (Term.empty_tmset, List.map #source links)
+      val compare = SmtSkeletonProve.new_semantic_order ()
       val words = List.filter
         (fn word => not (HOLset.member (linked, word)))
-        (if List.null names then [] else words_of assertions)
-      val position = positions
-        (names @ List.concat (List.map
-           (fn {definitions, ...} : link =>
-              List.map boolSyntax.lhs definitions) links))
-      (* A stated block, from its first bit. *)
-      fun block {source, definitions, ...} =
+        (words_of compare assertions)
+      val words = by_occurrence compare words (List.map #target (rewrites data))
+      val widths = List.mapPartial (fn word =>
+        Option.map (fn width => (word, Arbnum.toLargeInt width))
+          (Lib.total wordsSyntax.size_of word)) words
+      val owners = Lib.mapi (fn id => fn (word, width) =>
+        {id=id, word=word, width=width}) widths
+      val by_term = List.foldl
+        (fn (owner : owner, index) =>
+           Redblackmap.insert (index, #word owner, #id owner))
+        (Redblackmap.mkDict compare) owners
+      fun about (target, variables) =
         let
-          val definition = List.hd definitions
-          val (name, bit) = boolSyntax.dest_eq definition
-          val (_, index) = fcpSyntax.dest_fcp_index bit
+          val active = ref (Redblackset.empty Int.compare)
+          fun record term =
+            (case Redblackmap.peek (by_term, term) of
+               NONE => ()
+             | SOME id => active := Redblackset.add (!active, id))
+          val () = SmtResource.app_dag record target
         in
-          Option.map
-            (fn i => (i - numSyntax.int_of_term index,
-               Arbnum.toInt (wordsSyntax.size_of source)))
-            (Redblackmap.peek (position, name))
+          if Redblackset.isEmpty (!active) then NONE
+          else SOME {target=target, names=variables, owners= !active}
+        end
+      val claims =
+        if List.null owners then [] else List.mapPartial about targets
+      val (names, active) = List.foldl
+        (fn ({names, owners, ...}, (seen, active)) =>
+          (HOLset.addList (seen, names), Redblackset.union (active, owners)))
+        (Term.empty_tmset, Redblackset.empty Int.compare) claims
+      val names = HOLset.listItems names
+      val position = positions (names @ List.concat (List.map
+        (List.map boolSyntax.lhs o #definitions) links))
+      (* Every numbered stated bit identifies the same start of its block. *)
+      fun block ({source, definitions, ...} : link) =
+        let
+          fun start definition =
+            let
+              val (name, bit) = boolSyntax.dest_eq definition
+              val (_, index) = fcpSyntax.dest_fcp_index bit
+            in
+              Option.map (fn i => i - Arbnum.toLargeInt
+                (numSyntax.dest_numeral index))
+                (Redblackmap.peek (position, name))
+            end
+          val starts = List.mapPartial start definitions
+        in
+          case starts of
+            [] => NONE
+          | start :: rest =>
+              if List.all (fn i => i = start) rest then
+                SOME (start,
+                  start + Arbnum.toLargeInt (wordsSyntax.size_of source))
+              else NONE
         end
         handle Feedback.HOL_ERR _ => NONE
-      val fixed = List.mapPartial block links
-      val numbered = List.mapPartial
-        (fn name =>
-           Option.map (fn i => (i, name)) (Redblackmap.peek (position, name)))
-        names
+      val fixed = intervals (List.mapPartial block links)
+      val numbered = List.map
+        (fn name => (Redblackmap.find (position, name), name)) names
       val numbered = Listsort.sort
-        (fn ((i, _), (j, _)) => Int.compare (i, j)) numbered
-      val words = if List.null numbered then []
-                  else by_occurrence words terms
-      val owned = HOLset.addList (Term.empty_tmset, words)
-      val owned_rewrites =
-        if List.null words then []
-        else List.filter
-          (SmtResource.exists_dag (fn node => HOLset.member (owned, node)))
-          (List.map Lib.fst with_bools)
+        (fn ((i, _), (j, _)) => IntInf.compare (i, j)) numbered
+      fun covered (i, _) =
+        List.exists (fn (start, stop) => start <= i andalso i < stop) fixed
       fun candidates viable =
-        case numbered of
-          [] => seq.empty
-        | (smallest, _) :: _ =>
-            let val zero = blocks viable fixed numbered words 0
-            in
-              if smallest = 0 then zero
-              else seq.append zero
-                (seq.delay (fn () =>
-                   blocks viable fixed numbered words smallest))
-            end
+        if List.null numbered orelse List.exists covered numbered then seq.empty
+        else blocks fixed numbered owners active viable
     in
-      {rewrites = owned_rewrites, candidates = candidates}
+      {claims=claims, owners=owners, candidates=candidates}
     end
 
-  (* Whether [x] and [y] can stand at the same place of the two sides: one
-     is a flexible variable, alone or applied, or both have the same head.
-     Different literals stand for different things. *)
-  fun pairs_with flexible (x, y) =
+  (* Treat each aligned equation as a choice. Resolve the common rigid
+     structure first, then refine the same substitution as each choice adds
+     new constraints. The original unifier checks the completed match. *)
+  local
+    structure G = SmtReplayGraph
+    structure U = SmtReplayUnify
+  in
+  fun turn_equations flexible check sides =
     let
-      fun head term = Lib.fst (boolSyntax.strip_comb term)
-      fun is_flexible term =
-        let val function = head term
-        in Term.is_var function andalso HOLset.member (flexible, function) end
-    in
-      Term.type_of x = Term.type_of y andalso
-      (is_flexible x orelse is_flexible y orelse
-       (if wordsSyntax.is_word_literal x orelse numSyntax.is_numeral x
-        then Term.aconv x y
-        else Term.same_const (head x) (head y) orelse
-          Term.aconv (head x) (head y)))
-    end
+      val graph = G.new ()
+      val root = G.root_scope graph
+      val variables = HOLset.listItems flexible
+      val nodes = List.map (G.variable graph root G.SolverFlexible) variables
+      val scope = G.new_scope graph root (ListPair.zip (variables, nodes))
+      val refine = U.refine graph {scope=scope,flexible=nodes}
+      fun import term = #node (G.import_uncapped graph scope term)
+      val compare = SmtSkeletonProve.new_semantic_order ()
+      val order = Lib.pair_compare (compare, compare)
+      val empty = Redblackset.empty order
 
-  fun connective term =
-    if boolSyntax.is_conj term orelse boolSyntax.is_disj term orelse
-       boolSyntax.is_imp_only term orelse
-       boolSyntax.is_cond term andalso Term.type_of term = Type.bool
-    then SOME (boolSyntax.strip_comb term)
-    else NONE
+      datatype view = Leaf
+        | Application of (Term.term * Term.term) * (Term.term * Term.term)
+        | Equation of (Term.term * Term.term) * (Term.term * Term.term)
+      fun view (left, right) =
+        if boolSyntax.is_eq left andalso boolSyntax.is_eq right then
+          Equation (boolSyntax.dest_eq left, boolSyntax.dest_eq right)
+        else if Term.is_comb left andalso Term.is_comb right then
+          let
+            val (f, x) = Term.dest_comb left
+            val (g, y) = Term.dest_comb right
+          in Application ((f, g), (x, y)) end
+        else Leaf
 
-  (* |- right = right', turning the equations of [right] whose operands
-     pair with those of [left] the other way round; NONE leaves [right] as
-     it is.  [either] also turns an equation whose operands pair in both
-     ways.  The walk visits each pair of subterms once. *)
-  fun turn flexible either sides =
-    let
-      fun hint (x, y) =
-        Word.xorb (SmtResource.pointer_code x, SmtResource.pointer_code y)
-      fun same ((a, b), (c, d)) =
-        Portable.pointer_eq (a, c) andalso Portable.pointer_eq (b, d)
-      val seen = SmtPointerTable.new
-        {hint = hint, initial = 1, plateau = Array.maxLen}
-      val pairs = pairs_with flexible
-      (* |- f a .. = f a' .. from the operands that change *)
-      fun rebuild (operator, operands, turned) =
-        if List.all (not o Option.isSome) turned then NONE
-        else SOME (ListPair.foldl
-          (fn (operand, theorem, function) =>
-             Thm.MK_COMB (function,
-               case theorem of
-                 SOME theorem => theorem
-               | NONE => Thm.REFL operand))
-          (Thm.REFL operator) (operands, turned))
-      fun walk (key as (left, right)) =
-        SmtPointerTable.memo_with same seen key (fn () =>
-          if boolSyntax.is_neg right then
-            let
-              val body = boolSyntax.dest_neg right
-              val left =
-                if boolSyntax.is_neg left then boolSyntax.dest_neg left
-                else left
-            in
-              rebuild (boolSyntax.negation, [body], [walk (left, body)])
-            end
-          else if boolSyntax.is_neg left then
-            walk (boolSyntax.dest_neg left, right)
-          else if boolSyntax.is_eq left andalso boolSyntax.is_eq right then
-            equation (left, right)
-          else
-            case (connective left, connective right) of
-              (SOME (f, xs), SOME (g, ys)) =>
-                if Term.same_const f g then
-                  rebuild (g, ys, ListPair.map walk (xs, ys))
-                else NONE
-            | _ => NONE)
-      and equation (left, right) =
+      fun proof turned =
         let
-          val (a, b) = boolSyntax.dest_eq left
-          val (c, d) = boolSyntax.dest_eq right
-          val turned =
-            pairs (a, d) andalso pairs (b, c) andalso
-            (either orelse not (pairs (a, c) andalso pairs (b, d)))
-          val (c, d) = if turned then (d, c) else (c, d)
-          val step = if turned then SOME (Conv.SYM_CONV right) else NONE
-          val below =
-            if Term.type_of a = Type.bool andalso Term.type_of c = Type.bool
-            then
-              rebuild (Term.rator (Term.rator right), [c, d],
-                [walk (a, c), walk (b, d)])
-            else NONE
-        in
-          case (step, below) of
-            (SOME first, SOME second) => SOME (Thm.TRANS first second)
-          | (NONE, found) => found
-          | (found, NONE) => found
-        end
-    in
-      walk sides
-    end
+          val saved = ref (Redblackmap.mkDict order)
+          fun combine (a, c) (b, d) op_eq =
+            Thm.MK_COMB (Thm.MK_COMB (Thm.REFL op_eq, walk (a, c)),
+              walk (b, d))
+          and walk (key as (left, right)) =
+            if Portable.pointer_eq (left, right) then Thm.REFL right
+            else
+              case Redblackmap.peek (!saved, key) of
+                SOME theorem => theorem
+              | NONE =>
+                  let
+                    val theorem =
+                      case view key of
+                        Equation ((a, b), (c, d)) =>
+                          let val operator = Term.rator (Term.rator right)
+                          in
+                            if Redblackset.member (turned, key) then
+                              Thm.TRANS (Conv.SYM_CONV right)
+                                (combine (a, d) (b, c) operator)
+                            else combine (a, c) (b, d) operator
+                          end
+                      | Application (operator, operand) =>
+                          Thm.MK_COMB (walk operator, walk operand)
+                      | Leaf => Thm.REFL right
+                    val () = saved := Redblackmap.insert (!saved, key, theorem)
+                  in theorem end
+        in walk sides end
 
-  fun turned_equations flexible sides =
-    case (turn flexible false sides, turn flexible true sides) of
-      (SOME first, SOME second) =>
-        if Term.aconv (Thm.concl first) (Thm.concl second) then [first]
-        else [first, second]
-    | (first, second) => List.mapPartial Lib.I [first, second]
+      fun search [] [] _ _ turned =
+            if Redblackset.isEmpty turned then NONE else check (proof turned)
+        | search [] ((key, (a, b), (c, d)) :: choices) subst seen turned =
+            (case search [(a, c), (b, d)] choices subst seen turned of
+               SOME answer => SOME answer
+             | NONE => search [(a, d), (b, c)] choices subst seen
+                         (Redblackset.add (turned, key)))
+        | search ((key as (left, right)) :: pending) choices subst seen
+            turned =
+            if Portable.pointer_eq (left, right) orelse
+               Redblackset.member (seen, key) then
+              search pending choices subst seen turned
+            else
+              let val seen = Redblackset.add (seen, key)
+              in
+                case view key of
+                  Leaf =>
+                    (case refine (subst, [(import left, import right)]) of
+                       NONE => NONE
+                     | SOME subst => search pending choices subst seen turned)
+                | Application (operator, operand) =>
+                    search (operator :: operand :: pending) choices subst seen
+                      turned
+                | Equation (left, right) =>
+                    search pending ((key, left, right) :: choices) subst seen
+                      turned
+              end
+    in
+      if HOLset.isEmpty flexible then NONE
+      else search [sides] [] U.empty_substitution empty empty
+    end
+  end
 
 end
