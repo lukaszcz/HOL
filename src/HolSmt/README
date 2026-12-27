@@ -606,32 +606,58 @@ Constants of the supported theories:
 The translation has SMT-LIB symbols for the basic operations on each
 supported type.  Many constants that their theories define by those
 operations, without recursion over data, are unfolded by their definitions
-in a second, so-called interpreted question: an oracle tactic asks it when
-the first answer is not `unsat`, a checked tactic after an `unknown` or `sat`
-answer.  The first question leaves them uninterpreted, which is often easier
-for the solver and keeps their partial applications connected:
+in a further interpreted question. The first question leaves these constants
+uninterpreted, which is often easier for the solver and keeps their partial
+applications connected. An oracle tactic can ask the interpreted question
+after `sat`, `unknown` or a `HOL_ERR` in the first question. A checked tactic
+can ask it after `sat` or `unknown`. Applicable retries share one additional
+solver time limit. If asking an oracle retry raises `HOL_ERR` and the first
+question returned a result, that retry uses the first result. An error
+preparing a retry can still be reported if no question proves the goal.
+A solver's `unknown` is a result and can replace an earlier `sat` from the
+first question.
+
+The interpreted question covers these operations.
 
 - arithmetic: ABS_DIFF, CEILING_DIV, CEILING_MOD, DIV2, EVEN, MODEQ, ODD,
-  PRE, bool_to_bit, num_case, int_divides, SGN, real_sgn, nonzerop and
-  frac, and RES_FORALL and RES_EXISTS;
-- words: word_min, word_max, word_smin, word_smax, word_abs, word_len,
-  word_join, word_rrx, word_sign_extend, word_signed_bits, word_sdiv,
-  add_with_carry, nzcv, reduce_nand, reduce_nor, reduce_xor, reduce_xnor,
-  word_L2 and the saturating operations; and, at a numeral width or
-  argument, UINT_MAX, INT_MAX, INT_MIN, bit_count, bit_count_upto,
-  word_reverse and saturate_mul;
+  PRE, bool_to_bit, num_case, measure, wellfounded, int_divides, SGN,
+  real_sgn, nonzerop and frac;
+- restricted quantifiers: RES_FORALL and RES_EXISTS;
+- words at numeral widths: word_min, word_max, word_smin, word_smax,
+  word_abs, word_len, word_join, word_rrx, word_sign_extend,
+  word_signed_bits, word_sdiv, add_with_carry, nzcv, word_L2 and the
+  saturating operations. The interpreted question unfolds the numeric
+  limits UINT_MAX, INT_MAX and INT_MIN and converts the word-valued limits
+  UINT_MAXw, INT_MAXw and INT_MINw. Conversions also cover
+  bit_count, bit_count_upto, word_reverse, saturate_mul, word_modify and
+  word_reduce under their argument restrictions, and word_bits, word_slice
+  and word_extract with nonliteral bounds;
 - options, sums and pairs: IS_SOME, IS_NONE, the OPTION_* operations,
-  OPTREL, ISL, ISR, SUM_ALL, SUM_MAP, UNCURRY, ##, PROD_ALL, LEX and RPROD;
+  OPTREL, ISL, ISR, SUM_ALL, SUM_MAP, SUM_REL, sum_case, UNCURRY, ##,
+  SWAP, PROD_ALL, LEX and RPROD;
 - combinators: I, K, S, C, W, o, FAIL, RESTRICTION, EXTENSIONAL and the
   predicates ASSOC, COMM, FCOMM, LEFT_ID, RIGHT_ID and MONOID;
-- lists and characters: NULL, SNOC, oHD, LIST_GUARD, the character
-  predicates, comparisons and case conversions, ORD and CHR;
+- lists, strings and characters: NULL, SNOC, HD, EL, oHD, oEL, MEM,
+  LIST_GUARD, UNIQUE, SET_REL, common_prefixes, STR, SUB, TOCHAR,
+  DEST_STRING, char_compare, the character predicates, comparisons and
+  case conversions, ORD and CHR. oEL uses a length guard with EL and
+  returns NONE outside the list. SUB uses total EL on the character list
+  with the backend's ordinary list element-access restrictions;
 - SMT-LIB strings: smtstr_lower_code, smtstr_upper_code, smtstr_digits,
   smtstr_size, wfstr and re_nullable.
 
+The first question already expands reduce_nand, reduce_nor, reduce_xnor
+and reduce_xor at supported widths in both assumptions and conclusions.
+The interpreted question handles the general word_reduce operation.
+
 reglan_equiv is translated to SMT-LIB's equality of regular expressions.
+A regular expression is a datatype in HOL and a language for a solver, so
+the oracle tactics refuse a goal in which anything but the regular-expression
+operators, reglan_equiv and a binder can see a value of a type that contains
+reglan.  The checked tactics replay the proof in HOL and refuse only HOL
+equality on reglan.
 smtstr_to_lower, smtstr_to_upper and smtstr_indexof_re are operators of cvc5
-only, and a Z3 tactic reports them as unavailable.  cvc5 has no variables for
+only; a Z3 tactic leaves them uninterpreted.  cvc5 has no variables for
 regular expressions, and a function with a regular-expression argument must be
 one of its operators.  Derivatives (re_deriv) and the other functions on
 languages given as predicates on lists have no translation.
@@ -639,16 +665,40 @@ languages given as predicates on lists have no translation.
 Also unfolded there are the predicates on sets (SUBSET, DISJOINT, PSUBSET,
 INJ, SURJ, BIJ, SING, HAS_SIZE, pairwise, disjoint and others) and
 membership in IMAGE, BIGUNION, BIGINTER, CROSS, PREIMAGE, count, POW,
-disjUNION, FUNSET, DFUNSET, setFST, setSND, setL and setR.  Sets of sets work
-with Z3 only, as cvc5 has no arrays indexed by sets.
+disjUNION, FUNSET, DFUNSET, SUM_FIN, setFST, setSND, setL and setR, and
+REST, partitions and countable by their definitions.  Sets of sets work with
+Z3 only, as cvc5 has no arrays indexed by sets.
 Z3's sets have no union, intersection or difference under an equation or an
 inclusion, so a Z3 tactic states these relations by membership too.
+On a goal mentioning a `pred_set` constant, the cvc5 oracle can additionally
+try an interpreted question that rewrites set relations by membership.
+It skips this predicate retry after `sat` when the query uses native
+sets, interprets every set operator, and drops no assumption as
+untranslatable. This includes queries that pass native sets to ordinary
+functions.
+The native interpreted question is available when it differs from the
+first. The checked cvc5 tactic's predicate retry is eligible after a
+primary `HOL_ERR` on a goal mentioning a `pred_set` constant.
+FINITE is inductive: apart from cvc5's finite sets it is uninterpreted, and
+the question states that the empty set is finite, how INSERT, UNION and
+DELETE preserve finiteness, and the corresponding implications for the
+images, differences, intersections and subsets in the goal.
 
-A constant defined by recursion over a list, string or non-literal number, by
-choice, or with an arbitrary function that is iterated or searched stays
-uninterpreted, so that `sat` for a goal that mentions one need not be a
-countermodel.  The same holds for w2n, w2i and i2w in the checked tactics,
-whose replay has no rules for the native conversions.
+The interpreted question expands partially applied defined constants,
+including word operations at numeral widths. It states an equation with a
+lambda that binds a num pointwise. It also lowers shifts and rotations by a
+variable natural amount to corresponding word operations.
+
+Both questions relate natural values held in lists, pairs or options to
+their integer images. They state a string case by its emptiness, head and
+tail. In a query that observes both string contents and HOL string data,
+the interpreted string operations use code-point images. A left inverse
+relates those images to the HOL data used by functions and constructors.
+
+A constant defined by recursion over a list, string or non-literal number, or
+by choice, stays uninterpreted, so that `sat` for a goal that mentions one
+need not be a countermodel.  The same holds for w2n, w2i and i2w in the
+checked tactics, whose replay has no rules for the native conversions.
 
 Checked replay architecture and kernel boundary:
 
@@ -746,18 +796,15 @@ For a theorem-producing result, the trusted path is:
 - Native HOL strings are first rewritten through the proved `str_inj`
   injectivity and operator-transfer theorems, including `STRLEN` after
   natural-to-integer transfer.  Injected HOL string literals retain their
-  character codes as SMT-LIB string literals.  Each other injection image
-  whose argument mentions no bound variable is generalized to an
-  unconstrained SMT-LIB `String` value; an image of a bound string, or of a
-  term mentioning one, applies `str_inj` as an uninterpreted function into
-  `String`.  A solver result proved for every well-formed Unicode string (and
-  every such function) therefore specializes soundly to the injection image,
-  while tactic validation carries the exact HOL-side rewrite back to the
-  original goal.  This is the only route from HOL string
-  content to the SMT `String` sort: HOL's `:string` (a `char list`) is not
-  mapped to `String`, and a `:string` term that survives the rewrite is
-  emitted as an uninterpreted sort.  There is therefore no HOL char-list
-  versus SMT-LIB Unicode-string semantic mismatch left to audit.
+  character codes as SMT-LIB string literals. Closed, independent injection
+  images can be generalized to `String` values. Applications that need to
+  agree on equal arguments, including images depending on a binder, use
+  `str_inj` as an uninterpreted function into `String`. Floating-point
+  images use the same treatment with `smtfp_intro`.
+  The solver result specializes to the actual HOL injection, and tactic
+  validation transports the theorem through the proved rewrite. When a goal
+  only compares HOL strings as data, the comparisons use their opaque sort
+  and the distinct literals are asserted to be distinct.
 - `SmtLib_Datatypes.sml`: elaborates SMT-LIB datatype declarations to HOL
   datatypes and builds selector/tester case expressions.
 - `Z3.sml`: invokes the configured Z3 executable, requests proof output,
