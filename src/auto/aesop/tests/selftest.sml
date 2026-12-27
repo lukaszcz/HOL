@@ -6575,22 +6575,23 @@ local
     (Thm.EXISTS (``?j. case_P i /\ case_Q j``, j) both))
   val expose = Tactical.prove
     (``!i. (case_P i ==> F) ==> reject_case i``, Rewrite.REWRITE_TAC [deny])
-  fun select ss test vars extra facts left right =
+  fun select ss test vars extra facts rules =
     let
       val rule = List.foldr (fn (v, th) => Thm.GEN v th)
         (List.foldr (fn (u, th) => Thm.DISCH u th) pair
            (test :: p :: q :: extra)) (i :: j :: vars)
       fun add (rule, cs) = clasetLib.add_rule
         {kind = clasetRules.Intro, safe = false, prio = SOME 50} rule cs
-      val cs = List.foldl add clasetLib.empty_cs
-        [("choose", rule), ("left", left), ("right", right)]
+      val cs = List.foldl add clasetLib.empty_cs (("choose", rule) :: rules)
     in
       valid_closes
         (aesopLib.CS_AESOP_TAC {max_rapps = 200, max_depth = 30} cs
            ss)
         (``case_P 0`` :: ``case_Q 1`` :: facts, ``case_pair``)
     end
-  fun choose t = select simpLib.empty_ss ``~reject_case ^t ==> case_P ^t``
+  fun choose t vars extra facts left right =
+    select simpLib.empty_ss ``~reject_case ^t ==> case_P ^t`` vars extra facts
+      [("left", left), ("right", right)]
 in
 val _ =
   check
@@ -6606,30 +6607,40 @@ val _ =
        (Thm.SPEC ``four_cases 0 j k l`` expose)
        (Thm.SPEC ``four_cases i 1 k l`` expose))
 
+local
+  val joint = new_definition ("joint_tests_def",
+    ``joint_tests (i:num) (j:num) (k:num) (l:num) = T``)
+  val left = new_definition ("left_test_def",
+    ``left_test (j:num) (k:num) (l:num) = T``)
+  val right = new_definition ("right_test_def",
+    ``right_test (i:num) (k:num) (l:num) = T``)
+  val ok = new_definition ("case_ok_def", ``case_ok (x:num) (y:num) = T``)
+  fun holds tm = Tactical.prove (tm,
+    Rewrite.REWRITE_TAC [joint, left, right, ok])
+  val ss = simpLib.++ (boolSimps.bool_ss, simpLib.rewrites
+    [holds ``joint_tests 0 j k l = left_test j k l``,
+     holds ``joint_tests i 1 k l = right_test i k l``, ok])
+  fun close test vars = select ss test (``k:num`` :: ``l:num`` :: vars)
+    [``k = 2n``, ``l = 3n``] []
+in
 val _ =
   check
     ("two copies can fix different witnesses by different rules",
-     fn () =>
-       let
-         val joint = new_definition ("joint_tests_def",
-           ``joint_tests (i:num) (j:num) (k:num) (l:num) = T``)
-         val left = new_definition ("left_test_def",
-           ``left_test (j:num) (k:num) (l:num) = T``)
-         val right = new_definition ("right_test_def",
-           ``right_test (i:num) (k:num) (l:num) = T``)
-         val ok = new_definition ("case_ok_def",
-           ``case_ok (x:num) (y:num) = T``)
-         fun holds tm = Tactical.prove (tm,
-           Rewrite.REWRITE_TAC [joint, left, right, ok])
-         val ss = simpLib.++ (boolSimps.bool_ss, simpLib.rewrites
-           [holds ``joint_tests 0 j k l = left_test j k l``,
-            holds ``joint_tests i 1 k l = right_test i k l``, ok])
-       in
-         select ss ``joint_tests i j k l`` [``k:num``, ``l:num``]
-           [``k = 2n``, ``l = 3n``] []
-           (holds ``case_ok j l ==> left_test j 2 l``)
-           (holds ``case_ok i k ==> right_test i k 3``)
-       end)
+     fn () => close ``joint_tests i j k l`` []
+       [("left", holds ``case_ok j l ==> left_test j 2 l``),
+        ("right", holds ``case_ok i k ==> right_test i k 3``)])
+
+val _ =
+  check
+    ("different copies must agree on their shared witness",
+     fn () => close ``joint_tests i j (combine_cases k u) l`` [``u:num``]
+       [("agree", holds
+          ``case_ok i k ==> right_test i (combine_cases k 4) 3``),
+        ("left", holds
+          ``case_ok j l ==> left_test j (combine_cases 2 4) l``),
+        ("other", holds
+          ``case_ok i k ==> right_test i (combine_cases k 5) 3``)])
+end
 end
 
 val _ =

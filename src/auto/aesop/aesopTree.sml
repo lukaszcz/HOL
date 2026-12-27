@@ -511,18 +511,6 @@ fun has_copy_support tree (current : goal) =
     (Option.isSome o copy_support tree (#parent current) false)
     (reverse_copy_goals tree (#id current))
 
-fun add_support_path lookup insert path required =
-  let
-    fun add [] required = SOME required
-      | add ((id, rid) :: rest) required =
-          case lookup required id of
-              NONE => add rest (insert required (id, rid))
-            | SOME rid' =>
-                if rid = rid' then add rest required else NONE
-  in
-    add path required
-  end
-
 fun select_copy_supports_with add_path tree goals initial_required =
   let
     fun choose paths support required =
@@ -559,12 +547,45 @@ fun select_copy_supports_with add_path tree goals initial_required =
     prepare goals initial_required
   end
 
-fun select_copy_supports_map tree =
+(* Different copies may take different rules, but their proofs will be
+   replayed in one store. Compare the direct residues, as absorb will,
+   while there are still other paths to choose. Index only assignments
+   made by the selected applications, not their whole inherited stores. *)
+fun select_copy_supports_map tree goals initial =
   let
-    fun lookup required id = Redblackmap.peek (required, id)
-    fun insert required (id, rid) = Redblackmap.insert (required, id, rid)
+    exception Conflict
+    fun record residue equal (key, table) =
+      let val value = valOf (residue key)
+      in
+        case Redblackmap.peek (table, key) of
+            NONE => Redblackmap.insert (table, key, value)
+          | SOME old => if equal old value then table else raise Conflict
+      end
+    fun include_rapp rid (terms, types) =
+      let
+        val {assigned, store, ...} = rapp tree rid
+        val term = record (clasetMeta.term_residue store) Term.aconv
+        val ty = record (clasetMeta.type_residue store) (Lib.curry op =)
+      in
+        (HOLset.foldl term terms (#terms assigned),
+         HOLset.foldl ty types (#types assigned))
+      end
+    fun add ((id, rid), current as (required, bindings)) =
+      case Redblackmap.peek (required, id) of
+          NONE => (Redblackmap.insert (required, id, rid),
+                   include_rapp rid bindings)
+        | SOME other => if rid = other then current else raise Conflict
+    fun extend path current =
+      SOME (List.foldl add current path) handle Conflict => NONE
+    val empty = (Redblackmap.mkDict clasetMeta.meta_compare,
+                 Redblackmap.mkDict Type.compare)
   in
-    select_copy_supports_with (add_support_path lookup insert) tree
+    let val bindings = Redblackmap.foldl
+          (fn (_, rid, acc) => include_rapp rid acc) empty initial
+    in
+      Option.map #1
+        (select_copy_supports_with extend tree goals (initial, bindings))
+    end handle Conflict => NONE
   end
 
 fun compatible_copy_supports tree goals =
@@ -1256,6 +1277,23 @@ fun nonterminal state = state = Unknown
 
 fun goal_irrelevant tree id =
   let
+    (* An alternative below a proved goal can still be the only way to
+       prove a sibling with compatible bindings. The application must
+       finish all its children, not just the copy that leads back to the
+       unresolved cluster. *)
+    fun wanted child =
+      case #copy_of (goal tree child) of
+          NONE => false
+        | SOME source =>
+            let
+              val original = goal tree source
+              val group = cluster tree (#cluster original)
+            in
+              #state group = Unknown andalso
+              List.all (fn id => #state (goal tree id) = Proved)
+                (#goals group) andalso
+              not (independently_proved tree original)
+            end
     fun goal_path gid =
       let val current = goal tree gid
       in
@@ -1263,10 +1301,14 @@ fun goal_irrelevant tree id =
         (case #parent current of
              NONE => false
            | SOME rid =>
-               let val application = rapp tree rid
+               let
+                 val application = rapp tree rid
+                 val parent = checked_ancestor gid (#parent application)
                in
                  not (nonterminal (#state application)) orelse
-                 goal_path (checked_ancestor gid (#parent application))
+                 (goal_path parent andalso
+                  not (has_copies tree andalso
+                       List.exists wanted (rapp_goals tree rid)))
                end)
       end
   in
