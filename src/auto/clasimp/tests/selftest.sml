@@ -2032,6 +2032,25 @@ val _ =
          ([``y IN (B : num set)``, ``(P : num -> bool) (witnessed_g y)``],
           ``(P : num -> bool) (witnessed_f B)``))
 
+val _ =
+  check
+    ("FORCE uses the implied member before a rewrite hides its name",
+     fn () =>
+       let
+         fun rule tm = Tactical.prove
+           (tm, Rewrite.REWRITE_TAC [witnessed_f_def, witnessed_g_def])
+         val outside = rule
+           ``!A x. x IN A ==> witnessed_f (COMPL A) = witnessed_g x``
+         val back = rule ``!x. witnessed_g x = witnessed_f {}``
+       in
+         valid_closes
+           (clasimpLib.FORCE_TAC
+             [witnessed_rule, outside, BoundedRewrites.Once back])
+           ([``(Q : num -> bool) y``, ``!z. Q z ==> z IN (B : num set)``,
+             ``(P : num -> bool) (witnessed_g y)``],
+            ``(P : num -> bool) (witnessed_f (COMPL B))``)
+       end)
+
 (* Where no assumption is a member of the unknown set, a guess closes that
    goal, and the goal that settles the set comes first.  The assumption
    that another element is a member of [B] closes none of them. *)

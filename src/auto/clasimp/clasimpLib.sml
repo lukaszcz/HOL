@@ -5345,9 +5345,11 @@ fun discharge_from context condition =
    equation, chooses there.  Where the context names nothing for a
    variable that the equation does not have, the conditions may still
    hold for some value, as [?x. x IN {a; b}] does.  With the theorem
-   come the variables in it that the conditions say nothing of. *)
-fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
-      context term =
+   come the variables in it that the conditions say nothing of.
+
+   Without a prover this is a single pass for a proof: take the first
+   name and do not enter the simplifier to find one. *)
+fun witnessed_rewrite (rule : witnessed_rule) prover context term =
   let
     val (instantiation, types) = Term.match_term (#left rule) term
     val instantiate = Term.subst instantiation o Term.inst types
@@ -5436,16 +5438,20 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
           (boolSyntax.strip_conj stated, boolSyntax.strip_conj condition)
       end
     exception Impossible
+    fun simplified conjunct =
+      case prover of
+          NONE => NONE
+        | SOME {simplify, stack, limit} =>
+            SOME (asking
+                    {limit = limit, stack = stack, context = context,
+                     is_open = free_in_any variables conjunct}
+                    conjunct (fn () => simplify stack conjunct))
+            handle HOL_ERR _ => NONE
+                 | Conv.UNCHANGED => NONE
     val conjuncts =
       map (fn conjunct =>
              (conjunct,
-              Portable.HOLSusp.delay (fn () =>
-                SOME (asking
-                        {limit = limit, stack = stack, context = context,
-                         is_open = free_in_any variables conjunct}
-                        conjunct (fn () => simplify stack conjunct))
-                handle HOL_ERR _ => NONE
-                     | Conv.UNCHANGED => NONE)))
+              Portable.HOLSusp.delay (fn () => simplified conjunct)))
         (List.concat (map boolSyntax.strip_conj stated_conditions))
     fun parts reduction =
       boolSyntax.strip_conj (boolSyntax.rhs (Thm.concl reduction))
@@ -5464,7 +5470,7 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
         when_all (fn part => possible part orelse has_own_name part)
           (Option.getOpt
              (Portable.HOLSusp.force simplified, Thm.REFL conjunct))
-    val wanted = if #fact rule then 1 else 2
+    val wanted = if #fact rule orelse not (isSome prover) then 1 else 2
     val found = ref ([] : thm list)
     exception Enough
     fun record theorem =
@@ -5553,8 +5559,9 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
        of any universal. Where that found no name, simplifying it may
        expose one: [x IN A] reads as [A x] beside [!z. P (f z)]. *)
     val _ =
-      if general andalso null (!found) andalso not (#fact rule) andalso
-         may_choose () then attempt false reduce_to_names
+      if isSome prover andalso general andalso null (!found) andalso
+         not (#fact rule) andalso may_choose () then
+        attempt false reduce_to_names
       else ()
     fun closed_holds (conjunct, simplified) =
       free_in_any variables conjunct orelse
@@ -5566,7 +5573,7 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
        simplification or by one that the context names and
        simplification proves the rest at.  Those without a variable
        have to hold by themselves, which is known by now. *)
-    fun for_some_value () =
+    fun for_some_value {simplify, stack, limit} =
       let
         val conditions = boolSyntax.list_mk_conj stated_conditions
         val statement = boolSyntax.list_mk_exists (variables, conditions)
@@ -5610,14 +5617,15 @@ fun witnessed_rewrite (rule : witnessed_rule) {simplify, stack, limit}
       (theorem, List.filter
          (fn v => free_in_any [v] (Thm.concl theorem)) variables)
   in
-    case !found of
-        [] =>
-          if #fact rule andalso not (null variables) then
-            (for_some_value (), [])
-          else raise ERR "witnessed_rewrite" "no witness"
-      | theorem :: others =>
+    case (!found, prover) of
+        (theorem :: others, _) =>
           if null others orelse may_choose () then result theorem
           else raise ERR "witnessed_rewrite" "several witnesses"
+      | ([], SOME steps) =>
+          if #fact rule andalso not (null variables) then
+            (for_some_value steps, [])
+          else raise ERR "witnessed_rewrite" "no witness"
+      | ([], NONE) => raise ERR "witnessed_rewrite" "no witness"
   end
 
 val no_witnessed_rule = ERR "witnessed_reducer" "no rule"
@@ -6430,8 +6438,8 @@ fun witnessed_reducer ss (rules : witnessed_rule list) =
                        let
                          val rewrite =
                            witnessed_rewrite rule
-                             {simplify = conv, stack = stack,
-                              limit = cond_depth}
+                             (SOME {simplify = conv, stack = stack,
+                                    limit = cond_depth})
                              theorems term
                        in
                          SOME (if #fact rule then
@@ -11847,6 +11855,68 @@ fun preferred_sums ambient arguments prepare (BoundSimplification state)
           else step goal ctxt
   end
 
+(* A counted rewrite can hide a witness in an assumption before the
+   conclusion uses the same name. Try just the witnessed equations once
+   on both sides, before spending any uses. The assumptions may name the
+   witness directly or by modus ponens. Only a proof replaces the search. *)
+fun at_names charge rules (goal as (asl,w)) ctxt =
+  let
+    val stated = context_conjuncts (map ASSUME asl)
+    fun consequences th =
+      if boolSyntax.is_imp_only (snd (boolSyntax.strip_forall (concl th)))
+      then List.mapPartial
+        (fn u => (charge (); Lib.total (Drule.MATCH_MP th) u)) stated
+      else []
+    val facts = stated @ List.concat (map consequences stated)
+    val equations = List.filter (not o #fact) rules
+    fun reduce tm =
+      let
+        fun apply rule =
+          let
+            val _ = charge ()
+            val (eq,left) = witnessed_rewrite rule NONE facts tm
+          in if null left then SOME eq else NONE end
+          handle HOL_ERR _ => NONE
+      in
+        case Lib.get_first apply equations of
+            SOME eq => eq
+          | NONE => raise no_witnessed_rule
+      end
+    val change = Conv.QCONV (Conv.ONCE_DEPTH_CONV reduce)
+    val eq = change w
+    val target = boolSyntax.rhs (concl eq)
+    fun proves th =
+      let val result = Conv.CONV_RULE change th
+      in if aconv (concl result) target then SOME result else NONE end
+    val proof =
+      case discharge_from facts target of
+          SOME proof => proof
+        | NONE =>
+            case Lib.get_first proves stated of
+                SOME proof => proof
+              | NONE => raise ERR "at_names" "no matching premise"
+    val answer = EQ_MP (SYM eq) proof
+  in
+    if List.all (fn h => boolSyntax.tmem h asl) (hyp answer) then
+      Tactic.ACCEPT_TAC answer goal ctxt
+    else raise ERR "at_names" "instantiated a hypothesis"
+  end
+
+fun before_counted consumer
+      (BoundSimplification {rules=SuppliedRuleBinding data,checkpoint,
+                            own_budget,policy,initial,...}) step goal ctxt =
+  case (consumer,checkpoint) of
+      (clasetLib.SearchFacts,SOME saved) =>
+        if own_budget andalso not (null (#witnessed data)) andalso
+           not (null (#counters data)) andalso null (#controls data) andalso
+           not (null (fst goal)) andalso
+           not (#limited (traversal_flags initial)) then
+          try_proof saved
+            (fn () => at_names (#charge policy) (#witnessed data) goal ctxt)
+            (fn () => step goal ctxt)
+        else step goal ctxt
+    | _ => step goal ctxt
+
 fun process_clasimp_bound_args consumer own_budget budget runtime body
       base_cs base_ss =
   clasetLib.with_invocation_fact_env_budgeted {own_budget = own_budget} budget
@@ -11868,7 +11938,9 @@ fun process_clasimp_bound_args consumer own_budget budget runtime body
                     (fn () => clasetFacts.schematic_views environment) bound
                     (body bound cs environment)
                 in
-                  preferred_sums ambient arguments prepare bound step goal ctxt
+                  before_counted consumer bound
+                    (preferred_sums ambient arguments prepare bound step)
+                    goal ctxt
                 end)
               (controls @ fact_theorems environment @ supplied)
         | NONE => raise ERR "process_clasimp_bound_args"
