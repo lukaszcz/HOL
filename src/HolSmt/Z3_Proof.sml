@@ -341,62 +341,6 @@ struct
      Additionally, Z3 also defines variables in proofs, which we keep
      keep track of in a set, so we can properly replay the proof. *)
 
-  type proof_steps = (int, proofterm) Redblackmap.dict
-
-  (* A bit-decomposition is only a syntactic hint at this stage.  In
-     particular, [equation] is not an assumption and [bv_var] has not yet
-     been given a HOL definition.  Floating-point replay uses the association
-     to recognize the rewrite at which it is safe to construct and prove such
-     a definition. *)
-  type bit_decomposition = {
-    fp_var : Term.term,
-    bv_var : Term.term,
-    equation : Term.term
-  }
-
-  type proof = {
-    steps : proof_steps,
-    vars : Term.term HOLset.set,
-    bit_decompositions : bit_decomposition list,
-    z3_version : string
-  }
-
-  fun mk_proof (steps, vars, bit_decompositions, z3_version) : proof = {
-    steps = steps,
-    vars = vars,
-    bit_decompositions = bit_decompositions,
-    z3_version = z3_version
-  }
-
-  fun empty_proof z3_version = mk_proof
-    (Redblackmap.mkDict Int.compare, Term.empty_tmset, [], z3_version)
-
-  fun proof_steps (proof : proof) = #steps proof
-  fun proof_vars (proof : proof) = #vars proof
-  fun proof_bit_decompositions (proof : proof) = #bit_decompositions proof
-  fun proof_version (proof : proof) = #z3_version proof
-
-  fun update_proof_steps (proof : proof) steps = {
-    steps = steps,
-    vars = #vars proof,
-    bit_decompositions = #bit_decompositions proof,
-    z3_version = #z3_version proof
-  }
-
-  fun update_proof_vars (proof : proof) vars = {
-    steps = #steps proof,
-    vars = vars,
-    bit_decompositions = #bit_decompositions proof,
-    z3_version = #z3_version proof
-  }
-
-  fun update_proof_bit_decompositions (proof : proof) bit_decompositions = {
-    steps = #steps proof,
-    vars = #vars proof,
-    bit_decompositions = bit_decompositions,
-    z3_version = #z3_version proof
-  }
-
   fun proofterm_premises (AND_ELIM (pt, _)) = [pt]
     | proofterm_premises (APPLY_DEF (pt, _)) = [pt]
     | proofterm_premises (IFF_FALSE (pt, _)) = [pt]
@@ -423,5 +367,81 @@ struct
     | proofterm_premises (TRANS_STAR (pts, _)) = pts
     | proofterm_premises (UNIT_RESOLUTION (pts, _)) = pts
     | proofterm_premises _ = []
+
+  type proof_steps = (int, proofterm) Redblackmap.dict
+
+  (* A bit-decomposition is only a syntactic hint at this stage.  In
+     particular, [equation] is not an assumption and [bv_var] has not yet
+     been given a HOL definition.  Floating-point replay uses the association
+     to recognize the rewrite at which it is safe to construct and prove such
+     a definition. *)
+  type bit_decomposition = {
+    fp_var : Term.term,
+    bv_var : Term.term,
+    equation : Term.term
+  }
+
+  type proof = {
+    steps : proof_steps,
+    vars : Term.term HOLset.set,
+    bit_decompositions : bit_decomposition list,
+    z3_version : string,
+    introductions : Term.term list Susp.susp
+  }
+
+  fun mk_proof (steps, vars, bit_decompositions, z3_version) : proof = {
+    steps = steps,
+    vars = vars,
+    bit_decompositions = bit_decompositions,
+    z3_version = z3_version,
+    introductions = Susp.delay (fn () =>
+      let
+        fun visit (INTRO_DEF target, found) = target :: found
+          | visit (node, found) = List.foldl visit found (proofterm_premises node)
+      in List.rev (Redblackmap.foldl (fn (_, node, found) => visit (node, found))
+           [] steps) end)
+  }
+
+  fun empty_proof z3_version = mk_proof
+    (Redblackmap.mkDict Int.compare, Term.empty_tmset, [], z3_version)
+
+  fun proof_steps (proof : proof) = #steps proof
+  fun proof_vars (proof : proof) = #vars proof
+  fun proof_bit_decompositions (proof : proof) = #bit_decompositions proof
+  fun proof_version (proof : proof) = #z3_version proof
+  fun proof_introductions (proof : proof) = Susp.force (#introductions proof)
+
+  fun update_proof_introductions (proof : proof) introductions = {
+    steps = #steps proof,
+    vars = #vars proof,
+    bit_decompositions = #bit_decompositions proof,
+    z3_version = #z3_version proof,
+    introductions = Susp.delay (fn () => introductions)
+  }
+
+  fun update_proof_steps (proof : proof) steps = {
+    steps = steps,
+    vars = #vars proof,
+    bit_decompositions = #bit_decompositions proof,
+    z3_version = #z3_version proof,
+    introductions = #introductions proof
+  }
+
+  fun update_proof_vars (proof : proof) vars = {
+    steps = #steps proof,
+    vars = vars,
+    bit_decompositions = #bit_decompositions proof,
+    z3_version = #z3_version proof,
+    introductions = #introductions proof
+  }
+
+  fun update_proof_bit_decompositions (proof : proof) bit_decompositions = {
+    steps = #steps proof,
+    vars = #vars proof,
+    bit_decompositions = bit_decompositions,
+    z3_version = #z3_version proof,
+    introductions = #introductions proof
+  }
+
 
 end

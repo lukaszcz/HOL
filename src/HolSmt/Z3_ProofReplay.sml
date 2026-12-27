@@ -673,8 +673,7 @@ local
 
   type state = {
     (* The exact assertions emitted for the original goal.  An [asserted]
-       proof node is admissible only when its parsed term is a member of this
-       set; this is the enforcement half of translation round-trip identity. *)
+       proof node must follow by checked inference from this inventory. *)
     allowed_asserted_hyps : Term.term HOLset.set,
     assertion_projections : Thm.thm Termtab.table option ref,
     datatype_services : {admit : Term.term -> unit,
@@ -708,6 +707,9 @@ local
     bit_decompositions : bit_decomposition list,
     (* Fresh names that [Z3_FreshDefinitions] has defined. *)
     fresh_bits : Term.term HOLset.set,
+    (* The stated definitions of introduced names and Boolean literals. *)
+    named_definitions : Term.term Termtab.table,
+    boolean_aliases : Term.term Termtab.table Susp.susp,
     (* The definitions of the fresh Booleans that the proof states no link
        for. *)
     proposed_bits : proposed_bits ref,
@@ -752,6 +754,8 @@ local
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
       fresh_bits = #fresh_bits s,
+      named_definitions = #named_definitions s,
+      boolean_aliases = #boolean_aliases s,
       proposed_bits = #proposed_bits s,
       fp_allocation = #fp_allocation s,
       listed_bit_schemas = #listed_bit_schemas s,
@@ -779,8 +783,8 @@ local
   fun oriented_definition_name var_set definition =
     Option.map Lib.fst (oriented_definition_parts var_set definition)
 
-  fun index_definition (definition, index) =
-    case Lib.total boolSyntax.dest_eq definition of
+  fun index_definition vars (definition, index) =
+    case oriented_definition_parts vars definition of
       NONE => index
     | SOME (lhs, _) =>
         Redblackmap.insert (index, lhs, HOLset.add
@@ -795,6 +799,29 @@ local
       | SOME definitions => HOLset.listItems definitions)
       (HOLset.listItems variables))
 
+  (* Follow only names in the target and in their defining values. *)
+  fun definition_closure (state : state) variables =
+    let
+      fun visit (name, (seen, definitions)) =
+        if HOLset.member (seen, name) then (seen, definitions)
+        else
+          let val seen = HOLset.add (seen, name) in
+            case Redblackmap.peek (#definitions_by_lhs state, name) of
+              NONE => (seen, definitions)
+            | SOME equations => HOLset.foldl include_equation
+                (seen, definitions) equations
+          end
+      and include_equation (equation, (seen, definitions)) =
+        case oriented_definition_parts (#var_set state) equation of
+          NONE => (seen, definitions)
+        | SOME (_, value) => HOLset.foldl visit
+            (seen, HOLset.add (definitions, equation))
+            (replay_free_variables value)
+    in
+      HOLset.listItems (#2 (HOLset.foldl visit
+        (Term.empty_tmset, Term.empty_tmset) variables))
+    end
+
   fun state_define_with_fresh_bits (s : state) terms fresh_bits : state =
     let
       val newly_rigid = List.mapPartial
@@ -808,7 +835,7 @@ local
       asserted_hyps = #asserted_hyps s,
       definition_hyps = HOLset.addList (#definition_hyps s, terms),
       definitions_by_lhs =
-        List.foldl index_definition (#definitions_by_lhs s) terms,
+        List.foldl (index_definition (#var_set s)) (#definitions_by_lhs s) terms,
       fp_context = #fp_context s,
       definition_occurrences_rev =
         case #definition_occurrences_rev s of NONE => NONE
@@ -820,6 +847,8 @@ local
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
       fresh_bits = fresh_bits,
+      named_definitions = #named_definitions s,
+      boolean_aliases = #boolean_aliases s,
       proposed_bits = #proposed_bits s,
       fp_allocation = #fp_allocation s,
       listed_bit_schemas = #listed_bit_schemas s,
@@ -860,6 +889,8 @@ local
       var_set = #var_set s,
       bit_decompositions = #bit_decompositions s,
       fresh_bits = #fresh_bits s,
+      named_definitions = #named_definitions s,
+      boolean_aliases = #boolean_aliases s,
       proposed_bits = #proposed_bits s,
       fp_allocation = #fp_allocation s,
       listed_bit_schemas = #listed_bit_schemas s,
@@ -6460,9 +6491,6 @@ local
             NONE
         end
         handle Feedback.HOL_ERR _ => NONE
-      val _ = List.length definitions <= 128 orelse
-        raise ERR "definition_normalization_prove"
-          "too many checked proof-local definitions"
       val rewrite_theorems = List.mapPartial oriented definitions
       val _ = not (List.null rewrite_theorems) orelse
         raise ERR "definition_normalization_prove"
@@ -7029,6 +7057,24 @@ local
     val spine_conj_bridges =
       [if_f_and, if_and_f, Drule.SPEC_ALL boolTheory.NOT_IMP, not_or,
        double_negation]
+
+  (* A direct literal link wins over an assignment inferred by unifying
+     a compound formula. Consult these links only when reaching that ladder
+     with an eligible variable, after the stated word bits are registered. *)
+  fun with_literal_aliases (state : state) variables =
+    let
+      fun add (name, definitions) =
+        if Term.type_of name = Type.bool andalso
+           HOLset.member (#flexible_vars state, name) then
+          case Termtab.lookup (Susp.force (#boolean_aliases state)) name of
+            SOME equation => equation :: definitions
+          | NONE => definitions
+        else definitions
+    in
+      case HOLset.foldl add [] (variables ()) of
+        [] => state
+      | equations => state_define state equations
+    end
 
     fun z3_rewrite_in_step retry_required_rungs under_binder (state, t) =
   let
@@ -7706,6 +7752,9 @@ local
       rewrite_all_distinct (l, r))
     handle Feedback.HOL_ERR _ =>
 
+    let
+      val state = with_literal_aliases state variables
+    in
     (* Booleans that stand for bits of a word, without a stated link.  This
        comes before unification, which would let such a Boolean stand for
        the other side of the first rewrite that it occurs in. *)
@@ -7734,7 +7783,8 @@ local
         (definition_normalization_prove_with
           (fn result => checked_normalization := SOME result)
           (#var_set state)
-          (HOLset.listItems (#definition_hyps state))) t
+          (if HOLset.isEmpty (#definition_hyps state) then []
+           else definition_closure state (variables ()))) t
     in
       (state_cache_thm state theorem, theorem)
     end
@@ -8115,13 +8165,25 @@ local
            NONE => otherwise ()
          | SOME rung =>
              finish (rung ()) handle Feedback.HOL_ERR _ => otherwise ()
+       fun normalized_step () =
+         case !checked_normalization of
+           NONE => unsupported ()
+         | SOME (conversion, normalized) =>
+             let
+               val (state, proved) = z3_rewrite (state, normalized)
+                 handle Feedback.HOL_ERR _ =>
+                   (state, profile "rewrite(step:defined-names)"
+                     (SmtStepProve.prove []) normalized)
+               val theorem = Thm.EQ_MP (Thm.SYM conversion) proved
+             in (state_cache_thm state theorem, theorem) end
+             handle Feedback.HOL_ERR _ => unsupported ()
        fun retry_proforma () =
-         retry proforma_retry (fn theorem => (state, theorem)) unsupported
+         retry proforma_retry (fn theorem => (state, theorem)) normalized_step
      in
        retry word_arith_retry
          (fn theorem => (state_cache_thm state theorem, theorem))
          retry_proforma
-     end)))
+     end) end))
     handle REWRITE_BOUNDARY error =>
       (deferred_array_rewrite () handle Feedback.HOL_ERR _ => raise error)
   end
@@ -10905,7 +10967,7 @@ in
     let
       val {definitions, equation, ...} = link
       fun defined definition =
-        HOLset.member (#fresh_bits state, boolSyntax.lhs definition)
+        not (HOLset.member (#flexible_vars state, boolSyntax.lhs definition))
       fun conflicts definition =
         defined definition andalso
         not (HOLset.member (#definition_hyps state, definition))
@@ -10939,7 +11001,7 @@ in
         List.foldl define_stated_bits state (Z3_FreshDefinitions.stated data)
 
   fun new_replay_state_using datatype_services
-      allowed_asserted_hyps definitions proof data : state = {
+      allowed_asserted_hyps definitions proof data named : state = {
     datatype_services = datatype_services,
     allowed_asserted_hyps = allowed_asserted_hyps,
     assertion_projections = ref NONE,
@@ -10953,6 +11015,9 @@ in
     var_set = proof_vars proof,
     bit_decompositions = proof_bit_decompositions proof,
     fresh_bits = Term.empty_tmset,
+    named_definitions = named,
+    boolean_aliases =
+      Susp.delay (fn () => Z3_FreshDefinitions.boolean_aliases data),
     proposed_bits = ref (Unsearched data),
     fp_allocation = allocate_fp_bits (proof_version proof)
       (proof_bit_decompositions proof) (proof_vars proof)
@@ -10969,10 +11034,14 @@ in
   }
 
   fun initial_replay_state_using services allowed definitions proof =
-    let val data = Z3_FreshDefinitions.prepare proof
+    let
+      val data = Z3_FreshDefinitions.prepare proof
+      val (named, equations) = Z3_FreshDefinitions.named data
+      val state = new_replay_state_using services allowed definitions proof
+        data named
     in
       define_fresh_bits data
-        (new_replay_state_using services allowed definitions proof data)
+        (if List.null equations then state else state_define state equations)
     end
 
   fun initial_replay_state allowed definitions proof =

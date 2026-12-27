@@ -115,50 +115,259 @@ struct
           | _ => NONE
         end
 
-  (* The rewrite conclusions of the steps of [proof], in step order, each
-     once. *)
+  fun declared vars term =
+    Term.is_var term andalso HOLset.member (vars, term)
+
+  fun either f (left, right) =
+    case f (left, right) of NONE => f (right, left) | found => found
+
+  fun polarity term =
+    let
+      fun strip positive tm =
+        if boolSyntax.is_neg tm then strip (not positive) (boolSyntax.dest_neg tm)
+        else (positive, tm)
+    in strip true term end
+
+  fun opposite (left, right) =
+    let
+      val (sign, atom) = polarity left
+      val (other_sign, other_atom) = polarity right
+    in sign <> other_sign andalso Term.aconv atom other_atom end
+
+  (* Read only the definition-bearing positions of the printed formula.
+     A pointwise name must be applied to exactly the variables it binds. *)
+  fun introduced vars target =
+    let
+      val (binders, body) = boolSyntax.strip_forall target
+      fun name_of term =
+        let val (name, arguments) = boolSyntax.strip_comb term in
+          if declared vars name andalso Lib.list_eq Term.aconv arguments binders
+             andalso not (List.exists (Term.aconv name) binders)
+          then SOME name else NONE
+        end
+      fun definition (name, body) =
+        let val value = Term.list_mk_abs (binders, body) in
+          if HOLset.member (SmtReplayImport.free_variables_dag value, name)
+          then NONE else SOME (boolSyntax.mk_eq (name, value))
+        end
+      fun equality term =
+        Option.mapPartial
+          (either (fn (left, right) =>
+            Option.mapPartial (fn name => definition (name, right))
+              (name_of left))) (Lib.total boolSyntax.dest_eq term)
+      fun alternatives clause =
+        case Lib.total boolSyntax.dest_disj clause of
+          SOME (left, right) => [(left, right), (right, left)]
+        | NONE => []
+      fun boolean ((literal, value), (other_literal, other_value)) =
+        let
+          val (positive, named) = polarity literal
+          val (other_positive, other_named) = polarity other_literal
+          val (negative_value, positive_value) =
+            if positive then (value, other_value) else (other_value, value)
+        in
+          if positive <> other_positive andalso Term.aconv named other_named
+             andalso opposite (positive_value, negative_value)
+          then Option.mapPartial (fn name => definition (name, positive_value))
+                 (name_of named)
+          else NONE
+        end
+      fun equations term =
+        case Lib.total boolSyntax.dest_eq term of
+          NONE => []
+        | SOME (left, right) =>
+            List.mapPartial (fn (side, value) =>
+              Option.map (fn name => (name, value)) (name_of side))
+              [(left, right), (right, left)]
+      fun first f [] = NONE
+        | first f (x :: xs) =
+            case f x of NONE => first f xs | found => found
+      fun conditional pair =
+        either (fn ((negated, yes), (test, no)) =>
+          if Term.aconv (boolSyntax.mk_neg test) negated then
+            first (fn (name, then_value) =>
+              first (fn (other_name, else_value) =>
+                if Term.aconv name other_name then definition (name,
+                  boolSyntax.mk_cond (test, then_value, else_value)) else NONE)
+                (equations no)) (equations yes)
+          else NONE) pair
+      fun clauses (left, right) =
+        let val rights = alternatives right in
+          first (fn left => first (fn right =>
+            case boolean (left, right) of
+              NONE => conditional (left, right)
+            | found => found) rights) (alternatives left)
+        end
+    in
+      case equality body of
+        NONE =>
+          (case Lib.total boolSyntax.dest_conj body of
+             SOME pair => clauses pair
+           | NONE =>
+               (case List.mapPartial (fn (literal, value) =>
+                      if boolSyntax.is_neg literal then
+                        Option.mapPartial (fn name => definition (name, value))
+                          (name_of (boolSyntax.dest_neg literal))
+                      else NONE) (alternatives body) of
+                  [equation] => SOME equation
+                | _ => NONE))
+      | found => found
+    end
+
+  (* A rewrite can state which input atom a fresh Boolean names.
+     Only consider a single literal, with no names or local binders on its
+     value side. A conjunction giving several possible assignments is not
+     such a link. *)
+  fun literal_alias vars equation =
+    let
+      fun orient (left, right) =
+        let
+          val (positive, name) = polarity left
+          val (input_positive, atom) = polarity right
+        in
+          if declared vars name andalso Term.type_of name = Type.bool andalso
+             not (Option.isSome (SmtSkeletonProve.skeleton_children atom))
+             andalso HOLset.isEmpty (HOLset.intersection
+               (vars, SmtReplayImport.free_variables_dag atom))
+          then SOME (name, boolSyntax.mk_eq (name,
+                 if positive = input_positive then atom
+                 else boolSyntax.mk_neg atom))
+          else NONE
+        end
+    in Option.mapPartial (either orient) (Lib.total boolSyntax.dest_eq equation)
+    end
+
+  (* References have no premises here; their entries are visited in order.
+     Record each rewrite once, retaining whether it occurs outside binders. *)
   fun collect_rewrites proof =
     let
-      fun add equation (seen, found) =
-        if HOLset.member (seen, equation) then (seen, found)
-        else (HOLset.add (seen, equation), equation :: found)
-      fun visit (node, found) =
-        let
-          val found =
-            case node of
-              Z3_Proof.REWRITE equation => add equation found
-            | _ => found
-        in
-          List.foldl visit found (Z3_Proof.proofterm_premises node)
-        end
-      val (_, found) =
-        Redblackmap.foldl (fn (_, node, found) => visit (node, found))
-          (HOLset.empty (SmtSkeletonProve.new_semantic_order ()), [])
-          (Z3_Proof.proof_steps proof)
+      val compare = SmtSkeletonProve.new_semantic_order ()
+      fun visit global (node, (seen, rewrites)) =
+        case node of
+          Z3_Proof.REWRITE target =>
+            (case Redblackmap.peek (seen, target) of
+               NONE => (Redblackmap.insert (seen, target, global),
+                        target :: rewrites)
+             | SOME false =>
+                 (if global then Redblackmap.insert (seen, target, true)
+                  else seen, rewrites)
+             | SOME true => (seen, rewrites))
+        | Z3_Proof.PROOF_BIND (_, body) => visit false (body, (seen, rewrites))
+        | _ => List.foldl (visit global) (seen, rewrites)
+            (Z3_Proof.proofterm_premises node)
+      val (seen, rewrites) = Redblackmap.foldl
+        (fn (_, node, found) => visit true (node, found))
+        (Redblackmap.mkDict compare, []) (Z3_Proof.proof_steps proof)
     in
-      List.rev found
+      List.map (fn target =>
+        (target, Redblackmap.find (seen, target))) (List.rev rewrites)
+    end
+
+  fun intro_definitions vars targets =
+    let
+      val links = List.foldl (fn (target, links) =>
+        case introduced vars target of
+          NONE => links
+        | SOME equation => Termtab.update (target, equation) links)
+        Termtab.empty targets
+      fun add (_, equation) (fixed, edges) =
+        let val (name, value) = boolSyntax.dest_eq equation in
+          if declared vars value then
+            (fixed, Termtab.cons_list (name, value)
+              (Termtab.cons_list (value, name) edges))
+          else (Termtab.default (name, equation) fixed, edges)
+        end
+      val (fixed, edges) = Termtab.fold add links (Termtab.empty, Termtab.empty)
+      (* Grow one forest from all concrete assignments, then root each
+         component still unassigned at one of its declared variables. *)
+      fun grow (name, (seen, assignments, children)) =
+        let
+          fun attach (neighbor, (seen, assignments, children)) =
+            if HOLset.member (seen, neighbor) then (seen, assignments, children)
+            else (HOLset.add (seen, neighbor),
+              Termtab.update (neighbor, boolSyntax.mk_eq (neighbor, name))
+                assignments, neighbor :: children)
+        in List.foldl attach (seen, assignments, children)
+             (Termtab.lookup_list edges name) end
+      fun breadth [] (seen, assignments) = (seen, assignments)
+        | breadth roots (seen, assignments) =
+            let val (seen, assignments, children) =
+              List.foldl grow (seen, assignments, []) roots
+            in breadth (List.rev children) (seen, assignments) end
+      val roots = Termtab.keys fixed
+      val anchored = breadth roots (HOLset.addList (Term.empty_tmset, roots), fixed)
+      val (_, names) = Termtab.fold (fn (name, _) => fn (seen, assignments) =>
+        if HOLset.member (seen, name) then (seen, assignments)
+        else breadth [name] (HOLset.add (seen, name), assignments)) edges anchored
+      fun visit name (visiting, (visited, order)) =
+        if HOLset.member (visited, name) then (visited, order)
+        else case Termtab.lookup names name of
+          NONE => (visited, order)
+        | SOME equation =>
+            let
+              val _ = if HOLset.member (visiting, name) then
+                raise Feedback.mk_HOL_ERR "Z3_FreshDefinitions"
+                  "intro_definitions" "cyclic introduced names" else ()
+              val dependencies = SmtReplayImport.free_variables_dag
+                (boolSyntax.rhs equation)
+              val visiting = HOLset.add (visiting, name)
+              val (visited, order) = HOLset.foldl
+                (fn (dependency, state) => visit dependency (visiting, state))
+                (visited, order) dependencies
+            in (HOLset.add (visited, name), equation :: order) end
+      val (_, reversed) = Termtab.fold (fn (name, _) => fn state =>
+        visit name (Term.empty_tmset, state)) names (Term.empty_tmset, [])
+    in (links, List.rev reversed) end
+
+  fun consistent_literals vars targets =
+    let
+      fun add (target, links) =
+        case literal_alias vars target of
+          NONE => links
+        | SOME (name, equation) =>
+            Termtab.map_default (name, SOME equation)
+              (fn NONE => NONE
+                | SOME previous => if Term.aconv previous equation
+                  then SOME previous else NONE) links
+    in
+      Termtab.fold (fn (name, result) => fn links =>
+        case result of NONE => links
+        | SOME equation => Termtab.update (name, equation) links)
+        (List.foldl add Termtab.empty targets) Termtab.empty
     end
 
   type rewrite = {target : Term.term,
                   variables : Term.term HOLset.set Susp.susp}
   type proof_data = {rewrites : rewrite list Susp.susp,
-                     stated : link list Susp.susp}
+                     stated : link list Susp.susp,
+                     named : (Term.term Termtab.table * Term.term list)
+                       Susp.susp,
+                     boolean_aliases : Term.term Termtab.table Susp.susp}
 
   fun prepare proof =
     let
+      val vars = Z3_Proof.proof_vars proof
+      val steps = Susp.delay (fn () => collect_rewrites proof)
       val rewrites = Susp.delay (fn () =>
-        List.map (fn target =>
+        List.map (fn (target, _) =>
           {target=target, variables=Susp.delay (fn () =>
-            SmtReplayImport.free_variables_dag target)})
-          (collect_rewrites proof))
+            SmtReplayImport.free_variables_dag target)}) (Susp.force steps))
     in
       {rewrites=rewrites, stated=Susp.delay (fn () =>
-         List.mapPartial (link (Z3_Proof.proof_vars proof) o #target)
-           (Susp.force rewrites))}
+         List.mapPartial (link vars o #target) (Susp.force rewrites)),
+       named=Susp.delay (fn () =>
+         case Z3_Proof.proof_introductions proof of
+           [] => (Termtab.empty, [])
+         | targets => intro_definitions vars targets),
+       boolean_aliases=Susp.delay (fn () => consistent_literals vars
+         (List.mapPartial (fn (target, global) => if global
+             then SOME target else NONE) (Susp.force steps)))}
     end
 
   fun rewrites (data : proof_data) = Susp.force (#rewrites data)
   fun stated (data : proof_data) = Susp.force (#stated data)
+  fun named (data : proof_data) = Susp.force (#named data)
+  fun boolean_aliases (data : proof_data) = Susp.force (#boolean_aliases data)
 
   val is_word = wordsSyntax.is_word_type o Term.type_of
 
