@@ -1680,3 +1680,132 @@ Proof
   asm_rewrite_tac [] >>
   Cases_on `s = 0w` >> simp [realTheory.REAL_NEG_LMUL, realTheory.real_div]
 QED
+
+
+(* The sign and magnitude are formed at the input width, so the magnitude
+   of the most negative signed word is representable as an unsigned word. *)
+Definition smtfp_word_from_bv_fields_def:
+  smtfp_word_from_bv_fields signed mode (v : 'a word)
+      (widths : ('j # 's # 'd # 'c) itself) : word1 # 'w word # 't word =
+    if v = 0w then (0w, 0w, 0w)
+    else
+      let neg = (signed /\ word_msb v) in
+      let sign = if neg then 1w else 0w in
+      let magnitude = if neg then -v else v in
+      let (sig, exp) =
+        smtfp_word_unpack_significand (n2w (dimindex (:'a) - 1) : 'c word)
+          magnitude in
+      smtfp_word_convert_round_fields mode sign
+        (smtfp_word_convert_significand sig (:'j) : 's word) exp
+        (ARB : 'd word)
+End
+
+Definition smtfp_word_from_ubv_def:
+  smtfp_word_from_ubv mode (v : 'a word) (widths : ('j # 's # 'd # 'c) itself)
+      : ('t,'w) smtfp =
+    let (sign, exponent, fraction) =
+      smtfp_word_from_bv_fields F mode v widths in
+    smtfp_bits sign exponent fraction
+End
+
+Theorem smtfp_word_unpack_integer_exact[local]:
+  v <> 0w /\ dimindex (:'a) - 1 <= INT_MAX (:'c) /\
+  smtfp_word_unpack_significand (n2w (dimindex (:'a) - 1) : 'c word)
+    (v : 'a word) = (sig, exp) ==>
+  2 ** (dimindex (:'a) - 1) <= w2n sig /\
+  ?b. b <= INT_MAX (:'c) /\ w2i exp = &(dimindex (:'a) - 1) - &b /\
+    (&(w2n sig) * 2 pow (dimindex (:'a) - 1) /
+      2 pow (b + (dimindex (:'a) - 1)) = (&(w2n v) : real))
+Proof
+  strip_tac >> drule_all smtfp_word_unpack_magnitude_exact >>
+  strip_tac >> asm_rewrite_tac [] >> qexists_tac `b` >>
+  asm_rewrite_tac [GSYM realTheory.REAL_OF_NUM_MUL,
+    GSYM realTheory.REAL_OF_NUM_POW, realTheory.REAL_POW_ADD] >>
+  irule (RealField.REAL_FIELD ``(p:real) <> 0 /\ q <> 0 ==>
+    n * p * q / (p * q) = n``) >> simp []
+QED
+
+Theorem smtfp_word_from_bv_magnitude[local]:
+  (smtfp_word_from_bv_fields signed mode (v : 'a word)
+      (:'j # 's # 'd # 'c) : word1 # 'w word # 't word) =
+  (let neg = (signed /\ word_msb v) in
+   let sign = if neg then 1w else 0w in
+   let magnitude = if neg then -v else v in
+   if v = 0w then (0w, 0w, 0w)
+   else let (sig, exp) =
+        smtfp_word_unpack_significand (n2w (dimindex (:'a) - 1) : 'c word)
+          magnitude in
+      smtfp_word_convert_round_fields mode sign
+        (smtfp_word_convert_significand sig (:'j) : 's word) exp
+        (ARB : 'd word))
+Proof
+  Cases_on `v = 0w` >> simp [smtfp_word_from_bv_fields_def, LET_THM]
+QED
+
+Theorem smtfp_word_from_bv_exact[local]:
+  dimindex (:'j) = dimindex (:'t) + 4 /\
+  dimindex (:'s) = dimindex (:'t) + 5 /\ dimindex (:'d) = 2 * dimindex (:'s) /\
+  2 * INT_MAX (:'w) <= INT_MAX (:'c) /\
+  dimindex (:'t) + 3 < dimword (:'c) /\
+  dimindex (:'a) - 1 <= INT_MAX (:'c) ==>
+  (let (s,e,f) = smtfp_word_from_bv_fields signed mode (v : 'a word)
+         (:'j # 's # 'd # 'c) in smtfp_bits s e f : ('t,'w) smtfp) =
+  smtfp_from_real mode
+    (if signed then real_of_int (w2i v) else &(w2n v))
+Proof
+  disch_then (fn th => MAP_EVERY assume_tac (CONJUNCTS th)) >>
+  rewrite_tac [smtfp_word_from_bv_magnitude, smtfp_from_real_def,
+    smt_real_to_fp_def, LET_THM] >> BETA_TAC >>
+  Cases_on `v = 0w`
+  >- (Cases_on `signed` >> simp [integer_wordTheory.word_0_w2i,
+      intrealTheory.real_of_int_num, smt_float_round_zero, smtfp_bits_def,
+      float_plus_zero_def]) >>
+  qabbrev_tac `neg = (signed /\ word_msb v)` >>
+  qabbrev_tac `mag = if neg then -v else v` >>
+  `mag <> 0w` by (Cases_on `neg` >> fs [Abbr `mag`]) >>
+  `?sig exp. smtfp_word_unpack_significand
+    (n2w (dimindex (:'a) - 1) : 'c word) mag = (sig : 'a word, exp)` by
+    metis_tac [pairTheory.PAIR] >>
+  drule_all smtfp_word_unpack_integer_exact >> strip_tac >>
+  rename [`w2i exp = _ - &b`] >>
+  qabbrev_tac `s : word1 = if neg then 1w else 0w` >>
+  `!shape : 'd word.
+    (\(s,e,f). smtfp_bits s e f : ('t,'w) smtfp)
+      (smtfp_word_convert_round_fields mode s
+         (smtfp_word_convert_significand sig (:'j) : 's word) exp shape) =
+    smtfp_word_convert_round mode s
+      (smtfp_word_convert_significand sig (:'j) : 's word) exp shape` by
+    simp [smtfp_word_convert_round_def, LET_THM] >>
+  asm_simp_tac bool_ss [pairTheory.pair_CASE_def] >> BETA_TAC >>
+  mp_tac (Q.INST [`v` |-> `sig`, `sign` |-> `s`, `shape` |-> `ARB :'d word`,
+    `a` |-> `dimindex (:'a) - 1`] (INST_TYPE [``:'m`` |-> ``:'a``]
+       smtfp_word_convert_round_exact)) >>
+  asm_simp_tac bool_ss [LET_THM] >> BETA_TAC >>
+  disch_then assume_tac >>
+  `0 < w2n mag` by (Cases_on `mag` >> fs []) >>
+  `s = 0w <=> ~neg` by (Cases_on `neg` >> fs [Abbr `s`]) >>
+  `s = 1w <=> neg` by (Cases_on `neg` >> fs [Abbr `s`]) >>
+  asm_rewrite_tac [] >>
+  `real_of_int (w2i v) =
+     (if word_msb v then -(&(w2n (-v))) else &(w2n v))` by
+    (Cases_on `word_msb v` >> simp [integer_wordTheory.w2i_def,
+       intrealTheory.real_of_int_neg,
+       intrealTheory.real_of_int_num]) >>
+  Cases_on `signed` >> Cases_on `word_msb v` >>
+  fs [Abbr `s`, Abbr `neg`, Abbr `mag`, realTheory.REAL_OF_NUM_LT]
+QED
+
+Theorem smtfp_word_from_ubv_exact:
+  dimindex (:'j) = dimindex (:'t) + 4 /\
+  dimindex (:'s) = dimindex (:'t) + 5 /\ dimindex (:'d) = 2 * dimindex (:'s) /\
+  2 * INT_MAX (:'w) <= INT_MAX (:'c) /\
+  dimindex (:'t) + 3 < dimword (:'c) /\
+  dimindex (:'a) - 1 <= INT_MAX (:'c) ==>
+  (smtfp_word_from_ubv mode (v : 'a word) (:'j # 's # 'd # 'c) :
+    ('t,'w) smtfp) = smtfp_from_ubv mode v
+Proof
+  strip_tac >>
+  mp_tac (Q.INST [`signed` |-> `F`] smtfp_word_from_bv_exact) >>
+  asm_rewrite_tac [smtfp_word_from_ubv_def, smtfp_from_ubv_def,
+    smt_ubv_to_fp_def, smtfp_from_real_def]
+QED
