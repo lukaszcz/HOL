@@ -174,9 +174,10 @@ fun dependencies_of store =
               ([], if Portable.pointer_eq (tm, normalized) then marked
                    else marked_types normalized)
             end
-    val collect_formula =
-      if clasetMeta.has_term_metas store then formula_dependencies store o norm
-      else type_dependencies
+    fun collect_formula tm =
+      if clasetMeta.has_term_metas store andalso clasetMeta.mentions_meta tm
+      then formula_dependencies store (norm tm)
+      else type_dependencies tm
   in
     dependencies_with collect_formula (clasetMeta.norm_type store)
   end

@@ -618,6 +618,8 @@ fun mentions wanted tm =
     recurse tm
   end
 
+val mentions_meta = mentions (K true)
+
 fun mentions_bound_meta ({tm_bindings, ...} : store) =
   mentions (fn name => Redblackmap.inDomain (tm_bindings, name))
 
@@ -671,9 +673,14 @@ fun has_term_metas (store : store) =
 fun metas_of_normalized store tm =
   if has_term_metas store then collect_metas store (free_vars tm) else []
 
+(* Type substitution and reduction cannot introduce a free term
+   metavariable. Even when the store is large, most assumptions have
+   none. Where all are unbound we need only instantiate their types
+   before reduction, not look for term bindings again. *)
 fun metas_of store tm =
-  if not (has_term_metas store) then []
-  else if unbound store tm then metas_of_normalized store (norm store tm)
+  if not (has_term_metas store) orelse not (mentions_meta tm) then []
+  else if unbound store tm then
+    metas_of_normalized store (beta_eta_normalize (inst_types store tm))
   else
     let val {metas, reduces, ...} = read_reach store (#1 (own_reach tm))
     in
