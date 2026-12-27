@@ -61,24 +61,33 @@ struct
   val guard_ss = boolSimps.bool_ss ++ wordsLib.SIZES_ss ++
     numSimps.REDUCE_ss ++ intReduce.INT_REDUCE_ss ++ log2_ss
   val guard_defs = [HolSmtTheory.smt_int_ispow2_def,
-                    HolSmtTheory.smt_int_log2_def]
+                    HolSmtTheory.smt_int_log2_def, fcpTheory.finite_one,
+                    fcpTheory.index_one]
+
+  val reduce_guard = simpLib.SIMP_CONV guard_ss guard_defs
 
   fun guard context tm =
-    let val assumptions = Susp.force context in
-    case List.find (fn th =>
-           Library.same_term tm (Thm.concl th)) assumptions of
-      SOME th => th
-    | NONE =>
-        let
-          val reduced = simpLib.SIMP_CONV guard_ss
-            (guard_defs @ assumptions) tm
-          val remaining = rhs (Thm.concl reduced)
-        in
-          if Term.aconv remaining T then Drule.EQT_ELIM reduced
-          else Thm.EQ_MP (Thm.SYM reduced)
-            (Drule.EQT_ELIM
-              (SmtReplayCanon.ground_evaluate_conv remaining))
+    let
+      val reduced = reduce_guard tm
+      val remaining = rhs (Thm.concl reduced)
+      fun evaluate () =
+        if SmtReplayImport.has_free_variables_dag remaining orelse
+           not (null (Term.type_vars_in_term remaining)) then
+          raise ERR "guard" "side condition is symbolic"
+        else Drule.EQT_ELIM (SmtReplayCanon.ground_evaluate_conv remaining)
+      fun assume () =
+        let val assumptions = Susp.force context in
+          case List.find (fn th =>
+                 Library.same_term remaining (Thm.concl th)) assumptions of
+            SOME th => th
+          | NONE => Drule.EQT_ELIM
+              (simpLib.SIMP_CONV guard_ss assumptions remaining)
         end
+    in
+      if Term.aconv remaining T then Drule.EQT_ELIM reduced
+      else Thm.EQ_MP (Thm.SYM reduced)
+        (evaluate () handle Feedback.HOL_ERR _ => assume ()
+                          | Conv.UNCHANGED => assume ())
     end
 
   fun first_match net assumptions tm =
@@ -190,62 +199,146 @@ struct
   val factor_product =
     Conv.REWR_CONV cpcRewriteTheory.word_product_coefficients
 
+  fun multiply (left, right) =
+    let
+      val head = Term.rator (Term.rator
+        (mk_word_mul (lhs (Thm.concl left), lhs (Thm.concl right))))
+    in Thm.MK_COMB (Thm.MK_COMB (Thm.REFL head, left), right) end
+
   (* Pull coefficients out as each product is rebuilt from its operands.
      The payload keeps the source product's sharing and order. *)
   fun gather_product tm =
-    if not (is_word_mul tm) then NONE
-    else
-      let
-        val (left, right) = dest_word_mul tm
-        fun coefficient operand =
-          if is_word_literal operand then SOME (operand, NONE)
-          else if is_word_mul operand then
-            let val (a, b) = dest_word_mul operand in
-              if is_word_literal a then SOME (a, SOME b) else NONE
-            end
-          else NONE
-        val l = coefficient left
-        val r = coefficient right
-      in
-        case (l, r) of
-          (NONE, NONE) => NONE
-        | (SOME (_, NONE), NONE) => NONE
-        | _ =>
-            let
-              val one = mk_n2w (numSyntax.term_of_int 1, dim_of tm)
-              val head = Term.rator (Term.rator tm)
-              fun factored (operand, NONE) =
-                    Thm.SYM (product_units (mk_word_mul (one, operand)))
-                | factored (_, SOME (literal, NONE)) =
-                    Thm.SYM (product_units (mk_word_mul (literal, one)))
-                | factored (operand, SOME (_, SOME _)) = Thm.REFL operand
-              val congruence = Thm.MK_COMB
-                (Thm.MK_COMB (Thm.REFL head, factored (left, l)),
-                 factored (right, r))
-              val regrouped = Conv.CONV_RULE (Conv.RAND_CONV factor_product)
-                congruence
-              val clean = Conv.THENC
-                (Conv.LAND_CONV wordsLib.WORD_EVAL_CONV,
-                 Conv.THENC (Conv.RAND_CONV (Conv.TRY_CONV product_units),
-                             Conv.TRY_CONV product_units))
-            in SOME (Conv.CONV_RULE (Conv.RAND_CONV clean) regrouped) end
-      end
-      handle Feedback.HOL_ERR _ => NONE
-           | Conv.UNCHANGED => NONE
-
-  (* Reuse the word arithmetic canonicalizer at multiplication heads. *)
-  val product_rules =
     let
-      val conversions = #convs (simpLib.dest_ssfrag wordsLib.WORD_ARITH_ss)
-      val products = List.mapPartial
-        (fn {cd, ...} => case #key cd of
-            SOME (_, pattern) => if is_word_mul pattern then SOME cd else NONE
-          | NONE => NONE) conversions
+      val (left, right) = dest_word_mul tm
+      fun coefficient operand =
+        if is_word_literal operand then SOME (operand, NONE)
+        else if is_word_mul operand then
+          let val (a, b) = dest_word_mul operand in
+            if is_word_literal a then SOME (a, SOME b) else NONE
+          end
+        else NONE
+      val l = coefficient left
+      val r = coefficient right
     in
-      SmtSharedSimp.rules (boolSimps.bool_ss ++ simpLib.SSFRAG
-        {name = NONE, convs = products, rewrs = [], ac = [], filter = NONE,
-         dprocs = [], congs = []})
+      case (l, r) of
+        (NONE, NONE) => NONE
+      | (SOME (_, NONE), NONE) => NONE
+      | _ =>
+          let
+            val one = mk_n2w (numSyntax.term_of_int 1, dim_of tm)
+            fun factored (operand, NONE) =
+                  Thm.SYM (product_units (mk_word_mul (one, operand)))
+              | factored (_, SOME (literal, NONE)) =
+                  Thm.SYM (product_units (mk_word_mul (literal, one)))
+              | factored (operand, SOME (_, SOME _)) = Thm.REFL operand
+            val congruence = multiply
+              (factored (left, l), factored (right, r))
+            val regrouped = Conv.CONV_RULE (Conv.RAND_CONV factor_product)
+              congruence
+            val clean = Conv.THENC
+              (Conv.LAND_CONV wordsLib.WORD_EVAL_CONV,
+               Conv.THENC (Conv.RAND_CONV (Conv.TRY_CONV product_units),
+                           Conv.TRY_CONV product_units))
+          in SOME (Conv.CONV_RULE (Conv.RAND_CONV clean) regrouped) end
     end
+    handle Feedback.HOL_ERR _ => NONE
+         | Conv.UNCHANGED => NONE
+
+  datatype factors =
+      Unit of Term.term
+    | Factor of {atom : Term.term, power : Term.term,
+                 tail : factors, term : Term.term}
+
+  fun product_term (Unit one) = one
+    | product_term (Factor {term, ...}) = term
+
+  fun factor atom power tail = Factor
+    {atom = atom, power = power, tail = tail,
+     term = mk_word_mul (power, product_term tail)}
+
+
+  val associate = Conv.REWR_CONV (Conv.GSYM wordsTheory.WORD_MULT_ASSOC)
+  val commute = Conv.REWR_CONV wordsTheory.WORD_MULT_COMM
+  val add_powers = Conv.THENC
+    (Conv.REWR_CONV cpcRewriteTheory.word_factor_power_mul,
+     Conv.RAND_CONV (Conv.RAND_CONV numLib.REDUCE_CONV))
+  val power_one = Conv.REWR_CONV cpcRewriteTheory.word_factor_power_one
+  val one_num = numSyntax.term_of_int 1
+
+  (* Merge sorted products with one exponent per factor. In particular,
+     multiplying two occurrences of a shared product adds exponents in
+     its proof without expanding either occurrence into a factor tree. *)
+  fun merge_factors (left, right) =
+    let val source = mk_word_mul (product_term left, product_term right) in
+      case (left, right) of
+        (Unit _, _) => (right, product_units source)
+      | (_, Unit _) => (left, product_units source)
+      | (Factor l, Factor r) =>
+          case Term.compare (#atom l, #atom r) of
+            LESS =>
+              let
+                val (rest, proof) = merge_factors (#tail l, right)
+              in
+                (factor (#atom l) (#power l) rest,
+                 Conv.CONV_RULE (Conv.RAND_CONV (Conv.RAND_CONV (Lib.K proof)))
+                   (associate source))
+              end
+          | GREATER =>
+              let val (sorted, proof) = merge_factors (right, left) in
+                (sorted, Thm.TRANS (commute source) proof)
+              end
+          | EQUAL =>
+              let
+                val power = add_powers (mk_word_mul (#power l, #power r))
+                val (rest, proof) = merge_factors (#tail l, #tail r)
+              in
+                (factor (#atom l) (rhs (Thm.concl power)) rest,
+                 Thm.TRANS (factor_product source) (multiply (power, proof)))
+              end
+    end
+
+  fun canonical_products root =
+    let
+      val products = SmtReplayCanon.new_pointer_table ()
+      fun normalized visit tm = SmtPointerTable.memo products tm (fn () =>
+        if is_word_mul tm then
+          let
+            val (a, b) = dest_word_mul tm
+            val (left, lp) = normalized visit a
+            val (right, rp) = normalized visit b
+            val (sorted, proof) = merge_factors (left, right)
+          in (sorted, Thm.TRANS (multiply (lp, rp)) proof) end
+        else
+          let
+            val reduced = visit tm
+            val atom = case reduced of
+                SOME theorem => rhs (Thm.concl theorem)
+              | NONE => tm
+            val one = mk_n2w (one_num, dim_of atom)
+            fun original theorem =
+              case reduced of
+                SOME earlier => Thm.TRANS earlier theorem
+              | NONE => theorem
+          in
+            if Term.aconv atom one then (Unit one, original (Thm.REFL atom))
+            else
+              let
+                val power =
+                  mk_n2w (numSyntax.mk_exp (mk_w2n atom, one_num), dim_of atom)
+                val entry = factor atom power (Unit one)
+                val proof =
+                  Thm.TRANS (product_units (product_term entry))
+                    (power_one power)
+              in (entry, original (Thm.SYM proof)) end
+          end)
+      fun whole visit tm =
+        if is_word_mul tm then SOME (SOME (#2 (normalized visit tm)))
+        else if Term.is_abs tm then SOME NONE else NONE
+    in
+      SmtReplayCanon.shared_rewriter (Lib.K Lib.I)
+        {whole = whole, node = fn _ => NONE} root
+    end
+
   val finish_rules = SmtSharedSimp.rules (boolSimps.bool_ss ++
     wordsLib.SIZES_ss ++ numSimps.REDUCE_ss ++
     simpLib.rewrites [wordsTheory.WORD_ADD_0, wordsTheory.WORD_SUB_RZERO,
@@ -266,8 +359,13 @@ struct
         if is_forall target then strip_forall target else ([], target)
       val (hypotheses, conclusion) =
         if is_imp body then strip_imp body else ([], body)
-      val assumptions = Susp.delay (fn () => List.concat (List.map
-        (Drule.CONJUNCTS o Thm.ASSUME) hypotheses))
+      val assumptions = Susp.delay (fn () =>
+        List.mapPartial (fn th =>
+          let val equation = reduce_guard (Thm.concl th) in
+            if Term.aconv (rhs (Thm.concl equation)) T then NONE
+            else SOME (Thm.EQ_MP equation th)
+          end) (List.concat (List.map
+            (Drule.CONJUNCTS o Thm.ASSUME) hypotheses)))
       fun no_proof () = raise ERR "prove" "word rewrite did not prove the goal"
       fun finish theorem =
         List.foldr (Lib.uncurry Thm.GEN)
@@ -290,34 +388,55 @@ struct
           fun compose (NONE, equation) = equation
             | compose (equation, NONE) = equation
             | compose (SOME first, SOME next) = SOME (Thm.TRANS first next)
+          fun current NONE = conclusion
+            | current (SOME th) = rhs (Thm.concl th)
           fun apply conversion theorem =
-            compose (theorem, conversion
-              (case theorem of
-                 NONE => conclusion
-               | SOME th => rhs (Thm.concl th)))
+            compose (theorem, conversion (current theorem))
+          val saw_product = ref false
+          fun coefficients_at tm =
+            if is_word_mul tm then
+              (saw_product := true; gather_product tm)
+            else NONE
           val coefficients = SmtReplayCanon.rewrite_shared
             {whole = fn tm => if Term.is_abs tm then SOME NONE else NONE,
-             node = gather_product} conclusion
-          val product =
-            apply (SmtSharedSimp.normal_form product_rules []) coefficients
-          val rewritten = apply (SmtReplayCanon.rewrite_shared
+             node = coefficients_at} conclusion
+          val law_rewrite = SmtReplayCanon.new_shared_rewriter (Lib.K Lib.I)
             {whole = fn tm =>
                if Term.is_abs tm then SOME NONE
-               else Option.map (SOME o Drule.EQT_INTRO)
-                      (equation tm),
-             node = rewrite}) product
-          val result = case rewritten of
-              NONE => NONE
-            | SOME _ =>
+               else Option.map (SOME o Drule.EQT_INTRO) (equation tm),
+             node = rewrite}
+          val rewritten = apply law_rewrite coefficients
+          fun finish NONE = NONE
+            | finish proof =
                 apply (SmtSharedSimp.normal_form finish_rules hypotheses)
-                  rewritten
+                  proof
+          fun conclude NONE = NONE
+            | conclude (SOME theorem) =
+                let val remaining = rhs (Thm.concl theorem) in
+                  if Term.aconv remaining T then SOME (Drule.EQT_ELIM theorem)
+                  else if is_eq remaining then
+                    Lib.total (Thm.EQ_MP (Thm.SYM theorem))
+                      (Thm.REFL (lhs remaining))
+                  else NONE
+                end
+          val result = finish rewritten
         in
-          case result of
-            SOME theorem =>
-              if Term.aconv (rhs (Thm.concl theorem)) T
-              then Drule.EQT_ELIM theorem
-              else no_proof ()
-          | NONE => no_proof ()
+          case conclude result of
+            SOME theorem => theorem
+          | NONE =>
+              if not (!saw_product) then no_proof ()
+              else
+                case canonical_products (current result) of
+                  NONE => no_proof ()
+                | SOME canonical =>
+                    let
+                      val canon = compose (result, SOME canonical)
+                      val reduced = finish (apply law_rewrite canon)
+                    in
+                      case conclude reduced of
+                        SOME theorem => theorem
+                      | NONE => no_proof ()
+                    end
         end
     in
       case exact assumptions conclusion of

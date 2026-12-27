@@ -1693,7 +1693,7 @@ in
     (* Yices does not support bit-vector division *)
 
     (``x:word32 / 4w = x / 2w / 2w``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``x:word32 / 6w = x / 2w / 3w``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
     (``x:word32 / x = 1w``, sat_all),
@@ -1703,14 +1703,14 @@ in
     (``y:word8 <> 0w ==> (x / y = -(-x / y))``, sat_all),
     (``y:word8 <> 0w ==> (x / y = -(x / -y))``, sat_all),
     (``x:word8 <> 0x80w /\ y <> 0w ==> (x / y = -x / -y)``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``x:word8 <> 0x80w /\ y <> 0w ==> (x / y = -(-x / y))``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``x:word8 <> 0x80w /\ y <> 0w ==> (x / y = -(x / -y))``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
 
     (``x:word32 // 4w = x // 2w // 2w``,
-      [thm_AUTO, thm_CVC, (*thm_YO,*) thm_Z3, thm_Z3p]),
+      [thm_AUTO, thm_CVC, thm_CVCp, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 // 6w = x // 2w // 3w``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
     (``x:word32 // x = 1w``, sat_all),
@@ -1718,7 +1718,7 @@ in
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
 
     (``y:word8 <> 0w ==> (x = x // y * y + word_mod x y)``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``y:word8 <> 0w ==> word_mod x y <+ y``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
 
@@ -1726,13 +1726,13 @@ in
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
 
     (``x:word8 < 0w /\ y < 0w  ==> (word_rem x y = -word_mod (-x) (-y))``,
-      [(*thm_AUTO, thm_YO,*)thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*)thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``x:word8 < 0w /\ y >= 0w ==> (word_rem x y = -word_mod (-x) y)``,
-      [thm_CVC (*thm_AUTO, thm_YO, thm_Z3, thm_Z3p*)]),
+      [thm_CVC, thm_CVCp (*thm_AUTO, thm_YO, thm_Z3, thm_Z3p*)]),
     (``x:word8 >= 0w /\ y < 0w ==> (word_rem x y = word_mod x (-y))``,
-      [(*thm_AUTO, thm_YO,*)thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*)thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``x:word8 >= 0w /\ y >= 0w ==> (word_rem x y = word_mod x y)``,
-      [thm_CVC, (*thm_AUTO, thm_YO,*) thm_Z3_v4(*, thm_Z3p_v4*)]),
+      [thm_CVC, thm_CVCp, (*thm_AUTO, thm_YO,*) thm_Z3_v4(*, thm_Z3p_v4*)]),
 
     (``x:word8 < 0w /\ y < 0w  ==> (word_smod x y = -word_mod (-x) (-y))``,
       [(*thm_AUTO, thm_YO,*)thm_CVC, thm_Z3(*, thm_Z3p*)]),
@@ -1744,7 +1744,18 @@ in
     (``x:word8 >= 0w /\ y >= 0w ==> (word_smod x y = word_mod x y)``,
       [sat_CVC, sat_Z3_v4]),
     (``x:word8 >= 0w /\ y > 0w ==> (word_smod x y = word_mod x y)``,
-      [thm_CVC, (*thm_AUTO, thm_YO,*) thm_Z3_v4(*, thm_Z3p_v4*)]),
+      [thm_CVC, thm_CVCp, (*thm_AUTO, thm_YO,*) thm_Z3_v4(*, thm_Z3p_v4*)]),
+
+    (``(x:word16) * y * 4w = (x * y) << 2``, [thm_CVCp]),
+    (``(x:word16) // 32w = x >>> 5``, [thm_CVCp]),
+    (``y:word5 <> 0w ==> x = x // y * y + word_mod x y``, [thm_CVCp]),
+    (``word_mod (x:word6) x = 0w``, [thm_CVCp]),
+    (``(x:word6) <> INT_MINw /\ y <> 0w ==> x / y = -(-x / y)``,
+      [thm_CVCp]),
+    (``(x:word6) < 0w /\ y >= 0w ==> word_rem x y = -word_mod (-x) y``,
+      [thm_CVCp]),
+    (``(x:word6) >= 0w /\ y > 0w ==> word_smod x y = word_mod x y``,
+      [thm_CVCp]),
 
     (* division by zero: HOL's values, not SMT-LIB's *)
     (``(w:word8) // 0w = 255w``, sat_no_yices),

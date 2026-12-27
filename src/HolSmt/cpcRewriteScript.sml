@@ -597,6 +597,20 @@ Proof
   rpt gen_tac >> CONV_TAC (AC_CONV (WORD_MULT_ASSOC, WORD_MULT_COMM))
 QED
 
+Theorem word_factor_power_one:
+  !x:'a word. (n2w (w2n x ** 1) :'a word) = x
+Proof
+  simp []
+QED
+
+Theorem word_factor_power_mul:
+  !x:'a word m n.
+    (n2w (w2n x ** m) :'a word) * n2w (w2n x ** n) =
+    n2w (w2n x ** (m + n))
+Proof
+  simp [word_mul_n2w, EXP_ADD]
+QED
+
 Theorem mul_neg_pow2_shift:
   !x:'a word k. -n2w (2 ** k) * x = -(x << k)
 Proof

@@ -36,8 +36,8 @@ sig
      are then named.  It grows linearly in independent conditionals. *)
   val expose_conditionals : (Term.term -> Thm.thm) -> Term.term -> Thm.thm
 
-  (* Bit-blasting, first with concatenation payloads abstracted, and with
-     products and quotients abstracted by [SmtNonlinearAbstract]. *)
+  (* Word rewrite laws and arithmetic normalization, followed by
+     bit-blasting with the shared word abstractions. *)
   val prove : Term.term -> Thm.thm
 
 end
