@@ -5899,22 +5899,17 @@ local
   fun packed_hints (state : state) words =
     let
       val flexible = #flexible_vars state
-      fun hints (target, _) =
-        #hints (Fresh.packed_candidates {declared= #var_set state,
-          flexible=flexible, linked=Term.empty_tmset} target) ()
-    in
-      List.concat (List.map hints
-        (Fresh.related_packs (#fresh_data state) flexible words))
-    end
+      val evidence = Fresh.related_packs (#fresh_data state) flexible words
+    in List.map (Fresh.packed_hints
+      {declared= #var_set state, flexible=flexible}) evidence end
 
   (* A candidate must cover and prove every required rewrite. The indexed
      prefix check looks only at claims that gained a name in this block. *)
   fun choose_bits (state : state) data =
     let
       val (targets, bridges, pending) = fresh_bit_targets state data
-      val hinted = List.mapPartial
-        (Option.map #2 o SmtFpProve.dest_packed_definition)
-        (packed_hints state pending)
+      val hinted =
+        List.concat (List.map #carriers (packed_hints state pending))
       val packed = HOLset.addList (Term.empty_tmset,
         Redblackmap.listKeys (#packed_words state) @ hinted)
       val {claims, candidates, owners} = Fresh.proposals
@@ -6226,8 +6221,8 @@ local
         end
       val linked = Redblackmap.foldl add Term.empty_tmset (#packed_words state)
     in
-      #candidates (Fresh.packed_candidates {declared= #var_set state,
-        flexible= #flexible_vars state, linked=linked} target)
+      Fresh.packed_candidates {declared= #var_set state,
+        flexible= #flexible_vars state, linked=linked} target
     end
 
   fun establish_packs state definitions =

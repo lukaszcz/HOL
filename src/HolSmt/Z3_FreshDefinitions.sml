@@ -115,26 +115,45 @@ struct
       (float_dimensions term)
     handle Feedback.HOL_ERR _ => NONE
 
-  fun packed_word term =
-    (case boolSyntax.strip_comb term of
-      (head, [word]) =>
+  fun ieee_word term =
+    if Term.is_comb term then
+      let val (head, operand) = Term.dest_comb term in
         if named_constant "smtfp_from_ieee_bv" head then
-          SOME (if wordsSyntax.is_w2w word
-                then Lib.fst (wordsSyntax.dest_w2w word) else word)
-        else NONE
-    | (head, [sign, exponent, fraction]) =>
-        if named_constant "smtfp_bits" head then
           let
-            fun source field = #3 (wordsSyntax.dest_word_extract field)
-            val word = source sign
+            val word = if wordsSyntax.is_w2w operand then
+                Lib.fst (wordsSyntax.dest_w2w operand) else operand
           in
-            if Term.is_var word andalso Term.aconv word (source exponent)
-               andalso Term.aconv word (source fraction) then SOME word
-            else NONE
+            case float_width term of
+              SOME width =>
+                if Term.is_var word andalso
+                   Lib.total wordsSyntax.size_of word = SOME width then
+                  SOME word
+                else NONE
+            | NONE => NONE
           end
         else NONE
-    | _ => NONE)
-    handle Feedback.HOL_ERR _ => NONE
+      end
+    else NONE
+
+  fun packed_word term =
+    case ieee_word term of
+      SOME word => SOME word
+    | NONE =>
+        let
+          val (app, fraction) = Term.dest_comb term
+          val (app, exponent) = Term.dest_comb app
+          val (head, sign) = Term.dest_comb app
+          fun source field = #3 (wordsSyntax.dest_word_extract field)
+        in
+          if named_constant "smtfp_bits" head then
+            let val word = source sign in
+              if Term.is_var word andalso Term.aconv word (source exponent)
+                 andalso Term.aconv word (source fraction) then SOME word
+              else NONE
+            end
+          else NONE
+        end
+        handle Feedback.HOL_ERR _ => NONE
 
   (* Replay checks the exact slice bounds against the packing theorem. *)
   fun packed_link vars equation (source, unpacked) =
@@ -213,14 +232,19 @@ struct
     let
       val found = ref Term.empty_tmset
       fun record tm =
-        if wordsSyntax.is_word_extract tm then
-          let val (_, _, word, _) = wordsSyntax.dest_word_extract tm
-          in
-            if Term.is_var word andalso HOLset.member (words, word) then
-              found := HOLset.add (!found, word)
-            else ()
-          end
-        else ()
+        let
+          val carrier =
+            if wordsSyntax.is_word_extract tm then
+              SOME (#3 (wordsSyntax.dest_word_extract tm))
+            else ieee_word tm
+        in
+          case carrier of
+            SOME word =>
+              if Term.is_var word andalso HOLset.member (words, word) then
+                found := HOLset.add (!found, word)
+              else ()
+          | NONE => ()
+        end
       val () = SmtResource.app_dag record target
     in !found end
 
@@ -402,9 +426,7 @@ struct
         end
     | NONE => false
 
-  (* Prefer distinct new owners before permitting checked aliases.
-     Sign choices do not participate in the input ownership constraint. *)
-  fun packed_candidates {declared, flexible, linked} target =
+  fun packed_directions {declared, flexible} eligible target =
     let
       val (left, right) = boolSyntax.dest_eq target
       val order = SmtSkeletonProve.new_semantic_order ()
@@ -415,7 +437,8 @@ struct
       fun choices (fp, fp_free, circuit, circuit_free) =
         let
           val words = List.filter (fn variable =>
-            is_word variable andalso HOLset.member (flexible, variable))
+            is_word variable andalso HOLset.member (flexible, variable)
+            andalso eligible variable)
             (Susp.force circuit_free)
           val words = by_occurrence order words [circuit]
           val signs = ref (HOLset.empty order)
@@ -474,17 +497,45 @@ struct
                       definition=SmtFpProve.packed_definition fp word})
                       (Option.getOpt (Redblackmap.peek (inputs, width), []))
                 end
-            in List.filter (not o List.null) (List.map options words) end
+              fun eligible_choices word =
+                case options word of [] => NONE
+                | choices => SOME (word, choices)
+            in List.mapPartial eligible_choices words end
         end
         handle Feedback.HOL_ERR _ => []
-      val forward = Susp.delay (fn () =>
-        choices (left, left_free, right, right_free))
-      val backward = Susp.delay (fn () =>
-        choices (right, right_free, left, left_free))
+    in
+      (Susp.delay (fn () => choices (left, left_free, right, right_free)),
+       Susp.delay (fn () => choices (right, right_free, left, left_free)))
+    end
+
+  (* Projected carriers need only a compatible FP source to be eligible
+     for a checked bit proof. Provisional equations are kept per word. *)
+  fun packed_hints context (target, projected) =
+    let
+      fun eligible word = HOLset.member (projected, word) orelse
+        Term.type_of word = wordsSyntax.mk_int_word_type 1
+      val (forward, backward) = packed_directions context eligible target
+      val choices = Susp.force forward @ Susp.force backward
+      fun carrier (word, ({source=SOME _, ...} : packed_choice) :: _) =
+            SOME word
+        | carrier _ = NONE
+      fun definition (_, [{definition, ...} : packed_choice]) = SOME definition
+        | definition _ = NONE
+    in
+      {carriers=List.mapPartial carrier choices,
+       definitions=List.mapPartial definition choices}
+    end
+
+  (* Prefer distinct new owners before permitting checked aliases.
+     Sign choices do not participate in the input ownership constraint. *)
+  fun packed_candidates {declared, flexible, linked} target =
+    let
+      val (forward, backward) = packed_directions
+        {declared=declared, flexible=flexible} (Lib.K true) target
       fun search allow_alias used shared have [] =
             if have andalso (not allow_alias orelse shared)
             then seq.result [] else seq.empty
-        | search allow_alias used shared have (options :: rest) =
+        | search allow_alias used shared have ((_, options) :: rest) =
             let
               fun next used shared definition =
                 seq.map (fn tail => definition :: tail)
@@ -505,24 +556,7 @@ struct
       fun candidates allow_alias =
         seq.append (options allow_alias forward) (options allow_alias backward)
 
-      fun unique _ [] definitions = List.rev definitions
-        | unique used ([{source, definition} : packed_choice] :: rest)
-            definitions =
-            (case source of
-               NONE => unique used rest (definition :: definitions)
-             | SOME source =>
-                 if HOLset.member (used, source) then []
-                 else unique (HOLset.add (used, source)) rest
-                        (definition :: definitions))
-        | unique _ _ _ = []
-      fun hints () =
-        case (Susp.force forward, Susp.force backward) of
-          ([], backward) => unique Term.empty_tmset backward []
-        | (forward, []) => unique Term.empty_tmset forward []
-        | _ => []
-    in
-      {hints=hints, candidates=seq.append (candidates false) (candidates true)}
-    end
+    in seq.append (candidates false) (candidates true) end
 
   (* Z3 writes the digit 0 after the number that it counts with. *)
   fun positions variables =

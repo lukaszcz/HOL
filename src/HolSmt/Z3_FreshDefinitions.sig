@@ -30,8 +30,10 @@ sig
 
   val packed_candidates : {declared : Term.term HOLset.set,
     flexible : Term.term HOLset.set, linked : Term.term HOLset.set} ->
-    Term.term -> {hints : unit -> Term.term list,
-                  candidates : Term.term list seq.seq}
+    Term.term -> Term.term list seq.seq
+  val packed_hints : {declared : Term.term HOLset.set,
+    flexible : Term.term HOLset.set} -> Term.term * Term.term HOLset.set ->
+    {carriers : Term.term list, definitions : Term.term list}
   val is_packed_sign_definition : Term.term -> bool
   val numbered : Term.term -> bool
 
