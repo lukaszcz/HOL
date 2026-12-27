@@ -3155,6 +3155,8 @@ val proved_goals = [
     ``x IN (s:num set) <=> (x = CHOICE s)``)),
   ([z3, cvc], ([``{CHOICE s} = (s:num set)``],
     ``x + 2 IN (s:num set) <=> (x + 2 = CHOICE s)``)),
+  ([z3], ([``SING (s:num set)``, ``P ((IN) (s:num set)):bool``,
+    ``(s:num set) = t``], ``P ((IN) (t:num set)):bool``)),
   ([z3, cvc], ([``SING (s:int set)``], ``(s:int set) = {CHOICE s}``)),
   (* A definition that mentions no num goes to Z3 as an assertion; held_f
      is uninterpreted, so the proof must cite it. *)
