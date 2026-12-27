@@ -307,20 +307,6 @@ struct
           raise ERR "tier2_bv_prove" "word residue is not valid"
     end
 
-  (* Shared word circuits must not be unfolded by BBLAST's tree visitor.
-     Normalize the entire circuit in one checked word-graph invocation, so
-     operators shared by different atoms share their projection proofs too.
-     Discharge the resulting Boolean graph by checked CNF/SAT replay.  A
-     circuit that the word graph refuses for its size is replayed with its
-     operands retained. *)
-  fun tier2_word_graph_prove t =
-    SmtWordGraph.prove t
-    handle error as Feedback.HOL_ERR detail =>
-      if SmtResource.is_limit detail andalso
-         Feedback.top_function_of detail = "word-graph-input" then
-        SmtWordGraph.prove_retained_in (SmtWordGraph.new_context ()) t
-      else raise error
-
   fun word_circuit_prove_with word_prover t =
     if Term.aconv t boolSyntax.T then boolTheory.TRUTH
     else if SmtResource.term_nodes_up_to 257 t > 256 then
@@ -964,7 +950,7 @@ struct
     end
 
   val symbolic_arithmetic_prove =
-    symbolic_arithmetic_prove_with tier2_word_graph_prove
+    symbolic_arithmetic_prove_with SmtWordGraph.prove_with_retained
 
   fun trace_rung message =
     if OS.Process.getEnv "HOL4_FP_TRACE" = SOME "1" then
@@ -1068,7 +1054,7 @@ struct
       eligible_decompositions all_decompositions
 
   fun fp_prove_with_decompositions_and_arith arith_prove decompositions =
-    fp_prove_with_context_mode tier2_word_graph_prove
+    fp_prove_with_context_mode SmtWordGraph.prove_with_retained
       symbolic_arithmetic_prove arith_prove decompositions decompositions
 
 end

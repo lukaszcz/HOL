@@ -9710,7 +9710,17 @@ local
         else ()
       val theorem = SmtResource.with_resource_step_time
         "BitVector" "cpc-fp-circuit-instantiation"
-        (fn () => observed_inst (!substitutions) law) ()
+        (fn () =>
+          let
+            (* Compose the two schematic laws before substituting the
+               realized gates, which can be much larger than the CNF. *)
+            val law = if List.null definitions then law
+              else
+                let
+                  val antecedent = boolSyntax.lhs (Thm.concl cnf_equivalence)
+                  val cnf = Thm.EQ_MP cnf_equivalence (Thm.ASSUME antecedent)
+                in Thm.DISCH antecedent (Thm.MP law cnf) end
+          in observed_inst (!substitutions) law end) ()
       val _ = circuit_trace "SAT instantiated"
       val alignment_memo = Array.array
         (boolean_dag_bucket_count,
@@ -9737,7 +9747,6 @@ local
              (left, right, theorem) ::
                Array.sub (alignment_memo, index))
         end
-      val alignment_nodes = ref 0
       fun align left right =
         if Portable.pointer_eq (left,right) then
           (ignore (#full_type circuit_admission (Term.type_of left));
@@ -9746,14 +9755,10 @@ local
           SOME proof => proof
         | NONE =>
             let
-              val _ = alignment_nodes := !alignment_nodes + 1
-              val _ = SmtResource.check_limit "trust"
-                SmtResource.max_bitblast_term_nodes (!alignment_nodes)
               val _ = ignore (#full_type circuit_admission (Term.type_of left))
               val _ = ignore (#full_type circuit_admission (Term.type_of right))
               val proof =
-                if Portable.pointer_eq (left,right) then Thm.REFL left
-                else case source_equality left right of
+                case source_equality left right of
                   SOME proof => proof
                 | NONE => if Term.is_comb left andalso Term.is_comb right then
                   let
@@ -9778,11 +9783,7 @@ local
         (fn () => if List.null definitions then theorem
         else
           let
-            val instantiated_equivalence =
-              observed_inst (!substitutions) cnf_equivalence
-            val _ = circuit_trace "CNF instantiated"
-            val antecedent = boolSyntax.lhs
-              (Thm.concl instantiated_equivalence)
+            val (antecedent, _) = boolSyntax.dest_imp (Thm.concl theorem)
             fun prove_definition
                 ((_, _, proof), instantiated_definition) =
               let
@@ -9823,19 +9824,7 @@ local
             val _ = List.null remaining orelse raise ERR "trust"
               "FP atom circuit definition tree is too long"
             val _ = circuit_trace "definitions proved"
-            val equivalence_left = boolSyntax.lhs
-              (Thm.concl instantiated_equivalence)
-            val exact_definitions = Thm.EQ_MP
-              (align (Thm.concl definition_theorem) equivalence_left)
-              definition_theorem
-            val cnf_theorem = Thm.EQ_MP instantiated_equivalence
-              exact_definitions
-            val _ = circuit_trace "CNF proved"
-            val (antecedent,_) = boolSyntax.dest_imp (Thm.concl theorem)
-            val exact_cnf = Thm.EQ_MP
-              (align (Thm.concl cnf_theorem) antecedent) cnf_theorem
-            val _ = circuit_trace "CNF antecedent aligned"
-          in Thm.MP theorem exact_cnf end) ()
+          in Thm.MP theorem definition_theorem end) ()
     in result
     end
   val prove_boolean_circuit_tautology =

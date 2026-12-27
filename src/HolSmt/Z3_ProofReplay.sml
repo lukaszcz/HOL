@@ -7182,7 +7182,7 @@ local
                 val thm = rewrite_profile "floating-point"
                   "rewrite(4)(fp)"
                   (SmtFpProve.fp_prove_with_word_prover
-                    (SmtWordGraph.prove_in (#word_context state))
+                    (SmtWordGraph.prove_with_retained_in (#word_context state))
                     SmtArithProve.prove
                     eligible_decompositions all_decompositions) t
                   handle Feedback.HOL_ERR holerr =>
@@ -7449,7 +7449,7 @@ local
                   bit_definition_prove state definitions
                 else
                   SmtFpProve.definition_bitblast_prove_with
-                    (SmtWordGraph.prove_in (#word_context state))
+                    (SmtWordGraph.prove_with_retained_in (#word_context state))
                     definitions) t)
            (fn () =>
              rewrite_profile "bit-vectors"
@@ -7492,9 +7492,6 @@ local
             else raise ERR "z3_rewrite" "no arithmetic term") t
 
         )
-        handle Feedback.HOL_ERR _ =>
-
-        smt_rdiv_prove ()
         handle Feedback.HOL_ERR _ =>
 
         (* E1(b): the TypeBase-driven simplification/cases/exhaustiveness/

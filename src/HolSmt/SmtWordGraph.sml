@@ -2347,44 +2347,56 @@ struct
     end
 
 
+  fun prove_retained_shared context shared =
+    prove_graph_using_in Array.maxLen (prove_discovered_using_in true false)
+      (proof_context context) unchanged_node shared
+
   fun prove_retained_in context target =
     let
       val share_thm = SmtReplayCanon.share_conv target
       val shared = boolSyntax.rhs (Thm.concl share_thm)
-      val proof = prove_graph_using_in Array.maxLen
-        (prove_discovered_using_in true false)
-        (proof_context context) unchanged_node shared
-    in Thm.EQ_MP (Thm.SYM share_thm) proof end
+    in
+      Thm.EQ_MP (Thm.SYM share_thm) (prove_retained_shared context shared)
+    end
 
   (* Normalize a shared finite-word circuit once, retaining shared operator
      projection proofs, then replay a checked SAT certificate for its Boolean
-     graph.  No theory atom is assumed true by the propositional stage. *)
-  fun prove_using_context prove_discovered (context : context) target =
+     graph.  Only the two input admissions select retained replay. *)
+  fun prove_using_context retry prove_discovered (context : context) target =
     let
       val _ = #refresh_caches context ()
       val source_maximum = SmtResource.max_bv_replay_term_nodes
-      val _ = SmtResource.check_limit "word-circuit-source" source_maximum
-        (SmtResource.dag_nodes_up_to source_maximum target)
+      val source_size = SmtResource.dag_nodes_up_to source_maximum target
+      val retain_source = retry andalso source_size > source_maximum
+      val _ = if retain_source then () else
+        SmtResource.check_limit "word-circuit-source" source_maximum source_size
       val share_thm = SmtReplayCanon.share_conv target
       val shared = boolSyntax.rhs (Thm.concl share_thm)
-      val maximum = SmtResource.max_skeleton_replay_dag_nodes
-      val observed = SmtResource.dag_nodes_up_to maximum shared
-      val _ = SmtResource.check_limit "word-circuit-replay" maximum observed
-      (* Reflexivity belongs to this decision procedure, not to the word
-         conversion's representation contract.  Check it both before word
-         expansion and on reflexive equalities introduced by that expansion. *)
-      fun full_circuit () =
-        prove_using_in prove_discovered context unchanged_node shared
+      fun ordinary () =
+        let
+          val maximum = SmtResource.max_skeleton_replay_dag_nodes
+          val observed = SmtResource.dag_nodes_up_to maximum shared
+          fun full_circuit () =
+            prove_using_in prove_discovered context unchanged_node shared
+        in
+          if retry andalso observed > maximum then
+            prove_retained_shared context shared
+          else
+            (SmtResource.check_limit "word-circuit-replay" maximum observed;
+             (SmtSkeletonProve.congruence_prove_in (#sat_context context) shared
+              handle Feedback.HOL_ERR _ => full_circuit ()
+                   | HolSatLib.SAT_cex _ => full_circuit ()
+                   | HolSatLib.SAT_satisfiable _ => full_circuit ()))
+        end
       val result =
-        SmtSkeletonProve.congruence_prove_in (#sat_context context) shared
-        handle Feedback.HOL_ERR _ => full_circuit ()
-             | HolSatLib.SAT_cex _ => full_circuit ()
-             | HolSatLib.SAT_satisfiable _ => full_circuit ()
+        if retain_source then prove_retained_shared context shared
+        else ordinary ()
     in
       Thm.EQ_MP (Thm.SYM share_thm) result
     end
 
-  val prove_in = prove_using_context prove_discovered_in
+  val prove_in = prove_using_context false prove_discovered_in
+  val prove_with_retained_in = prove_using_context true prove_discovered_in
 
   (* Match a small binder skeleton against the original abstraction. Scoped
      matching supplies capture-free operands directly from that source.
@@ -2498,8 +2510,11 @@ struct
   fun prove target =
     prove_in (schema_sharing_context (new_context ())) target
 
+  fun prove_with_retained target =
+    prove_with_retained_in (schema_sharing_context (new_context ())) target
+
   fun prove_outcome target =
-    Proved (prove_using_context prove_refutable_discovered_in
+    Proved (prove_using_context false prove_refutable_discovered_in
       (schema_sharing_context (new_context ())) target)
     handle CheckedRefutation => Refuted
 
