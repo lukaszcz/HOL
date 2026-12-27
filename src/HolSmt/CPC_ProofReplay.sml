@@ -20528,16 +20528,13 @@ local
             Tactical.TAC_PROOF
             ((boolSyntax.mk_neg g :: asl, hyp),
              bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-               [(* cvc5 expands canonical NaN to an FP bit triple. *)
-                smtfloatTheory.smtfp_nan_bits,
-                (* cvc5 expands positive zero to the all-zero bit triple. *)
-                smtfloatTheory.smtfp_pzero_bits,
-                (* cvc5 expands negative zero to sign-one, zero payload. *)
-                smtfloatTheory.smtfp_nzero_bits,
-                (* cvc5 expands positive infinity to its FP bit triple. *)
-                smtfloatTheory.smtfp_pinf_bits,
-                (* cvc5 expands negative infinity to its FP bit triple. *)
-                smtfloatTheory.smtfp_ninf_bits]))
+               [(* The encoded bit triple determines the special value. *)
+                smtfloatTheory.smtfp_bits_nan,
+                smtfloatTheory.smtfp_bits_pzero,
+                smtfloatTheory.smtfp_bits_nzero,
+                smtfloatTheory.smtfp_bits_pinf,
+                smtfloatTheory.smtfp_bits_ninf,
+                smtfloatTheory.smtfp_is_finite_expansion]))
           (fn () =>
         SmtResource.or_else
           (fn () =>

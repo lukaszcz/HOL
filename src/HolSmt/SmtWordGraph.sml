@@ -728,12 +728,14 @@ struct
             let val entry = (new_node_id (),term)
             in #insert node_keys (key,entry); entry end
 
+      fun typed_constant_id term tyid =
+        #1 (intern_node (ConstantKey (constant_id term,tyid)) term)
+
       fun node_id term =
         SmtPointerTable.memo node_pointer_cache term (fn () =>
           let val tyid = #identity (type_info (Term.type_of term))
           in
-            if Term.is_const term then
-              #1 (intern_node (ConstantKey (constant_id term,tyid)) term)
+            if Term.is_const term then typed_constant_id term tyid
             else new_node_id ()
           end)
 
@@ -1153,6 +1155,34 @@ struct
       val carry_cache = ref (Redblackmap.mkDict
         (pair_compare (pair_compare (Int.compare, Int.compare), Arbnum.compare)))
 
+      fun new_expansion_keys () :
+          {peek : int -> (thm option * int) option,
+           insert : int * (thm option * int) -> unit} =
+        SmtResource.new_key_map Int.compare Word.fromInt
+
+      (* Generated Boolean syntax contains many copies of the same operator
+         applications. Key the FP expansion by exact typed child identities.
+         A physical routing miss only recomputes a structural identity.
+         Lexical source stops still need occurrence-local expansion. *)
+      val shared_expansions =
+        if share_ripple andalso not (Option.isSome stop) then
+          SOME (new_pointer_table (), ref (new_expansion_keys ()))
+        else NONE
+
+      fun source_id routing term =
+        if Term.is_comb term then
+          SmtPointerTable.remember routing
+            (fn source =>
+              let
+                val (operator,operand) = Term.dest_comb source
+                val tyid = #identity (type_info (Term.type_of source))
+                val key = ApplicationKey
+                  (source_id routing operator,source_id routing operand,tyid)
+              in #1 (intern_node key source) end) term
+        else if Term.is_const term then
+          typed_constant_id term (#identity (type_info (Term.type_of term)))
+        else node_id term
+
       fun projection term =
         if is_word_projection term then
           let val (word, index) = wordsSyntax.dest_index term in
@@ -1261,6 +1291,20 @@ struct
           changed (relation_conversion term) else NONE)
 
       and expand_general term compute =
+        case shared_expansions of
+          SOME (routing,proofs) =>
+            let val key = source_id routing term in
+              case #peek (!proofs) key of
+                SOME (result,identity) =>
+                  (Option.map (SmtSkeletonProve.anchor_left term) result,
+                   identity)
+              | NONE =>
+                  let val result = compute ()
+                  in #insert (!proofs) (key,result); result end
+            end
+        | NONE => expand_physical term compute
+
+      and expand_physical term compute =
         case SmtPointerTable.probe expand_cache term of
           SmtPointerTable.Bound result => result
         | SmtPointerTable.Unbound place =>
@@ -1313,6 +1357,9 @@ struct
          SmtPointerTable.clear reflexive;
          SmtPointerTable.clear normalize_physical;
          SmtPointerTable.clear expand_cache;
+         Option.app (fn (routing,proofs) =>
+           (SmtPointerTable.clear routing; proofs := new_expansion_keys ()))
+           shared_expansions;
          ripple_schemas := Redblackmap.mkDict Term.compare;
          bit_cache := Redblackmap.mkDict
            (pair_compare (Int.compare, Arbnum.compare));
