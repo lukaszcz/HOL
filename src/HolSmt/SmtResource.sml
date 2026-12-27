@@ -43,7 +43,7 @@ struct
                 if !reached then
                   let
                     val next = 8 * factor
-                    val () = if trace () > 0 then Feedback.HOL_MESG
+                    val () = if trace () > 0 then SmtSharedFlag.replay_message
                       ("HolSmtLib: repeating " ^ name ^
                        " with limit factor " ^ IntInf.toString next)
                       else ()

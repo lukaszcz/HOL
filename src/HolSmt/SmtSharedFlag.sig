@@ -27,6 +27,7 @@ sig
 
   (* Feedback.emit_MESG and Feedback.emit_WARNING off *)
   val quiet_messages : setting
+  val replay_message : string -> unit
   val quiet_warnings : setting
 
 end
