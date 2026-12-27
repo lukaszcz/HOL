@@ -10351,6 +10351,10 @@ val _ =
     val next = Tactical.prove
       (``!n p. pick_pair n p ==> pick_pair (SUC n) p``,
        Rewrite.REWRITE_TAC [pick])
+    val rel = new_definition ("pair_rel_def",
+      ``pair_rel (p:num # num) x q = (x = FST p /\ p = q)``)
+    val reader = Tactical.prove
+      (``!p. pair_rel p (FST p) p``, Rewrite.REWRITE_TAC [rel])
     val index = funpow 32 numSyntax.mk_suc ``0n``
     val first = ``FST (k (u:num):num # num)``
     val pair = ``(^first, b:num)``
@@ -10361,6 +10365,12 @@ val _ =
     test ("a projection waits for a shared pair chosen by another goal",
       fn () => List.all (fn tactic =>
         closes_in_time (tactic [clasetLib.Intro next]) goal)
+        [classicalLib.FAST_TAC, classicalLib.SLOW_TAC]);
+    test ("a later argument fixes the pair read by a rule",
+      fn () => List.all (fn tactic =>
+        closes_in_time (tactic (map clasetLib.Intro [next, reader]))
+          ([``pick_pair 0 ^pair``],
+           ``?p. pick_pair ^index p /\ pair_rel p ^first ^pair``))
         [classicalLib.FAST_TAC, classicalLib.SLOW_TAC])
   end
 

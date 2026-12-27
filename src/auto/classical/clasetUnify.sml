@@ -177,6 +177,17 @@ fun write_pair_out unknown store =
 
 fun unify store (config : config) pair =
   let
+    (* Meeting FST p with FST q as written can commit to p = q, though
+       a later argument needs only their first components to agree. If
+       that happens, try the component reading from the original store. *)
+    datatype reading = Written | MatchedReader | Components
+    val reading = ref Written
+    fun open_pair term = clasetMeta.is_meta (clasetNet.pair_unknown term)
+    fun prefer_components (left, right) =
+      !reading = Components andalso
+      isSome (clasetNet.pair_reader left) andalso
+      isSome (clasetNet.pair_reader right)
+
     fun bind_term current (left, right) =
       if flexible_term config left then
         clasetMeta.bind (left, right) current
@@ -200,7 +211,8 @@ fun unify store (config : config) pair =
                      clasetMeta.norm typed_store raw_right)
               in
                 if aconv left right then SOME typed_store
-                else if confines typed_store (left, right) orelse
+                else if prefer_components (left, right) orelse
+                        confines typed_store (left, right) orelse
                         confines typed_store (right, left)
                 then
                   case either_written_out typed_store (left, right) of
@@ -461,7 +473,15 @@ fun unify store (config : config) pair =
       in
         (* Function prefixes keep their rigid heads. A disagreement can
            succeed only if membership unfolding changes one of them. *)
-        if same_const left_head right_head then with_crossing structural
+        if same_const left_head right_head then
+          (case with_crossing structural of
+               NONE => NONE
+             | answer =>
+                 (if !reading = Written andalso #mode config = Unify andalso
+                     clasetNet.reads_pairs left_head andalso
+                     (open_pair left orelse open_pair right)
+                  then reading := MatchedReader else ();
+                  answer))
         else if is_const left_head andalso is_const right_head andalso
                 not (membership_head left_head orelse
                      membership_head right_head)
@@ -474,7 +494,11 @@ fun unify store (config : config) pair =
         else with_crossing try_patterns
       end
   in
-    recurse false store pair
+    case recurse false store pair of
+        NONE => if !reading = MatchedReader then
+                  (reading := Components; recurse false store pair)
+                else NONE
+      | answer => answer
   end
 
 end
