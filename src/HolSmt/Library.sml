@@ -1037,8 +1037,7 @@ struct
       case !(definition_free_variables ()) of
         NONE => SmtReplayImport.free_variables_dag term
       | SOME memo =>
-          SmtPointerTable.memo memo term
-            (fn () => SmtReplayImport.free_variables_dag term)
+          SmtPointerTable.remember memo SmtReplayImport.free_variables_dag term
   in
   (* Reuse the exact free-variable set of a defining value within a proof.
      Each normalization checks it against its own set of defined names. *)
