@@ -1305,7 +1305,8 @@ struct
           val conversion = Thm.TRANS converted
             (expose (boolSyntax.rhs (Thm.concl converted)))
           val rewrite = simpLib.SIMP_CONV boolSimps.bool_ss
-            (classification_rewrites @ List.concat (List.map field_facts facts))
+            (classification_rewrites @
+             List.concat (List.map field_facts facts))
           val evaluated = Conv.RIGHT_CONV_RULE rewrite conversion
           val residue = boolSyntax.rhs (Thm.concl evaluated)
           val _ = boolSyntax.Teq residue orelse boolSyntax.Feq residue
