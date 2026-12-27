@@ -1645,7 +1645,7 @@ fun remembered (answers : answers) source facts extend discharge context tm
                                   | NONE => Miss source
       in
         table := Termtab.update (tm, answer) (!table);
-        case chosen of SOME (_, result) => result | NONE => decline ""
+        case chosen of SOME answer => answer | NONE => decline ""
       end
   in
     case Termtab.lookup (!table) tm of
@@ -1661,7 +1661,7 @@ fun remembered (answers : answers) source facts extend discharge context tm
               if source = old orelse memoUtil.within_hypotheses context current
                  orelse null context andalso
                    not (List.exists (HOLset.isEmpty o Thm.hypset) facts)
-              then current else answer_afresh (SOME (raw, current))
+              then (raw, current) else answer_afresh (SOME (raw, current))
             end
           else answer_afresh NONE
       | SOME (Miss old) =>
@@ -1963,34 +1963,39 @@ fun with_envelope clear (proofs : component_proofs)
     val discharge = Lib.rev_itlist discharge_used source_facts
     val previous = ref NONE
     fun restate raw = EQ_MP (ALPHA (Thm.concl raw) tm) raw
+    fun proofs_from premises =
+      let
+        val statements = Portable.HOLSusp.delay (fn () =>
+          HOLset.addList (Term.empty_tmset, map Thm.concl premises))
+        fun usable accept proof =
+          if HOLset.isSubset (Thm.hypset proof,
+                              Portable.HOLSusp.force statements)
+          then accept proof else NONE
+      in
+        fn target => fn accept => Lib.get_first (usable accept)
+          (Option.getOpt (Termtab.lookup (!proofs) target, []))
+      end
     fun query narrow extend =
       let
         val combined = prepare (extend context)
-        val statements = Portable.HOLSusp.delay (fn () =>
-          HOLset.addList (Term.empty_tmset, map Thm.concl combined))
+        val find = proofs_from combined
         fun known direct proof =
-          if not (HOLset.isSubset (Thm.hypset proof,
-                                   Portable.HOLSusp.force statements))
-          then NONE
-          else
-            let val raw = Lib.rev_itlist discharge_used context proof
-            in
-              if memoUtil.within_hypotheses context (discharge raw)
-              then SOME raw
-              else
-                (* Take a conditional answer only if both searches fail.
-                   Do not import a contradiction's extra premises. *)
-                (if direct andalso not (isSome (!previous)) then
-                   previous := SOME raw else ();
-                 NONE)
-            end
-        fun find direct target = Lib.get_first (known direct)
-          (Option.getOpt (Termtab.lookup (!proofs) target, []))
+          let val raw = Lib.rev_itlist discharge_used context proof
+          in
+            if memoUtil.within_hypotheses context (discharge raw)
+            then SOME raw
+            else
+              (* Take a conditional answer only if both searches fail.
+                 Do not import a contradiction's extra premises. *)
+              (if direct andalso not (isSome (!previous)) then
+                 previous := SOME raw else ();
+               NONE)
+          end
       in
-        case find true tm of
+        case find tm (known true) of
             SOME th => restate th
           | NONE =>
-              (case find false boolSyntax.F of
+              (case find boolSyntax.F (known false) of
                    SOME th => Drule.CONTR tm th
                  | NONE => prove narrow combined)
       end
@@ -2017,8 +2022,49 @@ fun with_envelope clear (proofs : component_proofs)
         else ();
         th
       end
+    val (raw, result) =
+      remembered answers source source_facts extend discharge context tm fresh
+    (* A supplied fact can duplicate a local premise but depend on an
+       outside hypothesis. Keep the original result when it is supported,
+       including when several facts together discharge a premise. Otherwise
+       try the current local proofs first. Changing how an answer is used
+       must not change which proofs the component and answer caches learn. *)
+    fun local_answer () =
+      let
+        val support = List.foldl (fn (th, set) =>
+          HOLset.union (Thm.hypset th, set)) Term.empty_tmset context
+        fun outside th = HOLset.difference (Thm.hypset th, support)
+        fun needed fact th =
+          if HOLset.member (support, Thm.concl fact) then th
+          else discharge_used fact th
+        val apply_local = Lib.rev_itlist discharge_used context
+        fun rebuild th = apply_local
+          (Lib.rev_itlist needed source_facts (apply_local th))
+        val current = rebuild raw
+        val extra = outside current
+        (* A former hypothesis need not be a current statement. Look
+           up the original arithmetic proof before local discharge. *)
+        fun available proof =
+          let val th = rebuild proof
+          in if HOLset.isEmpty (outside th) then SOME (restate th)
+             else NONE end
+      in
+        if HOLset.isEmpty extra then current
+        else
+          case proofs_from (extend context) tm available of
+              SOME th => th
+            | NONE =>
+                let val previous = outside result
+                in
+                  if HOLset.numItems extra < HOLset.numItems previous andalso
+                     HOLset.isSubset (extra, previous)
+                  then current else result
+                end
+      end
   in
-    remembered answers source source_facts extend discharge context tm fresh
+    if null source_facts orelse null context orelse
+       memoUtil.within_hypotheses context result
+    then result else local_answer ()
   end
 
 (* Even a redundant link can be the new exact, unconditional proof of

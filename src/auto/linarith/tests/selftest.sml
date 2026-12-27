@@ -5208,6 +5208,102 @@ val _ =
 
 val _ =
   check
+    ("a conditional duplicate preserves local support after regrouping",
+     fn () =>
+       let
+         val _ = linarithLib.clear_linarith_caches ()
+         val p = ``(x:num) <= 18``
+         val q = ``(y:num) <= 20``
+         val r = ``(x:num) <= 17``
+         val goal = ``(x:num) < 20``
+         val given = Thm.MP (linarithLib.LINARITH_PROVE ``^r ==> ^p``)
+                            (Thm.ASSUME r)
+         val ss = simpLib.++ (simpLib.empty_ss,
+                             linarithLib.LINARITH_ss_with [given])
+         fun closes assumptions expected =
+           case Tactical.VALID (simpLib.ASM_SIMP_TAC ss [])
+                  (assumptions, goal) (Context.snapshot ()) of
+               ([], validate) =>
+                 let val th = validate []
+                 in Term.aconv (Thm.concl th) goal andalso
+                    Lib.list_eq Term.aconv (Thm.hyp th) [expected] end
+             | _ => false
+         val both = ``^p /\ ^q``
+       in
+         closes [p, q] p andalso closes [both] both andalso
+         closes [both] both andalso closes [p, q] p
+       end)
+
+val _ =
+  check
+    ("a separate proof cannot change which premise a bound used",
+     fn () =>
+       let
+         val _ = linarithLib.clear_linarith_caches ()
+         val p = ``(x:num) <= 18``
+         val r = ``(x:num) <= 17``
+         val z = ``(x:num) = 19``
+         val bound = ``(x:num) <= 19``
+         val goal = ``(x:num) < 20``
+         fun derive h t = Thm.MP (linarithLib.LINARITH_PROVE ``^h ==> ^t``)
+                                 (Thm.ASSUME h)
+         val solver = linarithLib.linarith_solver_with_facts [derive r p]
+         fun proves ths used =
+           let
+             val th = #solve solver {stack = [], context_thms = ths,
+                                     recurse = Conv.NO_CONV} goal
+           in
+             Term.aconv (Thm.concl th) goal andalso
+             Lib.list_eq Term.aconv (Thm.hyp th) [used]
+           end
+       in
+         proves [derive p bound] p andalso proves [] r andalso
+         proves [derive z bound] z
+       end)
+
+local
+  val positive = Thm.SPEC ``n:num`` arithmeticTheory.FACT_LESS
+  val f = Thm.concl positive
+  val bound = ``1 <= FACT n``
+  val goal = ``FACT n <> 0``
+  fun from t = Thm.MP (linarithLib.LINARITH_PROVE ``^t ==> ^bound``)
+                      (Thm.ASSUME t)
+  fun proves (solver : Traverse.ssolver) assumption used =
+    let
+      val th = #solve solver {stack = [], context_thms = [assumption],
+                              recurse = Conv.NO_CONV} goal
+    in
+      Term.aconv (Thm.concl th) goal andalso
+      Lib.list_eq Term.aconv (Thm.hyp th) used
+    end
+in
+val _ =
+  check
+    ("a closed fact still pays for a bound with a new local proof",
+     fn () =>
+       let
+         val _ = linarithLib.clear_linarith_caches ()
+         val name = "fact_positive"
+         val _ = declare_local "arith" name positive
+         val solve = linarithLib.linarith_solver_budgeted (Context.snapshot ())
+         val key = Theory.current_theory () ^ "$" ^ name
+         val empty = searchBudget.create
+           {candidates = SOME 0, applications = NONE, normalization = NONE}
+         val z = ``FACT n = 1``
+         val given = linarithLib.linarith_solver_with_facts
+         val solver = given [from f, positive]
+       in
+         retract_by_key "arith" key andalso
+         proves (solve (searchBudget.unbounded ())) (from f) [] andalso
+         proves (solve empty) (from z) [] andalso
+         proves solver (Thm.ASSUME bound) [] andalso
+         proves solver (Thm.ASSUME ``^f /\ (y:num) <= 20``) [] andalso
+         proves (given [from f]) (Thm.ASSUME bound) [bound]
+       end)
+end
+
+val _ =
+  check
     ("withdrawing a supplied fact also withdraws its earlier local use",
      fn () =>
        let
