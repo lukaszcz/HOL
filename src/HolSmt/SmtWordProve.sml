@@ -478,35 +478,30 @@ struct
           val nodes = SmtResource.dag_nodes_up_to_with_inspector
             count maximum target
         in Int.min (maximum,nodes + !edges) end)
-      (* Multiplication can distribute between every pair of monomials.
-         Count those interactions on the compact view before invoking the
-         recursive polynomial converter. The two sides share the memo. *)
+      (* Count the monomials and their total factor lengths in the
+         distributed form. A product concatenates the factors of each
+         pair, and a single monomial never needs distribution. *)
       fun affordable work schematic =
         let
           val seen = SmtReplayCanon.new_pointer_table ()
           fun plus (a,b) = Int.min (work+1,a+b)
-          fun times (a,b) =
-            if a > work div b then work+1 else a*b
+          fun times (a,b) = if a > work div b then work+1 else a*b
           fun cost tm = SmtPointerTable.memo seen tm (fn () =>
             if ring_operation tm then
               case operands tm of
                 [left,right] =>
-                  let
-                    val (lm,lw,lc) = cost left
-                    val (rm,rw,rc) = cost right
-                    val children = plus (lc,rc)
+                  let val (lm,lw) = cost left
+                      val (rm,rw) = cost right
                   in if wordsSyntax.is_word_mul tm then
-                       (times (lm,rm),
-                        plus (times (lm,rw),times (rm,lw)),
-                        plus (children,times (lw,rw)))
-                     else (plus (lm,rm),plus (lw,rw),
-                           plus (children,plus (lw,rw))) end
-              | [operand] => let val (m,w,c) = cost operand
-                             in (m,w,plus (w,c)) end
-              | _ => (1,1,work+1)
-            else (1,1,0))
+                       (times (lm,rm),plus (times (lm,rw),times (rm,lw)))
+                     else (plus (lm,rm),plus (lw,rw)) end
+              | [operand] => cost operand
+              | _ => (1,work+1)
+            else (1,1))
           val (left,right) = boolSyntax.dest_eq schematic
-        in plus (#3 (cost left),#3 (cost right)) <= work end
+          val (lm,lw) = cost left
+          val (rm,rw) = cost right
+        in plus (plus (lm,rm),plus (lw,rw)) <= work end
       (* Substituting pure variable products for a common formal monomial
          multiplies every residual monomial by the same factor. No new ring
          cancellation is exposed. Word replay can still use finite-width
@@ -564,29 +559,30 @@ struct
            | _ => false)
         end
       exception DeclineFrontier
-      fun attempt exposed =
+      exception ExpensiveView
+      fun attempt exposed factored =
         let
           val visited = SmtReplayCanon.new_pointer_table ()
           val atoms = ref []
+          fun opaque tm =
+            if Term.is_var tm orelse wordsSyntax.is_word_literal tm then ()
+            else atoms := tm :: !atoms
           fun collect tm =
             if SmtPointerTable.mark visited tm then
               if ring_operation tm then
                 if repeated tm andalso
                      (exposed = 0 orelse depth tm >= exposed) then
                   atoms := tm :: !atoms
+                else if factored andalso wordsSyntax.is_word_mul tm then
+                  List.app opaque (operands tm)
                 else List.app collect (operands tm)
-              else if Term.is_var tm orelse wordsSyntax.is_word_literal tm
-              then () else atoms := tm :: !atoms
+              else opaque tm
             else ()
           val _ = (collect left; collect right)
           fun prove schematic =
             let
-              (* A speculative opening should cost at most the source
-                 representation. Yield to word replay if it grows beyond it. *)
-              val _ = if exposed = 0 then () else
-                let val work = Susp.force source_work in
-                  if affordable work schematic then ()
-                  else raise DeclineFrontier end
+              val _ = affordable (Susp.force source_work) schematic orelse
+                raise ExpensiveView
               val result = Conv.QCONV wordsLib.WORD_ARITH_CONV schematic
               val residue = boolSyntax.rhs (Thm.concl result)
             in
@@ -606,14 +602,22 @@ struct
       fun deeper level error =
         if level > !max_depth orelse SmtResource.is_limit error then
           raise Feedback.HOL_ERR error
-        else attempt level handle Feedback.HOL_ERR next => deeper (level+1) next
+        else attempt level false
+          handle Feedback.HOL_ERR next => deeper (level+1) next
+      fun first () = attempt 0 false handle ExpensiveView =>
+        (* After a concrete check, retain factors as names so the outer
+           identity can still cancel them without distribution. *)
+        if refutes_ring target then raise DeclineFrontier
+        else attempt 0 true handle Feedback.HOL_ERR _ => raise DeclineFrontier
     in
-      (attempt 0 handle Feedback.HOL_ERR error =>
+      (first () handle Feedback.HOL_ERR error =>
          if SmtResource.is_limit error orelse SmtPointerTable.size shared = 0
             orelse refutes_ring target then raise Feedback.HOL_ERR error
          else (List.app propagate (!order); deeper 1 error))
       handle DeclineFrontier =>
         raise ERR "ring_prove" "the shared ring frontier declined"
+           | ExpensiveView =>
+        raise ERR "ring_prove" "the distributed ring view is too large"
     end
 
   val prove = word_decider_attempt "bv-th-lemma" (fn target =>

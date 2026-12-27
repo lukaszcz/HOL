@@ -96,14 +96,26 @@ struct
               (Term.rator (boolSyntax.rhs (Thm.concl projected)))
               (Drule.ISPECL [x,y] wordsTheory.WORD_MULT_COMM))
           val result = wordsSyntax.mk_word_extract (hi,lo,wide,dimension)
-        in SOME (SmtSkeletonProve.exact_equality tm result aligned) end
+          val exact = SmtSkeletonProve.exact_equality tm result aligned
+        in SOME (exact,wide,result) end
         handle Conv.UNCHANGED => NONE | Feedback.HOL_ERR _ => NONE
-      fun node tm = case nonlinear tm of
-          SOME (Product,a,b) => projection tm a b
-        | _ => NONE
+      (* Match before visiting the children. The indexed product removes
+         one extraction from each operand, even at equal word widths. *)
+      fun whole visit tm =
+        if Term.is_abs tm then SOME NONE
+        else case nonlinear tm of
+            SOME (Product,a,b) =>
+              (case projection tm a b of
+                 NONE => NONE
+               | SOME (exact,wide,result) => SOME (SOME
+                   (case visit wide of NONE => exact
+                    | SOME normalized => Thm.TRANS exact
+                        (Thm.AP_TERM (Term.rator result) normalized))))
+          | _ => NONE
+      val normalize = SmtReplayCanon.shared_rewriter
+        SmtSkeletonProve.anchor_left {whole=whole,node=Lib.K NONE}
     in
-      if Redblackmap.numItems (!products) < 2 then NONE
-      else outside_binders node goal
+      if Redblackmap.numItems (!products) < 2 then NONE else normalize goal
     end
 
   (* Only the applications reachable in the current schematic goal become
