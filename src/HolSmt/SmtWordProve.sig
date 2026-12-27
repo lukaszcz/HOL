@@ -17,6 +17,9 @@ sig
 
   (* Runs a word method under the size and time limits of the current
      budgeted rung; without limits in an unbudgeted one. *)
+  val bv_resource_prove_after_admission_using :
+    (int -> Term.term -> int) -> string ->
+    (Term.term -> Thm.thm) -> Term.term -> Thm.thm
   val bv_resource_prove_after_admission :
     string -> (Term.term -> Thm.thm) -> Term.term -> Thm.thm
   (* Shared-source variant counts distinct nodes within the same envelope. *)
