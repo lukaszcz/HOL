@@ -107,7 +107,7 @@ struct
       visit
     end
 
-  fun shared_rewriter finish {whole, node} =
+  fun shared_rewriter_using finish {whole, node} =
     let
       (* [term_children] declines a binder too large to open. *)
       fun binder visit tm =
@@ -117,8 +117,11 @@ struct
         in Option.map (Thm.ABS variable) (visit body) end
     in
       new_shared_rewriter_with_binders binder finish
-        {whole = whole, node = fn _ => node}
+        {whole = whole, node = node}
     end
+
+  fun shared_rewriter finish {whole, node} =
+    shared_rewriter_using finish {whole = whole, node = Lib.K node}
 
   fun new_shared_rewriter finish {whole, node} =
     shared_rewriter finish {whole = Lib.K whole, node = node}
@@ -480,7 +483,7 @@ struct
              else rewritten)
           end
         else NONE
-    in shared_rewriter finish {whole = whole, node = node} end
+    in shared_rewriter_using finish {whole = whole, node = node} end
 
   fun shared_ground_reduce root =
     let
@@ -513,7 +516,7 @@ struct
           else if null substitutions then SOME result
           else SOME (Thm.INST substitutions result)
         end
-      val visit = new_shared_ground_rewriter exact_left node
+      val visit = new_shared_ground_rewriter exact_left (Lib.K node)
       fun finish theorem =
         let val result = right_side theorem in
           if is_literal result then theorem

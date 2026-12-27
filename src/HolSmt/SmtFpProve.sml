@@ -144,9 +144,19 @@ struct
   fun dag_contains case_id predicate t =
     Option.isSome (dag_find case_id predicate t)
 
-  (* HOL bound variables are not [is_var]. *)
   fun ground_eval_closed t =
-    not (dag_contains "fp-ground-domain" Term.is_var t)
+    let
+      val saw_binder = ref false
+      (* The bounded scan opens abstraction bodies. Variables encountered
+         before the first abstraction are free; use the binder-aware check
+         after admitting a term that contains abstractions. *)
+      fun exposed_variable node =
+        if Term.is_abs node then (saw_binder := true; false)
+        else not (!saw_binder) andalso Term.is_var node
+    in
+      not (dag_contains "fp-ground-domain" exposed_variable t) andalso
+      (not (!saw_binder) orelse not (SmtReplayImport.has_free_variables_dag t))
+    end
 
   fun ground_eval_prove t =
     if ground_eval_closed t then

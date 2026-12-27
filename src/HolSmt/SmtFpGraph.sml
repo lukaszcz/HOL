@@ -633,16 +633,43 @@ struct
               Term.same_const head smtfp_constructor) andalso
              List.all value args
          | _ => false))
-      fun node tm =
-        let val (head, arguments) = boolSyntax.strip_comb tm in
-          if Term.is_const head andalso List.all value arguments andalso
-             not (value tm) then
-            (SOME (Conv.CHANGED_CONV compute tm)
-            handle Conv.UNCHANGED => NONE
-                 | Feedback.HOL_ERR error =>
-                     if SmtResource.is_limit error then
-                       raise Feedback.HOL_ERR error
-                     else NONE)
+      val let_rule = Conv.REWR_CONV boolTheory.LET_THM
+      fun evaluate tm =
+        SOME (Conv.CHANGED_CONV compute tm)
+        handle Conv.UNCHANGED => NONE
+             | Feedback.HOL_ERR error =>
+                 if SmtResource.is_limit error then
+                   raise Feedback.HOL_ERR error
+                 else NONE
+      fun under_arguments 0 conv = conv
+        | under_arguments count conv =
+            Conv.RATOR_CONV (under_arguments (count - 1) conv)
+      fun node visit tm =
+        let
+          val (head, arguments) = boolSyntax.strip_comb tm
+          val arity = List.length arguments
+          fun contract consumed conv =
+            SOME (SmtReplayCanon.continue_reduction visit
+              (under_arguments (arity - consumed) conv tm))
+        in
+          (* The rewriter has admitted the binder and reduced its argument.
+             Revisit the contractum with the same cache, including when
+             the substituted value or the unused branch is shared. *)
+          if Term.is_abs head andalso arity >= 1 then
+            contract 1 Thm.BETA_CONV
+          else if arity >= 2 andalso
+                  head_name head = SOME ("bool", "LET") then
+            contract 2 let_rule
+          else if value tm then NONE
+          else if Term.is_const head andalso List.all value arguments then
+            evaluate tm
+          (* CBV also handles constants that consume a compact function
+             argument. An opaque value must stop evaluation at this node. *)
+          else if Term.is_const head andalso
+                  List.all (fn argument =>
+                    value argument orelse Term.is_abs argument) arguments
+                  andalso SmtReplayCanon.small_expression tm andalso
+                  not (open_real tm) then evaluate tm
           else NONE
         end
       val visit = SmtReplayCanon.new_shared_ground_rewriter
@@ -653,10 +680,9 @@ struct
   fun new_ground_value_reduction () = new_value_reduction ground_compute
 
   fun ground_eval_using compute term =
-    if Option.isSome (SmtReplayImport.bounded_raw_size 128 term) orelse
-       not (SmtResource.exists_dag (full_named "smtfloat" "smtfp_from_real" 2)
-              term) then compute term
-    else Lib.fst (new_value_reduction compute) term
+    if SmtResource.exists_dag (full_named "smtfloat" "smtfp_from_real" 2)
+         term then Lib.fst (new_value_reduction compute) term
+    else compute term
 
   val ground_eval_conv = ground_eval_using ground_compute
 

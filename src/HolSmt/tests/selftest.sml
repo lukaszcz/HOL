@@ -2630,10 +2630,12 @@ in
          (if T then smtfp_pzero else smtfp_pinf : (4,3) smtfp)) :
        (4,3) smtfp)``,
       [thm_Z3p_v4]),
-    (``p ==> smtfp_is_zero (smtfp_from_real RNE
+    (let
+       val guarded = ``smtfp_from_real RNE
          (if p then 0 else smtfp_to_real
-           (smtfp_div RNE (x : (4,3) smtfp) y)) : (4,3) smtfp)``,
-      [thm_Z3p_v4]),
+           (smtfp_div RNE (x : (4,3) smtfp) y)) : (4,3) smtfp``
+     in ``p ==> ~smtfp_lt (smtfp_abs ^guarded) ^guarded`` end,
+     [thm_Z3p_v4]),
     (``((float_to_ubv RTZ (x : (4,3) binary_ieee$float) : word8) =
           smtfp_to_ubv RTZ (smtfp_intro x)) /\
        ((float_to_sbv RTZ x : word8) =
