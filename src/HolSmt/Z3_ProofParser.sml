@@ -1145,9 +1145,7 @@ local
 
   val zero_prems_pt = SmtLib_Theories.one_arg
 
-  fun proofterm_of_term version = proofterm_of_term_for version false
-
-  and proofterm_of_term_for version accepts_bind t =
+  fun proofterm_of_term_for accepts_bind t =
   let
     val (hd, args) = boolSyntax.strip_comb t
     val name = Lib.fst (Term.dest_var hd)
@@ -1163,9 +1161,9 @@ local
         PROOF_BIND (_, body) => if accepts_bind then pt else body
       | _ => pt
   in
-    case lookup_rule version name of
+    case lookup_rule name of
       SOME rule =>
-        (checked (proofterm_maker version (#replay_handler rule) args)
+        (checked (proofterm_maker (#replay_handler rule) args)
           handle Feedback.HOL_ERR holerr =>
             raise ERR "proofterm_of_term"
               ("malformed Z3 proof rule '" ^ name ^ "' in local proof subterm <" ^
@@ -1175,27 +1173,27 @@ local
           ID (proofterm_id name)
         else
           raise ERR "proofterm_of_term"
-            (registry_lookup_failure version name ^
+            (registry_lookup_failure name ^
              " in local proof subterm <" ^ Library.term_to_string t ^ ">")
   end
 
-  and one_prem_pt version accepts_bind f =
+  and one_prem_pt accepts_bind f =
     SmtLib_Theories.two_args
-      (f o Lib.apfst (proofterm_of_term_for version accepts_bind))
+      (f o Lib.apfst (proofterm_of_term_for accepts_bind))
 
-  and two_prems_pt version accepts_bind f =
+  and two_prems_pt accepts_bind f =
     SmtLib_Theories.three_args (fn (t1, t2, t3) =>
-      f (proofterm_of_term_for version accepts_bind t1,
-         proofterm_of_term_for version accepts_bind t2, t3))
+      f (proofterm_of_term_for accepts_bind t1,
+         proofterm_of_term_for accepts_bind t2, t3))
 
-  and list_prems_pt version accepts_bind f =
+  and list_prems_pt accepts_bind f =
     SmtLib_Theories.two_args (f o Lib.apfst
-      (List.map (proofterm_of_term_for version accepts_bind) o Lib.fst o
+      (List.map (proofterm_of_term_for accepts_bind) o Lib.fst o
        listSyntax.dest_list))
 
   and list_args_zero_prems_pt f = f o Lib.front_last
 
-  and proof_bind_pt version = SmtLib_Theories.one_arg (fn operand =>
+  and proof_bind_pt args = SmtLib_Theories.one_arg (fn operand =>
     let
       val (vars, body) = Term.strip_abs operand
       (* Z3 commonly puts a proof-producing rewrite under a lambda whose
@@ -1213,12 +1211,12 @@ local
         else
           raise ERR "proof_bind_pt"
             "unsupported proof-bind shape: body is not a proofterm"
-      val pt = proofterm_of_term version body
+      val pt = proofterm_of_term_for false body
     in
       (* Without a lambda operand there are no bound variables to preserve,
          and the wrapper degrades to the plain proofterm it wraps. *)
       if List.null vars then pt else PROOF_BIND (vars, pt)
-    end)
+    end) args
 
   and th_lemma_metadata_of_term metadata_tm =
     case List.map stringSyntax.fromHOLstring
@@ -1231,77 +1229,79 @@ local
         raise ERR "th_lemma_metadata_of_term"
           "malformed th-lemma metadata term"
 
-  and th_lemma_prems_pt version accepts_bind f =
+  and th_lemma_prems_pt accepts_bind f =
     SmtLib_Theories.three_args (fn (metadata_tm, pts_tm, concl) =>
       f (th_lemma_metadata_of_term metadata_tm,
-         List.map (proofterm_of_term_for version accepts_bind)
+         List.map (proofterm_of_term_for accepts_bind)
           (Lib.fst (listSyntax.dest_list pts_tm)),
          concl))
 
   (* The `accepts_bind` flag records whether a rule consumes the variables a
      Z3 `proof-bind` premise binds; only nnf-neg, nnf-pos, and quant-intro
      do.  Everywhere else the wrapper is erased. *)
-  and proofterm_maker version "and_elim" =
-        one_prem_pt version false AND_ELIM
-    | proofterm_maker version "apply_def" =
-        one_prem_pt version false APPLY_DEF
-    | proofterm_maker version "asserted" = zero_prems_pt ASSERTED
-    | proofterm_maker version "commutativity" = zero_prems_pt COMMUTATIVITY
-    | proofterm_maker version "def_axiom" = zero_prems_pt DEF_AXIOM
-    | proofterm_maker version "elim_unused" = zero_prems_pt ELIM_UNUSED
-    | proofterm_maker version "hypothesis" = zero_prems_pt HYPOTHESIS
-    | proofterm_maker version "iff_false" =
-        one_prem_pt version false IFF_FALSE
-    | proofterm_maker version "iff_true" =
-        one_prem_pt version false IFF_TRUE
-    | proofterm_maker version "intro_def" = zero_prems_pt INTRO_DEF
-    | proofterm_maker version "lemma" =
-        one_prem_pt version false LEMMA
-    | proofterm_maker version "monotonicity" =
-        list_prems_pt version false MONOTONICITY
-    | proofterm_maker version "mp" = two_prems_pt version false MP
-    | proofterm_maker version "mp_eq" = two_prems_pt version false MP_EQ
-    | proofterm_maker version "nnf_neg" =
-        list_prems_pt version true NNF_NEG
-    | proofterm_maker version "nnf_pos" =
-        list_prems_pt version true NNF_POS
-    | proofterm_maker version "not_or_elim" =
-        one_prem_pt version false NOT_OR_ELIM
-    | proofterm_maker version "proof_bind" = proof_bind_pt version
-    | proofterm_maker version "quant_inst" =
+  and proofterm_maker "and_elim" =
+        one_prem_pt false AND_ELIM
+    | proofterm_maker "apply_def" =
+        one_prem_pt false APPLY_DEF
+    | proofterm_maker "asserted" = zero_prems_pt ASSERTED
+    | proofterm_maker "commutativity" = zero_prems_pt COMMUTATIVITY
+    | proofterm_maker "def_axiom" = zero_prems_pt DEF_AXIOM
+    | proofterm_maker "elim_unused" = zero_prems_pt ELIM_UNUSED
+    | proofterm_maker "hypothesis" = zero_prems_pt HYPOTHESIS
+    | proofterm_maker "iff_false" =
+        one_prem_pt false IFF_FALSE
+    | proofterm_maker "iff_true" =
+        one_prem_pt false IFF_TRUE
+    | proofterm_maker "intro_def" = zero_prems_pt INTRO_DEF
+    | proofterm_maker "lemma" =
+        one_prem_pt false LEMMA
+    | proofterm_maker "monotonicity" =
+        list_prems_pt false MONOTONICITY
+    | proofterm_maker "mp" = two_prems_pt false MP
+    | proofterm_maker "mp_eq" = two_prems_pt false MP_EQ
+    | proofterm_maker "nnf_neg" =
+        list_prems_pt true NNF_NEG
+    | proofterm_maker "nnf_pos" =
+        list_prems_pt true NNF_POS
+    | proofterm_maker "not_or_elim" =
+        one_prem_pt false NOT_OR_ELIM
+    | proofterm_maker "proof_bind" = proof_bind_pt
+    | proofterm_maker "quant_inst" =
         list_args_zero_prems_pt QUANT_INST
-    | proofterm_maker version "quant_intro" =
-        one_prem_pt version true QUANT_INTRO
-    | proofterm_maker version "refl" = zero_prems_pt REFL
-    | proofterm_maker version "rewrite" = zero_prems_pt REWRITE
-    | proofterm_maker version "skolem" = zero_prems_pt SKOLEM
-    | proofterm_maker version "symm" = one_prem_pt version false SYMM
-    | proofterm_maker version "th_lemma[arith]" =
-        th_lemma_prems_pt version false TH_LEMMA_ARITH
-    | proofterm_maker version "th_lemma[array]" =
-        th_lemma_prems_pt version false TH_LEMMA_ARRAY
-    | proofterm_maker version "th_lemma[basic]" =
-        th_lemma_prems_pt version false TH_LEMMA_BASIC
-    | proofterm_maker version "th_lemma[bv]" =
-        th_lemma_prems_pt version false TH_LEMMA_BV
-    | proofterm_maker version "th_lemma[datatype]" =
-        th_lemma_prems_pt version false TH_LEMMA_DATATYPE
-    | proofterm_maker version "th_lemma[seq]" =
-        th_lemma_prems_pt version false TH_LEMMA_SEQ
-    | proofterm_maker version "th_lemma[char]" =
-        th_lemma_prems_pt version false TH_LEMMA_CHAR
-    | proofterm_maker version "th_lemma[advanced]" =
-        th_lemma_prems_pt version false TH_LEMMA_ADVANCED
-    | proofterm_maker version "trans" = two_prems_pt version false TRANS
-    | proofterm_maker version "trans_star" =
-        list_prems_pt version false TRANS_STAR
-    | proofterm_maker version "true_axiom" = zero_prems_pt TRUE_AXIOM
-    | proofterm_maker version "unit_resolution" =
-        list_prems_pt version false UNIT_RESOLUTION
-    | proofterm_maker _ handler =
+    | proofterm_maker "quant_intro" =
+        one_prem_pt true QUANT_INTRO
+    | proofterm_maker "refl" = zero_prems_pt REFL
+    | proofterm_maker "rewrite" = zero_prems_pt REWRITE
+    | proofterm_maker "skolem" = zero_prems_pt SKOLEM
+    | proofterm_maker "symm" = one_prem_pt false SYMM
+    | proofterm_maker "th_lemma[arith]" =
+        th_lemma_prems_pt false TH_LEMMA_ARITH
+    | proofterm_maker "th_lemma[array]" =
+        th_lemma_prems_pt false TH_LEMMA_ARRAY
+    | proofterm_maker "th_lemma[basic]" =
+        th_lemma_prems_pt false TH_LEMMA_BASIC
+    | proofterm_maker "th_lemma[bv]" =
+        th_lemma_prems_pt false TH_LEMMA_BV
+    | proofterm_maker "th_lemma[datatype]" =
+        th_lemma_prems_pt false TH_LEMMA_DATATYPE
+    | proofterm_maker "th_lemma[seq]" =
+        th_lemma_prems_pt false TH_LEMMA_SEQ
+    | proofterm_maker "th_lemma[char]" =
+        th_lemma_prems_pt false TH_LEMMA_CHAR
+    | proofterm_maker "th_lemma[advanced]" =
+        th_lemma_prems_pt false TH_LEMMA_ADVANCED
+    | proofterm_maker "trans" = two_prems_pt false TRANS
+    | proofterm_maker "trans_star" =
+        list_prems_pt false TRANS_STAR
+    | proofterm_maker "true_axiom" = zero_prems_pt TRUE_AXIOM
+    | proofterm_maker "unit_resolution" =
+        list_prems_pt false UNIT_RESOLUTION
+    | proofterm_maker handler =
         raise ERR "proofterm_maker"
           ("Z3 proof rule registry has no parser wrapper for replay handler '" ^
            handler ^ "'")
+
+  val proofterm_of_term = proofterm_of_term_for false
 
   (***************************************************************************)
   (* discovering FloatingPoint bit-decomposition rewrites                    *)
@@ -1500,7 +1500,7 @@ local
             ((name, SmtLib_Theories.K_zero_zero (Term.mk_var (name, pt_ty))),
              tmdict)
           val proof = extend_proof proof
-            (proofterm_id name, proofterm_of_term (proof_version proof) term)
+            (proofterm_id name, proofterm_of_term term)
         in
           (tmdict, proof)
         end
@@ -1525,14 +1525,14 @@ local
         let
           val get_token' = Library.undo_look_ahead ["(", head] get_token
           val term =
-            if Option.isSome (lookup_rule (proof_version proof) head) then
+            if Option.isSome (lookup_rule head) then
               parse_known_proof_term head get_token' (tydict, tmdict)
             else
               parse_proof_term_with_unknown_rule head get_token'
                 (tydict, tmdict)
         in
           extend_proof proof
-            (0, proofterm_of_term (proof_version proof) term) before Lib.funpow rpars
+            (0, proofterm_of_term term) before Lib.funpow rpars
             (fn () => Library.expect_token ")" (get_token ())) ()
         end
     end
@@ -1579,8 +1579,7 @@ local
     ((tydict, tmdict): SmtLib_Parser.dicts)
     (z3_version : string) (instream : TextIO.instream) : proof =
   let
-    (* Resolve once, here: everything downstream -- rule lookup, gating and
-       diagnostics -- then works with a tested anchor. *)
+    (* Select the tested dialect for version-specific proof symbols. *)
     val z3_version = resolve_version z3_version
     val _ = z3_char_result_terms () := []
     val string_witnesses = z3_string_witness_specs z3_version
