@@ -719,7 +719,7 @@ fun extract_split theorem =
    are is_disequality and the instance's discreteness here -- because
    the search emits one justification per case it generated and replay
    has to produce the matching goal for each.  Answering NONE for an
-   assumption the search split leaves refute_tac's THENL with more
+   assumption the search split leaves refute_tac_with's THENL with more
    tactics than goals, and the arity mismatch is what the user then
    sees.  So neqE not applying to an assumption that passed the test is
    an ill-formed instance, and is reported as one here. *)
@@ -876,20 +876,22 @@ fun refute_tac_with checkpoint split_neq justifications =
       (append_negated_tac, Tactical.THENL (split_tac, leaves))
   end
 
-fun refute_tac split_neq justifications =
-  refute_tac_with NONE split_neq justifications
-
-fun certificates level budget config =
-  linarithSolve.prove_omitting level budget config linarithDecomp.vacuous
-    linarithDecomp.decomp linarithDecomp.is_nonnegative
+fun refutation level budget config assumptions conclusion =
+  let
+    fun replay (split_neq, result) =
+      let fun charge b () = searchBudget.charge b searchBudget.Normalization
+      in Option.map (refute_tac_with (Option.map charge budget) split_neq)
+           result end
+  in
+    case prove_omitting level budget config linarithDecomp.vacuous
+           linarithDecomp.decomp linarithDecomp.is_nonnegative
+           assumptions conclusion of
+        Immediate result => Immediate (replay result)
+      | Deferred search => Deferred (replay o search)
+  end
 
 fun refute level config assumptions conclusion =
-  let
-    val (split_neq, result) =
-      certificates level NONE config assumptions conclusion
-  in
-    Option.map (refute_tac split_neq) result
-  end
+  finish (refutation level NONE config assumptions conclusion)
 
 datatype refutation_outcome =
     RefutationReady of tactic
@@ -898,23 +900,17 @@ datatype refutation_outcome =
       {kind : searchBudget.kind, usage : searchBudget.usage}
 
 fun refute_budgeted level budget config assumptions conclusion =
-  let
-    fun charge () =
-      searchBudget.charge budget searchBudget.Normalization
-  in
-    case certificates level (SOME budget) config assumptions conclusion of
-        (split_neq, SOME justifications) =>
-          RefutationReady
-            (refute_tac_with (SOME charge) split_neq justifications)
-      | (_, NONE) => RefutationExhausted
-  end
+  (case finish (refutation level (SOME budget) config assumptions conclusion)
+   of
+       SOME tactic => RefutationReady tactic
+     | NONE => RefutationExhausted)
   handle searchBudget.LimitReached (kind, usage) =>
     RefutationLimitReached {kind = kind, usage = usage}
 
 (* The forward proof is the tactic replay run on a goal made of the
    premises' own conclusions.  Reproducing the disequality case split a
    second time as a tree of theorems would have to stay case-for-case in
-   step with refute_tac, since both consume the one justification list
+   step with refute_tac_with, since both consume the one justification list
    in the order the search's disequality elimination generated it. *)
 fun fwd_prove_in ctxt config theorems conclusion =
   let

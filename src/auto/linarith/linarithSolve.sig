@@ -50,14 +50,23 @@ sig
     (Term.term -> bool) -> Term.term list -> Term.term ->
     bool * injust list option
 
+  datatype 'a attempt = Immediate of 'a | Deferred of unit -> 'a
+  val finish : 'a attempt -> 'a
+
   (* As prove, omitting disequalities the caller will not split during
-     replay. Try without splitting first if the original set exceeded
-     the limit. Propagates LimitReached from a supplied budget. *)
+     replay. If the original set exceeded the limit, try without the
+     split first and leave the split to the caller's choice of time.
+     Propagates LimitReached from a supplied budget. *)
   val prove_omitting :
     traceUtil.level -> searchBudget.budget option -> linarith_config ->
     (decomp -> bool) -> (Term.term -> decomp option) ->
     (Term.term -> bool) -> Term.term list -> Term.term ->
-    bool * injust list option
+    (bool * injust list option) attempt
+  val prove_decomposed_omitting :
+    traceUtil.level -> searchBudget.budget option -> linarith_config ->
+    (decomp -> bool) -> (Term.term -> decomp option) ->
+    (Term.term -> bool) -> (Term.term * decomp option) list -> Term.term ->
+    (bool * injust list option) attempt
 
   (* prove is this applied to its decomposed hypotheses.  A caller that
      asks the same question repeatedly about one fixed hypothesis set

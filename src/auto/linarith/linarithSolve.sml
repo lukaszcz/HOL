@@ -977,12 +977,17 @@ fun negate tm =
   if boolSyntax.is_neg tm then boolSyntax.dest_neg tm
   else boolSyntax.mk_neg tm
 
+datatype 'a attempt = Immediate of 'a | Deferred of unit -> 'a
+
+fun finish (Immediate result) = result
+  | finish (Deferred search) = search ()
+
 fun search_with work omit
       ({neq_limit, split_limit = _} : linarith_config)
                      decompose is_nonnegative hypotheses conclusion =
   case (SOME (negate conclusion)
         handle Feedback.HOL_ERR _ => NONE) of
-      NONE => (false, NONE)
+      NONE => Immediate (false, NONE)
     | SOME negated_conclusion =>
         let
           val _ = normalization work
@@ -1004,19 +1009,20 @@ fun search_with work omit
              refutes_with work is_nonnegative {split_neq, neq_count, neq_limit}
                items)
         in
-          if neq_count > neq_limit then run false
+          if neq_count > neq_limit then Immediate (run false)
           else if neq_count = 0 orelse neq_count + omitted <= neq_limit
-          then run true
+          then Immediate (run true)
           else
             (* Omitting vacuous disequalities has brought the remaining
                cases within reach. Keep the unsplit attempt first: it may
                avoid an exponential replay and unnecessary hypotheses. *)
             case run false of
-                (_, NONE) => run true
-              | proof => proof
+                (_, NONE) => Deferred (fn () => run true)
+              | proof => Immediate proof
         end
 
-fun prove_decomposed_with work = search_with work (fn _ => false)
+fun prove_decomposed_with work config decompose nonnegative rows =
+  finish o search_with work (fn _ => false) config decompose nonnegative rows
 
 fun prove_decomposed level config decompose is_nonnegative hypotheses
       conclusion =
@@ -1029,15 +1035,19 @@ fun search work omit config decompose is_nonnegative hypotheses conclusion =
       (fn tm => (normalization work; (tm, decompose tm)))
       hypotheses) conclusion
 
-fun prove_with work = search work (fn _ => false)
+fun prove_with work config decompose nonnegative hypotheses =
+  finish o search work (fn _ => false) config decompose nonnegative hypotheses
 
 fun prove level = prove_with (free_work level)
 
+fun work_for level NONE = free_work level
+  | work_for level (SOME budget) = budget_work budget level
+
 fun prove_omitting level budget config omit =
-  let
-    val work = case budget of NONE => free_work level
-                            | SOME b => budget_work b level
-  in search work omit config end
+  search (work_for level budget) omit config
+
+fun prove_decomposed_omitting level budget config omit =
+  search_with (work_for level budget) omit config
 
 datatype budget_outcome =
     CertificateFound of {split_neq : bool, justifications : injust list}

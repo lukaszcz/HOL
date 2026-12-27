@@ -5289,26 +5289,33 @@ val _ =
          val given = map Thm.ASSUME [``(x:num) <= 1``, ``(x:num) <> 1``]
        in solver_proves solver (given @ facts) ``(x:num) < 1`` end)
 
+local
+  fun noise i =
+    let val k = numSyntax.term_of_int (i + 2)
+    in ``(x:num) <> ^k`` end
+  val facts = List.tabulate (#neq_limit linarithLib.default_config, noise)
+  fun independent assumptions goal =
+    let val given = ``(x:num) + y <> x + y + 1`` :: assumptions
+    in
+      case linarithLib.LINARITH_TAC [] (given, goal) (Context.snapshot ()) of
+          ([], proof) =>
+            let val th = proof []
+            in null (Thm.hyp th) andalso Term.aconv (Thm.concl th) goal end
+        | _ => false
+    end
+in
 val _ =
   check
     ("discarding a constant difference need not introduce a case split",
-     fn () =>
-       let
-         fun noise i =
-           let val k = numSyntax.term_of_int (i + 2)
-           in ``(x:num) <> ^k`` end
-         val facts = List.tabulate (#neq_limit linarithLib.default_config,
-                                    noise)
-         val given = ``(x:num) + y <> x + y + 1`` :: facts
-         val goal = ``1 <= (x:num) + 1``
-       in
-         case linarithLib.LINARITH_TAC [] (given, goal)
-                (Context.snapshot ()) of
-             ([], proof) =>
-               let val th = proof []
-               in null (Thm.hyp th) andalso Term.aconv (Thm.concl th) goal end
-           | _ => false
-       end)
+     fn () => independent facts ``1 <= (x:num) + 1``)
+
+val _ =
+  check
+    ("division can give a bound independently of case assumptions",
+     fn () => independent
+       (``x DIV 2 <= x + 1`` :: ``x DIV 2 <> x + 1`` :: tl facts)
+       ``x DIV 2 <= x``)
+end
 
 val _ =
   check

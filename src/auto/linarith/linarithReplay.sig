@@ -9,6 +9,12 @@ sig
   val mkthm :
     traceUtil.level -> Thm.thm list -> linarithSolve.injust -> Thm.thm
 
+  (* Allow the operator search to precede a newly affordable split.
+     Both forcing the split and replay use the original budget. *)
+  val refutation :
+    traceUtil.level -> searchBudget.budget option -> config ->
+    Term.term list -> Term.term -> Abbrev.tactic option linarithSolve.attempt
+
   (* refute config assumptions conclusion searches for a certificate
      refuting those terms and returns the tactic that replays it, so
      the tactic must be applied to the goal they were taken from.  The

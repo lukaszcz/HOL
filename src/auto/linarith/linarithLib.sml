@@ -194,17 +194,18 @@ fun full_arguments function arguments =
    splits it and asks again.  So refute answers NONE rather than
    failing, and only a caller that has run out of splits pays for the
    diagnostics below. *)
-fun refutation_with work config (assumptions, conclusion) =
-  case #budget (work : work) of
-      NONE =>
-        linarithReplay.refute (#level work) config assumptions conclusion
-    | SOME budget =>
-        (case linarithReplay.refute_budgeted (#level work) budget config
-                assumptions conclusion of
-             linarithReplay.RefutationReady tactic => SOME tactic
-           | linarithReplay.RefutationExhausted => NONE
-           | linarithReplay.RefutationLimitReached {kind, usage} =>
-               raise searchBudget.LimitReached (kind, usage))
+fun refutation_with (work : work) config (assumptions, conclusion) =
+  linarithReplay.refutation (#level work) (#budget work) config
+    assumptions conclusion
+
+(* Only the search's own exhaustion may be answered by another attempt.
+   In particular a replay error is not a failure to find a certificate. *)
+fun exhausted_search function exn =
+  case exn of
+      Feedback.HOL_ERR error =>
+        Feedback.top_structure_of error = "linarithLib" andalso
+        Feedback.top_function_of error = function
+    | _ => false
 
 (* The diagnostics report the goal as preprocessing left it, so they stay
    on this side of the interface; the failure is reported under the
@@ -220,7 +221,7 @@ fun exhausted (work : work) function hint (assumptions, conclusion) =
    no_proof function hint)
 
 fun core_with work function hint config goal ctxt =
-  case refutation_with work config goal of
+  case linarithSolve.finish (refutation_with work config goal) of
       SOME tactic => tactic goal ctxt
     | NONE => exhausted work function hint goal
 
@@ -823,28 +824,18 @@ fun augmentation_with work function limit processed assumptions =
    measures how much of a disjunction is still live.  The literals are
    taken already decomposed, since every disjunct of every disjunction
    is scored against the same ones. *)
-fun consistent_with work config decomposed disjunct =
+fun consistent_with (work : work) config decomposed disjunct =
   let
     val _ = normalization work
-    val facts =
-      (disjunct, linarithDecomp.for_refutation disjunct) :: decomposed
+    val facts = (disjunct, linarithDecomp.decomp disjunct) :: decomposed
   in
-    case #budget (work : work) of
-        NONE =>
-          (case linarithSolve.prove_decomposed (#level work) config
-                  linarithDecomp.for_refutation linarithDecomp.is_nonnegative
-                  facts boolSyntax.F of
-               (_, SOME _) => false
-             | (_, NONE) => true)
-      | SOME budget =>
-          (case linarithSolve.prove_decomposed_budgeted (#level work)
-                  budget config
-                  linarithDecomp.for_refutation linarithDecomp.is_nonnegative
-                  facts boolSyntax.F of
-               linarithSolve.CertificateFound _ => false
-             | linarithSolve.CertificateExhausted => true
-             | linarithSolve.CertificateLimitReached {kind, usage} =>
-                 raise searchBudget.LimitReached (kind, usage))
+    (* Scoring needs only immediate contradictions. Do not force a
+       deferred split for every disjunct before choosing an operator. *)
+    case linarithSolve.prove_decomposed_omitting (#level work) (#budget work)
+           config linarithDecomp.vacuous linarithDecomp.decomp
+           linarithDecomp.is_nonnegative facts boolSyntax.F of
+        linarithSolve.Immediate (_, SOME _) => false
+      | _ => true
   end
 
 (* Eliminate the disjunction with the fewest arithmetically consistent
@@ -864,8 +855,7 @@ fun disj_elim_tac_with work config (assumptions, conclusion) =
       let
         val decomposed =
           List.map
-            (fn tm =>
-              (normalization work; (tm, linarithDecomp.for_refutation tm)))
+            (fn tm => (normalization work; (tm, linarithDecomp.decomp tm)))
             literals
         val consistent = consistent_with work config decomposed
         fun score stop disjunction =
@@ -1098,8 +1088,18 @@ fun split_on_demand_with work function config
               Tactical.THEN (flatten, decide hint spent) goal ctxt))
     and decide hint spent goal ctxt =
       case refutation_with work config goal of
-          SOME tactic => tactic goal ctxt
-        | NONE => branch hint spent goal ctxt
+          linarithSolve.Immediate (SOME tactic) => tactic goal ctxt
+        | linarithSolve.Immediate NONE => branch hint spent goal ctxt
+        | linarithSolve.Deferred split =>
+            (* The original system was over the disequality limit. Give
+               its operator rules the same chance to settle the goal
+               before taking on the newly available case analysis. *)
+            (branch hint spent goal ctxt handle error =>
+               if exhausted_search function error then
+                 (case split () of
+                      SOME tactic => tactic goal ctxt
+                    | NONE => raise error)
+               else raise error)
     and branch hint (spent as {splits, augmentations, processed})
                (goal as (assumptions, conclusion)) ctxt =
       let
@@ -1278,16 +1278,6 @@ fun forward_search_with work ctxt conclusion =
     full_search work search conclusion
   end
 
-(* A search that found nothing raises under its own name; anything else
-   -- a malformed instance, a replay that will not rebuild -- is a
-   defect the caller has to see rather than a declined question. *)
-fun exhausted_search exn =
-  case exn of
-      Feedback.HOL_ERR error =>
-        Feedback.top_structure_of error = "linarithLib" andalso
-        Feedback.top_function_of error = forward_search_name
-    | _ => false
-
 (* PROVE_HYP would import the hypotheses of an unused premise too.
    Keep the support exact through both atomisation and fact lookup. *)
 fun discharge_used premise proof =
@@ -1305,7 +1295,7 @@ fun forward_prove_with work function ctxt premises conclusion =
     val outcome =
       SOME (search (premise_terms, conclusion) ctxt)
       handle exn =>
-        if exhausted_search exn then NONE else raise exn
+        if exhausted_search forward_search_name exn then NONE else raise exn
     fun discharge premise theorem =
       (normalization work; discharge_used premise theorem)
   in
