@@ -21,22 +21,27 @@ struct
   val smt_rdiv_tm = Term.prim_mk_const
     {Thy = "HolSmt", Name = "smt_rdiv"}
 
-  fun smt_rdiv_nonzero_conv tm =
-    let
-      val (head, arguments) = boolSyntax.strip_comb tm
-      val _ = Term.same_const head smt_rdiv_tm orelse raise Conv.UNCHANGED
-      val (numerator, denominator) =
-        case arguments of
-          [numerator, denominator] => (numerator, denominator)
-        | _ => raise Conv.UNCHANGED
-      val nonzero = simpLib.SIMP_PROVE (bossLib.srw_ss ()) []
-        (boolSyntax.mk_neg
-          (boolSyntax.mk_eq (denominator, realSyntax.zero_tm)))
-    in
-      Thm.MP (Drule.SPECL [numerator, denominator]
-        HolSmtTheory.smt_rdiv_eq_div) nonzero
-    end
-    handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+  fun prove_rdiv_nonzero prove tm =
+    if Term.is_comb tm andalso Term.is_comb (Term.rator tm) andalso
+       Term.same_const (Term.rator (Term.rator tm)) smt_rdiv_tm then
+      let
+        val numerator = Term.rand (Term.rator tm)
+        val denominator = Term.rand tm
+        val nonzero = prove
+          (boolSyntax.mk_eq (denominator, realSyntax.zero_tm))
+      in Thm.MP (Drule.SPECL [numerator, denominator]
+           HolSmtTheory.smt_rdiv_eq_div) nonzero
+      end
+      handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+    else raise Conv.UNCHANGED
+
+  val smt_rdiv_nonzero_conv = prove_rdiv_nonzero
+    (fn equality => simpLib.SIMP_PROVE (bossLib.srw_ss ()) []
+      (boolSyntax.mk_neg equality))
+
+  (* A rational comparison leaves the unspecified zero branch untouched. *)
+  val smt_rdiv_literal_conv = prove_rdiv_nonzero
+    (Drule.EQF_ELIM o RealField.REAL_RAT_EQ_CONV)
 
   val cpc_alias_rewrites = [
     Thm.CONJUNCT1 boolTheory.NOT_CLAUSES,
@@ -107,7 +112,7 @@ struct
       visit
     end
 
-  fun shared_rewriter finish {whole, node} =
+  fun shared_rewriter_using finish {whole, node} =
     let
       (* [term_children] declines a binder too large to open. *)
       fun binder visit tm =
@@ -117,14 +122,23 @@ struct
         in Option.map (Thm.ABS variable) (visit body) end
     in
       new_shared_rewriter_with_binders binder finish
-        {whole = whole, node = fn _ => node}
+        {whole = whole, node = node}
     end
+
+  fun shared_rewriter finish {whole, node} =
+    shared_rewriter_using finish {whole = whole, node = Lib.K node}
 
   fun new_shared_rewriter finish {whole, node} =
     shared_rewriter finish {whole = Lib.K whole, node = node}
 
   fun rewrite_shared rules tm =
     new_shared_rewriter (Lib.K Lib.I) rules tm
+
+  fun normalize_literal_rdiv tm =
+    if Library.exists_shared_subterm (Term.same_const smt_rdiv_tm) tm then
+      rewrite_shared {whole = Lib.K NONE, node = fn t =>
+        SOME (smt_rdiv_literal_conv t) handle Conv.UNCHANGED => NONE} tm
+    else NONE
 
   local
     val word_add = wordsLib.WORD_ADD_CANON_CONV
@@ -452,6 +466,39 @@ struct
         end
     in finish (eval tm) end
 
+  (* Ground evaluation visits only the selected branch of a conditional. *)
+  fun new_shared_ground_rewriter_with_outer finish outer node =
+    let
+      val (choose_true, choose_false) =
+        Drule.CONJ_PAIR (Drule.SPEC_ALL boolTheory.COND_CLAUSES)
+      fun whole visit tm =
+        if boolSyntax.is_cond tm then
+          let
+            val (guard, _, _) = boolSyntax.dest_cond tm
+            val guard_eq = visit guard
+            val value = case guard_eq of
+                SOME theorem => right_side theorem
+              | NONE => guard
+            fun lift theorem =
+              Conv.RATOR_CONV (Conv.RATOR_CONV
+                (Conv.RAND_CONV (Lib.K theorem))) tm
+            val rewritten = Option.map lift guard_eq
+            fun select law =
+              let val theorem = Option.getOpt (rewritten, Thm.REFL tm)
+                  val selected = Conv.REWR_CONV law (right_side theorem)
+              in SOME (continue_reduction visit
+                   (Thm.TRANS theorem selected)) end
+          in SOME
+            (if Term.aconv value boolSyntax.T then select choose_true
+             else if Term.aconv value boolSyntax.F then select choose_false
+             else rewritten)
+          end
+        else outer visit tm
+    in shared_rewriter_using finish {whole = whole, node = node} end
+
+  fun new_shared_ground_rewriter finish node =
+    new_shared_ground_rewriter_with_outer finish (Lib.K (Lib.K NONE)) node
+
   fun shared_ground_reduce root =
     let
       (* Lifting a reduction with an opaque operand keeps residual shared
@@ -483,32 +530,7 @@ struct
           else if null substitutions then SOME result
           else SOME (Thm.INST substitutions result)
         end
-      val (choose_true, choose_false) =
-        Drule.CONJ_PAIR (Drule.SPEC_ALL boolTheory.COND_CLAUSES)
-      fun whole visit tm =
-        if boolSyntax.is_cond tm then
-          let
-            val (guard, _, _) = boolSyntax.dest_cond tm
-            val guard_eq = visit guard
-            val value = case guard_eq of
-                SOME theorem => right_side theorem
-              | NONE => guard
-            fun lift theorem =
-              Conv.RATOR_CONV (Conv.RATOR_CONV
-                (Conv.RAND_CONV (Lib.K theorem))) tm
-            val rewritten = Option.map lift guard_eq
-            fun select law =
-              let val theorem = Option.getOpt (rewritten, Thm.REFL tm)
-                  val selected = Conv.REWR_CONV law (right_side theorem)
-              in SOME (continue_reduction visit
-                   (Thm.TRANS theorem selected)) end
-          in SOME
-            (if Term.aconv value boolSyntax.T then select choose_true
-             else if Term.aconv value boolSyntax.F then select choose_false
-             else rewritten)
-          end
-        else NONE
-      val visit = shared_rewriter exact_left {whole = whole, node = node}
+      val visit = new_shared_ground_rewriter exact_left (Lib.K node)
       fun finish theorem =
         let val result = right_side theorem in
           if is_literal result then theorem
@@ -740,7 +762,7 @@ struct
                 val _ = if remember then
                     SmtPointerTable.insert memo term source else ()
               in source end
-    in (visit root,!distinct) end
+    in (visit root,!distinct,SmtPointerTable.lookup memo) end
 
   (* Binder interning is optional here. Keep the opaque fallback when its
      native island cannot be admitted, without opening an unadmitted body.
@@ -940,7 +962,7 @@ struct
   fun compact_conversion_status patterns descend revisit propose root =
     (* A pass whose rules match nowhere in [root] needs no graph. *)
     if descend andalso not (may_trigger (Option.isSome o propose) root)
-    then (checked_refl root,false)
+    then (checked_refl root,false,fn _ => NONE)
     else
     let
       val graph = G.new ()
@@ -958,7 +980,7 @@ struct
             val _ = admit_count_up_to "canon-binder-opening" maximum term
             val (variable,body) =
               SmtReplayImport.dest_abs_preserving_names term
-            val (body_thm,changed) = compact_conversion_status patterns
+            val (body_thm,changed,_) = compact_conversion_status patterns
               true revisit propose body
             val result = boolSyntax.rhs (Thm.concl body_thm)
           in
@@ -981,7 +1003,8 @@ struct
               in {node = #node imported,original = term,
                   bridge = Thm.TRANS theorem (#bridge imported)} end
           end
-      val (source,distinct) = import_nodewise graph scope NONE true binder root
+      val (source,distinct,lookup) =
+        import_nodewise graph scope NONE true binder root
       fun schema node =
         if not descend andalso node <> #node source then NONE
         else case propose (G.representative graph node) of NONE => NONE
@@ -1012,7 +1035,7 @@ struct
           val realized = exact_left (G.representative graph (#node source))
             theorem
         in Thm.TRANS (#bridge source) realized end
-    in (theorem,changed) end
+    in (theorem,changed,lookup) end
 
   (* Import bridges may change representation without changing the normal
      form. Keep that distinction explicit, so unchanged binder bodies do
@@ -1095,12 +1118,56 @@ struct
 
   (* Both disjoint orientations share one invocation-local ordering memo.
      The order is the public semantic order, not allocation order. *)
-  fun z3_primary_rewrite_canon_conv term =
+  fun z3_primary_rewrite_canon_status term =
     let
       val order = new_term_order ()
       fun propose current = case equality_orientation order current of
           NONE => boolean_orientation order current | some => some
-    in compact_conversion true false propose term end
+    in compact_conversion_status canonical_schema_patterns
+      true false propose term end
+
+  fun z3_primary_rewrite_canon_conv term =
+    #1 (z3_primary_rewrite_canon_status term)
+
+  (* Primary orientation only swaps the operands of equality, conjunction,
+     and disjunction. An unequal fingerprint rules out that orientation.
+     Leave abstractions opaque, since even their alpha-equivalent bodies
+     need not have the same names. Matching fingerprints prove nothing. *)
+  fun new_primary_fingerprint () =
+    let
+      val memo = SmtPointerTable.memo_deepening
+        {hint = SmtReplayImport.pointer_code, same = Portable.pointer_eq,
+         depth = SmtResource.pointer_depth, initial = 31, plateau = 4093}
+      (* Constants loaded from disk can share an epoch. Assign a code
+         to each full identity, shared by every endpoint of this scan. *)
+      val constants = ref (Redblackmap.mkDict KernelSig.id_compare)
+      fun constant term =
+        let val id = #Name (Term.dest_thy_constid term) in
+          case Redblackmap.peek (!constants, id) of
+            SOME code => code
+          | NONE =>
+              let
+                val code = Word.fromInt (Redblackmap.numItems (!constants) + 5)
+                val () = constants := Redblackmap.insert (!constants, id, code)
+              in code end
+        end
+      fun mix (left, right) = Word.+ (Word.* (left, 0w37), right)
+      fun stamp term =
+        if Term.is_comb term then memo term (fn () => application term)
+        else if Term.is_const term then constant term
+        else if Term.is_abs term then 0w3 else 0w1
+      and application term =
+        let val (operator, operand) = Term.dest_comb term in
+          if boolSyntax.is_eq term orelse boolSyntax.is_conj term orelse
+             boolSyntax.is_disj term then
+            let
+              val (head, left) = Term.dest_comb operator
+              val (a, b) = (stamp left, stamp operand)
+              val arguments = if Word.< (a, b) then mix (a, b) else mix (b, a)
+            in mix (stamp head, arguments) end
+          else mix (stamp operator, stamp operand)
+        end
+    in stamp end
 
   (* Z3 may express the same arithmetic rewrite through a dual relation,
      a negated conditional guard, or commuted addition.  These rules are
@@ -1371,12 +1438,14 @@ struct
         in not complete end
     in scan () handle Relevant => true end
 
-  fun z3_rewrite_canon_conv tm =
+  (* Reuse the primary import's checked bridges when inspecting the
+     original application spine. The secondary conversion has its own IDs. *)
+  fun z3_rewrite_canon_with_source tm =
     let
-      val primary = z3_primary_rewrite_canon_conv tm
+      val (primary,_,lookup) = z3_primary_rewrite_canon_status tm
       val primary_target = boolSyntax.rhs (Thm.concl primary)
     in
-      if not (boolSyntax.is_eq primary_target) orelse
+      (if not (boolSyntax.is_eq primary_target) orelse
          equality_operands_alpha_equal primary_target orelse
          not (secondary_rewrite_needed primary_target) then
         primary
@@ -1389,8 +1458,10 @@ struct
             Thm.TRANS primary secondary
           else
             primary
-        end
+        end, lookup)
     end
+
+  fun z3_rewrite_canon_conv tm = #1 (z3_rewrite_canon_with_source tm)
 
   fun reflexive_orientation order term =
     if boolSyntax.is_eq term then
@@ -1521,7 +1592,7 @@ struct
       Thm.TRANS left_norm (Thm.SYM right_norm)
     end
 
-  fun prove_polynomial_proposition target =
+  fun prove_polynomial_proposition prove_cases target =
     let
       (* CPC's polynomial normalizer treats total real division by a
          demonstrably nonzero denominator as ordinary field division.  The
@@ -1538,7 +1609,7 @@ struct
       val proof =
         prove_polynomial_equality normalized
         handle Feedback.HOL_ERR _ =>
-          Library.arith_prove_with_cases normalized
+          prove_cases normalized
     in
       Thm.EQ_MP (Thm.SYM target_norm) proof
     end
@@ -1569,6 +1640,11 @@ struct
               intSyntax.greater_tm, realSyntax.leq_tm, realSyntax.less_tm,
               realSyntax.geq_tm, realSyntax.greater_tm] term orelse
       unary [boolSyntax.negation] term
+
+    fun real_polynomial term =
+      polynomial term orelse
+      binary [realSyntax.div_tm, realSyntax.exp_tm] term orelse
+      unary [realSyntax.inv_tm] term
   end
 
   local
@@ -1631,52 +1707,51 @@ struct
       normal target
     end
 
-  (* A proposition [target] with each distinct node of its polynomial
-     skeleton normalized by polynomial_conv from its normalized operands,
-     so that s + s over a node already known to be c * x costs one small
-     normalization; atoms stay whole.  The result is the normalized
-     proposition and the map back from a theorem about it to one about
-     [target] itself. *)
-  local
-    fun conv term = polynomial_conv (Term.type_of term) term
-    fun other normal term =
-      if proposition term then operand_congruence normal term else NONE
-  in
-    fun shared_polynomial_form target =
-      let
-        val table = new_pointer_table ()
-        fun memo term compute =
-          case SmtPointerTable.lookup table term of
-            SOME result => result
-          | NONE =>
-              let val result = compute term in
-                SmtPointerTable.insert table term result; result
-              end
-      in
-        case shared_form
-               {skeleton = polynomial, conv = conv, other = other,
-                memo = memo} target of
-          NONE =>
-            raise ERR "shared_polynomial_form" "no polynomial to normalize"
-        | SOME theorem =>
-            (boolSyntax.rhs (Thm.concl theorem),
-             Thm.EQ_MP (Thm.SYM theorem))
-      end
-  end
+  fun shared_polynomial_conv skeleton conv other target =
+    let
+      val table = new_pointer_table ()
+      fun memo term compute =
+        SmtPointerTable.memo table term (fn () => compute term)
+    in shared_form {skeleton = skeleton, conv = conv, other = other,
+                    memo = memo} target end
 
-  (* Whether the tree of the polynomial skeleton of [term] is far larger
-     than its DAG: a tree of more than B * B nodes over at most B distinct
-     ones, for B = 128, 256, ... *)
-  fun shared term =
+  (* Whether the tree of the selected skeleton is far larger than its DAG. *)
+  fun shared_skeleton inside term =
     let
       fun operands term =
-        if polynomial term orelse proposition term then
-          #2 (boolSyntax.strip_comb term)
-        else []
+        if inside term then #2 (boolSyntax.strip_comb term) else []
     in
       SmtPointerTable.shared_enough 128 operands
         {hint = SmtReplayImport.pointer_code 16, same = Portable.pointer_eq}
         [term]
+    end
+
+  fun shared term = shared_skeleton
+    (fn t => polynomial t orelse proposition t) term
+
+  (* Normalizing each operand before its parent keeps expressions such as
+     s + s compact when s itself denotes a large shared polynomial. *)
+  val real_poly_conv =
+    let val normal = Conv.QCONV RealField.REAL_POLY_CONV in
+      fn term =>
+        if shared_skeleton real_polynomial term then
+          case shared_polynomial_conv real_polynomial normal
+                 (fn _ => fn _ => NONE) term of
+            SOME theorem => theorem
+          | NONE => normal term
+        else normal term
+    end
+
+  fun shared_polynomial_form target =
+    let
+      fun conv term = polynomial_conv (Term.type_of term) term
+      fun other normal term =
+        if proposition term then operand_congruence normal term else NONE
+    in
+      case shared_polynomial_conv polynomial conv other target of
+        NONE => raise ERR "shared_polynomial_form" "no polynomial to normalize"
+      | SOME theorem =>
+          (boolSyntax.rhs (Thm.concl theorem), Thm.EQ_MP (Thm.SYM theorem))
     end
 
   (* CPC and Z3 use "polynomial normalization" for both expression
@@ -1686,7 +1761,7 @@ struct
      common proof-producing arithmetic normalizer.  This is intentionally
      one general path: its cost and coverage depend on the input polynomial,
      not on a catalogue of recorded proof shapes. *)
-  fun arith_poly_norm_prove target =
+  fun arith_poly_norm_prove prove_cases target =
     let val ty = Term.type_of target in
     if is_arith_type ty then
       polynomial_conv ty target
@@ -1704,16 +1779,19 @@ struct
          node once, is proved instead; if that form or proof fails, or the
          small proposition is as shared, the target itself is proved, as
          any other. *)
-      if not (shared target) then prove_polynomial_proposition target
+      if not (shared target) then
+        prove_polynomial_proposition prove_cases target
       else
         case SOME (shared_polynomial_form target)
              handle Feedback.HOL_ERR _ => NONE of
-          NONE => prove_polynomial_proposition target
+          NONE => prove_polynomial_proposition prove_cases target
         | SOME (small, back) =>
-            if shared small then prove_polynomial_proposition target
+            if shared small then
+              prove_polynomial_proposition prove_cases target
             else
-              back (prove_polynomial_proposition small)
-              handle Feedback.HOL_ERR _ => prove_polynomial_proposition target
+              back (prove_polynomial_proposition prove_cases small)
+              handle Feedback.HOL_ERR _ =>
+              prove_polynomial_proposition prove_cases target
     end
 
 end

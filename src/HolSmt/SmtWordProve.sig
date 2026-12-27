@@ -44,8 +44,8 @@ sig
   (* Normalize a word ring equation over its non-ring operands. *)
   val ring_prove : Term.term -> Thm.thm
 
-  (* Bit-blasting, first with concatenation payloads abstracted, and with
-     products and quotients abstracted by [SmtNonlinearAbstract]. *)
+  (* Word rewrite laws and arithmetic normalization, followed by checked
+     bit-blasting with the shared word abstractions. *)
   val prove : Term.term -> Thm.thm
 
 end

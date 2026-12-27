@@ -71,8 +71,13 @@ struct
     | SOME ("bool", "COND") => false
     | _ => true
 
+  fun open_real term = SmtReplayImport.has_free_variables_dag term
+
   fun is_fp_input term =
-    is_fp_type (Term.type_of term) andalso opaque_head term
+    is_fp_type (Term.type_of term) andalso
+    (case head_name term of
+       SOME ("smtfloat", "smtfp_from_real") => open_real term
+     | _ => opaque_head term)
 
   fun bits_fields term =
     case boolSyntax.strip_comb term of
@@ -302,7 +307,9 @@ struct
     | float_result _ = raise Declined "the result is not floating-point"
 
   (* The least number of bits that count to [n]. *)
-  fun bits_for n = Arbnum.plus1 (Arbnum.log2 (Arbnum.less1 n))
+  fun bits_for n =
+    if n = Arbnum.one then Arbnum.zero
+    else Arbnum.plus1 (Arbnum.log2 (Arbnum.less1 n))
 
   (* Widths of the auxiliary words of a circuit, by the names of the type
      variables of its law. *)
@@ -325,20 +332,19 @@ struct
         (Arbnum.pow (Arbnum.two, e), Arbnum.fromInt 2)
     in [("'c", bits_for (Arbnum.+ (maximum, d))), ("'d", d)] end
 
-  (* The widths that [smtfp_word_round] takes, for a result of [f] bits of
-     fraction: the significand, its double and the exponent word.  The signed
-     exponent word has two bits more than the exponent field, as in Z3, and
-     more where [bound] needs them: the least number that the operation asks
-     of [2 ** (width - 1)]. *)
-  fun rounder_widths {exponent = e, fraction = f, bound} =
+  fun max_width (a, b) = if Arbnum.< (a, b) then b else a
+
+  fun exponent_max e = Arbnum.less1 (Arbnum.pow (Arbnum.two, Arbnum.less1 e))
+
+  (* [bound] is the least required power at the sign bit. The other
+     constraints come from the rounder's shift count and its operation. *)
+  fun rounder_widths {fraction = f, bound, minimum} =
     let
       val s = Arbnum.+ (f, Arbnum.fromInt 5)
-      val c = Arbnum.plus1 (bits_for bound)
-      val least = Arbnum.+ (e, Arbnum.two)
-    in
-      [("'s", s), ("'d", Arbnum.* (Arbnum.two, s)),
-       ("'c", if Arbnum.< (c, least) then least else c)]
-    end
+      val signed = Arbnum.plus1 (bits_for bound)
+      val count = bits_for (Arbnum.+ (f, Arbnum.fromInt 4))
+      val c = max_width (minimum, max_width (signed, count))
+    in [("'s", s), ("'d", Arbnum.* (Arbnum.two, s)), ("'c", c)] end
 
   (* Binary operations on normalised significands use the same exponent
      range. The product and the shifted quotient have different widths. *)
@@ -346,11 +352,27 @@ struct
     let
       val (e, f) = float_result formats
       val m = Arbnum.plus1 f
-      val largest = Arbnum.less1 (Arbnum.pow (Arbnum.two, Arbnum.less1 e))
     in
       [("'m", m), ("'p", intermediate_width m)] @
-      rounder_widths {exponent = e, fraction = f,
-        bound = Arbnum.* (Arbnum.two, Arbnum.+ (largest, f))}
+      rounder_widths {fraction = f, minimum = Arbnum.+ (e, Arbnum.two),
+        bound = Arbnum.* (Arbnum.two, Arbnum.+ (exponent_max e, f))}
+    end
+
+  fun conversion_widths (formats : formats) =
+    let
+      val (e, f) = float_result formats
+      val (extra, operand_bound) =
+        case #operands formats of
+          [Float (source_e, source_f)] =>
+            ([("'m", Arbnum.plus1 source_f)],
+             Arbnum.plus1 (Arbnum.+ (exponent_max source_e, source_f)))
+        | [Bits width] => ([], width)
+        | _ => raise Declined "conversion needs one operand"
+      val result_bound = Arbnum.plus1 (Arbnum.* (Arbnum.two, exponent_max e))
+    in
+      ("'j", Arbnum.+ (f, Arbnum.fromInt 4)) :: extra @
+      rounder_widths {fraction = f, minimum = Arbnum.one,
+        bound = max_width (operand_bound, result_bound)}
     end
 
   val mul_widths = binary_rounder_widths (fn m => Arbnum.* (Arbnum.two, m))
@@ -496,7 +518,7 @@ struct
           in (#representation descriptor, bits) end
         else if Term.type_of argument = rounding_mode_type then
           unpacked_mode argument
-        else (Thm.REFL argument, argument)
+        else (Thm.REFL argument, Term.genvar (Term.type_of argument))
       val converted = List.map convert arguments
       val congruence = rebuild head (List.map Lib.fst converted)
       val actual = boolSyntax.rhs (Thm.concl congruence)
@@ -579,6 +601,7 @@ struct
     [smtfloatWordMulTheory.smtfp_word_unpack_def,
      smtfloatWordMulTheory.smtfp_word_unpack_significand_def,
      smtfloatWordMulTheory.smtfp_word_normalise_def,
+     smtfloatWordMulTheory.smtfp_word_fit_def,
      smtfloatWordRoundTheory.smtfp_word_leading_zeros_def,
      smtfloatWordRoundTheory.smtfp_word_round_increment_def,
      smtfloatWordRoundTheory.smtfp_word_round_fields_def,
@@ -586,8 +609,524 @@ struct
      smtfloatWordRoundTheory.smtfp_word_round_shift_def,
      smtfloatWordRoundTheory.smtfp_word_round_sticky_def,
      smtfloatWordRoundTheory.smtfp_word_round_add_def,
+     smtfloatWordRoundTheory.smtfp_word_round_sum_def,
      smtfloatWordRoundTheory.smtfp_word_round_carry_def,
      smtfloatWordRoundTheory.smtfp_word_round_result_def]
+
+  (* Keep replay evaluation isolated from clients that extend the global
+     compset. The conversions installed here all return kernel proofs. *)
+  val ground_compset = smtfloatLib.add_smtfloat_to_compset
+    (computeLib.copy (computeLib.the_compset ()))
+  val ground_compute = computeLib.CBV_CONV ground_compset
+
+  val constant_order = Lib.pair_compare (String.compare, String.compare)
+  val partial_rules =
+    let
+      fun add ((key, transforms), rules) =
+        let val equations = List.concat (List.mapPartial
+              (fn clauses.RRules equations => SOME equations | _ => NONE)
+              transforms)
+        in if null equations then rules
+           else Redblackmap.insert (rules, key, equations)
+        end
+    in
+      List.foldl add (Redblackmap.mkDict constant_order)
+        (computeLib.listItems ground_compset)
+    end
+
+  fun new_value_reduction compute =
+    let
+      val values = SmtReplayCanon.new_pointer_table ()
+      val smtfp_constructor =
+        Term.prim_mk_const {Thy = "smtfloat", Name = "SmtFp"}
+      fun constructor head =
+        Term.is_const head andalso
+        (TypeBase.is_constructor head orelse
+         Term.same_const head smtfp_constructor)
+      fun number_literal tm =
+        numSyntax.is_numeral tm orelse wordsSyntax.is_word_literal tm orelse
+        binary_ieeeSyntax.is_ground_real tm
+      fun literal tm =
+        Term.is_const tm orelse number_literal tm orelse
+        smtfloatLib.is_ground_float tm
+      fun value tm = SmtPointerTable.memo values tm (fn () =>
+        literal tm orelse
+        (case boolSyntax.strip_comb tm of
+           (head, args as _ :: _) =>
+             constructor head andalso List.all value args
+         | _ => false))
+      val let_rule = Conv.REWR_CONV boolTheory.LET_THM
+      fun evaluate evaluator tm =
+        SOME (Conv.CHANGED_CONV evaluator tm)
+        handle Conv.UNCHANGED => NONE
+             | Feedback.HOL_ERR error =>
+                 if SmtResource.is_limit error then
+                   raise Feedback.HOL_ERR error
+                 else NONE
+      val dispatching = ref []
+      fun active tm = List.exists (Library.same_term tm) (!dispatching)
+      fun resume visit tm theorem =
+        let val result = SmtReplayCanon.right_side theorem
+        in
+          if Library.same_term tm result orelse active result then NONE
+          else
+            let
+              val pending = !dispatching
+              val _ = dispatching := tm :: pending
+              val next = Exn.capture
+                (SmtReplayCanon.continue_reduction visit) theorem
+              val _ = dispatching := pending
+            in SOME (Exn.release next) end
+        end
+      fun restore visit tm substitutions theorem =
+        let
+          val parameters = List.mapPartial (fn {redex, residue} =>
+            if SmtReplayCanon.small_expression residue then NONE
+            else SOME redex) substitutions
+          (* Keep a large captured operand outside a returned abstraction,
+             including when a constructor carries the function to its next
+             application. The delayed application is beta-equivalent. *)
+          fun defer _ abstraction =
+            let val captured = List.filter
+                  (fn parameter => Term.free_in parameter abstraction)
+                  parameters
+            in
+              if null captured then NONE
+              else
+                let
+                  val function = List.foldr Term.mk_abs abstraction captured
+                  val application = Term.list_mk_comb (function, captured)
+                in SOME (Thm.SYM (Drule.LIST_BETA_CONV application)) end
+            end
+          val protected =
+            if null parameters then theorem
+            else
+              let val protect = SmtReplayCanon.new_shared_rewriter_with_binders
+                    defer SmtReplayTermBridge.exact_left
+                    {whole = Lib.K (Lib.K NONE), node = Lib.K (Lib.K NONE)}
+              in SmtReplayCanon.continue_reduction protect theorem end
+        in resume visit tm (Thm.INST substitutions protected) end
+
+      fun available term =
+        let val (head, _) = strip_comb term in
+          (* Data constructors expose usable fields. FP abstractions
+             become available through the ground-value check. *)
+          value term orelse Term.is_var term orelse Term.is_abs term orelse
+          (Term.is_const head andalso TypeBase.is_constructor head) orelse
+          Lib.can Type.dom_rng (Term.type_of term)
+        end
+      val partial = ref (Redblackmap.mkDict constant_order)
+      fun outer_evaluator head =
+        let
+          val {Name, Thy, ...} = Term.dest_thy_const head
+          val key = (Name, Thy)
+        in
+          case Redblackmap.peek (!partial, key) of
+            SOME evaluator => evaluator
+          | NONE =>
+              let
+                (* Partial dispatch uses this head's equations. The
+                   shared visitor handles other operations it exposes. *)
+                val evaluator = Option.map
+                  (computeLib.WEAK_CBV_CONV o computeLib.new_compset)
+                  (Redblackmap.peek (partial_rules, key))
+                val _ = partial :=
+                  Redblackmap.insert (!partial, key, evaluator)
+              in evaluator end
+        end
+      fun applies_parameter substitutions term =
+        case strip_comb term of
+          (operator, _ :: _) =>
+            Term.is_var operator andalso
+            List.exists (fn {redex, residue} =>
+              Library.same_term operator redex) substitutions
+        | _ => false
+
+      fun dispatch evaluator visit tm head arguments =
+        let
+          val opaque = SmtReplayCanon.new_pointer_table ()
+          val substitutions = ref []
+          (* The outer operation can inspect a constructor tag or discard
+             a field without evaluating the field's residual expression. *)
+          fun compact argument =
+            if value argument then argument
+            else SmtPointerTable.memo opaque argument (fn () =>
+              let val variable = Term.genvar (Term.type_of argument)
+              in
+                substitutions :=
+                  {redex = variable, residue = argument} :: !substitutions;
+                variable
+              end)
+          fun prepare argument =
+            if value argument then argument
+            else
+              let val (operator, children) = boolSyntax.strip_comb argument in
+                if not (null children) andalso constructor operator then
+                  Term.list_mk_comb (operator, List.map compact children)
+                else compact argument
+              end
+          val input = Term.list_mk_comb (head, List.map prepare arguments)
+          fun finish theorem =
+            let val result = SmtReplayCanon.right_side theorem
+            in
+              (* A constructor with unresolved fields or a returned function
+                 can still be consumed. Leave stalled expansions opaque. *)
+              if available result orelse
+                 SmtResource.exists_dag
+                   (applies_parameter (!substitutions)) result then
+                restore visit tm (!substitutions) theorem
+              else NONE
+            end
+        in Option.join (Option.map finish (evaluate evaluator input)) end
+
+      fun floating_head term =
+        case head_name term of
+          SOME ("smtfloat", _) => true
+        | SOME ("binary_ieee", _) => true
+        | _ => false
+
+      val guarded_binders = SmtReplayCanon.new_pointer_table ()
+      fun guarded_binder binder =
+        SmtPointerTable.memo guarded_binders binder (fn () =>
+          let
+            val _ = SmtResource.check_nodes "term_children"
+              (fn limit => fn term => Option.getOpt
+                (SmtReplayImport.bounded_raw_size limit term, limit + 1))
+              SmtResource.max_bv_replay_term_nodes binder
+            val seen = SmtReplayCanon.new_pointer_table ()
+            (* Inspect the count-only view for floating-point calls.
+               Any placeholder replaces the whole abstraction. *)
+            fun guard term =
+              if Term.is_comb term then
+                let val (head, operands) = strip_comb term
+                in floating_head head orelse
+                   not (SmtPointerTable.mark seen term) orelse
+                   guard head orelse List.exists guard operands
+                end
+              else if Term.is_abs term then
+                guard (SmtReplayImport.count_body term)
+              else Term.is_const term andalso
+                   floating_head term andalso
+                   Lib.can Type.dom_rng (Term.type_of term)
+          in guard (SmtReplayImport.count_body binder) end)
+
+      fun reduce_arguments reduce head arguments =
+        let val equations = List.map reduce arguments in
+          if List.exists Option.isSome equations then
+            SOME (rebuild head (ListPair.mapEq
+              (fn (argument, eq) => Option.getOpt (eq, Thm.REFL argument))
+              (arguments, equations)))
+          else NONE
+        end
+
+      val arguments_evaluated = SmtReplayCanon.new_pointer_table ()
+      (* Expose the full constructor spine to stock CBV. Unfolding a shared
+         residual or calling a floating-point primitive on one is left to
+         the shared visitor. *)
+      val stock_trials = SmtReplayCanon.new_pointer_table ()
+      fun stock_argument visit term =
+        if active term then (NONE, false)
+        else SmtPointerTable.memo stock_trials term (fn () =>
+          let
+            val operands = SmtReplayCanon.new_pointer_table ()
+            val shared = SmtReplayCanon.new_pointer_table ()
+            val spines = SmtReplayCanon.new_pointer_table ()
+            fun count_operand tm =
+              if not (Term.is_comb tm) then ()
+              else if SmtPointerTable.mark operands tm then
+                ignore (count_prefix tm)
+              else ignore (SmtPointerTable.mark shared tm)
+
+            (* Count the prefix's operands in each application using
+               it. Two visits suffice to detect repeated operand uses. *)
+            and count_prefix tm =
+              if not (Term.is_comb tm) then
+                (tm, Susp.delay (fn () => Term.type_of tm))
+              else
+                case SmtPointerTable.probe spines tm of
+                  SmtPointerTable.Bound
+                      {shape, repeated,
+                       children = (operator, argument), ...} =>
+                    (if !repeated then ()
+                     else
+                       (repeated := true;
+                        ignore (count_prefix operator);
+                        count_operand argument);
+                     shape)
+                | SmtPointerTable.Unbound place =>
+                    let
+                      (* Opening a delayed substitution can allocate
+                         fresh children. Reuse this pair in both passes. *)
+                      val children as (operator, argument) = Term.dest_comb tm
+                      val (head, operator_type) = count_prefix operator
+                      val _ = count_operand argument
+                      val shape = (head, Susp.delay (fn () =>
+                        #2 (Type.dom_rng (Susp.force operator_type))))
+                      val _ = SmtPointerTable.settle spines place tm
+                        {children = children, shape = shape,
+                         repeated = ref false, suffix = ref NONE}
+                    in shape end
+            val _ = count_operand term
+            fun spine tm = valOf (SmtPointerTable.lookup spines tm)
+            val opaque = SmtReplayCanon.new_pointer_table ()
+            val substitutions = ref []
+            fun mask tm = SmtPointerTable.memo opaque tm (fn () =>
+              let
+                val ty = if Term.is_comb tm then
+                    Susp.force (#2 (#shape (spine tm)))
+                  else Term.type_of tm
+                val variable = Term.genvar ty
+              in
+                substitutions :=
+                  {redex = variable, residue = tm} :: !substitutions;
+                variable
+              end)
+            fun literal_operand head ty tm =
+              Term.is_const head andalso
+              (number_literal tm orelse
+               let val result_type = Susp.force ty in
+                 (TypeBase.is_record_type result_type orelse
+                  Lib.can binary_ieeeSyntax.dest_float_ty result_type)
+                 andalso smtfloatLib.is_ground_float tm
+               end)
+            fun sketch tm =
+              if Term.is_abs tm then
+                if guarded_binder tm then mask tm else tm
+              else if Term.is_const tm then
+                if floating_head tm andalso
+                   Lib.can Type.dom_rng (Term.type_of tm) then mask tm else tm
+              else if not (Term.is_comb tm) then tm
+              else
+                let val (head, ty) = #shape (spine tm) in
+                  if literal_operand head ty tm then tm
+                  else if Option.isSome (SmtPointerTable.lookup shared tm)
+                       orelse floating_head head andalso not (value tm) then
+                    mask tm
+                  else
+                    case sketch_prefix tm of
+                      (prefix, []) => prefix
+                    | (prefix, suffix) =>
+                        Term.list_mk_comb (prefix, List.rev suffix)
+                end
+            (* Retain unchanged prefixes and cache changed suffixes. The
+               kernel checks the suffix's applications together instead
+               of rechecking the operator type after every new argument. *)
+            and sketch_prefix tm =
+              if not (Term.is_comb tm) then (sketch tm, [])
+              else
+                let
+                  val {children = (operator, argument), suffix = saved, ...} =
+                    spine tm
+                in
+                  case !saved of
+                    SOME result => result
+                  | NONE =>
+                      let
+                        val (prefix, suffix) = sketch_prefix operator
+                        val next = sketch argument
+                        val result =
+                          if null suffix andalso
+                             Portable.pointer_eq (operator, prefix) andalso
+                             Portable.pointer_eq (argument, next) then (tm, [])
+                          else (prefix, next :: suffix)
+                        val _ = saved := SOME result
+                      in result end
+                end
+            val input = sketch term
+            val bindings = !substitutions
+            fun retains_parameter result =
+              if null bindings then false
+              else
+                let val free = SmtReplayImport.free_variables_dag result in
+                  List.exists (fn {redex, ...} => HOLset.member (free, redex))
+                    bindings
+                end
+            fun continue residual =
+              case ground_argument visit residual of
+                SOME theorem => SOME theorem
+              | NONE =>
+                  case visit residual of
+                    NONE => NONE
+                  | SOME theorem =>
+                      let val result = SmtReplayCanon.right_side theorem in
+                        if value result then SOME theorem
+                        else if Library.same_term residual result then NONE
+                        else Option.map (Thm.TRANS theorem)
+                          (ground_argument visit result)
+                      end
+            fun finish theorem =
+              let val result = SmtReplayCanon.right_side theorem in
+                if value result then SOME (Thm.INST bindings theorem)
+                else if retains_parameter result then
+                  (* A selection can leave a masked value in a smaller
+                     demand. Re-sketch that result before falling back to
+                     the shared visitor. *)
+                  Option.join (Option.map
+                    (Option.filter (value o SmtReplayCanon.right_side))
+                    (restore continue term bindings theorem))
+                else NONE
+              end
+          in (Option.join (Option.map finish (evaluate compute input)),
+              not (null (!substitutions)))
+          end)
+
+      and ground_argument visit term =
+        if active term then NONE
+        else SmtPointerTable.memo arguments_evaluated term (fn () =>
+          if value term orelse open_real term then NONE
+          else
+            case stock_argument visit term of
+              (SOME theorem, _) => SOME theorem
+            | (NONE, false) => NONE
+            | (NONE, true) =>
+                let val (head, arguments) = strip_comb term in
+                  (* A masked value may be needed. Try its proper operands
+                     independently, sharing the cache across occurrences. *)
+                  case reduce_arguments (ground_argument visit)
+                         head arguments of
+                    NONE => NONE
+                  | SOME exposed =>
+                      let
+                        val result = SmtReplayCanon.right_side exposed
+                        val (_, operands) = strip_comb result
+                        val evaluated =
+                          if floating_head result andalso
+                             List.all value operands
+                          then evaluate compute result
+                          else #1 (stock_argument visit result)
+                      in
+                        Option.map (Thm.TRANS exposed)
+                          (Option.join (Option.map
+                            (Option.filter (value o SmtReplayCanon.right_side))
+                            evaluated))
+                      end
+                end)
+
+      fun real_application reduce head arguments =
+        Option.map (fn prepared =>
+          let
+            val result = SmtReplayCanon.right_side prepared
+            val (_, operands) = strip_comb result
+          in
+            if List.all value operands then
+              Option.getOpt (Option.map (Thm.TRANS prepared)
+                (evaluate compute result), prepared)
+            else prepared
+          end) (reduce_arguments reduce head arguments)
+
+      fun real_boundary visit tm =
+        if full_named "smtfloat" "smtfp_from_real" 2 tm andalso
+           not (active tm) andalso not (open_real tm) then
+          let val (head, arguments) = strip_comb tm in
+            if List.all value arguments then NONE
+            else
+              case real_application (fn argument =>
+                  if value argument then NONE
+                  else #1 (stock_argument visit argument)) head arguments of
+                SOME theorem =>
+                  if value (SmtReplayCanon.right_side theorem)
+                  then SOME (SOME theorem) else NONE
+              | NONE => NONE
+          end
+        else NONE
+
+      fun under_arguments 0 conv = conv
+        | under_arguments count conv =
+            Conv.RATOR_CONV (under_arguments (count - 1) conv)
+      fun binder_step term =
+        let
+          val (head, arguments) = strip_comb term
+          val arity = List.length arguments
+        in
+          if Term.is_abs head andalso arity >= 1 then
+            SOME (under_arguments (arity - 1) Thm.BETA_CONV term)
+          else if arity >= 2 andalso head_name head = SOME ("bool", "LET")
+          then SOME (under_arguments (arity - 2) let_rule term)
+          else NONE
+        end
+      fun contract visit tm head arguments =
+        let
+          (* Each eager beta step copies its body. Keep the actual operands
+             out of that body until the applied prefix has been consumed. *)
+          fun parameter operand =
+            {redex = Term.genvar (Term.type_of operand), residue = operand}
+          val substitutions = List.map parameter arguments
+          val input = Term.list_mk_comb (head, List.map #redex substitutions)
+          fun prefix theorem =
+            case binder_step (SmtReplayCanon.right_side theorem) of
+              NONE => theorem
+            | SOME step => prefix (Thm.TRANS theorem step)
+          val contracted = SmtReplayCanon.continue_reduction visit
+            (prefix (Thm.REFL input))
+        in restore visit tm substitutions contracted end
+      fun node visit tm =
+        let val (head, arguments) = strip_comb tm in
+          if active tm then NONE
+          else if Term.is_abs head orelse
+                  (head_name head = SOME ("bool", "LET") andalso
+                   List.length arguments >= 2) then
+            contract visit tm head arguments
+          else if value tm then NONE
+          else if Term.is_const head andalso List.all value arguments then
+            evaluate compute tm
+          else if full_named "smtfloat" "smtfp_from_real" 2 tm then
+            if open_real tm then NONE
+            else real_application (ground_argument visit) head arguments
+          else if Term.is_const head andalso not (constructor head) then
+            (case outer_evaluator head of
+               NONE => NONE
+             | SOME evaluator => dispatch evaluator visit tm head arguments)
+          else NONE
+        end
+      val visit = SmtReplayCanon.new_shared_ground_rewriter_with_outer
+        SmtReplayTermBridge.exact_left real_boundary node
+      fun reduce term = Option.getOpt (visit term, Thm.REFL term)
+    in (reduce, value) end
+
+  fun new_ground_value_reduction () = new_value_reduction ground_compute
+
+  fun ground_eval_using compute term =
+    if SmtResource.exists_dag (full_named "smtfloat" "smtfp_from_real" 2)
+         term then Lib.fst (new_value_reduction compute) term
+    else compute term
+
+  val ground_eval_conv = ground_eval_using ground_compute
+
+  fun ground_eval_with other =
+    ground_eval_using (Conv.THENC (other, ground_compute))
+
+  fun represent_real _ term =
+    if open_real term then expose_leaf term
+    else
+      let
+        val (reduce, is_value) = new_ground_value_reduction ()
+        val evaluated = reduce term
+        val result = boolSyntax.rhs (Thm.concl evaluated)
+      in
+        if not (is_value result) then expose_leaf term
+        else
+          let
+            val representation = expose_leaf result
+            val (head, fields) = boolSyntax.strip_comb
+              (boolSyntax.rhs (Thm.concl representation))
+            val equations = List.map reduce fields
+          in
+            if List.all (wordsSyntax.is_word_literal o boolSyntax.rhs o
+                         Thm.concl) equations then
+              Thm.TRANS (Thm.TRANS evaluated representation)
+                (rebuild head equations)
+            else expose_leaf term
+          end
+      end
+
+  val conversion_definitions =
+    smtfloatWordConvertTheory.smtfp_word_convert_round_fields_def ::
+    smtfloatWordConvertTheory.smtfp_word_convert_significand_def ::
+    rounder_definitions
+
+  val bv_conversion_definitions =
+    smtfloatWordConvertTheory.smtfp_word_from_bv_fields_def ::
+    conversion_definitions
 
   (* [definitions] are those of the word helpers that the operation's circuit
      applies and that [common_definitions] does not have. *)
@@ -610,7 +1149,6 @@ struct
       definitions =
         smtfloatWordMulTheory.smtfp_word_mul_fields_def ::
         smtfloatWordMulTheory.smtfp_word_multiply_shift_add ::
-        smtfloatWordMulTheory.smtfp_word_fit_def ::
         rounder_definitions,
       represent = rounded_representation
         {law = smtfloatWordMulTheory.smtfp_word_mul_exact,
@@ -629,6 +1167,25 @@ struct
         {law = smtfloatWordDivTheory.smtfp_word_div_exact,
          circuit = smtfloatWordDivTheory.smtfp_word_div_def,
          widths = div_widths}},
+     {name = "smtfp_to_fp",
+      definitions = smtfloatWordConvertTheory.smtfp_word_to_fp_fields_def ::
+        smtfloatWordConvertTheory.smtfp_word_convert_unpack_def ::
+        conversion_definitions,
+      represent = rounded_representation
+        {law = smtfloatWordConvertTheory.smtfp_word_to_fp_exact,
+         circuit = smtfloatWordConvertTheory.smtfp_word_to_fp_def,
+         widths = conversion_widths}},
+     {name = "smtfp_from_ubv", definitions = bv_conversion_definitions,
+      represent = rounded_representation
+        {law = smtfloatWordConvertTheory.smtfp_word_from_ubv_exact,
+         circuit = smtfloatWordConvertTheory.smtfp_word_from_ubv_def,
+         widths = conversion_widths}},
+     {name = "smtfp_from_sbv", definitions = bv_conversion_definitions,
+      represent = rounded_representation
+        {law = smtfloatWordConvertTheory.smtfp_word_from_sbv_exact,
+         circuit = smtfloatWordConvertTheory.smtfp_word_from_sbv_def,
+         widths = conversion_widths}},
+     {name = "smtfp_from_real", definitions = [], represent = represent_real},
      {name = "smtfp_pzero", definitions = [],
       represent = constant smtfloatTheory.smtfp_pzero_bits false},
      {name = "smtfp_nzero", definitions = [],
@@ -640,23 +1197,29 @@ struct
      {name = "smtfp_nan", definitions = [],
       represent = constant smtfloatTheory.smtfp_nan_bits true}]
 
-  val supported_producers = List.map #name producers
+  fun find_producer term =
+    case head_name term of
+      SOME ("smtfloat", name) =>
+        List.find (fn producer => #name producer = name) producers
+    | _ => NONE
 
-  fun supported_producer term =
-    let val (head, _) = boolSyntax.strip_comb term
-    in Term.is_const head andalso
-      Option.isSome (registered_name supported_producers term)
+  val helpers =
+    let
+      fun add (definition, entries) =
+        let
+          val (head, holes) = boolSyntax.strip_comb (boolSyntax.lhs
+            (#2 (boolSyntax.strip_forall (Thm.concl definition))))
+          val arity = List.length holes
+          fun same {head = saved, arity = count, definition = _} =
+            Term.same_const saved head andalso count = arity
+        in
+          if List.exists same entries then entries
+          else {head = head, arity = arity, definition = definition} :: entries
+        end
+    in
+      List.rev (List.foldl add []
+        (common_definitions @ List.concat (List.map #definitions producers)))
     end
-
-  val helpers = List.map
-    (fn definition =>
-      let
-        val (head, holes) = boolSyntax.strip_comb (boolSyntax.lhs
-          (#2 (boolSyntax.strip_forall (Thm.concl definition))))
-      in
-        {head = head, arity = List.length holes, definition = definition}
-      end)
-    (common_definitions @ List.concat (List.map #definitions producers))
 
   (* The definition of the helper that [term] applies fully. *)
   fun helper_definition term =
@@ -889,25 +1452,17 @@ struct
 
   fun preflight admission term =
     let
-      val unsupported = ref false
       fun inspect node =
-        (if Term.is_abs node then
-           #admit_abstraction admission "fp-graph-stage1" node
-         else ignore (#intern admission (Term.type_of node));
-         if is_fp_type (Term.type_of node) andalso
-            not (opaque_head node orelse supported_producer node) then
-           unsupported := true
-         else ())
+        if Term.is_abs node then
+          #admit_abstraction admission "fp-graph-stage1" node
+        else ignore (#intern admission (Term.type_of node))
       val _ = SmtResource.dag_nodes_up_to_with_inspector inspect
         (SmtResource.scaled SmtResource.max_bv_replay_term_nodes) term
       (* A scan truncated at the DAG cap means more tree nodes than the
-         goal budget, so this check fails it: never read as "absent". *)
-      val _ = SmtResource.check_nodes "fp-graph-stage1"
-        SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes term
-      val _ = if !unsupported then
-          raise Declined "unsupported floating-point producer"
-        else ()
-    in () end
+         goal budget, so this check fails it. *)
+    in SmtResource.check_nodes "fp-graph-stage1"
+         SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes term
+    end
 
   fun represent_internal admission word_admission schema_cache memo term =
     case List.find (fn (saved, _) => Portable.pointer_eq (term, saved))
@@ -931,14 +1486,10 @@ struct
              schema_cache memo,
            admission = admission, word_admission = word_admission,
            schema_cache = schema_cache}
-        val equality =
-          case head_name term of
-            SOME ("smtfloat", name) =>
-              (case List.find (fn producer => #name producer = name)
-                   producers of
-                 SOME producer => #represent producer context term
-               | NONE => expose_leaf term)
-          | _ => expose_leaf term
+        val equality = case find_producer term of
+            SOME entry => #represent entry context term
+          | NONE => if opaque_head term then expose_leaf term
+                    else raise Declined "unsupported floating-point producer"
         val equality = Thm.TRANS (Thm.REFL term) equality
         val represented = boolSyntax.rhs (Thm.concl equality)
         val (sign, exponent, fraction) = bits_fields represented
@@ -1238,7 +1789,8 @@ struct
       val operation = case arguments of
           [operand] => operand
         | _ => raise Conv.UNCHANGED
-      val _ = supported_producer operation orelse raise Conv.UNCHANGED
+      val _ = Option.isSome (find_producer operation)
+        orelse raise Conv.UNCHANGED
       val (operator, operands) = boolSyntax.strip_comb operation
       fun observations input =
         let

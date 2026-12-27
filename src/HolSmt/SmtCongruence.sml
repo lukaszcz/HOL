@@ -3,6 +3,18 @@
 structure SmtCongruence :> SmtCongruence =
 struct
 
+  fun propositional_result t =
+    case SmtSkeletonProve.propositional_prove_outcome_in
+           (SmtSkeletonProve.new_sat_context ()) t of
+      Library.Sat_proved theorem => SOME theorem
+    | Library.Sat_counterexample _ => NONE
+
+  fun propositional_prove t =
+    case propositional_result t of
+      SOME theorem => theorem
+    | NONE => raise Feedback.mk_HOL_ERR "SmtCongruence" "propositional_prove"
+                "the propositional abstraction has a counterexample"
+
   val literal_value_types =
     [numSyntax.num, intSyntax.int_ty, realSyntax.real_ty]
 
@@ -194,6 +206,52 @@ struct
            (Redblackmap.listItems (!collected)))
     end
 
+  fun application_instances_by signature_of order compatible applications =
+    let
+      fun instances ([], _, found) = List.rev found
+        | instances (first :: rest, heads, found) =
+            let
+              val key = signature_of first
+              val others = Option.getOpt (Redblackmap.peek (heads, key), [])
+              val found =
+                List.foldl (fn (other, found) =>
+                    if compatible (other, first) then
+                      (case congruence_instance (other, first) of
+                         NONE => found | SOME instance => instance :: found)
+                    else found)
+                  found others
+            in
+              instances
+                (rest, Redblackmap.insert (heads, key, first :: others),
+                 found)
+            end
+    in
+      instances (applications, Redblackmap.mkDict order, [])
+    end
+
+  fun application_instances compatible =
+    let
+      fun arity t =
+        let val (head, args) = boolSyntax.strip_comb t
+        in (head, List.length args) end
+    in
+      application_instances_by arity
+        (Lib.pair_compare (Term.compare, Int.compare)) compatible
+    end
+
+  (* Relate applications before eliminating their functional arguments. *)
+  fun functional_instances takes_part t =
+    let
+      fun function tm = Lib.can Type.dom_rng (Term.type_of tm)
+      fun has_function t = takes_part t andalso List.exists function
+        (#2 (boolSyntax.strip_comb t))
+      fun differ (l, r) =
+        ListPair.exists (fn (a, b) => function a andalso not (Term.aconv a b))
+          (#2 (boolSyntax.strip_comb l), #2 (boolSyntax.strip_comb r))
+    in
+      application_instances differ (applications has_function t)
+    end
+
   (* An instance of congruence, read in the new goal: the equations it needs
      and the one it gives. *)
   type instance =
@@ -205,29 +263,10 @@ struct
      for, the instances of congruence for the applications that [takes_part]
      selects, deepest last, and the way back from the theorem that states the
      instances before the new goal. *)
-  fun expand takes_part abstract t =
+  fun expand_with instances takes_part abstract t =
     let
       val applications = applications takes_part t
-      fun instances ([], _, found) = List.rev found
-        | instances (first :: rest, heads, found) =
-            let
-              val (head, arguments) = boolSyntax.strip_comb first
-              val key = (head, List.length arguments)
-              val others = Option.getOpt (Redblackmap.peek (heads, key), [])
-              val found =
-                List.foldl (fn (other, found) =>
-                    case congruence_instance (other, first) of
-                      NONE => found
-                    | SOME instance => instance :: found)
-                  found others
-            in
-              instances
-                (rest, Redblackmap.insert (heads, key, first :: others),
-                 found)
-            end
-      val facts =
-        instances (applications,
-          Redblackmap.mkDict (Lib.pair_compare (Term.compare, Int.compare)), [])
+      val facts = instances applications
       val (names, replace) =
         name_terms (List.filter abstract applications)
       val rename = #whole (rebuild replace)
@@ -244,6 +283,9 @@ struct
       {instances = List.map read facts, target = target,
        back = #2 (assuming names facts target)}
     end
+
+  fun expand takes_part abstract =
+    expand_with (application_instances (fn _ => true)) takes_part abstract
 
   (* Decompose the facts stated by the negated goal.  Each visited node
      and polarity needs only one derivation from that assumption. *)
@@ -582,16 +624,16 @@ struct
       {rounds = rounds, split = split}
     end
 
-  fun name_shared t =
+  fun shared_names keep t =
     if not (SmtPointerTable.shared_enough 128 arguments
               {hint = SmtResource.pointer_code, same = Portable.pointer_eq}
-              [t]) then (t, Lib.I)
+              [t]) then ([], [], t)
     else
       let
         val uses = SmtReplayCanon.new_pointer_table ()
         val shared = ref (HOLset.empty Term.compare)
         fun use argument =
-          if List.null (arguments argument) then ()
+          if not (keep argument) orelse List.null (arguments argument) then ()
           else
             case SmtPointerTable.probe uses argument of
               SmtPointerTable.Bound () =>
@@ -602,12 +644,45 @@ struct
         val (names, replace) = name_terms (HOLset.listItems (!shared))
         val {whole, below} = rebuild replace
       in
-        assuming names
-          (List.map (fn (variable, named) =>
-               (boolSyntax.mk_eq (variable, below named), Thm.REFL named))
-             names)
-          (whole t)
+        (names,
+         List.map (fn (variable, named) =>
+           (boolSyntax.mk_eq (variable, below named), named)) names,
+         whole t)
       end
+
+  fun name_shared t =
+    let val (names, facts, goal) = shared_names (fn _ => true) t in
+      assuming names
+        (List.map (fn (equation, term) => (equation, Thm.REFL term)) facts)
+        goal
+    end
+
+  (* Restore array names and shared scalar operands in one instantiation
+     of the compact obligation. Restore each source operand once, without
+     visiting the terms that the original names stand for. *)
+  fun instantiate_shared substitutions t =
+    let
+      val (names, facts, goal) =
+        shared_names (not o Lib.can Type.dom_rng o Term.type_of) t
+      val table = List.foldl (fn ((v, source), table) =>
+        Redblackmap.insert (table, v, source))
+        (Redblackmap.mkDict Term.compare) substitutions
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun restore t = SmtPointerTable.memo seen t (fn () =>
+        if Term.is_var t then Option.getOpt (Redblackmap.peek (table, t), t)
+        else if Term.is_comb t then
+          let val (f, x) = Term.dest_comb t
+          in Term.mk_comb (restore f, restore x) end
+        else t)
+      val sigma = List.map (fn (v, source) => {redex = v, residue = source})
+        (substitutions @ List.map (fn (v, t) => (v, restore t)) names)
+      fun back theorem =
+        List.foldl (fn ((_, term), th) =>
+          SmtReplayTermBridge.match_mp th (Thm.REFL (restore term)))
+          (Thm.INST sigma theorem) facts
+    in
+      (boolSyntax.list_mk_imp (List.map #1 facts, goal), back)
+    end
 
   fun oriented (a, b) =
     if Term.compare (a, b) = GREATER then boolSyntax.mk_eq (b, a)
@@ -811,5 +886,352 @@ struct
           (closed, back_oriented o back)
         end
     end
+
+  datatype equality_result =
+      OtherTheories
+    | EqualityProof of Thm.thm
+    | EqualityCounterexample
+
+  (* On these sorts, equality and distinct literals describe the scalar
+     values completely. Booleans are handled by the propositional solver.
+     Reject interpreted operators, binders and function-valued arguments. *)
+  fun equality_fragment t =
+    let
+      fun scalar ty =
+        ty = Type.bool orelse Type.is_vartype ty orelse
+        Lib.mem ty literal_value_types
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun visit node = SmtPointerTable.memo seen node (fn () =>
+        scalar (Term.type_of node) andalso
+        (case SmtSkeletonProve.skeleton_children node of
+           SOME children => List.all visit children
+         | NONE =>
+             if Term.is_var node then true
+             else if boolSyntax.is_eq node then
+               let val (a, b) = boolSyntax.dest_eq node
+               in visit a andalso visit b end
+             else if is_literal node then true
+             else if Term.is_comb node then
+               let val (head, args) = boolSyntax.strip_comb node in
+                 Term.is_var head andalso List.all visit args
+               end
+             else false))
+    in visit t end
+
+  (* Only unconditional equations enter the closure. A conjunction
+     supplies both facts, with hypothesis proofs opened only when used. *)
+  fun asserted_equations premises =
+    let
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun collect t prove facts =
+        if not (SmtPointerTable.mark seen t) then facts
+        else if boolSyntax.is_eq t then (boolSyntax.dest_eq t, prove) :: facts
+        else if boolSyntax.is_conj t then
+          let
+            val (a, b) = boolSyntax.dest_conj t
+            val pair = Susp.delay (fn () => Drule.CONJ_PAIR (Susp.force prove))
+          in
+            collect b (Susp.delay (fn () => #2 (Susp.force pair)))
+              (collect a (Susp.delay (fn () => #1 (Susp.force pair))) facts)
+          end
+        else facts
+    in
+      List.foldl (fn (t, facts) =>
+        collect t (Susp.delay (fn () => Thm.ASSUME t)) facts) [] premises
+    end
+
+  datatype node = Leaf of Term.term | Apply of int * int
+
+  (* Intern application DAGs by their children, sharing semantic leaves. *)
+  fun node_index () =
+    let
+      val pair_order = Lib.pair_compare (Int.compare, Int.compare)
+      val term_order = SmtSkeletonProve.new_semantic_order ()
+      fun node_order (Leaf a, Leaf b) = term_order (a, b)
+        | node_order (Apply a, Apply b) = pair_order (a, b)
+        | node_order (Leaf _, Apply _) = LESS
+        | node_order (Apply _, Leaf _) = GREATER
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val index = ref (Redblackmap.mkDict node_order)
+      val numbered = ref []
+      val next = ref 0
+      fun intern t = SmtPointerTable.memo seen t (fn () =>
+        let
+          val key = if Term.is_comb t then
+              Apply (intern (Term.rator t), intern (Term.rand t))
+            else Leaf t
+        in
+          case Redblackmap.peek (!index, key) of
+            SOME i => i
+          | NONE =>
+              let val i = !next in
+                next := i + 1;
+                index := Redblackmap.insert (!index, key, i);
+                numbered := (t, key) :: !numbered;
+                i
+              end
+        end)
+    in (intern, fn () => Vector.fromList (List.rev (!numbered))) end
+
+  (* Index each application by its two child classes. A union reindexes
+     only the uses of the smaller class. Old keys mention a retired root
+     and cannot be queried again. The merge callback runs before the
+     parent changes so that checked links can capture their proof paths. *)
+  fun class_graph nodes =
+    let
+      val n = Vector.length nodes
+      val parents = Array.tabulate (n, Lib.I)
+      val sizes = Array.array (n, 1)
+      val uses = Array.array (n, [])
+      val signatures = ref (Redblackmap.mkDict
+        (Lib.pair_compare (Int.compare, Int.compare)))
+      fun add_use i app =
+        Array.update (uses, i, app :: Array.sub (uses, i))
+      fun register (i, (_, Apply (f, x)), apps) =
+            (add_use f i;
+             if f = x then () else add_use x i;
+             i :: apps)
+        | register (_, _, apps) = apps
+      val apps = Vector.foldri register [] nodes
+      fun parent i = Array.sub (parents, i)
+      fun root i =
+        let val p = parent i in if i = p then i else root p end
+      fun join (i,j) record pending =
+        let val a = root i and b = root j in
+          if a = b then pending
+          else
+            let
+              val (small, big, first, last) =
+                if Array.sub (sizes, a) <= Array.sub (sizes, b)
+                then (a, b, i, j) else (b, a, j, i)
+              val changed = Array.sub (uses, small)
+            in
+              record (small, first, last);
+              Array.update (parents, small, big);
+              Array.update (sizes, big,
+                Array.sub (sizes, big) + Array.sub (sizes, small));
+              Array.update (uses, small, []);
+              Array.update (uses, big, changed @ Array.sub (uses, big));
+              changed @ pending
+            end
+        end
+      fun children i = case #2 (Vector.sub (nodes, i)) of
+          Apply args => args
+        | Leaf _ => raise Feedback.mk_HOL_ERR "SmtCongruence"
+                      "class_graph" "expected an application"
+      fun close done equate =
+        let
+          fun scan [] = ()
+            | scan (i :: pending) =
+                if done () then ()
+                else
+                  let
+                    val (f,x) = children i
+                    val key = (root f, root x)
+                  in
+                    case Redblackmap.peek (!signatures, key) of
+                      NONE =>
+                        (signatures :=
+                           Redblackmap.insert (!signatures, key, i);
+                         scan pending)
+                    | SOME j =>
+                        scan (if root i = root j then pending
+                              else equate (i,j) pending)
+                  end
+        in scan apps end
+    in
+      {parent = parent, root = root, children = children,
+       join = join, close = close}
+    end
+
+  fun prove_asserted_equality t =
+    let
+      val (premises, conclusion) = boolSyntax.strip_imp_only t
+    in
+      if not (boolSyntax.is_eq conclusion) then NONE
+      else case asserted_equations premises of
+        [] => NONE
+      | facts =>
+        let
+          val (intern, snapshot) = node_index ()
+          fun endpoints (a,b) = (intern a, intern b)
+          val goal as (lhs, rhs) = boolSyntax.dest_eq conclusion
+          val (left, right) = endpoints goal
+          val equations = List.map (fn (ends, th) =>
+            (endpoints ends, th)) facts
+          val nodes = snapshot ()
+          val {parent, root, children, join, close} = class_graph nodes
+          val links =
+            Array.array (Vector.length nodes, NONE : Thm.thm Susp.susp option)
+          fun term i = #1 (Vector.sub (nodes, i))
+          fun path i =
+            case Array.sub (links, i) of
+              NONE => Susp.delay (fn () => Thm.REFL (term i))
+            | SOME link =>
+                let val tail = path (parent i) in
+                  Susp.delay (fn () =>
+                    Thm.TRANS (Susp.force link) (Susp.force tail))
+                end
+          fun explain (i,j) =
+            if i = j then Susp.delay (fn () => Thm.REFL (term i))
+            else
+              let val a = path i and b = path j in
+                Susp.delay (fn () =>
+                  Thm.TRANS (Susp.force a) (Thm.SYM (Susp.force b)))
+              end
+          fun exact l r th =
+            Thm.SYM (SmtReplayTermBridge.exact_left r
+              (Thm.SYM (SmtReplayTermBridge.exact_left l th)))
+          fun merge (ends as (i,_)) proof =
+            join ends (fn (small, first, last) =>
+              let
+                val source = path first and dest = path last
+                val orient = if i = first then Lib.I else Thm.SYM
+                val link = Susp.delay (fn () =>
+                  Thm.TRANS (Thm.SYM (Susp.force source))
+                    (Thm.TRANS (orient (Susp.force proof)) (Susp.force dest)))
+              in Array.update (links, small, SOME link) end)
+          fun assert ((i,j), proof) =
+            let val oriented = Susp.delay (fn () =>
+              exact (term i) (term j) (Susp.force proof))
+            in ignore (merge (i,j) oriented []) end
+          fun equate (i,j) =
+            let
+              val (f,x) = children i and (g,y) = children j
+              val operator = explain (f,g)
+              val operand = explain (x,y)
+              val a = term i and b = term j
+              val proof = Susp.delay (fn () =>
+                SmtReplayTermBridge.application_bridge a b
+                  (exact (Term.rator a) (Term.rator b) (Susp.force operator))
+                  (exact (Term.rand a) (Term.rand b) (Susp.force operand)))
+            in merge (i,j) proof end
+          fun done () = root left = root right
+          val () = List.app assert equations
+          val () = close done equate
+        in
+          if done () then
+            let
+              val theorem = exact lhs rhs (Susp.force (explain (left,right)))
+            in SOME (List.foldr (fn (p, th) => Thm.DISCH p th)
+                                  theorem premises)
+            end
+          else NONE
+        end
+    end
+
+  (* Every observed equation may hold, even under a guard or negation.
+     Numeric literals can have the same value, and Boolean terms share
+     one class because their values cannot be chosen independently.
+     These unions constrain the application index only. *)
+  fun potential_classes t =
+    let
+      val (intern, snapshot) = node_index ()
+      val equations = ref []
+      val boolean = ref NONE
+      val values = ref (Redblackmap.mkDict
+        (Lib.pair_compare (Type.compare, String.compare)))
+      fun pair i j = equations := (i,j) :: !equations
+      fun note term _ =
+        let
+          val i = intern term
+          val ty = Term.type_of term
+        in
+          if ty = Type.bool then
+            (case !boolean of NONE => boolean := SOME i | SOME j => pair i j)
+          else
+            (case literal_value term of
+               NONE => ()
+             | SOME value =>
+                 let val key = (ty, value) in
+                   case Redblackmap.peek (!values, key) of
+                     SOME j => pair i j
+                   | NONE =>
+                       values := Redblackmap.insert (!values, key, i)
+                 end);
+          if boolSyntax.is_eq term then
+            let val (a,b) = boolSyntax.dest_eq term
+            in pair (intern a) (intern b) end
+          else ()
+        end
+      val () = app_nodes note t
+      val {root, join, close, ...} = class_graph (snapshot ())
+      fun merge ends = join ends (fn _ => ())
+      val () = List.app (fn ends => ignore (merge ends [])) (!equations)
+      val () = close (fn () => false) merge
+    in root o intern end
+
+  (* Each cross-class pair of arguments can receive distinct values:
+     reserve disjoint values for the non-Boolean components, respecting
+     the fixed literals, and keep the SAT assignment to Booleans.
+     All observed equations are within components. Applications of the
+     same head that agree on their arguments have the same signature and
+     a congruence constraint. The sparse model thus gives a consistent
+     value for that head on every observed argument tuple. *)
+  fun scalar_instances t apps =
+    case apps of
+      [] => []
+    | [_] => []
+    | _ =>
+        let
+          val class = potential_classes t
+          fun signature_of app =
+            let val (head, args) = boolSyntax.strip_comb app
+            in (head, List.map class args) end
+        in
+          application_instances_by signature_of
+            (Lib.pair_compare (Term.compare, Lib.list_compare Int.compare))
+            (fn _ => true) apps
+        end
+
+  (* The propositional graph opens Boolean equations. Reflexive scalar
+     equations are otherwise opaque atoms and need a checked truth rewrite. *)
+  fun reflexive_equalities t =
+    let
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun simplify node =
+        if boolSyntax.is_eq node then
+          let val (a, b) = boolSyntax.dest_eq node in
+            if Term.type_of a <> Type.bool andalso order (a, b) = EQUAL then
+              SOME
+                (Drule.EQT_INTRO (SmtReplayTermBridge.nodewise_equality a b))
+            else NONE
+          end
+        else NONE
+    in
+      case SmtReplayCanon.rewrite_shared
+        {whole = fn _ => NONE, node = simplify} t of
+        NONE => (t, Lib.I)
+      | SOME theorem =>
+          (boolSyntax.rhs (Thm.concl theorem),
+           SmtReplayTermBridge.match_eq_mp (Thm.SYM theorem))
+    end
+
+  (* Supply the checked congruence implications themselves to SAT. In
+     this fragment there are no other theory facts for an iterative search
+     to uncover, and no reason to query the argument equations separately. *)
+  fun equality_prove t =
+    if not (equality_fragment t) then OtherTheories
+    else
+      case (prove_asserted_equality t
+        handle error as Feedback.HOL_ERR detail =>
+          if SmtResource.is_limit detail then raise error else NONE) of
+        SOME theorem => EqualityProof theorem
+      | NONE =>
+          let
+            fun application u = Term.is_var (#1 (boolSyntax.strip_comb u))
+            val {instances, target, back} =
+              expand_with (scalar_instances t) application application t
+            val (opened, restore) = reflexive_equalities
+              (boolSyntax.list_mk_imp
+                (List.map #implication instances, target))
+            val (closed, reopen) =
+              close_equalities (fn ty => ty <> Type.bool) opened
+          in
+            case propositional_result closed of NONE => EqualityCounterexample
+            | SOME theorem => EqualityProof (back (restore (reopen theorem)))
+          end
+      handle error as Feedback.HOL_ERR detail =>
+        if SmtResource.is_limit detail then raise error else OtherTheories
 
 end

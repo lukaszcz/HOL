@@ -9,7 +9,15 @@ sig
     {value : term, sign : term, exponent : term, fraction : term,
      representation : thm}
 
-  (* Opaque FP operands, including native values injected by smtfp_intro. *)
+  (* Ground FP evaluation shared with the proof ladder. *)
+  val ground_eval_conv : Conv.conv
+  (* Run the companion evaluator at the same nodes as FP evaluation. *)
+  val ground_eval_with : Conv.conv -> Conv.conv
+  (* Memoized reduction of ground values, with a predicate for its results. *)
+  val new_ground_value_reduction : unit -> Conv.conv * (term -> bool)
+
+  (* Opaque FP operands, including injected native values and open real
+     conversions. *)
   val is_fp_input : term -> bool
 
   (* The representation theorem states that value is smtfp_bits of the three

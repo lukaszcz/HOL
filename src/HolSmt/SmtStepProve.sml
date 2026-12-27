@@ -81,10 +81,13 @@ struct
       Lib.mem (#Thy (Term.dest_thy_const head)) ["words", "fcp"]
     end
 
+  val itself_case_tm =
+    let val equation = Thm.concl (Drule.SPEC_ALL boolTheory.itself_case_thm)
+    in #1 (boolSyntax.strip_comb (boolSyntax.lhs equation)) end
+
   (* The theories that occur in [t], in the order their provers are tried,
      and whether a string atom occurs, from one walk that visits each shared
-     subterm once.  Datatypes, words and arithmetic are read off the types of
-     the subterms.  A word literal is not opened, and an index numeral is
+     subterm once. A word literal is not opened, and an index numeral is
      passed over. *)
   fun theories_of t =
     let
@@ -111,7 +114,11 @@ struct
           test arrays SmtArrayProve.is_array_family_node subterm;
           if carries Words ty then words := true
           else if carries Arithmetic ty then arithmetic := true
-          else if carries Datatypes ty then datatypes := true
+          (* A type witness alone needs no datatype reasoning. Its case
+             operator can have a result of any type. *)
+          else if (carries Datatypes ty andalso
+                   not (boolSyntax.is_the_value subterm)) orelse
+                  Term.same_const itself_case_tm subterm then datatypes := true
           else ()
         end
       val seen = SmtReplayCanon.new_pointer_table ()
@@ -328,14 +335,77 @@ struct
   (* Theories are combined by congruence: each proves the equations of its
      own sort between the arguments of the applications that take part, and
      the equations of those applications follow. *)
-  fun combination theories =
+  fun combination wanted theories =
     SmtCongruence.congruence
       {takes_part = takes_part theories,
        abstract = abstracted theories,
        values = SmtCongruence.distinct_literals closed_type,
-       equation = fn ty => closed_prove (fn theory => carries theory ty),
-       goal = closed_prove (fn _ => true),
+       equation = fn ty =>
+         closed_prove (fn theory => wanted theory andalso carries theory ty),
+       goal = closed_prove wanted,
        counterexample = SmtArithProve.ordered_counterexample}
+
+  (* Separate the cheap checked rewrite from congruence, which can
+     enumerate pairs of scalar applications. If some order constraints
+     do not follow from the equalities, give the full theory a chance
+     before searching the stronger obligation by congruence. *)
+  fun ordered_scalar t =
+    let
+      val (premises, conclusion) = boolSyntax.strip_imp_only t
+      val assumptions = List.map Thm.ASSUME premises
+      val {equalities, remaining, preserves_orders} =
+        SmtArithProve.order_equalities assumptions
+      fun close facts theorem =
+        let
+          val result = List.foldl (fn (fact, th) =>
+            SmtReplayTermBridge.match_mp th fact) theorem facts
+        in List.foldr (fn (p, th) => Thm.DISCH p th) result premises end
+      fun imply facts =
+        boolSyntax.list_mk_imp (List.map Thm.concl facts, conclusion)
+      fun congruence () =
+        let val facts = equalities @ remaining in
+          case SmtCongruence.equality_prove (imply facts) of
+            SmtCongruence.EqualityProof theorem => close facts theorem
+          | _ => raise ERR "order-congruence" "scalar equality declined"
+        end
+      fun rewrite () =
+        let
+          val order = SmtSkeletonProve.new_semantic_order ()
+          fun orient (th, rules) =
+            Redblackmap.insert
+              (rules, boolSyntax.rhs (Thm.concl th), Thm.SYM th)
+          val rules = List.foldl orient (Redblackmap.mkDict order) equalities
+          fun whole node =
+            if Term.is_abs node then SOME NONE
+            else Option.map (SOME o SmtReplayTermBridge.exact_left node)
+                   (Redblackmap.peek (rules, node))
+          fun reflexive node =
+            if boolSyntax.is_eq node then
+              let val (a, b) = boolSyntax.dest_eq node in
+                if order (a, b) = EQUAL then
+                  SOME (Drule.EQT_INTRO
+                    (SmtReplayTermBridge.nodewise_equality a b))
+                else NONE
+              end
+            else NONE
+        in
+          case SmtReplayCanon.rewrite_shared {whole = whole, node = reflexive}
+                                            (imply remaining) of
+            NONE => raise ERR "order-rewrite" "unchanged scalar obligation"
+          | SOME eq =>
+              let
+                val proof = SmtArrayProve.propositional_prove
+                  (boolSyntax.rhs (Thm.concl eq))
+              in close remaining
+                (SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) proof)
+              end
+        end
+      val proof =
+        if List.null equalities then NONE
+        else SOME {preserves_orders = preserves_orders, rewrite = rewrite,
+                   congruence = congruence}
+    in {point = fn () => SmtArithProve.ordered_instance equalities t,
+        proof = proof} end
 
   (* First-order search, which also instantiates quantified premises.  It
      reads a term as a tree, so shared subterms are named. *)
@@ -375,13 +445,12 @@ struct
      evaluation reads a canonical form and evaluates closed subterms itself,
      so it is not repeated if evaluation is all that the two forms differ
      in.  The ladder raises the error of its last rung. *)
-  fun after_normalisation (string_search, string_retry) theories deferred
+  fun after_normalisation (string_search, string_retry)
+                          theories deferred
                           target =
     let
       val evaluate =
-        Conv.THENC
-          (SmtStringProve.ground_eval_conv,
-           computeLib.CBV_CONV SmtFpProve.ground_eval_compset)
+        SmtFpGraph.ground_eval_with SmtStringProve.ground_eval_conv
       val (evaluation, normalisation) =
         profile "normalise" (fn () =>
           let
@@ -413,21 +482,133 @@ struct
             else []
           val forms =
             (target, Lib.I) :: (if changed then [(normalised, back)] else [])
-          (* Built by the first of the two that runs. *)
-          val methods = Susp.delay (fn () =>
-            Exn.Res (combination (theories @ deferred) normalised)
+          val arrays = List.exists (fn theory => theory = ArraysSets) theories
+          fun nonarray theory = theory <> ArraysSets
+          fun guarded build =
+            Exn.Res (build ())
             handle error as Feedback.HOL_ERR detail =>
               if SmtResource.is_limit detail then raise error
-              else Exn.Exn error)
-          fun congruence () = Exn.release (Susp.force methods)
-          fun by name select (_ : SmtResource.step_budget) =
-            SOME (back (profile name
-              (fn () => select (congruence ()) ()) ()))
-          val combined = by "combination" #rounds
-          fun split budget =
-            Option.map back
-              (profile "case-split"
-                 (fn () => #split (congruence ()) budget) ())
+              else Exn.Exn error
+          val original = Susp.delay (fn () =>
+            guarded (fn () =>
+              (combination (fn _ => true) (theories @ deferred) normalised,
+               Lib.I)))
+          (* An opaque application can depend on its entire function
+             argument. Supply those congruence laws before projection. *)
+          fun opaque t = not (Option.isSome (theory_of_application t))
+                         andalso takes_part theories t
+          fun function_operand t =
+            Term.is_comb t andalso
+            Lib.can Type.dom_rng (Term.type_of (Term.rand t)) andalso opaque t
+          fun has_function_operand t =
+            SmtResource.exists_dag function_operand t
+          val higher_order = arrays andalso has_function_operand normalised
+          fun reduce with_congruence target =
+            let
+              val congruences =
+                if with_congruence then
+                  SmtCongruence.functional_instances opaque
+                else (fn _ => [])
+            in
+              SOME (SmtArrayProve.reduce_with congruences target)
+              handle Conv.UNCHANGED => NONE
+            end
+          val reduction = Susp.delay (fn () =>
+            if arrays then reduce higher_order normalised else NONE)
+          val methods = Susp.delay (fn () =>
+            case Susp.force reduction of
+              NONE => Susp.force original
+            | SOME (target, undo) =>
+                guarded (fn () =>
+                  (combination nonarray
+                     (List.filter nonarray (#1 (theories_of target))) target,
+                   undo)))
+          fun combine saved (_ : SmtResource.step_budget) =
+            SOME (back (profile "combination" (fn () =>
+              let val (method, undo) = Exn.release (Susp.force saved)
+              in undo (#rounds method ()) end) ()))
+          val reduced_counterexample = ref false
+          fun unless_disproved prove budget =
+            if !reduced_counterexample then
+              raise ERR "array-reduction" "scalar observation counterexample"
+            else prove budget
+          fun disprove flag =
+            (flag := true;
+             raise ERR "array-reduction" "scalar observation counterexample")
+          val ordered = Susp.delay (fn () =>
+            Option.map (fn (target, undo) => (ordered_scalar target, undo))
+              (Susp.force reduction))
+          val counterexample_at_point = Susp.delay (fn () =>
+            case Susp.force ordered of
+              NONE => false
+            | SOME ({point, ...}, _) =>
+                (case point () of
+                   NONE => false
+                 | SOME instance =>
+                     (case SmtCongruence.equality_prove instance of
+                        SmtCongruence.EqualityCounterexample => true
+                      | _ => false)))
+          fun prove_reduced flag goal =
+            case SmtCongruence.equality_prove goal of
+              SmtCongruence.OtherTheories =>
+                if Susp.force counterexample_at_point then disprove flag
+                else SmtArrayProve.propositional_prove goal
+            | SmtCongruence.EqualityProof theorem => theorem
+            | SmtCongruence.EqualityCounterexample => disprove flag
+          fun order_rung name select budget =
+            SmtResource.budget_rung (fn () =>
+              case Susp.force ordered of
+                SOME ({proof = SOME plan, ...}, undo) =>
+                  back (undo (profile name (select plan) ()))
+              | _ => raise ERR name "no scalar order equalities")
+              budget
+          fun order_congruence preserves =
+            order_rung "order-congruence"
+              (fn {preserves_orders, congruence, ...} =>
+                if preserves_orders = preserves then congruence
+                else raise ERR "order-congruence" "different order premises")
+          fun reduced budget =
+            case Susp.force reduction of
+              NONE => raise ERR "array-reduction" "no array observations"
+            | SOME (target, undo) =>
+                SmtResource.budget_rung (fn () =>
+                  back (undo (profile "array-reduction"
+                    (prove_reduced reduced_counterexample) target)))
+                  budget
+          fun reduced_theory budget =
+            case Susp.force reduction of
+              NONE => raise ERR "array-reduction" "no array observations"
+            | SOME (target, undo) =>
+                SmtResource.budget_rung (fn () =>
+                  let
+                    val (closed, reopen) =
+                      SmtCongruence.close_equalities closed_type target
+                    val theories =
+                      List.filter nonarray (#1 (theories_of closed))
+                    val rungs = List.concat
+                      (List.map (theory_rungs true closed) theories)
+                    val theorem = SmtResource.budget_ladder
+                      (SmtResource.budget_rung (fn () =>
+                        skeleton theory_prove closed)) rungs
+                  in back (undo (reopen theorem)) end) budget
+          val stores = arrays andalso SmtArrayProve.has_update_comb normalised
+          fun theory_first () =
+            stores orelse
+            (case Susp.force ordered of
+               SOME ({proof = SOME {preserves_orders, ...}, ...}, _) =>
+                 not preserves_orders
+             | _ => false)
+          fun scalar_theory early budget =
+            if theory_first () = early then reduced_theory budget
+            else raise ERR "array-reduction" "scalar theory already placed"
+          fun combined budget =
+            if higher_order andalso not (Option.isSome (Susp.force reduction))
+            then raise ERR "combination" "unchanged by array reduction"
+            else combine methods budget
+          fun split saved budget =
+            Option.map back (profile "case-split" (fn () =>
+              let val (method, undo) = Exn.release (Susp.force saved)
+              in Option.map undo (#split method budget) end) ())
           val equations =
             if strings orelse List.exists (fn theory => theory = Sequences)
                                 theories then
@@ -439,15 +620,32 @@ struct
           val retry = if strings then
                         [profile "strings:lemmas:retry" string_retry]
                       else []
+          fun if_projected prove budget =
+            case Susp.force reduction of
+              SOME _ => prove budget
+            | NONE => raise ERR "combination" "unchanged by array reduction"
           val last =
-            split :: equations @ retry @
+            (if arrays then
+               [unless_disproved (scalar_theory false)]
+             else []) @
+            [unless_disproved (split methods)] @
+            (if higher_order then [if_projected (split original)] else []) @
+            equations @ retry @
             [fn budget => Option.map back
               (profile "metis" (first_order normalised) budget)]
+          val array_rungs =
+            if arrays then
+              [order_rung "order-rewrite" #rewrite] @
+              (if higher_order then [combine original] else []) @
+              [reduced, unless_disproved (order_congruence true),
+               unless_disproved (scalar_theory true),
+               unless_disproved (order_congruence false)]
+            else []
         in
-          case search @ deferred_rungs deferred forms of
-            [] => SmtResource.budget_ladder combined last
-          | first :: rest =>
-              SmtResource.budget_ladder first (rest @ combined :: last)
+          case search @ deferred_rungs deferred forms @ array_rungs of
+            [] => SmtResource.budget_ladder (unless_disproved combined) last
+          | first :: rest => SmtResource.budget_ladder first
+              (rest @ unless_disproved combined :: last)
         end
     in
       if not changed then final ()
@@ -484,7 +682,8 @@ struct
        | NONE =>
            ladder SmtArithProve.prove true first target
            handle Feedback.HOL_ERR _ =>
-             after_normalisation (search, retry) first deferred target)
+             after_normalisation (search, retry)
+               first deferred target)
       handle Feedback.HOL_ERR failure =>
         raise ERR "prove"
           ("no method proved the step; theories: " ^
