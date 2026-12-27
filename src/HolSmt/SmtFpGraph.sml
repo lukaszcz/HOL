@@ -1230,36 +1230,65 @@ struct
   val classifier_names = List.filter (fn name => atom_arity name = 1)
     atom_names
 
-  (* Expose the result tuple once. The simplifier can select a branch from
-     known fields without opening computations inside either branch. *)
+  (* Select a result branch on the operation's typed parameters and literal
+     fields. Only the shallow operation goes through simplification. *)
   fun simplify_producer_classification known atom =
     let
-      val (_, arguments, _) = classify_atom atom
+      val (classifier, arguments, _) = classify_atom atom
       val operation = case arguments of
           [operand] => operand
         | _ => raise Conv.UNCHANGED
       val _ = supported_producer operation orelse raise Conv.UNCHANGED
-      val inputs = List.filter (is_fp_type o Term.type_of)
-        (#2 (boolSyntax.strip_comb operation))
-      fun observation input name =
+      val (operator, operands) = boolSyntax.strip_comb operation
+      fun observations input =
         let
-          val head = Term.mk_thy_const
-            {Thy = "smtfloat", Name = name,
-             Ty = Type.--> (Term.type_of input, Type.bool)}
-        in known (Term.mk_comb (head, input)) end
-      val facts = List.concat (List.map (fn input =>
-        List.mapPartial (observation input) classifier_names) inputs)
-      val _ = not (List.null facts) orelse raise Conv.UNCHANGED
+          val ty = Term.type_of input
+          fun observe name =
+            let
+              val predicate = Term.mk_thy_const
+                {Thy = "smtfloat", Name = name, Ty = Type.--> (ty, Type.bool)}
+            in Option.map (fn fact => (predicate, fact))
+                 (known (Term.mk_comb (predicate, input))) end
+        in
+          if is_fp_type ty then List.mapPartial observe classifier_names
+          else []
+        end
+      val observations = List.map observations operands
+      val _ = not (List.all List.null observations) orelse raise Conv.UNCHANGED
+      fun parameter operand =
+        let
+          val ty = Term.type_of operand
+          fun literal word = Term.is_const word orelse
+            wordsSyntax.is_word_literal word
+          val concrete = is_fp_type ty andalso
+            (Term.is_const operand orelse
+             full_named "smtfloat" "smtfp_bits" 3 operand andalso
+             List.all literal (#2 (boolSyntax.strip_comb operand)))
+        in
+          if concrete then (operand, NONE)
+          else let val variable = Term.genvar ty
+               in (variable, SOME (variable |-> operand)) end
+        end
       fun classify () =
         let
+          val (parameters, bindings) =
+            ListPair.unzip (List.map parameter operands)
+          val schematic = Term.mk_comb (classifier,
+            Term.list_mk_comb (operator, parameters))
+          fun assume (parameter, observations) =
+            List.map (fn (predicate, fact) =>
+              (boolSyntax.mk_eq (Term.mk_comb (predicate, parameter),
+                 boolSyntax.rhs (Thm.concl fact)), fact)) observations
+          val facts = List.concat (ListPair.mapEq assume
+            (parameters, observations))
           val context = new_lowering ()
           val convert = convert_atom_in context
-          fun field_facts theorem =
+          fun field_facts (assumption, _) =
             let
               val equality = Thm.TRANS (Thm.SYM
-                (convert (boolSyntax.lhs (Thm.concl theorem)))) theorem
+                (convert (boolSyntax.lhs assumption))) (Thm.ASSUME assumption)
             in
-              if boolSyntax.Teq (boolSyntax.rhs (Thm.concl equality)) then
+              if boolSyntax.Teq (boolSyntax.rhs assumption) then
                 Drule.CONJUNCTS (Drule.EQT_ELIM equality)
               else [equality]
             end
@@ -1272,17 +1301,32 @@ struct
                 rebuild head (List.map expose arguments)
               end
             else Thm.REFL term
-          val converted = convert atom
+          val converted = convert schematic
           val conversion = Thm.TRANS converted
             (expose (boolSyntax.rhs (Thm.concl converted)))
-          val facts = List.concat (List.map field_facts facts)
           val rewrite = simpLib.SIMP_CONV boolSimps.bool_ss
-            (classification_rewrites @ facts)
+            (classification_rewrites @ List.concat (List.map field_facts facts))
           val evaluated = Conv.RIGHT_CONV_RULE rewrite conversion
           val residue = boolSyntax.rhs (Thm.concl evaluated)
           val _ = boolSyntax.Teq residue orelse boolSyntax.Feq residue
             orelse raise Conv.UNCHANGED
-        in evaluated end
+          val used = List.filter (fn (assumption, _) =>
+            HOLset.member (Thm.hypset evaluated, assumption)) facts
+          val compact = List.foldr (fn ((assumption, _), thm) =>
+            Thm.DISCH assumption thm) evaluated used
+          val substitution = List.mapPartial Lib.I bindings
+          val _ = SmtReplayTermBridge.prepare_schema_substitution
+            (SmtResource.term_nodes_up_to SmtResource.max_bv_replay_term_nodes
+              (Thm.concl compact)) compact substitution
+          (* Instantiate the compact implication all at once, then supply
+             the original checked facts to exactly the premises it used. *)
+          fun discharge ((_, fact), thm) =
+            let val (premise, _) = boolSyntax.dest_imp (Thm.concl thm) in
+              Thm.MP thm (SmtSkeletonProve.exact_conclusion premise fact)
+            end
+          val instantiated = List.foldl discharge
+            (Thm.INST substitution compact) used
+        in SmtReplayTermBridge.exact_left atom instantiated end
     in
       SmtResource.with_bitblast_step_time "fp-producer-classification"
         classify ()
