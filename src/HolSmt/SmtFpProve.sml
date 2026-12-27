@@ -874,6 +874,24 @@ struct
               target
             val left_variables = SmtReplayImport.free_variables_dag left
             val right_variables = SmtReplayImport.free_variables_dag right
+            val packings = if pure_word then [] else decompositions
+            val declared = List.foldl
+              (fn ({fp_var,bv_var,...} : bit_decomposition, variables) =>
+                 HOLset.addList (variables,[fp_var,bv_var]))
+              (HOLset.empty Term.compare) packings
+            fun independent fp variables opposite =
+              List.filter (fn variable => not fp orelse fp_value variable)
+                (HOLset.listItems (HOLset.difference
+                  (variables,HOLset.union (opposite,declared))))
+            val left_candidates = independent left_fp left_variables
+              right_variables
+            val right_candidates = independent right_fp right_variables
+              left_variables
+            (* The witness varies one input with the packed assignments
+               fixed. Leave fully packed rewrites to contextual replay. *)
+            val _ = null packings orelse not
+              (null left_candidates andalso null right_candidates) orelse
+              raise Conv.UNCHANGED
             val word_types = Susp.delay SmtWordGraph.new_type_admission
             fun literal alternate variable =
               let val ty = Term.type_of variable in
@@ -899,7 +917,7 @@ struct
             val evaluate = new_factor_evaluation ()
             fun packed_definition ({fp_var,bv_var,equation} :
                 bit_decomposition) =
-              case Thm.hyp (bit_decomposition_prove decompositions equation) of
+              case Thm.hyp (bit_decomposition_prove packings equation) of
                 [definition] =>
                   let
                     val pack = Term.subst
@@ -909,20 +927,15 @@ struct
                   in (definition,(bv_var,word)) end
               | _ => raise Conv.UNCHANGED
             val (premises,packed) = ListPair.unzip
-              (if pure_word then [] else
-                 List.map packed_definition decompositions)
+              (List.map packed_definition packings)
             val fixed = List.foldl (fn (premise, variables) =>
               HOLset.union (SmtReplayImport.free_variables_dag premise,
                             variables)) (HOLset.empty Term.compare) premises
             val free = HOLset.union
               (HOLset.union (left_variables,right_variables),fixed)
-            fun independent fp variables opposite =
-              List.filter (fn variable => not fp orelse fp_value variable)
-                (HOLset.listItems (HOLset.difference
-                  (variables,HOLset.union (opposite,fixed))))
-            val left_inputs = independent left_fp left_variables right_variables
-            val right_inputs =
-              independent right_fp right_variables left_variables
+            fun unconstrained variable = not (HOLset.member (fixed,variable))
+            val left_inputs = List.filter unconstrained left_candidates
+            val right_inputs = List.filter unconstrained right_candidates
             fun initial variable =
               case List.map #2 (List.filter
                      (fn (word,_) => Term.aconv word variable) packed) of
