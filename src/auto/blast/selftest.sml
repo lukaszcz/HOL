@@ -5618,6 +5618,45 @@ val _ =
                       ([], mk_imp (p, p))) ()
              end)
 
+(* Generate legal free variables with the spellings the next universal
+   introductions would choose without freshening. *)
+local
+  fun names () =
+    let
+      val name =
+        case blastRule.fromGoalTerm ``p:bool`` of
+            Skolem (name, _, _) => name
+          | _ => raise Fail "expected a free variable"
+      val prefix = String.size "*Free*"
+      val next = valOf (Int.fromString (String.extract (name, prefix, NONE)))
+    in fn n => mk_var ("%S" ^ Int.toString (next + n), bool) end
+in
+val _ =
+  test
+    ("a universal can be introduced beside a similarly named assumption",
+     fn () =>
+       let val p = names () 3
+       in
+         blast_solves (tableauLib.BLAST_DEPTH_TAC 0 [])
+           ([p], ``!x:bool. x ==> ^p``)
+       end)
+
+val _ =
+  test
+    ("a universal keeps the free variables of a cited implication",
+     fn () =>
+       let
+         val free = names ()
+         val equation = mk_eq (free 8, free 12)
+         val fact = DISCH equation (SYM (ASSUME equation))
+         val goal = ([], ``!x:bool. x ==> ^(concl fact)``)
+       in
+         Lib.with_flag (tableauLib.depth_limit, 1)
+           (blast_solves (tableauLib.CS_BLAST_TAC clasetLib.empty_cs [fact]))
+           goal
+       end)
+end
+
 val _ =
   test
     ("BLAST_TAC finishes an exhausted literal search at any depth limit",

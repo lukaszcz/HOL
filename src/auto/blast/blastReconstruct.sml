@@ -152,9 +152,6 @@ fun forall_type tm =
              SOME (bound, _) => type_of bound
            | NONE => failure "forall_type" "the goal is no universal")
 
-(* A Skolem's variable: no user writes a name that starts with [%]. *)
-fun eigen_name skolem = "%" ^ skolem
-
 fun skolem_name (blastTerm.Skolem (name, _, _)) = name
   | skolem_name _ = failure "skolem_name" "a binder is not a Skolem"
 
@@ -178,6 +175,16 @@ fun perform ctxt goal
     val conclusion_spelling = blastRule.crossed_conv conclusion
     val spellings = map blastRule.crossed_conv assumptions
     val eigens = ref (Redblackmap.mkDict String.compare)
+    val cited = Context.Data.get clasetLib.assumed_hypotheses ctxt
+    (* Search names are private, but any spelling of a HOL variable is
+       legal in a goal or a cited hypothesis. Choose replay names once,
+       at the binder, and translate rule instances through that choice. *)
+    val used_names = Portable.HOLSusp.delay (fn () =>
+      let
+        fun add (v, names) = HOLset.add (names, #1 (dest_var v))
+        val fixed = Redblackmap.foldl (fn (_, v, names) => add (v, names))
+          (HOLset.empty String.compare) goal_frees
+      in ref (HOLset.foldl add fixed (Term.FVL cited Term.empty_varset)) end)
     val unassigned = blastRule.newUnassigned ()
     fun translation name =
       case Redblackmap.peek (goal_frees, name) of
@@ -188,9 +195,17 @@ fun perform ctxt goal
                | NONE =>
                    failure "translation" "a Skolem has no HOL variable yet")
     fun register (skolem, ty) =
-      eigens :=
-        Redblackmap.insert
-          (!eigens, skolem, mk_var (eigen_name skolem, ty))
+      let
+        val used = Portable.HOLSusp.force used_names
+        fun taken name = HOLset.member (!used, name)
+        val v =
+          Term.gen_variant taken "register" [] (mk_var ("%" ^ skolem, ty))
+        val name = #1 (dest_var v)
+      in
+        used := HOLset.add (!used, name);
+        eigens := Redblackmap.insert (!eigens, skolem, v);
+        name
+      end
 
     val remaining = ref script
     fun next () =
@@ -237,10 +252,9 @@ fun perform ctxt goal
                   | _ =>
                       failure "apply_rule"
                         "an introduction of a universal binds no Skolem"
+              val name = register (skolem, forall_type w)
             in
-              register (skolem, forall_type w);
-              close current
-                (clasetReplay.GEN_NAMED_TAC (eigen_name skolem) current ctxt)
+              close current (clasetReplay.GEN_NAMED_TAC name current ctxt)
             end
         | blastRule.Stored {is_elim, theorem} =>
             let
@@ -266,10 +280,9 @@ fun perform ctxt goal
                     clasetReplay.exact_prefix_bounds descriptor premise
                   val skolem_names = map skolem_name skolems
                 in
-                  ListPair.appEq
+                  ListPair.mapEq
                     (fn (skolem, bound) => register (skolem, type_of bound))
-                    (skolem_names, bounds);
-                  map eigen_name skolem_names
+                    (skolem_names, bounds)
                 end
               val eigenvariables =
                 ListPair.mapEq names
@@ -326,7 +339,6 @@ fun perform ctxt goal
        ([clasetReplay.RULE_TAC]); the proof holds where the goal or the
        invocation's theorems assume it.  A cited hypothesis, like a goal
        assumption, may need its original spelling back. *)
-    val cited = Context.Data.get clasetLib.assumed_hypotheses ctxt
     val assumed = assumptions @ cited
     fun accepted th = List.all (fn h => tmem h assumed) (hyp th)
     val theorem =
