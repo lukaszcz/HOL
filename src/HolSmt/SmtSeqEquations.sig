@@ -12,6 +12,10 @@ sig
      is turned into one between the lists of code points. *)
   val normal_conv : Conv.conv
 
+  (* Cancel the common ends of a concatenation equation. A residual
+     equality between string representations is returned as string equality. *)
+  val cancel_fact : Thm.thm -> Thm.thm list
+
   (* Two provers of a Boolean combination of such equations, lengths and
      arithmetic, by refuting its negation.  HOL_ERR if no concatenation
      occurs in an equation or no proof is found. *)

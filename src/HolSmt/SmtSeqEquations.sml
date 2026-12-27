@@ -2187,6 +2187,19 @@ struct
           else Option.getOpt (args_of seq_eq_tm 2 t, [])
       in List.exists is_concatenation sides end) goal
 
+  fun cancel_fact theorem =
+    let val equation = Thm.concl theorem in
+      if not (has_concatenation_equation equation) then []
+      else
+        let
+          val simplified = Thm.EQ_MP (normal_conv equation) theorem
+          fun string_equality fact =
+            Conv.CONV_RULE (rewr smtstr_rep_11) fact
+            handle Feedback.HOL_ERR _ => fact
+        in List.map string_equality (conjunctive_facts simplified) end
+    end
+    handle Feedback.HOL_ERR _ => []
+
   fun require_concatenation name goal =
     if has_concatenation_equation goal then ()
     else raise ERR name "no equation between concatenations"

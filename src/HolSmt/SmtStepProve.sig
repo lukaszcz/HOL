@@ -19,6 +19,10 @@ sig
      [SmtResource.scoped_rung] with [Budgeted]. *)
   val prove : Thm.thm list -> Term.term -> Thm.thm
 
+  (* Prove a closed obligation, trying an additional checked method after
+     the original methods' first pass and before their unbudgeted retries. *)
+  val prove_with_fallback : (unit -> Thm.thm) -> Term.term -> Thm.thm
+
   (* some subterm has type num, int or real, the numbers inside word
      literals not counted; each shared subterm is visited once *)
   val mentions_arithmetic : Term.term -> bool

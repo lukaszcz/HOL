@@ -386,7 +386,8 @@ struct
      evaluation reads a canonical form and evaluates closed subterms itself,
      so it is not repeated if evaluation is all that the two forms differ
      in.  The ladder raises the error of its last rung. *)
-  fun after_normalisation (string_search, string_retry) theories deferred
+  fun after_normalisation fallback (string_search, string_retry)
+                          theories deferred
                           target =
     let
       val evaluate =
@@ -453,7 +454,7 @@ struct
           val last =
             split :: equations @ retry @
             [fn budget => Option.map back
-              (profile "metis" (first_order normalised) budget)]
+              (profile "metis" (first_order normalised) budget)] @ fallback
         in
           case search @ deferred_rungs deferred forms of
             [] => SmtResource.budget_ladder combined last
@@ -479,7 +480,7 @@ struct
   (* General arithmetic reads a string atom as an arbitrary truth value.  A
      step with such atoms is a lemma about strings, so arithmetic is tried on
      it only after the string methods, the search among them. *)
-  fun prove_closed target =
+  fun prove_closed fallback target =
     let
       val (theories, string_atoms) = theories_of target
       val string_steps = Susp.delay SmtStringProve.step_searches
@@ -495,7 +496,8 @@ struct
        | NONE =>
            ladder SmtArithProve.prove true first target
            handle Feedback.HOL_ERR _ =>
-             after_normalisation (search, retry) first deferred target)
+             after_normalisation fallback (search, retry)
+               first deferred target)
       handle Feedback.HOL_ERR failure =>
         raise ERR "prove"
           ("no method proved the step; theories: " ^
@@ -504,7 +506,10 @@ struct
     end
 
   fun prove premises target =
-    Drule.LIST_MP premises (prove_closed
+    Drule.LIST_MP premises (prove_closed []
       (boolSyntax.list_mk_imp (List.map Thm.concl premises, target)))
+
+  fun prove_with_fallback fallback target =
+    prove_closed [fn _ => SOME (fallback ())] target
 
 end

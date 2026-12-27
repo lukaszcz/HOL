@@ -692,8 +692,11 @@ local
         end
     in
       List.foldl (fn (theorem, index) => add theorem index) index
-        (List.mapPartial equality
-          (SmtSeqEquations.conjunctive_facts (Thm.ASSUME assertion)))
+        (List.concat (List.map (fn theorem =>
+          theorem :: List.filter (boolSyntax.is_eq o Thm.concl)
+            (SmtSeqEquations.cancel_fact theorem))
+          (List.mapPartial equality
+            (SmtSeqEquations.conjunctive_facts (Thm.ASSUME assertion)))))
     end
 
   type state = {
@@ -9912,13 +9915,58 @@ local
       ((state, profile name (SmtStepProve.prove premises) target)
        handle Feedback.HOL_ERR _ => raise failure)
 
+  (* Some certificates use a goal fact without printing a proof premise
+     for it. Substitution and the context proof both retain their hypotheses. *)
+  fun prove_from_assertions (state : state) target =
+    let
+      val assertions = HOLset.union (#asserted_hyps state,
+                                    #allowed_asserted_hyps state)
+      val premises = Susp.delay (fn () => List.concat (List.map
+        (SmtSeqEquations.conjunctive_facts o Thm.ASSUME)
+        (HOLset.listItems assertions)))
+      fun contextual () = profile "step(assertions)"
+        (SmtStepProve.prove (Susp.force premises)) target
+      val (definitions, normalized) =
+        checked_definition_normalization (#var_set state)
+          (definitions_of state (replay_free_variables target)) target
+        handle Feedback.HOL_ERR _ => (Thm.REFL target, target)
+      val indices = [Susp.force (#asserted_equations state),
+                     Susp.force (#allowed_equations state)]
+      val substitution = Thm.TRANS definitions
+        (indexed_assertion_conv Forward indices normalized)
+      val residue = boolSyntax.rhs (Thm.concl substitution)
+    in
+      if Term.aconv target residue then contextual ()
+      else
+        let
+          fun with_premises () = Thm.EQ_MP substitution (contextual ())
+          val theorem = profile "step(assertion-substitution)"
+            (SmtStepProve.prove_with_fallback with_premises) residue
+        in Thm.EQ_MP (Thm.SYM substitution) theorem end
+    end
+
   fun z3_rewrite_step (state, target) =
-    with_step_prover "rewrite(step)" [] target state
-      (fn () => z3_rewrite_entry (state, target))
+    z3_rewrite_entry (state, target)
+    handle failure as Feedback.HOL_ERR _ =>
+      ((state, profile "rewrite(step)"
+        (SmtStepProve.prove_with_fallback
+          (fn () => prove_from_assertions state target)) target)
+       handle Feedback.HOL_ERR _ => raise failure)
 
   fun z3_th_lemma_step handler (state, premises, target) =
     with_step_prover "th_lemma(step)" premises target state
       (fn () => handler (state, premises, target))
+
+  fun z3_array_th_lemma_step (args as (state, premises, _)) =
+    z3_th_lemma_array args
+    handle failure as Feedback.HOL_ERR _ =>
+      (let
+         val target = th_lemma_target args
+         val theorem = profile "th_lemma(step)"
+           (SmtStepProve.prove_with_fallback
+             (fn () => prove_from_assertions state target)) target
+       in (state, Drule.LIST_MP premises theorem) end
+       handle Feedback.HOL_ERR _ => raise failure)
 
   fun z3_datatype_th_lemma_step (args as (state, premises, target)) =
     SmtDatatypeProve.with_metis_retry
@@ -10174,7 +10222,7 @@ local
     | thm_of_proofterm (state_proof, TH_LEMMA_ARRAY (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          (z3_th_lemma_step z3_th_lemma_array) (pts, concl) continuation []
+          (z3_array_th_lemma_step) (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_BASIC (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
