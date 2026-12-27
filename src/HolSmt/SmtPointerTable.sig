@@ -55,6 +55,12 @@ sig
   type ('key, 'a) place
   datatype ('key, 'a) probe = Bound of 'a | Unbound of ('key, 'a) place
   val probe : ('key, 'a) keyed_table -> 'key -> ('key, 'a) probe
+  (* [same] must agree with the hint, as for [memo_with]. *)
+  val probe_with : ('key * 'key -> bool) -> ('key, 'a) keyed_table ->
+                   'key -> ('key, 'a) probe
+  (* [probe] with the number of pointer comparisons used. *)
+  val probe_counted : ('key, 'a) keyed_table -> 'key ->
+                      ('key, 'a) probe * int
   val settle : ('key, 'a) keyed_table -> ('key, 'a) place -> 'key -> 'a -> unit
 
   (* A memo whose crowded code buckets may use deeper advice for the

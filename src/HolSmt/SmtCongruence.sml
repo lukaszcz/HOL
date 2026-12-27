@@ -4,9 +4,10 @@ structure SmtCongruence :> SmtCongruence =
 struct
 
   fun propositional_result t =
-    SOME (SmtSkeletonProve.propositional_prove t)
-    handle HolSatLib.SAT_cex _ => NONE
-         | HolSatLib.SAT_satisfiable _ => NONE
+    case SmtSkeletonProve.propositional_prove_outcome_in
+           (SmtSkeletonProve.new_sat_context ()) t of
+      Library.Sat_proved theorem => SOME theorem
+    | Library.Sat_counterexample _ => NONE
 
   fun propositional_prove t =
     case propositional_result t of

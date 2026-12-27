@@ -866,3 +866,22 @@ Proof
        `b` |-> `bx + cy + t + 3`] (SPEC_ALL smtfp_round_alike)) >>
   asm_rewrite_tac [] >> disch_then (fn th => rewrite_tac [th])
 QED
+
+Theorem smtfp_mul_nan_left:
+  smtfp_mul mode (smtfp_nan : ('t,'w) smtfp) x = smtfp_nan
+Proof
+  simp [smtfp_mul_def] >>
+  irule smtfp_op_nan >>
+  Cases_on `mode` >>
+  simp [smtfp_nan_def, smtfp_canonical_def, canon_def, smt_float_mul_def,
+        to_binary_rounding_def, binary_ieeeTheory.float_mul_def,
+        binary_ieeeTheory.float_is_nan_def,
+        binary_ieeeTheory.some_nan_properties]
+QED
+
+Theorem smtfp_mul_nan_right:
+  smtfp_mul mode x (smtfp_nan : ('t,'w) smtfp) = smtfp_nan
+Proof
+  once_rewrite_tac [smtfp_mul_comm] >>
+  MATCH_ACCEPT_TAC smtfp_mul_nan_left
+QED

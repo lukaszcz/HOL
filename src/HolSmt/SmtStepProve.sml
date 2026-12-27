@@ -300,7 +300,7 @@ struct
     SmtResource.budget_ladder
       (profile "propositional"
          (SmtResource.budget_rung (fn () =>
-           SmtCongruence.propositional_prove t)))
+           SmtSkeletonProve.propositional_prove t)))
       (profile "skeleton" (SmtResource.budget_rung (fn () => skeleton leaf t))
        :: List.concat (List.map (theory_rungs evaluate t) theories))
 

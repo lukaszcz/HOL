@@ -170,26 +170,6 @@ struct
   val supported_z3_versions =
     ["4.11.2", "4.12.4", "4.13.0", "4.14.1", "4.15.3"]
 
-  (* Private fpa2bv symbols are part of the measured proof dialect, not a
-     globally valid parser convention.  All current anchors use [k!<digits>]
-     and packed words end in zero; a new anchor must explicitly register its
-     contract here before replay may infer bit allocations from names. *)
-  type fp_skolem_naming = {prefix : string, packed_suffix : char}
-
-  val fp_skolem_naming_registry : (string * fp_skolem_naming) list =
-    [("4.11.2", {prefix = "k!", packed_suffix = #"0"}),
-     ("4.12.4", {prefix = "k!", packed_suffix = #"0"}),
-     ("4.13.0", {prefix = "k!", packed_suffix = #"0"}),
-     ("4.14.1", {prefix = "k!", packed_suffix = #"0"}),
-     ("4.15.3", {prefix = "k!", packed_suffix = #"0"})]
-
-  fun fp_skolem_naming version : fp_skolem_naming =
-    case List.find (fn (anchor, _) => anchor = version)
-        fp_skolem_naming_registry of
-      SOME (_, naming) => naming
-    | NONE => raise Feedback.mk_HOL_ERR "Z3_Proof" "fp_skolem_naming"
-        ("no fpa2bv skolem naming contract for Z3 anchor " ^ version)
-
   fun mk_rule_with_version version_support
       (name, aliases, premise_shape, replay_handler) : proof_rule = {
     name = name,
@@ -370,21 +350,9 @@ struct
 
   type proof_steps = (int, proofterm) Redblackmap.dict
 
-  (* A bit-decomposition is only a syntactic hint at this stage.  In
-     particular, [equation] is not an assumption and [bv_var] has not yet
-     been given a HOL definition.  Floating-point replay uses the association
-     to recognize the rewrite at which it is safe to construct and prove such
-     a definition. *)
-  type bit_decomposition = {
-    fp_var : Term.term,
-    bv_var : Term.term,
-    equation : Term.term
-  }
-
   type proof = {
     steps : proof_steps,
     vars : Term.term HOLset.set,
-    bit_decompositions : bit_decomposition list,
     z3_version : string,
     introductions : Term.term list Susp.susp
   }
@@ -393,10 +361,9 @@ struct
     | collect_introductions (node, found) =
         List.foldl collect_introductions found (proofterm_premises node)
 
-  fun mk_proof (steps, vars, bit_decompositions, z3_version) : proof = {
+  fun mk_proof (steps, vars, z3_version) : proof = {
     steps = steps,
     vars = vars,
-    bit_decompositions = bit_decompositions,
     z3_version = z3_version,
     introductions = Susp.delay (fn () =>
       Redblackmap.foldl (fn (_, node, found) =>
@@ -404,23 +371,21 @@ struct
   }
 
   fun empty_proof z3_version = mk_proof
-    (Redblackmap.mkDict Int.compare, Term.empty_tmset, [], z3_version)
+    (Redblackmap.mkDict Int.compare, Term.empty_tmset, z3_version)
 
   fun proof_steps (proof : proof) = #steps proof
   fun proof_vars (proof : proof) = #vars proof
-  fun proof_bit_decompositions (proof : proof) = #bit_decompositions proof
   fun proof_version (proof : proof) = #z3_version proof
   fun proof_introductions (proof : proof) =
     List.rev (Susp.force (#introductions proof))
 
   (* Replacing the step map can add or remove any source inference. *)
   fun update_proof_steps (proof : proof) steps =
-    mk_proof (steps, #vars proof, [], #z3_version proof)
+    mk_proof (steps, #vars proof, #z3_version proof)
 
   fun put_steps (proof : proof) steps introductions : proof = {
     steps = steps,
     vars = #vars proof,
-    bit_decompositions = #bit_decompositions proof,
     z3_version = #z3_version proof,
     introductions = introductions
   }
@@ -452,15 +417,6 @@ struct
   fun update_proof_vars (proof : proof) vars = {
     steps = #steps proof,
     vars = vars,
-    bit_decompositions = #bit_decompositions proof,
-    z3_version = #z3_version proof,
-    introductions = #introductions proof
-  }
-
-  fun update_proof_bit_decompositions (proof : proof) bit_decompositions = {
-    steps = #steps proof,
-    vars = #vars proof,
-    bit_decompositions = bit_decompositions,
     z3_version = #z3_version proof,
     introductions = #introductions proof
   }

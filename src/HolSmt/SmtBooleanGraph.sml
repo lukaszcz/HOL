@@ -186,7 +186,7 @@ struct
       val (definition_term, cnf) = boolSyntax.dest_eq (Thm.concl equivalence)
       val law = profile "sat" (fn () =>
         if List.null definitions then
-          let val theorem = HolSatLib.SAT_PROVE_ONLY root
+          let val theorem = Library.contain_sat HolSatLib.SAT_PROVE_ONLY root
               val _ = if null (Thm.hyp theorem) then () else
                 raise ERR "prove_cnf_using" "SAT proof retained assumptions"
               val _ = Library.check_oracle_tags
