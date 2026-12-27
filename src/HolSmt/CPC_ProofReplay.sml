@@ -12578,24 +12578,19 @@ local
   fun replay_arith_rel prems args =
     let
       val target = expect_one_arg "arith_poly_norm_rel" args
-      fun has_real_of_int tm =
-        intrealSyntax.is_real_of_int tm orelse
-        ((let val (f, x) = Term.dest_comb tm in
-            has_real_of_int f orelse has_real_of_int x
-          end) handle _ =>
-          ((let val (_, body) = Term.dest_abs tm in has_real_of_int body end)
-           handle _ => false))
-      val needs_real_normalization = has_real_of_int target orelse
-        List.exists (has_real_of_int o Thm.concl) prems
-      (* E1(a): one coverage terminal for the complete linear Int/Real
-         fragment of arith_poly_norm_rel.  Mixed formulas first use the
-         canonical cast-abstraction procedure; formulas without casts use
-         the general arithmetic prover directly.  This is semantic fragment
-         dispatch, not an optional cache, so it remains enabled in D-mode. *)
+      fun matches predicate =
+        predicate target orelse List.exists (predicate o Thm.concl) prems
+      (* Use the shared linear decision before the cases ladder on a
+         quantified goal. Cast normalization handles the other mixed
+         integer and real formulas. *)
       fun general () =
-        if needs_real_normalization then
-          profile "CPC(arith_rel:fragment/cast)"
-            (prove_cast_arithmetic prems) target
+        if matches Library.has_quantifier then
+          profile "CPC(arith_rel:fragment/quantified)"
+            (prove_from_prems SmtArithProve.prove_quantified_linear prems)
+            target
+        else if matches (SmtResource.contains intrealSyntax.is_real_of_int)
+        then profile "CPC(arith_rel:fragment/cast)"
+          (prove_cast_arithmetic prems) target
         else
           profile "CPC(arith_rel:fragment/plain)"
             (arith_prove_from_prems prems) target

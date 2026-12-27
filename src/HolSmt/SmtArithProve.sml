@@ -1890,10 +1890,101 @@ struct
       exact_conclusion t (Thm.GENL variables theorem)
     end
 
+  fun is_quantifier t =
+    boolSyntax.is_forall t orelse boolSyntax.is_exists t
+
+  (* A linear application exposes only its actual operands. Opaque numeric
+     values and propositions can stand for variables of their own type. *)
+  fun linear_shell t =
+    if is_connective t orelse (boolSyntax.is_eq t andalso is_atom t) then
+      SOME (boolSyntax.strip_comb t)
+    else
+      case reading t of
+        Decides => SOME (boolSyntax.strip_comb t)
+      | Partly => reject_quantifiers t
+      | Unread => NONE
+
+  fun linear_leaf t =
+    Term.is_var t orelse Library.is_numeric_literal t
+
+  (* Abstract outside binders only. The projected theorem has no binders,
+     so native instantiation never substitutes under a binding occurrence.
+     Treat choices and numeric conditionals as opaque values: arithmetic
+     can use the same value throughout without reasoning about its guard. *)
+  fun abstract_linear_quantifiers t =
+    let
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val order = SmtSkeletonProve.new_semantic_order ()
+      val atoms = ref (Redblackmap.mkDict order)
+      val substitutions = ref []
+      fun abstract atom =
+        case Redblackmap.peek (!atoms, atom) of
+          SOME variable => variable
+        | NONE =>
+            let val variable = Term.genvar (Term.type_of atom) in
+              atoms := Redblackmap.insert (!atoms, atom, variable);
+              substitutions :=
+                {redex = variable, residue = atom} :: !substitutions;
+              variable
+            end
+      fun project term = SmtPointerTable.memo seen term (fn () =>
+        if linear_leaf term then term
+        else if is_quantifier term orelse
+                (boolSyntax.is_cond term andalso Term.type_of term <> Type.bool)
+        then abstract term
+        else
+          case linear_shell term of
+            NONE => abstract term
+          | SOME (operator, operands) =>
+              let val projected = List.map project operands in
+                if ListPair.allEq Portable.pointer_eq (operands, projected)
+                then term else Term.list_mk_comb (operator, projected)
+              end)
+      val projected = project t
+      val () = SmtResource.admit_binder_opening projected
+      val theorem = linear_decision projected
+      val () = if List.null (Thm.hyp theorem) then () else
+        raise ERR "prove_quantified_linear" "open arithmetic projection"
+    in exact_conclusion t (Thm.INST (!substitutions) theorem) end
+
+  (* Omega can eliminate genuine integer and natural quantifiers. Admit
+     just the linear fragment it understands, keeping the binders intact.
+     No opaque term can cross this path or be abstracted under a binder. *)
+  fun eliminate_linear_quantifiers t =
+    let
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val quantified = ref false
+      fun discrete ty =
+        ty = intSyntax.int_ty orelse ty = numSyntax.num
+      fun admit under term = if SmtPointerTable.mark seen term then
+        let val ty = Term.type_of term in
+          if not (ty = Type.bool orelse discrete ty) then
+            reject_quantifiers term
+          else if is_quantifier term then
+            let
+              val (variable, body) =
+                SmtResource.term_binder_under under (Term.rand term)
+            in
+              if not (discrete (Term.type_of variable)) then
+                reject_quantifiers term
+              else (quantified := true; admit true body)
+            end
+          else if linear_leaf term then ()
+          else
+            case linear_shell term of
+              SOME (_, operands) => List.app (admit under) operands
+            | NONE => reject_quantifiers term
+        end
+        else ()
+      val () = admit false t
+      val () = if !quantified then () else reject_quantifiers t
+      val () = SmtResource.admit_binder_opening t
+    in exact_conclusion t (intLib.ARITH_PROVE t) end
+
   (* An arithmetic rewrite can move terms across order predicates in a
      formula with quantified propositions. Normalize those predicates and
      use the propositional skeleton with the quantified atoms as given. *)
-  fun linear_with_quantified_atoms body =
+  fun normalize_quantified_atoms body =
     let
       fun changed t =
         let val equation = SmtReplayCanon.z3_difference_rewrite_canon_conv t
@@ -1902,7 +1993,7 @@ struct
           then NONE else SOME equation
         end
       fun whole t =
-        if boolSyntax.is_forall t orelse boolSyntax.is_exists t then SOME NONE
+        if is_quantifier t then SOME NONE
         else if is_connective t then NONE
         else if (SmtReplayCanon.is_order t orelse
                  SmtReplayCanon.is_dual_order t) andalso
@@ -1916,11 +2007,26 @@ struct
         | SOME equation => Thm.EQ_MP (Thm.SYM equation)
             (SmtSkeletonProve.propositional_prove
               (boolSyntax.rhs (Thm.concl equation)))
+    in prove body end
+
+  fun linear_with_quantified_atoms body =
+    let
+      fun prove target =
+        normalize_quantified_atoms target
+        handle Feedback.HOL_ERR _ =>
+          (profile "arith(linear-quantified-atoms)"
+             abstract_linear_quantifiers target
+           handle Feedback.HOL_ERR _ =>
+             profile "arith(linear-quantifier-elimination)"
+               eliminate_linear_quantifiers target)
     in
       SmtResource.with_cpu_time SmtResource.max_split_query_time
-        (fn _ => raise ERR "prove" "quantified linear normalization timed out")
+        (fn _ => raise ERR "prove" "quantified linear decision timed out")
         prove body
     end
+
+  val prove_quantified_linear =
+    with_prepared linear_with_quantified_atoms reject_quantifiers
 
   val prove = with_prepared linear_with_quantified_atoms (fn t =>
     let
