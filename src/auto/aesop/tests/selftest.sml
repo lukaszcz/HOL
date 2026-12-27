@@ -6468,6 +6468,41 @@ val _ =
 
 val _ =
   check
+    ("a copied premise can carry the only proof of another witness",
+     fn () =>
+       let
+         val _ = new_constant ("combine_cases", ``:num -> num -> num``)
+         val some = new_definition ("case_pair_def",
+           ``case_pair = ?i j. case_P i /\ case_Q j``)
+         val deny = new_definition ("reject_case_def",
+           ``reject_case (i:num) = ~case_P i``)
+         val i = ``i:num`` and j = ``j:num``
+         val p = ``case_P i`` and q = ``case_Q j``
+         val both = Thm.CONJ (Thm.ASSUME p) (Thm.ASSUME q)
+         val pair = Thm.EQ_MP (Thm.SYM some) (Thm.EXISTS
+           (boolSyntax.rhs (Thm.concl some), i)
+           (Thm.EXISTS (``?j. case_P i /\ case_Q j``, j) both))
+         val test = ``~reject_case (combine_cases i j) ==>
+                       case_P (combine_cases i j)``
+         val choose = Thm.GEN i (Thm.GEN j
+           (Thm.DISCH test (Thm.DISCH p (Thm.DISCH q pair))))
+         val expose = Tactical.prove
+           (``!i. (case_P i ==> F) ==> reject_case i``,
+            Rewrite.REWRITE_TAC [deny])
+         val specific = Thm.SPEC ``combine_cases 0 j`` expose
+         fun add (rule, cs) = clasetLib.add_rule
+           {kind = clasetRules.Intro, safe = false, prio = SOME 50} rule cs
+         val cs = List.foldl add clasetLib.empty_cs
+           [("choose", choose), ("specific", specific), ("open", expose)]
+       in
+         valid_closes
+           (aesopLib.CS_AESOP_TAC {max_rapps = 200, max_depth = 30} cs
+              simpLib.empty_ss)
+           ([``case_P 0``, ``case_Q 1``], ``case_pair``)
+       end)
+
+val _ =
+  check
     ("AESOP opens an assumption by matching under a binder",
      fn () =>
        let

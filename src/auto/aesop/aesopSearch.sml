@@ -1326,10 +1326,17 @@ fun winning_forest tree =
                                      " has no compatible copy-support paths")
                         val prepared =
                           (selection, rapp_selection, stores, required')
+                        (* A path can go through a copy of another member.
+                           Follow it before picking that member's own proof:
+                           picking the original first would skip the copy
+                           and everything only it can prove. *)
+                        fun needed id =
+                          Option.isSome (Redblackmap.peek (required', id))
+                        val (paths, others) = List.partition needed members
+                        fun visit (id, current) = select id current
                       in
-                        List.foldl
-                          (fn (id, current) => select id current)
-                          prepared members
+                        List.foldl visit (List.foldl visit prepared paths)
+                          others
                       end
                     val forest as (selected, applications, leaves, needs) =
                       List.foldl select_cluster
