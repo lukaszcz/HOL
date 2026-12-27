@@ -3,7 +3,8 @@
 (* Various theorems for HolSmtLib *)
 Theory HolSmt
 Ancestors[qualified]
-  bool realax real intreal integer combin words integer_word rich_list
+  bool realax real intreal real_of_rat
+  integer combin words integer_word rich_list
   blast divides option sum pair list string bitstring
 
   val op >> = Tactical.>>
@@ -3263,9 +3264,29 @@ QED
   (* exclusive or *)
   val xor_def = bossLib.Define `xor x y = ~(x <=> y)`
 
+(* The Boolean view of the conditionals used to encode one-bit results. *)
+Theorem word1_conditional_bits:
+  !p (w:1 word).
+    (((if p then 1w else 0w) = w) <=> (p <=> word_bit 0 w)) /\
+    ((w = (if p then 1w else 0w)) <=> (p <=> word_bit 0 w)) /\
+    (((if p then 0w else 1w) = w) <=> (~p <=> word_bit 0 w)) /\
+    ((w = (if p then 0w else 1w)) <=> (~p <=> word_bit 0 w)) /\
+    (word_bit 0 (if p then 1w else 0w :1 word) <=> p) /\
+    (word_bit 0 (if p then 0w else 1w :1 word) <=> ~p)
+Proof
+  rpt gen_tac >> Cases_on `p` >> simp [] >> blastLib.BBLAST_TAC
+QED
+
   (* array_ext[T] yields an index i such that select A i <> select B i
      (provided A and B are different arrays of type T) *)
   val array_ext_def = bossLib.Define `array_ext A B = @i. A i <> B i`
+
+Theorem sing_choice:
+  !s:'a set. SING s <=> (s = {CHOICE s})
+Proof
+  PURE_REWRITE_TAC [pred_setTheory.SING_DEF] >>
+  metis_tac [pred_setTheory.CHOICE_SING]
+QED
 
   (* translation of HOL constants *)
 
@@ -3301,7 +3322,7 @@ QED
   val _ = s ("SKOLEM_FORALL", P ``?a. ~(!x. P x) <=> ~(P a)``)
   val _ = s ("SKOLEM_EXISTS", P ``?a. (?x. P x) <=> P a``)
 
-  val _ = s ("NUM_FORALL_TO_INT",
+  val num_forall_to_int = s ("NUM_FORALL_TO_INT",
     M [integerTheory.INT_POS, integerTheory.NUM_OF_INT,
        integerTheory.INT_OF_NUM]
       ``!P. (!n :num. P n) <=> (!i :int. 0 <= i ==> P (Num i))``)
@@ -3310,9 +3331,38 @@ QED
        integerTheory.INT_OF_NUM]
       ``!P. (?n :num. P n) <=> (?i :int. 0 <= i /\ P (Num i))``)
 
-  val _ = s ("NUM_TO_INT_GUARDED",
+  val num_to_int_guarded = s ("NUM_TO_INT_GUARDED",
     M [integerTheory.INT_OF_NUM]
       ``!i :int. 0 <= i ==> (integer$int_of_num (Num i) = i)``)
+
+(* Use the guarded integer carrier of the ordinary num transfer when
+   a set still accepts natural values as data. *)
+Theorem sing_choice_num:
+  !s:num set. SING s <=> !i:int.
+    0 <= i ==> (s (Num i) <=> (i = &(CHOICE s)))
+Proof
+  GEN_TAC >>
+  PURE_REWRITE_TAC [sing_choice, pred_setTheory.EXTENSION,
+                    pred_setTheory.IN_SING, pred_setTheory.SPECIFICATION] >>
+  CONV_TAC (LAND_CONV (Conv.HO_REWR_CONV num_forall_to_int)) >>
+  PURE_REWRITE_TAC [GSYM integerTheory.INT_INJ] >>
+  SIMP_TAC bool_ss [num_to_int_guarded]
+QED
+
+Theorem sing_choice_pointwise:
+  !s:'a set. SING s <=> !x. s x <=> (x = CHOICE s)
+Proof
+  PURE_REWRITE_TAC [sing_choice, pred_setTheory.EXTENSION,
+                    pred_setTheory.IN_SING, pred_setTheory.SPECIFICATION] >>
+  simp []
+QED
+
+Theorem sing_choice_num_range:
+  !s:num set. SING s <=> ((0:int) <= &(CHOICE s) /\
+    (!i:int. 0 <= i ==> (s (Num i) <=> (i = &(CHOICE s)))))
+Proof
+  simp [integerTheory.INT_POS, sing_choice_num]
+QED
 
   (* Bags are functions into num.  Relativizing that codomain by the same
      proved R1 pass used for a bare num gives the Int-array representation
@@ -3385,6 +3435,43 @@ Proof
       R ``!r f:real.
           (r - 1r < f /\ f <= r) ==>
           (0r <= r - f /\ r - f < 1r)``]
+QED
+
+Theorem real_of_int_eq_floor:
+  !i r. (real_of_int i = r) <=>
+        (i = intreal$INT_FLOOR r) /\ intreal$is_int r
+Proof
+  PURE_REWRITE_TAC [intrealTheory.is_int_def] >>
+  metis_tac [real_of_ratTheory.INT_FLOOR_REAL_OF_INT]
+QED
+
+Theorem real_of_int_ge_ceiling:
+  !i r. real_of_int i >= r <=> i >= intreal$INT_CEILING r
+Proof
+  rw [realTheory.real_ge, integerTheory.INT_GE] >>
+  reverse eq_tac >-
+    metis_tac [intrealTheory.INT_CEILING_BOUNDS,
+               intrealTheory.real_of_int_le, realTheory.REAL_LE_TRANS] >>
+  strip_tac >> CCONTR_TAC >>
+  `i <= intreal$INT_CEILING r - 1` by intLib.ARITH_TAC >>
+  metis_tac [intrealTheory.INT_CEILING_BOUNDS,
+             intrealTheory.real_of_int_le,
+             realTheory.REAL_LET_TRANS, realTheory.REAL_NOT_LT]
+QED
+
+Theorem real_of_int_ge_floor:
+  !i r. real_of_int i >= r <=>
+        i > intreal$INT_FLOOR r \/
+        (i = intreal$INT_FLOOR r) /\ intreal$is_int r
+Proof
+  rpt gen_tac >>
+  `intreal$is_int r = (real_of_int (intreal$INT_FLOOR r) = r)` by
+    metis_tac [intrealTheory.is_int_def] >>
+  Cases_on `real_of_int (intreal$INT_FLOOR r) = r` >>
+  ASM_SIMP_TAC boolSimps.bool_ss
+    [real_of_int_ge_ceiling, intrealTheory.INT_CEILING_INT_FLOOR,
+     boolTheory.LET_THM] >>
+  intLib.ARITH_TAC
 QED
 
 Theorem int_floor_zero[local]:
@@ -4601,6 +4688,37 @@ Proof
   asm_simp_tac (srw_ss()) [smt_emod_total_def, integerTheory.EMOD_DEF] >>
   strip_tac >>
   metis_tac [INT_MOD_MUL_MOD, integerTheory.INT_MUL_COMM]
+QED
+
+(* The zero divisor also respects congruence: its remainder is the input. *)
+Theorem smt_emod_total_congruence:
+  (!c r. smt_emod_total (smt_emod_total r c) c = smt_emod_total r c) /\
+  (!c a b s. (smt_emod_total a c = smt_emod_total b c) ==>
+            (smt_emod_total (a + s) c = smt_emod_total (b + s) c)) /\
+  (!c a b s. (smt_emod_total a c = smt_emod_total b c) ==>
+            (smt_emod_total (s + a) c = smt_emod_total (s + b) c)) /\
+  (!c a b s. (smt_emod_total a c = smt_emod_total b c) ==>
+            (smt_emod_total (a * s) c = smt_emod_total (b * s) c)) /\
+  (!c a b s. (smt_emod_total a c = smt_emod_total b c) ==>
+            (smt_emod_total (s * a) c = smt_emod_total (s * b) c))
+Proof
+  rpt conj_tac >> rpt gen_tac >> Cases_on `c = 0` >>
+  simp [smt_emod_total_zero] >>
+  metis_tac [smt_emod_total_absorb,
+             smt_emod_total_add_left, smt_emod_total_add_right,
+             smt_emod_total_mult_left, smt_emod_total_mult_right]
+QED
+
+Theorem smt_emod_total_divides:
+  !c r. c int_divides r <=> (smt_emod_total r c = 0)
+Proof
+  rpt gen_tac >> Cases_on `c = 0` >-
+    simp [smt_emod_total_zero, integerTheory.INT_DIVIDES_MOD0] >>
+  `ABS c <> 0` by simp [] >>
+  `ABS c int_divides r <=> c int_divides r` by
+    rw [integerTheory.INT_ABS, integerTheory.INT_DIVIDES_NEG] >>
+  ASM_SIMP_TAC pureSimps.pure_ss [smt_emod_total_compute] >>
+  metis_tac [integerTheory.INT_DIVIDES_MOD0]
 QED
 
 (* Z3's indexed sequence operations take an arbitrary integer start index. *)

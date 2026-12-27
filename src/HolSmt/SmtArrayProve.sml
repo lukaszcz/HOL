@@ -134,9 +134,9 @@ struct
      supports. *)
   val set_fact_table = [
     ("IN", pred_setSyntax.in_tm, [pred_setTheory.SPECIFICATION]),
+    ("SING", pred_setSyntax.sing_tm, [pred_setTheory.SING_DEF]),
     ("INSERT", pred_setSyntax.insert_tm,
-      [pred_setTheory.IN_INSERT, pred_setTheory.IN_SING,
-       pred_setTheory.SING_DEF]),
+      [pred_setTheory.IN_INSERT, pred_setTheory.IN_SING]),
     ("DELETE", pred_setSyntax.delete_tm,
       [pred_setTheory.IN_DELETE, pred_setTheory.DELETE_DEF]),
     ("UNION", pred_setSyntax.union_tm,
@@ -181,8 +181,29 @@ struct
      boolTheory.FUN_EQ_THM] @
     Library.goal_directed_rewrites set_fact_table t
 
-  fun set_simp_prove t =
-    simpLib.SIMP_PROVE boolSimps.bool_ss (set_rewrites_for t) t
+  val existential_singleton_choice =
+    let
+      val definition = Drule.SPEC_ALL pred_setTheory.SING_DEF
+      val singleton = boolSyntax.lhs (Thm.concl definition)
+    in Thm.TRANS (Thm.SYM definition)
+      (Conv.REWR_CONV HolSmtTheory.sing_choice singleton) end
+
+  fun prove_set_with prove t =
+    let
+      val rewrites = set_rewrites_for t
+      fun singleton_def theorem =
+        Term.aconv (Thm.concl theorem) (Thm.concl pred_setTheory.SING_DEF)
+    in
+      prove rewrites t
+      handle error as Feedback.HOL_ERR _ =>
+        case List.partition singleton_def rewrites of
+          ([], _) => raise error
+        | (_, common) => prove
+            (HolSmtTheory.sing_choice :: existential_singleton_choice ::
+             common) t
+    end
+
+  val set_simp_prove = prove_set_with (simpLib.SIMP_PROVE boolSimps.bool_ss)
 
   fun with_replay_budget label prove t =
     SmtResource.with_resource_step_time "Array" label
@@ -193,12 +214,12 @@ struct
 
   (* Set extensionality reduces pointwise through keyed Set rewrites and then
      closes with bounded checked METIS. *)
-  fun set_extensional_prove t =
+  val set_extensional_prove = prove_set_with (fn rewrites => fn t =>
     with_metis_limit (fn () =>
       Tactical.default_prover (t,
         Tactical.THEN
-          (bossLib.RW_TAC (bossLib.srw_ss()) (set_rewrites_for t),
-          bossLib.METIS_TAC []))) ()
+          (bossLib.RW_TAC (bossLib.srw_ss()) rewrites,
+           bossLib.METIS_TAC []))) ())
 
   fun is_set_syntax tm =
     pred_setSyntax.is_in tm orelse

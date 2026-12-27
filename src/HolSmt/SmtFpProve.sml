@@ -62,7 +62,7 @@ struct
   fun unsupported t =
     raise ERR "unsupported"
       ("unsupported rewrite shape: theory=fp; supported fragment: proved " ^
-       "proforma rewrites, closed executable FP terms, parser-recorded " ^
+       "proforma rewrites, closed executable FP terms, checked " ^
        "packed decompositions, selected symbolic FP predicates, " ^
        "comparisons, and abs/neg conversions, fp.to_real arithmetic, " ^
        "and symbolic add/sub/mul circuits below packed width 32; " ^
@@ -166,74 +166,192 @@ struct
       raise ERR "ground_eval_prove"
         "ground evaluation requires a closed conclusion"
 
-  type bit_decomposition = {
-    fp_var : Term.term,
-    bv_var : Term.term,
-    equation : Term.term
-  }
+  val pack_bv = Term.prim_mk_const {Thy="smtfloat", Name="smtfp_pack_bv"}
+  val from_ieee_bv =
+    Term.prim_mk_const {Thy="smtfloat", Name="smtfp_from_ieee_bv"}
 
-  fun exact_decomposition decompositions t =
-    case List.filter
-        (fn ({equation, ...} : bit_decomposition) => Term.aconv equation t)
-        decompositions of
-      [decomposition] => decomposition
-    | [] => raise ERR "bit_decomposition_prove"
-        "no fresh parser-recorded decomposition matches the rewrite"
-    | _ => raise ERR "bit_decomposition_prove"
-        "ambiguous parser-recorded decomposition"
+  fun packed_definition fp word =
+    let
+      val ty = Type.mk_type ("fun", [Term.type_of fp, Term.type_of word])
+      val pack = Term.inst (Type.match_type (Term.type_of pack_bv) ty) pack_bv
+    in
+      boolSyntax.mk_eq (word, Term.mk_comb (pack, fp))
+    end
 
-  (* The theorem used here is constructor surjectivity in packed form.  The
-     sole hypothesis introduced below defines Z3's fresh BV skolem; replay
-     records it in [definition_hyps], just like an intro-def hypothesis. *)
-  fun bit_decomposition_prove decompositions t =
-  let
-    val {fp_var, bv_var, ...} = exact_decomposition decompositions t
-    fun is_pack tm =
-      Term.is_comb tm andalso
-      let
-        val (head, _) = Term.dest_comb tm
-        val {Thy, Name, ...} = Term.dest_thy_const head
-      in
-        Thy = "smtfloat" andalso Name = "smtfp_pack_bv"
-      end
-      handle Feedback.HOL_ERR _ => false
-    val packed_schema = smtfloatTheory.smtfp_bits_pack_bv
-    val (_, quantified) =
-      boolSyntax.dest_imp (Thm.concl packed_schema)
-    val (schema_var, _) = boolSyntax.dest_forall quantified
-    val packed_schema = Drule.INST_TY_TERM
-      (Term.match_term schema_var fp_var) packed_schema
-    val (_, quantified) =
-      boolSyntax.dest_imp (Thm.concl packed_schema)
-    val (_, schema_body) = boolSyntax.dest_forall quantified
-    val schema_pack = HolKernel.find_term is_pack schema_body
-    val schema_word = Term.mk_var
-      ("packed_word", Term.type_of schema_pack)
-    val packed_schema = Drule.INST_TY_TERM
-      (Term.match_term schema_word bv_var) packed_schema
-    val packed_schema =
-      bossLib.SIMP_RULE (bossLib.srw_ss()) [] packed_schema
-    val packed = Thm.SPEC fp_var packed_schema
-    val (_, packed_fields) = boolSyntax.dest_eq (Thm.concl packed)
-    val pack = HolKernel.find_term is_pack packed_fields
-    val (_, packed_value) = Term.dest_comb pack
-    val _ = Term.aconv packed_value fp_var orelse
-      raise ERR "bit_decomposition_prove"
-        "packed representative has the wrong FP variable"
-    val definition = boolSyntax.mk_eq (bv_var, pack)
-    val definition_thm = Thm.ASSUME definition
-    val (_, rewrite_fields) = boolSyntax.dest_eq t
-    val context = Term.mk_abs (bv_var, rewrite_fields)
-    val fields_equal = Thm.AP_TERM context definition_thm
-    val fields_equal = Conv.CONV_RULE
-      (Conv.TOP_DEPTH_CONV Thm.BETA_CONV) fields_equal
-    val thm = Thm.TRANS packed (Thm.SYM fields_equal)
-    val _ = Term.aconv (Thm.concl thm) t orelse
-      raise ERR "bit_decomposition_prove"
-        "recorded extracts do not match the packed IEEE layout"
-  in
-    thm
-  end
+  fun dest_packed_definition definition =
+    let
+      val (word, packed) = boolSyntax.dest_eq definition
+    in
+      if Term.is_comb packed andalso
+         Term.same_const (Term.rator packed) pack_bv
+      then SOME (Term.rand packed, word)
+      else NONE
+    end
+    handle Feedback.HOL_ERR _ => NONE
+
+  (* Unpacking the canonical representative also works when the source is
+     NaN. Specialize the dimension side conditions on the schema before
+     inserting the source term. *)
+  fun packed_fields definition =
+    let
+      val (source, word) = valOf (dest_packed_definition definition)
+      val source_ty = Term.type_of source
+      val word_ty = Term.type_of word
+      val schema = smtfloatTheory.smtfp_bits_pack_bv
+      val (_, quantified) = boolSyntax.dest_imp (Thm.concl schema)
+      val (fp, body) = boolSyntax.dest_forall quantified
+      val pack = HolKernel.find_term
+        (fn tm => Term.is_comb tm andalso
+                  Term.same_const (Term.rator tm) pack_bv) body
+      val ty = Type.match_type
+        (Type.mk_type ("fun", [Term.type_of fp, Term.type_of pack]))
+        (Type.mk_type ("fun", [source_ty, word_ty]))
+      val schema = bossLib.SIMP_RULE (bossLib.srw_ss()) []
+        (Thm.INST_TYPE ty schema)
+      val fp = Term.genvar source_ty
+      val bv = Term.genvar word_ty
+      val placeholder = Term.genvar word_ty
+      val fact = Thm.SPEC fp schema
+      val local_definition = packed_definition fp bv
+      val template = Term.subst
+        [{redex=boolSyntax.rhs local_definition, residue=placeholder}]
+        (Thm.concl fact)
+      val unpacked = Thm.SUBST
+        [{redex=placeholder, residue=Thm.SYM (Thm.ASSUME local_definition)}]
+        template fact
+    in
+      Thm.INST [{redex=fp, residue=source}, {redex=bv, residue=word}] unpacked
+    end
+
+  type packed_witness = {source : Term.term, word : Term.term,
+                         definition : Term.term, fields : Thm.thm Susp.susp}
+
+  fun witness_fields (witnesses : packed_witness list) =
+    List.map (Susp.force o #fields) witnesses
+
+  (* Two packed words of the same source have the same canonical payload.
+     Compose the active definitions with checked, sharing-aware transport
+     in case the packed source occurrences were allocated independently. *)
+  fun packed_alias definition representative =
+    let
+      val other = Thm.ASSUME definition
+      val canonical = Thm.SYM (Thm.ASSUME representative)
+      val canonical =
+        SmtSkeletonProve.nodewise_exact_left (boolSyntax.rhs definition)
+          canonical
+    in
+      Thm.TRANS other canonical
+    end
+
+  fun rewrite_packed [] target = Thm.REFL target
+    | rewrite_packed (witnesses : packed_witness list) target =
+    let
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun group (witness, groups) =
+        let val source = #source witness in
+          Redblackmap.insert (groups, source,
+            witness :: Option.getOpt (Redblackmap.peek (groups, source), []))
+        end
+      val groups = List.foldl group (Redblackmap.mkDict order) witnesses
+      val occurrences = Susp.delay (fn () =>
+        let
+          val words = HOLset.addList (Term.empty_tmset,
+            List.map #word witnesses)
+          val positions = ref (Redblackmap.mkDict Term.compare)
+          fun record tm =
+            if Term.is_var tm andalso HOLset.member (words, tm)
+               andalso not (Option.isSome (Redblackmap.peek (!positions, tm)))
+            then positions := Redblackmap.insert
+              (!positions, tm, Redblackmap.numItems (!positions))
+            else ()
+          val () = SmtResource.app_dag record target
+        in !positions end)
+      fun index (source, group, rules) =
+        let
+          val (canonical, others) =
+            case group of
+              [only] => (only, [])
+            | _ =>
+                let
+                  val positions = Susp.force occurrences
+                  val present = List.mapPartial (fn witness =>
+                    Option.map (fn n => (n, witness))
+                      (Redblackmap.peek (positions, #word witness))) group
+                in
+                  case Listsort.sort
+                    (fn ((a, _), (b, _)) => Int.compare (a, b)) present of
+                    [] => (List.hd group, [])
+                  | (_, first) :: rest => (first, List.map #2 rest)
+                end
+          fun alias (witness, rules) =
+            Redblackmap.insert (rules, #word witness, Susp.delay (fn () =>
+              packed_alias (#definition witness) (#definition canonical)))
+        in
+          List.foldl alias
+            (Redblackmap.insert (rules, source, #fields canonical)) others
+        end
+      val rules = Redblackmap.foldl index (Redblackmap.mkDict order) groups
+      fun rewrite tm =
+        case Redblackmap.peek (rules, tm) of
+          SOME fact => Susp.force fact
+        | NONE => raise Conv.UNCHANGED
+    in SmtReplayCanon.dag_orientation_conv rewrite target end
+
+  (* Both encodings of the unpacked IEEE word have the same three fields.
+     Instantiate onto a variable and normalize only its fixed-depth spine. *)
+  fun ieee_fields tm =
+    let
+      val (head, word) = Term.dest_comb tm
+      val _ = Term.same_const head from_ieee_bv orelse raise Conv.UNCHANGED
+      val schema = smtfloatTheory.smtfp_from_ieee_bv_fields
+      val (_, quantified) = boolSyntax.dest_imp (Thm.concl schema)
+      val (_, body) = boolSyntax.dest_forall quantified
+      val schema = bossLib.SIMP_RULE (bossLib.srw_ss()) []
+        (Thm.INST_TYPE (Type.match_type
+           (Term.type_of (Term.rator (boolSyntax.lhs body)))
+           (Term.type_of head)) schema)
+      val input = Term.genvar (Term.type_of word)
+      val fact = Thm.SPEC input schema
+    in
+      if wordsSyntax.is_w2w word then
+        let
+          val source = Lib.fst (wordsSyntax.dest_w2w word)
+          val v = Term.genvar (Term.type_of source)
+          val resized = wordsSyntax.mk_w2w (v, wordsSyntax.dim_of word)
+          val fields = bossLib.SIMP_RULE (bossLib.srw_ss())
+            [wordsTheory.word_extract_w2w]
+            (Thm.INST [{redex=input, residue=resized}] fact)
+        in Thm.INST [{redex=v, residue=source}] fields end
+      else Thm.INST [{redex=input, residue=word}] fact
+    end
+
+  fun packed_link_prove [] _ =
+        raise ERR "packed_link_prove" "no checked packed link"
+    | packed_link_prove facts target =
+    let
+      val (left, right) = boolSyntax.dest_eq target
+      val compare = SmtSkeletonProve.new_semantic_order ()
+      fun prove (left, right) =
+        let
+          val lowering = ieee_fields right
+            handle Conv.UNCHANGED => Thm.REFL right
+                 | Feedback.HOL_ERR _ => Thm.REFL right
+          val fields = boolSyntax.rhs (Thm.concl lowering)
+          fun matches fact =
+            let val (source, packed) = boolSyntax.dest_eq (Thm.concl fact)
+            in compare (source, left) = EQUAL andalso
+               compare (packed, fields) = EQUAL
+            end
+        in
+          case List.find matches facts of
+            SOME fact => Thm.TRANS fact (Thm.SYM lowering)
+          | NONE => raise ERR "packed_link_prove" "no checked packed link"
+        end
+      val theorem = prove (left, right)
+        handle Feedback.HOL_ERR _ => Thm.SYM (prove (right, left))
+    in
+      SmtSkeletonProve.exact_conclusion target theorem
+    end
 
   (* fp(5)(tier2-bitblast) is intentionally guarded before either size
      check.  An unrelated, even very large, FP rewrite belongs to the
@@ -345,11 +463,8 @@ struct
     end
     handle Feedback.HOL_ERR _ => false
 
-  (* Z3 rewrites Tier-2 word formulas over its packed BV skolems into
-     formulas over per-bit Boolean skolems.  fp(3)(bit-decomposition) already
-     defines each packed word as the FP representative; checked per-bit
-     definitions below connect Z3's later Boolean formula to that word
-     formula. *)
+  (* Substitute the checked bit definitions before deciding the word
+     formula. Packed FP witnesses stay abstract in this word-only rung. *)
   fun definition_bitblast_uncapped_with word_prover definitions t =
   let
     val _ = SmtResource.exists_dag
@@ -367,7 +482,14 @@ struct
     val normalized =
       Library.checked_definition_rewrite_conv definition_thms t
     val residue = boolSyntax.rhs (Thm.concl normalized)
-    val residue_thm = word_circuit_prove_with word_prover residue
+    val residue_thm =
+      if not (use_word_graph residue) andalso
+         SmtResource.exists_dag bitstringSyntax.is_v2w residue
+      then SmtResource.or_else
+        (fn () => SmtWordProve.word_decider_attempt
+          "definition_bitblast_prove" word_prover residue)
+        (fn () => tier2_bv_prove residue)
+      else word_circuit_prove_with word_prover residue
   in
     Thm.EQ_MP (Thm.SYM normalized) residue_thm
   end
@@ -386,16 +508,17 @@ struct
            SmtResource.dag_nodes_up_to SmtResource.max_bv_replay_term_nodes t;
          definition_bitblast_uncapped_with word_prover definitions t)) t
 
-  fun tier2_bitblast_uncapped decompositions t =
+  fun tier2_bitblast_uncapped packed =
   let
-    val decomposition_thms = List.map
-      (fn ({equation, ...} : bit_decomposition) =>
-        bit_decomposition_prove decompositions equation)
-      decompositions
-    val normalized =
+    val tm = boolSyntax.rhs (Thm.concl packed)
+    val simplified =
       simpLib.SIMP_CONV (bossLib.srw_ss())
-        (decomposition_thms @ tier2_rewrites) t
-      handle Conv.UNCHANGED => Thm.REFL t
+        (smtfloatTheory.smtfp_from_ieee_bv_fields ::
+           wordsTheory.word_extract_w2w :: tier2_rewrites) tm
+      handle Conv.UNCHANGED => Thm.REFL tm
+    val normalized =
+      if Portable.pointer_eq (boolSyntax.lhs (Thm.concl packed), tm)
+      then simplified else Thm.TRANS packed simplified
     val residue = boolSyntax.rhs (Thm.concl normalized)
     val () = SmtResource.check_nodes tier2_case_id
       SmtResource.term_nodes_up_to SmtResource.max_bitblast_term_nodes residue
@@ -411,7 +534,7 @@ struct
     Thm.EQ_MP (Thm.SYM normalized) residue_thm
   end
 
-  fun tier2_bitblast_attempt time decompositions t =
+  fun tier2_bitblast_attempt time packed t =
     if not (is_tier2_atom_conversion t) then
       raise ERR "tier2_bitblast_prove" "not a Tier-2 atom conversion"
     else
@@ -419,30 +542,39 @@ struct
         (fn t =>
           (SmtResource.check_nodes tier2_case_id SmtResource.term_nodes_up_to
              SmtResource.max_bitblast_term_nodes t;
-           tier2_bitblast_uncapped decompositions t)) t
+           tier2_bitblast_uncapped (Susp.force packed))) t
 
-  fun tier2_retained_prove lower_atom word_prover decompositions target =
+  (* The error of the FP prover when it has lowered the whole target to
+     words and the word step declines them.  A caller has no need to lower
+     the target again. *)
+  val lowered_id = "tier2-lowered-words"
+
+  fun declined_after_lowering detail =
+    Feedback.top_function_of detail = lowered_id
+
+  fun tier2_retained_prove lower_atom word_prover declined packed =
     let
-      val facts = List.map (fn ({equation, ...} : bit_decomposition) =>
-        bit_decomposition_prove decompositions equation) decompositions
-      val packed = if null facts then Thm.REFL target else
-        Library.checked_definition_rewrite_conv facts target
       (* The FP atom classifier only admits unary and binary applications.
          Inspect that fixed spine before asking for the registered head. *)
       fun candidate head =
         Term.is_const head orelse
         (Term.is_comb head andalso Term.is_const (Term.rator head))
       fun lower term =
-        if Term.is_comb term andalso candidate (Term.rator term) andalso
-           SmtFpGraph.lower_atom_domain term then
-          (lower_atom term
-           handle SmtFpGraph.Declined _ => raise Conv.UNCHANGED)
+        if Term.is_comb term andalso candidate (Term.rator term) then
+          if SmtFpGraph.lower_atom_domain term then
+            (lower_atom term
+             handle SmtFpGraph.Declined _ => raise Conv.UNCHANGED)
+          else ieee_fields term
+               handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
         else raise Conv.UNCHANGED
       val lowered = SmtReplayCanon.dag_orientation_conv lower
         (boolSyntax.rhs (Thm.concl packed))
       val equality = Thm.TRANS packed lowered
       val residue = boolSyntax.rhs (Thm.concl equality)
       val proof = word_circuit_prove_with word_prover residue
+        handle e =>
+          (if has_fp_theory_term residue then () else declined := true;
+           raise e)
     in Thm.EQ_MP (Thm.SYM equality) proof end
     handle HolSatLib.SAT_cex _ =>
         raise ERR "tier2_retained_prove" "word residue is not valid"
@@ -901,7 +1033,7 @@ struct
 
     (* Check that a concrete assignment makes the rewrite false while
        satisfying every packed definition available to the FP methods. *)
-    fun refutes_word_rewrite decompositions target =
+    fun refutes_word_rewrite packed_facts target =
       let
         val (left,right) = boolSyntax.dest_eq target
         val _ = Term.type_of left = Type.bool orelse raise Conv.UNCHANGED
@@ -918,22 +1050,23 @@ struct
               target
             val left_variables = SmtReplayImport.free_variables_dag left
             val right_variables = SmtReplayImport.free_variables_dag right
-            val packings = if pure_word then [] else decompositions
-            val declared = List.foldl
-              (fn ({fp_var,bv_var,...} : bit_decomposition, variables) =>
-                 HOLset.addList (variables,[fp_var,bv_var]))
-              (HOLset.empty Term.compare) packings
+            val premises = if pure_word then [] else
+              List.map (fn ({definition,...} : packed_witness) => definition)
+                (packed_facts ())
+            val fixed = List.foldl (fn (premise, variables) =>
+              HOLset.union (SmtReplayImport.free_variables_dag premise,
+                            variables)) Term.empty_tmset premises
             fun independent fp variables opposite =
               List.filter (fn variable => not fp orelse fp_value variable)
                 (HOLset.listItems (HOLset.difference
-                  (variables,HOLset.union (opposite,declared))))
+                  (variables,HOLset.union (opposite,fixed))))
             val left_candidates = independent left_fp left_variables
               right_variables
             val right_candidates = independent right_fp right_variables
               left_variables
             (* The witness varies one input with the packed assignments
                fixed. Leave fully packed rewrites to contextual replay. *)
-            val _ = null packings orelse not
+            val _ = null premises orelse not
               (null left_candidates andalso null right_candidates) orelse
               raise Conv.UNCHANGED
             val word_types = Susp.delay SmtWordGraph.new_type_admission
@@ -959,22 +1092,18 @@ struct
                 else raise Conv.UNCHANGED
               end
             val evaluate = new_factor_evaluation ()
-            fun packed_definition ({fp_var,bv_var,equation} :
-                bit_decomposition) =
-              case Thm.hyp (bit_decomposition_prove packings equation) of
-                [definition] =>
-                  let
-                    val pack = Term.subst
-                      [{redex=fp_var,residue=literal false fp_var}]
-                      (boolSyntax.rhs definition)
-                    val word = boolSyntax.rhs (Thm.concl (evaluate pack))
-                  in (definition,(bv_var,word)) end
-              | _ => raise Conv.UNCHANGED
-            val (premises,packed) = ListPair.unzip
-              (List.map packed_definition packings)
-            val fixed = List.foldl (fn (premise, variables) =>
-              HOLset.union (SmtReplayImport.free_variables_dag premise,
-                            variables)) (HOLset.empty Term.compare) premises
+            fun packed_word definition =
+              let
+                val (word,source) = boolSyntax.dest_eq definition
+                val inputs = HOLset.listItems
+                  (SmtReplayImport.free_variables_dag source)
+                fun assign variable = Thm.ASSUME
+                  (boolSyntax.mk_eq (variable,literal false variable))
+                val closed = boolSyntax.rhs (Thm.concl
+                  (Library.checked_definition_rewrite_conv
+                    (List.map assign inputs) source))
+              in (word,boolSyntax.rhs (Thm.concl (evaluate closed))) end
+            val packed = List.map packed_word premises
             val free = HOLset.union
               (HOLset.union (left_variables,right_variables),fixed)
             fun unconstrained variable = not (HOLset.member (fixed,variable))
@@ -1179,8 +1308,7 @@ struct
        continuation ())
 
   fun fp_prove_with_context_mode lower_atom word_prover symbolic_prover
-      arith_prove refuted
-      eligible_decompositions all_decompositions t =
+      arith_prove refuted packed_facts t =
     let
       fun symbolic continuation =
         next_named_rung "symbolic-arithmetic"
@@ -1188,14 +1316,19 @@ struct
              handles selected add/sub/mul goals, subject to D4. *)
           (profile "fp(6)(symbolic-arithmetic)" symbolic_prover) t
           continuation
-      fun unsupported_fallback () = profile "fp(7)(unsupported)" unsupported t
+      val declined = ref false
+      fun unsupported_fallback () =
+        if !declined then
+          raise ERR lowered_id "the lowered words are not proved"
+        else profile "fp(7)(unsupported)" unsupported t
       fun later () =
         let
           val retry_tier2 = ref false
+          val packed = Susp.delay (fn () => rewrite_packed (packed_facts ()) t)
           fun budgeted target =
             (case tier2_bitblast_attempt
                 (SmtResource.try_resource_step_time "FloatingPoint")
-                all_decompositions target of
+                packed target of
                SOME proof => proof
              | NONE =>
                  (retry_tier2 := true;
@@ -1216,13 +1349,13 @@ struct
             if !retry_tier2 then
               next_named_rung "tier2-retained"
                 (profile "fp(5a)(tier2-retained)"
-                  (tier2_retained_prove lower_atom word_prover
-                     all_decompositions))
+                  (fn _ => tier2_retained_prove lower_atom word_prover declined
+                     (Susp.force packed)))
                 t unsupported_fallback
             else unsupported_fallback ()
         in
-          (* The checked witness covers the goal and every recorded
-             decomposition available to the remaining FP methods. *)
+          (* The checked witness covers the goal and every active
+             packed definition available to the remaining FP methods. *)
           if refuted () then
             raise ERR "fp_prove" "rewrite has a concrete counterexample"
           else if dag_contains "fp-arithmetic-domain"
@@ -1246,11 +1379,10 @@ struct
       next_named_rung "ground-eval"
         (* E1(a): CBV decides closed executable SMT floating-point terms. *)
         (profile "fp(2)(ground-eval)" ground_eval_prove) t (fn () =>
-      next_named_rung "bit-decomposition"
-        (* E1(a): exact lookup in the finite parser-recorded decomposition
-           set plus the checked packed-fields theorem is complete. *)
-        (profile "fp(3)(bit-decomposition)"
-          (bit_decomposition_prove eligible_decompositions)) t (fn () =>
+      next_named_rung "packed-definition"
+        (profile "fp(3)(packed-definition)"
+          (fn tm => packed_link_prove (witness_fields (packed_facts ())) tm))
+        t (fn () =>
       next_named_rung "to-real-arith"
         (* E1(b): the supplied arithmetic procedure is general for selected
            fp.to_real residues and fails loudly outside that family. *)
@@ -1258,16 +1390,22 @@ struct
           (to_real_arith_prove arith_prove)) t later))))
     end
 
-  fun fp_prove_with_word_prover word_prover arith_prove refuted
-      eligible_decompositions all_decompositions =
-    fp_prove_with_context_mode SmtFpGraph.lower_atom word_prover
-      (symbolic_arithmetic_prove_with word_prover) arith_prove refuted
-      eligible_decompositions all_decompositions
+  (* A change of witnesses affects field lowering and the word obligation.
+     The preceding value and arithmetic rungs already saw the source. *)
+  fun fp_prove_with_packed_witnesses word_prover facts t =
+    packed_link_prove (witness_fields facts) t
+    handle Feedback.HOL_ERR _ =>
+      SmtResource.with_resource_step_time "FloatingPoint" "packed-witness"
+        (fn target => tier2_retained_prove SmtFpGraph.lower_atom word_prover
+          (ref false) (rewrite_packed facts target)) t
 
-  fun fp_prove_with_atom_lowering lower_atom arith_prove decompositions =
+  fun fp_prove_with_word_prover word_prover arith_prove refuted packed_facts =
+    fp_prove_with_context_mode SmtFpGraph.lower_atom word_prover
+      (symbolic_arithmetic_prove_with word_prover) arith_prove refuted packed_facts
+
+  fun fp_prove_with_atom_lowering lower_atom arith_prove facts =
     fp_prove_with_context_mode lower_atom SmtWordGraph.prove_with_retained
-      symbolic_arithmetic_prove arith_prove (Lib.K false)
-      decompositions decompositions
+      symbolic_arithmetic_prove arith_prove (Lib.K false) (fn () => facts)
 
   val fp_prove_with_decompositions_and_arith =
     fp_prove_with_atom_lowering SmtFpGraph.lower_atom
