@@ -200,8 +200,50 @@ struct
 
   type rewrite = {target : Term.term,
                   variables : Term.term HOLset.set Susp.susp}
+  type pack_rewrite = int * Term.term * Term.term HOLset.set
+  type pack_index = (Term.term, pack_rewrite list) Redblackmap.dict
   type proof_data = {rewrites : rewrite list Susp.susp,
-                     stated : link list Susp.susp}
+                     stated : link list Susp.susp,
+                     packs : pack_index Susp.susp}
+
+  (* Only word projections from the circuit establish an edge in this
+     index. Incidental occurrences such as reflexive word equalities do
+     not connect independent FP rewrites. *)
+  fun projected_words words target =
+    let
+      val found = ref Term.empty_tmset
+      fun record tm =
+        if wordsSyntax.is_word_extract tm then
+          let val (_, _, word, _) = wordsSyntax.dest_word_extract tm
+          in
+            if Term.is_var word andalso HOLset.member (words, word) then
+              found := HOLset.add (!found, word)
+            else ()
+          end
+        else ()
+      val () = SmtResource.app_dag record target
+    in !found end
+
+  fun pack_index vars rewrites =
+    let
+      val words = HOLset.foldl (fn (variable, words) =>
+        if wordsSyntax.is_word_type (Term.type_of variable) then
+          HOLset.add (words, variable)
+        else words) Term.empty_tmset vars
+      fun scan ({target, variables} : rewrite, (id, index)) =
+        if HOLset.isEmpty (HOLset.intersection (words, Susp.force variables))
+           orelse not (SmtFpProve.has_fp_theory_term target) then (id, index)
+        else
+          let
+            val owners = projected_words words target
+            fun enter (word, index) =
+              Redblackmap.insert (index, word, (id, target, owners) ::
+                Option.getOpt (Redblackmap.peek (index, word), []))
+          in (id + 1, HOLset.foldl enter index owners) end
+    in
+      if HOLset.isEmpty words then Redblackmap.mkDict Term.compare
+      else #2 (List.foldl scan (0, Redblackmap.mkDict Term.compare) rewrites)
+    end
 
   fun prepare proof =
     let
@@ -221,12 +263,40 @@ struct
           List.mapPartial (link vars has_bit_names o #target)
             (Susp.force rewrites)
         end)
+      val packs = Susp.delay (fn () => pack_index vars (Susp.force rewrites))
     in
-      {rewrites=rewrites, stated=stated}
+      {rewrites=rewrites, stated=stated, packs=packs}
     end
 
   fun rewrites (data : proof_data) = Susp.force (#rewrites data)
   fun stated (data : proof_data) = Susp.force (#stated data)
+
+  fun related_packs (data : proof_data) flexible seeds =
+    let
+      val index = Susp.delay (fn () => Susp.force (#packs data))
+      val visited = ref Term.empty_tmset
+      val found = ref (Redblackset.empty Int.compare)
+      fun visit [] evidence = List.rev evidence
+        | visit (word :: rest) evidence =
+            if HOLset.member (!visited, word) then visit rest evidence
+            else
+              let
+                val () = visited := HOLset.add (!visited, word)
+                fun add ((id, target, words), (pending, evidence)) =
+                  if Redblackset.member (!found, id) then (pending, evidence)
+                  else
+                    (found := Redblackset.add (!found, id);
+                     (List.revAppend (HOLset.listItems
+                        (HOLset.intersection (words, flexible)), pending),
+                      (target, words) :: evidence))
+                val links = Option.getOpt
+                  (Redblackmap.peek (Susp.force index, word), [])
+                val (rest, evidence) = List.foldl add (rest, evidence) links
+              in visit rest evidence end
+    in
+      visit (List.filter (wordsSyntax.is_word_type o Term.type_of)
+        (HOLset.listItems (HOLset.intersection (flexible, seeds)))) []
+    end
 
   val is_word = wordsSyntax.is_word_type o Term.type_of
 
@@ -322,8 +392,8 @@ struct
 
   type packed_choice = {source : Term.term option, definition : Term.term}
 
-  (* Each FP source can own one newly proposed word. A free word may be
-     unrelated to the lowering. Zero-sign choices are not input owners. *)
+  (* Prefer distinct new owners before permitting checked aliases.
+     Sign choices do not participate in the input ownership constraint. *)
   fun packed_candidates {declared, flexible, linked} target =
     let
       val (left, right) = boolSyntax.dest_eq target
@@ -367,8 +437,7 @@ struct
               end
             else ()
           fun add_input (variable, index) =
-            if HOLset.member (declared, variable) orelse
-               HOLset.member (linked, variable) then index
+            if HOLset.member (declared, variable) then index
             else
               case float_width variable of
                 NONE => index
@@ -402,40 +471,47 @@ struct
         choices (left, left_free, right, right_free))
       val backward = Susp.delay (fn () =>
         choices (right, right_free, left, left_free))
-      fun admit used NONE = SOME used
-        | admit used (SOME source) =
-            if HOLset.member (used, source) then NONE
-            else SOME (HOLset.add (used, source))
-      fun search used have [] = if have then seq.result [] else seq.empty
-        | search used have (options :: rest) =
+      fun search allow_alias used shared have [] =
+            if have andalso (not allow_alias orelse shared)
+            then seq.result [] else seq.empty
+        | search allow_alias used shared have (options :: rest) =
             let
-              fun take ({source, definition} : packed_choice) =
-                case admit used source of
-                  NONE => seq.empty
-                | SOME used =>
-                    seq.map (fn tail => definition :: tail)
-                      (search used true rest)
+              fun next used shared definition =
+                seq.map (fn tail => definition :: tail)
+                  (search allow_alias used shared true rest)
+              fun take ({source=NONE, definition} : packed_choice) =
+                    next used shared definition
+                | take {source=SOME source, definition} =
+                    if HOLset.member (used, source) then
+                      if allow_alias then next used true definition
+                      else seq.empty
+                    else next (HOLset.add (used, source)) shared definition
             in
               seq.append (seq.bind (seq.fromList options) take)
-                (seq.delay (fn () => search used have rest))
+                (seq.delay (fn () => search allow_alias used shared have rest))
             end
-      fun options direction = seq.delay (fn () =>
-        search Term.empty_tmset false (Susp.force direction))
+      fun options allow_alias direction = seq.delay (fn () =>
+        search allow_alias linked false false (Susp.force direction))
+      fun candidates allow_alias =
+        seq.append (options allow_alias forward) (options allow_alias backward)
+
       fun unique _ [] definitions = List.rev definitions
         | unique used ([{source, definition} : packed_choice] :: rest)
             definitions =
-            (case admit used source of
-               NONE => []
-             | SOME used => unique used rest (definition :: definitions))
+            (case source of
+               NONE => unique used rest (definition :: definitions)
+             | SOME source =>
+                 if HOLset.member (used, source) then []
+                 else unique (HOLset.add (used, source)) rest
+                        (definition :: definitions))
         | unique _ _ _ = []
-      fun forced () =
+      fun hints () =
         case (Susp.force forward, Susp.force backward) of
           ([], backward) => unique Term.empty_tmset backward []
         | (forward, []) => unique Term.empty_tmset forward []
         | _ => []
     in
-      {forced=forced,
-       candidates=seq.append (options forward) (options backward)}
+      {hints=hints, candidates=seq.append (candidates false) (candidates true)}
     end
 
   (* Z3 writes the digit 0 after the number that it counts with. *)

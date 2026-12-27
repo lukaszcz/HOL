@@ -23,9 +23,14 @@ sig
   val prepare : Z3_Proof.proof -> proof_data
   val rewrites : proof_data -> rewrite list
   val stated : proof_data -> link list
+  (* The connected component of FP rewrites over projected proof words.
+     Each entry carries the projected word names used to rank the search. *)
+  val related_packs : proof_data -> Term.term HOLset.set ->
+    Term.term HOLset.set -> (Term.term * Term.term HOLset.set) list
+
   val packed_candidates : {declared : Term.term HOLset.set,
     flexible : Term.term HOLset.set, linked : Term.term HOLset.set} ->
-    Term.term -> {forced : unit -> Term.term list,
+    Term.term -> {hints : unit -> Term.term list,
                   candidates : Term.term list seq.seq}
   val numbered : Term.term -> bool
 
