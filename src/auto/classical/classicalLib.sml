@@ -69,13 +69,16 @@ fun of_left_goal Caller _ _ theorem = theorem
 
 fun positions node = List.tabulate (clasetGoal.goal_count node, fn i => i + 1)
 
-fun safe_saturate saturation successor charge cs goal ctxt =
+fun safe_saturate saturation successor charge check cs goal ctxt =
   let
     val initial =
       {node = node_for successor ctxt goal,
        validation = initial_validation}
+    fun accept (step as (pos, record, _), state : run_state) =
+      (check (#node state, pos, record);
+       accept_safe_transition (step, state))
     val final : run_state =
-      saturation charge ctxt cs (#node initial) accept_safe_transition initial
+      saturation charge ctxt cs (#node initial) accept initial
     val node = #node final
     val goals = map (left_goal successor node) (positions node)
     fun validation theorems =
@@ -104,7 +107,7 @@ fun CS_CLARIFY_STEP_TAC cs = step_ntactic clasetStep.clarify_step_in cs
 (* The clarify steps, each from the goal the one before left, with the
    atoms that goal keeps.  [charge] is charged as
    [clasetStep.fold_safe_saturation] charges it. *)
-fun clarify_with successor charge cs first =
+fun clarify_with successor charge check cs first =
   let
     val charge_step = clasetStep.charge_growth charge (fn () => first)
     fun node_of ctxt goal atoms =
@@ -132,6 +135,7 @@ fun clarify_with successor charge cs first =
                  of_left_goal successor node 1 o hd)
           | SOME ((record, next), trail) =>
               let
+                val _ = check (node, 1, record)
                 val _ = clasetStep.charge_if charge searchBudget.Application
                 val step =
                   caller_result goal
@@ -149,16 +153,17 @@ fun clarify_with successor charge cs first =
 
 fun charged budget = Option.map searchBudget.charge budget
 
-fun CS_SAFE_TAC cs =
-  safe_saturate clasetStep.fold_final_safe_saturation Caller NONE cs
+fun safe_with check =
+  safe_saturate clasetStep.fold_final_safe_saturation Caller NONE check
+fun CS_SAFE_TAC cs = safe_with ignore cs
 fun CS_SAFE_TAC_BEFORE_SEARCH budget =
-  safe_saturate clasetStep.fold_safe_saturation Search (charged budget)
+  safe_saturate clasetStep.fold_safe_saturation Search (charged budget) ignore
 fun CS_SAFE_TAC_BEFORE_READING cs =
-  safe_saturate clasetStep.fold_safe_saturation Caller NONE cs
+  safe_saturate clasetStep.fold_safe_saturation Caller NONE ignore cs
 
-fun CS_CLARIFY_TAC cs = clarify_with Caller NONE cs
+fun CS_CLARIFY_TAC cs = clarify_with Caller NONE ignore cs
 fun CS_CLARIFY_TAC_BEFORE_SEARCH budget =
-  clarify_with Search (charged budget)
+  clarify_with Search (charged budget) ignore
 
 (* The searches report at the classical.trace level of the tactic's
    context, read once when the tactic is run. *)
@@ -981,13 +986,15 @@ local
     memoUtil.keyed_memo (Lib.curry Portable.pointer_eq)
       (fn cs =>
          let
+           val derived = ref Term.empty_tmset
            fun add kind th current =
              let
                val name = clasetLib.fresh_rule_name
                  {prefix = "__inverse_", from = 0} current
                val spec = {kind = kind, safe = true, prio = NONE}
-             in clasetLib.add_derived_rule spec (name, Drule.GEN_ALL th)
-                  current end
+               val rule = Drule.GEN_ALL th
+               val _ = derived := HOLset.add (!derived, concl rule)
+             in clasetLib.add_derived_rule spec (name, rule) current end
            fun install eq current =
              let val (out, back) = Thm.EQ_IMP_RULE eq
              in
@@ -1007,7 +1014,38 @@ local
                       handle HOL_ERR _ => NONE of
                    NONE => current
                  | SOME eq => install eq current
-         in List.foldr derive cs (clasetLib.rules_of cs) end)
+           val extra = List.foldr derive cs (clasetLib.rules_of cs)
+         in (extra, !derived) end)
+
+  (* A safe rule can take the existential back to a larger instance of
+     the very question that exposed it. No goal need repeat. Use the
+     search's embedding test when the same inversion recurs on a branch:
+     more assumptions, or a different child of a split, are not a loop. *)
+  exception Growing
+  fun check_inversions derived =
+    let
+      val seen = ref Termtab.empty
+      fun inspect node pos rule =
+        let
+          val path = List.nth (clasetGoal.goal_paths node, pos - 1)
+          fun grows (parent,ancestor) =
+            length parent <= length path andalso
+            List.take (path,length parent) = parent andalso
+            clasetGoal.grows_over (ancestor,node)
+        in
+          if List.exists grows (Termtab.lookup_list (!seen) rule) then
+            raise Growing
+          else seen := Termtab.cons_list (rule,(path,node)) (!seen)
+        end
+    in
+      fn (node,pos,record) =>
+        case clasetStep.kind_of record of
+            clasetStep.RuleApplication {original,...} =>
+              if HOLset.member (derived,concl original) then
+                inspect node pos (concl original)
+              else ()
+          | _ => ()
+    end
 in
 (* The saturating tactics report a no-op as failure, and inserting a fact is
    not a no-op, so their progress test spans the whole invocation: an engine
@@ -1017,26 +1055,29 @@ in
    Keep the first reduction unless the second closes more branches. *)
 fun progress tactic =
   let
-    fun attempt cs = NTactical.DETERM (NTactical.NTRY (tactic cs))
+    fun attempt check cs = NTactical.DETERM (NTactical.NTRY (tactic check cs))
     fun finish cs goal ctxt =
-      case attempt cs goal ctxt of
+      case attempt ignore cs goal ctxt of
           proof as ([], _) => proof
         | first as (goals, _) =>
-            let val extra = with_inversions cs
+            let val (extra,derived) = with_inversions cs
             in
               if Portable.pointer_eq (cs, extra) then first
               else
-                let val other as (rest, _) = attempt extra goal ctxt
+                let val other as (rest, _) =
+                      attempt (check_inversions derived) extra goal ctxt
                 in
-                  if goals_eq goals [goal] orelse length rest < length goals
-                  then other else first
-                end
+                  if goals_eq rest [goal] then first
+                  else if goals_eq goals [goal] orelse
+                          length rest < length goals then other
+                  else first
+                end handle Growing => first
             end
   in fn facts => Tactical.CHANGED_TAC (safe_invocation finish facts) end
 end
 
-fun SAFE_TAC theorems = progress CS_SAFE_TAC theorems
-fun CLARIFY_TAC theorems = progress CS_CLARIFY_TAC theorems
+fun SAFE_TAC theorems = progress safe_with theorems
+fun CLARIFY_TAC theorems = progress (clarify_with Caller NONE) theorems
 fun SAFE_STEP_TAC theorems = public_safe CS_SAFE_STEP_TAC theorems
 fun CLARIFY_STEP_TAC theorems = public_safe CS_CLARIFY_STEP_TAC theorems
 fun STEP_TAC theorems = stepping CS_STEP_TAC theorems

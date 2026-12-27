@@ -8474,6 +8474,43 @@ val _ =
          List.all refuses [classicalLib.SAFE_TAC, classicalLib.CLARIFY_TAC]
        end)
 
+(* The elimination and introduction together expose a witness. A rule
+   about that existential can take us straight back to the original
+   question, or to the same question about a successor. *)
+local
+  fun rule kind statement = kind (Tactical.prove
+    (statement, simpLib.SIMP_TAC boolSimps.bool_ss [gd_K_def,gd_S_def]))
+  val expose = rule clasetLib.SElim
+    ``!n r. gd_K (SUC n) ==> (!m. gd_S n m ==> gd_K n ==> r) ==> r``
+  val choose = rule clasetLib.Intro
+    ``!n m. gd_S n m ==> gd_K n ==> gd_K (SUC n)``
+  val split = rule clasetLib.SIntro
+    ``!n. gd_K n ==> gd_S n n ==> gd_K (SUC n)``
+  val back = rule clasetLib.SIntro
+    ``!n. gd_K (SUC n) ==> ?m. gd_S n m /\ gd_K n``
+  val grow = rule clasetLib.SIntro
+    ``!n. gd_K (SUC (SUC n)) ==> ?m. gd_S n m /\ gd_K n``
+  fun run tac rules goal =
+    clasetLib.with_claset clasetLib.empty_cs
+      (fn () => #1 (test_valid (tac (rules @ [expose,choose])) goal)) ()
+  val target = ``gd_K (SUC n)``
+in
+val _ = test
+  ("SAFE keeps the split when exposing a witness leads back to the goal",
+   fn () => boolSyntax.goals_eq
+     (run classicalLib.SAFE_TAC [split,back] ([],target))
+     [([],``gd_K n``), ([],``gd_S n n``)])
+
+val _ = test
+  ("exposing a witness cannot keep adding successors in safe steps",
+   fn () =>
+     List.all (fn tac =>
+       boolSyntax.goals_eq
+         (autoTestTimeout.apply (Time.fromSeconds 10) (run tac [grow])
+           ([],``gd_P n ==> ^target``)) [([``gd_P n``],target)])
+       [classicalLib.SAFE_TAC,classicalLib.CLARIFY_TAC])
+end
+
 (* The bytecode interpreter is some thirty times slower: BEST_TAC's split
    of a goal with many parameters below takes 21 s there. *)
 val closing_budget_seconds =
