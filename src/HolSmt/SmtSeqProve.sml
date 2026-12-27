@@ -1257,11 +1257,32 @@ struct
               end
           | NONE => arithmetic_index left right)
       and arithmetic_index left right =
-        required "list indices differ"
-          (cache index_equalities (left, right) (fn (l, r) =>
-            arithmetic (Susp.force numeric) (boolSyntax.mk_eq (l, r))))
+        let
+          val reverse = order (left, right) = GREATER
+          val key = if reverse then (right, left) else (left, right)
+          fun orient theorem = if reverse then Thm.SYM theorem else theorem
+          val result = cache index_equalities key (fn _ =>
+            orient (arithmetic (Susp.force numeric)
+              (boolSyntax.mk_eq (left, right))))
+        in orient (required "list indices differ" result) end
       fun slice_congruence slice index_eq list_eq = Thm.MK_COMB
         (Thm.AP_TERM (Term.rator (Term.rator slice)) index_eq, list_eq)
+      fun slice_equality left right =
+        case attempt (compare_fact left) right of
+          SOME theorem => theorem
+        | NONE =>
+            let
+              val dest =
+                if listSyntax.is_drop left andalso listSyntax.is_drop right
+                then listSyntax.dest_drop
+                else if listSyntax.is_take left andalso
+                        listSyntax.is_take right
+                then listSyntax.dest_take
+                else raise Conv.UNCHANGED
+              val (m, list) = dest left
+              val (n, argument) = dest right
+              val list_eq = compare_fact list argument
+            in slice_congruence left (index_equality m n) list_eq end
       (* Use cancellation to obtain length > 0 from a framed disequality. *)
       fun nonzero list =
         let
@@ -1371,7 +1392,7 @@ struct
         else if intSyntax.is_Num term then reduce_num term
         else if boolSyntax.is_eq term then
           let val (left, right) = boolSyntax.dest_eq term
-          in Drule.EQT_INTRO (compare_fact left right) end
+          in Drule.EQT_INTRO (slice_equality left right) end
         else raise Conv.UNCHANGED
       fun node prove_zero visit term =
         case attempt (rewrite_node prove_zero) term of
