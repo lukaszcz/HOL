@@ -297,6 +297,7 @@ struct
 
   type proof = {
     steps : proof_steps,
+    binder_steps : int Redblackset.set,
     vars : Term.term HOLset.set,
     z3_version : string,
     supplied_version : string,
@@ -307,9 +308,10 @@ struct
     | collect_introductions (node, found) =
         List.foldl collect_introductions found (proofterm_premises node)
 
-  fun mk_proof (steps, vars, z3_version, supplied_version)
-      : proof = {
+  fun mk_proof_with_scope binder_steps
+      (steps, vars, z3_version, supplied_version) : proof = {
     steps = steps,
+    binder_steps = binder_steps,
     vars = vars,
     z3_version = z3_version,
     supplied_version = supplied_version,
@@ -318,25 +320,40 @@ struct
         collect_introductions (node, found)) [] steps)
   }
 
+  val mk_proof = mk_proof_with_scope (Redblackset.empty Int.compare)
+
   fun empty_proof_with_dialect supplied_version dialect = mk_proof
     (Redblackmap.mkDict Int.compare, Term.empty_tmset, dialect, supplied_version)
 
   fun empty_proof version = empty_proof_with_dialect version version
 
   fun proof_steps (proof : proof) = #steps proof
+  fun proof_step_under_binder (proof : proof) id =
+    Redblackset.member (#binder_steps proof, id)
   fun proof_vars (proof : proof) = #vars proof
   fun proof_version (proof : proof) = #z3_version proof
   fun supplied_version (proof : proof) = #supplied_version proof
   fun proof_introductions (proof : proof) =
     List.rev (Susp.force (#introductions proof))
 
-  (* Replacing the step map can add or remove any source inference. *)
+  (* A whole-map edit retains the scope of source entries it reuses. *)
   fun update_proof_steps (proof : proof) steps =
-    mk_proof
-      (steps, #vars proof, #z3_version proof, #supplied_version proof)
+    let
+      val old_steps = #steps proof
+      fun unchanged (id, retained) =
+        case (Redblackmap.peek (old_steps, id), Redblackmap.peek (steps, id)) of
+          (SOME old, SOME node) =>
+            if Portable.pointer_eq (old, node)
+            then Redblackset.add (retained, id) else retained
+        | _ => retained
+      val binder_steps = Redblackset.foldl unchanged
+        (Redblackset.empty Int.compare) (#binder_steps proof)
+    in mk_proof_with_scope binder_steps
+      (steps, #vars proof, #z3_version proof, #supplied_version proof) end
 
-  fun put_steps (proof : proof) steps introductions : proof = {
+  fun put_steps (proof : proof) steps binder_steps introductions : proof = {
     steps = steps,
+    binder_steps = binder_steps,
     vars = #vars proof,
     z3_version = #z3_version proof,
     supplied_version = #supplied_version proof,
@@ -344,30 +361,40 @@ struct
   }
 
   (* A replacement needs an index derived from the new map. *)
-  fun append_proof_step (proof : proof) (id, node) =
+  fun append_proof_step_at under_binder (proof : proof) (id, node) =
     let
       val old_steps = #steps proof
       val steps = Redblackmap.insert (old_steps, id, node)
+      val old_scope = #binder_steps proof
+      val binder_steps =
+        if under_binder then Redblackset.add (old_scope, id)
+        else if Redblackset.member (old_scope, id)
+          then Redblackset.delete (old_scope, id)
+        else old_scope
     in
       if Redblackmap.numItems steps = Redblackmap.numItems old_steps then
-        update_proof_steps proof steps
+        mk_proof_with_scope binder_steps
+          (steps, #vars proof, #z3_version proof, #supplied_version proof)
       else
         let
           val old = #introductions proof
           val introductions = case collect_introductions (node, []) of
               [] => old
             | fresh => Susp.delay (fn () => fresh @ Susp.force old)
-        in put_steps proof steps introductions end
+        in put_steps proof steps binder_steps introductions end
     end
+
+  val append_proof_step = append_proof_step_at false
 
   (* Replay replaces nodes by checked theorems while retaining source
      metadata for the lifetime of the replay. *)
   fun cache_proof_theorem (proof : proof) (id, theorem) =
     put_steps proof (Redblackmap.insert (#steps proof, id, THEOREM theorem))
-      (#introductions proof)
+      (#binder_steps proof) (#introductions proof)
 
   fun update_proof_vars (proof : proof) vars = {
     steps = #steps proof,
+    binder_steps = #binder_steps proof,
     vars = vars,
     z3_version = #z3_version proof,
     supplied_version = #supplied_version proof,

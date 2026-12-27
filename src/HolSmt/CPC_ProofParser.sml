@@ -625,6 +625,7 @@ local
     mk_let = SmtLib_Parser.smtlib_mk_let,
     bind_let = NONE,
     lambda_body_position = Lib.I,
+    with_binder_body = Lib.I,
     mk_lambda = Term.list_mk_abs,
     mk_bound_var = fn spec =>
       cpc_source_variable (cpc_lexical_variables ()) spec,

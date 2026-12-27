@@ -1204,9 +1204,10 @@ local
     else raise ERR "proofterm_of_term" "expected a proof-typed term"
 
   (* Keep binder annotations visible to the rules that consume them. *)
-  fun share_proof (reference, bind) save (PROOF_BIND (vars, body)) =
-        bind (vars, reference (save body))
-    | share_proof (reference, _) save pt = reference (save pt)
+  fun share_proof (reference, bind) save _ (PROOF_BIND (vars, body)) =
+        bind (vars, reference (save true body))
+    | share_proof (reference, _) save under_binder pt =
+        reference (save under_binder pt)
 
   val share_as_proof = share_proof (ID, PROOF_BIND)
 
@@ -1410,6 +1411,7 @@ local
 
   fun term_parser hold_proof =
     let
+      val under_binder = ref false
       val pending = ref
         (NONE : (Term.term, provisional_rule) Redblackmap.dict option)
 
@@ -1476,7 +1478,7 @@ local
           let
             val body =
               if Term.type_of body = pt_ty andalso not (Term.is_var body)
-              then hold_proof body else body
+              then hold_proof true body else body
           in proof_lambda (variables, body) end
 
       fun mk_lambda (variables, body) =
@@ -1510,7 +1512,7 @@ local
           fun bind ((name, rhs), dict) =
             let
               val value =
-                if Term.type_of rhs = pt_ty then hold_proof rhs
+                if Term.type_of rhs = pt_ty then hold_proof (!under_binder) rhs
                 else (if proof_reference name then
                         (reject_pending_lambda rhs; require_proof rhs)
                       else (); rhs)
@@ -1585,6 +1587,7 @@ local
         mk_let = SmtLib_Parser.smtlib_mk_let,
         bind_let = SOME bind_let,
         lambda_body_position = fn _ => SmtLib_Parser.Operand,
+        with_binder_body = Portable.with_flag (under_binder, true),
         mk_lambda = mk_lambda,
         mk_bound_var = Term.genvar o Lib.snd,
         lookup_binder_list = fn _ => NONE,
@@ -1646,7 +1649,7 @@ local
        handle Overflow => NONE)
     else NONE
 
-  fun save_step graph preferred pt =
+  fun save_step graph preferred under_binder pt =
     let
       val steps = proof_steps (!graph)
       fun fresh () = ~ (Redblackmap.numItems steps + 1)
@@ -1656,7 +1659,7 @@ local
           else fresh ()
       | NONE => fresh ()
     in
-      graph := extend_proof (!graph) (id, pt);
+      graph := append_proof_step_at under_binder (!graph) (id, pt);
       id
     end
 
@@ -1675,7 +1678,7 @@ local
               val _ = Library.expect_token ")" (get_token ())
               val value =
                 if Term.type_of term = pt_ty then
-                  share_as_term (save_step graph (supplied_id name))
+                  share_as_term (save_step graph (supplied_id name)) false
                     (decode true term)
                 else (check_proof_binding name term; term)
             in bind (bind_value name value dict) end
@@ -1811,11 +1814,13 @@ local
     val scoped = ref (Redblackmap.mkDict Term.compare)
     val decode = proofterm_decoder (fn variable =>
       Option.map Susp.force (Redblackmap.peek (!scoped, variable)))
-    fun hold_proof rhs =
+    (* The lexical scope belongs to the binding, even when it is forced
+       from a different scope. *)
+    fun hold_proof under_binder rhs =
       let
         val variable = Term.genvar pt_ty
         val proof = Susp.delay (fn () =>
-          share_as_proof (save_step graph NONE) (decode true rhs))
+          share_as_proof (save_step graph NONE) under_binder (decode true rhs))
         val _ = scoped := Redblackmap.insert (!scoped, variable, proof)
       in variable end
     val (parse_term, finish) = term_parser hold_proof
