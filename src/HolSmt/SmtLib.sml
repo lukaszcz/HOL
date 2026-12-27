@@ -9794,16 +9794,11 @@ local
           new_term_backend_selection ()
     in needs_set_expansion (native_set_term,finite_set_term) end
 
-  val sing_choice = HolSmtTheory.sing_choice
-  val sing_conv = Conv.REWR_CONV sing_choice
-
   fun new_set_preprocess_conv expand_native finite_terms =
     let
       val needs_expansion = new_set_expansion_test () expand_native finite_terms
       fun convert tm =
-        if Term.is_comb tm andalso
-           same_const (Term.rator tm) pred_setSyntax.sing_tm then sing_conv tm
-        else if needs_expansion tm then
+        if needs_expansion tm then
           simpLib.SIMP_CONV
             (simpLib.mk_simpset [pred_setSimps.SET_SPEC_ss])
             [simpLib.Cong card_operand_cong,
@@ -9834,8 +9829,7 @@ in
   val PREDICATE_SET_SIMP_TAC =
     let
       val ss = simpLib.mk_simpset [pred_setSimps.SET_SPEC_ss]
-      val thms = [sing_choice, pred_setTheory.SPECIFICATION,
-        pred_setTheory.GSPEC_ETA,
+      val thms = [pred_setTheory.SPECIFICATION, pred_setTheory.GSPEC_ETA,
         pred_setTheory.EMPTY_applied,
         Drule.EQT_INTRO (Drule.SPEC_ALL pred_setTheory.UNIV_applied),
         pred_setTheory.UNION_DEF, pred_setTheory.INTER_DEF]
@@ -10605,6 +10599,11 @@ end
     HOL_STRING_TO_SMT_TAC THEN
     (if simp_let then Library.LET_SIMP_TAC else ALL_TAC) THEN
     Tactic.CONV_TAC (Conv.DEPTH_CONV REAL_POW_NUMERAL_CONV) THEN
+    (* Give SING and explicit singleton equations the same representation
+       before functional equality preprocessing. *)
+    Tactic.RULE_ASSUM_TAC
+      (Rewrite.PURE_REWRITE_RULE [HolSmtTheory.sing_choice]) THEN
+    Rewrite.PURE_REWRITE_TAC [HolSmtTheory.sing_choice] THEN
     (SIMP_TAC pureSimps.pure_ss [
       (* FIXME: polymorphic functions seem to be highly problematic at the
          moment because after HolSmt's translation, the symbols in these
