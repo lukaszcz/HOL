@@ -1595,13 +1595,27 @@ struct
 
   fun prove t =
     let
+      val (variables, body) = boolSyntax.strip_forall t
+      val () = if Library.has_quantifier body then
+          raise ERR "prove" "nested quantifier in arithmetic goal"
+        else ()
+      val rewrite = SmtReplayCanon.normalize_literal_rdiv body
+      val target = case rewrite of
+          SOME equation => boolSyntax.rhs (Thm.concl equation)
+        | NONE => body
       fun with_cases s =
         search s handle error as Feedback.HOL_ERR _ => case_prover () error s
       val prove_cases = decide with_cases
+      val theorem =
+        case without_boolean_premises prove_cases target of
+          SOME theorem => theorem
+        | NONE => prove_cases target
+      val restored =
+        case rewrite of
+          SOME equation => Thm.EQ_MP (Thm.SYM equation) theorem
+        | NONE => theorem
     in
-      case without_boolean_premises prove_cases t of
-        SOME theorem => theorem
-      | NONE => prove_cases t
+      exact_conclusion t (Thm.GENL variables restored)
     end
     handle Counterexample =>
       raise ERR "prove" "the goal is false for some values of its variables"

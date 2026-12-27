@@ -4883,6 +4883,41 @@ Proof
   pop_assum mp_tac >> ASM_REWRITE_TAC [realTheory.REAL_SUB_0]
 QED
 
+Theorem smt_factor_pos:
+  !x:real. 0 < x ==>
+    (!q. 0 <= x * q <=> 0 <= q) /\
+    (!q. 0 < x * q <=> 0 < q)
+Proof
+  gen_tac >> strip_tac >> conj_tac >> gen_tac
+  >- (mp_tac (Q.SPECL [`x`, `0r`, `q`] realTheory.REAL_LE_LMUL) >>
+      asm_rewrite_tac [realTheory.REAL_MUL_RZERO]) >>
+  irule realTheory.REAL_LT_LMUL_0 >> asm_rewrite_tac []
+QED
+
+Theorem smt_factor_neg:
+  !x:real. x < 0 ==>
+    (!q. 0 <= x * q <=> 0 <= -q) /\
+    (!q. 0 < x * q <=> 0 < -q)
+Proof
+  gen_tac >> strip_tac >> conj_tac >> gen_tac
+  >- (mp_tac (Q.SPECL [`x`, `0r`, `q`] realTheory.REAL_LE_LMUL_NEG) >>
+      asm_rewrite_tac [realTheory.REAL_MUL_RZERO, realTheory.REAL_NEG_GE0]) >>
+  mp_tac (Q.SPECL [`x`, `0r`, `q`] realTheory.REAL_LT_LMUL_NEG) >>
+  asm_rewrite_tac [realTheory.REAL_MUL_RZERO, realTheory.REAL_NEG_GT0]
+QED
+
+Theorem smt_real_sign_split:
+  !x:real. x < 0 \/ (x = 0) \/ 0 < x
+Proof
+  RealArith.REAL_ARITH_TAC
+QED
+
+Theorem smt_strict_power:
+  !x n. 0 < x ==> 0 < x pow n
+Proof
+  Cases_on `n` >> simp [realTheory.POW_POS_LT]
+QED
+
 Theorem real_of_int_pow:
   !x n. real_of_int (x ** n) = real_of_int x pow n
 Proof

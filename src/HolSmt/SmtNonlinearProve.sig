@@ -1,8 +1,8 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 
-(* Checked proofs about products and integer division: the negated goal is
-   refuted by case splits, linear arithmetic over monomials and products of
-   pairs of facts.  [HOL_ERR] means that the method declines. *)
+(* Checked proofs of nonlinear arithmetic. The negated goal is refuted
+   using linear arithmetic over monomials, case splits, and certificates
+   built from products of facts. [HOL_ERR] means the method declines. *)
 
 signature SmtNonlinearProve =
 sig

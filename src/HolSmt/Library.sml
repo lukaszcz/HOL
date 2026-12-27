@@ -2392,7 +2392,7 @@ struct
       handle Feedback.HOL_ERR _ =>
       (* REAL_NLA can't handle strict ineqs with equality preconditions;
          REAL_SOS (which uses CSDP) can. *)
-      wrap_csdp_missing SOSLib.REAL_SOS tm
+      arith_profile "real-sos" (wrap_csdp_missing SOSLib.REAL_SOS) tm
     else
       wrap_csdp_missing SOSLib.INT_SOS tm
       handle Feedback.HOL_ERR _ =>
@@ -2402,6 +2402,10 @@ struct
      it by antisymmetry before asking SOS to search a degenerate region. *)
   fun nla_prove tm =
     let
+      val () = if has_quantifier (#2 (boolSyntax.strip_forall tm)) then
+          raise Feedback.mk_HOL_ERR "Library" "nla_prove"
+            "quantified arithmetic goal"
+        else ()
       exception NoTightBounds
       fun substitute_bounds (asl, goal) =
         let
@@ -2897,14 +2901,17 @@ struct
       end
 
   fun arith_prove_with_cases tm =
-    arith_prove_raw tm
+    if has_quantifier (#2 (boolSyntax.strip_forall tm)) then
+      raise Feedback.mk_HOL_ERR "Library" "arith_prove_with_cases"
+        "quantified arithmetic goal"
+    else (arith_prove_raw tm
     handle Feedback.HOL_ERR _ =>
     arith_prove_conditional tm
     handle Feedback.HOL_ERR _ =>
     if is_nonlinear tm andalso not (contains_nonpolynomial_arithmetic tm) then
       arith_profile "nonlinear" nla_prove tm
     else raise Feedback.mk_HOL_ERR "Library" "arith_prove_with_cases"
-      ("failed: " ^ term_to_string tm)
+      ("failed: " ^ term_to_string tm))
 
   fun NLA_TAC (goal as (_, term)) ctxt =
     if term_contains_real_ty term then

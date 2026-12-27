@@ -21,22 +21,27 @@ struct
   val smt_rdiv_tm = Term.prim_mk_const
     {Thy = "HolSmt", Name = "smt_rdiv"}
 
-  fun smt_rdiv_nonzero_conv tm =
-    let
-      val (head, arguments) = boolSyntax.strip_comb tm
-      val _ = Term.same_const head smt_rdiv_tm orelse raise Conv.UNCHANGED
-      val (numerator, denominator) =
-        case arguments of
-          [numerator, denominator] => (numerator, denominator)
-        | _ => raise Conv.UNCHANGED
-      val nonzero = simpLib.SIMP_PROVE (bossLib.srw_ss ()) []
-        (boolSyntax.mk_neg
-          (boolSyntax.mk_eq (denominator, realSyntax.zero_tm)))
-    in
-      Thm.MP (Drule.SPECL [numerator, denominator]
-        HolSmtTheory.smt_rdiv_eq_div) nonzero
-    end
-    handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+  fun prove_rdiv_nonzero prove tm =
+    if Term.is_comb tm andalso Term.is_comb (Term.rator tm) andalso
+       Term.same_const (Term.rator (Term.rator tm)) smt_rdiv_tm then
+      let
+        val numerator = Term.rand (Term.rator tm)
+        val denominator = Term.rand tm
+        val nonzero = prove
+          (boolSyntax.mk_eq (denominator, realSyntax.zero_tm))
+      in Thm.MP (Drule.SPECL [numerator, denominator]
+           HolSmtTheory.smt_rdiv_eq_div) nonzero
+      end
+      handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+    else raise Conv.UNCHANGED
+
+  val smt_rdiv_nonzero_conv = prove_rdiv_nonzero
+    (fn equality => simpLib.SIMP_PROVE (bossLib.srw_ss ()) []
+      (boolSyntax.mk_neg equality))
+
+  (* A rational comparison leaves the unspecified zero branch untouched. *)
+  val smt_rdiv_literal_conv = prove_rdiv_nonzero
+    (Drule.EQF_ELIM o RealField.REAL_RAT_EQ_CONV)
 
   val cpc_alias_rewrites = [
     Thm.CONJUNCT1 boolTheory.NOT_CLAUSES,
@@ -125,6 +130,12 @@ struct
 
   fun rewrite_shared rules tm =
     new_shared_rewriter (Lib.K Lib.I) rules tm
+
+  fun normalize_literal_rdiv tm =
+    if Library.exists_shared_subterm (Term.same_const smt_rdiv_tm) tm then
+      rewrite_shared {whole = Lib.K NONE, node = fn t =>
+        SOME (smt_rdiv_literal_conv t) handle Conv.UNCHANGED => NONE} tm
+    else NONE
 
   local
     val word_add = wordsLib.WORD_ADD_CANON_CONV

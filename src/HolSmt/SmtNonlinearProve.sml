@@ -359,44 +359,49 @@ struct
       else comparison theorem
     end
 
-  (* |- F from nonnegative multiples of facts whose sum is a negative
-     constant, or zero with a strict fact among them *)
-  fun certificate (used : (fact * Arbrat.rat) list) =
+  fun weak_bound (theorem, strict) =
+    if strict then apply_rule realTheory.REAL_LT_IMP_LE theorem else theorem
+
+  fun multiply_bounds ((a, sa), (b, sb)) =
+    if sa andalso sb then (conj_mp realTheory.REAL_LT_MUL a b, true)
+    else (conj_mp realTheory.REAL_LE_MUL
+      (weak_bound (a, sa)) (weak_bound (b, sb)), false)
+
+  fun add_bounds ((b, sb), (a, sa)) =
+    let val rule = case (sa, sb) of
+        (true, true) => realTheory.REAL_LT_ADD
+      | (true, false) => realTheory.REAL_LTE_ADD
+      | (false, true) => realTheory.REAL_LET_ADD
+      | (false, false) => realTheory.REAL_LE_ADD
+    in (conj_mp rule a b, sa orelse sb) end
+
+  fun prove_bound ({strict, proof, ...} : fact) = (proof (), strict)
+
+  fun positive_constant q =
+    (Drule.EQT_ELIM (RealField.REAL_RAT_LT_CONV
+      (realSyntax.mk_less (realSyntax.zero_tm, RealArith.term_of_rat q))),
+     true)
+
+  fun scale_bound (q, b) =
+    if q = Arbrat.one then b else multiply_bounds (positive_constant q, b)
+
+  fun ground_contradiction (theorem, strict) =
     let
-      fun scaled ({proof, strict, ...} : fact, factor) =
-        let val theorem = proof () in
-          if Arbrat.compare (factor, Arbrat.one) = EQUAL then (theorem, strict)
-          else
-            let
-              val positive = Drule.EQT_ELIM (RealField.REAL_RAT_LT_CONV
-                (realSyntax.mk_less (RealArith.term_of_rat Arbrat.zero,
-                                     RealArith.term_of_rat factor)))
-            in
-              if strict then
-                (conj_mp realTheory.REAL_LT_MUL positive theorem, true)
-              else
-                (conj_mp realTheory.REAL_LE_MUL
-                   (apply_rule realTheory.REAL_LT_IMP_LE positive)
-                   theorem, false)
-            end
-        end
-      fun add ((b, bs), (a, sa)) =
-        case (sa, bs) of
-          (true, true) => (conj_mp realTheory.REAL_LT_ADD a b, true)
-        | (true, false) => (conj_mp realTheory.REAL_LTE_ADD a b, true)
-        | (false, true) => (conj_mp realTheory.REAL_LET_ADD a b, true)
-        | (false, false) => (conj_mp realTheory.REAL_LE_ADD a b, false)
-      val (sum, strict) =
-        case List.map scaled used of
-          [] => raise ERR "certificate" "no facts"
-        | first :: rest => List.foldl add first rest
-      val total = replace_bound sum (poly_conv (bound sum))
+      val total = replace_bound theorem (poly_conv (bound theorem))
       val compare_conv =
         if strict then RealField.REAL_RAT_LT_CONV
         else RealField.REAL_RAT_LE_CONV
     in
       Thm.EQ_MP (compare_conv (Thm.concl total)) total
     end
+
+  (* |- F from nonnegative multiples of facts whose sum is a negative
+     constant, or zero with a strict fact among them *)
+  fun certificate (used : (fact * Arbrat.rat) list) =
+    case List.map (fn (f, q) => scale_bound (q, prove_bound f)) used of
+      [] => raise ERR "certificate" "no facts"
+    | first :: rest =>
+        ground_contradiction (List.foldl add_bounds first rest)
 
   (* ---------------------------------------------------------------------- *)
   (* Linear arithmetic over monomials                                       *)
@@ -582,20 +587,9 @@ struct
   (* Products and substitutions                                             *)
   (* ---------------------------------------------------------------------- *)
 
-  fun product ({poly = p, strict = s, proof = f} : fact,
-               {poly = q, strict = t, proof = g} : fact) : fact =
-    {poly = pmul (p, q), strict = s andalso t,
-     proof = fn () =>
-       if s andalso t then conj_mp realTheory.REAL_LT_MUL (f ()) (g ())
-       else
-         let
-           fun weak strict theorem =
-             if strict then
-               apply_rule realTheory.REAL_LT_IMP_LE theorem
-             else theorem
-         in
-           conj_mp realTheory.REAL_LE_MUL (weak s (f ())) (weak t (g ()))
-         end}
+  fun product (a : fact, b : fact) : fact =
+    {poly = pmul (#poly a, #poly b), strict = #strict a andalso #strict b,
+     proof = fn () => #1 (multiply_bounds (prove_bound a, prove_bound b))}
 
   fun is_nonlinear_monomial (_ :: _ :: _) = true
     | is_nonlinear_monomial _ = false
@@ -759,6 +753,375 @@ struct
     end
 
   (* ---------------------------------------------------------------------- *)
+  (* Common factors and bounded real polynomials                            *)
+  (* ---------------------------------------------------------------------- *)
+
+  fun erase_factor x (y :: ys) = if x = (y : int) then ys
+                                else y :: erase_factor x ys
+    | erase_factor _ [] = []
+
+  fun factor_prove atoms facts =
+    let
+      fun collect (f : fact, candidates) =
+        case Redblackmap.listItems (#poly f) of
+          [] => candidates
+        | (m, _) :: rest =>
+            let
+              val first = HOLset.fromList Int.compare m
+              fun narrow ((n, _), common) =
+                HOLset.filter (fn x => List.exists (fn y => x = y) n) common
+              val common = List.foldl narrow first rest
+              fun add (x, candidates) =
+                let val previous =
+                  Option.getOpt (Redblackmap.peek (candidates, x), [])
+                in Redblackmap.insert (candidates, x, f :: previous) end
+            in
+              if not (is_nonlinear_monomial m orelse
+                      List.exists (is_nonlinear_monomial o #1) rest)
+              then candidates else HOLset.foldl add candidates common
+            end
+      fun split (id, divisible) =
+        let
+          val x = atom_term atoms id
+          val order = Thm.SPEC x HolSmtTheory.smt_real_sign_split
+          val (negative, other) = boolSyntax.dest_disj (Thm.concl order)
+          val (equal, positive) = boolSyntax.dest_disj other
+          fun quotient (f : fact) = Redblackmap.foldl (fn (m, c, q) =>
+            Redblackmap.insert (q, erase_factor id m, c)) zero_poly (#poly f)
+          val quotients = List.map (fn f => (f, quotient f)) divisible
+          val unrelated = List.filter (fn f : fact =>
+            not (List.exists (fn (g : fact) => same (#poly f, #poly g))
+              divisible)) facts
+          fun side t extend =
+            let
+              val assumption = Thm.ASSUME t
+              val signs = Option.valOf (literal_facts atoms assumption)
+              val known = signs @ facts
+            in
+              case linear known of
+                SOME theorem => theorem
+              | NONE =>
+                  (case extend (assumption, signs, known) of
+                     SOME theorem => theorem
+                   | NONE => raise ERR "factor_prove" "branch remains open")
+            end
+          fun cancel (negative, lemma) (sign, signs, _) =
+            let
+              val (weak, strict) = Drule.CONJ_PAIR (Thm.MP (Thm.SPEC x lemma)
+                sign)
+              fun replace (f : fact, q) : fact =
+                {poly = if negative then pneg q else q, strict = #strict f,
+                 proof = fn () =>
+                   let
+                     val rhs = poly_term atoms (Lib.K Lib.I) q
+                     val theorem = #proof f ()
+                     val equation = same_poly
+                       (bound theorem, realSyntax.mk_mult (x, rhs))
+                   in Thm.EQ_MP (Thm.SPEC rhs
+                        (if #strict f then strict else weak))
+                        (replace_bound theorem equation)
+                   end}
+            in linear (signs @ List.map replace quotients @ unrelated) end
+          val zero = side equal (fn (_, _, known) =>
+            Option.mapPartial linear (substitute atoms known))
+          val pos = side positive (cancel (false, HolSmtTheory.smt_factor_pos))
+          val neg = side negative (cancel (true, HolSmtTheory.smt_factor_neg))
+        in
+          Thm.DISJ_CASES order neg (Thm.DISJ_CASES (Thm.ASSUME other) zero pos)
+        end
+      val candidates =
+        List.foldl collect (Redblackmap.mkDict Int.compare) facts
+    in
+      Lib.total (Lib.tryfind split) (Redblackmap.listItems candidates)
+    end
+
+  type endpoint = {value : Arbrat.rat, fact : fact}
+  type coefficients = Arbrat.rat list
+
+  (* Classify one system of facts and keep its tightest affine bounds. A real
+     atom can also be the name of a shared subterm in a replay step. *)
+  local
+    exception Outside
+  in
+  fun bounded_polynomials atoms facts =
+    let
+      val variable = ref NONE
+      fun with_atom a =
+        case !variable of
+          NONE =>
+            if intrealSyntax.is_real_of_int (atom_term atoms a) then
+              raise Outside
+            else variable := SOME a
+        | SOME x => if x = a then () else raise Outside
+      fun dense (f : fact) =
+        let
+          fun append (m, q, (size, cs)) =
+            let
+              val degree =
+                case m of
+                  [] => 0
+                | a :: rest =>
+                    (with_atom a;
+                     if List.all (fn b => a = b) rest then length m
+                     else raise Outside)
+              val gaps = List.tabulate (degree - size, Lib.K Arbrat.zero)
+            in (degree + 1, q :: gaps @ cs) end
+        in List.rev (#2 (Redblackmap.foldl append (0, []) (#poly f))) end
+      fun better order (new as {value, fact} : endpoint, old) =
+        case old of
+          NONE => SOME new
+        | SOME {value = previous, fact = former} =>
+            if Arbrat.compare (value, previous) = order orelse
+               (value = previous andalso #strict fact andalso
+                not (#strict former))
+            then SOME new else old
+      fun collect (f, (low, high, nonlinear)) =
+        case dense f of
+          [c, a] =>
+            let val b = {value = Arbrat./ (Arbrat.negate c, a), fact = f}
+            in
+              if is_negative a then (low, better LESS (b, high), nonlinear)
+              else (better GREATER (b, low), high, nonlinear)
+            end
+        | cs as _ :: _ :: _ :: _ => (low, high, (f, cs) :: nonlinear)
+        | _ => (low, high, nonlinear)
+    in
+      case List.foldl collect (NONE, NONE, []) facts of
+        (NONE, NONE, _) => NONE
+      | (_, _, []) => NONE
+      | (low, high, nonlinear) =>
+          SOME (Option.valOf (!variable), low, high, nonlinear)
+    end handle Outside => NONE
+  end
+
+  fun at_point x = List.foldr
+    (fn (c, y) => Arbrat.+ (c, Arbrat.* (x, y))) Arbrat.zero
+
+  (* Coefficients after substituting x = origin + scale * t. *)
+  fun affine_coefficients origin scale (cs : coefficients) =
+    let
+      fun shift (c, []) = [c]
+        | shift (c, a :: rest) =
+            let
+              fun adjacent (previous, []) = [Arbrat.* (scale, previous)]
+                | adjacent (previous, k :: ks) =
+                    Arbrat.+ (Arbrat.* (scale, previous),
+                              Arbrat.* (origin, k)) :: adjacent (k, ks)
+            in Arbrat.+ (c, Arbrat.* (origin, a)) :: adjacent (a, rest) end
+    in List.foldr shift [] cs end
+
+  (* In the normalized Bernstein basis of degree n, the coefficient i
+     of the monomial t^j is C(i,j)/C(n,j). *)
+  fun bernstein power =
+    let
+      val degree = length power - 1
+      fun coeff i =
+        let
+          fun sum (_, _, total, []) = total
+            | sum (j, weight, total, a :: rest) =
+                let val next = Arbrat.+ (total, Arbrat.* (weight, a)) in
+                  if j = i then next
+                  else sum (j + 1, Arbrat.* (weight, Arbrat./
+                    (Arbrat.fromInt (i - j), Arbrat.fromInt (degree - j))),
+                    next, rest)
+                end
+        in sum (0, Arbrat.one, Arbrat.zero, power) end
+    in List.tabulate (degree + 1, coeff) end
+
+  fun bound_at x lower ({value, fact} : endpoint) =
+    let
+      val endpoint = RealArith.term_of_rat value
+      val (small, large) = if lower then (endpoint, x) else (x, endpoint)
+      val e = realSyntax.mk_minus (large, small)
+      val theorem = #proof fact ()
+    in
+      (replace_bound theorem (same_poly (bound theorem, e)), #strict fact)
+    end
+
+  fun univariate_prove atoms facts =
+    case bounded_polynomials atoms facts of
+      NONE => NONE
+    | SOME (id, lower, upper, polynomials) =>
+        let
+          val x = atom_term atoms id
+          fun holds r (f : fact, cs) =
+            let val y = at_point r cs in
+              not (is_negative y orelse (#strict f andalso is_zero y))
+            end
+          fun point lower upper =
+            let val value = #value (lower : endpoint) in
+              case List.find (not o holds value) polynomials of
+                NONE => NONE
+              | SOME (f, _) =>
+                  let
+                    fun as_order lower endpoint =
+                      let
+                        val (th, _) = bound_at x lower endpoint
+                        val (a, b) = realSyntax.dest_minus (bound th)
+                      in Thm.EQ_MP (Drule.SPECL [a, b] realTheory.REAL_SUB_LE)
+                           th
+                      end
+                    val equality = Thm.EQ_MP
+                      (Drule.SPECL [RealArith.term_of_rat value, x]
+                        realTheory.REAL_LE_ANTISYM)
+                      (Thm.CONJ (as_order true lower) (as_order false upper))
+                    val v = Term.genvar realSyntax.real_ty
+                    val source = #proof f ()
+                    val shape = poly_term atoms (Lib.K Lib.I) (#poly f)
+                    val template = poly_term atoms
+                      (fn a => fn t => if id = a then v else t) (#poly f)
+                    val rewritten = Thm.SUBST
+                      [{redex = v, residue = Thm.SYM equality}]
+                      (Term.mk_comb (Term.rator (Thm.concl source), template))
+                      (replace_bound source (same_poly (bound source, shape)))
+                  in SOME (ground_contradiction (rewritten, #strict f)) end
+            end
+          fun power (th, strict) exponent =
+            if exponent = 1 then (th, strict)
+            else
+              let val n = numSyntax.term_of_int exponent in
+                if strict then
+                  (Thm.MP (Drule.SPECL [bound th, n]
+                    HolSmtTheory.smt_strict_power) th, true)
+                else (Thm.SPEC n (apply_rule realTheory.POW_POS th), false)
+              end
+          fun certify lower upper (f : fact, cs) =
+            let
+              val width = Arbrat.- (#value upper, #value lower)
+              val bs = bernstein (affine_coefficients (#value lower) width
+                (List.map Arbrat.negate cs))
+              val minimum = List.foldl Arbrat.min (hd bs) (tl bs)
+              val n = length bs - 1
+              val lower_strict = #strict (#fact lower)
+              val upper_strict = #strict (#fact upper)
+              fun residual ((i, b), (binomial, terms)) =
+                let
+                  val c = Arbrat.* (Arbrat.- (b, minimum), binomial)
+                  val next = Arbrat.* (binomial, Arbrat./
+                    (Arbrat.fromInt (n - i), Arbrat.fromInt (i + 1)))
+                in (next, if is_zero c then terms else (i, c) :: terms) end
+            in
+              if is_negative minimum then NONE
+              else
+                let
+                  val strict_minimum = not (is_zero minimum)
+                  val terms = #2 (List.foldl residual (Arbrat.one, [])
+                    (Lib.enumerate 0 bs))
+                  fun strictly_positive (i, _) =
+                    (i = 0 orelse lower_strict) andalso
+                    (i = n orelse upper_strict)
+                  val strict = #strict f orelse strict_minimum orelse
+                    List.exists strictly_positive terms
+                in
+                  if not strict then NONE
+                  else
+                    let
+                      val scale = Arbrat.inv width
+                      val a = Susp.delay (fn () =>
+                        scale_bound (scale, bound_at x true lower))
+                      val b = Susp.delay (fn () =>
+                        scale_bound (scale, bound_at x false upper))
+                      fun basis i =
+                        if i = 0 then power (Susp.force b) n
+                        else if i = n then power (Susp.force a) n
+                        else multiply_bounds (power (Susp.force a) i,
+                          power (Susp.force b) (n - i))
+                      val first = prove_bound f
+                      val first = if strict_minimum then
+                        add_bounds (positive_constant minimum, first)
+                        else first
+                    in
+                      SOME (ground_contradiction (List.foldl
+                        (fn ((i, c), total) =>
+                          add_bounds (scale_bound (c, basis i), total))
+                        first terms))
+                    end
+                end
+            end
+          fun first_certificate certify =
+            let
+              fun search [] = NONE
+                | search (p :: ps) =
+                    case certify p of
+                      NONE => search ps
+                    | result => result
+            in search polynomials end
+
+          (* On a half-line, powers of the single bound suffice whenever the
+             shifted polynomial has nonnegative coefficients. *)
+          fun one_bound lower endpoint (f : fact, cs) =
+            let
+              val scale = if lower then Arbrat.one else Arbrat.negate Arbrat.one
+              val bs = affine_coefficients (#value endpoint) scale
+                (List.map Arbrat.negate cs)
+              val strict = #strict f orelse Arbrat.> (hd bs, Arbrat.zero) orelse
+                (#strict (#fact endpoint) andalso List.exists
+                   (fn q => Arbrat.> (q, Arbrat.zero)) (tl bs))
+            in
+              if not strict orelse List.exists is_negative bs then NONE
+              else
+                let
+                  val side = Susp.delay (fn () => bound_at x lower endpoint)
+                  fun add ((i, c), total) =
+                    if is_zero c then total
+                    else
+                      let val term = if i = 0 then positive_constant c
+                            else scale_bound (c, power (Susp.force side) i)
+                      in add_bounds (term, total) end
+                in SOME (ground_contradiction (List.foldl add (prove_bound f)
+                     (Lib.enumerate 0 bs))) end
+            end
+
+          val nonlinear_facts = List.map #1 polynomials
+          fun refute lower upper try_linear =
+            if #value lower = #value upper then point lower upper
+            else
+              let
+                fun bisect () =
+                  let
+                    val m = Arbrat./ (Arbrat.+ (#value lower, #value upper),
+                                      Arbrat.two)
+                  in
+                    if List.all (holds m) polynomials then NONE
+                    else
+                      let
+                        val order = Drule.SPECL [x, RealArith.term_of_rat m]
+                          realTheory.REAL_LE_TOTAL
+                        val (a, b) = boolSyntax.dest_disj (Thm.concl order)
+                        fun cut t =
+                          let val f = hd (Option.valOf
+                            (literal_facts atoms (Thm.ASSUME t)))
+                          in {value = m, fact = f} end
+                        val left = cut a
+                        val right = cut b
+                      in
+                        case refute lower left true of
+                          NONE => NONE
+                        | SOME l => Option.map (Thm.DISJ_CASES order l)
+                            (refute right upper true)
+                      end
+                  end
+              in
+                case first_certificate (certify lower upper) of
+                  NONE =>
+                    (* The tightest bounds imply all the other affine facts.
+                       The initial branch already tried linear arithmetic. *)
+                    (case if try_linear then
+                       linear (#fact lower :: #fact upper :: nonlinear_facts)
+                     else NONE of
+                       NONE => bisect ()
+                     | result => result)
+                | result => result
+              end
+        in
+          case (lower, upper) of
+            (SOME l, SOME u) => refute l u false
+          | (SOME l, NONE) => first_certificate (one_bound true l)
+          | (NONE, SOME u) => first_certificate (one_bound false u)
+          | (NONE, NONE) => NONE
+        end
+
+  (* ---------------------------------------------------------------------- *)
   (* Normal forms                                                           *)
   (* ---------------------------------------------------------------------- *)
 
@@ -894,7 +1257,8 @@ struct
       (* [extra] sees operands and absolute values in normal form *)
       val order = #order atoms
       val convs =
-        [comparison_conv, operand_conv atoms, abs_conv] @ extra @
+        [SmtReplayCanon.smt_rdiv_literal_conv, comparison_conv,
+         operand_conv atoms, abs_conv] @ extra @
         [positive_literal_divisor, boolean_conv]
       fun node tm =
         let val theorem = apply_each convs tm
@@ -1161,8 +1525,6 @@ struct
   fun cofactors atoms (facts : fact list) =
     let
       val integer = intrealSyntax.is_real_of_int
-      fun remove x (y :: ys) = if x = (y:int) then ys else y :: remove x ys
-        | remove _ [] = []
       fun of_fact ({poly, ...} : fact) =
         if not (Redblackmap.foldl (fn (m, c, ok) => ok andalso
                   Arbrat.denominator c = Arbnum.one andalso
@@ -1176,7 +1538,7 @@ struct
             fun cofactor u =
               Redblackmap.foldl (fn (m, c, sum) =>
                 if List.exists (fn b => b = u) m then
-                  add_monomial (sum, remove u m, c)
+                  add_monomial (sum, erase_factor u m, c)
                 else sum) zero_poly poly
           in
             List.filter (not o Option.isSome o constant)
@@ -1408,7 +1770,7 @@ struct
       fun generate () =
         let
           val current = distinct_facts (Option.getOpt (substituted, facts))
-          val (related, deferred) = products current
+          val pairs = Susp.delay (fn () => products current)
           fun linear_with [] = NONE
             | linear_with extra = linear (distinct_facts (current @ extra))
           fun with_divisions () =
@@ -1452,23 +1814,29 @@ struct
                     Lib.total (Lib.tryfind split) (cofactors atoms facts)
                   end
             in
-              first_of [by_cofactor, fn () =>
+              first_of [fn () => Library.arith_profile "univariate"
+                (univariate_prove atoms) current, by_cofactor, fn () =>
                 if depth < cofactor_depth then NONE
-                else case Susp.force deferred of
-                  [] => NONE
-                | other => linear_with (related @ other)]
+                else
+                  let val (related, deferred) = Susp.force pairs in
+                    case Susp.force deferred of
+                      [] => NONE
+                    | other => linear_with (related @ other)
+                  end]
             end
         in
-          case linear_with related of
+          case factor_prove atoms current of
             SOME theorem => theorem
           | NONE =>
-              case #guards branch of
+            (case linear_with (#1 (Susp.force pairs)) of
+               SOME theorem => theorem
+             | NONE => case #guards branch of
                 guard :: _ => split_guard context branch guard
               | [] =>
                   if not (null (#cases branch)) then split_case context branch
                   else case Susp.force signs of
                     d :: rest => split_sign context branch d rest
-                  | [] => with_divisions ()
+                  | [] => with_divisions ())
         end
     in
       case linear_result of SOME theorem => theorem | NONE => generate ()
@@ -1658,14 +2026,16 @@ struct
           HOLset.listItems (!found)
         end
       fun prove () =
-        ring_prove has_euclidean tm
+        if Library.has_quantifier tm then
+          raise ERR "prove" "quantified arithmetic goal"
+        else (ring_prove has_euclidean tm
         handle Feedback.HOL_ERR _ =>
           case abstractions () of
             [] => refutation tm
           | atoms =>
               (Library.prove_abstracting_atoms_with {native_fallback = false}
                  refutation atoms tm
-               handle Feedback.HOL_ERR _ => refutation tm)
+               handle Feedback.HOL_ERR _ => refutation tm))
     in
       {euclidean = has_euclidean, nested = fn () => Susp.force has_nested,
        prove = prove}
