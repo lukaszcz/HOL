@@ -11355,9 +11355,10 @@ end
       | (head, [_, right]) =>
           (* Evaluate last index at its admitted ground inputs, or close
              an FP value equation using its checked premise when present. *)
-          if Term.same_const head last_indexof orelse fixed_fp_equation tm then
+          if Term.same_const head last_indexof then
             (SOME (compute_selected tm) handle Conv.UNCHANGED => NONE)
-          else if Term.same_const head boolSyntax.implication andalso
+          else if fixed_fp_equation tm orelse
+                  Term.same_const head boolSyntax.implication andalso
                   fixed_fp_equation right then
             (let val theorem = compute_selected tm in
               if SmtResource.exists_dag invalid_fp_format tm then NONE

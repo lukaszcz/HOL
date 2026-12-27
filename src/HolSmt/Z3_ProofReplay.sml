@@ -5529,7 +5529,7 @@ local
 
   (* The word-graph prover does not look into [v2w], which is what a stated
      link of fresh Booleans is once they have their definitions. *)
-  fun fresh_word_prove (state : state) target =
+  fun fresh_word_prove (state : state) word_prover target =
     let
       fun compact term =
         if bitstringSyntax.is_v2w term then
@@ -5540,21 +5540,39 @@ local
           bitstringSyntax.is_v2w subterm) target then
         SmtReplayCanon.dag_rewrite_conv compact target
       else Thm.REFL target
-      val theorem = SmtWordGraph.prove_in (#word_context state)
+      val theorem = word_prover (#word_context state)
         (boolSyntax.rhs (Thm.concl normalized))
     in Thm.EQ_MP (Thm.SYM normalized) theorem end
 
   (* Proves [equation] from the definitions of the fresh bits in it. *)
-  fun bit_definition_prove_using blast state definitions equation =
-    blast (fresh_word_prove state) definitions equation
-    handle HolSatLib.SAT_cex _ =>
-        raise ERR "bit_definition_prove" "bit identity is false"
-      | HolSatLib.SAT_satisfiable _ =>
-        raise ERR "bit_definition_prove" "bit identity is false"
+  fun bit_definition_prove_using blast packed_owner state =
+    let
+      (* A packed carrier affects word admission only. Provisional carriers
+         do not contribute assumptions to the proof of its bits. *)
+      fun has_packed_carrier target =
+        case packed_owner of NONE => false
+        | SOME owns => SmtResource.exists_dag
+            (fn term => Term.is_var term andalso owns term) target
+      fun word_prover context target =
+        if has_packed_carrier target then
+          SmtWordGraph.prove_with_retained_in context target
+        else SmtWordGraph.prove_in context target
+    in
+      fn definitions => fn equation =>
+        blast (fresh_word_prove state word_prover) definitions equation
+        handle HolSatLib.SAT_cex _ =>
+            raise ERR "bit_definition_prove" "bit identity is false"
+          | HolSatLib.SAT_satisfiable _ =>
+            raise ERR "bit_definition_prove" "bit identity is false"
+    end
 
-  fun bit_definition_prove state =
-    bit_definition_prove_using SmtFpProve.definition_bitblast_prove_with
-      state
+  fun bit_definition_prove (state : state) =
+    let
+      val words = #packed_words state
+      val owner = if Redblackmap.numItems words = 0 then NONE else
+        SOME (fn term => Option.isSome (Redblackmap.peek (words,term)))
+    in bit_definition_prove_using SmtFpProve.definition_bitblast_prove_with
+         owner state end
 
   (* [state] with [definitions] of fresh bits and the theorems that they
      prove. *)
@@ -5656,7 +5674,7 @@ local
 
   val initial_bit_slice = SmtResource.max_bitblast_step_time
 
-  fun check_claim state initial_slice budget on_failure
+  fun check_claim prove_bits initial_slice budget on_failure
       ({target, checked, ...} : claim)
       (assignments : Fresh.assignment list) =
     let
@@ -5668,9 +5686,7 @@ local
               val definitions = List.map (Susp.force o #definition) assignments
               val prove = SmtWordProve.bv_resource_prove_after_admission
                 "z3-fresh-bits"
-                (bit_definition_prove_using
-                   SmtFpProve.definition_bitblast_uncapped_with state
-                   definitions)
+                (prove_bits definitions)
             in
               SmtResource.budget_rung (fn () => prove target)
                 (case budget of SmtResource.Initial => SmtResource.Budgeted
@@ -5915,6 +5931,10 @@ local
       val hinted = packed_carriers state pending
       val packed = HOLset.addList (Term.empty_tmset,
         Redblackmap.listKeys (#packed_words state) @ hinted)
+      val owner = if HOLset.isEmpty packed then NONE else
+        SOME (fn term => HOLset.member (packed,term))
+      val prove_bits = bit_definition_prove_using
+        SmtFpProve.definition_bitblast_uncapped_with owner state
       val {claims, candidates, owners} = Fresh.proposals
         {data=data, targets=List.rev targets,
          definitions= #definition_hyps state,
@@ -6035,7 +6055,8 @@ local
                val {sample, sampled, failed, worth_sampling} =
                  Vector.sub (support_checks, id)
                fun check slice =
-                 check_claim state slice SmtResource.Initial failed claim used
+                 check_claim prove_bits slice SmtResource.Initial failed
+                   claim used
                fun viable_result Failed = false
                  | viable_result _ = true
              in
@@ -6076,7 +6097,7 @@ local
                       val used = List.map (fn name =>
                         Redblackmap.find (proposal, name)) (#names claim)
                     in
-                      case check_claim state initial_bit_slice budget
+                      case check_claim prove_bits initial_bit_slice budget
                              (fn () => ()) claim used of
                         Proven thm => each (claims, thm :: answers)
                       | Failed => SmtResource.Declined
@@ -6148,7 +6169,7 @@ local
     bv_rewrite_prove_with_word_prover
       (if HOLset.isEmpty (#fresh_bits state) then
          SmtWordGraph.prove_in (#word_context state)
-       else fresh_word_prove state) word_arithmetic
+       else fresh_word_prove state SmtWordGraph.prove_in) word_arithmetic
       rewrite_profile SmtWordProve.has_word_atom
       (fn target => not (HOLset.isEmpty (#fresh_bits state)) andalso
         has_fresh_bit state (SmtReplayImport.free_variables_dag target))
@@ -6210,7 +6231,7 @@ local
           raise ERR "packed_word_alias_prove" "no packed alias in rewrite"
         else ()
       val theorem = SmtFpProve.word_circuit_prove_with
-        (fresh_word_prove state) residue
+        (fresh_word_prove state SmtWordGraph.prove_with_retained_in) residue
     in
       Thm.EQ_MP (Thm.SYM conversion) theorem
     end
@@ -6256,7 +6277,7 @@ local
         if List.null choices then Thm.REFL target
         else Library.checked_definition_rewrite_conv choices target
       val proof = SmtFpProve.fp_prove_with_packed_witnesses
-        (SmtWordGraph.prove_in (#word_context state))
+        (SmtWordGraph.prove_with_retained_in (#word_context state))
         (packed_facts state) (boolSyntax.rhs (Thm.concl convert))
     in SOME (Thm.EQ_MP (Thm.SYM convert) proof) end
     handle Feedback.HOL_ERR _ => NONE
@@ -6391,7 +6412,7 @@ local
     let
       val facts = Susp.delay (fn () => packed_facts state)
       val prove = SmtFpProve.fp_prove_with_word_prover
-        (SmtWordGraph.prove_in (#word_context state))
+        (SmtWordGraph.prove_with_retained_in (#word_context state))
         SmtArithProve.prove refuted (fn () => Susp.force facts)
       val (state, theorem) =
         (state, SmtWordProve.word_decider_attempt "fp_rewrite" prove target)

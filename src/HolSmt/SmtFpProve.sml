@@ -544,15 +544,7 @@ struct
              SmtResource.max_bitblast_term_nodes t;
            tier2_bitblast_uncapped (Susp.force packed))) t
 
-  (* The error of the FP prover when it has lowered the whole target to
-     words and the word step declines them.  A caller has no need to lower
-     the target again. *)
-  val lowered_id = "tier2-lowered-words"
-
-  fun declined_after_lowering detail =
-    Feedback.top_function_of detail = lowered_id
-
-  fun tier2_retained_prove lower_atom word_prover declined packed =
+  fun tier2_retained_prove lower_atom word_prover packed =
     let
       (* The FP atom classifier only admits unary and binary applications.
          Inspect that fixed spine before asking for the registered head. *)
@@ -572,9 +564,6 @@ struct
       val equality = Thm.TRANS packed lowered
       val residue = boolSyntax.rhs (Thm.concl equality)
       val proof = word_circuit_prove_with word_prover residue
-        handle e =>
-          (if has_fp_theory_term residue then () else declined := true;
-           raise e)
     in Thm.EQ_MP (Thm.SYM equality) proof end
     handle HolSatLib.SAT_cex _ =>
         raise ERR "tier2_retained_prove" "word residue is not valid"
@@ -1226,27 +1215,17 @@ struct
               evaluate_side (assumptions (fn variable => fn value =>
                 if Term.aconv variable selected then literal true variable
                 else value)) source
-            fun maximum variable =
-              let val ty = Term.type_of variable in
-                if wordsSyntax.is_word_type ty then
-                  let
-                    val width = SmtWordGraph.word_width
-                      (Susp.force word_types) ty
-                    val value = Arbnum.-
-                      (Arbnum.pow (Arbnum.two,width),Arbnum.one)
-                  in wordsSyntax.mk_n2w (numSyntax.mk_numeral value,
-                       wordsSyntax.dest_word_type ty) end
-                else literal true variable
-              end
             (* A word circuit may respond only when several bits change.
                Try the upper endpoint of each independent side while
                retaining the checked assignment of the other side. *)
             fun at_maximum inputs source () =
               let val selected = HOLset.addList (Term.empty_tmset,inputs) in
                 evaluate_side (assumptions (fn variable => fn value =>
-                  if HOLset.member (selected,variable) then maximum variable
+                  if HOLset.member (selected,variable) then literal true variable
                   else value)) source
               end
+            fun simultaneous (_ :: _ :: _) = true
+              | simultaneous _ = false
             fun left_base () = Susp.force baseline_left
             fun right_base () = Susp.force baseline_right
             fun check_left () = List.exists (fn variable =>
@@ -1258,9 +1237,9 @@ struct
             (if right_fp then check_left () orelse check_right ()
              else check_right () orelse check_left ()) orelse
             (pure_word andalso
-              (not (null left_inputs) andalso
+              (simultaneous left_inputs andalso
                  sample (at_maximum left_inputs left) right_base orelse
-               not (null right_inputs) andalso
+               simultaneous right_inputs andalso
                  sample left_base (at_maximum right_inputs right)))
           end
         val theory = if pure_word then "BitVector" else "FloatingPoint"
@@ -1382,11 +1361,7 @@ struct
              handles selected add/sub/mul goals, subject to D4. *)
           (profile "fp(6)(symbolic-arithmetic)" symbolic_prover) t
           continuation
-      val declined = ref false
-      fun unsupported_fallback () =
-        if !declined then
-          raise ERR lowered_id "the lowered words are not proved"
-        else profile "fp(7)(unsupported)" unsupported t
+      fun unsupported_fallback () = profile "fp(7)(unsupported)" unsupported t
       fun later () =
         let
           val retry_tier2 = ref false
@@ -1415,7 +1390,7 @@ struct
             if !retry_tier2 then
               next_named_rung "tier2-retained"
                 (profile "fp(5a)(tier2-retained)"
-                  (fn _ => tier2_retained_prove lower_atom word_prover declined
+                  (fn _ => tier2_retained_prove lower_atom word_prover
                      (Susp.force packed)))
                 t unsupported_fallback
             else unsupported_fallback ()
@@ -1463,7 +1438,7 @@ struct
     handle Feedback.HOL_ERR _ =>
       SmtResource.with_resource_step_time "FloatingPoint" "packed-witness"
         (fn target => tier2_retained_prove SmtFpGraph.lower_atom word_prover
-          (ref false) (rewrite_packed facts target)) t
+          (rewrite_packed facts target)) t
 
   fun fp_prove_with_word_prover word_prover arith_prove refuted packed_facts =
     fp_prove_with_context_mode SmtFpGraph.lower_atom word_prover
