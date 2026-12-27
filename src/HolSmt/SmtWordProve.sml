@@ -205,7 +205,8 @@ struct
         if boolSyntax.is_forall tm then boolSyntax.strip_forall tm
         else ([], tm)
       val source_seen = SmtReplayCanon.new_pointer_table ()
-      val repeated = SmtReplayCanon.new_pointer_table ()
+      val eligibility = SmtReplayCanon.new_pointer_table ()
+      val has_alias = ref false
       val has_word_conditional = ref false
       fun scalar term = Term.type_of term = Type.bool orelse
         wordsSyntax.is_word_type (Term.type_of term)
@@ -221,17 +222,18 @@ struct
              then has_word_conditional := true else ();
              record (Term.rator term);
              record (Term.rand term))
-          else if compound term andalso scalar term andalso
-                  List.exists compound (#2 (boolSyntax.strip_comb term)) then
-            ignore (SmtPointerTable.mark repeated term)
-          else ()
+          else ignore (SmtPointerTable.memo eligibility term (fn () =>
+            let
+              val eligible = compound term andalso scalar term andalso
+                List.exists compound (#2 (boolSyntax.strip_comb term))
+              val () = if eligible then has_alias := true else ()
+            in eligible end))
         else ()
       val _ = record body
       (* No alias or word conditional needs a name, so there is no need
          to traverse the inputs again or build a substitution. *)
       val _ =
-        if SmtPointerTable.size repeated = 0 andalso
-           not (!has_word_conditional)
+        if not (!has_alias orelse !has_word_conditional)
         then raise NoWordNames
         else ()
       val visited = SmtReplayCanon.new_pointer_table ()
@@ -277,7 +279,7 @@ struct
                 if Portable.pointer_eq (operator,left) andalso
                    Portable.pointer_eq (operand,right)
                 then term else Term.mk_comb (left,right)
-              val shared = Option.isSome (SmtPointerTable.lookup repeated term)
+              val shared = SmtPointerTable.lookup eligibility term = SOME true
             in
               if shared then name_of term (Alias below) else below
             end)

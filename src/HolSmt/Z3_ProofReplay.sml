@@ -5522,16 +5522,17 @@ local
     let
       (* The shared evaluator also handles closed word comparisons that
          have a Boolean conclusion, outside the symbolic word-ring domain. *)
-      val ground_boolean =
-        boolSyntax.is_eq target andalso
-        Term.type_of (boolSyntax.lhs target) = Type.bool andalso
-        not (SmtResource.exists_dag
-          (fn node => Term.is_var node orelse Term.is_abs node) target)
+      fun ground_word equation =
+        if SmtResource.exists_dag
+             (fn node => Term.is_var node orelse Term.is_abs node) equation
+        then raise ERR "rewrite16" "word comparison is not closed"
+        else Drule.EQT_ELIM (SmtReplayCanon.ground_reduce_conv equation)
+      val boolean_equality = boolSyntax.is_eq target andalso
+        Term.type_of (boolSyntax.lhs target) = Type.bool
       val (admit, require, name, arithmetic) =
-        if ground_boolean then
+        if boolean_equality then
           (SmtWordProve.bv_dag_resource_prove_after_admission,
-           Library.require_dag_fastpath, "ground-word",
-           Drule.EQT_ELIM o SmtReplayCanon.ground_reduce_conv)
+           Library.require_dag_fastpath, "ground-word", ground_word)
         else (SmtWordProve.bv_resource_prove_after_admission,
               Library.require_fastpath, "WORD_ARITH_CONV",
               SmtWordProve.ring_prove)
