@@ -307,9 +307,11 @@ struct
           raise ERR "tier2_bv_prove" "word residue is not valid"
     end
 
+  fun use_word_graph t = SmtResource.term_nodes_up_to 257 t > 256
+
   fun word_circuit_prove_with word_prover t =
     if Term.aconv t boolSyntax.T then boolTheory.TRUTH
-    else if SmtResource.term_nodes_up_to 257 t > 256 then
+    else if use_word_graph t then
       let
         (* Opaque word atoms suffice for purely Boolean certificate steps.
            Their embedded word circuits need not enter the word normalizer
@@ -905,7 +907,7 @@ struct
         (SmtResource.dag_nodes_up_to 200001 residue)))
     val residue_thm =
       if Term.aconv residue boolSyntax.T then boolTheory.TRUTH
-      else if SmtResource.term_nodes_up_to 257 residue > 256 then
+      else if use_word_graph residue then
         (trace_stage (fn () => "word graph begin");
          (* The residue may keep floating-point terms, which the word prover
             takes as atoms: a model then does not refute the goal. *)

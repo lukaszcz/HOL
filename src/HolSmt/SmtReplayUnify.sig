@@ -30,6 +30,16 @@ sig
      equations : (SmtReplayGraph.node * SmtReplayGraph.node) list,
      binders : (SmtReplayGraph.node * SmtReplayGraph.node) list} -> outcome
 
+  (* Extend a candidate's persistent substitutions without assembling
+     proof obligations. A pair needing binder admission stays undecided
+     until the caller checks the complete match. *)
+  type substitution
+  val empty_substitution : substitution
+  val refine : SmtReplayGraph.graph ->
+    {scope : SmtReplayGraph.scope, flexible : SmtReplayGraph.node list} ->
+    substitution * (SmtReplayGraph.node * SmtReplayGraph.node) list ->
+    substitution option
+
   (* Retain the acyclic dependency order; residues may mention earlier/later
      assignments. These assumptions are solver obligations, never syntax
      definitions or a trusted semantic rewrite. *)

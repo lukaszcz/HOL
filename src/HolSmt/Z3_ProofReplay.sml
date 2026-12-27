@@ -665,9 +665,11 @@ local
 
   (* The proposal of [Z3_FreshDefinitions] that proves the rewrites, chosen
      once per proof: its definitions and theorems, or none. *)
+  type chosen_bits = {definitions : Term.term list,
+                      theorems : (Term.term, Thm.thm) Redblackmap.dict}
   datatype proposed_bits =
-    Unsearched of Z3_Proof.proof
-  | Searched of (Term.term list * Thm.thm list) option
+    Unsearched of Z3_FreshDefinitions.proof_data
+  | Searched of chosen_bits option
 
   type state = {
     (* The exact assertions emitted for the original goal.  An [asserted]
@@ -870,13 +872,27 @@ local
       z3_version = #z3_version s
     } end
 
-  fun state_inst_cached_thm (s : state) (t : Term.term) : Thm.thm =
+  fun available_hypotheses (s : state) theorem =
     let
       fun unavailable hypothesis =
         not (HOLset.member (#asserted_hyps s, hypothesis) orelse
              HOLset.member (#definition_hyps s, hypothesis))
-      fun available thm =
-        not (Option.isSome (HOLset.find unavailable (Thm.hypset thm)))
+    in not (Option.isSome (HOLset.find unavailable (Thm.hypset theorem))) end
+
+  fun state_exact_proposed_thm (s : state) target =
+    case !(#proposed_bits s) of
+      Searched (SOME {theorems, ...}) =>
+        (case Redblackmap.peek (theorems, target) of
+           SOME theorem =>
+             if available_hypotheses s theorem then
+               SOME (SmtSkeletonProve.exact_conclusion target theorem)
+             else NONE
+         | NONE => NONE)
+    | _ => NONE
+
+  fun state_inst_cached_thm (s : state) (t : Term.term) : Thm.thm =
+    let
+      val available = available_hypotheses s
       fun instantiate thm =
         let val thm = Library.exact_inst thm t in
           if available thm then thm
@@ -5672,156 +5688,531 @@ local
       (HOLset.addList
          (#fresh_bits state, List.map boolSyntax.lhs definitions))
 
-  (* A rewrite that a proposal has to prove: its conclusion as replay meets
-     it, the variables without a definition, the definitions of the others,
-     and what the checks so far gave, by the definitions they used. *)
-  datatype check = Proven of Thm.thm | Refuted | Stopped
+  structure Fresh = Z3_FreshDefinitions
 
+  datatype bit_check = Proven of Thm.thm | Failed | Stopped of Time.time
   type claim = {
     target : Term.term,
     names : Term.term list,
-    known : Term.term list,
-    checked : (Term.term list, check) Redblackmap.dict ref
+    checked : ((int * IntInf.int) list, bit_check) Redblackmap.dict ref
   }
 
-  datatype verdict = Accepted of Thm.thm list | Rejected | Deferred
+  fun undefined_numbered (state : state) variable =
+    Term.type_of variable = Type.bool andalso
+    HOLset.member (#flexible_vars state, variable) andalso
+    Fresh.numbered variable
 
-  fun claim (state : state) rewrite : claim =
+  (* Follow definitions of the names in a claim before looking for word
+     owners. Several claims can refer to the same chain of word aliases. *)
+  fun fresh_bit_targets (state : state) data =
     let
-      val target = boolSyntax.rhs
-        (Thm.concl (SmtReplayCanon.z3_rewrite_canon_conv rewrite))
-        handle Conv.UNCHANGED => rewrite
-      val variables = SmtReplayImport.free_variables_dag target
+      val edges = ref (Redblackmap.mkDict Term.compare)
+      fun parents name =
+        case Redblackmap.peek (!edges, name) of
+          SOME found => found
+        | NONE =>
+            let
+              val definitions =
+                case Redblackmap.peek (#definitions_by_lhs state, name) of
+                  NONE => []
+                | SOME equations => List.filter SmtFpProve.pure_word_definition
+                    (HOLset.listItems equations)
+              val found = (definitions, HOLset.listItems
+                (SmtReplayImport.FVL_dag (List.map boolSyntax.rhs definitions)
+                  Term.empty_tmset))
+            in edges := Redblackmap.insert (!edges, name, found); found end
+      fun reachable [] _ found = found
+        | reachable (name :: rest) seen found =
+            if HOLset.member (seen, name) then reachable rest seen found
+            else
+              let val (definitions, dependencies) = parents name
+              in reachable (dependencies @ rest) (HOLset.add (seen, name))
+                     (definitions @ found)
+              end
+      val compare = SmtSkeletonProve.new_semantic_order ()
+      fun collect ({target, variables} : Fresh.rewrite, (targets, by_target)) =
+        let val variables = HOLset.listItems (Susp.force variables)
+        in
+          if List.exists (undefined_numbered state) variables andalso
+             SmtResource.exists_dag
+               (wordsSyntax.is_word_type o Term.type_of) target
+          then
+            let
+              val start = boolSyntax.rhs (Thm.concl
+                (SmtReplayCanon.z3_rewrite_canon_conv target))
+                handle Conv.UNCHANGED => target
+              val known = reachable variables Term.empty_tmset []
+              val normalized =
+                if List.null known then Thm.REFL start
+                else
+                  (Library.checked_definition_rewrite_conv
+                     (List.map Thm.ASSUME known) start
+                   handle Conv.UNCHANGED => Thm.REFL start)
+              val target = boolSyntax.rhs (Thm.concl normalized)
+              val names = List.filter (undefined_numbered state)
+                (if List.null known then variables
+                 else HOLset.listItems
+                   (SmtReplayImport.free_variables_dag target))
+              val previous = Redblackmap.peek (by_target, target)
+            in
+              if List.null names then (targets, by_target)
+              else
+                ((case previous of NONE => (target, names) :: targets
+                  | SOME _ => targets),
+                 Redblackmap.insert (by_target, target, normalized ::
+                   Option.getOpt (previous, [])))
+            end
+          else (targets, by_target)
+        end
+        handle Conv.UNCHANGED => (targets, by_target)
     in
-      {target = target,
-       names = List.filter
-         (fn variable =>
-            Term.type_of variable = Type.bool andalso
-            HOLset.member (#flexible_vars state, variable))
-         (HOLset.listItems variables),
-       known = definitions_of state variables,
-       checked = ref (Redblackmap.mkDict (Lib.list_compare Term.compare))}
+      List.foldl collect ([], Redblackmap.mkDict compare) (Fresh.rewrites data)
     end
 
-  fun check_claim (state : state) budget definitions
-      ({target, known, checked, ...} : claim) =
+  val initial_bit_slice = SmtResource.max_bitblast_step_time
+
+  fun check_claim state initial_slice budget on_failure
+      ({target, checked, ...} : claim)
+      (assignments : Fresh.assignment list) =
     let
-      fun run () =
+      val key = List.map (fn {owner, bit, ...} => (owner, bit)) assignments
+      fun run budget =
         let
-          val prove = SmtWordProve.bv_resource_prove_after_admission
-            "z3-fresh-bits"
-            (bit_definition_prove_using
-               SmtFpProve.definition_bitblast_uncapped_with state
-               (definitions @ known))
+          fun prove () =
+            let
+              val definitions = List.map (Susp.force o #definition) assignments
+              val prove = SmtWordProve.bv_resource_prove_after_admission
+                "z3-fresh-bits"
+                (bit_definition_prove_using
+                   SmtFpProve.definition_bitblast_uncapped_with state
+                   definitions)
+            in
+              SmtResource.budget_rung (fn () => prove target)
+                (case budget of SmtResource.Initial => SmtResource.Budgeted
+                 | _ => SmtResource.Unbudgeted)
+            end
+          fun bounded slice =
+            case SmtResource.try_cpu_slice slice prove () of
+              SOME (SOME theorem) => Proven theorem
+            | _ => Stopped slice
           val result =
-            (case SmtResource.budget_rung (fn () => prove target) budget of
-               SOME theorem => Proven theorem
-             | NONE => Stopped)
-            handle Feedback.HOL_ERR _ => Refuted
-        in
-          checked := Redblackmap.insert (!checked, definitions, result);
-          result
-        end
+            (case budget of
+               SmtResource.Initial => bounded initial_slice
+             | SmtResource.Slice slice => bounded slice
+             | SmtResource.Unlimited => Proven (valOf (prove ())))
+            handle Feedback.HOL_ERR _ => Failed
+          val () = checked := Redblackmap.insert (!checked, key, result)
+          val () = case result of Failed => on_failure () | _ => ()
+        in result end
     in
-      case (Redblackmap.peek (!checked, definitions), budget) of
-        (NONE, _) => run ()
-      | (SOME Stopped, SmtResource.Unbudgeted) => run ()
-      | (SOME result, _) => result
+      case Redblackmap.peek (!checked, key) of
+        NONE => run budget
+      | SOME (result as Stopped previous) =>
+          (case budget of
+             SmtResource.Initial =>
+               if Time.< (previous, initial_slice) then run budget else result
+           | SmtResource.Slice next =>
+               if Time.< (previous, next) then run budget else result
+           | SmtResource.Unlimited => run budget)
+      | SOME result => result
     end
 
-  (* The first proposal whose definitions prove the rewrites that it is
-     about, with those theorems.  A check that ran out of its budget puts
-     the proposal behind all others, to be checked without one. *)
-  fun choose_bits (state : state) proof =
+  (* Evaluate neighbouring concrete inputs before lowering a word circuit.
+     Each pair of evaluations fixes the other inputs and changes one bit. *)
+  fun sample_bit_support source variables (owners : Fresh.owner list)
+      maximum =
     let
-      val {rewrites, candidates} = Z3_FreshDefinitions.proposals
-        {proof = proof,
-         defined =
-           HOLset.difference (#var_set state, #flexible_vars state),
-         assertions = HOLset.listItems (#allowed_asserted_hyps state)}
-      fun size ({target, ...} : claim) = SmtResource.dag_nodes_up_to
-        SmtResource.max_bv_replay_term_nodes target
-      val claims = List.map Lib.snd (Listsort.sort
-        (fn ((i, _), (j, _)) => Int.compare (i, j))
-        (List.map (fn rewrite =>
-           let val found = claim state rewrite
-           in (size found, found) end) rewrites))
-      (* The definitions of [definitions] that are about [claim]. *)
-      fun assigned definitions =
+      val bool_variables = List.filter
+        (fn variable => Term.type_of variable = Type.bool) variables
+      val bools = List.map
+        (fn variable => Thm.ASSUME (boolSyntax.mk_eq (variable, boolSyntax.F)))
+        bool_variables
+      fun word_definition ({word, width, ...} : Fresh.owner, value) =
+        Thm.ASSUME (boolSyntax.mk_eq
+          (word, wordsSyntax.mk_word (value, Arbnum.fromLargeInt width)))
+      fun evaluate_ground valuation =
         let
-          val by_name = List.foldl
-            (fn (definition, index) => Redblackmap.insert
-               (index, boolSyntax.lhs definition, definition))
-            (Redblackmap.mkDict Term.compare) definitions
+          val ground = Library.checked_definition_rewrite_conv
+            (List.map word_definition valuation @ bools) source
+          val result =
+            wordsLib.WORD_EVAL_CONV (boolSyntax.rhs (Thm.concl ground))
+          val value = boolSyntax.rhs (Thm.concl result)
         in
-          fn ({names, ...} : claim) =>
-            List.mapPartial (fn name => Redblackmap.peek (by_name, name))
-              names
+          if Term.aconv value boolSyntax.T then SOME true
+          else if Term.aconv value boolSyntax.F then SOME false
+          else NONE
         end
-      (* A claim whose names all have definitions must not fail. *)
-      fun viable definitions =
-        let
-          val about = assigned definitions
-        in
-          List.all
-            (fn claim : claim =>
-               let val used = about claim
-               in
-                 List.length used < List.length (#names claim) orelse
-                 case check_claim state SmtResource.Budgeted used claim of
-                   Refuted => false
-                 | _ => true
-               end) claims
+        handle Conv.UNCHANGED => NONE
+             | Feedback.HOL_ERR _ => NONE
+      val evaluations = ref
+        (Redblackmap.mkDict (List.collate Arbnum.compare))
+      val sampled_inputs = ref
+        (Redblackset.empty (List.collate Arbnum.compare))
+      fun evaluate valuation =
+        let val key = List.map #2 valuation in
+          case Redblackmap.peek (!evaluations, key) of
+            SOME value => value
+          | NONE =>
+              let val value = evaluate_ground valuation
+              in
+                evaluations := Redblackmap.insert (!evaluations, key, value);
+                value
+              end
         end
-      fun judge budget definitions =
-        let
-          val about = assigned definitions
-          fun each ([], theorems) = Accepted theorems
-            | each (claim :: others, theorems) =
-                case about claim of
-                  [] => each (others, theorems)
-                | used =>
-                    case check_claim state budget used claim of
-                      Proven theorem => each (others, theorem :: theorems)
-                    | Refuted => Rejected
-                    | Stopped => Deferred
-        in
-          each (claims, [])
+      datatype word_value = Zero | One | AllOnes
+      val corners = [Zero, One, AllOnes]
+      fun value Zero _ = Arbnum.zero
+        | value One _ = Arbnum.one
+        | value AllOnes ({width, ...} : Fresh.owner) =
+            Arbnum.- (Arbnum.pow (Arbnum.two, Arbnum.fromLargeInt width),
+              Arbnum.one)
+      val compare = Lib.pair_compare (Int.compare, IntInf.compare)
+      val seen = ref (Redblackset.empty compare)
+      exception Enough
+      fun add key =
+        (seen := Redblackset.add (!seen, key);
+         if Redblackset.numItems (!seen) > maximum then raise Enough else ())
+      fun test_new valuation =
+        case evaluate valuation of
+          NONE => ()
+        | SOME original =>
+            let
+              fun walk _ [] = ()
+                | walk prior ((owner as {width,id,...}, value) :: rest) =
+                    let
+                      fun flip bit weight =
+                        if bit = width then ()
+                        else
+                          (if Redblackset.member (!seen, (id, bit)) then ()
+                           else
+                             let
+                               val toggled = if Arbnum.mod
+                                 (Arbnum.div (value, weight), Arbnum.two) =
+                                   Arbnum.zero then Arbnum.+ (value, weight)
+                                 else Arbnum.- (value, weight)
+                             in
+                               case evaluate (List.revAppend (prior,
+                                   (owner, toggled) :: rest)) of
+                                 SOME after =>
+                                   if original <> after then add (id, bit)
+                                   else ()
+                               | NONE => ()
+                             end;
+                           flip (bit + 1) (Arbnum.times2 weight))
+                    in flip 0 Arbnum.one; walk ((owner,value) :: prior) rest end
+            in walk [] valuation end
+      fun test valuation =
+        let val key = List.map #2 valuation in
+          if Redblackset.member (!sampled_inputs, key) then ()
+          else
+            (sampled_inputs := Redblackset.add (!sampled_inputs, key);
+             test_new valuation)
         end
-      fun retry [] = NONE
-        | retry (definitions :: others) =
-            case judge SmtResource.Unbudgeted definitions of
-              Accepted theorems => SOME (definitions, theorems)
-            | _ => retry others
-      fun search (proposals, deferred) =
-        case seq.cases proposals of
-          NONE => retry (List.rev deferred)
-        | SOME (definitions, others) =>
-            case judge SmtResource.Budgeted definitions of
-              Accepted theorems => SOME (definitions, theorems)
-            | Deferred => search (others, definitions :: deferred)
-            | Rejected => search (others, deferred)
+      fun sample common override = List.map
+        (fn owner : Fresh.owner =>
+           (owner, value (case override of
+              SOME (id, changed) => if #id owner = id then changed else common
+            | NONE => common) owner)) owners
+      fun variations common =
+        List.app (fn {id, ...} : Fresh.owner =>
+          List.app (fn changed =>
+            if changed = common then ()
+            else test (sample common (SOME (id, changed)))) corners) owners
     in
-      if List.null claims then NONE
-      else search (candidates viable, [])
+      (List.app (fn value => test (sample value NONE)) corners;
+       List.app variations corners;
+       false)
+      handle Enough => true
     end
 
-  (* [state] with the chosen definitions, if the rewrite to [target] has a
-     Boolean without one and about words.  The flag tells whether [state]
-     changed. *)
+  (* A bit-only formula can depend on at most as many independent word bits
+     as there are names to replace. After a failed placement, establish
+     whether the other side needs more bits than any placement can supply.
+     A bit counts only if HOL witnesses a change in the word side's
+     value when that bit alone is flipped. Distinct word variables are the
+     only eligible owners here, and the Boolean side contains no word input
+     outside the names, so missing that bit makes universal equality
+     impossible. *)
+  fun bit_support owners names target =
+    let
+      val (left, right) = boolSyntax.dest_eq target
+      fun contains_word term = SmtResource.exists_dag
+        (wordsSyntax.is_word_type o Term.type_of) term
+      fun inspect source =
+        let
+          val free = SmtReplayImport.free_variables_dag source
+          val source_owners = List.filter (fn {word, ...} : Fresh.owner =>
+            Term.is_var word andalso HOLset.member (free, word)) owners
+          val maximum = IntInf.fromInt (List.length names)
+          val variables = HOLset.listItems free
+          fun width ({width, ...} : Fresh.owner, total) = width + total
+          val total = List.foldl width 0 source_owners
+          fun depends word width bit =
+            let
+              val value = Arbnum.pow (Arbnum.two, Arbnum.fromLargeInt bit)
+              val mask = wordsSyntax.mk_word (value, Arbnum.fromLargeInt width)
+              val toggled = wordsSyntax.mk_word_xor (word, mask)
+              val replace = Thm.ASSUME (boolSyntax.mk_eq (word, toggled))
+              val changed = SmtReplayCanon.dag_orientation_conv
+                (fn term =>
+                   if Term.aconv word term then replace
+                   else raise Conv.UNCHANGED)
+                source
+              val other = boolSyntax.rhs (Thm.concl changed)
+              val invariant = boolSyntax.mk_eq (source, other)
+              fun witness () =
+                let
+                  val theorem = blastLib.BBLAST_PROVE
+                    (boolSyntax.list_mk_exists
+                      (variables, boolSyntax.mk_neg invariant))
+                  val () = Library.check_oracle_tags "Z3 replay"
+                    "fresh bit dependence" theorem
+                in true end
+                handle Feedback.HOL_ERR _ => false
+                     | HolSatLib.SAT_cex _ => false
+                     | HolSatLib.SAT_satisfiable _ => false
+            in
+              (case SmtWordGraph.prove_outcome invariant of
+                 SmtWordGraph.Refuted => true
+               | SmtWordGraph.Proved _ => false)
+              handle Feedback.HOL_ERR _ => witness ()
+                   | HolSatLib.SAT_cex _ => witness ()
+                   | HolSatLib.SAT_satisfiable _ => witness ()
+            end
+            handle Conv.UNCHANGED => false
+          val next_bit = ref (source_owners, 0, maximum + 1, total)
+          fun exact () =
+            let
+              val (rest, bit, needed, remaining) = !next_bit
+            in
+              if needed = 0 then true
+              else if remaining < needed then false
+              else
+                case rest of
+                  [] => false
+                | ({word, width, ...} : Fresh.owner) :: tail =>
+                    (next_bit :=
+                       (if bit = width then (tail, 0, needed, remaining)
+                        else (rest, bit + 1,
+                          if depends word width bit then needed - 1
+                          else needed, remaining - 1));
+                     exact ())
+            end
+        in
+          if total <= maximum orelse
+             List.exists (fn name => HOLset.member (free, name)) names then
+            NONE
+          else SOME {sample = fn () =>
+            sample_bit_support source variables source_owners
+              (List.length names), exact = exact}
+        end
+    in
+      if not (contains_word right) then inspect left
+      else if not (contains_word left) then inspect right
+      else NONE
+    end
+    handle Feedback.HOL_ERR _ => NONE
+
+  (* A candidate must cover and prove every required rewrite. The indexed
+     prefix check looks only at claims that gained a name in this block. *)
+  fun choose_bits (state : state) data =
+    let
+      val (targets, bridges) = fresh_bit_targets state data
+      val {claims, candidates, owners} = Fresh.proposals
+        {data=data, targets=List.rev targets,
+         defined=HOLset.difference (#var_set state, #flexible_vars state),
+         assertions=HOLset.listItems (#allowed_asserted_hyps state)}
+      val owners_by_id = Vector.fromList owners
+      fun owner_width id = #width (Vector.sub (owners_by_id, id))
+      fun measure {target, names, owners} =
+        (SmtResource.dag_nodes_up_to SmtResource.max_bv_replay_term_nodes
+           target,
+         ({target=target, names=names, checked=ref (Redblackmap.mkDict
+             (List.collate (Lib.pair_compare (Int.compare, IntInf.compare))))}
+          : claim, owners))
+      val ranked = List.map #2 (Listsort.sort
+        (fn ((a, _), (b, _)) => Int.compare (a, b)) (List.map measure claims))
+      val claims = List.map #1 ranked
+      val claims_by_id = Vector.fromList claims
+      val competing = List.length owners > 1
+      (* The support test needs at least one witness per indispensable bit.
+         When there are fewer block orders, just check the placements. *)
+      fun enough_orders owners needed =
+        needed <= 1 orelse
+        owners > 1 andalso enough_orders (owners - 1)
+          ((needed - 1) div owners + 1)
+      (* A speculative witness must cost much less than a full check. *)
+      val brief_bit_slice = Time.fromMilliseconds 50
+      fun support slice work =
+        SmtResource.try_cpu_slice slice
+          (fn () => profile "fresh-bits(support)" work ()
+             handle Feedback.HOL_ERR _ => false) ()
+      val variable_owners =
+        List.all (fn {word, ...} : Fresh.owner => Term.is_var word) owners
+      exception ImpossibleSupport
+      fun refute (SOME true) = raise ImpossibleSupport
+        | refute _ = ()
+      val support_checks = Vector.fromList (List.map
+        (fn ({target, names, ...} : claim, active) =>
+           let
+             val num_active = Redblackset.numItems active
+             val checks = Susp.delay (fn () =>
+               if variable_owners then
+                 bit_support (List.map (fn id => Vector.sub (owners_by_id, id))
+                   (Redblackset.listItems active)) names target
+               else NONE)
+             val sampled = ref false
+             val sample = Susp.delay (fn () =>
+               (sampled := true;
+                case Susp.force checks of
+                  SOME {sample, ...} => refute (support brief_bit_slice sample)
+                | NONE => ()))
+             val worth_sampling = Susp.delay (fn () =>
+               num_active > 1 andalso Option.isSome (Susp.force checks)
+               andalso SmtFpProve.use_word_graph target)
+             val failures = ref (0 : IntInf.int)
+             val next_stage = ref
+               (if enough_orders num_active (List.length names + 1)
+                then SOME (2 : IntInf.int, brief_bit_slice)
+                else NONE)
+             (* Charge a slice only after distinct checked failures. Double
+                both the interval and the next slice when a stage stops.
+                Completed bit checks stay available at the next stage. *)
+             fun failed () =
+               if not competing then ()
+               else
+                 (Susp.force sample;
+                  failures := !failures + 1;
+                  case !next_stage of
+                    SOME (threshold, slice) =>
+                      if !failures < threshold then ()
+                      else
+                        (case Susp.force checks of
+                           NONE => next_stage := NONE
+                         | SOME {exact, ...} =>
+                             (case support slice exact of
+                                SOME true => raise ImpossibleSupport
+                              | SOME false => next_stage := NONE
+                              | NONE => next_stage := SOME
+                                  (threshold * 2, Time.+ (slice, slice))))
+                  | NONE => ())
+           in
+             {sample=sample, sampled=sampled, failed=failed,
+              worth_sampling=worth_sampling}
+           end) ranked)
+      val by_name = Vector.foldli
+        (fn (id, claim, index) =>
+           List.foldl (fn (name, index) =>
+             Redblackmap.insert (index, name,
+               id :: Option.getOpt (Redblackmap.peek (index, name), [])))
+             index (#names claim))
+        (Redblackmap.mkDict Term.compare) claims_by_id
+      fun affected names =
+        List.foldl (fn (name, affected) =>
+          Redblackset.addList (affected, Redblackmap.find (by_name, name)))
+          (Redblackset.empty Int.compare) names
+      (* Equal-width placed owners can exchange blocks without changing
+         the remaining layout. Different widths might have only one fit. *)
+      fun swappable assignments =
+        let
+          fun seek _ [] = false
+            | seek by_width (({owner, ...} : Fresh.assignment) :: rest) =
+                let val width = owner_width owner
+                in
+                  case Redblackmap.peek (by_width, width) of
+                    SOME other => owner <> other orelse seek by_width rest
+                  | NONE => seek (Redblackmap.insert (by_width, width, owner))
+                              rest
+                end
+        in seek (Redblackmap.mkDict IntInf.compare) assignments end
+      fun viable (new, proposal) =
+        List.all
+          (fn id =>
+             let
+               val claim = Vector.sub (claims_by_id, id)
+               val used = List.mapPartial
+                 (fn name => Redblackmap.peek (proposal, name)) (#names claim)
+               val {sample, sampled, failed, worth_sampling} =
+                 Vector.sub (support_checks, id)
+               fun check slice =
+                 check_claim state slice SmtResource.Initial failed claim used
+               fun viable_result Failed = false
+                 | viable_result _ = true
+             in
+               if List.length used < List.length (#names claim) then true
+               else if !sampled orelse not (Susp.force worth_sampling)
+                       orelse not (swappable used) then
+                 viable_result (check initial_bit_slice)
+               else
+                 case check brief_bit_slice of
+                   Proven _ => true
+                 | Failed => false
+                 | Stopped _ =>
+                     (Susp.force sample;
+                      viable_result (check initial_bit_slice))
+             end)
+          (Redblackset.listItems (affected new))
+      fun judge budget proposal =
+        let
+          val remaining =
+            case budget of
+              SmtResource.Slice slice =>
+                let val clock = SmtThreadClock.start ()
+                in fn () =>
+                  let val elapsed = Time.fromReal (SmtThreadClock.seconds clock)
+                  in
+                    if Time.< (elapsed, slice) then
+                      SOME (SmtResource.Slice (Time.- (slice, elapsed)))
+                    else NONE
+                  end
+                end
+            | _ => fn () => SOME budget
+          fun each ([], answers) = SmtResource.Chosen (proposal, answers)
+            | each (claim :: claims, answers) =
+                case remaining () of
+                  NONE => SmtResource.Deferred
+                | SOME budget =>
+                    let
+                      val used = List.map (fn name =>
+                        Redblackmap.find (proposal, name)) (#names claim)
+                    in
+                      case check_claim state initial_bit_slice budget
+                             (fn () => ()) claim used of
+                        Proven thm => each (claims, thm :: answers)
+                      | Failed => SmtResource.Declined
+                      | Stopped _ => SmtResource.Deferred
+                    end
+        in each (claims, []) end
+      fun chosen (proposal, theorems) =
+        let
+          fun record theorem table =
+            List.foldl (fn (bridge, table) =>
+              let val proved = Thm.EQ_MP (Thm.SYM bridge) theorem
+              in Redblackmap.insert (table, Thm.concl proved, proved) end)
+              table (Redblackmap.find (bridges, Thm.concl theorem))
+          val theorems = List.foldl (fn (theorem, table) =>
+            record theorem table) (Redblackmap.mkDict
+              (SmtSkeletonProve.new_semantic_order ())) theorems
+          val definitions = List.map
+            (Susp.force o #definition o #2) (Redblackmap.listItems proposal)
+        in {definitions=definitions, theorems=theorems} end
+    in
+      Option.map chosen (SmtResource.search_candidates
+        (Time.+ (initial_bit_slice, initial_bit_slice))
+        judge (candidates viable))
+      handle ImpossibleSupport => NONE
+    end
+
+  (* Install a proposal only in a compatible proof context. The same
+     choice and exact proof cache are shared across replay contexts. *)
   fun with_proposed_bits (state : state) variables target =
     let
-      fun undefined variable =
-        Term.type_of variable = Type.bool andalso
-        HOLset.member (#flexible_vars state, variable)
       fun apply NONE = (state, false)
-        | apply (SOME (definitions, theorems)) =
+        | apply (SOME ({definitions, ...} : chosen_bits)) =
             let
               fun defined definition = HOLset.member
                 (#fresh_bits state, boolSyntax.lhs definition)
               val new = List.filter (not o defined) definitions
-              (* Another definition of one of the names would not be
-                 consistent with the theorems. *)
               fun clashes definition =
                 not (HOLset.member
                   (#flexible_vars state, boolSyntax.lhs definition)) andalso
@@ -5829,24 +6220,23 @@ local
             in
               if List.null new orelse List.exists clashes definitions
               then (state, false)
-              else (define_bits (state, new, theorems), true)
+              else (define_bits (state, new, []), true)
             end
+      fun applicable () =
+        Option.isSome (HOLset.find (undefined_numbered state) (variables ()))
+        andalso SmtResource.exists_dag
+          (wordsSyntax.is_word_type o Term.type_of) target
     in
-      if List.exists undefined variables andalso
-         SmtResource.exists_dag
-           (wordsSyntax.is_word_type o Term.type_of) target
-      then
-        case !(#proposed_bits state) of
-          Searched found => apply found
-        | Unsearched proof =>
-            let
-              val found = profile "fresh-bits(proposal)"
-                (choose_bits state) proof
-            in
-              #proposed_bits state := Searched found;
-              apply found
-            end
-      else (state, false)
+      case !(#proposed_bits state) of
+        Searched NONE => (state, false)
+      | Searched found =>
+          if applicable () then apply found else (state, false)
+      | Unsearched data =>
+          if applicable () then
+            let val found = profile "fresh-bits(proposal)" (choose_bits state)
+                              data
+            in #proposed_bits state := Searched found; apply found end
+          else (state, false)
     end
 
   fun bv_rewrite_prove word_arithmetic rewrite_profile pre_bblast
@@ -5940,8 +6330,12 @@ local
      negation prefixes are eliminated with NOT_NOT_INTRO; if the remaining
      sides have opposite polarity, NOT_REVERSE reduces the obligation to a
      checked complementary definition.  No proposition is assumed. *)
-  fun boolean_normalized_unification (lhs, rhs, var_set) =
+  fun boolean_normalized_unification unify (lhs, rhs, var_set) =
     let
+      fun try_unify action fallback input =
+        with_expected_instantiation_fallback action
+          (fn _ => raise ORDINARY_DEFINITION_UNIFICATION_DECLINE) input
+        handle ORDINARY_DEFINITION_UNIFICATION_DECLINE => fallback input
       fun normalize tm =
         if boolSyntax.is_neg tm andalso
            boolSyntax.is_neg (boolSyntax.dest_neg tm) then let
@@ -5964,9 +6358,9 @@ local
           let
             val lhs_body = boolSyntax.dest_neg lhs'
           in
-            with_expected_instantiation_fallback
+            try_unify
               (fn input => LeftNegation
-                (lhs_body, Library.gen_instantiation input))
+                (lhs_body, unify input))
               no_complementary_unification
               (lhs_body, boolSyntax.mk_neg rhs', var_set)
           end
@@ -5976,15 +6370,15 @@ local
           let
             val rhs_body = boolSyntax.dest_neg rhs'
           in
-            with_expected_instantiation_fallback
+            try_unify
               (fn input => RightNegation
-                (rhs_body, Library.gen_instantiation input))
+                (rhs_body, unify input))
               left_negation
               (rhs_body, boolSyntax.mk_neg lhs', var_set)
           end
         else left_negation input
-      val plan = with_expected_instantiation_fallback
-        (Direct o Library.gen_instantiation) complementary
+      val plan = try_unify
+        (Direct o unify) complementary
         (lhs', rhs', var_set)
       val p = Term.mk_var ("p", Type.bool)
       val q = Term.mk_var ("q", Type.bool)
@@ -6643,6 +7037,8 @@ local
   let
     (* Recursive obligations are still part of the caller's first pass. *)
     fun z3_rewrite input = z3_rewrite_in_step false under_binder input
+    val free_vars = Susp.delay (fn () => replay_free_variables t)
+    fun variables () = Susp.force free_vars
     val (l, r) = boolSyntax.dest_eq t
     fun paired is_op = is_op l andalso is_op r
     fun is_quantifier term =
@@ -7288,8 +7684,10 @@ local
       (state, rewrite_profile "cached-checked-theorems"
         "rewrite(11)(cache)"
         (fn target =>
-          Library.require_fastpath "Z3 rewrite theorem cache" target
-            (state_inst_cached_thm state) target) t)
+          case state_exact_proposed_thm state target of
+            SOME theorem => theorem
+          | NONE => Library.require_fastpath "Z3 rewrite theorem cache" target
+              (state_inst_cached_thm state) target) t)
 
     handle Feedback.HOL_ERR _ =>
 
@@ -7316,20 +7714,19 @@ local
        comes before unification, which would let such a Boolean stand for
        the other side of the first rewrite that it occurs in. *)
     let
-      val free_vars = replay_free_variables t
-      val (state, chosen) =
-        with_proposed_bits state (HOLset.listItems free_vars) t
+      val (state, chosen) = with_proposed_bits state variables t
       val _ = chosen orelse
         raise ERR "z3_rewrite" "no proposed definition of a Boolean"
-      (* The choice may have proved [t] already. *)
-      val thm = rewrite_profile "bit-vectors" "rewrite(12a)(fresh-bits)"
-        (fn target =>
-           state_inst_cached_thm state target
-           handle Feedback.HOL_ERR _ =>
-             bit_definition_prove state (definitions_of state free_vars)
-               target) t
     in
-      (state_define (state_cache_thm state thm) (Thm.hyp thm), thm)
+      rewrite_profile "bit-vectors" "rewrite(12a)(fresh-bits)"
+        (fn target =>
+           case state_exact_proposed_thm state target of
+             SOME theorem => (state, theorem)
+           | NONE =>
+               let
+                 val theorem = bit_definition_prove state
+                   (definitions_of state (variables ())) target
+               in (state_cache_thm state theorem, theorem) end) t
     end
     handle Feedback.HOL_ERR _ =>
 
@@ -7356,51 +7753,38 @@ local
        semantic theory procedures retain their established priority. *)
     definition_unification_boundary (fn () =>
       let
-        fun normalized_unification input =
+        fun turned_unification (left, right, flexible) =
+          let
+            fun check turned =
+              let
+                val oriented = boolSyntax.rhs (Thm.concl turned)
+                val matched = gen_instantiation_with_expected_fallback
+                  (fn _ => raise ORDINARY_DEFINITION_UNIFICATION_DECLINE)
+                  (left, oriented, flexible)
+              in SOME (Thm.TRANS matched (Thm.SYM turned)) end
+              handle ORDINARY_DEFINITION_UNIFICATION_DECLINE => NONE
+          in
+            case Z3_FreshDefinitions.turn_equations flexible check
+                   (left, right) of
+              SOME theorem => theorem
+            | NONE => raise ORDINARY_DEFINITION_UNIFICATION_DECLINE
+          end
+        fun normalized_unification unify input =
           case !checked_normalization of
-            NONE => boolean_normalized_unification input
+            NONE => boolean_normalized_unification unify input
           | SOME (normalization, normalized) =>
               let
-                val (normalized_left, normalized_right) =
-                  boolSyntax.dest_eq normalized
-                val theorem = boolean_normalized_unification
-                  (normalized_left, normalized_right,
-                   #flexible_vars state)
-              in
-                Thm.EQ_MP (Thm.SYM normalization) theorem
-              end
-        (* The same pair with equations turned round: unification pairs the
-           operands of an equation in the order in which they are written. *)
-        fun turned_unification (_, _, flexible) =
-          let
-            val (left, right) =
-              case !checked_normalization of
-                NONE => (l, r)
-              | SOME (_, normalized) => boolSyntax.dest_eq normalized
-            fun unify turned =
-              Thm.TRANS
-                (boolean_normalized_unification
-                  (left, boolSyntax.rhs (Thm.concl turned), flexible))
-                (Thm.SYM turned)
-            fun attempt [] = raise ORDINARY_DEFINITION_UNIFICATION_DECLINE
-              | attempt (turned :: others) =
-                  unify turned
-                  handle ORDINARY_DEFINITION_UNIFICATION_DECLINE =>
-                    attempt others
-            val theorem = attempt
-              (Z3_FreshDefinitions.turned_equations flexible (left, right))
-          in
-            case !checked_normalization of
-              NONE => theorem
-            | SOME (normalization, _) =>
-                Thm.EQ_MP (Thm.SYM normalization) theorem
-          end
+                val (left, right) = boolSyntax.dest_eq normalized
+                val theorem = boolean_normalized_unification unify
+                  (left, right, #flexible_vars state)
+              in Thm.EQ_MP (Thm.SYM normalization) theorem end
         val thm = rewrite_profile "proof-local-definitions"
           "rewrite(14)(unification)"
           (fn () => gen_instantiation_with_expected_fallback
-            (fn input => normalized_unification input
+            (fn input =>
+               normalized_unification Library.gen_instantiation input
                handle ORDINARY_DEFINITION_UNIFICATION_DECLINE =>
-                 turned_unification input)
+                 normalized_unification turned_unification input)
             (l, r, #flexible_vars state)) ()
         val asl = Thm.hyp thm
         val old_definitions = #definition_hyps state
@@ -7429,7 +7813,7 @@ local
        The resulting theorem retains only checked definitional hypotheses,
        which final replay eliminates as usual. *)
     let
-      val free_vars = replay_free_variables t
+      val free_vars = variables ()
       val variables = HOLset.listItems free_vars
       val has_fresh_bit = List.exists
         (fn var => HOLset.member (#fresh_bits state, var)) variables
@@ -10540,7 +10924,7 @@ in
         handle Feedback.HOL_ERR _ => state
     end
 
-  fun define_fresh_bits proof (state : state) =
+  fun define_fresh_bits data (state : state) =
     (* Skip the pass over a proof that declares no variable for a bit. *)
     case HOLset.find
         (fn variable =>
@@ -10551,10 +10935,10 @@ in
         (#flexible_vars state) of
       NONE => state
     | SOME _ =>
-        List.foldl define_stated_bits state (Z3_FreshDefinitions.stated proof)
+        List.foldl define_stated_bits state (Z3_FreshDefinitions.stated data)
 
   fun new_replay_state_using datatype_services
-      allowed_asserted_hyps definitions proof : state = {
+      allowed_asserted_hyps definitions proof data : state = {
     datatype_services = datatype_services,
     allowed_asserted_hyps = allowed_asserted_hyps,
     assertion_projections = ref NONE,
@@ -10568,7 +10952,7 @@ in
     var_set = proof_vars proof,
     bit_decompositions = proof_bit_decompositions proof,
     fresh_bits = Term.empty_tmset,
-    proposed_bits = ref (Unsearched proof),
+    proposed_bits = ref (Unsearched data),
     fp_allocation = allocate_fp_bits (proof_version proof)
       (proof_bit_decompositions proof) (proof_vars proof)
       allowed_asserted_hyps,
@@ -10584,8 +10968,11 @@ in
   }
 
   fun initial_replay_state_using services allowed definitions proof =
-    define_fresh_bits proof
-      (new_replay_state_using services allowed definitions proof)
+    let val data = Z3_FreshDefinitions.prepare proof
+    in
+      define_fresh_bits data
+        (new_replay_state_using services allowed definitions proof data)
+    end
 
   fun initial_replay_state allowed definitions proof =
     initial_replay_state_using (SmtDatatypeProve.native_datatype_services ())
