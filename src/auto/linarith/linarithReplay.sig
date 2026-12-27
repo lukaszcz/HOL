@@ -15,6 +15,14 @@ sig
     traceUtil.level -> searchBudget.budget option -> config ->
     Term.term list -> Term.term -> Abbrev.tactic option linarithSolve.attempt
 
+  (* As refutation, noting a refusal that ignored disequalities because
+     the split limit was exceeded. Such a failure need not persist under
+     fewer assumptions. *)
+  val refutation_noting :
+    (unit -> unit) -> traceUtil.level -> searchBudget.budget option ->
+    config -> Term.term list -> Term.term ->
+    Abbrev.tactic option linarithSolve.attempt
+
   (* refute config assumptions conclusion searches for a certificate
      refuting those terms and returns the tactic that replays it, so
      the tactic must be applied to the goal they were taken from.  The

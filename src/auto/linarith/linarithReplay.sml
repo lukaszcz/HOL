@@ -876,9 +876,10 @@ fun refute_tac_with checkpoint split_neq justifications =
       (append_negated_tac, Tactical.THENL (split_tac, leaves))
   end
 
-fun refutation level budget config assumptions conclusion =
+fun refutation_noting limited level budget config assumptions conclusion =
   let
-    fun replay (split_neq, result) =
+    fun replay (false, NONE) = (limited (); NONE)
+      | replay (split_neq, result) =
       let fun charge b () = searchBudget.charge b searchBudget.Normalization
       in Option.map (refute_tac_with (Option.map charge budget) split_neq)
            result end
@@ -889,6 +890,8 @@ fun refutation level budget config assumptions conclusion =
         Immediate result => Immediate (replay result)
       | Deferred search => Deferred (replay o search)
   end
+
+val refutation = refutation_noting (fn () => ())
 
 fun refute level config assumptions conclusion =
   finish (refutation level NONE config assumptions conclusion)

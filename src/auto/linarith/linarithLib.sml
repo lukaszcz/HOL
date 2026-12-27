@@ -10,14 +10,15 @@ val ERR = mk_HOL_ERR "linarithLib"
    tactics take the level from the context they are applied in. *)
 type work =
   {meter : searchBudget.charger, budget : searchBudget.budget option,
-   level : traceUtil.level}
+   level : traceUtil.level, limited : bool ref}
 
 fun free_work level : work =
-  {meter = searchBudget.free_charger, budget = NONE, level = level}
+  {meter = searchBudget.free_charger, budget = NONE, level = level,
+   limited = ref false}
 
 fun budget_work budget level : work =
   {meter = searchBudget.charger budget, budget = SOME budget,
-   level = level}
+   level = level, limited = ref false}
 
 fun candidate (work : work) = #candidate (#meter work) ()
 fun application (work : work) = #application (#meter work) ()
@@ -195,8 +196,8 @@ fun full_arguments function arguments =
    failing, and only a caller that has run out of splits pays for the
    diagnostics below. *)
 fun refutation_with (work : work) config (assumptions, conclusion) =
-  linarithReplay.refutation (#level work) (#budget work) config
-    assumptions conclusion
+  linarithReplay.refutation_noting (fn () => #limited work := true)
+    (#level work) (#budget work) config assumptions conclusion
 
 (* Only the search's own exhaustion may be answered by another attempt.
    In particular a replay error is not a failure to find a certificate. *)
@@ -464,6 +465,7 @@ fun limit_exceeded (work : work) function limit =
       "linarith_split_limit exceeded (current value is " ^
       Int.toString limit ^ ")"
     val _ = traceUtil.trace (#level work) 1 (fn () => message)
+    val _ = #limited work := true
   in
     raise ERR function message
   end
@@ -1408,15 +1410,6 @@ fun decide function = ladder (K true) (hinted_failure function)
 
 fun LINARITH_CONV tm = decide "LINARITH_CONV" linarith_prove tm
 
-(* forward_prove atomises its premise terms itself, so the context
-   theorems only have to be discharged against the result. *)
-fun context_forward theorems conclusion =
-  let
-    val theorem = forward_prove (map Thm.concl theorems) conclusion
-  in
-    Lib.rev_itlist discharge_used theorems theorem
-  end
-
 (* Callers apply this guard before building the cache context. A doubly
    negated relation is the second query when deciding a negated one:
    ~~(x <= y) decomposes nowhere itself, while the question it asks -- is
@@ -1446,10 +1439,19 @@ fun cache_check tm =
 
    Each query has passed cache_check, or is F when RCACHE tries a
    contradiction. The public callers report declines under their names. *)
-fun cached_procedure theorems tm =
-  case attempt (context_forward theorems) tm of
-      SOME theorem => EQT_INTRO theorem
-    | NONE => decline (unregistered_hint tm)
+fun context_prove work ctxt limited context tm =
+  let
+    val theorem =
+      case forward_prove_with work "context_prove" ctxt
+             (map Thm.concl context) tm of
+          SOME theorem => theorem
+        | NONE =>
+            (if !(#limited work) then limited context else (); decline "")
+    fun discharge premise result =
+      (normalization work; discharge_used premise result)
+  in
+    EQT_INTRO (Lib.rev_itlist discharge context theorem)
+  end
 
 (* RCACHE calls its procedure through Lib.total, because its ordinary
    clients use every exception as a negative cache answer.  Linarith's
@@ -1473,8 +1475,11 @@ fun remember_cached_error error =
              NONE => slot := SOME error
            | SOME _ => ())
 
-fun cache_visible_procedure theorems tm =
-  cached_procedure theorems tm
+fun cache_visible_procedure limited theorems tm =
+  let
+    val ctxt = Context.snapshot ()
+    val work = free_work (traceUtil.level_of linarithData.tracer ctxt)
+  in context_prove work ctxt limited theorems tm end
   handle Portable.Interrupt => raise Portable.Interrupt
        | error as Declined _ => raise error
        | error => (remember_cached_error error; raise error)
@@ -1523,16 +1528,32 @@ fun linarith_vars tm =
   end
 
 (* RCACHE can answer a smaller component with a miss on a larger one.
-   Keep the retry without redundant links separate: clearing the main
-   table on a miss would evict proofs of unrelated questions as well. *)
+   After a split limit, withdrawing even one of the premises might make
+   a proof possible. Keep using that table only where the component is
+   still present: adding premises can join components but not split one.
+   Keep the smaller retry separate so it cannot hide earlier successes. *)
 fun component_caches procedure =
   let
-    fun make () = Cache.RCACHE {capacity = 2000, per_key_cap = 50}
-      (linarith_vars, K true, procedure)
-    val (all, full) = make ()
-    val (smaller, reduced) = make ()
-    fun query narrow = if narrow then smaller else all
-    fun clear () = (Cache.clear_cache full; Cache.clear_cache reduced)
+    fun make (required, _) =
+      let
+        fun limited context =
+          required := HOLset.addList (!required, map Thm.concl context)
+      in
+        #1 (Cache.RCACHE {capacity = 2000, per_key_cap = 50}
+              (linarith_vars, K true, procedure limited))
+      end
+    fun accepts (required, _) (_, offered) =
+      HOLset.isEmpty (!required) orelse
+      HOLset.isSubset (!required, Portable.HOLSusp.force offered)
+    fun tables () = memoUtil.bounded_memo 8 accepts make
+    val full = ref (tables ()) and reduced = ref (tables ())
+    fun clear () = (full := tables (); reduced := tables ())
+    fun query narrow context =
+      let
+        val recent = if narrow then !reduced else !full
+        val offered = Portable.HOLSusp.delay
+          (fn () => HOLset.addList (Term.empty_tmset, map Thm.concl context))
+      in recent (ref Term.empty_tmset, offered) context end
   in (query, clear) end
 
 val (unguarded_cached_linarith, clear_components) =
@@ -1704,8 +1725,9 @@ fun reached_by others context tm =
 
 (* The process-wide answers, for the envelope they were given under. *)
 type envelope =
-  {source : unit ref, source_facts : thm list, variables : term HOLset.set,
-   extend : thm list -> thm list, smaller : (thm list -> thm list) option}
+  {source : unit ref, source_facts : thm list, constraints : thm list,
+   variables : term HOLset.set, extend : thm list -> thm list,
+   smaller : (thm list -> thm list) option}
 
 val global_answers = ref (NONE : (envelope * answers) option)
 
@@ -1713,16 +1735,18 @@ val global_answers = ref (NONE : (envelope * answers) option)
    these are (see memo_budgeted_with_arith).  A miss runs the asking
    invocation's budgeted search, which [budgeted_conversion] names for
    the duration of its question, in the thread that asks it. *)
-val budgeted_conversion : (thm list -> conv) option ThreadLocal.t =
+type component_prover = (thm list -> unit) -> thm list -> conv
+val budgeted_conversion : component_prover option ThreadLocal.t =
   ThreadLocal.new ()
 
 fun asked_conversion () =
   case ThreadLocal.get budgeted_conversion of
       SOME (SOME conversion) => conversion
-    | _ => (fn _ => fn _ => decline "")
+    | _ => (fn _ => fn _ => fn _ => decline "")
 
 val (budgeted_cached, clear_budgeted_components) =
-  component_caches (fn context => fn tm => asked_conversion () context tm)
+  component_caches (fn limited => fn context => fn tm =>
+    asked_conversion () limited context tm)
 
 val budgeted_answers = ref (NONE : (envelope * answers) option)
 
@@ -1841,13 +1865,22 @@ fun envelope_of_facts facts =
       not (HOLset.isEmpty (Thm.hypset th)) orelse
       not (null (linarith_vars (Thm.concl th)))
     val literals = List.filter relevant (List.concat (map CONJUNCTS facts))
-    fun bridge th =
-      HOLset.isEmpty (Thm.hypset th) andalso
-      (case linarithDecomp.decomp (Thm.concl th) of
-           SOME (row as linarithSolve.Decomp {lhs = _ :: _ :: _, ...}) =>
-             linarithDecomp.constant_difference row
-         | _ => false)
-    val essential = List.filter (not o bridge) literals
+    (* A single atom cannot link distinct components. Even a redundant
+       literal about that atom may be the exact fact asked for. *)
+    fun keep (th, (constraints, essential)) =
+      let val both = (th :: constraints, th :: essential)
+      in
+        if not (HOLset.isEmpty (Thm.hypset th)) then both
+        else
+          case linarithDecomp.decomp (Thm.concl th) of
+              SOME (row as linarithSolve.Decomp {lhs, ...}) =>
+                if linarithDecomp.constant_difference row then
+                  (constraints, case lhs of _ :: _ :: _ => essential
+                                           | _ => th :: essential)
+                else both
+            | NONE => both
+      end
+    val (constraints, essential) = List.foldr keep ([], []) literals
     (* RCACHE remembers recent hypothesis summaries by context identity.
        Reuse the combined list across questions under the same context. *)
     fun extend [] = I
@@ -1856,7 +1889,7 @@ fun envelope_of_facts facts =
           in memoUtil.keyed_memo (Lib.curry Portable.pointer_eq)
                (fn context => context @ assumed) end
   in
-    {source = ref (), source_facts = literals,
+    {source = ref (), source_facts = literals, constraints = constraints,
      variables = Term.FVL (map Thm.concl literals) Term.empty_varset,
      extend = extend literals,
      smaller = if length essential = length literals then NONE
@@ -1920,10 +1953,10 @@ fun with_envelope clear
     remembered answers source source_facts extend discharge context tm fresh
   end
 
-(* RCACHE can reuse a failure under fewer assumptions. This is not
-   valid across changes of fact list: removing facts can bring a split
-   back within the solver's limit. Keep the separately checked proofs
-   and keep the component cache for a fresh copy of the same facts. *)
+(* Changing the available facts may give an old proof new hypotheses
+   or supply a better proof. A closed constant difference can link two
+   components but supplies no new constraint. Keep their earlier proofs
+   available even if the combined component exceeds the split limit. *)
 fun answers_for clear latest (envelope : envelope) =
   let
     fun use_answers answers = (latest := SOME (envelope, answers); answers)
@@ -1933,8 +1966,8 @@ fun answers_for clear latest (envelope : envelope) =
       | SOME (old, answers) =>
           if Portable.pointer_eq (old, envelope) then answers
           else
-            (if memoUtil.same_statements (#source_facts old)
-                  (#source_facts envelope) then ()
+            (if memoUtil.same_statements (#constraints old)
+                  (#constraints envelope) then ()
              else clear ();
              use_answers answers)
   end
@@ -1974,20 +2007,10 @@ fun CACHED_LINARITH context tm =
    and charges the supplied budget for search and replay.  Dynamic
    [arith] facts enter the cache's context before component selection.
    Every term it is asked about has passed cache_check. *)
-fun budgeted_context_prove ctxt budget context tm =
+fun budgeted_context_prove ctxt budget limited context tm =
   let
-    val work =
-      budget_work budget (traceUtil.level_of linarithData.tracer ctxt)
-    val theorem =
-      case forward_prove_with work "budgeted_context_prove" ctxt
-             (map Thm.concl context) tm of
-          SOME theorem => theorem
-        | NONE => decline ""
-    fun discharge premise result =
-      (normalization work; discharge_used premise result)
-  in
-    Lib.rev_itlist discharge context theorem
-  end
+    val work = budget_work budget (traceUtil.level_of linarithData.tracer ctxt)
+  in context_prove work ctxt limited context tm end
 
 (* A failed arithmetic question may be offered many times as the context
    grows, and again by every invocation that meets it: the reducer and
@@ -2015,8 +2038,8 @@ fun memo_budgeted_with_arith ctxt budget =
     val deferred = ref (NONE : exn option)
     (* ctxt is fixed for the installation, so its [arith] table is too. *)
     val facts = linarithData.arith_facts_of ctxt
-    fun conversion context tm =
-      EQT_INTRO (budgeted_context_prove ctxt budget context tm)
+    fun conversion limited context tm =
+      budgeted_context_prove ctxt budget limited context tm
       handle Declined _ => decline ""
            | error => (deferred := SOME error; raise error)
     fun cached narrow combined tm =

@@ -5274,20 +5274,35 @@ val _ =
          solver_proves solver (given @ facts) goal
        end)
 
+local
+  val given = map Thm.ASSUME [``(x:num) <= 1``, ``(x:num) <> 1``]
+  fun exclusions v = List.tabulate (#neq_limit linarithLib.default_config,
+    fn i => let val k = numSyntax.term_of_int (i + 2)
+            in Thm.ASSUME ``^v <> ^k`` end)
+  val many = exclusions ``x:num``
+  val link = [Thm.REFL ``(x:num) + y``]
+  fun bound facts extra =
+    solver_proves (linarithLib.linarith_solver_with_facts facts)
+      (given @ extra) ``(x:num) < 1``
+in
+val _ =
+  check
+    ("withdrawing exclusions makes a previously unavailable split possible",
+     fn () => (linarithLib.clear_linarith_caches ();
+               ignore (bound link many); bound link [hd many]))
+
+val _ =
+  check
+    ("a new redundant link need not invalidate an earlier strict bound",
+     fn () => (linarithLib.clear_linarith_caches ();
+               bound [] [] andalso bound link many))
+
 val _ =
   check
     ("a reflexive equation cannot bury a needed disequality split",
-     fn () =>
-       let
-         val solver = linarithLib.linarith_solver_with_facts
-           [Thm.REFL ``(x:num) + y``]
-         fun noise i =
-           let val k = numSyntax.term_of_int (i + 2)
-           in Thm.ASSUME ``(y:num) <> ^k`` end
-         val facts = List.tabulate (#neq_limit linarithLib.default_config,
-                                    noise)
-         val given = map Thm.ASSUME [``(x:num) <= 1``, ``(x:num) <> 1``]
-       in solver_proves solver (given @ facts) ``(x:num) < 1`` end)
+     fn () => (linarithLib.clear_linarith_caches ();
+               bound link (exclusions ``y:num``)))
+end
 
 local
   fun noise i =
