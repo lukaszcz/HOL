@@ -6688,8 +6688,36 @@ local
     | NONE => raise ERR "definition_normalization_prove"
         "the oriented equality is not reflexive"
 
-  fun definition_normalization_prove_with remember defer_arithmetic
-      is_flexible var_set definitions target =
+  (* Prove one arithmetic proposition before specializing it to the other
+     side of the equivalence. The polarity estimate chooses a proof attempt;
+     only the arithmetic theorem and its kernel instance establish equality. *)
+  fun arithmetic_instance_equivalence target =
+    let
+      val (left, right) = boolSyntax.dest_eq target
+      val _ = Term.type_of left = Type.bool orelse
+        raise ERR "arithmetic_instance_equivalence" "not a Boolean equality"
+      val _ = not (SmtPointerTable.shared_enough 8 SmtResource.term_children
+        {hint = SmtReplayImport.pointer_code 4, same = Portable.pointer_eq}
+        [left, right]) orelse
+        raise ERR "arithmetic_instance_equivalence" "shared arithmetic terms"
+      val (general, instantiation, reversed) =
+        (left, Term.match_term left right, false)
+        handle Feedback.HOL_ERR _ => (right, Term.match_term right left, true)
+      val truth_value =
+        if SmtArithProve.ordered_counterexample general then
+          Drule.EQF_INTRO (SmtArithProve.prove (boolSyntax.mk_neg general))
+        else Drule.EQT_INTRO (SmtArithProve.prove general)
+      val _ = List.null (Thm.hyp truth_value) orelse
+        raise ERR "arithmetic_instance_equivalence"
+          "arithmetic used hypotheses"
+      val instance = Drule.INST_TY_TERM instantiation truth_value
+      val equality = Thm.TRANS truth_value (Thm.SYM instance)
+    in
+      SmtSkeletonProve.exact_conclusion target
+        (if reversed then Thm.SYM equality else equality)
+    end
+
+  fun definition_normalization_prove_with remember var_set definitions target =
     let
       val (normalization, normalized) =
         checked_definition_normalization var_set definitions target
@@ -6711,14 +6739,6 @@ local
             fun arithmetic () =
               profile "definition-normalization(owner:arithmetic)"
                 SmtArithProve.prove normalized
-            fun arithmetic_after_matching () =
-              if List.exists is_flexible variables then
-                (* Matching can explain names that a theory prover has
-                   to treat as arbitrary arithmetic variables. *)
-                (defer_arithmetic (transport o arithmetic);
-                 raise ERR "definition_normalization_prove"
-                   "normalized arithmetic awaits proof-local matching")
-              else arithmetic ()
             fun quantifier tm =
               boolSyntax.is_forall tm orelse boolSyntax.is_exists tm
           in
@@ -6732,8 +6752,9 @@ local
               (* A quantified arithmetic guard may need only orientation;
                  the unquantified arithmetic owner still handles residue. *)
               orient_definition_residue orientation
-                handle Feedback.HOL_ERR _ => arithmetic_after_matching ()
-            else arithmetic_after_matching ()
+                handle Feedback.HOL_ERR _ => arithmetic ()
+            else (arithmetic_instance_equivalence normalized
+                  handle Feedback.HOL_ERR _ => arithmetic ())
           end
     in
       transport decision
@@ -7359,7 +7380,6 @@ local
     val deferred_unification = ref (NONE : (thm * term list) option)
     val checked_normalization =
       ref (NONE : (thm * term * thm option Susp.susp) option)
-    val deferred_definition_arithmetic = ref (NONE : (unit -> thm) option)
     val deferred_array = ref false
     val pre_bblast_skeleton_attempted = ref false
     val pre_bblast_state = ref (NONE : state option)
@@ -8043,8 +8063,6 @@ local
         "rewrite(13a)(definition-normalization)"
         (definition_normalization_prove_with
           (fn result => checked_normalization := SOME result)
-          (fn prove => deferred_definition_arithmetic := SOME prove)
-          (fn name => HOLset.member (#flexible_vars state, name))
           (#var_set state)
           (if HOLset.isEmpty (#definition_hyps state) then []
            else definition_closure state (variables ()))) t
@@ -8060,7 +8078,7 @@ local
     (* E1(a): one checked unifier decides proof-local definitions.  Safe
        definitions return immediately; bare aliases are saved for the end so
        semantic theory procedures retain their established priority. *)
-    (definition_unification_boundary (fn () =>
+    definition_unification_boundary (fn () =>
       let
         fun turned_unification (left, right, flexible) =
           let
@@ -8114,13 +8132,6 @@ local
           (deferred_unification := SOME (thm, new_definitions);
            raise ORDINARY_DEFINITION_UNIFICATION_DECLINE)
       end)
-     handle Feedback.HOL_ERR error =>
-       case !deferred_definition_arithmetic of
-         NONE => raise Feedback.HOL_ERR error
-       | SOME arithmetic =>
-           let val theorem = arithmetic () in
-             (state_cache_thm state theorem, theorem)
-           end)
 
     handle Feedback.HOL_ERR _ =>
 
@@ -8480,7 +8491,8 @@ local
                if isSome (!checked_normalization) orelse
                   not (List.null (!deferred_congruences)) then
                  (defer resume;
-                  raise ERR "z3_rewrite" "checked definition recovery deferred")
+                  raise ERR "z3_rewrite"
+                    "checked definition recovery deferred")
                else unsupported ()
          end
        fun retry_proforma () =
