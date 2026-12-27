@@ -2191,6 +2191,14 @@ struct
       (fn term => boolSyntax.is_forall term orelse boolSyntax.is_exists term)
       (fn _ => false) (fn _ => false) tm
 
+  (* The kernel's prefix stripper rebuilds the body as a tree, even when
+     there is no prefix. Preflight the body before opening a prefix. *)
+  fun strip_arithmetic_foralls tm =
+    if boolSyntax.is_forall tm then
+      (SmtResource.admit_binder_opening (Term.rand tm);
+       boolSyntax.strip_forall tm)
+    else ([], tm)
+
   fun is_number_type ty =
     ty = numSyntax.num orelse ty = intSyntax.int_ty orelse
     ty = realSyntax.real_ty
@@ -2402,7 +2410,7 @@ struct
      it by antisymmetry before asking SOS to search a degenerate region. *)
   fun nla_prove tm =
     let
-      val () = if has_quantifier (#2 (boolSyntax.strip_forall tm)) then
+      val () = if has_quantifier (#2 (strip_arithmetic_foralls tm)) then
           raise Feedback.mk_HOL_ERR "Library" "nla_prove"
             "quantified arithmetic goal"
         else ()
@@ -2709,7 +2717,7 @@ struct
   (* Bound each conditional by its branches when their order follows from
      the premises.  Arithmetic over the abstracted atoms can use these
      facts without enumerating all combinations of guards. *)
-  fun arith_prove_conditional_bounds atoms tm =
+  fun arith_prove_conditional_bounds nonlinear atoms tm =
     let
       val (ants, body) = boolSyntax.strip_imp_only tm
       val assumptions = HOLset.fromList Term.compare ants
@@ -2827,7 +2835,7 @@ struct
         handle Feedback.HOL_ERR error =>
           if is_nonlinear target andalso
              not (contains_nonpolynomial_arithmetic target)
-          then arith_profile "nonlinear" nla_prove target
+          then arith_profile "nonlinear" nonlinear target
           else raise Feedback.HOL_ERR error
       val theorem = prove_abstracting_atoms prove
         (arith_conditional_atoms extended) extended
@@ -2842,7 +2850,7 @@ struct
 
   (* Polynomial arithmetic should treat conditional branches as opaque atoms;
      splitting them first is both unnecessary and potentially exponential. *)
-  fun arith_prove_raw tm =
+  fun arith_prove_raw nonlinear tm =
     let
       fun raw target =
         arith_profile "int-ring" Tactical.TAC_PROOF
@@ -2857,7 +2865,7 @@ struct
           handle Feedback.HOL_ERR error =>
             if is_nonlinear abstract andalso
                not (contains_nonpolynomial_arithmetic abstract)
-            then arith_profile "nonlinear" nla_prove abstract
+            then arith_profile "nonlinear" nonlinear abstract
             else raise Feedback.HOL_ERR error) atoms tm
     in
       if List.null atoms then raw tm
@@ -2867,7 +2875,7 @@ struct
            arith_profile "conditional-bounds"
              (SmtResource.with_resource_step_time "Arithmetic"
                "arith-conditional-bounds"
-               (arith_prove_conditional_bounds atoms)) tm
+               (arith_prove_conditional_bounds nonlinear atoms)) tm
          handle Feedback.HOL_ERR error =>
            if Option.isSome (SmtReplayImport.bounded_raw_size 256 tm)
            then raw tm else raise Feedback.HOL_ERR error)
@@ -2876,7 +2884,7 @@ struct
   (* cvc5 and Z3 may lower MIN/MAX or natural subtraction to conditionals.
      Normalize just that shape before arithmetic, rather than broadening the
      ordinary arithmetic path to case-split every goal. *)
-  fun arith_prove_conditional tm =
+  fun arith_prove_conditional nonlinear tm =
     if not (contains_conditional tm) then
       raise Feedback.mk_HOL_ERR "Library" "arith_prove_conditional"
         "no conditional arithmetic subterm"
@@ -2897,21 +2905,20 @@ struct
           raise Feedback.mk_HOL_ERR "Library" "arith_prove_conditional"
             "conditional normalization made no progress"
         else
-          Thm.EQ_MP (Thm.SYM tm_eq_tm') (arith_prove_raw tm')
+          Thm.EQ_MP (Thm.SYM tm_eq_tm') (arith_prove_raw nonlinear tm')
       end
 
-  fun arith_prove_with_cases tm =
-    if has_quantifier (#2 (boolSyntax.strip_forall tm)) then
-      raise Feedback.mk_HOL_ERR "Library" "arith_prove_with_cases"
-        "quantified arithmetic goal"
-    else (arith_prove_raw tm
+  (* The caller prepares the goal and supplies the same nonlinear search
+     for the original target and for goals derived by conditional bounds. *)
+  fun arith_prove_with_cases nonlinear tm =
+    arith_prove_raw nonlinear tm
     handle Feedback.HOL_ERR _ =>
-    arith_prove_conditional tm
+    arith_prove_conditional nonlinear tm
     handle Feedback.HOL_ERR _ =>
     if is_nonlinear tm andalso not (contains_nonpolynomial_arithmetic tm) then
-      arith_profile "nonlinear" nla_prove tm
+      arith_profile "nonlinear" nonlinear tm
     else raise Feedback.mk_HOL_ERR "Library" "arith_prove_with_cases"
-      ("failed: " ^ term_to_string tm))
+      ("failed: " ^ term_to_string tm)
 
   fun NLA_TAC (goal as (_, term)) ctxt =
     if term_contains_real_ty term then

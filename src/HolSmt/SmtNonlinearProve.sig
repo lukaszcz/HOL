@@ -7,9 +7,11 @@
 signature SmtNonlinearProve =
 sig
 
-  (* Both consumers use the same lazy scan for nested divisions. *)
-  val plan : Term.term -> {euclidean : unit -> bool, nested : unit -> bool,
-                          prove : unit -> Thm.thm}
+  (* The lazy scan for divisions is shared. After a trial, [bounded]
+     identifies a bounded univariate root obligation seen by that attempt. *)
+  val plan : Term.term ->
+    {euclidean : unit -> bool, nested : unit -> bool, bounded : unit -> bool,
+     prove : unit -> Thm.thm}
 
   (* Project the antecedents from one hypothesis and close the result. *)
   val implication_premises : Term.term -> Thm.thm list * (Thm.thm -> Thm.thm)

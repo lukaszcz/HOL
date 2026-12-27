@@ -434,7 +434,9 @@ monomials before cancelling common factors by sign or deriving products of
 facts. For one real variable, it uses exact rational Bernstein coefficients
 over the tightest bounds, dividing the interval when necessary. A single
 bound can also certify a polynomial whose expansion in powers of that bound
-has the required sign. Nonzero literal SMT real divisors are converted to
+has the required sign. When a nonlinear fact excludes a tail of the real
+line, that certificate supplies a missing interval endpoint. Nonzero literal
+SMT real divisors are converted to
 field division before linear and nonlinear arithmetic. Nested divisions and
 heavily shared arithmetic can put refutation first. Linear goals
 with literal Euclidean divisors can run the native procedure under the

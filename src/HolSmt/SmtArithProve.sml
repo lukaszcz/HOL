@@ -1045,16 +1045,33 @@ struct
       tree_nodes - dag_nodes > arith_split_max_target_nodes
     end
 
+  fun nonlinear_rungs target native =
+    let
+      val {euclidean, nested, bounded, prove} = SmtNonlinearProve.plan target
+      val trial = SmtResource.max_split_query_time
+      fun refuter budget =
+        let val time =
+          if euclidean () then SmtResource.base_step_time "Arithmetic"
+          else trial
+        in
+          SmtResource.limited_rung time (profile "arith(nonlinear)" prove)
+            () budget
+        end
+      fun sos budget =
+        if bounded () orelse Library.contains_nonpolynomial_arithmetic target
+        then raise ERR "prove" "SOS does not apply"
+        else SmtResource.limited_rung trial
+          (profile "arith(7)(nla)" (native Library.nla_prove)) () budget
+    in {euclidean = euclidean, nested = nested, refuter = refuter, sos = sos}
+    end
+
   (* The shape determines the order of the applicable methods. A timed
      search resumes only if the other methods decline. *)
   fun arithmetic_search t =
     let
       val nonlinear = Library.is_nonlinear t
-      val {euclidean, nested, prove} = SmtNonlinearProve.plan t
       val conditions = Susp.delay (fn () => SmtResource.exists_dag
         boolSyntax.is_cond t)
-      val simplify_first = nonlinear andalso not (euclidean ()) andalso
-        not (Susp.force conditions)
       val trial = SmtResource.max_split_query_time
       (* Give the preliminary tests on products one CPU clock tick. The
          ladder can retry either one after the other methods have declined. *)
@@ -1069,6 +1086,9 @@ struct
         case Susp.force compact of
           NONE => method t
         | SOME (goal, restore) => exact_conclusion t (restore (method goal))
+      val {euclidean, nested, refuter, sos} = nonlinear_rungs t native
+      val simplify_first = nonlinear andalso not (euclidean ()) andalso
+        not (Susp.force conditions)
       fun plain_linear () = native linear_rungs ()
       fun limited time name method =
         SmtResource.limited_rung time (profile name (native method)) ()
@@ -1087,17 +1107,6 @@ struct
         "arith(5)(integer-product-bounds)" int_product_prove
       val real_factor = on_shape brief Library.term_contains_real_ty
         "arith(6)(real-zero-factor)" real_zero_factor_clause_prove
-      fun refuter budget =
-        let
-          val time = if euclidean () then
-            SmtResource.base_step_time "Arithmetic" else trial
-        in
-          SmtResource.limited_rung time (profile "arith(nonlinear)" prove)
-            () budget
-        end
-      val sos = on_shape trial
-        (not o Library.contains_nonpolynomial_arithmetic)
-        "arith(7)(nla)" Library.nla_prove
       val products = if nonlinear then [product, real_factor] else []
       val last = if nonlinear then [sos] else []
       val staged = nonlinear orelse
@@ -1593,9 +1602,9 @@ struct
     end
     handle Feedback.HOL_ERR _ => NONE | Counterexample => NONE
 
-  fun prove t =
+  fun with_prepared method t =
     let
-      val (variables, body) = boolSyntax.strip_forall t
+      val (variables, body) = Library.strip_arithmetic_foralls t
       val () = if Library.has_quantifier body then
           raise ERR "prove" "nested quantifier in arithmetic goal"
         else ()
@@ -1603,13 +1612,7 @@ struct
       val target = case rewrite of
           SOME equation => boolSyntax.rhs (Thm.concl equation)
         | NONE => body
-      fun with_cases s =
-        search s handle error as Feedback.HOL_ERR _ => case_prover () error s
-      val prove_cases = decide with_cases
-      val theorem =
-        case without_boolean_premises prove_cases target of
-          SOME theorem => theorem
-        | NONE => prove_cases target
+      val theorem = method target
       val restored =
         case rewrite of
           SOME equation => Thm.EQ_MP (Thm.SYM equation) theorem
@@ -1617,7 +1620,26 @@ struct
     in
       exact_conclusion t (Thm.GENL variables restored)
     end
+
+  val prove = with_prepared (fn t =>
+    let
+      fun with_cases s =
+        search s handle error as Feedback.HOL_ERR _ => case_prover () error s
+      val prove_cases = decide with_cases
+    in
+      case without_boolean_premises prove_cases t of
+        SOME theorem => theorem
+      | NONE => prove_cases t
+    end
     handle Counterexample =>
-      raise ERR "prove" "the goal is false for some values of its variables"
+      raise ERR "prove" "the goal is false for some values of its variables")
+
+  (* Keep the cheap case-based methods; if they need nonlinear arithmetic,
+     use the same timed refuter and SOS admission as the general ladder. *)
+  val prove_with_cases = with_prepared
+    (Library.arith_prove_with_cases (fn target =>
+      let val {refuter, sos, ...} =
+        nonlinear_rungs target (fn method => fn () => method target)
+      in SmtResource.budget_ladder refuter [sos] end))
 
 end

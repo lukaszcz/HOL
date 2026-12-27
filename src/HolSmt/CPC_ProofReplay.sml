@@ -7483,7 +7483,7 @@ local
       equiv_elim1_contradiction conclusion prems
 
   fun arith_prove target =
-    profile "CPC(rung:arith/cases)" Library.arith_prove_with_cases target
+    profile "CPC(rung:arith/cases)" SmtArithProve.prove_with_cases target
     handle Feedback.HOL_ERR _ =>
       profile "CPC(rung:arith/full_simp)" Tactical.TAC_PROOF
         (([], target), bossLib.FULL_SIMP_TAC bossLib.arith_ss [])
@@ -8058,7 +8058,8 @@ local
     in
       if name = "arith_poly_norm" then
         profile "CPC(rung:arith/poly_norm_canonical)"
-          SmtReplayCanon.arith_poly_norm_prove target
+          SmtReplayCanon.arith_poly_norm_prove
+            SmtArithProve.prove_with_cases target
       else if name = "arith-leq-norm" then
         let
           val (left, right) = boolSyntax.dest_eq target
