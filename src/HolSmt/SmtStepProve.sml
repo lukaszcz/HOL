@@ -393,11 +393,12 @@ struct
                 (SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) proof)
               end
         end
-    in
-      if List.null equalities then NONE
-      else SOME {preserves_orders = preserves_orders, rewrite = rewrite,
-                 congruence = congruence}
-    end
+      val proof =
+        if List.null equalities then NONE
+        else SOME {preserves_orders = preserves_orders, rewrite = rewrite,
+                   congruence = congruence}
+    in {point = fn () => SmtArithProve.ordered_instance equalities t,
+        proof = proof} end
 
   (* First-order search, which also instantiates quantified premises.  It
      reads a term as a tree, so shared subterms are named. *)
@@ -528,31 +529,32 @@ struct
           fun disprove flag =
             (flag := true;
              raise ERR "array-reduction" "scalar observation counterexample")
-          fun counterexample_at_point goal =
-            case SmtArithProve.ordered_instance goal of
+          val ordered = Susp.delay (fn () =>
+            Option.map (fn (target, undo) => (ordered_scalar target, undo))
+              (Susp.force reduction))
+          val counterexample_at_point = Susp.delay (fn () =>
+            case Susp.force ordered of
               NONE => false
-            | SOME instance =>
-                (case SmtCongruence.equality_prove instance of
-                   SmtCongruence.EqualityCounterexample => true
-                 | _ => false)
+            | SOME ({point, ...}, _) =>
+                (case point () of
+                   NONE => false
+                 | SOME instance =>
+                     (case SmtCongruence.equality_prove instance of
+                        SmtCongruence.EqualityCounterexample => true
+                      | _ => false)))
           fun prove_reduced flag goal =
             case SmtCongruence.equality_prove goal of
               SmtCongruence.OtherTheories =>
-                if counterexample_at_point goal then disprove flag
+                if Susp.force counterexample_at_point then disprove flag
                 else SmtArrayProve.propositional_prove goal
             | SmtCongruence.EqualityProof theorem => theorem
             | SmtCongruence.EqualityCounterexample => disprove flag
-          val ordered = Susp.delay (fn () =>
-            case Susp.force reduction of
-              NONE => NONE
-            | SOME (target, undo) =>
-                Option.map (fn plan => (plan, undo)) (ordered_scalar target))
           fun order_rung name select budget =
             SmtResource.budget_rung (fn () =>
               case Susp.force ordered of
-                SOME (plan, undo) =>
+                SOME ({proof = SOME plan, ...}, undo) =>
                   back (undo (profile name (select plan) ()))
-              | NONE => raise ERR name "no scalar order equalities")
+              | _ => raise ERR name "no scalar order equalities")
               budget
           fun order_congruence preserves =
             order_rung "order-congruence"
@@ -587,8 +589,9 @@ struct
           fun theory_first () =
             stores orelse
             (case Susp.force ordered of
-               SOME ({preserves_orders, ...}, _) => not preserves_orders
-             | NONE => false)
+               SOME ({proof = SOME {preserves_orders, ...}, ...}, _) =>
+                 not preserves_orders
+             | _ => false)
           fun scalar_theory early budget =
             if theory_first () = early then reduced_theory budget
             else raise ERR "array-reduction" "scalar theory already placed"

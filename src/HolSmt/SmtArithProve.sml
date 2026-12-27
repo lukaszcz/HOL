@@ -988,71 +988,136 @@ struct
         | _ => false
       end
 
-    (* Instantiate the numeric variables at the same candidate point, but
-       leave applications and truth variables symbolic. Evaluate ground
-       order predicates with checked conversions. A caller can refute the
-       resulting instance only after also checking its remaining atoms. *)
-    fun ordered_instance goal =
-      case order_edges goal of
-        [] => NONE
-      | edges =>
+    val point_orders =
+      [(false, false, [intSyntax.leq_tm, realSyntax.leq_tm, numSyntax.leq_tm]),
+       (true, false,
+        [intSyntax.less_tm, realSyntax.less_tm, numSyntax.less_tm]),
+       (false, true, [intSyntax.geq_tm, realSyntax.geq_tm, numSyntax.geq_tm]),
+       (true, true, [intSyntax.greater_tm, realSyntax.greater_tm,
+                     numSyntax.greater_tm])]
+    fun point_order head =
+      Portable.first_opt (fn _ => fn (strict, reverse, heads) =>
+        if List.exists (Term.same_const head) heads then SOME (strict, reverse)
+        else NONE) point_orders
+
+    (* Rank the variable comparisons after collapsing the already checked
+       order components. Check the rank even on strict or cyclic inputs.
+       The components choose values; they never replace any premise. *)
+    fun ordered_instance equalities goal =
+      let
+        fun edge premise =
+          case boolSyntax.strip_comb premise of
+            (head, [a, b]) =>
+              if Term.is_var a andalso Term.is_var b then
+                Option.map (fn (strict, reverse) =>
+                  if reverse then (b, a, strict) else (a, b, strict))
+                  (point_order head)
+              else NONE
+          | _ => NONE
+        val edges = List.mapPartial edge
+          (#1 (boolSyntax.strip_imp_only goal))
+      in
+        if List.null edges then NONE
+        else
           let
-            fun assign (v, (n, table)) =
-              let
-                val ty = Term.type_of v
-                val value = Arbint.fromInt n
-              in
-                if ty = intSyntax.int_ty then
-                  (n + 1, Redblackmap.insert
-                    (table, v, intSyntax.term_of_int value))
-                else if ty = realSyntax.real_ty then
-                  (n + 1, Redblackmap.insert
-                    (table, v, realSyntax.term_of_int value))
-                else (n, table)
+            val order = SmtSkeletonProve.new_semantic_order ()
+            fun alias (th, table) =
+              let val (a, b) = boolSyntax.dest_eq (Thm.concl th)
+              in Redblackmap.insert (table, b, a) end
+            val aliases = List.foldl alias (Redblackmap.mkDict order)
+              equalities
+            fun representative v =
+              Option.getOpt (Redblackmap.peek (aliases, v), v)
+            val components = ref (Redblackmap.mkDict order)
+            fun numeric ty = ty = intSyntax.int_ty orelse
+              ty = realSyntax.real_ty orelse ty = numSyntax.num
+            val variables = List.filter (numeric o Term.type_of)
+              (HOLset.listItems (SmtReplayImport.free_variables_dag goal))
+            fun node (v, graph) =
+              let val key = representative v in
+                case Redblackmap.peek (!components, key) of
+                  SOME _ => graph
+                | NONE =>
+                    let val i = Redblackmap.numItems (!components) in
+                      components := Redblackmap.insert (!components, key, i);
+                      Int_Graph.new_node (i, ()) graph
+                    end
               end
-            val (_, table) = List.foldl assign
-              (0, Redblackmap.mkDict Term.compare)
-              (ordered_variables edges goal)
-            val seen = SmtReplayCanon.new_pointer_table ()
-            val evaluated = ref false
-            fun order_literal t =
-              intSyntax.is_int_literal t orelse realSyntax.is_real_literal t
-            fun evaluate t =
-              let val (operator, b) = Term.dest_comb t in
-                if not (Term.is_comb operator) orelse not (order_literal b)
-                then t
-                else
-                  let val (head, a) = Term.dest_comb operator in
-                    if order_literal a andalso
-                       (List.exists (Term.same_const head) comes_before orelse
-                        List.exists (Term.same_const head) comes_after) then
-                      let
-                        val rhs = boolSyntax.rhs (Thm.concl (bossLib.EVAL t))
-                      in
-                        if Term.term_eq rhs boolSyntax.T orelse
-                           Term.term_eq rhs boolSyntax.F then
-                          (evaluated := true; rhs)
+            fun component v =
+              Redblackmap.find (!components, representative v)
+            val graph = List.foldl node Int_Graph.empty variables
+            val comparisons = List.map (fn (a, b, strict) =>
+              (component a, component b, strict)) edges
+            fun connect ((a, b, _), graph) =
+              if a = b then graph else Int_Graph.add_edge (a, b) graph
+            val graph = List.foldl connect graph comparisons
+            val ranked = Int_Graph.all_succs graph (Int_Graph.keys graph)
+            val ranks = Array.array (Redblackmap.numItems (!components), 0)
+            fun number (i, n) = (Array.update (ranks, i, n); n + 1)
+            val _ = List.foldl number 0 ranked
+            fun rank i = Array.sub (ranks, i)
+            fun satisfies (a, b, strict) =
+              if strict then rank a < rank b else rank a <= rank b
+            fun numeral ty n =
+              if ty = intSyntax.int_ty then intSyntax.term_of_int
+                (Arbint.fromInt n)
+              else if ty = realSyntax.real_ty then realSyntax.term_of_int
+                (Arbint.fromInt n)
+              else numSyntax.mk_numeral (Arbnum.fromInt n)
+          in
+            if not (List.all satisfies comparisons) then NONE
+            else
+              let
+                fun assign (v, table) =
+                  Redblackmap.insert (table, v,
+                    numeral (Term.type_of v) (rank (component v)))
+                val table = List.foldl assign (Redblackmap.mkDict order)
+                  variables
+                val seen = SmtReplayCanon.new_pointer_table ()
+                val evaluated = ref false
+                fun order_literal t = intSyntax.is_int_literal t orelse
+                  realSyntax.is_real_literal t orelse numSyntax.is_numeral t
+                fun evaluate t =
+                  let val (operator, b) = Term.dest_comb t in
+                    if not (Term.is_comb operator) orelse not (order_literal b)
+                    then t
+                    else
+                      let val (head, a) = Term.dest_comb operator in
+                        if order_literal a andalso
+                           Option.isSome (point_order head) then
+                          let
+                            val rhs =
+                              boolSyntax.rhs (Thm.concl (bossLib.EVAL t))
+                          in
+                            if Term.term_eq rhs boolSyntax.T orelse
+                               Term.term_eq rhs boolSyntax.F then
+                              (evaluated := true; rhs)
+                            else t
+                          end
                         else t
                       end
-                    else t
                   end
-              end
-            fun specialize t = SmtPointerTable.memo seen t (fn () =>
-              if Term.is_var t then
-                Option.getOpt (Redblackmap.peek (table, t), t)
-              else if Term.is_abs t then raise Conv.UNCHANGED
-              else if Term.is_comb t then
-                let
-                  val (f, x) = Term.dest_comb t
-                  val (g, y) = (specialize f, specialize x)
-                  val instance = if Portable.pointer_eq (f, g) andalso
-                    Portable.pointer_eq (x, y) then t else Term.mk_comb (g, y)
-                in evaluate instance end
-              else t)
-            val instance = specialize goal
-          in if !evaluated then SOME instance else NONE end
-          handle Conv.UNCHANGED => NONE
-               | Feedback.HOL_ERR _ => NONE
+                fun specialize t = SmtPointerTable.memo seen t (fn () =>
+                  if Term.is_var t then
+                    Option.getOpt (Redblackmap.peek (table, t), t)
+                  else if Term.is_abs t then raise Conv.UNCHANGED
+                  else if Term.is_comb t then
+                    let
+                      val (f, x) = Term.dest_comb t
+                      val (g, y) = (specialize f, specialize x)
+                      val instance = if Portable.pointer_eq (f, g) andalso
+                        Portable.pointer_eq (x, y) then t
+                        else Term.mk_comb (g, y)
+                    in evaluate instance end
+                  else t)
+                val instance = specialize goal
+              in if !evaluated then SOME instance else NONE end
+          end
+      end
+      handle Conv.UNCHANGED => NONE
+           | error as Feedback.HOL_ERR detail =>
+               if SmtResource.is_limit detail then raise error else NONE
+
   end
 
   (* An order cycle forces equality of its members. Use paths to and from

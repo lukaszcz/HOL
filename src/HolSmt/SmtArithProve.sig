@@ -21,9 +21,10 @@ sig
      affect it. *)
   val ordered_counterexample : Term.term -> bool
 
-  (* Instantiate numeric variables at the candidate point and evaluate
-     its ground order predicates. Other atoms remain symbolic. *)
-  val ordered_instance : Term.term -> Term.term option
+  (* Instantiate numeric variables, sharing values within the supplied
+     checked order components. Evaluate ground order predicates in the
+     full instance and leave other atoms symbolic. *)
+  val ordered_instance : Thm.thm list -> Term.term -> Term.term option
 
   (* Derive equalities from non-strict order premises, and return the
      other premises. The equalities imply every discarded constraint
