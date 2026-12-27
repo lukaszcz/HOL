@@ -19,6 +19,9 @@ local
   fun profile_step name f x =
     if profile_steps () then profile name f x else f x
 
+  fun replay_rule name f =
+    SmtResource.replay_step name (profile_step name f)
+
   open Z3_Proof
 
   val op ++ = bossLib.++
@@ -1985,14 +1988,10 @@ local
     else ()
 
   fun admitted_def_axiom_measure measure target =
-    let
-      val maximum = SmtResource.max_skeleton_replay_dag_nodes
-      val observed = SmtResource.dag_nodes_up_to maximum target
-      val _ = SmtResource.check_limit "admitted_def_axiom_measure"
-        maximum observed
-    in
-      measure target
-    end
+    (SmtResource.check_nodes "admitted_def_axiom_measure"
+       SmtResource.dag_nodes_up_to SmtResource.max_skeleton_replay_dag_nodes
+       target;
+     measure target)
 
   val max_def_axiom_boolean_spine_nodes = 512
   val max_def_axiom_boolean_comparisons = 4096
@@ -10074,7 +10073,7 @@ local
       (continuation : (state * proof) * Thm.thm -> (state * proof) * Thm.thm)
       : (state * proof) * Thm.thm =
   let
-    val (state, thm) = profile_step name z3_rule_fn (state, concl)
+    val (state, thm) = replay_rule name z3_rule_fn (state, concl)
       handle Feedback.HOL_ERR holerr =>
         raise_replay_error name state name [] concl [] holerr
            | HolSatLib.SAT_cex cex =>
@@ -10098,7 +10097,7 @@ local
       (continuation : (state * proof) * Thm.thm -> (state * proof) * Thm.thm)
       : (state * proof) * Thm.thm =
   let
-    val (state, thm) = profile_step name z3_rule_fn (state, arg, concl)
+    val (state, thm) = replay_rule name z3_rule_fn (state, arg, concl)
       handle Feedback.HOL_ERR holerr =>
         raise_replay_error name state name [] concl [] holerr
     val _ = profile_step "check_thm" check_thm (name, thm, concl)
@@ -10117,7 +10116,7 @@ local
     thm_of_proofterm (state_proof, pt) (continuation o
       (fn ((state, proof), thm) =>
         let
-          val (state, thm) = profile_step name z3_rule_fn (state, thm, concl)
+          val (state, thm) = replay_rule name z3_rule_fn (state, thm, concl)
             handle Feedback.HOL_ERR holerr =>
               raise_replay_error name state name [pt] concl [thm] holerr
           val _ = profile_step "check_thm" check_thm (name, thm, concl)
@@ -10146,7 +10145,7 @@ local
       thm_of_proofterm (state_proof, body) (continuation o
         (fn ((state, proof), thm) =>
           let
-            val (state, thm) = profile_step name z3_rule_fn
+            val (state, thm) = replay_rule name z3_rule_fn
               (state, vars, thm, concl)
               handle Feedback.HOL_ERR holerr =>
                 raise_replay_error name state name [pt] concl [thm] holerr
@@ -10169,7 +10168,7 @@ local
       (fn (state_proof, thm1) =>
         thm_of_proofterm (state_proof, pt2) (fn ((state, proof), thm2) =>
           let
-            val (state, thm) = profile_step name z3_rule_fn
+            val (state, thm) = replay_rule name z3_rule_fn
               (state, thm1, thm2, concl)
                 handle Feedback.HOL_ERR holerr =>
                   raise_replay_error name state name [pt1, pt2] concl
@@ -10191,7 +10190,7 @@ local
       : (state * proof) * Thm.thm =
     let
       val acc = List.rev acc
-      val (state, thm) = profile_step name z3_rule_fn (state, acc, concl)
+      val (state, thm) = replay_rule name z3_rule_fn (state, acc, concl)
         handle Feedback.HOL_ERR holerr =>
           raise_replay_error name state name [] concl acc holerr
       val _ = profile_step "check_thm" check_thm (name, thm, concl)
@@ -10223,7 +10222,7 @@ local
     let
       val acc = List.rev acc
       val thms = List.map Lib.snd acc
-      val (state, thm) = profile_step name z3_rule_fn (state, acc, concl)
+      val (state, thm) = replay_rule name z3_rule_fn (state, acc, concl)
         handle Feedback.HOL_ERR holerr =>
           raise_replay_error name state name [] concl thms holerr
       val _ = profile_step "check_thm" check_thm (name, thm, concl)
@@ -11002,13 +11001,15 @@ in
       raise ERR "check_proof" "final conclusion is not 'F'"
 
     (* remove the definitions introduced by Z3 from the set of hypotheses *)
-    val final_thm = profile "check_proof(remove_definitions)" remove_definitions
+    val final_thm = SmtResource.replay_step "Z3 remove_definitions"
+      (profile "check_proof(remove_definitions)" remove_definitions)
       (#definition_hyps state, #var_set state, thm)
       handle Feedback.HOL_ERR holerr =>
         raise_final_error "remove_definitions" state thm holerr
 
     (* workaround for Z3 bug *)
-    val final_thm = profile "check_proof(remove_extra_hyps)" remove_extra_hyps
+    val final_thm = SmtResource.replay_step "Z3 remove_extra_hyps"
+      (profile "check_proof(remove_extra_hyps)" remove_extra_hyps)
       (#asserted_hyps state, final_thm)
       handle Feedback.HOL_ERR holerr =>
         raise_final_error "remove_extra_hyps" state final_thm holerr
@@ -11016,8 +11017,9 @@ in
     (* if the final theorem contains hyps that are not in `asl`, it likely means
        that we've run into a Z3 issue where it slightly modifies the original
        assumptions; as a workaround we try to remove those hyps here *)
-    val final_thm = profile "check_proof(hyp_removal)"
-      (remove_hyps expected allowed_asserted_hyps) final_thm
+    val final_thm = SmtResource.replay_step "Z3 hyp_removal"
+      (profile "check_proof(hyp_removal)"
+         (remove_hyps expected allowed_asserted_hyps)) final_thm
       handle Feedback.HOL_ERR holerr =>
         raise_final_error "hyp_removal" state final_thm holerr
 

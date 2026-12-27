@@ -34,6 +34,7 @@ struct
      sat_context : SmtSkeletonProve.sat_context,
      cache_generation : unit ref ref,
      cache_live_check : term -> bool,
+     prepare_budget : unit -> unit,
      refresh_caches : unit -> unit}
 
   fun new_context_with_local_laws local_law_reuse : context =
@@ -53,9 +54,8 @@ struct
       val proof_frontier_programs = ref (Redblackmap.mkDict Term.compare)
       val entries = ref 0 and schema_entries = ref 0
       val sat_context = SmtSkeletonProve.new_sat_context ()
-      fun refresh_caches () =
-        if SmtSkeletonProve.cache_signature_matches (!signature_witness)
-        then () else
+      val factor = ref (SmtResource.step_factor ())
+      fun reset_caches () =
           (cache_generation := ref ();
            live_hints := NONE;
            normalized := Redblackmap.mkDict Int.compare;
@@ -71,6 +71,16 @@ struct
            entries := 0; schema_entries := 0;
            #refresh_caches sat_context ();
            signature_witness := SmtSkeletonProve.cache_signature ())
+      fun refresh_caches () =
+        if SmtSkeletonProve.cache_signature_matches (!signature_witness)
+        then () else reset_caches ()
+      (* A retained frontier program may have declined a projection at its
+         previous width allowance. Rebuild such programs on a new factor. *)
+      fun prepare_budget () =
+        let val current = SmtResource.step_factor () in
+          if current = !factor then ()
+          else (reset_caches (); factor := current)
+        end
       fun cache_live_check term =
         let
           val _ = refresh_caches ()
@@ -90,7 +100,8 @@ struct
        proof_frontier_programs = proof_frontier_programs,
        local_law_reuse = local_law_reuse, sat_context = sat_context,
        cache_generation = cache_generation,
-       cache_live_check = cache_live_check, refresh_caches = refresh_caches}
+       cache_live_check = cache_live_check, prepare_budget = prepare_budget,
+       refresh_caches = refresh_caches}
     end
 
   fun new_context () = new_context_with_local_laws false
@@ -112,6 +123,7 @@ struct
      sat_context= #sat_context context,
      cache_generation= #cache_generation context,
      cache_live_check= #cache_live_check context,
+     prepare_budget= #prepare_budget context,
      refresh_caches= #refresh_caches context}
 
   fun schema_lookup (context : context) cache source =
@@ -1355,6 +1367,7 @@ struct
   fun discover_using_in canonical_frontiers (context : context) reuse
       admission conversions record graph scope source =
     let
+      val _ = #prepare_budget context ()
       val _ = #refresh_caches context ()
       val limit = SmtResource.max_bv_replay_term_nodes
       val retain_scalars = Option.isSome record
@@ -1662,15 +1675,18 @@ struct
               val theorem = SmtSkeletonProve.nodewise_exact_left term
                 (Thm.ABS binder proof)
               val target = boolSyntax.rhs (Thm.concl theorem)
-              val target_node = #node (G.import graph scope limit target)
+              val binder_limit = SmtResource.scaled limit
+              val target_node = #node (G.import graph scope binder_limit target)
               val theorem = SmtSkeletonProve.exact_equality term
                 (G.representative graph target_node) theorem
-              val source_view = G.record_opened_view graph scope limit node
+              val source_view =
+                G.record_opened_view graph scope binder_limit node
               val target_view =
-                G.record_opened_view graph scope limit target_node
+                G.record_opened_view graph scope binder_limit target_node
               val converted = P.record_typed_conversion graph scope
                 {source=node,source_view=source_view,target=target_node,
-                 target_view=target_view,theorem=theorem,template_limit=limit}
+                 target_view=target_view,theorem=theorem,
+                 template_limit=binder_limit}
               val _ = save (false,node,target_node,fn () => theorem)
             in SOME converted end
             handle Conv.UNCHANGED => NONE
@@ -1910,6 +1926,8 @@ struct
          local_law_reuse = true, sat_context = #sat_context fresh,
          cache_generation = #cache_generation fresh,
          cache_live_check = #cache_live_check fresh,
+         prepare_budget = fn () =>
+           (#prepare_budget shared (); #prepare_budget fresh ()),
          refresh_caches = refresh_caches}
       end
 

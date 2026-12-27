@@ -1945,7 +1945,8 @@ struct
       "String" "char-family-admission"
       (fn target =>
         let
-          val maximum = SmtResource.max_skeleton_replay_dag_nodes
+          val maximum = SmtResource.scaled
+            SmtResource.max_skeleton_replay_dag_nodes
           (* This admission walk is deliberately pointer-based.  Character
              expansion fixtures contain deeply shared Boolean structure; a
              structural [HOLset] lookup repeatedly compares that entire
@@ -1959,9 +1960,9 @@ struct
                   loop observed pending
                 else
                   let
-                    val observed = Int.min (maximum + 1, observed + 1)
-                    val () = SmtResource.check_limit "char-family-admission"
-                      maximum observed
+                    val observed = observed + 1
+                    val () = SmtResource.check_effective_limit
+                      "char-family-admission" maximum observed
                   in
                     if char_word_expansion_applies term then true
                     else
