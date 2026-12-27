@@ -7,6 +7,10 @@ sig
   (* Read the rule heads and depths on the first normal form in a thread. *)
   val rules : simpLib.simpset -> rules
 
+  (* A proved equality from the target to its normal form, or NONE if
+     none of the rules changes it.  Context can supply hypotheses. *)
+  val normal_form : rules -> Term.term list -> Term.term -> Thm.thm option
+
   (* Use a checked normal form for a shared obligation and transport any
      result back to its original target and hypotheses. On an inconclusive
      normal form use the original procedure on the original obligation. *)

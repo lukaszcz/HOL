@@ -1328,8 +1328,185 @@ struct
          profile "arith(2)(rdiv-cancel)"
            rdiv_cancel t)
 
+  (* Normalize a remainder under sums and products for the same divisor.
+     Each theorem relates two dividends modulo that divisor. *)
+  fun modular_normalization () =
+    let
+      val [absorb, add_left, add_right, mult_left, mult_right] =
+        List.map Library.specialised_law
+          (Drule.CONJUNCTS HolSmtTheory.smt_emod_total_congruence)
+      val remainder = SmtReplayCanon.smt_emod_total_tm
+      fun dest term =
+        let val (operator, b) = Term.dest_comb term
+            val (head, a) = Term.dest_comb operator
+        in if Term.same_const head remainder then (a, b)
+           else raise ERR "dest_remainder" "not a total remainder" end
+      val order = SmtSkeletonProve.new_semantic_order ()
+      val tables = ref (Redblackmap.mkDict order)
+      fun table divisor =
+        case Redblackmap.peek (!tables, divisor) of
+          SOME memo => memo
+        | NONE =>
+            let val memo = SmtReplayCanon.new_pointer_table () in
+              tables := Redblackmap.insert (!tables, divisor, memo);
+              memo
+            end
+      fun normalize divisor =
+        let
+          val memo = table divisor
+          fun lift law sibling theorem =
+            let
+              val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
+              val (a, _) = dest left
+              val (b, _) = dest right
+            in Thm.MP (Library.law_specl law [divisor, a, b, sibling])
+                      theorem
+            end
+          fun trans (SOME a, SOME b) = SOME (Thm.TRANS a b)
+            | trans (SOME a, NONE) = SOME a
+            | trans (NONE, b) = b
+          fun visit term =
+            case SmtPointerTable.probe memo term of
+              SmtPointerTable.Bound result => result
+            | SmtPointerTable.Unbound place =>
+                let val result = norm term in
+                  SmtPointerTable.settle memo place term result;
+                  result
+                end
+          and binary (left, right) (left_law, right_law) =
+            let
+              val first = visit left
+              val normalized_left = case first of
+                  NONE => left
+                | SOME th => #1 (dest (boolSyntax.rhs (Thm.concl th)))
+            in
+              trans (Option.map (lift left_law right) first,
+                     Option.map (lift right_law normalized_left)
+                       (visit right))
+            end
+          and norm term =
+            if intSyntax.is_plus term then
+              binary (intSyntax.dest_plus term) (add_left, add_right)
+            else if intSyntax.is_mult term then
+              binary (intSyntax.dest_mult term) (mult_left, mult_right)
+            else
+              case Lib.total dest term of
+                SOME (value, inner) =>
+                  if order (inner, divisor) = EQUAL then
+                    trans (SOME (Library.law_specl absorb [divisor, value]),
+                           visit value)
+                  else NONE
+              | NONE => NONE
+        in visit end
+    in fn term =>
+      case Lib.total dest term of
+        SOME (value, divisor) => normalize divisor value
+      | NONE => NONE
+    end
+
+  val cast = intrealSyntax.real_of_int_tm
+
+  local
+    val is_int = intrealSyntax.is_int_tm
+    val floor = intrealSyntax.INT_FLOOR_tm
+    val floor_cast = Conv.REWR_CONV real_of_ratTheory.INT_FLOOR_REAL_OF_INT
+    val check_integrality = Conv.REWR_CONV intrealTheory.is_int_def
+    val fold_integrality = Conv.REWR_CONV
+      (Drule.GEN_ALL (Thm.SYM (Drule.SPEC_ALL intrealTheory.is_int_def)))
+    val unpack_cast = Conv.REWR_CONV HolSmtTheory.real_of_int_eq_floor
+    val cast_order = Conv.REWR_CONV HolSmtTheory.real_of_int_ge_floor
+    val cast_leq = Conv.THENC (Conv.REWR_CONV
+      (Thm.SYM (Drule.SPEC_ALL realTheory.real_ge)), cast_order)
+    fun applies head term =
+      Term.is_comb term andalso Term.same_const (Term.rator term) head
+    fun cast_equality term =
+      let
+        val (left, right) = boolSyntax.dest_eq term
+      in
+        if applies cast left andalso applies cast right then
+          Conv.REWR_CONV intrealTheory.real_of_int_11 term
+        else if applies cast left then
+          fold_integrality term
+          handle Feedback.HOL_ERR _ =>
+            (Conv.THENC (Conv.REWR_CONV boolTheory.EQ_SYM_EQ, fold_integrality)
+                 term
+             handle Feedback.HOL_ERR _ => unpack_cast term)
+        else if applies cast right then
+          fold_integrality term
+          handle Feedback.HOL_ERR _ =>
+            Conv.THENC (Conv.REWR_CONV boolTheory.EQ_SYM_EQ, unpack_cast) term
+        else Conv.NO_CONV term
+      end
+    fun literal_integrality term =
+      if applies is_int term andalso
+         HOLset.isEmpty (SmtReplayImport.free_variables_dag term) then
+        Conv.THENC (check_integrality, SmtReplayCanon.ground_evaluate_conv)
+          term
+      else raise Conv.UNCHANGED
+    fun cast_rewrite term =
+      Conv.FIRST_CONV
+        [floor_cast, cast_equality, cast_order, cast_leq, literal_integrality]
+        term
+    val total_rewrites = [
+      HolSmtTheory.smt_ediv_total_eq_ediv,
+      HolSmtTheory.smt_emod_total_eq_emod,
+      HolSmtTheory.smt_ediv_total_one, HolSmtTheory.smt_ediv_total_zero,
+      HolSmtTheory.smt_emod_total_one, HolSmtTheory.smt_emod_total_zero,
+      HolSmtTheory.smt_ediv_total_neg, HolSmtTheory.smt_emod_total_neg,
+      HolSmtTheory.smt_emod_total_divides]
+    val rules = SmtSharedSimp.rules (bossLib.srw_ss () ++
+      simpLib.rewrites
+        (intrealTheory.is_int_def :: intrealTheory.INT_CEILING_INT_FLOOR ::
+         total_rewrites))
+  in
+    (* Only the operators that require additional arithmetic normalization
+       trigger this pass.  Its output is decided by the usual provers. *)
+    fun normalise_arithmetic t =
+      if not (SmtResource.exists_dag
+                (fn term => List.exists (Term.same_const term)
+                  [cast, floor, SmtReplayCanon.smt_ediv_total_tm,
+                   SmtReplayCanon.smt_emod_total_tm]) t)
+      then raise ERR "normalise_arithmetic" "no mixed casts or total division"
+      else
+        let
+          val reduce_mod = modular_normalization ()
+          fun node term =
+            case reduce_mod term of
+              SOME theorem => SOME theorem
+            | NONE => SOME (cast_rewrite term)
+                handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
+          val structural =
+            case SmtReplayCanon.rewrite_shared {whole = fn _ => NONE,
+                                                  node = node} t of
+              SOME theorem => theorem
+            | NONE => Thm.REFL t
+          val normalized =
+            case SmtSharedSimp.normal_form rules []
+                   (boolSyntax.rhs (Thm.concl structural)) of
+              SOME theorem => Thm.TRANS structural theorem
+            | NONE => structural
+        in
+          if SmtReplayCanon.equality_operands_alpha_equal
+               (Thm.concl normalized)
+          then raise ERR "normalise_arithmetic"
+            "normalization made no progress"
+          else normalized
+        end
+  end
+
+  fun normalized_prove t =
+    let
+      val equality = normalise_arithmetic t
+      val target = boolSyntax.rhs (Thm.concl equality)
+      val theorem =
+        if Term.aconv target boolSyntax.T then boolTheory.TRUTH
+        else linear_rungs target
+    in Thm.EQ_MP (Thm.SYM equality) theorem end
+
   fun decide method t =
     direct t handle Feedback.HOL_ERR _ =>
+      profile "arith(total-and-casts)" normalized_prove t
+      handle Feedback.HOL_ERR _ =>
       (check_at_points t; by_directions literal_equivalence method t)
 
   (* A case is simplified once per shared node.  The equation is later
