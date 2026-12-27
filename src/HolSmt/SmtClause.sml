@@ -8,7 +8,7 @@ struct
   val same = Library.same_term
   val hash = Library.term_hash bucket_count
 
-  type occurrence = {literal : Term.term, negative : bool, atom : Term.term}
+  type pivot = {positive : bool, atom : Term.term}
   datatype clause = Clause of
     {literals : Term.term list, thm : Thm.thm,
      index : (int, (Term.term * int) list) Redblackmap.dict}
@@ -17,10 +17,7 @@ struct
     | term (literal :: rest) = boolSyntax.mk_disj (literal, term rest)
   fun literals (Clause {literals, ...}) = literals
   fun theorem (Clause {thm, ...}) = thm
-  fun occurrence literal =
-    case Lib.total boolSyntax.dest_neg literal of
-      SOME atom => {literal = literal, negative = true, atom = atom}
-    | NONE => {literal = literal, negative = false, atom = literal}
+
   fun check_endpoint endpoint thm =
     (if same endpoint (Thm.concl thm) then ()
      else raise ERR "from_literals" "clause/theorem endpoint mismatch";
@@ -51,7 +48,6 @@ struct
       Option.map #2 (List.find (fn (saved, _) => same saved literal)
         (Option.getOpt (Redblackmap.peek (index, key), [])))
     end
-  fun contains literal clause = Option.isSome (find literal clause)
 
   val swap = Library.specialised_law boolTheory.DISJ_COMM
   val move = Library.specialised_law HolSmtTheory.clause_move
@@ -108,61 +104,25 @@ struct
       | _ => nonempty left left_term
     end
 
-  fun resolve pivot first second =
+  fun resolve_at ({positive, atom} : pivot)
+      (first, first_thm, first_index) (second, second_thm, second_index) =
     let
-      val {negative, atom, ...} = occurrence pivot
-      val opposite = if negative then atom else boolSyntax.mk_neg atom
-    in
-      case (find pivot first, find opposite second) of
-        (SOME first_index, SOME second_index) =>
-          let
-            val first_thm = theorem first
-            val (left, first_eq) =
-              extract first_index (literals first) (Thm.concl first_thm)
-            val second_thm = theorem second
-            val (right, second_eq) =
-              extract second_index (literals second) (Thm.concl second_thm)
-            fun residual equality =
-              #2 (boolSyntax.dest_disj (boolSyntax.rhs (Thm.concl equality)))
-            val left_term = residual first_eq
-            val right_term = residual second_eq
-            val law = Library.law_specl
-              (if negative then negative_resolution else positive_resolution)
-              [atom, left_term, right_term]
-            val resolved = SmtReplayRuleObservation.MP
-              (SmtReplayRuleObservation.MP law
-                (SmtReplayRuleObservation.EQ_MP
-                  first_eq first_thm))
-              (SmtReplayRuleObservation.EQ_MP
-                second_eq second_thm)
-            val merged = SmtReplayRuleObservation.EQ_MP
-              (merge left right left_term right_term) resolved
-          in SOME (from_literals (left @ right) merged) end
-      | _ => NONE
+      val (left, first_eq) = extract first_index first (Thm.concl first_thm)
+      val (right, second_eq) = extract second_index second (Thm.concl second_thm)
+      fun residual equality =
+        #2 (boolSyntax.dest_disj (boolSyntax.rhs (Thm.concl equality)))
+      val left_term = residual first_eq
+      val right_term = residual second_eq
+      val law = Library.law_specl
+        (if positive then positive_resolution else negative_resolution)
+        [atom, left_term, right_term]
+      val resolved = SmtReplayRuleObservation.MP
+        (SmtReplayRuleObservation.MP law
+          (SmtReplayRuleObservation.EQ_MP first_eq first_thm))
+        (SmtReplayRuleObservation.EQ_MP second_eq second_thm)
+    in SmtReplayRuleObservation.EQ_MP
+      (merge left right left_term right_term) resolved
     end
-
-  (* An absent pivot permits retaining a complete premise, then weakening
-     it to the recorded target.  It cannot justify deleting any of that
-     premise's literals.  Retain the other premise's hypotheses explicitly. *)
-  fun resolve_or_weaken pivot first second =
-    case resolve pivot first second of
-      SOME result => result
-    | NONE =>
-        let
-          val {negative, atom, ...} = occurrence pivot
-          val opposite = if negative then atom else boolSyntax.mk_neg atom
-          fun retain projection clause =
-            replace_theorem clause
-              (projection (SmtReplayRuleObservation.CONJ
-                (theorem first) (theorem second)))
-        in
-          case resolve opposite first second of
-            SOME result => result
-          | NONE =>
-              if not (contains pivot first) then
-                retain SmtReplayRuleObservation.CONJUNCT1 first
-              else retain SmtReplayRuleObservation.CONJUNCT2 second
-        end
 
   (* Reordering, contraction and weakening are checked by mapping each
      explicit source occurrence to an exact target occurrence.  Missing
@@ -218,113 +178,5 @@ struct
         end
     end
 
-  (* Prove in a Boolean schema with one balanced root assumption.  Actual
-     atoms are substituted once, after the supplied pivot chain and target
-     alignment have been checked.  The final MP checks the instantiated
-     root against the balanced conjunction of the actual premise theorems. *)
-  fun resolve_chain {pivots, premises, target} =
-    let
-      val _ = List.length pivots + 1 = List.length premises orelse
-        raise ERR "resolve_chain" "pivot/premise arity mismatch"
-      val atoms = ref (Redblackmap.mkDict Int.compare)
-      val substitutions = ref []
-      fun atom tm =
-        if same tm boolSyntax.T orelse same tm boolSyntax.F then tm
-        else
-          let val key = hash 6 tm
-              val bucket = Option.getOpt (Redblackmap.peek (!atoms, key), [])
-          in case List.find (fn (saved, _) => same saved tm) bucket of
-              SOME (_, variable) => variable
-            | NONE =>
-                let val variable = Term.genvar Type.bool
-                in
-                  atoms := Redblackmap.insert (!atoms, key,
-                    (tm, variable) :: bucket);
-                  substitutions := {redex = variable, residue = tm} ::
-                    !substitutions;
-                  variable
-                end
-          end
-      fun literal tm = case Lib.total boolSyntax.dest_neg tm of
-          SOME body => boolSyntax.mk_neg (atom body)
-        | NONE => atom tm
-      val sources = List.map (List.map literal o literals) premises
-      val signed_pivots = List.map literal pivots
-      val destination = Option.map (List.map literal) target
-      val root =
-        SmtCircuitSat.balanced_conjunction_term (List.map term sources)
-      fun projections 0 clauses _ result = (clauses, result)
-        | projections 1 (literals :: rest) thm result =
-            (rest, from_literals literals thm :: result)
-        | projections count clauses thm result =
-            let
-              val half = count div 2
-              val (remaining, result) = projections half clauses
-                (SmtReplayRuleObservation.CONJUNCT1 thm) result
-            in projections (count - half) remaining
-              (SmtReplayRuleObservation.CONJUNCT2 thm) result end
-      val (_, reversed) = projections (List.length sources) sources
-        (SmtReplayRuleObservation.ASSUME root) []
-      val schema_premises = List.rev reversed
-      (* Intermediate resolvents can contain several copies of the next
-         pivot. With an explicit destination we can factor those copies
-         before resolving and still check the final occurrence list.
-         Preserve multiplicity when it determines the inferred result. *)
-      fun factor pivot (clause as Clause {literals, index, ...}) =
-        if not (Option.isSome destination) then clause
-        else
-          let
-            val bucket = Option.getOpt (Redblackmap.peek (index, hash 6 pivot),
-                                        [])
-          in
-            case List.filter (fn (lit, _) => same lit pivot) bucket of
-              _ :: _ :: _ =>
-                let val rest = List.filter (fn lit => not (same lit pivot))
-                      literals
-                in Option.getOpt (align (pivot :: rest) clause, clause) end
-            | _ => clause
-          end
-      val result = case schema_premises of
-          [] => raise ERR "resolve_chain" "empty premise list"
-        | first :: rest => List.foldl
-            (fn ((next, pivot), accumulated) =>
-              resolve_or_weaken pivot (factor pivot accumulated) next)
-            first (ListPair.zip (rest, signed_pivots))
-      val aligned = case destination of
-          NONE => SOME result
-        | SOME literals => align literals result
-      (* A resolved literal may itself be the entire recorded disjunction.
-         Its source occurrence remains opaque, but the recorded target can
-         supply new outer boundaries when the instantiated HOL endpoints
-         agree exactly.  This needs no theory normalization or SAT search. *)
-      val checked = case aligned of
-          SOME clause => SOME (clause, NONE)
-        | NONE => case target of
-            NONE => NONE
-          | SOME target_literals =>
-              if same (Term.subst (!substitutions) (term (literals result)))
-                  (term target_literals) then
-                SOME (result, SOME target_literals)
-              else NONE
-    in case checked of
-        NONE => NONE
-      | SOME (checked, recorded_literals) =>
-          let
-            val law = SmtReplayRuleObservation.DISCH
-              root (theorem checked)
-            val _ = List.null (Thm.hyp law) orelse
-              raise ERR "resolve_chain" "schema retained extra hypotheses"
-            val instantiated =
-              SmtReplayRuleObservation.INST (!substitutions) law
-            val actual_roots = SmtCircuitSat.balanced_conjunction
-              (List.map theorem premises)
-            val result = SmtReplayRuleObservation.MP
-              instantiated actual_roots
-            val literals = case recorded_literals of
-                SOME literals => literals
-              | NONE => List.map (Term.subst (!substitutions))
-                  (literals checked)
-          in SOME (from_literals literals result) end
-    end
 
 end
