@@ -7791,18 +7791,13 @@ local
         List.mapPartial
           (fn var => Redblackmap.peek (bit_definitions, var)) variables @
         definitions_of state free_vars
-      (* E1(a): checked definitions reduce this fragment to BV blasting. *)
+      (* Apply the bit definitions and normalize listed words in the result. *)
       val thm =
         (SmtResource.or_else
            (fn () =>
              rewrite_profile "floating-point/bit-vectors"
                "rewrite(15)(fp-packed-bits)"
-               (if has_fresh_bit then
-                  bit_definition_prove state definitions
-                else
-                  SmtFpProve.definition_bitblast_prove_with
-                    (SmtWordGraph.prove_in (#word_context state))
-                    definitions) t)
+               (bit_definition_prove state definitions) t)
            (fn () =>
              rewrite_profile "bit-vectors"
                "rewrite(15a)(conditional-BBLAST)"
