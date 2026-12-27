@@ -4561,8 +4561,8 @@ local
 
      Z3 documents this rule as deriving ``F ~ n`` from a proof that ``n`` is a
      name for ``F``.  This parser represents equivalence modulo naming (``~``)
-     as HOL equality, and `z3_intro_def` records the underlying definitional
-     equality as a hypothesis. *)
+     as HOL equality. The introduction has already been checked using the
+     registered definition hypotheses. *)
   fun z3_apply_def (state, thm, t) =
   let
     fun oriented_def def =
@@ -4580,7 +4580,10 @@ local
               raise ERR "z3_apply_def" "definition has wrong orientation"
           end
       end
-    val def_thm = Lib.tryfind oriented_def (HOLset.listItems (Thm.hypset thm))
+    val def_thm =
+      if Thm.concl thm ~~ t then thm
+      else Lib.tryfind oriented_def (HOLset.listItems (Thm.hypset thm))
+           handle Feedback.HOL_ERR _ => SmtStepProve.prove [thm] t
   in
     (state, def_thm)
   end
@@ -4597,244 +4600,104 @@ local
   fun z3_iff_true (state, thm, _) =
     (state, Thm.MP (Thm.SPEC (Thm.concl thm) VALID_IFF_TRUE) thm)
 
-  (* `intro-def` introduces a name for a term.
-
-     `t` will be in one of the following schematic forms:
-
-     1. name = term
-
-     2. ~name \/ term
-
-     3. (name \/ ~term) /\ (~name \/ term)
-
-     ... or, when the term is of the form `if cond then t1 else t2`:
-
-     4. (~cond \/ (name = t1)) /\ (cond \/ (name = t2))
-
-     We then instantiate the following theorem:
-
-     name = term |- t
-
-     The introduced assumption is added to a set of hypotheses (i.e. the set
-     of introduced definitions) stored in `state`. Since the variable names
-     used in these definitions are local names introduced by Z3 for the
-     purposes of completing the proof and should not otherwise be relevant in
-     either the remaining hypotheses or the conclusion of the final theorem,
-     we can remove all such definitions at the end of the proof.
-
-     We must take an additional precaution: if `term` is a Z3-defined variable
-     and it is "smaller" than `name`, then we must actually return the theorem:
-
-     term = name |- t
-
-     This is done to avoid ending up with circular definitions in the final
-     theorem. *)
-
-  (* A :lambda-def axiom is printed pointwise, while replay records the
-     underlying function definition.  HOL's first-order matcher deliberately
-     refuses to instantiate a schematic function with a term containing the
-     matched binders, so derive every binder arity by iteration.  Repeated
-     AP_THM followed by beta is the kernel derivation underlying the
-     corresponding FUN_EQ_THM instance. *)
-  fun z3_intro_def_lambda (state, t) =
-  let
-    val (vars, body) = boolSyntax.strip_forall t
-    val _ = if List.null vars then raise ERR "z3_intro_def_lambda"
-      "pointwise axiom has no binders" else ()
-    val (lhs, rhs) = boolSyntax.dest_eq body
-    fun named_application side =
-      let
-        val (name, args) = strip_comb side
-      in
-        if Term.is_var name andalso
-           HOLset.member (#var_set state, name) andalso
-           Lib.list_eq Term.aconv args vars
-        then SOME name
-        else NONE
-      end
-    val (name, term, name_on_left) =
-      case (named_application lhs, named_application rhs) of
-        (SOME name, _) => (name, rhs, true)
-      | (_, SOME name) => (name, lhs, false)
-      | _ => raise ERR "z3_intro_def_lambda"
-          ("unsupported :lambda-def intro-def shape: " ^
-           "pointwise axiom does not define a Z3 name")
-    val residue = Term.list_mk_abs (vars, term)
-    val def = boolSyntax.mk_eq (name, residue)
-    val def_thm = Thm.ASSUME def
-    val applied = List.foldl (fn (var, thm) => Thm.AP_THM thm var)
-      def_thm vars
-    val applied_rhs = Lib.snd (boolSyntax.dest_eq (Thm.concl applied))
-    val beta = Conv.TOP_DEPTH_CONV Thm.BETA_CONV applied_rhs
-    val pointwise = Thm.TRANS applied beta
-    val pointwise = if name_on_left then pointwise else Thm.SYM pointwise
-    val inst_thm = List.foldr (fn (var, thm) => Thm.GEN var thm)
-      pointwise vars
-    val _ = if Thm.concl inst_thm ~~ t then ()
-      else raise ERR "z3_intro_def_lambda"
-        "derived :lambda-def has the wrong conclusion"
-  in
-    (state_define state [def], inst_thm)
-  end
-
   val intro_def_cond_law =
     Library.specialised_law HolSmtTheory.z3_intro_def_cond
-  (* |- (p ==> p) <=> T *)
-  val implies_itself_law =
-    Library.specialised_law (Drule.GEN_ALL HolSmtTheory.r042)
 
-  fun z3_intro_def_general (state, target) =
-  let
-    fun new_table () = SmtPointerTable.new
-      {hint = SmtReplayImport.pointer_code 4, initial = 31, plateau = 4093}
-    (* Library.subterms and Term.free_vars, visiting each physically
-       distinct node once: a repeated object adds nothing to either list,
-       and the first occurrences keep their order. *)
-    val subterms = Portable.HOLSusp.delay (fn () =>
+  fun z3_intro_def (state : state, target) =
+    let
+      val stated = case Termtab.lookup (#named_definitions state) target of
+          SOME equation => equation
+        | NONE =>
+            raise ERR "z3_intro_def" "no stated definition of a proof name"
+      val (left, right) = boolSyntax.dest_eq stated
+      val reversed = boolSyntax.mk_eq (right, left)
+      val known = #definition_hyps state
+      fun other_claim () =
+        let
+          val equations = definition_closure state (replay_free_variables target)
+          val assumptions = List.map Thm.ASSUME equations
+          fun normalize () =
+            let
+              val conversion = Library.checked_definition_rewrite_conv
+                assumptions target
+              val result = boolSyntax.rhs (Thm.concl conversion)
+              val proof = case Lib.total boolSyntax.dest_eq result of
+                  SOME (lhs, rhs) =>
+                    if Term.aconv lhs rhs then Thm.ALPHA lhs rhs
+                    else SmtStepProve.prove [] result
+                | NONE => SmtStepProve.prove [] result
+            in Thm.EQ_MP (Thm.SYM conversion) proof end
+        in normalize ()
+           handle Conv.UNCHANGED => SmtStepProve.prove assumptions target
+        end
+      fun prove definition =
       let
-        val seen = new_table ()
-        fun walk (term, subterms) =
-          if not (SmtPointerTable.mark seen term) then subterms
-          else if Term.is_comb term then
-            walk (Term.rand term, walk (Term.rator term, term :: subterms))
-          else if Term.is_abs term then
-            walk (#2 (Term.dest_abs term), term :: subterms)
-          else term :: subterms
-      in List.rev (walk (target, [])) end)
-    val variables =
-      let
-        val seen = new_table ()
-        fun insert (variable, variables) =
-          Lib.op_insert Term.aconv variable variables
-        fun walk (term, variables) =
-          if not (SmtPointerTable.mark seen term) then variables
-          else if Term.is_comb term then
-            walk (Term.rand term, walk (Term.rator term, variables))
-          else if Term.is_var term then insert (term, variables)
-          else List.foldr insert variables (Term.free_vars term)
-      in walk (target, []) end
-    val names = List.filter (fn variable =>
-      HOLset.member (#var_set state, variable)) variables
-    fun orient (name, residue) =
-      if Library.is_def_oriented (#var_set state) (name, residue) then
-        boolSyntax.mk_eq (name, residue)
-      else
-        boolSyntax.mk_eq (residue, name)
-    fun prove_definition (name, residue) =
-      let
-        val definition = orient (name, residue)
-        val condition =
-          let
-            val (left, right) = boolSyntax.dest_eq definition
-          in
-            case Lib.total boolSyntax.dest_cond right of
-              SOME (condition, _, _) => SOME condition
-            | NONE =>
-                case Lib.total boolSyntax.dest_cond left of
-                  SOME (condition, _, _) => SOME condition
-                | NONE => NONE
-          end
-        val tactic =
-          case condition of
-            SOME condition =>
-              Tactical.THEN
-                (Tactic.ASM_CASES_TAC condition,
-                 bossLib.ASM_SIMP_TAC boolSimps.bool_ss
-                   [boolTheory.EQ_SYM_EQ])
-          | NONE =>
-              Tactical.THEN
-                (Tactical.REPEAT Tactic.COND_CASES_TAC,
-                 bossLib.ASM_SIMP_TAC boolSimps.bool_ss
-                   [boolTheory.EQ_SYM_EQ])
-        (* The two shapes Z3 emits, where the tactic always succeeds, without
-           its tree walks: the definition itself, and the clause pair of a
-           conditional definition, an instance of z3_intro_def_cond. *)
-        fun conditional_clauses () =
-          let
-            val (name, value) = boolSyntax.dest_eq definition
-            val (test, yes, no) = boolSyntax.dest_cond value
-            val law = Thm.MP
-              (Library.law_specl intro_def_cond_law [name, test, yes, no])
-              (Thm.ASSUME definition)
-            val clauses = Drule.CONJUNCTS law
-            val (first, second) = boolSyntax.dest_conj target
-            fun clause wanted =
-              List.find (fn clause => Term.aconv (Thm.concl clause) wanted)
-                clauses
-          in
-            case (clause first, clause second) of
-              (SOME first, SOME second) => SOME (Thm.CONJ first second)
-            | _ => NONE
-          end
-          handle Feedback.HOL_ERR _ => NONE
-        val theorem =
-          if Term.aconv definition target then
-            Thm.MP (Drule.EQT_ELIM
-              (Library.law_specl implies_itself_law [definition]))
-              (Thm.ASSUME definition)
-          else case conditional_clauses () of
-            SOME theorem => theorem
-          | NONE => Tactical.TAC_PROOF (([definition], target), tactic)
-      in
-        (state_define state [definition], theorem)
-      end
-    (* Term.var_occurs name, decided once per physically distinct node *)
-    fun occurrence name =
-      let
-        val known = new_table ()
-        fun occurs term =
-          if not (Term.is_comb term) then Term.var_occurs name term
-          else case SmtPointerTable.lookup known term of
-            SOME result => result
-          | NONE =>
-              let
-                val result =
-                  occurs (Term.rand term) orelse occurs (Term.rator term)
-              in SmtPointerTable.insert known term result; result end
-      in occurs end
-    fun ordinary_candidates (name, occurs) =
-        List.map (fn residue => (name, residue))
-          (List.filter (fn residue =>
-            Type.compare (Term.type_of residue, Term.type_of name) = EQUAL
-            andalso not (Term.aconv residue name) andalso not (occurs residue))
-            (Portable.HOLSusp.force subterms))
-    fun equality_with_name (name, occurs) equation =
-      let val (left, right) = boolSyntax.dest_eq equation in
-        if Term.aconv left name andalso not (occurs right)
-        then right
-        else if Term.aconv right name andalso not (occurs left)
-        then left
-        else raise ERR "z3_intro_def_general" "equality has another name"
-      end
-    fun conditional_candidate (name, occurs) =
-      let
-        val (first, second) = boolSyntax.dest_conj target
-        val (first_guard, first_equality) = boolSyntax.dest_disj first
-        val (second_guard, second_equality) = boolSyntax.dest_disj second
-        val condition = boolSyntax.dest_neg first_guard
-        val _ = Term.aconv condition second_guard orelse
-          raise ERR "z3_intro_def_general" "conditional guards differ"
-        val then_value = equality_with_name (name, occurs) first_equality
-        val else_value = equality_with_name (name, occurs) second_equality
-      in
-        (name, boolSyntax.mk_cond (condition, then_value, else_value))
-      end
-    val candidates = List.concat (List.map (fn name =>
-      let val named = (name, occurrence name) in
-        (conditional_candidate named :: ordinary_candidates named)
-        handle Feedback.HOL_ERR _ => ordinary_candidates named
-      end) names)
-  in
-    Lib.tryfind prove_definition candidates
-  end
+        val (binders, body) = boolSyntax.strip_forall target
+        val applied = List.foldl (fn (variable, theorem) =>
+          (Conv.RIGHT_CONV_RULE (Conv.TRY_CONV Thm.BETA_CONV)
+            (Thm.AP_THM theorem variable))) definition binders
+        val (name, value) = boolSyntax.dest_eq (Thm.concl applied)
 
-  fun z3_intro_def (args as (_, t)) =
-    if boolSyntax.is_forall t then z3_intro_def_lambda args
-    else z3_intro_def_general args
-      handle Feedback.HOL_ERR holerr =>
-        raise ERR "z3_intro_def"
-          ("general intro-def reconstruction failed: " ^
-           Feedback.message_of holerr)
+        (* Prove the clause structure without opening the formula that the
+           name stands for, or the guard and equalities of a conditional. *)
+        fun atom term =
+          if boolSyntax.is_neg term then atom (boolSyntax.dest_neg term)
+          else term
+        fun propositional atoms premise =
+          let
+            val names = List.map (fn atom => (atom, Term.genvar Type.bool)) atoms
+            fun abstract term =
+              case List.find (fn (atom, _) => Term.aconv term atom) names of
+                SOME (_, variable) => variable
+              | NONE =>
+                  case SmtSkeletonProve.skeleton_children term of
+                    SOME [] => term
+                  | SOME children => Term.list_mk_comb
+                      (#1 (boolSyntax.strip_comb term),
+                       List.map abstract children)
+                  | NONE => raise ERR "z3_intro_def" "not a definition clause"
+            val implication = boolSyntax.mk_imp
+              (abstract (Thm.concl premise), abstract body)
+            val theorem = SmtSkeletonProve.propositional_prove_in
+              (#frontier_context state) implication
+            val concrete = Thm.INST (List.map (fn (atom, variable) =>
+              {redex = variable, residue = atom}) names) theorem
+          in Thm.MP concrete premise end
+        fun conditional () =
+          let
+            val (guard, yes, no) = boolSyntax.dest_cond value
+            val clause_law = Thm.MP
+              (Library.law_specl intro_def_cond_law [name, guard, yes, no])
+              applied
+            val atoms = [atom guard, boolSyntax.mk_eq (name, yes),
+              boolSyntax.mk_eq (yes, name), boolSyntax.mk_eq (name, no),
+              boolSyntax.mk_eq (no, name)]
+          in propositional atoms clause_law end
+        fun direct () =
+          let
+            val body_thm =
+              if Term.aconv (Thm.concl applied) body then applied
+              else if Term.aconv (boolSyntax.mk_eq (value, name)) body then
+                Thm.SYM applied
+              else if Term.type_of name = Type.bool then
+                (propositional [name, atom value] applied
+                 handle Feedback.HOL_ERR _ => conditional ())
+              else conditional ()
+          in List.foldr (fn (variable, theorem) => Thm.GEN variable theorem)
+               body_thm binders
+          end
+        fun fallback () = SmtStepProve.prove [definition] target
+      in direct ()
+        handle Feedback.HOL_ERR _ => fallback ()
+             | HolSatLib.SAT_cex _ => fallback ()
+             | HolSatLib.SAT_satisfiable _ => fallback ()
+      end
+      val theorem =
+        if HOLset.member (known, stated) then prove (Thm.ASSUME stated)
+        else if HOLset.member (known, reversed) then
+          prove (Thm.SYM (Thm.ASSUME reversed))
+        else other_claim ()
+    in (state, theorem) end
 
   (*  [l1, ..., ln] |- F
      --------------------
