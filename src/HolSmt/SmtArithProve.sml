@@ -985,18 +985,29 @@ struct
       end
   end
 
-  (* An equivalence is proved as two implications, up to the first that
-     [prover] declines. *)
-  fun by_directions prover t =
+  (* Instantiating both sides together keeps the first shared operand out
+     of the binder that a second specialization would have to reopen. *)
+  val implication_antisym = Drule.PART_MATCH (#1 o boolSyntax.dest_imp)
+    boolTheory.IMP_ANTISYM_AX
+
+  (* An equivalence can use a checked whole-goal proof. Otherwise prove
+     the two implications in order, up to the first decline. *)
+  fun by_directions whole prover t =
     if boolSyntax.is_eq t andalso
        Term.type_of (boolSyntax.lhs t) = Type.bool then
-      let
-        val (l, r) = boolSyntax.dest_eq t
-        val left = prover (boolSyntax.mk_imp (l, r))
-        val right = prover (boolSyntax.mk_imp (r, l))
-      in
-        Drule.IMP_ANTISYM_RULE left right
-      end
+      case whole t of
+        SOME proof => proof
+      | NONE =>
+          let
+            val (l, r) = boolSyntax.dest_eq t
+            val forward = boolSyntax.mk_imp (l, r)
+            val left = exact_conclusion forward (prover forward)
+            val backward = boolSyntax.mk_imp (r, l)
+            val right = exact_conclusion backward (prover backward)
+          in
+            exact_conclusion t (Thm.MP (Thm.MP (implication_antisym forward)
+              left) right)
+          end
     else prover t
 
   exception Counterexample
@@ -1023,6 +1034,17 @@ struct
       not (intSyntax.is_int_literal a orelse intSyntax.is_int_literal b)
     end)
 
+  val has_symbolic_divisor = SmtResource.exists_dag (fn tm =>
+    SmtReplayCanon.is_euclidean_application tm andalso
+    not (intSyntax.is_int_literal (Term.rand tm)))
+
+  fun expensive_sharing t =
+    SmtResource.term_nodes_up_to arith_split_max_target_nodes t >
+      arith_split_max_target_nodes andalso
+    let val {tree_nodes, dag_nodes} = SmtResource.term_measure t in
+      tree_nodes - dag_nodes > arith_split_max_target_nodes
+    end
+
   (* The shape determines the order of the applicable methods. A timed
      search resumes only if the other methods decline. *)
   fun arithmetic_search t =
@@ -1038,15 +1060,7 @@ struct
          ladder can retry either one after the other methods have declined. *)
       val brief = if nonlinear then Time.fromReal SmtThreadClock.tick
                   else trial
-      fun symbolic tm = SmtReplayCanon.is_euclidean_application tm andalso
-        not (intSyntax.is_int_literal (Term.rand tm))
-      fun expensive_sharing () =
-        SmtResource.term_nodes_up_to arith_split_max_target_nodes t >
-          arith_split_max_target_nodes andalso
-        let val {tree_nodes, dag_nodes} = SmtResource.term_measure t in
-          tree_nodes - dag_nodes > arith_split_max_target_nodes
-        end
-      val shared = Susp.delay expensive_sharing
+      val shared = Susp.delay (fn () => expensive_sharing t)
       val compact = Susp.delay (fn () =>
         if boolSyntax.is_imp_only t andalso Susp.force shared then
           SmtNonlinearProve.project_implications t
@@ -1055,6 +1069,7 @@ struct
         case Susp.force compact of
           NONE => method t
         | SOME (goal, restore) => exact_conclusion t (restore (method goal))
+      fun plain_linear () = native linear_rungs ()
       fun limited time name method =
         SmtResource.limited_rung time (profile name (native method)) ()
       fun linear budget = SmtResource.limited_rung trial
@@ -1086,7 +1101,16 @@ struct
       val products = if nonlinear then [product, real_factor] else []
       val last = if nonlinear then [sos] else []
       val staged = nonlinear orelse
-        (euclidean () andalso SmtResource.exists_dag symbolic t)
+        (euclidean () andalso has_symbolic_divisor t)
+      fun refute_first_literal () =
+        (* After a decline there is only one method left. If the refuter
+           exhausted its trial, retain the budgeted linear trial and retries. *)
+        case (refuter SmtResource.Budgeted
+              handle Feedback.HOL_ERR _ => SOME (plain_linear ())) of
+          SOME proof => proof
+        | NONE => SmtResource.budget_ladder
+            (fn SmtResource.Budgeted => NONE | budget => refuter budget)
+            [linear]
       val (first, early, later) =
         if staged then
           if nonlinear andalso
@@ -1100,16 +1124,21 @@ struct
          orelse nested () then
         (* Shared refutation reads the original facts directly. Run it before
            the normalization of large DAGs or nested division operands. *)
-        SmtResource.budget_ladder refuter (first :: (early @ later))
-      else if staged orelse euclidean () then
+        if not staged andalso euclidean () then refute_first_literal ()
+        else SmtResource.budget_ladder refuter (first :: (early @ later))
+      else if staged then
         SmtResource.budget_ladder first (early @ refuter :: later)
-      else native linear_rungs ()
+      else if euclidean () then
+        (* Use the enclosing budget for the linear decision on literal
+           divisors. Refute only after that decision declines. *)
+        SmtResource.budget_ladder (fn _ => SOME (plain_linear ())) [refuter]
+      else plain_linear ()
     end
 
   (* Keep a power opaque on the first pass when its degree alone would
      exceed the normalizer's node budget.  If treating it as an arbitrary
      value does not suffice, the original goal gets the full ladder. *)
-  fun search t =
+  fun search_using method t =
     let
       val budget = Arbnum.fromInt ground_subterm_eval_max_nodes
       val powers = ref []
@@ -1129,10 +1158,24 @@ struct
       val () = SmtResource.app_dag collect t
     in
       case !powers of
-        [] => arithmetic_search t
-      | atoms => (Library.prove_abstracting_atoms arithmetic_search atoms t
-          handle Feedback.HOL_ERR _ => arithmetic_search t)
+        [] => method t
+      | atoms => (Library.prove_abstracting_atoms method atoms t
+          handle Feedback.HOL_ERR _ => method t)
     end
+
+  val search = search_using arithmetic_search
+
+  fun literal_equivalence t =
+    if Library.exists_shared_subterm SmtReplayCanon.is_euclidean_application t
+       andalso not (expensive_sharing t) andalso not (Library.is_nonlinear t)
+       andalso not (has_symbolic_divisor t) then
+      let val {nested, ...} = SmtNonlinearProve.plan t in
+        if nested () then NONE
+        else SOME (profile "arith(linear-equivalence)"
+          (search_using linear_rungs) t)
+      end
+    else NONE
+    handle Feedback.HOL_ERR _ => NONE
 
   datatype reading = Decides | Partly | Unread
 
@@ -1287,7 +1330,7 @@ struct
 
   fun decide method t =
     direct t handle Feedback.HOL_ERR _ =>
-      (check_at_points t; by_directions method t)
+      (check_at_points t; by_directions literal_equivalence method t)
 
   (* A case is simplified once per shared node.  The equation is later
      used to transport the proof of the residual goal and its hypotheses. *)
