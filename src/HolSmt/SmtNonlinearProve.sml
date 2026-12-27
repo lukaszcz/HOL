@@ -843,31 +843,31 @@ struct
 
   (* A negative leading contribution in the missing direction guarantees
      that some shifted expansion refutes the constraint on that tail. *)
-  fun tail_witness upper =
-    List.find (fn (_, cs : coefficients) =>
-      let val leading = List.last cs in
-        if not upper andalso length cs mod 2 = 0 then not (is_negative leading)
-        else is_negative leading
-      end)
+  fun excludes_tail upper cs =
+    let val leading = List.last cs in
+      if not upper andalso length cs mod 2 = 0 then not (is_negative leading)
+      else is_negative leading
+    end
+
+  fun tail_witness upper = List.find (excludes_tail upper o #2)
 
   fun has_interval (TwoBounds _) = true
     | has_interval (OneBound (_, _, tail)) = Option.isSome tail
 
-  (* Classify one system of facts and keep its tightest affine bounds. A real
-     atom can also be the name of a shared subterm in a replay step. *)
-  local
-    exception Outside
-  in
-  fun bounded_polynomials atoms facts =
+  exception OutsideUnivariate
+
+  (* Read all polynomials over the same real atom. It can also be the
+     name of a shared subterm in a replay step. *)
+  fun univariate_coefficients atoms =
     let
       val variable = ref NONE
       fun with_atom a =
         case !variable of
           NONE =>
             if intrealSyntax.is_real_of_int (atom_term atoms a) then
-              raise Outside
+              raise OutsideUnivariate
             else variable := SOME a
-        | SOME x => if x = a then () else raise Outside
+        | SOME x => if x = a then () else raise OutsideUnivariate
       fun dense (f : fact) =
         let
           fun append (m, q, (size, cs)) =
@@ -878,10 +878,16 @@ struct
                 | a :: rest =>
                     (with_atom a;
                      if List.all (fn b => a = b) rest then length m
-                     else raise Outside)
+                     else raise OutsideUnivariate)
               val gaps = List.tabulate (degree - size, Lib.K Arbrat.zero)
             in (degree + 1, q :: gaps @ cs) end
         in List.rev (#2 (Redblackmap.foldl append (0, []) (#poly f))) end
+    in (variable, dense) end
+
+  (* Keep the tightest affine bounds for the polynomial refutation. *)
+  fun bounded_polynomials atoms facts =
+    let
+      val (variable, dense) = univariate_coefficients atoms
       fun better order (new as {value, fact, ...} : endpoint, old) =
         case old of
           NONE => SOME new
@@ -914,8 +920,7 @@ struct
       | (NONE, SOME u, nonlinear) =>
           SOME (Option.valOf (!variable),
                 OneBound (false, u, tail_witness false nonlinear), nonlinear)
-    end handle Outside => NONE
-  end
+    end handle OutsideUnivariate => NONE
 
   fun at_point x = List.foldr
     (fn (c, y) => Arbrat.+ (c, Arbrat.* (x, y))) Arbrat.zero
@@ -1511,6 +1516,67 @@ struct
       formula branch theorem
     end
 
+  (* Admission through propositional cases. An interval needs an affine
+     bound, a lower bound and an upper bound. A tail can supply either
+     orientation once an affine bound is present. For each requirement
+     track whether a branch can lack it, and whether such a branch can
+     contain a nonlinear fact. The summary combines alternatives without
+     distributing conjunction over disjunction. *)
+  fun bounded_alternatives atoms root =
+    let
+      val (_, dense) = univariate_coefficients atoms
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val nonlinear = ref false
+
+      fun for_bounds combine ((a, l, u), (a', l', u')) =
+        (combine (a, a'), combine (l, l'), combine (u, u'))
+      fun together ((missing, hard), (missing', hard')) =
+        (missing andalso missing',
+         (hard andalso missing') orelse (missing andalso hard'))
+      fun either ((missing, hard), (missing', hard')) =
+        (missing orelse missing', hard orelse hard')
+      fun summary (nonlinear, affine, lower, upper) =
+        let fun missing bound = (not bound, not bound andalso nonlinear)
+        in (missing affine, missing lower, missing upper) end
+      fun fact f =
+        case dense f of
+          [_, slope] =>
+            let val upper = is_negative slope
+            in summary (false, true, not upper, upper) end
+        | cs as _ :: _ :: _ :: _ =>
+            (nonlinear := true;
+             summary (true, false, excludes_tail false cs,
+                      excludes_tail true cs))
+        | _ => summary (false, false, false, false)
+
+      fun branch ({facts, units, guards, cases, ...} : branch) =
+        let
+          fun propositional th =
+            let val t = Thm.concl th
+            in Term.is_var (if boolSyntax.is_neg t then boolSyntax.dest_neg t
+                            else t) end
+          val () = if null guards andalso List.all propositional units then ()
+                   else raise OutsideUnivariate
+          val base = List.foldl (fn (f, acc) =>
+            for_bounds together (fact f, acc))
+            (summary (false, false, false, false)) facts
+        in
+          List.foldl (fn (th, acc) =>
+            for_bounds together (inspect (Thm.concl th), acc)) base cases
+        end
+      and inspect t =
+        SmtPointerTable.memo seen t (fn () =>
+          if boolSyntax.is_disj t then
+            let val (l, r) = boolSyntax.dest_disj t
+            in for_bounds either (inspect l, inspect r) end
+          else branch (add atoms empty_branch (Thm.ASSUME t))
+          handle Closed _ => ((false, false), (false, false), (false, false)))
+      val (affine, lower, upper) = branch root
+    in
+      !nonlinear andalso
+      not (#2 affine orelse #2 lower orelse #2 upper)
+    end handle OutsideUnivariate => false
+
   type division = Term.term * Term.term
 
   (* What holds of the whole proof, above the branches. *)
@@ -2017,8 +2083,13 @@ struct
       val theorem =
         if Term.aconv goal boolSyntax.T then boolTheory.TRUTH
         else Thm.CCONTR goal
-          (refute_branch observe context
-             (add atoms empty_branch (Thm.ASSUME (boolSyntax.mk_neg goal)))
+          (let
+             val branch = add atoms empty_branch
+               (Thm.ASSUME (boolSyntax.mk_neg goal))
+             val coverage = Susp.delay (fn () =>
+               bounded_alternatives atoms branch)
+             val () = observe (fn () => Susp.force coverage)
+           in refute_branch observe context branch end
            handle Closed contradiction => contradiction)
     in
       Thm.EQ_MP (Thm.SYM prepared) theorem

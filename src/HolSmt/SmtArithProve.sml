@@ -1058,10 +1058,14 @@ struct
             () budget
         end
       fun sos budget =
-        if bounded () orelse Library.contains_nonpolynomial_arithmetic target
-        then raise ERR "prove" "SOS does not apply"
-        else SmtResource.limited_rung trial
-          (profile "arith(7)(nla)" (native Library.nla_prove)) () budget
+        if Library.contains_nonpolynomial_arithmetic target then
+          raise ERR "prove" "SOS does not apply"
+        else
+          let
+            fun admitted () =
+              if bounded () then raise ERR "prove" "SOS does not apply"
+              else profile "arith(7)(nla)" (native Library.nla_prove) ()
+          in SmtResource.limited_rung trial admitted () budget end
     in {euclidean = euclidean, nested = nested, refuter = refuter, sos = sos}
     end
 
@@ -1634,12 +1638,30 @@ struct
     handle Counterexample =>
       raise ERR "prove" "the goal is false for some values of its variables")
 
-  (* Keep the cheap case-based methods; if they need nonlinear arithmetic,
-     use the same timed refuter and SOS admission as the general ladder. *)
-  val prove_with_cases = with_prepared
-    (Library.arith_prove_with_cases (fn target =>
-      let val {refuter, sos, ...} =
-        nonlinear_rungs target (fn method => fn () => method target)
-      in SmtResource.budget_ladder refuter [sos] end))
+  fun native_target target method () = method target
+
+  fun nonlinear_cases target =
+    let val {refuter, sos, ...} = nonlinear_rungs target (native_target target)
+    in SmtResource.budget_ladder refuter [sos] end
+
+  (* Large shared polynomials go to refutation before the native methods.
+     The case ladder can prove newly derived goals, but its final fallback
+     on the original obligation is handled by the enclosing ladder. *)
+  fun case_search target =
+    if expensive_sharing target andalso Library.is_nonlinear target then
+      let
+        val {refuter, sos, ...} = nonlinear_rungs target (native_target target)
+        val order = Susp.delay SmtSkeletonProve.new_semantic_order
+        fun derived goal =
+          if Portable.pointer_eq (target, goal) orelse
+             Susp.force order (target, goal) = EQUAL
+          then raise ERR "prove_with_cases" "refutation already scheduled"
+          else nonlinear_cases goal
+        val native = SmtResource.limited_rung SmtResource.max_split_query_time
+          (Library.arith_prove_with_cases derived) target
+      in SmtResource.budget_ladder refuter [native, sos] end
+    else Library.arith_prove_with_cases nonlinear_cases target
+
+  val prove_with_cases = with_prepared case_search
 
 end
