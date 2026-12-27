@@ -6325,9 +6325,17 @@ local
                 Susp.delay (fn () => results initial canonical))
             end
         in List.mapPartial prepare sorted end
-      fun finish proofs ((state, _), theorem) =
-        SOME (List.foldl (fn (proof, state) =>
-          state_cache_thm state proof) state proofs, theorem)
+      fun finish proofs ((trial, definitions), theorem) =
+        let
+          val used = HOLset.intersection (definitions, Thm.hypset theorem)
+          val committed =
+            if HOLset.numItems used = HOLset.numItems definitions then trial
+            else #1 (establish_packs state (HOLset.listItems used))
+          fun cache (proof, state) =
+            if available_hypotheses state proof
+            then state_cache_thm state proof
+            else state
+        in SOME (List.foldl cache committed proofs, theorem) end
       fun satisfy [] (trial as (_, known)) proofs =
             let
               val candidates =
