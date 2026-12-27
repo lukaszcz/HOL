@@ -383,9 +383,60 @@ struct
     wordsSyntax.is_word_add term orelse wordsSyntax.is_word_sub term orelse
     wordsSyntax.is_word_mul term orelse wordsSyntax.is_word_2comp term
 
-  (* Keep shared ring operands as parameters before expanding a polynomial.
-     A second pass may expose the innermost shared expressions. All repeated
-     ancestors still stop the traversal, so a tower of squares remains a DAG. *)
+  (* Evaluate a few concrete assignments on the shared graph. Only a theorem
+     of falsity for an instantiated source can stop further ring work. *)
+  fun refutes_ring target =
+    let
+      val admission = SmtWordGraph.new_type_admission ()
+      val (left,right) = boolSyntax.dest_eq target
+      val lhs = SmtReplayImport.free_variables_dag left
+      val rhs = SmtReplayImport.free_variables_dag right
+      val variables = HOLset.listItems (HOLset.union (lhs,rhs))
+      val independent = List.mapPartial (fn (side,other) =>
+        HOLset.find (fn v => not (HOLset.member (other,v))) side)
+        [(lhs,rhs),(rhs,lhs)]
+      fun assign numeral variable =
+        let
+          val ty = Term.type_of variable
+          val width = SmtWordGraph.word_width admission ty
+          val value = wordsSyntax.mk_n2w
+            (numSyntax.mk_numeral (numeral width),wordsSyntax.dest_word_type ty)
+        in Thm.ASSUME (boolSyntax.mk_eq (variable,value)) end
+      fun node tm =
+        if ring_operation tm andalso
+             List.all wordsSyntax.is_word_literal (#2 (boolSyntax.strip_comb tm))
+           orelse boolSyntax.is_eq tm andalso
+             wordsSyntax.is_word_literal (boolSyntax.lhs tm) andalso
+             wordsSyntax.is_word_literal (boolSyntax.rhs tm) then
+          SOME (wordsLib.WORD_EVAL_CONV tm)
+        else NONE
+      fun sample numeral =
+        let
+          val source = boolSyntax.rhs (Thm.concl
+            (Library.checked_definition_rewrite_conv
+               (List.map (fn v => assign (numeral v) v) variables) target))
+        in case SmtReplayCanon.rewrite_shared {whole=Lib.K NONE,node=node} source of
+             NONE => false
+           | SOME theorem =>
+               (Library.check_oracle_tags "SmtWordProve" "ring instance" theorem;
+                null (Thm.hyp theorem) andalso
+                boolSyntax.Feq (boolSyntax.rhs (Thm.concl theorem)))
+        end
+        handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
+      fun all_ones width = Arbnum.-
+        (Arbnum.pow (Arbnum.two,width),Arbnum.one)
+    in
+      sample (Lib.K (Lib.K Arbnum.zero)) orelse
+      sample (Lib.K (Lib.K Arbnum.one)) orelse
+      List.exists (fn v => sample (fn x => Lib.K
+        (if Term.aconv v x then Arbnum.one else Arbnum.zero))) independent orelse
+      sample (Lib.K all_ones)
+    end
+    handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
+
+  (* Try the outer ring identity over shared operands. Expose successive
+     frontiers only if needed. A shared descendant stays opaque as long
+     as any named ancestor still depends on it. *)
   fun ring_prove target =
     let
       val (left,right) = boolSyntax.dest_eq target
@@ -395,41 +446,174 @@ struct
       fun operands tm = #2 (boolSyntax.strip_comb tm)
       val seen = SmtReplayCanon.new_pointer_table ()
       val shared = SmtReplayCanon.new_pointer_table ()
+      val order = ref []
       fun record tm =
         if ring_operation tm then
-          if SmtPointerTable.mark seen tm then List.app record (operands tm)
+          if SmtPointerTable.mark seen tm then
+            (List.app record (operands tm); order := tm :: !order)
           else ignore (SmtPointerTable.mark shared tm)
         else ()
       val _ = (record left; record right)
       fun repeated tm = Option.isSome (SmtPointerTable.lookup shared tm)
-      val nested = SmtReplayCanon.new_pointer_table ()
-      fun has_shared_below tm = SmtPointerTable.memo nested tm (fn () =>
-        List.exists (fn child => repeated child orelse
-          (ring_operation child andalso has_shared_below child)) (operands tm))
-      fun attempt expose =
+      val depths = SmtReplayCanon.new_pointer_table ()
+      fun depth tm = Option.getOpt (SmtPointerTable.lookup depths tm,0)
+      val max_depth = ref 0
+      fun propagate tm =
+        let
+          val deeper = depth tm + (if repeated tm then 1 else 0)
+          fun update child =
+            if ring_operation child andalso depth child < deeper then
+              SmtPointerTable.insert depths child deeper else ()
+        in
+          max_depth := Int.max (!max_depth,deeper);
+          List.app update (operands tm)
+        end
+      val original_variables = Susp.delay
+        (fn () => SmtReplayImport.free_variables_dag target)
+      val source_work = Susp.delay (fn () =>
+        let
+          val maximum = SmtResource.max_bv_replay_term_nodes
+          val edges = ref 0
+          fun count tm = if Term.is_comb tm then edges := !edges + 2 else ()
+          val nodes = SmtResource.dag_nodes_up_to_with_inspector
+            count maximum target
+        in Int.min (maximum,nodes + !edges) end)
+      (* Multiplication can distribute between every pair of monomials.
+         Count those interactions on the compact view before invoking the
+         recursive polynomial converter. The two sides share the memo. *)
+      fun affordable work schematic =
+        let
+          val seen = SmtReplayCanon.new_pointer_table ()
+          fun plus (a,b) = Int.min (work+1,a+b)
+          fun times (a,b) =
+            if a > work div b then work+1 else a*b
+          fun cost tm = SmtPointerTable.memo seen tm (fn () =>
+            if ring_operation tm then
+              case operands tm of
+                [left,right] =>
+                  let
+                    val (lm,lw,lc) = cost left
+                    val (rm,rw,rc) = cost right
+                    val children = plus (lc,rc)
+                  in if wordsSyntax.is_word_mul tm then
+                       (times (lm,rm),
+                        plus (times (lm,rw),times (rm,lw)),
+                        plus (children,times (lw,rw)))
+                     else (plus (lm,rm),plus (lw,rw),
+                           plus (children,plus (lw,rw))) end
+              | [operand] => let val (m,w,c) = cost operand
+                             in (m,w,plus (w,c)) end
+              | _ => (1,1,work+1)
+            else (1,1,0))
+          val (left,right) = boolSyntax.dest_eq schematic
+        in plus (#3 (cost left),#3 (cost right)) <= work end
+      (* Substituting pure variable products for a common formal monomial
+         multiplies every residual monomial by the same factor. No new ring
+         cancellation is exposed. Word replay can still use finite-width
+         properties of those products. *)
+      fun common_factor atoms parameters residue =
+        let
+          val seen_products = SmtReplayCanon.new_pointer_table ()
+          fun pure tm = SmtPointerTable.memo seen_products tm (fn () =>
+            Term.is_var tm orelse wordsSyntax.is_word_mul tm andalso
+              List.all pure (operands tm))
+          datatype factors = Zero | Mixed
+            | Uniform of (Term.term, Arbnum.num) Redblackmap.dict
+          val empty = Redblackmap.mkDict Term.compare
+          fun add_power (variable,power,table) =
+            Redblackmap.insert (table,variable,Arbnum.+ (power,
+              Option.getOpt (Redblackmap.peek (table,variable),Arbnum.zero)))
+          fun same_power ((variable,power),(other,count)) =
+            Term.aconv variable other andalso Arbnum.compare (power,count) = EQUAL
+          fun sum (Zero,factors) = factors
+            | sum (factors,Zero) = factors
+            | sum (Uniform left,Uniform right) =
+                if ListPair.allEq same_power
+                     (Redblackmap.listItems left,Redblackmap.listItems right)
+                then Uniform left else Mixed
+            | sum _ = Mixed
+          fun product (Zero,_) = Zero
+            | product (_,Zero) = Zero
+            | product (Uniform left,Uniform right) = Uniform
+                (Redblackmap.foldl add_power left right)
+            | product _ = Mixed
+          val seen = SmtReplayCanon.new_pointer_table ()
+          fun fields tm = SmtPointerTable.memo seen tm (fn () =>
+            if Term.is_var tm andalso HOLset.member (parameters,tm) then
+              Uniform (Redblackmap.insert (empty,tm,Arbnum.one))
+            else if ring_operation tm then
+              case operands tm of
+                [left,right] =>
+                  (if wordsSyntax.is_word_mul tm then product else sum)
+                    (fields left,fields right)
+              | [operand] => fields operand
+              | _ => Mixed
+            else if wordsSyntax.is_word_literal tm andalso
+                    Arbnum.compare
+                      (wordsSyntax.dest_word_literal tm,Arbnum.zero) = EQUAL
+            then Zero
+            else if Option.isSome (HOLset.find
+                (fn variable => HOLset.member (parameters,variable))
+                (SmtReplayImport.free_variables_dag tm)) then Mixed
+            else Uniform empty)
+        in
+          List.all pure atoms andalso boolSyntax.is_eq residue andalso
+          (case sum (fields (boolSyntax.lhs residue),
+                     fields (boolSyntax.rhs residue)) of
+             Uniform powers => Redblackmap.numItems powers > 0
+           | _ => false)
+        end
+      exception DeclineFrontier
+      fun attempt exposed =
         let
           val visited = SmtReplayCanon.new_pointer_table ()
           val atoms = ref []
-          val exposed = ref false
           fun collect tm =
             if SmtPointerTable.mark visited tm then
               if ring_operation tm then
-                if repeated tm andalso (not expose orelse has_shared_below tm)
-                then atoms := tm :: !atoms
-                else (if repeated tm then exposed := true else ();
-                      List.app collect (operands tm))
+                if repeated tm andalso
+                     (exposed = 0 orelse depth tm >= exposed) then
+                  atoms := tm :: !atoms
+                else List.app collect (operands tm)
               else if Term.is_var tm orelse wordsSyntax.is_word_literal tm
               then () else atoms := tm :: !atoms
             else ()
           val _ = (collect left; collect right)
-          val _ = not expose orelse !exposed orelse
-            raise ERR "ring_prove" "no additional ring operands"
-        in prove_abstractly (Drule.EQT_ELIM o Conv.QCONV wordsLib.WORD_ARITH_CONV)
-             (!atoms) target end
+          fun prove schematic =
+            let
+              (* A speculative opening should cost at most the source
+                 representation. Yield to word replay if it grows beyond it. *)
+              val _ = if exposed = 0 then () else
+                let val work = Susp.force source_work in
+                  if affordable work schematic then ()
+                  else raise DeclineFrontier end
+              val result = Conv.QCONV wordsLib.WORD_ARITH_CONV schematic
+              val residue = boolSyntax.rhs (Thm.concl result)
+            in
+              if boolSyntax.Teq residue then Drule.EQT_ELIM result
+              else
+                let val parameters = HOLset.difference
+                  (SmtReplayImport.free_variables_dag residue,
+                   Susp.force original_variables)
+                in
+                  if HOLset.isEmpty parameters orelse
+                     common_factor (!atoms) parameters residue then
+                    raise DeclineFrontier
+                  else raise ERR "ring_prove" "word ring residual is unresolved"
+                end
+            end
+        in prove_abstractly prove (!atoms) target end
+      fun deeper level error =
+        if level > !max_depth orelse SmtResource.is_limit error then
+          raise Feedback.HOL_ERR error
+        else attempt level handle Feedback.HOL_ERR next => deeper (level+1) next
     in
-      attempt false handle Feedback.HOL_ERR error =>
-        if SmtResource.is_limit error then raise Feedback.HOL_ERR error
-        else attempt true
+      (attempt 0 handle Feedback.HOL_ERR error =>
+         if SmtResource.is_limit error orelse SmtPointerTable.size shared = 0
+            orelse refutes_ring target then raise Feedback.HOL_ERR error
+         else (List.app propagate (!order); deeper 1 error))
+      handle DeclineFrontier =>
+        raise ERR "ring_prove" "the shared ring frontier declined"
     end
 
   val prove = word_decider_attempt "bv-th-lemma" (fn target =>

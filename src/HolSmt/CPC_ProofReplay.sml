@@ -10575,8 +10575,14 @@ local
               (* WordGraph realizes small producer laws at each node with
                  the actual source opaque. Do not abstract and then INST a
                  completed word conversion: that repeats whole-DAG work. *)
+              val common_projection =
+                if List.null source_substitutions andalso
+                   List.all Term.is_var (!source_occurrences) then
+                  fn term => SmtFpGraph.convert_word_projection_in
+                    (Portable.HOLSusp.force fp_lowering) term
+                else SmtFpGraph.convert_word_projection
               fun convert_word_node term =
-                (SmtFpGraph.convert_word_projection term
+                (common_projection term
                  handle Conv.UNCHANGED =>
                    let
                      val (head, _) = boolSyntax.strip_comb term

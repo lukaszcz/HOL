@@ -45,6 +45,67 @@ struct
       {whole = fn tm => if Term.is_abs tm then SOME NONE else NONE,
        node = node}
 
+  (* Index products before matching the low slices of their operands.
+     The source product must already occur in this scope. *)
+  fun project_products index goal =
+    let
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val products = ref (Redblackmap.mkDict pair_compare)
+      fun key (left,right) =
+        case (index left,index right) of
+          (SOME a,SOME b) => SOME (Int.min (a,b), Int.max (a,b))
+        | _ => NONE
+      fun scan tm =
+        if Term.is_comb tm andalso SmtPointerTable.mark seen tm then
+          (case nonlinear tm of
+             SOME (Product,a,b) => Option.app (fn k =>
+               products := Redblackmap.insert (!products,k,(tm,a,b)))
+               (key (a,b))
+           | _ => ();
+           scan (Term.rator tm); scan (Term.rand tm))
+        else ()
+      val _ = scan goal
+      val admission = Susp.delay SmtWordGraph.new_type_admission
+      fun projection tm a b =
+        let
+          val (hi,lo,x,dimension) = wordsSyntax.dest_word_extract a
+          val (other_hi,other_lo,y,_) = wordsSyntax.dest_word_extract b
+          val _ = numSyntax.is_numeral hi andalso Term.aconv hi other_hi andalso
+            Term.aconv lo numSyntax.zero_tm andalso
+            Term.aconv other_lo numSyntax.zero_tm orelse raise Conv.UNCHANGED
+          val (wide,first,_) = case Option.mapPartial
+              (fn k => Redblackmap.peek (!products,k)) (key (x,y)) of
+              SOME record => record
+            | NONE => raise Conv.UNCHANGED
+          val _ = List.app (SmtWordGraph.admit_primitive_type
+            (Susp.force admission) o Term.type_of) [wide,tm]
+          val wide_dimension = wordsSyntax.dim_of wide
+          val left = Term.genvar (Term.type_of wide)
+          val right = Term.genvar (Term.type_of wide)
+          val law = Drule.ISPECL [left,right,hi]
+            (Thm.INST_TYPE [{redex=Type.alpha,residue=wide_dimension},
+                           {redex=Type.beta,residue=dimension}]
+               wordsTheory.WORD_EXTRACT_OVER_MUL)
+          val condition = Lib.fst (boolSyntax.dest_imp (Thm.concl law))
+          val side = Drule.EQT_ELIM (bossLib.EVAL condition)
+          val projected = Thm.INST [{redex=left,residue=x},
+                                   {redex=right,residue=y}]
+            (Thm.SYM (Thm.MP law side))
+          val aligned = if index x = index first then projected
+            else Thm.TRANS projected (Thm.AP_TERM
+              (Term.rator (boolSyntax.rhs (Thm.concl projected)))
+              (Drule.ISPECL [x,y] wordsTheory.WORD_MULT_COMM))
+          val result = wordsSyntax.mk_word_extract (hi,lo,wide,dimension)
+        in SOME (SmtSkeletonProve.exact_equality tm result aligned) end
+        handle Conv.UNCHANGED => NONE | Feedback.HOL_ERR _ => NONE
+      fun node tm = case nonlinear tm of
+          SOME (Product,a,b) => projection tm a b
+        | _ => NONE
+    in
+      if Redblackmap.numItems (!products) < 2 then NONE
+      else outside_binders node goal
+    end
+
   (* Only the applications reachable in the current schematic goal become
      proof parameters. When one parameter covers another, stop at the outer
      application. *)
@@ -208,7 +269,12 @@ struct
                   in NONE end
             end
 
-      val merged = outside_binders node goal
+      val projected = project_products index goal
+      val source = case projected of NONE => goal
+        | SOME equation => boolSyntax.rhs (Thm.concl equation)
+      val merged = outside_binders node source
+      fun transport equation theorem = case equation of NONE => theorem
+        | SOME eq => Thm.EQ_MP (Thm.SYM eq) theorem
       fun division_facts ({operation,left,right,...} : class) =
         let
           fun quotient bound division =
@@ -232,7 +298,7 @@ struct
 
       fun reduced_proof () =
         let
-          val reduced = case merged of NONE => goal
+          val reduced = case merged of NONE => source
             | SOME equation => boolSyntax.rhs (Thm.concl equation)
           fun with_facts error =
             case List.concat (List.map division_facts (!classes)) of
@@ -246,12 +312,12 @@ struct
           val theorem = abstractly reduced
             handle Feedback.HOL_ERR error => with_facts error
         in
-          case merged of NONE => theorem
-          | SOME equation => Thm.EQ_MP (Thm.SYM equation) theorem
+          transport merged theorem
         end
     in
       if List.null (!classes) then base goal
-      else reduced_proof () handle Feedback.HOL_ERR _ => base goal
+      else transport projected (reduced_proof ())
+        handle Feedback.HOL_ERR _ => base goal
     end
 
 end

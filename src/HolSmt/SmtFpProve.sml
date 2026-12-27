@@ -855,6 +855,50 @@ struct
     val value_prove = value_prove_using unconditional
     val translation_value_prove = value_prove_using translation_rewrites
 
+    fun symbolic_arithmetic_node has_mul =
+      if has_mul then
+        let
+          val rules = new_identity_rules () @
+            List.map (value_rule idempotent) idempotence_laws
+        in fn tm => rewrite_value rules (boolSyntax.strip_comb tm) tm end
+      else
+        let
+          val evaluate = new_factor_evaluation ()
+          fun condition _ premise = Drule.EQT_ELIM (evaluate premise)
+          fun conditional law = Cond_rewr.COND_REWR_CONV
+            ("fp-arithmetic", law) false condition []
+          val rules = List.map (value_rule conditional)
+            [smtfloatTheory.smtfp_add_circuit_correspondence,
+             smtfloatTheory.smtfp_sub_circuit_correspondence,
+             smtfloatTheory.smtfp_add_circuit_RTN_pzero,
+             smtfloatTheory.smtfp_add_circuit_RTN_right_zero_bits,
+             smtfloatTheory.smtfp_bits_pzero, smtfloatTheory.smtfp_bits_nzero] @
+            List.map (value_rule Conv.REWR_CONV)
+              [smtfloatTheory.smtfp_add_circuit_nan,
+               smtfloatTheory.smtfp_sub_circuit_nan]
+          val order = Susp.delay
+            (SmtReplayTermBridge.new_term_order_with_binder_order Term.compare)
+          val commute = conditional smtfloatTheory.smtfp_add_circuit_RNE_comm
+          val circuit = Term.prim_mk_const
+            {Thy="smtfloat", Name="smtfp_addsub_circuit"}
+          fun ordered (head,[operation]) tm =
+                if Term.same_const head pairSyntax.snd_tm then
+                  case boolSyntax.strip_comb operation of
+                    (producer,[_,_,left,right]) =>
+                      if Term.same_const producer circuit andalso
+                         Susp.force order (left,right) = GREATER
+                      then Lib.total commute tm else NONE
+                  | _ => NONE
+                else NONE
+            | ordered _ _ = NONE
+          fun node tm =
+            let val application = boolSyntax.strip_comb tm in
+              case rewrite_value rules application tm of
+                SOME theorem => follow tm (SOME theorem) node
+              | NONE => ordered application tm
+            end
+        in node end
+
     (* Check that a concrete assignment makes the rewrite false while
        satisfying every packed definition available to the FP methods. *)
     fun refutes_word_rewrite decompositions target =
@@ -1031,22 +1075,20 @@ struct
 
   end
 
-  (* Rewrite only arithmetic producers in a shared proof graph.  Running a
-     whole-term simplifier over a large fpa2bv clause repeatedly traverses
-     the same encoded Boolean circuit, even though the circuit contains no
-     floating-point producer to rewrite. *)
-  fun symbolic_arithmetic_dag_conv rewrite =
+  (* Children settle before their producer can inspect its local rule.
+     Neither multiplication conditions nor add/sub laws simplify an
+     operand's entire shared expression as a term tree. *)
+  fun symbolic_arithmetic_dag_conv has_mul =
     let
-      fun whole term =
-        if is_addsub_app term orelse is_mul_app term then
-          let val theorem = rewrite term
-          in SOME (if SmtReplayCanon.equality_operands_alpha_equal
-                (Thm.concl theorem) then NONE else SOME theorem) end
-          handle Conv.UNCHANGED => SOME NONE
-        else NONE
+      val arithmetic = symbolic_arithmetic_node has_mul
+      fun node term =
+        if boolSyntax.is_eq term andalso Portable.pointer_eq
+             (boolSyntax.lhs term,boolSyntax.rhs term) then
+          SOME (Drule.EQT_INTRO (Thm.REFL (boolSyntax.lhs term)))
+        else arithmetic term
     in
       SmtReplayCanon.new_shared_rewriter SmtSkeletonProve.anchor_left
-        {whole=whole,node=fn _ => NONE}
+        {whole=Lib.K NONE,node=node}
     end
 
   fun symbolic_arithmetic_uncapped_with word_prover t =
@@ -1074,7 +1116,7 @@ struct
     val rewrite = simpLib.SIMP_CONV (bossLib.srw_ss ()) rewrites
     val normalized =
       if SmtResource.term_nodes_up_to 257 t > 256 then
-        symbolic_arithmetic_dag_conv rewrite t
+        symbolic_arithmetic_dag_conv has_mul t
       else
         (let val theorem = rewrite t
          in if SmtReplayCanon.equality_operands_alpha_equal
