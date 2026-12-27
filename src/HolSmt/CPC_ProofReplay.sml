@@ -3568,8 +3568,6 @@ local
       val result = Library.optional_fastpath name target checked target
         handle Feedback.HOL_ERR _ => NONE
              | Conv.UNCHANGED => NONE
-             | HolSatLib.SAT_cex _ => NONE
-             | HolSatLib.SAT_satisfiable _ => NONE
     in case result of SOME th => th | NONE => fallback target end
 
   val blast_word_rewrite = try_word_proof "CPC(rung:word/blast_rewrite)"
@@ -5234,16 +5232,12 @@ local
                     if SmtResource.is_limit error andalso
                        Feedback.top_function_of error = "word-graph-input"
                     then raise failure else full ()
-                       | Conv.UNCHANGED => full ()
-                       | HolSatLib.SAT_cex _ => full ()
-                       | HolSatLib.SAT_satisfiable _ => full ()))
+                       | Conv.UNCHANGED => full ()))
               val prove = if Library.no_fastpath () then full else compact
             in profile "CPC(rung:word/poly_norm_one_bit_graph)" prove () end
           fun graph_or fallback =
             graph ()
             handle Feedback.HOL_ERR _ => fallback ()
-                 | HolSatLib.SAT_cex _ => fallback ()
-                 | HolSatLib.SAT_satisfiable _ => fallback ()
           fun whole_template () =
             prove (valOf (one_bit_abstraction (fn () => false) bit_term))
         in
@@ -5380,17 +5374,11 @@ local
               (simpLib.SIMP_CONV
                 (simpLib.++ (bossLib.srw_ss(), wordsLib.WORD_BIT_EQ_ss))
                 [HolSmtTheory.xor_def, wordsTheory.word_compare_def]) template
-            handle HolSatLib.SAT_cex _ =>
-              raise ERR "bv_poly_norm" "word-constructor schema is not valid"
-                 | HolSatLib.SAT_satisfiable _ =>
-              raise ERR "bv_poly_norm" "word-constructor schema is not valid"
           fun graph_template () =
             SmtWordGraph.prove_with_node_conversion
               word_gate_conversion template
             handle Feedback.HOL_ERR _ => simplify ()
                  | Conv.UNCHANGED => simplify ()
-                 | HolSatLib.SAT_cex _ => simplify ()
-                 | HolSatLib.SAT_satisfiable _ => simplify ()
           fun prove_template () =
             if Library.no_fastpath () then graph_template ()
             else
@@ -5403,9 +5391,7 @@ local
                 val proof = SmtSkeletonProve.propositional_prove residue
               in Thm.EQ_MP (Thm.SYM normalized) proof end
                handle Feedback.HOL_ERR _ => graph_template ()
-                    | Conv.UNCHANGED => graph_template ()
-                    | HolSatLib.SAT_cex _ => graph_template ()
-                    | HolSatLib.SAT_satisfiable _ => graph_template ())
+                    | Conv.UNCHANGED => graph_template ())
           val template_theorem = case laws of
               NONE => prove_template ()
             | SOME (_,cache) => SmtSkeletonProve.cached_sat_proof
@@ -5595,17 +5581,17 @@ local
                       leaves rest more collected
                     else leaves rest pending (residue :: collected)
                 | [] => leaves rest [] (residue :: collected)
-          val result = SmtWordGraph.Proved (HolSatLib.SAT_PROVE circuit_goal)
-            handle HolSatLib.SAT_cex witness =>
-              if clean_closed blasted andalso exact_model witness andalso
-                 SmtWordGraph.independent_leaves
-                   (leaves (!circuit_substitutions) (!circuit_definitions) [])
-              then SmtWordGraph.Refuted
-              else raise ERR "bv_poly_norm" "Boolean circuit is not valid"
           in
-            case result of
-              SmtWordGraph.Refuted => SmtWordGraph.Refuted
-            | SmtWordGraph.Proved circuit_theorem =>
+            case Library.capture_sat HolSatLib.SAT_PROVE circuit_goal of
+              Library.Sat_counterexample (SOME witness) =>
+                if clean_closed blasted andalso exact_model witness andalso
+                   SmtWordGraph.independent_leaves
+                     (leaves (!circuit_substitutions)
+                       (!circuit_definitions) [])
+                then SmtWordGraph.Refuted
+                else raise ERR "bv_poly_norm" "Boolean circuit is not valid"
+            | Library.Sat_counterexample NONE => Library.sat_counterexample ()
+            | Library.Sat_proved circuit_theorem =>
                 let
                   val instantiated_circuit =
                     observed_inst (!circuit_substitutions) circuit_theorem
@@ -5629,11 +5615,7 @@ local
              SmtWordGraph.prove_with_node_conversion_outcome
               (fn term => fp_projection_conversion term
                 handle Conv.UNCHANGED => xor_conversion term)
-              boolean_template
-            handle HolSatLib.SAT_cex _ =>
-              raise ERR "bv_poly_norm" "Boolean circuit is not valid"
-                 | HolSatLib.SAT_satisfiable _ =>
-              raise ERR "bv_poly_norm" "Boolean circuit is not valid")
+              boolean_template)
         in
           (* The circuit path goes first: with the shared word schemas it
              checks wide words about twice as fast as the compact path (a
@@ -5756,28 +5738,18 @@ local
           val residue = boolSyntax.rhs (Thm.concl normalized)
           (* The checked blastLib counterexample evaluates the residue
              after applying the countermodel to its variables. *)
-          val result =
-            SmtWordGraph.Proved (Library.replay_BBLAST_PROVE residue)
-            handle HolSatLib.SAT_cex evaluation =>
+        in
+          case Library.replay_BBLAST_PROVE_outcome residue of
+            Library.Sat_counterexample (SOME evaluation) =>
               if boolSyntax.Feq (boolSyntax.rhs (Thm.concl evaluation)) andalso
                  clean_closed normalized andalso clean_closed evaluation
               then SmtWordGraph.Refuted
               else raise ERR "bv_poly_norm"
                 "Boolean-normalized target is not valid"
-        in
-          case result of
-            SmtWordGraph.Refuted => SmtWordGraph.Refuted
-          | SmtWordGraph.Proved theorem => SmtWordGraph.Proved
+          | Library.Sat_counterexample NONE => Library.sat_counterexample ()
+          | Library.Sat_proved theorem => SmtWordGraph.Proved
               (Thm.EQ_MP (Thm.SYM normalized) theorem)
         end
-        handle HolSatLib.SAT_cex _ =>
-          raise ERR "bv_poly_norm" "Boolean-normalized target is not valid"
-      fun graph_normalization () =
-        graph_proof SmtWordGraph.prove_with_node_conversion
-        handle HolSatLib.SAT_cex _ =>
-          raise ERR "bv_poly_norm" "graph-normalized residue is not valid"
-             | HolSatLib.SAT_satisfiable _ =>
-          raise ERR "bv_poly_norm" "graph-normalized residue is not valid"
       fun bitblast_equivalence () =
         let
           val (word_equality, bit_conjunction) = boolSyntax.dest_eq target
@@ -5802,8 +5774,6 @@ local
           Thm.TRANS (Drule.EQT_INTRO word_thm)
             (Thm.SYM (Drule.EQT_INTRO bits_thm))
         end
-        handle HolSatLib.SAT_cex _ =>
-          raise ERR "bv_poly_norm" "bitblast equivalence is not valid"
       fun schematic_word_ring () =
         SmtResource.with_resource_step_time "BitVector" "word-ring-schema"
           SmtWordProve.ring_prove target
@@ -5920,13 +5890,7 @@ local
               else raise ERR "bv_poly_norm"
                 "bitblast equality circuit is not valid"
         end
-        handle HolSatLib.SAT_cex _ =>
-          raise ERR "bv_poly_norm" "bitblast equality circuit is not valid"
-             | HolSatLib.SAT_satisfiable _ =>
-          raise ERR "bv_poly_norm" "bitblast equality circuit is not valid"
       fun word_arithmetic () = wordsLib.WORD_ARITH_PROVE target
-        handle HolSatLib.SAT_cex _ =>
-          raise ERR "bv_poly_norm" "word arithmetic target is not valid"
       fun boolean_cases () =
         let
           val variables = List.filter
@@ -5937,7 +5901,6 @@ local
             (Tactical.EVERY (List.map Tactic.BOOL_CASES_TAC variables),
              bossLib.EVAL_TAC))
         end
-      fun diagnosed_graph () = graph_normalization ()
       (* Products, divisions, sums, negations and shifts take the circuit
          before schematic_bvite_words, which blasts each of their bits
          separately; extractions only after it declines.  A bit-blast
@@ -6002,7 +5965,7 @@ local
           schematic_bvcomp) ()
       handle Feedback.HOL_ERR _ =>
       rung "graph" (profile "CPC(rung:word/poly_norm_graph)"
-        diagnosed_graph) ()
+        (fn () => graph_proof SmtWordGraph.prove_with_node_conversion)) ()
       handle Feedback.HOL_ERR _ =>
       outcome_rung "boolean_word"
         (profile "CPC(rung:word/poly_norm_boolean_word)"
@@ -6808,7 +6771,8 @@ local
 
   fun prove_boolean_dag_tautology_compact label goal =
     prove_boolean_dag_tautology_with_leaf_conversion_using
-      (SOME 3) HolSatLib.SAT_PROVE [] (fn _ => NONE) label goal
+      (SOME 3) (Library.contain_sat HolSatLib.SAT_PROVE) []
+      (fn _ => NONE) label goal
 
   (* The dictionary of the theory operators, as the parsers hold it. *)
   val (theory_tydict, theory_base_tmdict) =
@@ -8398,7 +8362,7 @@ local
          then NONE else raise Feedback.HOL_ERR detail)
     else NONE
 
-  fun prove_boolean_circuit_tautology_stopping sources goal =
+  fun prove_boolean_circuit_tautology_using on_model sources goal =
     (* Boolean equality already has a checked circuit gate. Compile it once,
        including both directions, rather than replaying two complete graphs. *)
     let
@@ -9614,11 +9578,13 @@ local
         (fn () =>
           if has_counterexample () then
             (circuit_trace "negative countermodel hint";
-             raise HolSatLib.SAT_satisfiable ())
+             on_model NONE)
           else if List.null definitions then
-            HolSatLib.SAT_PROVE_ONLY template
+            (case Library.capture_sat HolSatLib.SAT_PROVE_ONLY template of
+               Library.Sat_proved theorem => theorem
+             | Library.Sat_counterexample witness => on_model witness)
           else
-            SmtCircuitSat.prove_cnf (cnf_body, root)) ()
+            SmtCircuitSat.prove_cnf_on_model on_model (cnf_body, root)) ()
         handle Feedback.HOL_ERR holerr =>
           (if cpc_trace_on () then
              (Feedback.HOL_MESG
@@ -9755,6 +9721,9 @@ local
           in Thm.MP theorem definition_theorem end) ()
     in result
     end
+  val prove_boolean_circuit_tautology_stopping =
+    prove_boolean_circuit_tautology_using Library.sat_counterexample
+
   val prove_boolean_circuit_tautology =
     prove_boolean_circuit_tautology_stopping []
 
@@ -9771,14 +9740,10 @@ local
   fun steering_fp_word_circuit replay =
     replay SmtWordGraph.normalize_retaining_sources_with_steering_import ()
 
-  (* The retry can now reach a checked counterexample or a no-progress
-     result beyond the import limit. Keep the bounded refusal in either
-     case without changing the existing small-circuit path. *)
+  (* Treat unchanged normalization as a decline of the retained retry. *)
   fun retry_fp_word_circuit replay =
     steering_fp_word_circuit replay
-    handle HolSatLib.SAT_satisfiable _ =>
-             raise ERR "trust" "FP word circuit is not valid"
-         | Conv.UNCHANGED =>
+    handle Conv.UNCHANGED =>
              raise ERR "trust" "FP word circuit made no progress"
 
   (* Stop at FP inputs and never treat a bound variable inside an
@@ -10223,9 +10188,7 @@ local
               {redex = variable, residue = source})
             (sources, variables)
         in observed_inst substitutions schematic_proof end
-        handle HolSatLib.SAT_cex _ =>
-          raise ERR "trust" "FP/word bridge residue is not valid"
-             | Conv.UNCHANGED =>
+        handle Conv.UNCHANGED =>
           raise ERR "trust" "FP/word bridge made no progress"
       fun replay_fp_word_circuit retained () =
         let
@@ -10320,10 +10283,6 @@ local
             circuit_proof facts
         in SmtSkeletonProve.exact_conclusion target
           (Thm.EQ_MP (Thm.SYM normalized) proof) end
-        handle HolSatLib.SAT_cex _ =>
-          raise ERR "trust" "FP word circuit is not valid"
-             | HolSatLib.SAT_satisfiable _ =>
-          raise ERR "trust" "FP word abstraction is satisfiable"
       fun replay_fp_atom_bridge_uncached () =
             let
               val bridge_started = Time.now ()
@@ -10553,13 +10512,14 @@ local
                               smtfloatReplayRoundingTheory.word_add_one_twice_index0
                               term
                             handle Feedback.HOL_ERR _ =>
-                              blastLib.BIT_BLAST_CONV term)
+                              Library.contain_sat blastLib.BIT_BLAST_CONV
+                                term)
                          else if indexed_theory = "words" andalso
                                  List.exists (fn name =>
                                    indexed_name = name)
                                    ["word_and", "word_or", "word_xor",
                                     "word_1comp", "word_2comp"] then
-                           blastLib.BIT_BLAST_CONV term
+                           Library.contain_sat blastLib.BIT_BLAST_CONV term
                          else raise Conv.UNCHANGED
                        end
                      else if List.exists (fn name => Thy = name)
@@ -10977,7 +10937,13 @@ local
                 let
                   val implication = List.foldr boolSyntax.mk_imp
                     residue assumptions
-                  val theorem = prove_boolean_circuit_tautology_stopping
+                  (* A counterexample rejects this schematic binding.
+                     Contextual replay can still prove the concrete goal. *)
+                  fun on_model _ =
+                    if candidate_validation then raise FpBindingCounterexample
+                    else raise ERR "trust"
+                      "normalized FP atom bridge is not valid"
+                  val theorem = prove_boolean_circuit_tautology_using on_model
                     (!source_occurrences) implication
                 in List.foldl
                   (fn (proof, result) => Thm.MP result proof)
@@ -10990,16 +10956,6 @@ local
               val _ = trace_bridge "FP bridge transported"
               val _ = trace_bridge "FP bridge closed without final INST"
             in schematic end
-        (* Candidate selection requires a generic bridge. An abstraction
-           counterexample declines this binding before contextual fallback
-           over the entire certificate state. No theorem is published or
-           deferred. Ordinary TRUST keeps its existing alternative provers. *)
-        handle HolSatLib.SAT_cex _ =>
-          if candidate_validation then raise FpBindingCounterexample
-          else raise ERR "trust" "normalized FP atom bridge is not valid"
-             | HolSatLib.SAT_satisfiable _ =>
-          if candidate_validation then raise FpBindingCounterexample
-          else raise ERR "trust" "normalized FP atom bridge is not valid"
       fun replay_fp_atom_bridge () =
         let
           (* Matching a concrete cached bridge against a large FP circuit
@@ -18108,11 +18064,7 @@ in
           (trace_private (fn () => "bridge abstraction counterexample"); NONE)
              | Feedback.HOL_ERR holerr =>
           (trace_private (fn () => "bridge failed: " ^
-             Feedback.message_of holerr); NONE)
-             | HolSatLib.SAT_cex _ =>
-          (trace_private (fn () => "bridge counterexample"); NONE)
-             | HolSatLib.SAT_satisfiable _ =>
-          (trace_private (fn () => "bridge counterexample"); NONE)) bindings
+             Feedback.message_of holerr); NONE)) bindings
       val candidate_index = ref 0
       fun check bridges candidate =
         (candidate_index := !candidate_index + 1;
