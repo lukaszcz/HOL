@@ -58,4 +58,9 @@ sig
      that its tree is no larger than the graph of [t]. *)
   val name_shared : Term.term -> Term.term * (Thm.thm -> Thm.thm)
 
+  (* Apply the source substitutions together with the shared scalar names,
+     so the kernel instantiates a compact theorem. *)
+  val instantiate_shared : (Term.term * Term.term) list -> Term.term ->
+                            Term.term * (Thm.thm -> Thm.thm)
+
 end

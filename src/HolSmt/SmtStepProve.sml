@@ -446,9 +446,12 @@ struct
             case Susp.force reduction of
               NONE => raise ERR "array-reduction" "no array observations"
             | SOME (target, undo) =>
-                SmtResource.budget_rung (fn () => back (undo
-                  (profile "array-reduction" (closed_prove nonarray) target)))
-                  budget
+                SmtResource.budget_rung (fn () =>
+                  back (undo (profile "array-reduction"
+                    (fn goal => SmtArrayProve.propositional_prove goal
+                      handle Feedback.HOL_ERR _ =>
+                        closed_prove nonarray goal)
+                    target))) budget
           fun combined (_ : SmtResource.step_budget) =
             SOME (back (profile "combination" (fn () =>
               let val (method, undo) = Exn.release (Susp.force methods)

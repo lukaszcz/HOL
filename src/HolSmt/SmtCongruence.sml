@@ -582,16 +582,16 @@ struct
       {rounds = rounds, split = split}
     end
 
-  fun name_shared t =
+  fun shared_names keep t =
     if not (SmtPointerTable.shared_enough 128 arguments
               {hint = SmtResource.pointer_code, same = Portable.pointer_eq}
-              [t]) then (t, Lib.I)
+              [t]) then ([], [], t)
     else
       let
         val uses = SmtReplayCanon.new_pointer_table ()
         val shared = ref (HOLset.empty Term.compare)
         fun use argument =
-          if List.null (arguments argument) then ()
+          if not (keep argument) orelse List.null (arguments argument) then ()
           else
             case SmtPointerTable.probe uses argument of
               SmtPointerTable.Bound () =>
@@ -602,12 +602,40 @@ struct
         val (names, replace) = name_terms (HOLset.listItems (!shared))
         val {whole, below} = rebuild replace
       in
-        assuming names
-          (List.map (fn (variable, named) =>
-               (boolSyntax.mk_eq (variable, below named), Thm.REFL named))
-             names)
-          (whole t)
+        (names,
+         List.map (fn (variable, named) =>
+           (boolSyntax.mk_eq (variable, below named), named)) names,
+         whole t)
       end
+
+  fun name_shared t =
+    let val (names, facts, goal) = shared_names (fn _ => true) t in
+      assuming names
+        (List.map (fn (equation, term) => (equation, Thm.REFL term)) facts) goal
+    end
+
+  (* Restore array names and shared scalar operands in one instantiation
+     of the compact obligation. Restore each source operand once, without
+     visiting the terms that the original names stand for. *)
+  fun instantiate_shared substitutions t =
+    let
+      val (names, facts, goal) =
+        shared_names (not o Lib.can Type.dom_rng o Term.type_of) t
+      val table = List.foldl (fn ((v, source), table) =>
+        Redblackmap.insert (table, v, source))
+        (Redblackmap.mkDict Term.compare) substitutions
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun restore t = SmtPointerTable.memo seen t (fn () =>
+        if Term.is_var t then Option.getOpt (Redblackmap.peek (table, t), t)
+        else if Term.is_comb t then
+          let val (f, x) = Term.dest_comb t
+          in Term.mk_comb (restore f, restore x) end
+        else t)
+    in
+      assuming (substitutions @ List.map (fn (v, t) => (v, restore t)) names)
+        (List.map (fn (equation, term) => (equation, Thm.REFL (restore term)))
+          facts) goal
+    end
 
   fun oriented (a, b) =
     if Term.compare (a, b) = GREATER then boolSyntax.mk_eq (b, a)

@@ -7253,6 +7253,23 @@ val _ = block (fn () =>
     check cvc negative
   end)
 
+val _ = block (fn () =>
+  let
+    val goal = ([],
+      ``(i:int) = j + 1 ==> k <= j ==> j <= k ==>
+         (((i =+ a) (f:int -> int -> int)) k) n = f j n``)
+  in
+    List.app (fn solver => run_test (fn () => proves solver goal)) [z3, cvc]
+  end)
+
+val _ = block (fn () =>
+  let
+    val goal = ([``?s:int set. SING s /\ 0 IN s``],
+      ``?s:int set. 0 IN s /\ s = {CHOICE s}``)
+  in
+    List.app (fn solver => run_test (fn () => proves solver goal)) [z3, cvc]
+  end)
+
 val () =
   case List.rev (!failures) of
     [] => print "\n done, all tests successful.\n"
