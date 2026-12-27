@@ -422,7 +422,10 @@ search starts with a depth bound based on the equation system. A retry deepens
 the search under the caller's time budget. Sequence replay also normalizes
 numeral spellings and searches append-boundary witnesses.
 Set and bag replay harvests facts from operator-keyed tables whose keys are
-checked against every operator the translation can emit.
+checked against every operator the translation can emit. The first solver query
+uses the proved equation `SING s <=> (s = {CHOICE s})`. Both solvers treat
+`CHOICE` as an uninterpreted function. The interpreted retry expands
+`SING` through its existential definition.
 Arithmetic replay can reject a goal using a sampled counterexample. Early
 linear trials can simplify plain polynomials or treat products and symbolic
 divisors as opaque. Direct product bounds can be tried before refutation.
@@ -741,20 +744,28 @@ uses carry only independent additions; existing definitions, interfaces and
 initialization are unchanged.
 
 Checked replay accepts proof text of any size. A caller can set a deadline
-for the whole invocation. An ordered replay ladder first tries its
-procedures with their ordinary bounds. If they all decline, procedures
-with a checked retry run again in order after reaching their own bounds.
-Optional procedures keep their admission bounds in both passes. Iterative
-normalization has its own termination bounds. The shared constants are in
-`SmtResource.sml`: 200,000 term nodes and 10 seconds per bit-blast attempt;
-2,000,000 term nodes and 90 seconds per bit-vector attempt; 8,192 DAG nodes
-and 30 seconds per skeleton attempt; 10 seconds per deferred hypothesis
-entailment; and 1 second per Metis rung.  The last procedure for a step
-generally has no budget: replay of a hard step runs until it ends or the
-caller interrupts it.  Budget times count the replaying thread's CPU time,
-read from `/proc/thread-self/stat` (where that can't be read, as on macOS,
-the lesser of wall-clock and process CPU time), and a call that computes
-nothing receives an interrupt after 20 times its limit in wall-clock time.
+for the whole invocation. Each proof step and final obligation starts with
+the initial limits. If a round fails with a `HOL_ERR` after reaching a
+scalable limit, replay retries from the same input with eight times the
+previous scalable limits. Success or a failure without a limit hit ends
+replay of that step or obligation. Caller timeouts and interrupts propagate.
+
+Local replay ladders try their procedures in order. If the other methods
+decline, a method that reached its own bound can run a local continuation.
+The general prover's case-split and final Metis searches use the scaled
+clock in each round and receive more time through replay retries. Fixed
+format restrictions and independent termination guards keep their own
+bounds.
+
+The initial per-attempt limits in `SmtResource.sml` are 200,000 term nodes
+and 10 seconds for bit blasting, 2,000,000 term nodes and 90 seconds for
+bit-vector replay, and 8,192 DAG nodes and 30 seconds for skeleton replay.
+Deferred hypothesis entailment starts with 10 seconds. Metis rungs and the
+general prover's case-split search start with 1 second each.
+
+CPU budgets use the replaying thread's time from `/proc/thread-self/stat`
+where available, or the lesser of wall-clock and process CPU time. A
+wall-clock backstop requests an interrupt after 20 times the CPU budget.
 Sequence rewrite checkpoints also check whether their step budget has
 expired. A successful checked tactic returns a theorem for the original
 goal. Unsupported steps, solver `sat` and `unknown` results, and solver
@@ -851,7 +862,11 @@ proof format is CPC at `dsl-rewrite` granularity.
 - `CPC_ProofParser.sml` treats CPC proof text as untrusted input; unknown
   constructs or rules fail with the cvc5 version in the diagnostic.
 - `CPC_ProofReplay.sml` reconstructs supported steps through HOL kernel
-  inferences and checked tactic certificates.
+  inferences and checked tactic certificates. If a rewrite handler declines
+  or proves a different conclusion, the shared step prover tries the stated
+  conclusion from the cited premises. A rewrite without its own handler
+  uses the shared prover directly. When cvc5 omits the conclusion, replay
+  builds it from the published rewrite schema and the proof arguments.
 
 `CVC_ORACLE_TAC` and `CVC.CVC_SMT_Oracle` are outside this checked boundary.
 For `CVC_TAC`, `UNSAT NONE` is not accepted: CPC replay must produce

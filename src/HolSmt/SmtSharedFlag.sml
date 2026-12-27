@@ -9,7 +9,7 @@ struct
 
   type setting = {enter : unit -> unit, leave : unit -> unit}
 
-  fun new name (flag, value) : setting =
+  fun new_with_saved_value name (flag, value) =
     let
       (* the threads inside, once per entry, and the flag's value before
          the first of them entered *)
@@ -39,9 +39,10 @@ struct
                     ([], SOME old) => (flag := old; ([], NONE))
                   | (rest, saved) => (rest, saved))
         end
-    in
-      {enter = enter, leave = leave}
-    end
+      fun saved_value () = #2 (Synchronized.value state)
+    in ({enter = enter, leave = leave}, saved_value) end
+
+  fun new name setting = #1 (new_with_saved_value name setting)
 
   fun with_setting ({enter, leave} : setting) f x =
     Thread_Attributes.uninterruptible (fn restore_attributes => fn () =>
@@ -94,7 +95,17 @@ struct
           end) ()
     end
 
-  val quiet_messages = new "emit_MESG" (Feedback.emit_MESG, false)
+  val (quiet_messages, saved_message_flag) =
+    new_with_saved_value "emit_MESG" (Feedback.emit_MESG, false)
+
+  (* Replay traces use HOL's message formatter and stream while the solver
+     suppresses other messages. Honour the caller's original setting. *)
+  fun replay_message message =
+    case saved_message_flag () of
+      NONE => Feedback.HOL_MESG message
+    | SOME true => !Feedback.MESG_outstream (!Feedback.MESG_to_string message)
+    | SOME false => ()
+
   val quiet_warnings = new "emit_WARNING" (Feedback.emit_WARNING, false)
 
 end

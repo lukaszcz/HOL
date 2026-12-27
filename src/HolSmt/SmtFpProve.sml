@@ -129,16 +129,17 @@ struct
   fun dag_find case_id predicate t =
     let
       exception Found of Term.term
+      val maximum = SmtResource.scaled SmtResource.max_bitblast_term_nodes
       fun inspect node =
         if predicate node then raise Found node else ()
     in
       (let
          val summary = SmtResource.bounded_structure_with_inspector
-           inspect SmtResource.max_bitblast_term_nodes t
+           inspect maximum t
        in
           if #complete summary then NONE
           else SmtResource.raise_limit case_id ("DAG exceeds " ^
-            Int.toString SmtResource.max_bitblast_term_nodes ^ " nodes")
+            Int.toString maximum ^ " nodes")
        end)
       handle Found node => SOME node
     end
@@ -925,7 +926,7 @@ struct
        Refuse standard Float32 and larger formats before expanding it. *)
     val () = if width < SmtResource.max_fp_arithmetic_circuit_width then ()
       else
-      SmtResource.raise_limit case_id "packed width is 32 or more"
+      SmtResource.refuse_limit case_id "packed width is 32 or more"
     val normalized =
       if SmtResource.dag_nodes_up_to 257 t > 256 then
         symbolic_arithmetic_dag_conv rewrites t

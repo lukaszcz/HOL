@@ -1182,6 +1182,10 @@ struct
      set.  In particular, do not include METIS here: each rewrite rung must
      reconstruct the recorded equality by a targeted conversion. *)
   val rewrite_normalizations = [
+    smtstringTheory.smtstr_len_rev,
+    smtstringTheory.smtstr_rev_rev,
+    smtstringTheory.smtstr_rev_concat,
+    listTheory.REVERSE_APPEND,
     smtstringTheory.smtstr_concat_def,
     smtstringTheory.smtstr_substr_def,
     smtstringTheory.smtstr_concat_assoc,
@@ -1498,7 +1502,7 @@ struct
     let val rung = string_contextual_rung context target in
       case rung SmtResource.Budgeted of
         SOME theorem => theorem
-      | NONE => SmtResource.budget_ladder rung []
+      | NONE => SmtResource.resume_rung rung
     end
 
   fun rewrite_simp_prove t =
@@ -1945,7 +1949,8 @@ struct
       "String" "char-family-admission"
       (fn target =>
         let
-          val maximum = SmtResource.max_skeleton_replay_dag_nodes
+          val maximum = SmtResource.scaled
+            SmtResource.max_skeleton_replay_dag_nodes
           (* This admission walk is deliberately pointer-based.  Character
              expansion fixtures contain deeply shared Boolean structure; a
              structural [HOLset] lookup repeatedly compares that entire
@@ -1959,9 +1964,9 @@ struct
                   loop observed pending
                 else
                   let
-                    val observed = Int.min (maximum + 1, observed + 1)
-                    val () = SmtResource.check_limit "char-family-admission"
-                      maximum observed
+                    val observed = observed + 1
+                    val () = SmtResource.check_effective_limit
+                      "char-family-admission" maximum observed
                   in
                     if char_word_expansion_applies term then true
                     else

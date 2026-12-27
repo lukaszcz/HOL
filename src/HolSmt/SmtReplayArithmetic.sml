@@ -12,15 +12,21 @@ struct
   val admission_scopes = ThreadCell.new (fn () => 0)
   fun with_admission_errors f =
     let
-      val outer = !(admission_scopes ()) = 0
-      val _ = admission_scopes () := !(admission_scopes ()) + 1
+      val depth = admission_scopes ()
+      val previous = !depth
+      val _ = depth := previous + 1
       val result = Exn.capture f ()
-      val _ = admission_scopes () := !(admission_scopes ()) - 1
+      val _ = depth := previous
     in case result of
         Exn.Exn (TerminalAdmission primary) =>
-          if outer then raise primary else raise TerminalAdmission primary
+          if previous = 0 then raise primary
+          else raise TerminalAdmission primary
       | _ => Exn.release result
     end
+
+  fun replay_step name f x =
+    SmtResource.replay_step name
+      (fn y => with_admission_errors (fn () => f y)) x
 
   (* A callback may reenter an admitted worker. Its failure is already
      terminal in the enclosing consumer: never add a second envelope. *)
