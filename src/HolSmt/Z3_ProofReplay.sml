@@ -1792,11 +1792,22 @@ local
         end
       val conditional = Rewrite.GEN_REWRITE_CONV Lib.I Rewrite.empty_rewrites
         [boolTheory.COND_CLAUSES]
+      (* Consume the applied lambda prefix with the kernel's lazy beta
+         rule to keep shared arguments intact. Admit any remaining
+         abstraction when the shared walk visits its body. *)
+      fun beta_prefix theorem [] = theorem
+        | beta_prefix theorem (argument :: rest) =
+            if Term.is_abs (boolSyntax.rhs (Thm.concl theorem)) then
+              beta_prefix (Thm.Beta (Thm.AP_THM theorem argument)) rest
+            else lift theorem (argument :: rest)
       fun application tm =
         case boolSyntax.strip_comb tm of
           (head, first :: rest) =>
             if Term.is_abs head then
-              lift (Thm.BETA_CONV (Term.mk_comb (head, first))) rest
+              let val redex = Term.mk_comb (head, first) in
+                if List.null rest then Thm.BETA_CONV redex
+                else beta_prefix (Thm.Beta (Thm.REFL redex)) rest
+              end
             else if Term.same_const head boolSyntax.conditional andalso
                     (Teq first orelse Feq first) andalso List.length rest >= 2
             then prefix head (first :: rest) 3 conditional
@@ -1832,15 +1843,18 @@ local
           case descend next of NONE => step
                              | SOME theorem => Thm.TRANS step theorem
         end
-      fun reduce tm =
-        let
-          val step = at_root tm
-          val next = boolSyntax.rhs (Thm.concl step)
-        in
-          if Term.aconv tm next then NONE else SOME (revisit (!descend) step)
-        end
+      fun root_rewrite tm =
+        SOME (at_root tm)
         handle Feedback.HOL_ERR _ => NONE
              | Conv.UNCHANGED => NONE
+      (* A resource failure during the recursive revisit must escape to
+         the retry boundary before the shared walk can memoize this node. *)
+      fun reduce tm =
+        case root_rewrite tm of
+          NONE => NONE
+        | SOME step =>
+            if Term.aconv tm (boolSyntax.rhs (Thm.concl step)) then NONE
+            else SOME (revisit (!descend) step)
       fun whole visit tm =
         let
           val before_children =
@@ -1856,8 +1870,7 @@ local
           | NONE =>
               if Term.is_abs tm then
                 let
-                  val _ = SmtResource.term_children tm
-                  val (var, body) = Term.dest_abs tm
+                  val (var, body) = SmtResource.term_binder_under false tm
                   val children = Option.map (Thm.ABS var) (visit body)
                   val next = case children of NONE => tm
                     | SOME theorem => boolSyntax.rhs (Thm.concl theorem)
@@ -6664,38 +6677,56 @@ local
       raise ERR "definition_normalization_prove"
         "checked definitions do not occur in target"
 
+  fun reflexive_definition_residue target =
+    let val (left, right) = boolSyntax.dest_eq target in
+      if Term.aconv left right then Thm.ALPHA left right
+      else raise ERR "definition_normalization_prove"
+        "normalized equality is not reflexive"
+    end
+
+  fun orient_definition_residue attempt =
+    case Susp.force attempt of
+      SOME theorem => theorem
+    | NONE => raise ERR "definition_normalization_prove"
+        "the oriented equality is not reflexive"
+
   fun definition_normalization_prove_with remember
       var_set definitions target =
     let
       val (normalization, normalized) =
         checked_definition_normalization var_set definitions target
-      val () = remember (normalization, normalized)
-      fun reflexive target =
-        let val (left, right) = boolSyntax.dest_eq target in
-          if Term.aconv left right then Thm.ALPHA left right
-          else raise ERR "definition_normalization_prove"
-            "normalized equality is not reflexive"
-        end
-      fun orientation () =
-        let val theorem = SmtReplayCanon.z3_rewrite_canon_conv normalized in
-          Thm.EQ_MP (Thm.SYM theorem)
-            (reflexive (boolSyntax.rhs (Thm.concl theorem)))
-        end
-        handle Conv.UNCHANGED => raise ERR "definition_normalization_prove"
-          "the normalized equality has no orientation change"
-      val decision = reflexive normalized
-        handle Feedback.HOL_ERR _ => orientation ()
+      val orientation = Susp.delay (fn () =>
+        Lib.total (fn () =>
+          let val theorem = SmtReplayCanon.z3_rewrite_canon_conv normalized in
+            Thm.EQ_MP (Thm.SYM theorem) (reflexive_definition_residue
+              (boolSyntax.rhs (Thm.concl theorem)))
+          end handle Conv.UNCHANGED =>
+            raise ERR "definition_normalization_prove" "unchanged orientation")
+          ())
+      val () = remember (normalization, normalized, orientation)
+      val decision = reflexive_definition_residue normalized
         handle Feedback.HOL_ERR _ =>
           let
             val variables = HOLset.listItems
               (replay_free_variables normalized)
+            fun arithmetic () =
+              profile "definition-normalization(owner:arithmetic)"
+                SmtArithProve.prove normalized
+            fun quantifier tm =
+              boolSyntax.is_forall tm orelse boolSyntax.is_exists tm
           in
-            if not (List.null variables) andalso
-               List.all (SmtReplayCanon.is_arith_type o Term.type_of) variables
-            then profile "definition-normalization(owner:arithmetic)"
-              SmtArithProve.prove normalized
-            else raise ERR "definition_normalization_prove"
-              "normalized target has no selected owning prover"
+            if List.null variables orelse
+               not (List.all (SmtReplayCanon.is_arith_type o Term.type_of)
+                      variables) then
+              raise ERR "definition_normalization_prove"
+                "normalized target has no selected arithmetic owner"
+            else if Lib.total (SmtResource.exists_dag quantifier) normalized =
+                      SOME true then
+              (* A quantified arithmetic guard may need only orientation;
+                 the unquantified arithmetic owner still handles residue. *)
+              orient_definition_residue orientation
+                handle Feedback.HOL_ERR _ => arithmetic ()
+            else arithmetic ()
           end
     in
       Thm.EQ_MP (Thm.SYM normalization) decision
@@ -7262,7 +7293,7 @@ local
     val attempts = ref ([] : string list)
     val deferred_unification = ref (NONE : (thm * term list) option)
     val checked_normalization =
-      ref (NONE : (thm * term) option)
+      ref (NONE : (thm * term * thm option Susp.susp) option)
     val deferred_array = ref false
     val pre_bblast_skeleton_attempted = ref false
     val pre_bblast_state = ref (NONE : state option)
@@ -7981,7 +8012,7 @@ local
         fun normalized_unification unify input =
           case !checked_normalization of
             NONE => boolean_normalized_unification unify input
-          | SOME (normalization, normalized) =>
+          | SOME (normalization, normalized, _) =>
               let
                 val (left, right) = boolSyntax.dest_eq normalized
                 val theorem = boolean_normalized_unification unify
@@ -8340,12 +8371,17 @@ local
        fun normalized_step () =
          case !checked_normalization of
            NONE => unsupported ()
-         | SOME (conversion, normalized) =>
+         | SOME (conversion, normalized, orientation) =>
              let
-               val (state, proved) = z3_rewrite (state, normalized)
+               (* Try the established owners of the normalized residue
+                  before speculative orientation can traverse it again. *)
+               val (state, proved) =
+                 (z3_rewrite (state, normalized)
+                  handle Feedback.HOL_ERR _ =>
+                    (state, profile "rewrite(step:defined-names)"
+                      (SmtStepProve.prove []) normalized))
                  handle Feedback.HOL_ERR _ =>
-                   (state, profile "rewrite(step:defined-names)"
-                     (SmtStepProve.prove []) normalized)
+                   (state, orient_definition_residue orientation)
                val theorem = Thm.EQ_MP (Thm.SYM conversion) proved
              in (state_cache_thm state theorem, theorem) end
              handle Feedback.HOL_ERR _ => unsupported ()

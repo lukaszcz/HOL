@@ -4605,6 +4605,8 @@ val _ = block (fn () =>
     val _ = testutils.tprint "Replaying regrouped implication premises"
     val input = ``!x:bool. P x ==> Q x ==> R x``
     val echo = ``!x:bool. P x /\ Q x ==> R x``
+    (* A rule with a disjunctive guard entails the conjunctive case. *)
+    val disjunctive = ``!x:bool. P x \/ Q x ==> R x``
     fun replay assumption echo =
       replay_z3_step "4.13.0" ([assumption], echo) (ASSERTED echo)
     fun check (input, echo) =
@@ -4621,7 +4623,7 @@ val _ = block (fn () =>
         then () else die "wrong regrouped implication sequent"
       end
     val _ = List.app check
-      [(input, echo),
+      [(input, echo), (disjunctive, echo),
        (``!x:bool. P x ==> Q x ==> R x ==> conclusion x``,
         ``!x:bool. P x /\ (Q x /\ R x) ==> conclusion x``),
        (``!x:bool. T ==> Q x ==> R x``,
@@ -4629,7 +4631,7 @@ val _ = block (fn () =>
        (``!x:bool. P x ==> T ==> Q x ==> R x``,
         ``!x:bool. P x /\ (T /\ Q x) ==> R x``)]
   in
-    (ignore (replay ``!x:bool. P x \/ Q x ==> R x`` echo);
+    (ignore (replay echo disjunctive);
      die "accepted wrong premise")
     handle Feedback.HOL_ERR e =>
       if String.isSubstring "HOLSMT_TRANSLATION_ASSERTED_MEMBERSHIP"
