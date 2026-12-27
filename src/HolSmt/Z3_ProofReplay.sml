@@ -2026,6 +2026,7 @@ local
   in
     (state, SmtSkeletonProve.exact_conclusion t instance)
   end
+  handle Feedback.HOL_ERR _ => (state, SmtStepProve.prove [] t)
 
   (* Instances of Tseitin-style propositional tautologies:
      (or (not (and p q)) p)
@@ -10254,7 +10255,7 @@ local
         (List.length (#bit_decompositions state)),
       "translation_definitions=" ^ Int.toString
         (List.length (#translation_definitions state)),
-      "z3_version=" ^ #z3_version state
+      "z3_dialect=" ^ #z3_version state
     ]
 
   fun proofterm_replay_handler (AND_ELIM _) = "and_elim"

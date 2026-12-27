@@ -95,6 +95,7 @@ local
     type callback = string -> Term.term list -> Term.term list -> Term.term
     val equality : callback = SmtLib_Theories.chainable
       (SmtLib_Theories.same_type_binary SmtRegLanProve.proof_equality)
+    fun xor (left, right) = boolSyntax.mk_neg (boolSyntax.mk_eq (left, right))
     val entries : (string * callback) list =
       [("iff", SmtLib_Theories.K_zero_two boolSyntax.mk_eq),
        ("implies", SmtLib_Theories.K_zero_two boolSyntax.mk_imp),
@@ -107,7 +108,12 @@ local
        ("mkbv", SmtLib_Theories.K_zero_list (fn values =>
          bitstringSyntax.mk_v2w
            (listSyntax.mk_list (List.rev values, Type.bool),
-            fcpSyntax.mk_int_numeric_type (List.length values))))]
+            fcpSyntax.mk_int_numeric_type (List.length values)))),
+       ("carry", SmtLib_Theories.K_zero_three (fn (a, b, c) =>
+         boolSyntax.list_mk_disj [boolSyntax.mk_conj (a, b),
+           boolSyntax.mk_conj (a, c), boolSyntax.mk_conj (b, c)])),
+       ("xor3", SmtLib_Theories.K_zero_three (fn (a, b, c) =>
+         xor (xor (a, b), c)))]
   end
 
   (* Type/index-only Z3 FP constructors. *)
@@ -350,6 +356,11 @@ local
         (theory :: Option.getOpt (subkind, "") :: indices),
        stringSyntax.string_ty)
 
+  fun proof_rule_term name args =
+    let
+      val rule_ty = boolSyntax.list_mk_fun (List.map Term.type_of args, pt_ty)
+    in Term.list_mk_comb (Term.mk_var (name, rule_ty), args) end
+
   fun th_lemma_prems name metadata prems =
   let
     val (pts, concl) = Lib.front_last prems
@@ -359,6 +370,9 @@ local
     Term.list_mk_comb (t, [th_lemma_metadata_term metadata,
       listSyntax.mk_list (pts, pt_ty), concl])
   end
+  handle error as Feedback.HOL_ERR _ =>
+    if Option.isSome (lookup_rule name) then raise error
+    else proof_rule_term name prems
 
   fun list_args_zero_prems name =
     SmtLib_Theories.K_list_one (fn indices => fn term =>
@@ -1472,10 +1486,7 @@ local
     in
       if not (String.isPrefix "@x" name) andalso
          (proof_position orelse List.exists proof_argument args) then
-        let
-          val rule_ty = boolSyntax.list_mk_fun
-            (List.map Term.type_of args, pt_ty)
-        in SOME (Term.list_mk_comb (Term.mk_var (name, rule_ty), args)) end
+        SOME (proof_rule_term name args)
       else NONE
     end
 

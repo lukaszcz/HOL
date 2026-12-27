@@ -17,18 +17,8 @@ struct
      there is a 'THEOREM' constructor that encapsulates the theorem that
      is obtained from replaying the inference step in HOL. *)
 
-  (* At the time of writing (2010-09-08), the Z3 documentation
-     unfortunately is outdated with respect to the inference rules
-     that the most recent Z3 version (2.11) uses.  I have applied Z3
-     to a large number of SMT-LIB benchmarks.  'proofterm' provides a
-     constructor for each inference rule that appears (at least once)
-     in the generated proofs.  Rules that only appear in compressed Z3
-     proofs are NOT supported.
-
-     To add another inference rule, extend 'proof_rule_registry' below.
-     If the rule has a new replay behavior, add a replay handler and
-     bind its handler identity in the parser/replay compatibility
-     wrappers. *)
+  (* The registry selects dedicated replay handlers. An unregistered rule
+     supplies its premises and stated conclusion to the shared step prover. *)
 
   type th_lemma_metadata = {
     theory : string,
