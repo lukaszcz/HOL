@@ -1814,8 +1814,12 @@ local
          assertion_sequence_rewrites @ assertion_number_rewrites @
          numeric_rewrites @ count_rewrites @
          [boolTheory.REFL_CLAUSE, boolTheory.COND_CLAUSES])
+      fun bag_insert tm =
+        if count_arrays andalso intSyntax.is_injected tm then
+          assertion_bag_insert tm
+        else raise ERR "assertion_bag_insert" "not a bag count injection"
       val at_root = Conv.FIRST_CONV
-        [application, split_cons, ALL_DISTINCT_CONV,
+        [bag_insert, application, split_cons, ALL_DISTINCT_CONV,
          assertion_word_literal_conv, assertion_char_literal_conv,
          rewrite_root]
       val descend = ref (Lib.K NONE : Term.term -> Thm.thm option)
@@ -1916,11 +1920,7 @@ local
                       then sources
                       else index (Thm.EQ_MP (convert source)
                         (Thm.ASSUME source), sources)
-                    val original = case mode of
-                        Store => #2 (projections Surface)
-                      | CountArraysWithStore => #2 (projections CountArrays)
-                      | _ => Termtab.empty
-                    val sources = List.foldl add original
+                    val sources = List.foldl add Termtab.empty
                       (Susp.force assertions)
                   in cache := (mode, (convert, sources)) :: !cache;
                      (convert, sources)
@@ -1928,20 +1928,40 @@ local
           in (convert, sources) end
         fun regroup mode =
           let
-            val (convert, sources) = projections mode
-            val conversion = convert t
-            val derived = SmtReplayCanon.new_pointer_table ()
-            fun derive target = SmtPointerTable.memo derived target (fn () =>
-              case Termtab.lookup sources target of
+            val ordinary = case mode of
+                Store => Surface
+              | CountArraysWithStore => CountArrays
+              | _ => mode
+            val (normalize, unrestricted) = projections ordinary
+            val conversion = normalize t
+            val (expand, guarded) = projections mode
+            val computed = SmtReplayCanon.new_pointer_table ()
+            val expanded = SmtReplayCanon.new_pointer_table ()
+            fun decline () = raise ERR "z3_asserted" "no assertion projection"
+            fun conjuncts derive target =
+              case Lib.total boolSyntax.dest_conj target of
+                SOME (left, right) => Thm.CONJ (derive left) (derive right)
+              | NONE => decline ()
+            fun derive_store target = SmtPointerTable.memo expanded target
+              (fn () => case Termtab.lookup guarded target of
+                  SOME theorem => theorem
+                | NONE => conjuncts derive_store target)
+            (* Once a target fragment changes by a store law, all its
+               projections must come from inputs that contain UPDATE.
+               The ordinary table can still supply unchanged conjuncts. *)
+            fun derive target = SmtPointerTable.memo computed target (fn () =>
+              case Termtab.lookup unrestricted target of
                 SOME theorem => theorem
               | NONE =>
                   if Teq target then boolTheory.TRUTH
-                  else
-                    case Lib.total boolSyntax.dest_conj target of
-                      SOME (left, right) =>
-                        Thm.CONJ (derive left) (derive right)
-                    | NONE =>
-                        raise ERR "z3_asserted" "no assertion projection")
+                  else conjuncts derive target
+                    handle Feedback.HOL_ERR _ =>
+                      if expands_stores mode then
+                        let val theorem = expand target in
+                          Thm.EQ_MP (Thm.SYM theorem)
+                            (derive_store (boolSyntax.rhs (Thm.concl theorem)))
+                        end
+                      else decline ())
           in
             Thm.EQ_MP (Thm.SYM conversion)
               (derive (boolSyntax.rhs (Thm.concl conversion)))
@@ -5021,55 +5041,78 @@ local
     val premises_free = Susp.delay (fn () =>
       SmtReplayImport.FVL_dag (List.concat (List.map Thm.hyp thms))
         Term.empty_tmset)
-    (* Recover operands either from the application as printed, or by
-       matching just the bound variables of a beta-reduced premise side. *)
-    fun arguments_of endpoint target =
+    fun application_arguments endpoint target =
       let
         fun prefix current args =
-          if Term.aconv endpoint current then SOME args
+          if Term.aconv endpoint current then
+            if List.null args then NONE else SOME args
           else if Term.is_comb current then
             prefix (Term.rator current) (Term.rand current :: args)
           else NONE
-        fun opened () =
-          if not (Term.is_abs endpoint) then NONE
+      in prefix target [] end
+    (* Align the two beta-reduced premise sides on the same fresh
+       variables, so either side can supply an operand. Only those
+       variables can be instantiated. An unused operand may stay fresh. *)
+    fun matched_arguments (left, right) (l, r) =
+      let
+        fun arity term = #1 (boolSyntax.strip_abs term)
+        fun apply argument operator =
+          let val application = Term.mk_comb (operator, argument) in
+            if Term.is_abs operator then Term.beta_conv application
+            else application
+          end
+        fun match binders =
+          if List.null binders then NONE
           else
             let
-              val (binders, body) = boolSyntax.strip_abs endpoint
-              val bound = HOLset.addList (Term.empty_tmset, binders)
-              val outer = HOLset.difference (replay_free_variables body, bound)
-              val (inst, _) = Term.match_terml (Term.type_vars_in_term body)
-                outer body target
-              fun argument variable =
-                case List.find
-                  (fn {redex, ...} => Term.aconv variable redex) inst of
-                  SOME {residue, ...} => residue
-                | NONE =>
-                    raise ERR "monotonicity_prove" "unmatched lambda binder"
-            in SOME (List.map argument binders) end
+              val arguments = List.map (Term.genvar o Term.type_of) binders
+              val pattern = boolSyntax.mk_eq
+                (List.foldl (fn (x, f) => apply x f) left arguments,
+                 List.foldl (fn (x, f) => apply x f) right arguments)
+              val bound = HOLset.addList (Term.empty_tmset, arguments)
+              val outer = HOLset.difference
+                (replay_free_variables pattern, bound)
+              val (inst, _) = Term.match_terml (Term.type_vars_in_term pattern)
+                outer pattern (boolSyntax.mk_eq (l, r))
+            in SOME (List.map (Term.subst inst) arguments) end
             handle Feedback.HOL_ERR _ => NONE
+        val left_binders = arity left
       in
-        case prefix target [] of NONE => opened () | found => found
+        case match left_binders of
+          SOME arguments => SOME arguments
+        | NONE =>
+            let val right_binders = arity right in
+              if List.length left_binders = List.length right_binders then NONE
+              else match right_binders
+            end
       end
     fun from_pointwise (l, r) =
       let
-        fun apply target other endpoint theorem =
-          case arguments_of endpoint target of
-            SOME (arguments as _ :: _) =>
-              let
-                fun specialize (argument, proof) =
-                  Conv.CONV_RULE
-                    (Conv.BINOP_CONV (Conv.TRY_CONV Thm.BETA_CONV))
-                    (Thm.AP_THM proof argument)
-                val result = List.foldl specialize theorem arguments
-                val (left, right) = boolSyntax.dest_eq (Thm.concl result)
-              in between (target, other) (left, right) result end
-          | _ => raise ERR "monotonicity_prove" "no pointwise premise instance"
+        fun apply theorem arguments =
+          let
+            fun specialize (argument, proof) =
+              Conv.CONV_RULE
+                (Conv.BINOP_CONV (Conv.TRY_CONV Thm.BETA_CONV))
+                (Thm.AP_THM proof argument)
+            val result = List.foldl specialize theorem arguments
+          in between (l, r) (boolSyntax.dest_eq (Thm.concl result)) result end
+        fun try_orientation (left, right) theorem =
+          let
+            fun proof (SOME arguments) = apply theorem arguments
+              | proof NONE =
+                  raise ERR "monotonicity_prove"
+                    "no pointwise premise instance"
+          in
+            proof (application_arguments left l)
+              handle Feedback.HOL_ERR _ =>
+                proof (application_arguments right r)
+              handle Feedback.HOL_ERR _ =>
+                proof (matched_arguments (left, right) (l, r))
+          end
         fun try ((left, right), theorem) =
-          apply l r left theorem
-          handle Feedback.HOL_ERR _ => apply l r right (Thm.SYM theorem)
+          try_orientation (left, right) theorem
           handle Feedback.HOL_ERR _ =>
-            Thm.SYM (apply r l right (Thm.SYM theorem))
-          handle Feedback.HOL_ERR _ => Thm.SYM (apply r l left theorem)
+            try_orientation (right, left) (Thm.SYM theorem)
       in Lib.tryfind try l_r_thms end
     fun abs_equal (l, r) =
       abs_congruence_avoiding (fn variable =>

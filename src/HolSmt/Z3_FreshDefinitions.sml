@@ -300,68 +300,81 @@ struct
                     relation :: introductions) end
       val (forms, introductions) =
         List.foldl read (Termtab.empty, []) targets
-      fun add (Directed equation, (fixed, edges, roots, endpoints)) =
-            let val name = boolSyntax.lhs equation in
-              case Termtab.lookup fixed name of
-                SOME _ => (fixed, edges, roots, endpoints)
-              | NONE => (Termtab.update (name, equation) fixed,
-                         edges, name :: roots, endpoints)
-            end
-        | add (Reversible (equation, reverse),
-               (fixed, edges, roots, endpoints)) =
+      fun names (Directed equation, (directed, aliases, endpoints)) =
+            (HOLset.add (directed, boolSyntax.lhs equation),
+             aliases, endpoints)
+        | names (Reversible (equation, reverse),
+                 (directed, aliases, endpoints)) =
             let
-              val name = boolSyntax.lhs equation
-              val neighbor = boolSyntax.lhs reverse
-              val edges = Termtab.cons_list (name, reverse)
-                (Termtab.cons_list (neighbor, equation) edges)
-            in (fixed, edges, roots, neighbor :: name :: endpoints) end
-      val (fixed, edges, roots, endpoints) =
-        List.foldl add (Termtab.empty, Termtab.empty, [], [])
-          (List.rev introductions)
-      (* Grow one forest from all concrete assignments, then root each
-         unanchored component in its first printed endpoint. *)
-      fun grow (name, (seen, assignments, children)) =
+              val left = boolSyntax.lhs equation
+              val right = boolSyntax.lhs reverse
+            in (directed, Termtab.cons_list (left, right)
+                  (Termtab.cons_list (right, left) aliases),
+                right :: left :: endpoints) end
+      val in_order = List.rev introductions
+      val (directed, aliases, endpoints) =
+        List.foldl names (Term.empty_tmset, Termtab.empty, []) in_order
+      val defined = HOLset.addList (directed, endpoints)
+
+      (* Each candidate waits only for the introduced names in its RHS.
+         Reaching one name can make any of its dependent candidates ready. *)
+      fun register (equation, (waiting, ready)) =
         let
-          fun attach (equation, (seen, assignments, children)) =
-            let val neighbor = boolSyntax.lhs equation in
-              if HOLset.member (seen, neighbor) then
-                (seen, assignments, children)
-              else (HOLset.add (seen, neighbor),
-                Termtab.update (neighbor, equation) assignments,
-                neighbor :: children)
+          val deps = HOLset.intersection (defined,
+            SmtReplayImport.free_variables_dag (boolSyntax.rhs equation))
+        in
+          if HOLset.isEmpty deps then (waiting, equation :: ready)
+          else
+            let val candidate = (equation, ref (HOLset.numItems deps)) in
+              (HOLset.foldl (fn (dep, table) =>
+                Termtab.cons_list (dep, candidate) table) waiting deps, ready)
             end
-        in List.foldl attach (seen, assignments, children)
-             (Termtab.lookup_list edges name) end
-      fun breadth [] (seen, assignments) = (seen, assignments)
-        | breadth roots (seen, assignments) =
-            let val (seen, assignments, children) =
-              List.foldl grow (seen, assignments, []) roots
-            in breadth (List.rev children) (seen, assignments) end
-      val anchored = breadth (List.rev roots)
-        (HOLset.addList (Term.empty_tmset, roots), fixed)
-      val (_, names) = List.foldl (fn (name, (seen, assignments)) =>
-        if HOLset.member (seen, name) then (seen, assignments)
-        else breadth [name] (HOLset.add (seen, name), assignments))
-        anchored (List.rev endpoints)
-      fun visit name (visiting, (visited, order)) =
-        if HOLset.member (visited, name) then (visited, order)
-        else case Termtab.lookup names name of
-          NONE => (visited, order)
-        | SOME equation =>
-            let
-              val _ = if HOLset.member (visiting, name) then
-                raise Feedback.mk_HOL_ERR "Z3_FreshDefinitions"
-                  "intro_definitions" "cyclic introduced names" else ()
-              val dependencies = SmtReplayImport.free_variables_dag
-                (boolSyntax.rhs equation)
-              val visiting = HOLset.add (visiting, name)
-              val (visited, order) = HOLset.foldl
-                (fn (dependency, state) => visit dependency (visiting, state))
-                (visited, order) dependencies
-            in (HOLset.add (visited, name), equation :: order) end
-      val (_, reversed) = Termtab.fold (fn (name, _) => fn state =>
-        visit name (Term.empty_tmset, state)) names (Term.empty_tmset, [])
-    in (forms, List.rev reversed) end
+        end
+      fun add (Directed equation, pending) = register (equation, pending)
+        | add (Reversible (equation, reverse), pending) =
+            register (reverse, register (equation, pending))
+      val (waiting, ready) = List.foldl add (Termtab.empty, []) in_order
+      val reached = ref Term.empty_tmset
+      val selected = ref []
+      fun reach name ready =
+        let
+          fun notify ((equation, remaining), ready) =
+            (remaining := !remaining - 1;
+             if !remaining = 0 then equation :: ready else ready)
+        in
+          reached := HOLset.add (!reached, name);
+          List.foldl notify ready (Termtab.lookup_list waiting name)
+        end
+      fun drain [] = ()
+        | drain (equation :: ready) =
+            let val name = boolSyntax.lhs equation in
+              if HOLset.member (!reached, name) then drain ready
+              else (selected := equation :: !selected;
+                    drain (reach name ready))
+            end
+      val () = drain (List.rev ready)
+
+      (* A component with only reversible links can keep one free endpoint.
+         Scan each remaining component once, in printed order. *)
+      val inspected = ref Term.empty_tmset
+      fun component [] pure = pure
+        | component (name :: rest) pure =
+            if HOLset.member (!inspected, name) then component rest pure
+            else
+              (inspected := HOLset.add (!inspected, name);
+               component (List.revAppend (Termtab.lookup_list aliases name,
+                                          rest))
+                 (pure andalso not (HOLset.member (directed, name))))
+      fun seed name =
+        if HOLset.member (!reached, name) then ()
+        else if HOLset.member (!inspected, name) then ()
+        else if component [name] true then drain (reach name [])
+        else ()
+      val () = List.app seed (List.rev endpoints)
+      val () = if HOLset.isSubset (directed, !reached) then ()
+        else raise Feedback.mk_HOL_ERR "Z3_FreshDefinitions"
+          "intro_definitions" "cyclic introduced names"
+    in (forms, List.rev (!selected)) end
 
   fun consistent_literals vars targets =
     let
