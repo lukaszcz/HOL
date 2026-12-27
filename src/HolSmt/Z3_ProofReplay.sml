@@ -7110,7 +7110,8 @@ local
         raise ERR "linear_arithmetic_rewrite_prove"
           "conditional rewrite is outside polynomial normal form"
     in
-      SmtReplayCanon.arith_poly_norm_prove target
+      SmtReplayCanon.arith_poly_norm_prove
+        SmtArithProve.prove_with_cases target
     end
 
   fun unsupported_rewrite version attempts target =

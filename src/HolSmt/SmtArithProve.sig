@@ -16,6 +16,14 @@ sig
      such an atom. *)
   val prove : Term.term -> Thm.thm
 
+  val prove_with_cases : Term.term -> Thm.thm
+
+  (* Checked linear proof for goals with nested quantifiers. *)
+  val prove_quantified_linear : Term.term -> Thm.thm
+
+  (* Checked linear normalization of integer casts into real arithmetic. *)
+  val prove_cast_linear : Term.term -> Thm.thm
+
   (* Split the guards of numeric conditionals and prove their branches. *)
   val conditional_prove : Term.term -> Thm.thm
 

@@ -21,22 +21,27 @@ struct
   val smt_rdiv_tm = Term.prim_mk_const
     {Thy = "HolSmt", Name = "smt_rdiv"}
 
-  fun smt_rdiv_nonzero_conv tm =
-    let
-      val (head, arguments) = boolSyntax.strip_comb tm
-      val _ = Term.same_const head smt_rdiv_tm orelse raise Conv.UNCHANGED
-      val (numerator, denominator) =
-        case arguments of
-          [numerator, denominator] => (numerator, denominator)
-        | _ => raise Conv.UNCHANGED
-      val nonzero = simpLib.SIMP_PROVE (bossLib.srw_ss ()) []
-        (boolSyntax.mk_neg
-          (boolSyntax.mk_eq (denominator, realSyntax.zero_tm)))
-    in
-      Thm.MP (Drule.SPECL [numerator, denominator]
-        HolSmtTheory.smt_rdiv_eq_div) nonzero
-    end
-    handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+  fun prove_rdiv_nonzero prove tm =
+    if Term.is_comb tm andalso Term.is_comb (Term.rator tm) andalso
+       Term.same_const (Term.rator (Term.rator tm)) smt_rdiv_tm then
+      let
+        val numerator = Term.rand (Term.rator tm)
+        val denominator = Term.rand tm
+        val nonzero = prove
+          (boolSyntax.mk_eq (denominator, realSyntax.zero_tm))
+      in Thm.MP (Drule.SPECL [numerator, denominator]
+           HolSmtTheory.smt_rdiv_eq_div) nonzero
+      end
+      handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+    else raise Conv.UNCHANGED
+
+  val smt_rdiv_nonzero_conv = prove_rdiv_nonzero
+    (fn equality => simpLib.SIMP_PROVE (bossLib.srw_ss ()) []
+      (boolSyntax.mk_neg equality))
+
+  (* A rational comparison leaves the unspecified zero branch untouched. *)
+  val smt_rdiv_literal_conv = prove_rdiv_nonzero
+    (Drule.EQF_ELIM o RealField.REAL_RAT_EQ_CONV)
 
   val cpc_alias_rewrites = [
     Thm.CONJUNCT1 boolTheory.NOT_CLAUSES,
@@ -125,6 +130,12 @@ struct
 
   fun rewrite_shared rules tm =
     new_shared_rewriter (Lib.K Lib.I) rules tm
+
+  fun normalize_literal_rdiv tm =
+    if Library.exists_shared_subterm (Term.same_const smt_rdiv_tm) tm then
+      rewrite_shared {whole = Lib.K NONE, node = fn t =>
+        SOME (smt_rdiv_literal_conv t) handle Conv.UNCHANGED => NONE} tm
+    else NONE
 
   local
     val word_add = wordsLib.WORD_ADD_CANON_CONV
@@ -1570,7 +1581,7 @@ struct
       Thm.TRANS left_norm (Thm.SYM right_norm)
     end
 
-  fun prove_polynomial_proposition target =
+  fun prove_polynomial_proposition prove_cases target =
     let
       (* CPC's polynomial normalizer treats total real division by a
          demonstrably nonzero denominator as ordinary field division.  The
@@ -1587,7 +1598,7 @@ struct
       val proof =
         prove_polynomial_equality normalized
         handle Feedback.HOL_ERR _ =>
-          Library.arith_prove_with_cases normalized
+          prove_cases normalized
     in
       Thm.EQ_MP (Thm.SYM target_norm) proof
     end
@@ -1618,6 +1629,11 @@ struct
               intSyntax.greater_tm, realSyntax.leq_tm, realSyntax.less_tm,
               realSyntax.geq_tm, realSyntax.greater_tm] term orelse
       unary [boolSyntax.negation] term
+
+    fun real_polynomial term =
+      polynomial term orelse
+      binary [realSyntax.div_tm, realSyntax.exp_tm] term orelse
+      unary [realSyntax.inv_tm] term
   end
 
   local
@@ -1680,52 +1696,51 @@ struct
       normal target
     end
 
-  (* A proposition [target] with each distinct node of its polynomial
-     skeleton normalized by polynomial_conv from its normalized operands,
-     so that s + s over a node already known to be c * x costs one small
-     normalization; atoms stay whole.  The result is the normalized
-     proposition and the map back from a theorem about it to one about
-     [target] itself. *)
-  local
-    fun conv term = polynomial_conv (Term.type_of term) term
-    fun other normal term =
-      if proposition term then operand_congruence normal term else NONE
-  in
-    fun shared_polynomial_form target =
-      let
-        val table = new_pointer_table ()
-        fun memo term compute =
-          case SmtPointerTable.lookup table term of
-            SOME result => result
-          | NONE =>
-              let val result = compute term in
-                SmtPointerTable.insert table term result; result
-              end
-      in
-        case shared_form
-               {skeleton = polynomial, conv = conv, other = other,
-                memo = memo} target of
-          NONE =>
-            raise ERR "shared_polynomial_form" "no polynomial to normalize"
-        | SOME theorem =>
-            (boolSyntax.rhs (Thm.concl theorem),
-             Thm.EQ_MP (Thm.SYM theorem))
-      end
-  end
+  fun shared_polynomial_conv skeleton conv other target =
+    let
+      val table = new_pointer_table ()
+      fun memo term compute =
+        SmtPointerTable.memo table term (fn () => compute term)
+    in shared_form {skeleton = skeleton, conv = conv, other = other,
+                    memo = memo} target end
 
-  (* Whether the tree of the polynomial skeleton of [term] is far larger
-     than its DAG: a tree of more than B * B nodes over at most B distinct
-     ones, for B = 128, 256, ... *)
-  fun shared term =
+  (* Whether the tree of the selected skeleton is far larger than its DAG. *)
+  fun shared_skeleton inside term =
     let
       fun operands term =
-        if polynomial term orelse proposition term then
-          #2 (boolSyntax.strip_comb term)
-        else []
+        if inside term then #2 (boolSyntax.strip_comb term) else []
     in
       SmtPointerTable.shared_enough 128 operands
         {hint = SmtReplayImport.pointer_code 16, same = Portable.pointer_eq}
         [term]
+    end
+
+  fun shared term = shared_skeleton
+    (fn t => polynomial t orelse proposition t) term
+
+  (* Normalizing each operand before its parent keeps expressions such as
+     s + s compact when s itself denotes a large shared polynomial. *)
+  val real_poly_conv =
+    let val normal = Conv.QCONV RealField.REAL_POLY_CONV in
+      fn term =>
+        if shared_skeleton real_polynomial term then
+          case shared_polynomial_conv real_polynomial normal
+                 (fn _ => fn _ => NONE) term of
+            SOME theorem => theorem
+          | NONE => normal term
+        else normal term
+    end
+
+  fun shared_polynomial_form target =
+    let
+      fun conv term = polynomial_conv (Term.type_of term) term
+      fun other normal term =
+        if proposition term then operand_congruence normal term else NONE
+    in
+      case shared_polynomial_conv polynomial conv other target of
+        NONE => raise ERR "shared_polynomial_form" "no polynomial to normalize"
+      | SOME theorem =>
+          (boolSyntax.rhs (Thm.concl theorem), Thm.EQ_MP (Thm.SYM theorem))
     end
 
   (* CPC and Z3 use "polynomial normalization" for both expression
@@ -1735,7 +1750,7 @@ struct
      common proof-producing arithmetic normalizer.  This is intentionally
      one general path: its cost and coverage depend on the input polynomial,
      not on a catalogue of recorded proof shapes. *)
-  fun arith_poly_norm_prove target =
+  fun arith_poly_norm_prove prove_cases target =
     let val ty = Term.type_of target in
     if is_arith_type ty then
       polynomial_conv ty target
@@ -1753,16 +1768,19 @@ struct
          node once, is proved instead; if that form or proof fails, or the
          small proposition is as shared, the target itself is proved, as
          any other. *)
-      if not (shared target) then prove_polynomial_proposition target
+      if not (shared target) then
+        prove_polynomial_proposition prove_cases target
       else
         case SOME (shared_polynomial_form target)
              handle Feedback.HOL_ERR _ => NONE of
-          NONE => prove_polynomial_proposition target
+          NONE => prove_polynomial_proposition prove_cases target
         | SOME (small, back) =>
-            if shared small then prove_polynomial_proposition target
+            if shared small then
+              prove_polynomial_proposition prove_cases target
             else
-              back (prove_polynomial_proposition small)
-              handle Feedback.HOL_ERR _ => prove_polynomial_proposition target
+              back (prove_polynomial_proposition prove_cases small)
+              handle Feedback.HOL_ERR _ =>
+              prove_polynomial_proposition prove_cases target
     end
 
 end
