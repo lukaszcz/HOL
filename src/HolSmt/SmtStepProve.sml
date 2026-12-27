@@ -111,7 +111,9 @@ struct
           test arrays SmtArrayProve.is_array_family_node subterm;
           if carries Words ty then words := true
           else if carries Arithmetic ty then arithmetic := true
-          else if carries Datatypes ty then datatypes := true
+          (* A type witness alone needs no datatype reasoning. *)
+          else if carries Datatypes ty andalso
+                  not (boolSyntax.is_the_value subterm) then datatypes := true
           else ()
         end
       val seen = SmtReplayCanon.new_pointer_table ()
