@@ -523,7 +523,6 @@ in
       [thm_Z3p_v4, thm_CVCp]),
     (``(x : int) IN (s UNION t) <=> x IN s \/ x IN t``,
       [thm_CVC, thm_Z3p, thm_CVCp]),
-    (* Checked tactics prove these by their second, interpreted question. *)
     (``((a:int =+ f a) f) = (f:int -> int)``, [thm_CVCp]),
     (``(s:'a set) DIFF s = {}``, [thm_CVCp]),
     (``(x:'a) INSERT (x INSERT s) = x INSERT s``, [thm_CVCp]),
@@ -534,7 +533,17 @@ in
     (``(?s:int set. SING s /\ 0 IN s) <=>
        (?s:int set. 0 IN s /\ (s = {CHOICE s}))``,
       [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``FINITE (s:int set) /\ SING s ==> (x IN s <=> x = CHOICE s)``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``(a INSERT (s:int set)) b <=> (b = a \/ s b)``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``!x:int. ((1 INSERT (2 INSERT {})) x <=> (x = 1 \/ x = 2))``,
+      [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+    (``~(({}:int set) x)``, [thm_Z3, thm_Z3p, thm_CVC, thm_CVCp]),
+
     (``HolSmt$xor p q <=> (p <=> ~q)``, [thm_CVCp]),
+
+    (* Checked tactics prove these by their second, interpreted question. *)
     (``(x : 'a) IN s DIFF t ==> x NOTIN t``, [thm_Z3p, thm_CVCp]),
     (``(x : 'a) IN s DELETE y ==> x <> y``, [thm_Z3p, thm_CVCp]),
     (``(x : 'a) IN y INSERT s /\ x <> y ==> x IN s``, [thm_Z3p, thm_CVCp]),
@@ -3125,6 +3134,7 @@ val _ = bossLib.Hol_datatype
   `smt_outer_bool = SmtOuterBool of smt_wrapped_bool`
 
 val proved_goals = [
+  ([z3, cvc], ([``SING (s:int set)``], ``(s:int set) = {CHOICE s}``)),
   (* A definition that mentions no num goes to Z3 as an assertion; held_f
      is uninterpreted, so the proof must cite it. *)
   ([z3], ([``!x:int. held_f x = x + 7``], ``(held_f:int->int) 2 = 9``)),

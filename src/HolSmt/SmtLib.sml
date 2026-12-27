@@ -10574,6 +10574,9 @@ end
         if cvc_native_bag_goal query then NUM_TO_INT_TAC_EXCEPT is_bag_type query
         else NUM_TO_INT_TAC query
       else NUM_TO_INT_TAC_EXCEPT preserve_z3_bag query
+    val insert_applied = Rewrite.PURE_REWRITE_RULE
+      [pred_setTheory.SPECIFICATION] pred_setTheory.INSERT_applied
+    val applied_set_literals = [insert_applied, pred_setTheory.EMPTY_applied]
     fun residual_ranges g =
       let
         val arithmetic = residual_num_thms preserve_bound_arith
@@ -10649,6 +10652,9 @@ end
          [pred_setTheory.IN_COMPL]) THEN
        Rewrite.PURE_REWRITE_TAC [pred_setTheory.IN_COMPL]
      else ALL_TAC) THEN
+    (* Pointwise equations and predicate lowering can apply set literals. *)
+    Tactic.RULE_ASSUM_TAC (Rewrite.PURE_REWRITE_RULE applied_set_literals) THEN
+    Rewrite.PURE_REWRITE_TAC applied_set_literals THEN
     Tactic.RULE_ASSUM_TAC
       (Conv.CONV_RULE (Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV)) THEN
     Tactic.CONV_TAC (Conv.DEPTH_CONV INT_DIVIDES_LITERAL_MOD_CONV) THEN
