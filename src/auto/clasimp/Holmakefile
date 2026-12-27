@@ -5,6 +5,7 @@ INCLUDES = $(HOLDIR)/src/auto/rules \
            $(HOLDIR)/src/auto/linarith \
            $(HOLDIR)/src/auto/order \
            $(HOLDIR)/src/simp/src \
+           $(HOLDIR)/src/pattern_matches \
            $(HOLDIR)/src/metis
 
 # The test suite lives in tests/, which includes this directory.

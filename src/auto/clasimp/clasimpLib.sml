@@ -1078,8 +1078,8 @@ in
   (* [Walked t] holds where the arguments of [t] are in normal form, as
      its walk has shown under the same conditions: the congruence that
      asks for it then keeps the traversal from walking them again.  That
-     is for the terms that the witnessed rules rewrite again and again,
-     so nothing is looked up while those are left out. *)
+     is for the terms revisited by witnessed rules and by conditional
+     readings. Nothing is looked up while witnesses are left out. *)
   fun walked ({context_thms, stack, ...} : Traverse.simp_prover_ctxt) term =
     let
       val left = rand term
@@ -2082,13 +2082,20 @@ fun same_in_any_order statements statements' =
    to do anew is then a small part of what it did.  A simpset that has no
    solvers either is left so, for the simplifier to see that it does not
    read the context. *)
-val remembering_simpset =
-  memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
-    (fn ss =>
+val remembering_with_reads =
+  memoUtil.bounded_memo 8
+    (fn (r,ss) => fn (r',ss') => r = r' andalso Portable.pointer_eq (ss,ss'))
+    (fn (reuse,ss) =>
        let
          val {subgoaler, solvers, ...} = simpLib.traverseconfig_for_ss ss
          fun with_answers how subgoaler =
-           simpLib.set_subgoaler (remembering_subgoaler how subgoaler) ss
+           let val answer = remembering_subgoaler how subgoaler in
+             simpLib.set_subgoaler answer
+               (if not reuse then ss
+                else simpLib.++ (ss, simpLib.SSFRAG
+                  {name=NONE, ac=[], convs=[], dprocs=[], filter=NONE,
+                   rewrs=[], congs=[walked_congruence]}))
+           end
        in
          case (subgoaler, #limit (simpLib.dest_simpset ss)) of
              (SOME subgoaler, NONE) =>
@@ -2100,6 +2107,8 @@ val remembering_simpset =
                  with_answers {same = same_in_any_order, least = 16} #recurse
            | _ => ss
        end)
+
+fun remembering_simpset ss = remembering_with_reads (false,ss)
 
 (* HOL4's COND_CONG simplifies both branches of a conditional as well as
    its condition.  A recursive equation whose right-hand side is a
@@ -5753,6 +5762,27 @@ fun add_context_theorem (theorem, terms) =
           | NONE => []))
   end
 
+(* The redexes at which a bounded rule may still have work to do. *)
+fun bounded_redex theorems =
+  let
+    fun left_sides statement =
+      if boolSyntax.is_forall statement then
+        left_sides (#2 (boolSyntax.strip_forall statement))
+      else if boolSyntax.is_imp_only statement then
+        left_sides (rand statement)
+      else if boolSyntax.is_conj statement then
+        List.concat (map left_sides (boolSyntax.strip_conj statement))
+      else if boolSyntax.is_eq statement then [boolSyntax.lhs statement]
+      else if boolSyntax.is_neg statement then [rand statement]
+      else [statement]
+    val patterns =
+      List.concat
+        (map (left_sides o concl o #1 o BoundedRewrites.dest_tagged_rewrite)
+           theorems)
+  in
+    fn tm => List.exists (fn p => can (Term.match_term p) tm) patterns
+  end
+
 (* The simplifier makes one condition of all the premises of a rule, their
    conjunction, and simplifies the whole of it before it finds that one of
    them does not hold.  Isabelle's solver answers the premises in turn, and
@@ -6036,7 +6066,135 @@ local
               (Thm.MK_COMB
                  (Thm.AP_TERM boolSyntax.conjunction first, second)) law
           end
+
+  (* A condition like [R (f (f p))] on a rule for [f p] can send the
+     traversal back to the same rule with a larger argument every time.
+     But where nothing rewrites [R] or [R _], no amount of rewriting
+     its argument can turn it into T. Keep the condition as it is for
+     the solvers. This test is for rigid predicates on functions, not
+     for arithmetic literals or conditions with witnesses. *)
+  fun add_head (term, (unknown, heads)) =
+    let val (operator, _) = strip_comb term in
+      if is_const operator then
+        (unknown, HOLset.add (heads, #Name (Term.dest_thy_constid operator)))
+      else
+        let val ty = type_of term in
+          (unknown orelse is_var operator andalso
+             (is_vartype ty orelse ty = Type.bool orelse can Type.dom_rng ty),
+           heads)
+        end
+    end
+  fun add_left (th, seen) = add_head (rewritten_term (concl th), seen)
+  val heads_of_sources =
+    memoized_source_fold add_left (false, HOLset.empty KernelSig.id_compare)
+  fun add_fragment (fragment, seen) =
+    let
+      val {convs,dprocs,congs,threaded_congs,...} =
+        simpLib.dest_ssfrag fragment
+      fun scan ({cd={key,...},...} : conversion, seen as (_, heads)) =
+        case key of
+            NONE => (true, heads)
+          | SOME (_, pat) => add_head (pat, seen)
+      fun procedure (reducer, seen) =
+        case #initial (Traverse.dest_reducer reducer) of
+            bottom_up_context rules => List.foldl add_left seen rules
+          | witnessed_context {rules,...} =>
+              List.foldl (fn (r,hs) => add_head (#left r,hs)) seen rules
+          | _ => seen
+      val start = List.foldl procedure seen dprocs
+      val with_congs = List.foldl add_left start (congs @ threaded_congs)
+    in
+      if Portable.pointer_eq (fragment, boolSimps.ETA_ss) then with_congs
+      else List.foldl scan with_congs convs
+    end
+  val accepts = memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+    (fn ss =>
+       let
+         val seen = heads_of_sources (#1 (simpLib.rewrite_sources ss []))
+         val (any,heads) = List.foldl add_fragment seen (simpLib.ssfrags_of ss)
+       in
+         fn head => any orelse
+           HOLset.member (heads, #Name (Term.dest_thy_constid head))
+       end)
+  fun may_address head th =
+    let
+      fun at tm =
+        let
+          val part = Option.getOpt (Lib.total boolSyntax.dest_neg tm, tm)
+          val h = #1 (strip_comb part)
+        in
+          same_const h head orelse
+          is_var h andalso not (HOLset.member (Thm.hyp_frees th,h))
+        end
+    in
+      List.exists (fn (l,r) => at l orelse at r) (equations (concl th,[]))
+    end
+
+  (* Inspect the base before adding the invocation's own order and
+     arithmetic procedures. A user solver may need the reduced argument.
+     A cleared simpset can retain a rewrite maker with no fragment. *)
+  val transparent = memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+    (fn stripped =>
+       let
+         val {solvers,...} = simpLib.traverseconfig_for_ss stripped
+         val {history,...} = simpLib.dest_simpset stripped
+         fun known (simpLib.WEAKENER _) = false
+           | known (simpLib.FRAGMENT {fragment,...}) =
+               let
+                 fun familiar red =
+                   case #initial (Traverse.dest_reducer red) of
+                       bottom_up_context _ => true
+                     | bounded_membership_context => true
+                     | _ => Portable.pointer_eq
+                              (fragment,patternMatchesLib.PMATCH_SIMP_ss)
+                 val {relsimps,dprocs,...} = simpLib.dest_ssfrag fragment
+               in
+                 (null relsimps orelse
+                  Portable.pointer_eq (fragment,numSimps.MOD_ss)) andalso
+                 List.all familiar dprocs
+               end
+           | known _ = true
+       in
+         null solvers andalso unbounded_rewrites stripped andalso
+         (case history of simpLib.FRAGMENT _ :: _ => true | _ => false)
+         andalso List.all known history
+       end)
 in
+  fun rigid_conditions blocked pure stripped (subgoaler : Traverse.subgoaler)
+        : Traverse.subgoaler =
+    let
+      val supported = Susp.delay (fn () => transparent stripped)
+      fun inspect ss (prover : Traverse.simp_prover_ctxt) term =
+        let
+          val ths = #context_thms prover
+          val reading = pure orelse List.exists is_read_at (#stack prover)
+          fun assumed th =
+            aconv (concl th) term andalso List.exists (aconv term) (hyp th)
+          val fact = List.find assumed ths
+        in
+          if not (reading orelse Option.isSome fact) orelse
+             not (Susp.force supported) orelse accepts ss (rator term) orelse
+             blocked term then
+            subgoaler prover term
+          else
+            case fact of
+                SOME th => Drule.EQT_INTRO th
+              | NONE =>
+                  if List.exists (may_address (rator term)) ths then
+                    subgoaler prover term
+                  else Thm.REFL term
+        end
+    in
+      fn prover => fn term =>
+        if is_comb term andalso is_const (rator term) andalso
+           can Type.dom_rng (type_of (rand term)) andalso
+           not (is_walked term orelse is_arithmetic term) then
+          case (if pure then SOME stripped else goal_simpset ()) of
+              NONE => subgoaler prover term
+            | SOME ss => inspect ss prover term
+        else subgoaler prover term
+    end
+
 fun conjuncts_in_turn (subgoaler : Traverse.subgoaler) : Traverse.subgoaler =
   let
     val context_operands =
@@ -7171,10 +7329,34 @@ fun bound_simplification_in budgeting runtime provide_table early =
         without_facts=memoUtil.keyed_memo same_theorems without_facts}
   end
 
+fun conditional_reading source =
+  case #1 (boolSyntax.strip_imp_only
+             (concl (#2 (simpLib.source_rewrite source)))) of
+      guard :: premise :: _ =>
+        if is_read_at guard andalso pairSyntax.is_pair (rand guard) then
+          SOME (guard,premise)
+        else NONE
+    | _ => NONE
+
+fun has_conditional_reading rules =
+  List.exists (fn (_,sources) =>
+    List.exists (Option.isSome o conditional_reading) sources) rules
+
 fun make_bound_simplification budgeting prepare_runtime provide_table early =
   let
     val decisions = supplied_converse_decisions early
-    val prepare = prepare_runtime decisions
+    val SuppliedRuleBinding {controls,counters,originals,rules,...} =
+      supplied_converse_rules early
+    val bounded = Susp.delay (fn () =>
+      bounded_redex (List.filter is_bounded originals))
+    fun blocked term =
+      List.exists (fn r => !r > 0) counters andalso
+      can (find_term (Susp.force bounded)) term
+    val guard =
+      if null controls andalso has_conditional_reading rules then
+        rigid_conditions blocked false (#stripped decisions)
+      else I
+    val prepare = prepare_runtime guard decisions
     val base = #stripped decisions
     fun filtered excluded =
       if unbounded_rewrites base then
@@ -7810,7 +7992,7 @@ fun charge_normalization budget () =
    context; the simpset itself keeps the static ones.  Without linarith's
    turn (see [then_reading]) the read statements give back what the
    simplifier charges for the terms they turn down. *)
-fun budgeted_decisions ctxt budget
+fun budgeted_decisions ctxt budget guard
       ({order, linarith, reads, solver, ...} : decision_base) =
   let
     fun add fragment ss = simpLib.++ (ss, fragment)
@@ -7834,7 +8016,17 @@ fun budgeted_decisions ctxt budget
         simpLib.add_unsafe_solver
           (linarithLib.linarith_solver_budgeted ctxt budget)
       else I
-  in with_solver o with_linarith o with_order end
+    fun configure base =
+      case #subgoaler (simpLib.traverseconfig_for_ss base) of
+          SOME sub =>
+            if Portable.pointer_eq (sub, witness_subgoaler) then
+              let val use = guard sub in
+                if Portable.pointer_eq (use,sub) then base
+                else simpLib.set_subgoaler use base
+              end
+            else base
+        | NONE => base
+  in configure o with_solver o with_linarith o with_order end
 
 val bound_converses =
   make_supplied_converse_cache
@@ -8793,13 +8985,33 @@ fun close_sums policy ss controls (goal as (asl, w)) ctxt =
 
 fun bound_global_simp config safe viewed
       (state as BoundSimplification {rules=SuppliedRuleBinding data,
-                                    policy,...}) extras =
+                                    policy,checkpoint,...}) extras =
   let
     val (required,controls) = List.partition is_requirement (#controls data)
     val ss = bound_simplification_simpset viewed state
+    (* A premise about the reading's own operator puts the traversal
+       back at that operator. Keep the arguments on the way back only
+       when a different predicate asks for them, with no usage limits. *)
+    fun returns source =
+      case conditional_reading source of
+          NONE => false
+        | SOME (guard,premise) =>
+            let
+              val (instance,_) = pairSyntax.dest_pair (rand guard)
+              val (head,_) = strip_comb instance
+            in
+              is_const head andalso
+              not (same_const head (#1 (strip_comb premise))) andalso
+              free_in head premise
+            end
+    val reuse =
+      Option.isSome checkpoint andalso null extras andalso
+      null (#counters data) andalso null (#controls data) andalso
+      null (#witnessed data) andalso
+      List.exists (List.exists returns o #2) (#rules data)
     val step = simplifying_goal ss
       (simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST_BOUND
-         policy {safe=safe} config (remembering_simpset ss)
+         policy {safe=safe} config (remembering_with_reads (reuse,ss))
          (#bundle data) (controls @ extras))
     val selection = List.filter is_assumption_control controls
     val step = Tactical.THEN (step, close_sums policy ss selection)
@@ -9047,23 +9259,7 @@ fun counters_of (BoundSimplification {rules,...}) =
 
 (* The subterms that a bounded rewrite of the call may rewrite. *)
 fun redexes_of theorems =
-  let
-    fun left_sides statement =
-      if boolSyntax.is_forall statement then
-        left_sides (#2 (boolSyntax.strip_forall statement))
-      else if boolSyntax.is_imp_only statement then
-        left_sides (rand statement)
-      else if boolSyntax.is_conj statement then
-        List.concat (map left_sides (boolSyntax.strip_conj statement))
-      else if boolSyntax.is_eq statement then [boolSyntax.lhs statement]
-      else if boolSyntax.is_neg statement then [rand statement]
-      else [statement]
-    val patterns =
-      List.concat
-        (map (left_sides o concl o #1 o BoundedRewrites.dest_tagged_rewrite)
-           theorems)
-    fun is_redex tm =
-      List.exists (fn pattern => can (Term.match_term pattern) tm) patterns
+  let val is_redex = bounded_redex theorems
   in
     List.foldl
       (fn (tm, found) => HOLset.addList (found, find_terms is_redex tm))
@@ -9141,6 +9337,8 @@ fun read_throughout charge ss rules equations (goal as (asl, w)) ctxt =
          Conv.THENC (abstract, Conv.TRY_CONV shorten) tm
        else shorten tm)
     val read = Conv.QCONV (Conv.DEPTH_CONV step)
+    val pure = simpLib.set_subgoaler
+      (rigid_conditions (K false) true pure #recurse) pure
     val normalize = #normalize (simpLib.prepare_child_first policy pure)
     val facts = map (Conv.CONV_RULE read) (map Thm.ASSUME asl @ rules)
     (* Keep the facts as stated as well as under the call's equations:
@@ -9196,11 +9394,6 @@ fun with_read_conditions views
       (BoundSimplification {rules = SuppliedRuleBinding data, initial,
                             checkpoint, policy, ...}) step goal ctxt =
   let
-    fun conditional source =
-      case #1 (boolSyntax.strip_imp_only
-                 (concl (#2 (simpLib.source_rewrite source)))) of
-          guard :: _ :: _ => is_read_at guard
-        | _ => false
     fun trial saved =
       let
         fun read () =
@@ -9227,7 +9420,7 @@ fun with_read_conditions views
         NONE => step goal ctxt
       | SOME saved =>
           if null (#controls data) andalso null (#counters data) andalso
-             List.exists (List.exists conditional o #2) (#rules data) andalso
+             has_conditional_reading (#rules data) andalso
              not (Option.isSome (#limit (simpLib.dest_simpset initial)))
           then trial saved
           else step goal ctxt
@@ -13232,8 +13425,9 @@ fun public_bound_using_unchecked own_budget budget consumer body start
       if List.exists controlled theorems orelse counts_uses ss theorems
       then witness_subgoaler
       else conjuncts_in_turn witness_subgoaler
-    fun runtime decisions = simpLib.set_subgoaler subgoaler o
-      budgeted_decisions ctxt budget decisions
+    fun runtime guard decisions =
+      simpLib.set_subgoaler (guard subgoaler) o
+      budgeted_decisions ctxt budget I decisions
     fun make base =
       process_clasimp_bound_fact_views true consumer own_budget budget
         runtime (fn reading => fn state => fn cs => fn _ =>

@@ -57,6 +57,16 @@ described in `../RESOURCE_BUDGETS.md`.
   and checkpoint as a trial of witnessed rewrites. A failed trial gives
   the budget back and leaves no new goals or rules. Assumption controls,
   requirements, bounded rewrites and simpset limits preclude the trial.
+  A side condition on a function can ask about the operator being
+  rewritten at successively larger arguments. `rigid_conditions` uses
+  an exact assumption directly. Where neither rules nor the context
+  can act on the predicate, it leaves the condition to the solvers
+  without expanding its argument. Unknown procedures, filters, user
+  solvers and applicable counted rewrites keep the ordinary traversal.
+  Where the premise calls the same operator under a different predicate,
+  the `Walked` congruence used by witnessed rules can also keep arguments
+  already in normal form here. It rechecks their context and dependencies
+  and does not skip rewrites at the root.
 - **Conditional witness subgoaler** (`witness_subgoaler`, and the
   budgeted instance a budgeted public tactic installs).  After the
   traversal's own recursion, a side condition left existentially

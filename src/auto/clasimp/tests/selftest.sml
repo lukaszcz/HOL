@@ -4205,6 +4205,23 @@ val _ =
       [BoundedRewrites.Once equal, BoundedRewrites.Ntimes equal 2]
   in
     check
+      ("a set condition already assumed needs no larger sets",
+       fn () =>
+         case charged
+                (fn b => clasimpLib.CLARSIMP_TAC_BUDGETED b [grows])
+                (SOME 10000)
+                ([``cut_z (cut_g (cut_g t))``], ``cut_g t = cut_k t``) of
+             (Leaves [], _) => true
+           | _ => false);
+    check
+      ("simplifying a set leaves a predicate with no rule for it",
+       fn () =>
+         case charged
+                (fn b => clasimpLib.CLARSIMP_TAC_BUDGETED b [grows])
+                (SOME 10000) ([], ``p ==> p /\ cut_z (cut_g t)``) of
+             (Leaves [([],w)], _) => aconv w ``cut_z (cut_g t)``
+           | _ => false);
+    check
       ("a rule read at ever larger sets costs little beside a counted rewrite",
        fn () =>
          let
