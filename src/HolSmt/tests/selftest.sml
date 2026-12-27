@@ -1331,6 +1331,7 @@ in
     (* equations between concatenations *)
     (``STRCAT (STRCAT "<" s) ">" = STRCAT (STRCAT "<" t) ">" /\
        STRLEN s = 2 ==> STRLEN t = 2``, [thm_Z3p_v4, thm_CVCp]),
+    (``(l:'a list) = [] \/ ?h t. l = h :: t``, [thm_Z3p]),
     (``(x:int list) ++ [1] ++ y = x ++ z ==> (z = [1] ++ y)``,
       [thm_Z3p_v4, thm_CVCp]),
     (``(x:int list) ++ y = z ++ w /\ LENGTH x = LENGTH z ==> (y = w)``,

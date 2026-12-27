@@ -1192,7 +1192,7 @@ struct
 
   (* Fuse the matching element and suffix back into the original list.
      Integer sequence indices already occur as Num in the parsed EL. *)
-  fun indexed_split_prove t =
+  fun indexed_split_prove context t =
     let
       val (antecedents, conclusion) = boolSyntax.strip_imp_only t
       val elements = ref Termtab.empty
@@ -1218,11 +1218,11 @@ struct
           (Conv.DEPTH_CONV (Conv.REWR_CONV length_zero))))
           (SmtSeqEquations.conjunctive_facts (Thm.ASSUME assumption))
       val premises = Susp.delay (fn () =>
-        List.concat (List.map bound_facts antecedents))
+        List.concat (List.map bound_facts (context @ antecedents)))
       fun split list index =
         let
           val rule = Drule.ISPECL [list, index] HolSmtTheory.smt_seq_drop_el
-          val bound = boolSyntax.lhs (Thm.concl rule)
+          val (bound, _) = boolSyntax.dest_imp (Thm.concl rule)
           val facts = Susp.force premises
           val established = SmtArithProve.prove (boolSyntax.list_mk_imp
             (List.map Thm.concl facts, bound))
@@ -1279,7 +1279,7 @@ struct
          in
            witness_consequence ()
          end
-         handle Feedback.HOL_ERR _ => indexed_split_prove t
+         handle Feedback.HOL_ERR _ => indexed_split_prove [] t
          handle Feedback.HOL_ERR _ =>
          let
            val normalized = simplify list_rewrites t
@@ -1572,6 +1572,7 @@ struct
            case shape of NONE => result
            | SOME th => theorem (Thm.EQ_MP (Thm.SYM th) result)
          end))
+    handle Feedback.HOL_ERR _ => indexed_split_prove context t
 
   fun seq_contextual_prove context t =
     if has_seq_type t then
