@@ -60,7 +60,7 @@ struct
        "BAG_OF_SET"] tm
 
   (* The emitted order tests use Boolean connectives and compare a signed
-     difference with zero. Share their laws with pointwise normalization. *)
+     difference with zero. These laws normalize the guards in replay. *)
   val count_guard_rewrites =
     let
       fun commute operator = Conv.CONV_RULE
@@ -84,101 +84,170 @@ struct
        Conv.GSYM integerTheory.INT_ABS]
     end
 
-  val count_guard_step =
-    Rewrite.GEN_REWRITE_CONV Lib.I Rewrite.empty_rewrites count_guard_rewrites
+  val minus_one = intSyntax.mk_negated intSyntax.one_tm
 
-  fun count_guard_view () =
-    let
-      fun node visit t =
-        let
-          val eq = count_guard_step t
-          val rhs = boolSyntax.rhs (Thm.concl eq)
-        in SOME (case visit rhs of NONE => eq | SOME e => Thm.TRANS eq e) end
-        handle Conv.UNCHANGED => NONE | Feedback.HOL_ERR _ => NONE
-      val normalize = SmtReplayCanon.new_shared_rewriter_with_binders
-        (fn _ => Lib.K NONE) SmtReplayTermBridge.exact_left
-        {whole = fn _ => Lib.K NONE, node = node}
-    in
-      fn t => case normalize t of
-        NONE => t | SOME eq => boolSyntax.rhs (Thm.concl eq)
-    end
-
-  fun extremum_operands normalize same t =
-    let
-      val (guard, yes, no) = boolSyntax.dest_cond t
-      fun comparison guard =
-        let val t = if boolSyntax.is_neg guard then boolSyntax.dest_neg guard
-                    else guard
-        in
-          if intSyntax.is_less t then intSyntax.dest_less t
-          else if intSyntax.is_leq t then intSyntax.dest_leq t
-          else if numSyntax.is_less t then numSyntax.dest_less t
-          else numSyntax.dest_leq t
-        end
-      fun operands (l, r) yes no =
-        if (same l yes andalso same r no) orelse
-           (same r yes andalso same l no)
-        then (l, r) else raise ERR "extremum_operands" "unrelated branches"
-      fun normalized () =
-        if Term.is_comb yes andalso Term.is_comb no andalso
-           (Term.type_of yes = intSyntax.int_ty orelse
-            Term.type_of yes = numSyntax.num)
-        then (operands (comparison (normalize guard))
-                (normalize yes) (normalize no), LoweredExtremum)
-        else raise ERR "extremum_operands" "no count branches"
-    in SmtResource.or_else
-         (fn () => (operands (comparison guard) yes no, Direct)) normalized
-    end
-
-  fun read_index same (l, r) =
-    let
-      fun index t =
-        let val (operator, argument) = Term.dest_comb t in
-          if Term.is_comb argument andalso
-             List.exists (Term.same_const operator)
-               [intSyntax.absval_tm, intSyntax.Num_tm, intSyntax.int_injection]
-          then index argument else argument
-        end
-      val x = index l
-      val y = index r
-    in
-      if same x y then x
-      else raise ERR "read_index" "distinct observation indices"
-    end
-
-  (* Z3's count encodings combine two reads at the bound index. *)
-  fun count_lambda extremum index tm =
-    let
-      val check_type = SmtReplayArithmetic.new_type_check (fn () => ())
-      val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
-      val _ = case SmtReplayImport.bounded_raw_size_with_type_check
-          check_type maximum tm of
-          SOME _ => ()
-        | NONE => binder_too_large maximum
-      val (x, body) = SmtReplayImport.dest_abs_preserving_names tm
-      val (operands, kind) =
-        if intSyntax.is_plus body then (intSyntax.dest_plus body, Direct)
-        else extremum body
-      val at = index operands
-      val _ = check_type (Term.type_of at)
-    in if Term.aconv at x then SOME kind else NONE end
-
+  (* This is a dispatch hint. Inspect the emitted comparison and the reads
+     at its branches, leaving the checked rewrites to pointwise replay. *)
   fun new_encoding_classifier () =
     let
-      val order = Susp.delay SmtSkeletonProve.new_semantic_order
-      val view = Susp.delay count_guard_view
-      fun same a b = Susp.force order (a, b) = EQUAL
-      fun normalize t = Susp.force view t
-      val extremum = extremum_operands normalize same
-      val index = read_index same
+      datatype guard = Constant of bool
+                     | Order of (Term.term * Term.term) * encoding
+      val order = SmtSkeletonProve.new_semantic_order ()
+      val guards = Susp.delay SmtReplayCanon.new_pointer_table
+      val indices = Susp.delay SmtReplayCanon.new_pointer_table
+      fun same a b = order (a, b) = EQUAL
+      fun same_pair (a, b) (l, r) =
+        (same a l andalso same b r) orelse (same a r andalso same b l)
+      fun zero t = same t intSyntax.zero_tm
+      fun negative t =
+        if intSyntax.is_negated t then SOME (intSyntax.dest_negated t)
+        else if intSyntax.is_mult t then
+          let val (a, b) = intSyntax.dest_mult t in
+            if same a minus_one then SOME b
+            else if same b minus_one then SOME a else NONE
+          end
+        else NONE
+      fun difference t =
+        if intSyntax.is_minus t then SOME (intSyntax.dest_minus t)
+        else if intSyntax.is_plus t then
+          let val (a, b) = intSyntax.dest_plus t in
+            case negative b of SOME c => SOME (a, c)
+            | NONE => Option.map (fn c => (b, c)) (negative a)
+          end
+        else NONE
+      fun comparison t =
+        if intSyntax.is_less t then SOME (intSyntax.dest_less t, Direct)
+        else if intSyntax.is_leq t then SOME (intSyntax.dest_leq t, Direct)
+        else if intSyntax.is_greater t then
+          SOME (intSyntax.dest_greater t, LoweredExtremum)
+        else if intSyntax.is_geq t then
+          SOME (intSyntax.dest_geq t, LoweredExtremum)
+        else if numSyntax.is_less t then SOME (numSyntax.dest_less t, Direct)
+        else if numSyntax.is_leq t then SOME (numSyntax.dest_leq t, Direct)
+        else if numSyntax.is_greater t then
+          SOME (numSyntax.dest_greater t, LoweredExtremum)
+        else if numSyntax.is_geq t then
+          SOME (numSyntax.dest_geq t, LoweredExtremum)
+        else NONE
+      fun compare_counts ((l, r), kind) =
+        let val diff = if zero l then difference r
+                       else if zero r then difference l else NONE
+        in case diff of SOME pair => Order (pair, LoweredExtremum)
+                       | NONE => Order ((l, r), kind) end
+      fun lowered (Order (pair, _)) = Order (pair, LoweredExtremum)
+        | lowered constant = constant
+      fun guard t = SmtPointerTable.memo (Susp.force guards) t (fn () =>
+        if boolSyntax.Teq t then SOME (Constant true)
+        else if boolSyntax.Feq t then SOME (Constant false)
+        else if boolSyntax.is_neg t then
+          Option.map (fn Constant b => Constant (not b) | order => order)
+            (guard (boolSyntax.dest_neg t))
+        else if boolSyntax.is_conj t then glue true (boolSyntax.dest_conj t)
+        else if boolSyntax.is_disj t then glue false (boolSyntax.dest_disj t)
+        else Option.map compare_counts (comparison t))
+      and glue neutral (l, r) =
+        case guard l of
+          SOME (Constant b) =>
+            if b = neutral then Option.map lowered (guard r)
+            else SOME (Constant b)
+        | left =>
+            (case guard r of
+               SOME (Constant b) =>
+                 if b = neutral then Option.map lowered left
+                 else SOME (Constant b)
+             | SOME (Order (pair, _)) =>
+                 (case left of SOME (Order (prior, _)) =>
+                    if same_pair pair prior then
+                      SOME (Order (pair, LoweredExtremum)) else NONE
+                  | _ => NONE)
+             | NONE => NONE)
+      fun absolute t =
+        if intSyntax.is_absval t then SOME (intSyntax.dest_absval t)
+        else if boolSyntax.is_cond t then
+          let
+            val (test, a, b) = boolSyntax.dest_cond t
+            fun encodes x y =
+              case negative y of
+                SOME value => same value x andalso
+                  (case guard test of
+                     SOME (Order (pair, _)) =>
+                       same_pair pair (x, intSyntax.zero_tm)
+                   | _ => false)
+              | NONE => false
+          in if encodes a b then SOME a
+             else if encodes b a then SOME b else NONE end
+        else NONE
+      fun same_count a b =
+        same a b orelse
+        (case (absolute a, absolute b) of
+           (SOME x, SOME y) => same x y | _ => false)
+      fun count_index t = SmtPointerTable.memo (Susp.force indices) t (fn () =>
+        if not (Term.is_comb t) then NONE
+        else if intSyntax.is_Num t then count_index (intSyntax.dest_Num t)
+        else if intSyntax.is_injected t then
+          count_index (intSyntax.dest_injected t)
+        else case absolute t of
+          SOME value => count_index value
+        | NONE =>
+            if boolSyntax.is_cond t then
+              let val (_, a, b) = boolSyntax.dest_cond t in common (a, b) end
+            else if intSyntax.is_plus t then common (intSyntax.dest_plus t)
+            else if numSyntax.is_plus t then common (numSyntax.dest_plus t)
+            else if intSyntax.is_min t then common (intSyntax.dest_min t)
+            else if intSyntax.is_max t then common (intSyntax.dest_max t)
+            else if numSyntax.is_min t then common (numSyntax.dest_min t)
+            else if numSyntax.is_max t then common (numSyntax.dest_max t)
+            else case SmtArithProve.reading t of
+              SmtArithProve.Unread => SOME (Term.rand t)
+            | _ => NONE)
+      and common (l, r) =
+        case count_index l of
+          SOME x => (case count_index r of
+                       SOME y => if same x y then SOME x else NONE
+                     | NONE => NONE)
+        | NONE => NONE
+      fun extremum t =
+        let
+          val (test, yes, no) = boolSyntax.dest_cond t
+          fun branches l r = same_count l yes andalso same_count r no
+        in
+          if not (Term.is_comb yes andalso Term.is_comb no) then NONE
+          else
+            let val ty = Term.type_of yes in
+              if ty <> intSyntax.int_ty andalso ty <> numSyntax.num then NONE
+              else case common (yes, no) of
+                SOME x => (case guard test of
+                             SOME (Order ((l, r), kind)) =>
+                               if branches l r orelse branches r l
+                               then SOME (x, kind) else NONE
+                           | _ => NONE)
+              | NONE => NONE
+            end
+        end
+      fun binder tm =
+        let
+          val check_type = SmtReplayArithmetic.new_type_check (fn () => ())
+          val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
+          val _ = case SmtReplayImport.bounded_raw_size_with_type_check
+              check_type maximum tm of
+              SOME _ => ()
+            | NONE => binder_too_large maximum
+          val (x, body) = SmtReplayImport.dest_abs_preserving_names tm
+          val count =
+            if intSyntax.is_plus body then
+              Option.map (fn at => (at, Direct))
+                (common (intSyntax.dest_plus body))
+            else if boolSyntax.is_cond body then extremum body else NONE
+        in case count of
+             SOME (at, kind) => (check_type (Term.type_of at);
+               if same at x then SOME kind else NONE)
+           | NONE => NONE
+        end
       fun count tm =
         (if is_bag_constant tm then SOME Direct
-        else if Term.is_abs tm then count_lambda extremum index tm
-        else if boolSyntax.is_cond tm then
-          let val (operands, kind) = extremum tm
-              val _ = index operands
-          in SOME kind end
-        else NONE)
+         else if Term.is_abs tm then binder tm
+         else if boolSyntax.is_cond tm then Option.map #2 (extremum tm)
+         else NONE)
         handle Feedback.HOL_ERR _ => NONE
     in count end
 
