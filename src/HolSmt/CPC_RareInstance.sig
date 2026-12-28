@@ -18,13 +18,11 @@ sig
   (* Is this the name of a rewrite rule of CPC_RareRules? *)
   val is_rule : string -> bool
 
-  (* [conclusion definition rule arguments] is the conclusion of the instance
-     of [rule] with [arguments], as cvc5 builds it, not yet in the normal form
-     of the parser's reader. [definition] follows the aliases in a proof
-     definition. Such names stay as they are, except where the rule needs
-     the operands of a list argument.  Raises HOL_ERR if the number of
-     arguments is wrong or a list argument is not a list of its operator. *)
-  val conclusion : (string -> raw_term option) -> string -> raw_term list ->
-                   raw_term
+  (* [conclusion definition rule arguments] is the raw conclusion of the
+     rewrite instance. [definition] supplies a named list's raw syntax and
+     an operation to keep each of its operands in its declaration context.
+     Raises HOL_ERR if an argument is missing or has the wrong list shape. *)
+  val conclusion : (string -> (raw_term * (raw_term -> raw_term)) option) ->
+                   string -> raw_term list -> raw_term
 
 end

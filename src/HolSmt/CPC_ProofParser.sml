@@ -327,26 +327,32 @@ local
 
   val read_raw_term = CPC_RareInstance.read_raw_term
 
+  type empty_vectors = (string, unit -> bool) Redblackmap.dict
+
   datatype definition_value =
-      TermAlias of located_term Susp.susp
+      TermAlias of {located: located_term Susp.susp,
+                    empty: (unit -> bool) option}
     | ListAlias of located_term list Susp.susp
     | ListMetadata
 
   datatype definition = Definition of
-    {raw: raw_term, value: definition_value, previous: definitions}
-  withtype definitions = (string, definition) Redblackmap.dict
+    {raw: raw_term, value: definition_value, context: term_context}
+  withtype term_context =
+    {dicts: dicts, definitions: (string, definition) Redblackmap.dict,
+     empty_vectors: empty_vectors}
 
-  val cpc_definitions =
-    parse_table (fn () => (Redblackmap.mkDict String.compare : definitions))
-  val cpc_empty_vectors = parse_table (fn () =>
+  val cpc_definitions = parse_table (fn () =>
     (Redblackmap.mkDict String.compare :
-      (string, unit -> bool) Redblackmap.dict))
+      (string, definition) Redblackmap.dict))
+  val cpc_empty_vectors = parse_table (fn () =>
+    (Redblackmap.mkDict String.compare : empty_vectors))
 
-  fun suspend_term dicts_ref elaborate =
+  fun term_context (dicts_ref : dicts ref) : term_context =
+    {dicts = !dicts_ref, definitions = !(cpc_definitions ()),
+     empty_vectors = !(cpc_empty_vectors ())}
+
+  fun suspend_term {dicts, definitions, empty_vectors} elaborate =
     let
-      val dicts = !dicts_ref
-      val definitions = !(cpc_definitions ())
-      val empty_vectors = !(cpc_empty_vectors ())
       fun build () =
         let
           val defs = cpc_definitions ()
@@ -364,6 +370,10 @@ local
     in
       Susp.delay build
     end
+
+  fun record_definition key definition =
+    cpc_definitions () := Redblackmap.insert
+      (!(cpc_definitions ()), key, definition)
 
   (* HOL represents a flat source forall block and the corresponding nested
      source foralls by the same term. Index by alpha equivalence and retain
@@ -419,7 +429,7 @@ local
 
   fun lookup_term_provenance name =
     case lookup_definition name of
-      SOME (Definition {value = TermAlias located, ...}) =>
+      SOME (Definition {value = TermAlias {located, ...}, ...}) =>
         SOME (#provenance (Susp.force located))
     | _ => NONE
 
@@ -439,17 +449,30 @@ local
            name :: names
         | (_, _, names) => names) [] (!(cpc_definitions ()))
 
-  (* List operands in rewrite instances are obtained from the same raw
-     definitions as ordinary aliases. Follow alias chains in their scopes. *)
-  fun lookup_raw_definition name =
+  (* Follow raw list aliases in their own declaration scopes. The splice
+     keeps each operand in the same scope as the list that supplied it. *)
+  fun lookup_raw_definition bind context name =
     let
-      fun resolve definitions name =
+      fun resolve ({definitions, ...} : term_context) name =
         case Redblackmap.peek (definitions, provenance_key name) of
-          SOME (Definition {raw = raw as RawAtom alias, previous, ...}) =>
-            SOME (Option.getOpt (resolve previous alias, raw))
-        | SOME (Definition {raw, ...}) => SOME raw
+          SOME (Definition {raw, value, context}) =>
+            let
+              fun body () =
+                case raw of
+                  RawAtom alias => resolve context alias
+                | _ => NONE
+              val empty =
+                case value of
+                  TermAlias {empty = SOME test, ...} => test ()
+                | _ => false
+            in
+              if empty then SOME (RawAtom "@bv_empty", bind context)
+              else case body () of
+                SOME resolved => SOME resolved
+              | NONE => SOME (raw, bind context)
+            end
         | NONE => NONE
-    in resolve (!(cpc_definitions ())) name end
+    in resolve context name end
 
   val cpc_fp_private_parse_avoid =
     parse_table (fn () => ([] : Term.term list))
@@ -3664,6 +3687,54 @@ local
 
   (* A CPC definition is a term alias, not a HOL hypothesis.  Resolving it in
      the parser preserves sharing without granting the solver any theorem. *)
+  (* Only terms whose normal form may be the empty bit-vector need a
+     separately shared normalization. Other aliases elaborate in one pass. *)
+  fun may_be_empty names (RawAtom token) =
+        token = "@bv_empty" orelse
+        Redblackmap.inDomain (names, provenance_key token)
+    | may_be_empty names (RawList (RawAtom head :: operands)) =
+        head = "@bv" orelse head = "concat" orelse
+        head = "@from_bools" orelse head = "let" orelse
+        (case operands of
+           [operand] => (head = "@purify" orelse is_nary head) andalso
+             may_be_empty names operand
+         | _ => false)
+    | may_be_empty _ _ = false
+
+  fun bind_term_alias dicts_ref key (context : term_context) raw =
+    let
+      val normalized =
+        if may_be_empty (#empty_vectors context) raw then
+          SOME (suspend_term context
+            (fn dicts => normalize_located_term dicts raw))
+        else NONE
+      val empty = Option.map
+        (fn raw => fn () => is_raw_bv_empty (Susp.force raw)) normalized
+      val located = suspend_term context (fn dicts =>
+        let
+          val body = case normalized of
+              SOME raw => Susp.force raw
+            | NONE => normalize_located_term dicts raw
+          val result = intern_located (locate_normalized_term dicts body)
+          val term = #term result
+          val _ = if Term.is_var term then reserve_cpc_name term else ()
+        in result end)
+      fun parse token indices args =
+        if null indices andalso null args then #term (Susp.force located)
+        else SmtLib_Theories.decline ("<" ^ token ^ ">")
+          "CPC definitions take no arguments"
+      val (tydict, tmdict) = !dicts_ref
+      val _ = dicts_ref :=
+        (tydict, Library.extend_dict ((key, parse), tmdict))
+      val _ = Option.app (fn test =>
+        cpc_empty_vectors () := Redblackmap.insert
+          (!(cpc_empty_vectors ()), key, test)) empty
+    in
+      record_definition key (Definition {raw = raw,
+        value = TermAlias {located = located, empty = empty},
+        context = context})
+    end
+
   fun parse_define dicts_ref get_token =
     let
       val marked_name = get_token ()
@@ -3709,52 +3780,16 @@ local
           (Lib.fst (raw_token_stream entry (fn () =>
             raise ERR "parse_define" "incomplete CPC list element")))))
           entries
-      fun may_be_empty (RawAtom token) =
-            is_raw_bv_empty (RawAtom token) orelse
-            Redblackmap.inDomain (!(cpc_empty_vectors ()),
-              provenance_key token)
-        | may_be_empty (RawList (RawAtom head :: operands)) =
-            head = "@bv" orelse head = "concat" orelse
-            head = "@from_bools" orelse head = "let" orelse
-            (case operands of
-               [operand] => (head = "@purify" orelse is_nary head) andalso
-                 may_be_empty operand
-             | _ => false)
-        | may_be_empty _ = false
-      val previous = !(cpc_definitions ())
-      val value =
+      val context = term_context dicts_ref
+      fun record value =
+        record_definition key (Definition
+          {raw = raw, value = value, context = context})
+      val _ =
         case raw of
-          RawAtom "@list" => ListMetadata
+          RawAtom "@list" => record ListMetadata
         | RawList (RawAtom "@list" :: entries) =>
-            ListAlias (suspend_term dicts_ref (list_terms entries))
-        | _ =>
-            let
-              val normalize = suspend_term dicts_ref
-                (fn dicts => normalize_located_term dicts raw)
-              val located = suspend_term dicts_ref (fn dicts =>
-                let
-                  val result = intern_located
-                    (locate_normalized_term dicts (Susp.force normalize))
-                  val term = #term result
-                  val _ = if Term.is_var term then reserve_cpc_name term
-                          else ()
-                in result end)
-              fun alias token indices args =
-                if null indices andalso null args then
-                  #term (Susp.force located)
-                else SmtLib_Theories.decline ("<" ^ token ^ ">")
-                  "CPC definitions take no arguments"
-              val (tydict, tmdict) = !dicts_ref
-              val _ = dicts_ref := (tydict,
-                Library.extend_dict ((key, alias), tmdict))
-              val _ = if may_be_empty raw then
-                cpc_empty_vectors () := Redblackmap.insert
-                  (!(cpc_empty_vectors ()), key,
-                   fn () => is_raw_bv_empty (Susp.force normalize))
-                else ()
-            in TermAlias located end
-      val _ = cpc_definitions () := Redblackmap.insert (previous, key,
-        Definition {raw = raw, value = value, previous = previous})
+            record (ListAlias (suspend_term context (list_terms entries)))
+        | _ => bind_term_alias dicts_ref key context raw
       val _ = cpc_proof_term_symbols () :=
         HOLset.add (!(cpc_proof_term_symbols ()), key)
     in
@@ -3890,7 +3925,7 @@ local
       fun parse_supported () =
       let
       val printed_conclusion =
-        Option.map (fn raw => suspend_term dicts_ref
+        Option.map (fn raw => suspend_term (term_context dicts_ref)
           (fn dicts => Profile.profile "CPC(parse:printed_conclusion)"
             (intern_located o elaborate_located_term dicts) raw))
           raw_conclusion
@@ -3903,16 +3938,28 @@ local
         else
           let
             val entries = !rewrite_args
+            val context = term_context dicts_ref
             fun build dicts =
-              intern_located (elaborate_located_term dicts
-                (CPC_RareInstance.conclusion lookup_raw_definition rule_name
-                   entries))
+              let
+                val next = ref 0
+                (* A control character keeps these operand names private
+                   to the instance. The ordinary term reader shares their
+                   values and source trees just as for printed aliases. *)
+                fun bind scope raw =
+                  let
+                    val key = "\001CPCOperand:" ^ Int.toString (!next)
+                    val _ = next := !next + 1
+                    val _ = bind_term_alias dicts key scope raw
+                  in RawAtom key end
+                val raw = CPC_RareInstance.conclusion
+                  (lookup_raw_definition bind context) rule_name entries
+              in intern_located (elaborate_located_term dicts raw) end
               handle Feedback.HOL_ERR holerr =>
                 raise ERR "parse_step"
                   ("could not build the conclusion of CPC step " ^ id ^
                    " (rule " ^ rule_name ^ "): " ^
                    Feedback.message_of holerr)
-          in SOME (suspend_term dicts_ref build) end
+          in SOME (suspend_term context build) end
       (* The arguments of a step, from the tokens after their "(". *)
       fun parse_args get_token =
         let
