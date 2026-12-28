@@ -125,13 +125,15 @@ struct
   (* The goal that states [facts], each given in the form it takes in the
      goal with its theorem, before [target].  [names] pairs each variable of
      the goal with the term it stands for. *)
+  fun restore_assumptions names facts theorem =
+    List.foldl (fn ((_, fact), theorem) => Thm.MP theorem fact)
+      (Thm.INST (List.map (fn (variable, named) =>
+         {redex = variable, residue = named}) names) theorem)
+      facts
+
   fun assuming names facts target =
     (boolSyntax.list_mk_imp (List.map #1 facts, target),
-     fn theorem =>
-       List.foldl (fn ((_, fact), theorem) => Thm.MP theorem fact)
-         (Thm.INST (List.map (fn (variable, named) =>
-            {redex = variable, residue = named}) names) theorem)
-         facts)
+     restore_assumptions names facts)
 
   (* A variable for each of [terms], the lookup that replaces them, and the
      pairs [assuming] takes. *)
@@ -694,23 +696,30 @@ struct
 
   (* Repeated operands multiply the unfolding work when one contains
      another. Follow these dependencies in the original application DAG. *)
-  fun name_nested_with_sources prepare t =
+  fun name_nested_with_sources scope prepare t =
     let
       val (terms,repeated) = repeated_operands (Lib.K true) t
       val seen = SmtReplayCanon.new_pointer_table ()
       fun depends term = SmtPointerTable.memo seen term (fn () =>
         List.exists (fn operand => repeated operand orelse depends operand)
           (arguments term))
+      fun finish (names,facts,goal) =
+        let
+          val premises = ListPair.mapEq (fn ((v,_),(fact,_)) => (v,fact))
+            (names,facts)
+          val (query,unfold) = scope premises goal
+          val restore = restore_assumptions names
+            (List.map (fn (eq, t) => (eq,Thm.REFL t)) facts)
+        in (names,query,restore o unfold) end
     in
       if not (List.exists depends terms) then NONE
       else
         case prepare of
-          NONE =>
-            SOME (name_with_sources (operand_names indexed_names terms t))
+          NONE => SOME (finish (operand_names indexed_names terms t))
         | SOME share =>
             let val (shared, back) = share t
-                val (names, compact, restore) =
-                  name_repeated_with_sources shared
+                val (names, compact, restore) = finish
+                  (repeated_names indexed_names (Lib.K true) shared)
             in SOME (names, compact, back o restore) end
     end
 

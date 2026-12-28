@@ -81,8 +81,13 @@ sig
     (Term.term * Term.term) list * Term.term * (Thm.thm -> Thm.thm)
 
   (* Name operands if a repeated operand contains another repeated operand.
-     An optional checked preparation can share the input before naming. *)
+     The scope function receives each defining variable and its equation,
+     together with the named body. It returns a scoped obligation and
+     checked restoration to the defining implications. An optional
+     checked preparation can share the input before naming. *)
   val name_nested_with_sources :
+    ((Term.term * Term.term) list -> Term.term ->
+       Term.term * (Thm.thm -> Thm.thm)) ->
     (Term.term -> Term.term * (Thm.thm -> Thm.thm)) option -> Term.term ->
     ((Term.term * Term.term) list * Term.term * (Thm.thm -> Thm.thm)) option
 

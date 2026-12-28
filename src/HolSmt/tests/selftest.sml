@@ -6125,25 +6125,45 @@ val _ = block (fn () =>
 
 val _ = block (fn () =>
   if not (Z3.is_configured ()) then () else
-  run_test (fn () =>
-    let
-      val label = "Z3 keeps membership of a shared conditional bag"
-      val _ = testutils.tprint label
-      val selected = ``(if p then a else b) T:word8 bag``
-      val shared = Term.subst [``b:word8 bag`` |-> selected]
-        ``BAG_MERGE (b:word8 bag) b``
-      val instantiate = Term.subst [``m:word8 bag`` |-> shared]
-      val premise = instantiate ``BAG_IN (x:word8) m``
-      val goal = instantiate ``BAG_IN (x:word8) (BAG_MERGE m m)``
-      val asms = [premise,``q:bool``]
-      val theorem = Tactical.TAC_PROOF ((asms,goal),HolSmtLib.Z3_TAC)
-      val hyps = Thm.hyp theorem
-    in
-      if Thm.concl theorem ~~ goal andalso List.exists (Term.aconv premise) hyps
-         andalso List.all (fn h => List.exists (Term.aconv h) asms) hyps then
-        (check_oracle_tags label theorem; testutils.OK ())
-      else die (Hol_pp.thm_to_string theorem)
-    end))
+  let
+    val selected = ``(if p then a else b) T:word8 bag``
+    val shared = Term.subst [``b:word8 bag`` |-> selected]
+      ``BAG_MERGE (b:word8 bag) b``
+    val instantiate = Term.subst [``m:word8 bag`` |-> shared]
+    val premise = instantiate ``BAG_IN (x:word8) m``
+    val same = instantiate ``BAG_IN (x:word8) (BAG_MERGE m m)``
+    val other = instantiate ``BAG_IN (y:word8) (BAG_MERGE m m)``
+    val bridge = boolSyntax.mk_imp (premise,other)
+    fun check (label,asms,goal,required) = run_test (fn () =>
+      let
+        val _ = testutils.tprint label
+        val theorem = Tactical.TAC_PROOF ((asms,goal),HolSmtLib.Z3_TAC)
+        val hyps = Thm.hyp theorem
+      in
+        if Thm.concl theorem ~~ goal
+           andalso List.all (fn h => List.exists (Term.aconv h) hyps) required
+           andalso List.all (fn h => List.exists (Term.aconv h) asms) hyps then
+          (check_oracle_tags label theorem; testutils.OK ())
+        else die (Hol_pp.thm_to_string theorem)
+      end)
+  in
+    List.app check
+      [("Z3 keeps membership of a shared conditional bag",
+        [premise,``q:bool``],same,[premise]),
+       ("Z3 shares bag terms across a premise and an implication",
+        [premise,bridge],other,[premise,bridge]),
+       ("Z3 shares bag terms across an implication and a premise",
+        [bridge,premise],other,[premise,bridge])];
+    run_test (fn () =>
+      let
+        val _ = testutils.tprint "Z3 leaves a shared conditional bag open"
+        val leaf = ``(if p then a else b) T:bool bag``
+        val shared = Term.subst [``c:bool bag`` |-> leaf]
+          ``BAG_MERGE (c:bool bag) c``
+        val goal = Term.subst [``m:bool bag`` |-> shared]
+          ``BAG_MERGE (m:bool bag) m = EMPTY_BAG``
+      in expect_sat "Z3 (proofs)" HolSmtLib.Z3_TAC goal; testutils.OK () end)
+  end)
 
 val _ = block (fn () =>
   if not (CVC.is_configured ()) then () else
