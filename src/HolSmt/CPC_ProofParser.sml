@@ -3782,19 +3782,34 @@ local
       val (raw_conclusion, attr) =
         if first = ":rule" then (NONE, first)
         else
-          (SOME (read_raw_term
-             (Library.undo_look_ahead [first] get_token)),
-           get_token ())
+          (SOME (if first = "(" then read_raw_term
+             (Library.undo_look_ahead [first] get_token)
+           else if first = ")" then raise ERR "parse_step" "expected :rule"
+           else RawAtom first), get_token ())
       val _ = if attr = ":rule" then () else
         raise ERR "parse_step" "expected :rule"
       val rule_name = get_token ()
+      val _ = if cpc_simple_symbol rule_name then () else
+        raise ERR "parse_step" "expected a CPC rule name"
+      val unsupported_diagnostic = rare_unsupported_diagnostic rule_name
       val rule =
-        case lookup_rule version rule_name of
-          SOME rule => rule
-        | NONE => raise ERR "parse_step"
+        case (lookup_rule version rule_name, raw_conclusion,
+              unsupported_diagnostic) of
+          (SOME rule, _, NONE) => rule
+        | (_, SOME _, _) => mk_rule ProofRule (rule_name, HStepProve)
+        | (SOME rule, NONE, SOME _) => rule
+        | (NONE, NONE, _) => raise ERR "parse_step"
             (registry_lookup_failure version rule_name)
-      val unsupported_diagnostic =
-        rare_unsupported_diagnostic rule_name
+      val stated_only = #replay_handler rule = HStepProve andalso
+        Option.isSome raw_conclusion
+      fun argument_value () =
+        case get_token () of
+          "(" => skip_sexp get_token
+        | ")" => raise ERR "parse_step" "missing CPC step attribute value"
+        | token =>
+            if String.isPrefix ":" token then
+              raise ERR "parse_step" "missing CPC step attribute value"
+            else ()
       (* Unsupported entries may contain symbols for which HOL deliberately
          has no dictionary entry.  They still have to be valid CPC steps:
          consume and check every premise/argument occurrence, every attribute,
@@ -3876,7 +3891,8 @@ local
       let
       val printed_conclusion =
         Option.map (fn raw => suspend_term dicts_ref
-          (fn dicts => intern_located (elaborate_located_term dicts raw)))
+          (fn dicts => Profile.profile "CPC(parse:printed_conclusion)"
+            (intern_located o elaborate_located_term dicts) raw))
           raw_conclusion
       val is_rewrite = CPC_RareInstance.is_rule rule_name
       val rewrite_args = ref ([] : CPC_RareInstance.raw_term list)
@@ -4230,26 +4246,34 @@ local
         | ":args" =>
             if seen_args then raise ERR "parse_step"
               ("duplicate :args in CPC step " ^ id)
+            else if stated_only then
+              (Library.expect_token "(" (get_token ());
+               skip_sexp get_token;
+               attrs seen_premises true premises args)
             else if is_rewrite then
               attrs seen_premises true premises (rewrite_step_args ())
             else
               let val _ = Library.expect_token "(" (get_token ()) in
                 attrs seen_premises true premises (parse_args get_token)
               end
-        | attribute => raise ERR "parse_step"
-            ("unknown CPC step attribute " ^ attribute ^
-             " in cvc5 version " ^ version)
+        | attribute =>
+            if stated_only andalso attribute <> ":rule" andalso
+               String.isPrefix ":" attribute then
+              (argument_value (); attrs seen_premises seen_args premises args)
+            else raise ERR "parse_step"
+              ("unknown CPC step attribute " ^ attribute ^
+               " in cvc5 version " ^ version)
       in
         attrs false false [] []
       end
     in
-      case unsupported_diagnostic of
-        SOME diagnostic =>
+      case (unsupported_diagnostic, raw_conclusion) of
+        (SOME diagnostic, NONE) =>
           (Option.app validate_raw raw_conclusion;
            consume_unsupported false false diagnostic;
            record_unsupported (rule_name, diagnostic);
            (id, NONE))
-      | NONE => (id, SOME (parse_supported ()))
+      | _ => (id, SOME (parse_supported ()))
     end
 
   datatype command_signature =

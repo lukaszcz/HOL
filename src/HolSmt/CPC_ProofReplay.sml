@@ -473,7 +473,6 @@ local
     hits : int ref,
     misses : int ref,
     context_rejections : int ref,
-    omitted_bypasses : int ref,
     cardinality : int ref,
     peak_cardinality : int ref,
     step_cardinality : int ref
@@ -483,7 +482,6 @@ local
     hits = ref 0,
     misses = ref 0,
     context_rejections = ref 0,
-    omitted_bypasses = ref 0,
     cardinality = ref 0,
     peak_cardinality = ref 0,
     step_cardinality = ref 0
@@ -847,7 +845,6 @@ local
       hits = !(#hits stats),
       misses = !(#misses stats),
       context_rejections = !(#context_rejections stats),
-      omitted_bypasses = !(#omitted_bypasses stats),
       cardinality = !(#cardinality stats),
       peak_cardinality = !(#peak_cardinality stats),
       step_cardinality = !(#step_cardinality stats)
@@ -1091,26 +1088,12 @@ local
       Thm.TRANS string_lift regex_lift
     end
 
-  fun replay_refl conclusion args =
-    case conclusion of
-      SOME eq =>
-        (case Lib.total dest_reglan_equiv eq of
-           SOME (left, right) =>
-             if Term.aconv left right then replay_reglan_refl left
-             else raise ERR "refl"
-               "CPC RegLan refl conclusion is not reflexive"
-         | NONE =>
-             let val (left, right) = boolSyntax.dest_eq eq in
-               if Term.aconv left right then Thm.REFL left
-               else raise ERR "refl" "CPC refl conclusion is not reflexive"
-             end)
-    | NONE =>
-        let val argument = expect_one_arg "refl" args in
-          if Type.compare
-              (Term.type_of argument, reglan_ty) = EQUAL
-          then replay_reglan_refl argument
-          else Thm.REFL argument
-        end
+  fun replay_refl args =
+    let val argument = expect_one_arg "refl" args in
+      if Type.compare (Term.type_of argument, reglan_ty) = EQUAL then
+        replay_reglan_refl argument
+      else Thm.REFL argument
+    end
 
   fun replay_eq_refl args =
     Drule.EQT_INTRO (Thm.REFL (expect_one_arg "eq-refl" args))
@@ -1185,31 +1168,6 @@ local
 
   fun canonical_term target =
     boolSyntax.rhs (Thm.concl (SmtReplayCanon.cpc_canon_conv target))
-
-  (* Normalize the certificate conclusion with 'canon', check that the
-     replayed result matches it, and map the result back to the conclusion
-     the certificate declared. Semantic validation and checked nodewise
-     transport are mandatory, independently of optional cache capacity. *)
-  fun restore_with canon what name conclusion theorem =
-    case conclusion of
-      NONE => theorem
-    | SOME target =>
-        let
-          val target_norm = canon target
-          val normalized_target = boolSyntax.rhs (Thm.concl target_norm)
-          val order = SmtSkeletonProve.new_semantic_order ()
-          val _ = order (Thm.concl theorem,normalized_target) = EQUAL orelse
-            raise ERR name
-              (what ^ " result differs from the certificate conclusion; " ^
-               "result=" ^ Library.term_to_string (Thm.concl theorem) ^
-               "; target=" ^ Library.term_to_string normalized_target)
-        in
-          Thm.EQ_MP (Thm.SYM target_norm)
-            (SmtSkeletonProve.exact_conclusion normalized_target theorem)
-        end
-
-  val restore_canonical_conclusion =
-    restore_with SmtReplayCanon.cpc_canon_conv "canonical"
 
   fun canonical_premises prems =
     List.map SmtReplayCanon.cpc_canon_rule prems
@@ -1331,10 +1289,6 @@ local
     in
       convert
     end
-
-  fun restore_strong_canonical_conclusion canon name conclusion theorem =
-    restore_with canon "strong canonical" name conclusion
-      (Conv.CONV_RULE canon theorem)
 
   (* Canonicalization can discharge a premise completely.  Such a proof is
      logically neutral in the surrounding chain, but its hypotheses must
@@ -1652,17 +1606,8 @@ local
   fun replay_true_intro prems =
     Drule.EQT_INTRO (expect_one_premise "true_intro" prems)
 
-  fun replay_evaluate conclusion args =
-    let val arg = expect_one_arg "evaluate" args
-        val th = SmtReplayCanon.ground_evaluate_conv arg
-    in
-      case conclusion of
-        NONE => th
-      | SOME target =>
-          if Term.aconv (Thm.concl th) target then th
-          else raise ERR "evaluate"
-            "CPC evaluate result differs from its declared conclusion"
-    end
+  fun replay_evaluate args =
+    SmtReplayCanon.ground_evaluate_conv (expect_one_arg "evaluate" args)
 
   fun conjunction_source_name ParsedConjunction = "parsed"
     | conjunction_source_name RecoveredConjunction = "recovered"
@@ -1673,7 +1618,7 @@ local
     | conjunction_source_name EqResolveConjunction = "eq_resolve"
     | conjunction_source_name CongruenceConjunction = "congruence"
 
-  fun replay_and_elim conclusion args (premise_step : replayed_step) =
+  fun replay_and_elim args (premise_step : replayed_step) =
     let
       val premise = step_theorem premise_step
       val conjunction = Thm.concl premise
@@ -1703,12 +1648,6 @@ local
              recovered_checked_provenance
                "and_elim selected an operand after metadata compaction"
                conjunct)
-      val _ = case conclusion of
-          NONE => ()
-        | SOME target =>
-            if Term.aconv target (Thm.concl theorem) then ()
-            else raise ERR "and_elim"
-              "declared CPC result differs from its indexed conjunct"
     in
       (theorem, conjunct_provenance)
     end
@@ -6483,7 +6422,7 @@ local
           end
       end
 
-    fun replay_equiv_elim rule contradiction conclusion prems =
+    fun replay_equiv_elim rule contradiction prems =
       let
         val name = CPC_Proof.handler_name (Plan.clausal_handler rule)
         val premise = expect_one_premise name prems
@@ -6498,13 +6437,9 @@ local
           end
       in
         derived ()
-        handle Feedback.HOL_ERR _ =>
-          (case conclusion of
-            SOME target => tautological_consequence premise target
-          | NONE => if Term.aconv (Thm.concl premise) boolSyntax.T
-              then premise
-              else raise ERR name
-                "non-equality premise requires a declared conclusion")
+        handle error as Feedback.HOL_ERR _ =>
+          if Term.aconv (Thm.concl premise) boolSyntax.T then premise
+          else raise error
       end
   end
 
@@ -7383,13 +7318,13 @@ local
       val left_proof = Thm.EQ_MP (Thm.SYM premise) right_proof
     in Thm.MP (Thm.NOT_ELIM not_left) left_proof end
 
-  fun replay_equiv_elim2 conclusion prems =
+  fun replay_equiv_elim2 prems =
     replay_equiv_elim ClausalPlan.EquivElim2
-      equiv_elim2_contradiction conclusion prems
+      equiv_elim2_contradiction prems
 
-  fun replay_equiv_elim1 conclusion prems =
+  fun replay_equiv_elim1 prems =
     replay_equiv_elim ClausalPlan.EquivElim1
-      equiv_elim1_contradiction conclusion prems
+      equiv_elim1_contradiction prems
 
   fun arith_prove target =
     profile "CPC(rung:arith/cases)" SmtArithProve.prove_with_cases target
@@ -7498,7 +7433,7 @@ local
     intSyntax.dest_geq tm
     handle Feedback.HOL_ERR _ => realSyntax.dest_geq tm
 
-  fun replay_arith_mult_abs_comparison prems conclusion =
+  fun replay_arith_mult_abs_comparison prems =
     let
       datatype direct_factor_relation =
           DirectAbsEq of
@@ -7553,13 +7488,6 @@ local
           else raise ERR "arith_mult_abs_comparison"
             (label ^ " equivalence does not match the pairwise result")
         end
-      fun finish result =
-        case conclusion of
-          NONE => result
-        | SOME target =>
-            if Term.aconv (Thm.concl result) target then result
-            else raise ERR "arith_mult_abs_comparison"
-              "reconstructed absolute-product relation does not match"
       fun require_same_type (left, right) =
         Lib.equal (Term.type_of left) (Term.type_of right) orelse
         raise ERR "arith_mult_abs_comparison"
@@ -7793,10 +7721,9 @@ local
                   "first premise must be |t1| = |s1| or |t1| > |s1|"
           in
             case first_relation of
-              DirectAbsEq _ => finish (List.foldl equality_fold first rest)
+              DirectAbsEq _ => List.foldl equality_fold first rest
             | DirectAbsGt {left, right, ...} =>
-                finish (#1 (List.foldl strict_fold
-                  (first, left, right) rest))
+                #1 (List.foldl strict_fold (first, left, right) rest)
           end
     end
 
@@ -8056,7 +7983,7 @@ local
   (* Compact CPC omits the conclusion of the read-over-write rules and gives
      only the selected update term.  Reconstruct the equality specified by
      the rule before handing it to the bounded, kernel-checked array prover. *)
-  fun replay_arrays_read_over_write name prems conclusion args =
+  fun replay_arrays_read_over_write name prems args =
     let
       fun selected_update selected =
         let
@@ -8084,10 +8011,8 @@ local
               boolSyntax.mk_eq (selected, right)
             end
         | _ => raise ERR name "expected one selected update term"
-      val target =
-        case conclusion of SOME target => target | NONE => omitted_target ()
     in
-      prove_from_prems SmtArrayProve.array_steered prems target
+      prove_from_prems SmtArrayProve.array_steered prems (omitted_target ())
     end
 
   val ite_rewrite_laws =
@@ -9763,7 +9688,7 @@ local
       else SmtSkeletonProve.exact_conclusion target (Conv.CONV_RULE codes law)
     end
 
-  fun replay_trust_admitted_mode_using word_circuit native_bag
+  fun replay_trust_admitted_mode_using word_circuit general native_bag
       candidate_validation
       admit allow_defer force_fp state prems args =
     SmtSeqProve.with_admission_errors (fn () =>
@@ -11381,15 +11306,16 @@ local
           (fn () => SmtResource.or_else
              (fn () => profile "CPC(rung:trust/rdiv)" replay_rdiv ())
              (fn () => profile "CPC(rung:trust/step)"
-                (SmtStepProve.prove prems) target))
+                (general prems) target))
     end)
 
   val replay_trust_admitted_mode =
-    replay_trust_admitted_mode_using bounded_fp_word_circuit false
+    replay_trust_admitted_mode_using bounded_fp_word_circuit
+      SmtStepProve.prove false
 
-  fun replay_trust_admitted native_bag admit force_fp state prems args =
-    replay_trust_admitted_mode_using bounded_fp_word_circuit native_bag
-      false admit (not force_fp) force_fp state prems args
+  fun replay_trust_admitted general native_bag admit state prems args =
+    replay_trust_admitted_mode_using bounded_fp_word_circuit general native_bag
+      false admit true false state prems args
 
   fun replay_ite_eq args =
     let
@@ -11417,6 +11343,23 @@ local
   fun replay_not_ite_elim2 prems = replay_clausal_elimination
     ClausalPlan.NotIteElim2 prems
 
+  fun check_scope_hypotheses hyp (state : state) thm =
+    let
+      val allowed = HOLset.addList (#asserted_hyps state, #scope_hyps state)
+      val obligations = case #private_const_hyps state of
+          NONE => Term.empty_tmset
+        | SOME recorded => HOLset.filter (fn tm => not (Term.aconv tm hyp))
+            (!recorded)
+      val allowed = HOLset.union (allowed,obligations)
+    in
+      HOLset.isSubset (Thm.hypset thm, allowed) orelse
+        raise ERR "scope"
+          ("CPC scope pop did not close all of its local assumptions; " ^
+           "popped=" ^ Library.term_to_string hyp ^ "; residual=" ^
+           String.concatWith ", " (List.map Library.term_to_string
+             (HOLset.listItems (HOLset.difference (Thm.hypset thm, allowed)))))
+    end
+
   fun replay_scope state prems =
     let
       val premise = expect_one_premise "scope" prems
@@ -11431,18 +11374,7 @@ local
         else premise
       val (hyp, state) = pop_scope_hyp state
       val thm = Thm.DISCH hyp premise
-      val allowed = HOLset.addList (#asserted_hyps state, #scope_hyps state)
-      val obligations = case #private_const_hyps state of
-          NONE => Term.empty_tmset
-        | SOME recorded => HOLset.filter (fn tm => not (Term.aconv tm hyp))
-            (!recorded)
-      val allowed = HOLset.union (allowed,obligations)
-      val _ = HOLset.isSubset (Thm.hypset thm, allowed) orelse
-        raise ERR "scope"
-          ("CPC scope pop did not close all of its local assumptions; " ^
-           "popped=" ^ Library.term_to_string hyp ^ "; residual=" ^
-           String.concatWith ", " (List.map Library.term_to_string
-             (HOLset.listItems (HOLset.difference (Thm.hypset thm, allowed)))))
+      val _ = check_scope_hypotheses hyp state thm
     in
       (state, thm)
     end
@@ -12130,7 +12062,7 @@ local
     | _ => raise ERR "arith_mult_sign"
       "expected a conjunction of positive factors and their product"
 
-  fun replay_arith_trichotomy declared prems =
+  fun replay_arith_trichotomy prems =
     let
       datatype relation = Eq | Lt | Le | Gt | Ge
       fun dest_relation tm =
@@ -12207,10 +12139,6 @@ local
           Thm.MP (Drule.SPECL [left, right] rule)
             (Thm.CONJ left_le_right right_le_left)
         end
-      fun prove_declared fallback =
-        case declared of
-          SOME target => arith_prove_from_prems prems target
-        | NONE => arith_prove_from_prems prems fallback
     in
       case prems of
         [premise1, premise2] =>
@@ -12233,20 +12161,19 @@ local
               else relation2_raw
             val premise1' = Rewrite.PURE_REWRITE_RULE alias_rewrites premise1
             val premise2' = Rewrite.PURE_REWRITE_RULE alias_rewrites premise2
+            fun prove () = arith_prove_from_prems prems
+              (conclusion (relation1, relation2, left, right))
+            fun ordered lower upper =
+              antisym (normalize_aliases left) (normalize_aliases right)
+                lower upper
+              handle Feedback.HOL_ERR _ => prove ()
           in
-          if same_operands orelse reversed_operands then
-            ((case (relation1, relation2) of
-               (Ge, Le) => antisym (normalize_aliases left)
-                 (normalize_aliases right) premise2' premise1'
-             | (Le, Ge) => antisym (normalize_aliases left)
-                 (normalize_aliases right) premise1' premise2'
-             | _ => arith_prove_from_prems prems
-                 (conclusion (relation1, relation2, left, right)))
-             handle Feedback.HOL_ERR _ =>
-               prove_declared
-                 (conclusion (relation1, relation2, left, right)))
-          else prove_declared
-            (conclusion (relation1, relation2, left, right))
+            if same_operands orelse reversed_operands then
+              (case (relation1, relation2) of
+                 (Ge, Le) => ordered premise2' premise1'
+               | (Le, Ge) => ordered premise1' premise2'
+               | _ => prove ())
+            else prove ()
           end
       | _ => raise ERR "arith_trichotomy" "expected two CPC premises"
     end
@@ -15754,18 +15681,10 @@ local
          | RareUnsupported diagnostic => raise ERR name diagnostic
         end
 
-  fun unsupported_step (step as {id, rule, ...} : step) =
-    let
-      val conclusion_text =
-        case stated_conclusion step of
-          SOME located => Library.term_to_string (#term located)
-        | NONE => "<omitted>"
-    in
-      raise ERR "replay_step"
-        ("unsupported CPC step: rule=" ^ #name rule ^ "; namespace=" ^
-         namespace_name (#namespace rule) ^ "; step=" ^ id ^
-         "; conclusion=" ^ conclusion_text)
-    end
+  fun unsupported_step ({id, rule, ...} : step) =
+    raise ERR "replay_step"
+      ("unsupported CPC step: rule=" ^ #name rule ^ "; namespace=" ^
+       namespace_name (#namespace rule) ^ "; step=" ^ id)
 
   fun replay_step_admitted native_bag datatype_admit record_scope
       strong_canon state (step : step) =
@@ -15776,9 +15695,6 @@ local
     let
       val {id, conclusion = printed, instance = _, rule, premises,
         args = located_args, args_error} = step
-      val located_conclusion = Option.map Susp.force printed
-      val conclusion = Option.map
-        (fn (located : located_term) => #term located) located_conclusion
       val args = List.map (fn (located : located_term) => #term located)
         located_args
       val premise_steps = List.map
@@ -15813,34 +15729,21 @@ local
               (Thm.concl theorem)) theorem
         end
         handle Feedback.HOL_ERR _ => unavailable_result reason theorem
-      fun require_declared name theorem =
-        case conclusion of
-          NONE => theorem
-        | SOME target =>
-            if Term.aconv (Thm.concl theorem) target then theorem
-            else raise ERR name
-              "direct result differs from the declared conclusion"
       fun attempt work fallback =
         work () handle Feedback.HOL_ERR _ => fallback ()
       fun trans_phase name work =
         if cpc_trace_full () then
           profile ("CPC(trans:" ^ name ^ ")") work ()
         else work ()
-      fun canonical_handler name replay =
+      fun canonical_handler replay =
         let val exposed = List.map expose_true_equality prems in
-          require_declared name (replay exposed)
+          replay exposed
         handle Feedback.HOL_ERR _ =>
-          (restore_canonical_conclusion name conclusion
-             (replay
-               (List.map expose_true_equality
-                 (canonical_premises exposed)))
+          (replay (List.map expose_true_equality (canonical_premises exposed))
            handle Feedback.HOL_ERR _ =>
-             restore_strong_canonical_conclusion strong_canon
-               name conclusion
-               (replay
-                 (List.map expose_true_equality
-                   (List.map
-                     (Conv.CONV_RULE strong_canon) exposed))))
+             Conv.CONV_RULE strong_canon
+               (replay (List.map expose_true_equality
+                 (List.map (Conv.CONV_RULE strong_canon) exposed))))
         end
       fun checked_resolution () =
         let
@@ -15968,26 +15871,9 @@ local
             | [literal] => {term = term, provenance = #provenance literal}
             | _ => {term = term, provenance = ApplicationProvenance
                 ("or", List.map #provenance occurrences)}
-          fun same_declared_view result stated =
-            case (source_clause_literals result,
-                  source_clause_literals stated) of
-              (SOME left, SOME right) =>
-                ListPair.allEq (fn (l, r) => same_occurrence l r)
-                  (resolution_occurrences result left,
-                   resolution_occurrences stated right)
-            | _ => same_occurrence result stated
-          fun check_declared (result : located_term) =
-            case located_conclusion of
-              SOME stated =>
-                if not (same (#term result) (#term stated)) then
-                  bad "direct result differs from the declared conclusion"
-                else if not (same_declared_view result stated) then
-                  bad "declared clause changes source occurrences"
-                else stated
-            | NONE => result
           fun finish theorem occurrences =
             located_result name theorem
-              (check_declared (project (Thm.concl theorem) occurrences))
+              (project (Thm.concl theorem) occurrences)
           fun binary () =
             case (located_args, premise_steps) of
               ([polarity, term], [first, second]) =>
@@ -16106,7 +15992,6 @@ local
                   | SOME target =>
                       let
                         val target_term = #term target
-                        val checked = check_declared target
                         val target_view = case source_clause_literals target of
                             SOME terms => resolution_occurrences target terms
                           | NONE => semantic (Lib.K false) target_term
@@ -16137,7 +16022,7 @@ local
                                   "recorded clause omits a surviving literal"
                             | [] => List.map #term target_view
                       in located_result name
-                        (prove target_term proof_view) checked
+                        (prove target_term proof_view) target
                       end
                 end
             | [] => bad "expected a resolution premise"
@@ -16176,102 +16061,54 @@ local
           handle Feedback.HOL_ERR _ =>
             replay_normalized_reordering strong_canon prems target
         end
-      (* This rule-specific result validates every SKOLEMIZE premise,
-         source boundary, and declared conclusion before a generic theorem
-         with the same conclusion can be reused.  On a cache miss dispatch
-         consumes it; NONE is retained only so an ablation can demonstrate
-         that dispatch itself also fails closed. *)
       val handler = #replay_handler rule
-      val rule_preflight =
-        ((case handler of
-            HSkolemize => SOME
-              (skolemize_preflight conclusion located_args premise_steps)
-          | _ => NONE)
-         handle Feedback.HOL_ERR holerr =>
-           raise ERR "replay_step"
-             ("CPC step " ^ id ^ " (rule " ^ #name rule ^
-              ") failed preflight: " ^ Feedback.message_of holerr))
-      (* Cache/proforma probe follows every rule-specific preflight.  We can
-         only probe a declared conclusion; omitted CPC conclusions are
-         rule-derived. *)
-      fun omitted_conclusion () =
-            (#omitted_bypasses (#cache_stats state) :=
-               !(#omitted_bypasses (#cache_stats state)) + 1;
-             profile_event "CPC(cache:omitted_conclusion)";
-             NONE)
-      val cached =
-        case conclusion of
-          NONE => omitted_conclusion ()
-        | SOME target =>
-            (case handler of
-               HScope => (profile_event "CPC(cache:scope_bypass)"; NONE)
-             | HSplit => (profile_event "CPC(cache:split_bypass)"; NONE)
-             | HIteRewrite => NONE
-             | HResolution => NONE
-             | HEqResolve => NONE
-             | HTrans => NONE
-             | HSymm => NONE
-             | HModusPonens => NONE
-             | HEvaluate => NONE
-             | _ => (SOME (cached_thm state target)
-                 handle Feedback.HOL_ERR _ => NONE))
-      fun check_conclusion result =
-        (profile "CPC(check:step_conclusion)" (fn () =>
-           case conclusion of
-             NONE => ()
-           | SOME target =>
-               if shared_aconv (Thm.concl (result_theorem result)) target
-               then ()
-               else raise ERR "replay_step" ("CPC rule " ^ #name rule ^
-                 " produced a conclusion different from its certificate")) ();
-         result)
-      fun general_step target =
-        case target of
-          SOME located =>
-            located_result "general CPC step"
-              (SmtStepProve.prove prems (#term located)) located
+      fun from_printed prove =
+        case Option.map Susp.force printed of
+          NONE => opaque (prove NONE)
+        | SOME located =>
+            located_result (#name rule) (prove (SOME (#term located))) located
+      fun general_step premises located =
+        located_result "general CPC step"
+          (profile "CPC(step:general)" (SmtStepProve.prove premises)
+            (#term located)) located
+      fun prove_stated premises =
+        case stated_conclusion step of
+          SOME located => general_step premises located
         | NONE => unsupported_step step
-      fun fallback_target () =
-        if handler = HAciNorm andalso not (Option.isSome located_conclusion)
-        then case located_args of [target] => SOME target | _ => NONE
-        else stated_conclusion step
       fun recover fast_error =
-        if handler = HAciNorm orelse CPC_RareInstance.is_rule (#name rule) then
-          (general_step (fallback_target ())
-          handle Feedback.HOL_ERR general_error =>
-            raise ERR "replay_step"
-              (Feedback.message_of fast_error ^
-               "; general step prover: " ^ Feedback.message_of general_error))
-        else raise Feedback.HOL_ERR fast_error
-      val (state, result) =
-        if handler = HScope then
-          let
-            val (state, theorem) =
-              profile ("CPC(handler:" ^ namespace_name (#namespace rule) ^
-                "/" ^ #name rule ^ ")")
-                (fn () => replay_scope state prems) ()
-          in
-            (state, check_conclusion (opaque theorem))
-          end
-        else
-          let
-            val result = case cached of
-              SOME theorem =>
-                (case located_conclusion of
-                   SOME located =>
-                     check_conclusion
-                       (located_result "cached CPC step" theorem located)
-                 | NONE => raise ERR "replay_step"
-                     "omitted CPC conclusion unexpectedly used theorem cache")
+        let
+          fun fallback () =
+            case stated_conclusion step of
+              SOME located =>
+                if handler = HScope then
+                  let
+                    val (hyp, popped) = pop_scope_hyp state
+                    val result = general_step
+                      (List.map (Thm.DISCH hyp) prems) located
+                    val _ = check_scope_hypotheses hyp popped
+                      (result_theorem result)
+                  in (popped, result) end
+                else (state, general_step prems located)
             | NONE =>
-              (let
-                fun fast () =
-                  profile ("CPC(handler:" ^ namespace_name (#namespace rule) ^
-                    "/" ^ #name rule ^ ")") (fn () =>
-                    (case handler of
+                (case (handler, located_args) of
+                   (HAciNorm, [located]) =>
+                     (state, general_step prems located)
+                 | _ => raise Feedback.HOL_ERR fast_error)
+        in
+          if Option.isSome printed orelse Option.isSome (#instance step) orelse
+             (handler = HAciNorm andalso List.length located_args = 1) then
+            (fallback ()
+             handle Feedback.HOL_ERR general_error =>
+               raise ERR "replay_step" (Feedback.message_of fast_error ^
+                 "; general step prover: " ^
+                 Feedback.message_of general_error))
+          else raise Feedback.HOL_ERR fast_error
+        end
+      fun fast () =
+        case handler of
            HRefl =>
                let
-                 val theorem = replay_refl conclusion args
+                 val theorem = replay_refl args
                  val provenance =
                    case located_args of
                      [located] => EqualityProvenance
@@ -16293,55 +16130,39 @@ local
                in exact_result provenance theorem end
            | HSymm => replay_symm_result premise_steps
            | HTrans =>
-               (if List.exists (is_reglan_equiv o Thm.concl) prems then
-                  unavailable_result
-                    "RegLan transitivity uses semantic language equivalence"
-                    (require_declared "trans" (replay_trans prems))
-                else case conclusion of
-                  SOME _ =>
-                    opaque (require_declared "trans" (replay_trans prems))
-                | NONE => trans_phase "shared" (fn () =>
-                    replay_shared_trans_result premise_steps))
+               if List.exists (is_reglan_equiv o Thm.concl) prems then
+                 unavailable_result
+                   "RegLan transitivity uses semantic language equivalence"
+                   (replay_trans prems)
+               else trans_phase "shared" (fn () =>
+                 replay_shared_trans_result premise_steps)
            | HCong =>
-               (if Option.getOpt
-                     (Option.map is_reglan_equiv conclusion, false) orelse
-                   List.exists (is_reglan_equiv o Thm.concl) prems then
-                  (case conclusion of
-                     SOME target => unavailable_result
-                       "RegLan congruence uses semantic language equivalence"
-                       (replay_reglan_cong target prems)
-                   | NONE =>
-                       let val source = expect_one_arg "cong" args in
-                         unavailable_result
-                           "RegLan congruence uses semantic language equivalence"
-                           (if is_reglan_equiv source then
-                              replay_reglan_cong_from_source source prems
-                            else if Type.compare
-                              (Term.type_of source,
-                               reglan_ty) = EQUAL then
-                              replay_reglan_producer_cong_from_source
-                                source prems
-                            else
-                              replay_reglan_consumer_cong_from_source
-                                source prems)
-                       end)
-                else
-                  case located_args of
+               if List.exists (is_reglan_equiv o Thm.concl) prems then
+                 (case args of
+                    [source] => unavailable_result
+                      "RegLan congruence uses semantic language equivalence"
+                      (if is_reglan_equiv source then
+                         replay_reglan_cong_from_source source prems
+                       else if Type.compare
+                         (Term.type_of source, reglan_ty) = EQUAL then
+                         replay_reglan_producer_cong_from_source source prems
+                       else replay_reglan_consumer_cong_from_source source prems)
+                  | _ => from_printed
+                      (fn SOME target => replay_reglan_cong target prems
+                        | NONE => raise ERR "cong" "expected one CPC argument"))
+               else
+                 (case located_args of
                     [source] => replay_positional_cong source premise_steps
                   | _ => raise ERR "cong" "expected exactly one CPC :args term")
            | HHoCong => opaque ( replay_ho_cong prems)
            | HBetaReduce => opaque ( replay_beta_reduce args)
            | HLambdaElim => opaque ( replay_lambda_elim args)
            | HEqResolve =>
-               (case conclusion of
-                  SOME _ => opaque
-                    (require_declared "eq_resolve" (replay_eq_resolve prems))
-                | NONE =>
-                    let
-                      val (theorem, provenance) =
-                        replay_eq_resolve_with_provenance premise_steps
-                    in exact_result provenance theorem end)
-           | HContra => opaque ( canonical_handler "contra" replay_contra)
+               let
+                 val (theorem, provenance) =
+                   replay_eq_resolve_with_provenance premise_steps
+               in exact_result provenance theorem end
+           | HContra => opaque (canonical_handler replay_contra)
            | HFalseIntro => opaque ( replay_false_intro prems)
            | HFalseElim => opaque ( replay_false_elim prems)
            | HTrueElim => replay_true_elim_result premise_steps
@@ -16349,13 +16170,13 @@ local
            | HEvaluate =>
                conjunction_free_equality_result
                  "evaluation result contains an exact conjunction"
-                 (replay_evaluate conclusion args)
+                 (replay_evaluate args)
            | HAndElim =>
                (case premise_steps of
                   [premise_step] =>
                     let
                       val (theorem, provenance) =
-                        replay_and_elim conclusion args premise_step
+                        replay_and_elim args premise_step
                     in exact_result provenance theorem end
                 | _ => raise ERR "and_elim"
                     "expected exactly one CPC premise")
@@ -16458,28 +16279,29 @@ local
                opaque (replay_not_equiv_elim1 prems)
            | HNotEquivElim2 =>
                opaque (replay_not_equiv_elim2 prems)
-           | HEquivElim2 => opaque ( replay_equiv_elim2 conclusion prems)
-           | HEquivElim1 => opaque ( replay_equiv_elim1 conclusion prems)
+           | HEquivElim2 => opaque (replay_equiv_elim2 prems)
+           | HEquivElim1 => opaque (replay_equiv_elim1 prems)
            | HArithRule =>
                replay_arith_rule_result (#name rule) located_args
-           | HArithRel =>
-               let
-                 val () = profile_event
-                   (case conclusion of
-                      SOME _ => "CPC(arith_rel:dispatch/declared)"
-                    | NONE => "CPC(arith_rel:dispatch/omitted)")
-               in opaque (replay_arith_rel prems args) end
+           | HArithRel => opaque (replay_arith_rel prems args)
            | HArithAbsEq => opaque ( replay_arith_abs_eq args)
            | HArithAbsIntGt => opaque ( replay_arith_abs_int_gt args)
            | HArraysSelectConst => opaque ( replay_arrays_select_const args)
            | HArraysReadOverWrite => opaque (
-               replay_arrays_read_over_write (#name rule) prems conclusion args)
+               replay_arrays_read_over_write (#name rule) prems args)
            | HIteNegBranch => replay_ite_neg_branch located_args prems
            | HIteRewrite =>
                replay_ite_rewrite (#name rule) prems located_args
-           | HTrust => opaque
-               (replay_trust_admitted native_bag datatype_admit
-                  false state prems args)
+           | HTrust =>
+               let
+                 fun general premises target =
+                   if Option.isSome printed then
+                     raise ERR "trust" "specialized methods failed"
+                   else SmtStepProve.prove premises target
+               in opaque
+                 (replay_trust_admitted general native_bag datatype_admit
+                   state prems args)
+               end
            | HIteEq => opaque ( replay_ite_eq args)
            | HIteElim1 => opaque ( replay_ite_elim1 prems)
            | HIteElim2 => opaque ( replay_ite_elim2 prems)
@@ -16555,15 +16377,12 @@ local
                    replay_and_intro premise_steps
                in exact_result provenance theorem end
            | HSkolemize =>
-               (case rule_preflight of
-                  SOME result => result
-                | NONE =>
-                    skolemize_preflight conclusion located_args premise_steps)
+               skolemize_preflight NONE located_args premise_steps
            | HArithMultNeg => opaque ( replay_arith_mult_neg args)
            | HArithMultPos => opaque ( replay_arith_mult_pos args)
            | HArithMultSign => opaque ( replay_arith_mult_sign args)
            | HArithTrichotomy =>
-               opaque (replay_arith_trichotomy conclusion prems)
+               opaque (replay_arith_trichotomy prems)
            | HArithReduction =>
                let
                  val (theorem, provenance) = replay_arith_reduction args
@@ -16573,11 +16392,10 @@ local
            | HArithMinLt2 => opaque ( replay_arith_min_lt2 args)
            | HIntTightLb => opaque ( replay_int_tight_lb prems)
            | HIntTightUb => opaque ( replay_int_tight_ub prems)
-           | HModusPonens => opaque
-               (require_declared "modus_ponens" (replay_modus_ponens prems))
+           | HModusPonens => opaque (replay_modus_ponens prems)
            | HArithSumUb => opaque ( replay_arith_sum_ub prems)
            | HArithMultAbsComparison => opaque (
-               replay_arith_mult_abs_comparison prems conclusion)
+               replay_arith_mult_abs_comparison prems)
            | HAciNorm =>
                (case located_args of
                   [target] =>
@@ -16638,21 +16456,27 @@ local
                  | _ => opaque theorem
                end
            | HSeqRewrite => opaque (
-               replay_seq_rewrite datatype_admit (#name rule)
-                 prems conclusion args)
-           | HRareInventory => opaque (
-               replay_rare_inventory datatype_admit state (#name rule)
-                 prems conclusion located_args)
+               replay_seq_rewrite datatype_admit (#name rule) prems NONE args)
+           | HRareInventory =>
+               let
+                 fun prove target =
+                   replay_rare_inventory datatype_admit state (#name rule)
+                     prems target located_args
+               in
+                 case rare_inventory_lookup (#name rule) of
+                   SOME {replay_kind = RareArgumentRewrite, ...} =>
+                     from_printed prove
+                 | _ => opaque (prove NONE)
+               end
            | HSets =>
-               opaque (replay_sets state (#name rule) prems conclusion args)
+               opaque (replay_sets state (#name rule) prems NONE args)
            | HArraysExt =>
                if List.null args then
-                 opaque (require_declared "arrays_ext"
-                   (replay_ext "arrays_ext" prems))
+                 opaque (replay_ext "arrays_ext" prems)
                else raise ERR "arrays_ext" "expected no arguments"
-           | HSetsExt => opaque ( replay_ext "sets_ext" prems)
+           | HSetsExt => opaque (replay_ext "sets_ext" prems)
            | HSetsRewrite => opaque (
-               replay_sets state (#name rule) prems conclusion args)
+               replay_sets state (#name rule) prems NONE args)
            | HRewrite =>
                let
                  val theorem = replay_rare_rewrite (#name rule) args
@@ -16667,52 +16491,36 @@ local
            | HDtCycle => datatype_result replay_dt_cycle
            | HDatatypeEq => datatype_result replay_datatype_eq
            | HResolution => checked_resolution ()
-           | HBool => opaque ( replay_bool prems conclusion)
-           | HArith => opaque ( replay_arith prems conclusion)
+           | HBool => from_printed (replay_bool prems)
+           | HArith => from_printed (replay_arith prems)
            | HString => opaque (
-               replay_string datatype_admit state (#name rule)
-                 prems conclusion args)
+               replay_string datatype_admit state (#name rule) prems NONE args)
            | HArray => unsupported_step step
-           | HStepProve => general_step (stated_conclusion step)
-           (* Unreachable: scope is replayed above, before the cache
-              (the [handler = HScope] branch). *)
-           | HScope => unsupported_step step)) ()
-              in
-                if handler = HStepProve then fast ()
-                else (check_conclusion (fast ())
-                  handle Feedback.HOL_ERR fast_error => recover fast_error)
-              end
-           handle Conv.UNCHANGED =>
-             raise ERR "replay_step"
-               ("CPC step " ^ id ^ " (rule " ^ #name rule ^
-                ") failed: proof-producing conversion reported unchanged")
-                | Feedback.HOL_ERR holerr =>
-             raise ERR "replay_step"
-               ("CPC step " ^ id ^ " (rule " ^ #name rule ^
-                ") failed: " ^ Feedback.message_of holerr ^
-                (case args_error of
-                   NONE => ""
-                 | SOME reason => "; " ^ reason)))
-          in (state, result) end
+           | HStepProve => prove_stated prems
+           | HScope => unsupported_step step
+      fun direct () =
+        profile ("CPC(handler:" ^ namespace_name (#namespace rule) ^
+          "/" ^ #name rule ^ ")") (fn () =>
+          if handler = HScope then
+            let val (state, theorem) = replay_scope state prems
+            in (state, opaque theorem) end
+          else (state, fast ())) ()
+      val (state, result) =
+        (if handler = HStepProve then direct ()
+         else (direct () handle Feedback.HOL_ERR err => recover err))
+        handle Conv.UNCHANGED =>
+          raise ERR "replay_step"
+            ("CPC step " ^ id ^ " (rule " ^ #name rule ^
+             ") failed: proof-producing conversion reported unchanged")
+        | Feedback.HOL_ERR holerr =>
+          raise ERR "replay_step"
+            ("CPC step " ^ id ^ " (rule " ^ #name rule ^
+             ") failed: " ^ Feedback.message_of holerr ^
+             (case args_error of
+                NONE => ""
+              | SOME reason => "; " ^ reason))
       val theorem = result_theorem result
-      val result =
-        if handler = HSplit orelse handler = HResolution then result
-        else case located_conclusion of
-          SOME located =>
-            let
-              val clause = case clause_from_located theorem located of
-                  SOME exact => SOME exact
-                | NONE => #clause result
-              val located = case result_provenance result of
-                  UnavailableProvenance _ => result_located result
-                | _ => located
-            in {thm = theorem, located = located, clause = clause} end
-        | NONE => result
       val state = cache_step state id (#name rule) result
-      val state =
-        if Option.isSome cached orelse not (Option.isSome located_conclusion) then
-          state
-        else cache_thm state theorem
     in
       (state,
        theorem)
@@ -18400,7 +18208,8 @@ in
         let
           val proof = SmtResource.scoped_rung (fn error => raise error)
             (fn () =>
-              replay_trust_admitted_mode_using word_circuit false false
+              replay_trust_admitted_mode_using word_circuit
+                SmtStepProve.prove false false
                 (SmtDatatypeProve.default_admission ())
                 false false state [] [hypothesis])
             SmtResource.Budgeted
