@@ -9810,16 +9810,17 @@ in
           val equations = List.map (fn (f,encoding) =>
             {redex = f, residue = num_transfer_round_trip encoding}) ranges
         in Thm.SUBST equations current (Thm.INST inverse proof) end
-    in (initial,(held,lifted),restore) end
+    in (ranges,initial,(held,lifted),restore) end
 
   (* New Int ranges are selected independently of the ordinary num transfer.
      In particular, word and natural arguments keep their original types. *)
-  fun Z3_CURRIED_BAG_RESULTS_TAC (input as (asms, concl)) context =
+  fun curried_bag_results finish (input as (asms, concl)) context =
     let
       open Tactic Tactical
 
       val entangled = Susp.delay (fn () => goal_entangles_num_and_word input)
       val needs_range = needs_bag_count_range entangled
+      val owners = ref []
 
       fun transport (selected,carries_counts) (held, current) context =
         let
@@ -9874,18 +9875,29 @@ in
           val held_vars = SmtReplayImport.FVL_dag held Term.empty_tmset
           val free = HOLset.listItems (HOLset.difference
             (HOLset.intersection (selected,vars),held_vars))
-          val (subgoals, restore_counts) =
+          val (ranges, subgoals, restore_counts) =
             if null free then
-              CONV_TAC (curried_bag_result_conversion selected)
-                (held,compact) context
+              let val (subgoals, validate) =
+                CONV_TAC (curried_bag_result_conversion selected)
+                  (held,compact) context
+              in ([],subgoals,validate) end
             else
               let
-                val (initial, lifted, restore_free) =
+                val (ranges, initial, lifted, restore_free) =
                   free_bag_count_ranges free (held,compact)
                 val (subgoals, validate) =
                   CONV_TAC (bag_result_conversion selected initial)
                     lifted context
-              in (subgoals, restore_free o validate) end
+              in (ranges,subgoals,restore_free o validate) end
+          val () =
+            if null names then ()
+            else
+              let val aliases = List.foldl (fn ((v,(g,_,_)),table) =>
+                    Redblackmap.insert (table,v,g))
+                    (Redblackmap.mkDict Term.compare) ranges
+              in owners := List.map (fn (v,_) =>
+                   Option.getOpt (Redblackmap.peek (aliases,v),v)) names
+              end
         in (subgoals, restore o restore_counts) end
 
       fun prepare (goal as (_, current)) =
@@ -9901,18 +9913,142 @@ in
         end
 
       fun work context =
-        let val numeric = Lib.op_mk_set Term.term_eq
-          (List.filter (fn a => goal_mentions_num ([],a)) asms)
-        in
-          (MAP_EVERY UNDISCH_TAC numeric THEN prepare THEN
-           EVERY (List.map (Lib.K DISCH_TAC) numeric)) input context
-        end
+        let
+          val () = owners := []
+          val numeric = Lib.op_mk_set Term.term_eq
+            (List.filter (fn a => goal_mentions_num ([],a)) asms)
+          val prepared = (MAP_EVERY UNDISCH_TAC numeric THEN prepare)
+            input context
+        in (List.rev numeric, prepared) end
+      val outcome =
+        if has_bag_count_ranges needs_range input then
+          SOME (SmtResource.replay_step "curried bag preparation" work context)
+          handle Conv.UNCHANGED => NONE
+        else NONE
     in
-      if has_bag_count_ranges needs_range input then
-        SmtResource.replay_step "curried bag preparation" work context
-        handle Conv.UNCHANGED => Tactical.ALL_TAC input context
-      else Tactical.ALL_TAC input context
+      case outcome of
+        NONE => finish ([],[]) input context
+      | SOME (source,prepared) =>
+          ((fn _ => fn _ => prepared) THEN finish (!owners,source))
+            input context
     end
+
+  (* Keep the temporary defining implications outside the original moved
+     premises while contextual simplification can still inline the aliases.
+     Before ordinary num transfer creates range facts, restore the source
+     premises and retire definitions unreachable from them or the goal.
+     Each local label protects the origin of one implication without
+     hiding its equation from simplification of the body. *)
+  fun simplify_bag_auxiliaries simplify (owners,source) g =
+    if null owners then
+      Tactical.THEN
+        (Tactical.EVERY (List.map (Lib.K Tactic.DISCH_TAC) source),simplify) g
+    else
+      let
+        open Tactical Tactic
+        val origins = List.map SOME owners @ List.map (Lib.K NONE) source
+        val tags = List.map (fn _ => Term.genvar markerSyntax.label_ty) origins
+        val boundary = Term.genvar markerSyntax.label_ty
+        val strip_label = Conv.REWR_CONV markerTheory.label_def
+        fun label v tm =
+          Thm.SYM (strip_label
+            (Term.list_mk_comb (markerSyntax.label_tm,[v,tm])))
+        fun label_defs [] tm = label boundary tm
+          | label_defs (v :: vs) tm =
+              let
+                val (_, body) = boolSyntax.dest_imp tm
+                val under = Thm.AP_TERM (Term.rator tm) (label_defs vs body)
+              in Thm.TRANS under (label v (boolSyntax.rhs (Thm.concl under)))
+              end
+        fun split_label tm =
+          case boolSyntax.strip_comb tm of
+            (head,[tag,body]) =>
+              if same_const head markerSyntax.label_tm
+              then SOME (tag,body) else NONE
+          | _ => NONE
+        fun unlabel_defs [] tm =
+              (case split_label tm of
+                 SOME (tag,body) =>
+                   if Term.term_eq tag boundary
+                   then SOME ([],body,strip_label tm) else NONE
+               | NONE => NONE)
+          | unlabel_defs ((owner,tag) :: rest) tm =
+              case split_label tm of
+                SOME (present,inside) =>
+                  if not (Term.term_eq tag present) then NONE
+                  else if boolSyntax.is_imp_only inside then
+                    let val (fact,body) = boolSyntax.dest_imp inside in
+                      Option.map (fn (facts,body',under) =>
+                        ((owner,fact) :: facts,body',
+                         Thm.TRANS (strip_label tm)
+                           (Thm.AP_TERM (Term.rator inside) under)))
+                        (unlabel_defs rest body)
+                    end
+                  else if Term.term_eq inside boolSyntax.T then
+                    SOME ([],inside,strip_label tm)
+                  else
+                    Option.map (fn (facts,body,under) =>
+                      (facts,body,Thm.TRANS (strip_label tm) under))
+                      (unlabel_defs rest inside)
+              | NONE => NONE
+        (* If a simplification changes the labelled structure, erase only
+           these invocation-local labels and leave the premises in place. *)
+        fun erase_labels tm =
+          let
+            val owned = HOLset.fromList Term.compare (boundary :: tags)
+            fun erase visit t =
+              case split_label t of
+                SOME (tag,_) =>
+                  if HOLset.member (owned,tag)
+                  then SOME (continue_normalization visit (strip_label t))
+                  else NONE
+              | NONE => NONE
+          in Option.getOpt (new_shared_preprocessor erase tm, Thm.REFL tm)
+          end
+        fun prune held (premises,body,unlabel) _ =
+          let
+            val defs = List.mapPartial (fn (owner,fact) =>
+              Option.map (fn v => (v,fact)) owner) premises
+            val source_facts = List.mapPartial (fn (owner,fact) =>
+              if Option.isSome owner then NONE else SOME fact) premises
+            val edges = List.foldl (fn ((v,fact),table) =>
+              Redblackmap.insert (table,v,fact))
+              (Redblackmap.mkDict Term.compare) defs
+            val vars = SmtReplayImport.FVL_dag
+            fun visit (v, live) =
+              if HOLset.member (live,v) then live
+              else
+                case Redblackmap.peek (edges,v) of
+                  NONE => live
+                | SOME fact => HOLset.foldl visit (HOLset.add (live,v))
+                    (vars [fact] Term.empty_tmset)
+            val live = HOLset.foldl visit Term.empty_tmset
+              (vars (body :: source_facts @ held) Term.empty_tmset)
+            fun keep (v,_) = HOLset.member (live,v)
+            val reduced = boolSyntax.list_mk_imp
+              (List.map #2 (List.filter keep defs),body)
+            fun strengthen proof =
+              let
+                val body_proof = List.foldl (fn (owned as (_,fact),th) =>
+                  if keep owned then Thm.MP th (Thm.ASSUME fact) else th)
+                  proof defs
+                val expanded = List.foldr
+                  (fn ((_,fact),th) => Thm.DISCH fact th) body_proof premises
+              in Thm.EQ_MP (Thm.SYM unlabel) expanded end
+          in ([(List.revAppend (source_facts,held),reduced)], strengthen o hd)
+          end
+        val erase_scope = RULE_ASSUM_TAC (Conv.CONV_RULE erase_labels) THEN
+          CONV_TAC erase_labels
+        fun finish (labelled as (held,target)) =
+          case unlabel_defs (ListPair.zip (origins,tags)) target of
+            SOME owned => prune held owned
+          | NONE => erase_scope labelled
+      in (CONV_TAC (label_defs tags) THEN simplify THEN finish) g end
+
+  val Z3_CURRIED_BAG_RESULTS_TAC = curried_bag_results
+    (fn (owners,source) =>
+      if null source then Tactical.ALL_TAC
+      else simplify_bag_auxiliaries Tactical.ALL_TAC (owners,source))
 
   (* Lower comparisons and casts of marked bag reads before theorem
      discovery adds the opaque natural arithmetic bridge. *)
@@ -11443,6 +11579,26 @@ end
       in
         MAP_EVERY Tactic.ASSUME_TAC (prior @ fresh) g
       end
+    val simplify_before_fun_eq =
+      Tactic.CONV_TAC (Conv.DEPTH_CONV REAL_POW_NUMERAL_CONV) THEN
+      (SIMP_TAC pureSimps.pure_ss [
+        (* FIXME: Polymorphic functions in theory facts such as FST and SND
+           can have a different type instantiation from the goal. Simplify
+           the corresponding terms before translation. *)
+        pairTheory.PAIR_EQ, pairTheory.FST, pairTheory.SND,
+        combinTheory.UPDATE_APPLY1, combinTheory.APPLY_UPDATE_THM,
+        combinTheory.UPDATE_EQ, boolTheory.REFL_CLAUSE,
+        HolSmtTheory.ALL_DISTINCT_NIL, HolSmtTheory.ALL_DISTINCT_CONS,
+        listTheory.MEM, realTheory.POW_1, realTheory.POW_2, REAL_POW_3,
+        Thm.CONJUNCT1 realTheory.pow, Thm.CONJUNCT2 realTheory.pow,
+        integerTheory.INT_MAX, integerTheory.INT_MIN,
+        HolSmtTheory.real_div_smt_rdiv, HolSmtTheory.smt_rdiv_zero
+      ]) THEN
+      (SIMP_TAC realSimps.real_ss
+        [HolSmtTheory.smt_rdiv_zero, HolSmtTheory.smt_rdiv_refl,
+         HolSmtTheory.smt_rdiv_one, HolSmtTheory.smt_rdiv_neg_refl,
+         HolSmtTheory.smt_rdiv_neg_one]) THEN
+      SIMP_TAC pureSimps.pure_ss [boolTheory.REFL_CLAUSE]
   in
     (HOL_STRING_TO_SMT_TAC THEN
     NATIVE_FLOAT_TO_SMT_TAC THEN
@@ -11461,31 +11617,9 @@ end
     num_to_int THEN
     HOL_STRING_TO_SMT_TAC THEN
     (if simp_let then Library.LET_SIMP_TAC else ALL_TAC) THEN
-    (if preserve_native_bags then ALL_TAC else Z3_CURRIED_BAG_RESULTS_TAC) THEN
-    Tactic.CONV_TAC (Conv.DEPTH_CONV REAL_POW_NUMERAL_CONV) THEN
-    (SIMP_TAC pureSimps.pure_ss [
-      (* FIXME: polymorphic functions seem to be highly problematic at the
-         moment because after HolSmt's translation, the symbols in these
-         theorems (e.g. ``FST``, ``SND``, ``$,``, etc) won't be the same as the
-         ones in the goal, apparently because they have different types (due to
-         type instantiation). This means that currently, passing these theorems
-         as facts/assumptions will be useless in most circumstances. We try to
-         use these theorems in simplification here but this only helps solving
-         the simpler goals. *)
-      pairTheory.PAIR_EQ, pairTheory.FST, pairTheory.SND,
-      combinTheory.UPDATE_APPLY1, combinTheory.APPLY_UPDATE_THM,
-      combinTheory.UPDATE_EQ, boolTheory.REFL_CLAUSE,
-      HolSmtTheory.ALL_DISTINCT_NIL, HolSmtTheory.ALL_DISTINCT_CONS,
-      listTheory.MEM, realTheory.POW_1, realTheory.POW_2, REAL_POW_3,
-      Thm.CONJUNCT1 realTheory.pow, Thm.CONJUNCT2 realTheory.pow,
-      integerTheory.INT_MAX, integerTheory.INT_MIN,
-      HolSmtTheory.real_div_smt_rdiv, HolSmtTheory.smt_rdiv_zero
-    ]) THEN
-    (SIMP_TAC realSimps.real_ss
-      [HolSmtTheory.smt_rdiv_zero, HolSmtTheory.smt_rdiv_refl,
-       HolSmtTheory.smt_rdiv_one, HolSmtTheory.smt_rdiv_neg_refl,
-       HolSmtTheory.smt_rdiv_neg_one]) THEN
-    SIMP_TAC pureSimps.pure_ss [boolTheory.REFL_CLAUSE] THEN
+    (if preserve_native_bags then simplify_before_fun_eq
+     else curried_bag_results
+       (simplify_bag_auxiliaries simplify_before_fun_eq)) THEN
     Tactic.CONV_TAC
       (Conv.DEPTH_CONV (fun_eq_preprocess_conv preserve_native_bags)) THEN
     Library.WORD_SIMP_TAC THEN

@@ -6124,6 +6124,28 @@ val _ = block (fn () =>
   in () end)
 
 val _ = block (fn () =>
+  if not (Z3.is_configured ()) then () else
+  run_test (fn () =>
+    let
+      val label = "Z3 keeps membership of a shared conditional bag"
+      val _ = testutils.tprint label
+      val selected = ``(if p then a else b) T:word8 bag``
+      val shared = Term.subst [``b:word8 bag`` |-> selected]
+        ``BAG_MERGE (b:word8 bag) b``
+      val instantiate = Term.subst [``m:word8 bag`` |-> shared]
+      val premise = instantiate ``BAG_IN (x:word8) m``
+      val goal = instantiate ``BAG_IN (x:word8) (BAG_MERGE m m)``
+      val asms = [premise,``q:bool``]
+      val theorem = Tactical.TAC_PROOF ((asms,goal),HolSmtLib.Z3_TAC)
+      val hyps = Thm.hyp theorem
+    in
+      if Thm.concl theorem ~~ goal andalso List.exists (Term.aconv premise) hyps
+         andalso List.all (fn h => List.exists (Term.aconv h) asms) hyps then
+        (check_oracle_tags label theorem; testutils.OK ())
+      else die (Hol_pp.thm_to_string theorem)
+    end))
+
+val _ = block (fn () =>
   if not (CVC.is_configured ()) then () else
   let
     val shadow = ``!h:int -> int -> num. test_count_property (&(h j x))``
