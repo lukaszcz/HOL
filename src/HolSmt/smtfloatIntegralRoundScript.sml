@@ -1406,7 +1406,7 @@ Proof
   BasicProvers.EVERY_CASE_TAC >> fs[ODD_ADD] >> metis_tac[]
 QED
 
-Theorem integral_quotient_value[local]:
+Theorem integral_quotient_value:
   0 < d ==>
     (&m / &d : real) = &(m DIV d) + &(m MOD d) / &d
 Proof
