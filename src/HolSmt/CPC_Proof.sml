@@ -1696,11 +1696,9 @@ struct
       mk_rule RareRewrite (#name entry, HRareInventory))
     cvc134_rare_rewrite_inventory
 
-  (* This is deliberately a registry, rather than a catch-all replay case.
-     Entries are promoted from the recorded CPC corpus.  The initial list is
-     the cvc5 1.3.4 dsl-rewrite seed inventory.  A rewrite rule of
-     CPC_RareRules without an entry gets HStepProve; any other unlisted rule
-     is a checked replay failure, never an implicit trust step. *)
+  (* The registry selects specialized handlers for the measured CPC dialect.
+     A rewrite from CPC_RareRules without a specialized handler uses the
+     general prover. Other rules need a printed conclusion. *)
   val proof_rule_registry : proof_rule list = [
     mk_rule ProofRule ("refl", HRefl),
     mk_rule ProofRule ("eq-refl", HEqRefl),

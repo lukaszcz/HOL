@@ -314,11 +314,13 @@ local
      the state stays in [context]. *)
   fun with_parse_context context action input =
     let
-      val restore = save_parse_state ()
-      val _ = (!context) ()
+      fun install () =
+        let val restore = save_parse_state ()
+        in (!context) (); restore end
+      fun save_and_restore restore =
+        (context := save_parse_state (); restore ())
     in
-      Portable.finally
-        (fn () => (context := save_parse_state (); restore ())) action input
+      Portable.bracket install save_and_restore (fn _ => action input)
     end
 
   datatype raw_term = datatype CPC_RareInstance.raw_term
@@ -3775,10 +3777,8 @@ local
   fun parse_step dicts_ref version known_ids record_unsupported id get_token =
     let
       val first = get_token ()
-      (* CPC serializes the conclusion before [:rule].  Buffer exactly one
-         raw term so rule dispatch can happen before SMT semantic parsing.
-         Only an exact registered unsupported RARE rule may bypass semantic
-         elaboration, and even that route validates the complete step below. *)
+      (* Buffer the printed conclusion before reading the rule name.
+         Replay elaborates it when a handler needs it or declines. *)
       val (raw_conclusion, attr) =
         if first = ":rule" then (NONE, first)
         else

@@ -11628,11 +11628,8 @@ local
             List.map step_provenance premise_steps))
     end
 
-  (* Unlike ordinary replay handlers, SKOLEMIZE has a source-syntax
-     contract which a theorem with the same declared conclusion cannot
-     establish.  This complete check is therefore run before the generic
-     theorem-cache probe. *)
-  fun skolemize_preflight conclusion located_args premise_steps =
+  (* The immediate source binder block determines the witnesses. *)
+  fun replay_skolemize located_args premise_steps =
     let
       val _ = if List.null located_args then ()
         else raise ERR "skolemize"
@@ -11663,13 +11660,6 @@ local
       val _ = if List.length witnesses = immediate_count then ()
         else raise ERR "skolemize"
           "shared witness builder crossed the immediate FORALL boundary"
-      val _ =
-        case conclusion of
-          NONE => ()
-        | SOME target => if Term.aconv (Thm.concl theorem) target then ()
-            else raise ERR "skolemize"
-              ("declared conclusion differs from the shared witness " ^
-               "builder boundary result")
       (* SELECT substitutes choice terms for the consumed source variables.
          Preserve every unaffected source constructor and binder boundary,
          but mark atomic leaves unavailable because provenance does not label
@@ -16377,7 +16367,7 @@ local
                    replay_and_intro premise_steps
                in exact_result provenance theorem end
            | HSkolemize =>
-               skolemize_preflight NONE located_args premise_steps
+               replay_skolemize located_args premise_steps
            | HArithMultNeg => opaque ( replay_arith_mult_neg args)
            | HArithMultPos => opaque ( replay_arith_mult_pos args)
            | HArithMultSign => opaque ( replay_arith_mult_sign args)
