@@ -674,7 +674,7 @@ local
 
   datatype alpha_key =
       AlphaAtom of Term.term
-    | AlphaBound of int
+    | AlphaBound of int * Type.hol_type
     | AlphaApplication of int * int
     | AlphaBinder of binder_kind * Type.hol_type * int
 
@@ -688,7 +688,8 @@ local
     | binder_tag Lambda = 2
 
   fun compare_alpha_keys (AlphaAtom x, AlphaAtom y) = Term.compare (x, y)
-    | compare_alpha_keys (AlphaBound x, AlphaBound y) = Int.compare (x, y)
+    | compare_alpha_keys (AlphaBound x, AlphaBound y) =
+        Lib.pair_compare (Int.compare, Type.compare) (x, y)
     | compare_alpha_keys (AlphaApplication x, AlphaApplication y) =
         Lib.pair_compare (Int.compare, Int.compare) (x, y)
     | compare_alpha_keys (AlphaBinder (k, ty, x), AlphaBinder (j, ty', y)) =
@@ -697,10 +698,25 @@ local
             (binder_tag j, (ty', y)))
     | compare_alpha_keys (x, y) = Int.compare (alpha_tag x, alpha_tag y)
 
+  type alpha_scope = int * (Term.term, int) Redblackmap.dict
+
+  val empty_alpha_scope : alpha_scope =
+    (0, Redblackmap.mkDict Term.var_compare)
+
+  fun extend_alpha_scope variables scope =
+    let
+      fun enter (variable, (depth, environment)) =
+        (depth + 1, Redblackmap.insert (environment, variable, depth))
+    in List.foldl enter scope variables end
+
   (* Give bound occurrences lexical positions. Free atoms keep their exact
      kernel identity. The quotient is local to this packing pass, and the
      representatives are independent of the recorded nominal views. *)
-  fun alpha_identities free_vars =
+  type alpha_identities =
+    {term : Term.term -> int, recipe : closure -> int,
+     scope : alpha_scope -> Term.term -> int}
+
+  fun alpha_identities free_vars : alpha_identities =
     let
       val keys = ref (Redblackmap.mkDict compare_alpha_keys)
       val functions = cpc_term_table ()
@@ -724,7 +740,8 @@ local
             if Term.is_var tm then
               (case Redblackmap.peek (binders, tm) of
                  SOME position =>
-                   number (AlphaBound (level - position - 1))
+                   number (AlphaBound
+                     (level - position - 1, Term.type_of tm))
                | NONE =>
                    (case Redblackmap.peek (heads, tm) of
                       SOME key => key | NONE => number (AlphaAtom tm)))
@@ -743,10 +760,8 @@ local
                   else number (AlphaAtom tm)
           and abstract level binders kind variables body =
             let
-              fun enter (variable, (depth, environment)) =
-                (depth + 1, Redblackmap.insert (environment, variable, depth))
-              val (depth, environment) = List.foldl enter
-                (level, binders) variables
+              val (depth, environment) =
+                extend_alpha_scope variables (level, binders)
               val body_id = identify depth environment body
               fun wrap (variable, value) =
                 number (AlphaBinder (kind, Term.type_of variable, value))
@@ -766,7 +781,8 @@ local
               end
           and standalone tm = SmtPointerTable.memo roots tm
             (fn () => leaf 0 empty tm)
-        in (standalone, abstract 0 empty Lambda) end
+        in (standalone, abstract 0 empty Lambda,
+             fn (level, binders) => identify level binders) end
       (* The recipe keeps earlier code as free placeholders. Classify that
          small syntax with the head keys installed in its lexical table. *)
       and owned tm recipe = SmtPointerTable.memo functions tm
@@ -777,10 +793,10 @@ local
             Redblackmap.insert (map, redex,
               owned residue (valOf (SmtPointerTable.lookup recipes residue)))
           val head_keys = List.foldl restore empty heads
-          val (_, abstract) = scan head_keys
+          val (_, abstract, _) = scan head_keys
         in abstract parameters body end
-      val (identify, _) = scan empty
-    in {term = identify, recipe = recipe_identity} end
+      val (identify, _, contextual) = scan empty
+    in {term = identify, recipe = recipe_identity, scope = contextual} end
 
   val cpc_proof_alpha = parse_table (fn () =>
     Susp.delay (fn () => alpha_identities (binder_free_variables ())))
@@ -808,19 +824,6 @@ local
   fun record_cpc_binder_block (name, size, term) =
     if name = "forall" then record_forall_block (term, size) else ()
 
-  fun alpha_representatives identify =
-    let
-      val representatives = ref (Redblackmap.mkDict Int.compare)
-      fun choose tm =
-        let val key = identify tm in
-          case Redblackmap.peek (!representatives, key) of
-            SOME representative => representative
-          | NONE =>
-              (representatives :=
-                 Redblackmap.insert (!representatives, key, tm); tm)
-        end
-    in choose end
-
   (* A function of the free variables represents a dependent DAG. Its
      lets bind application results by position in the original DAG. *)
   fun compact_cpc_function free_vars identify source =
@@ -828,7 +831,7 @@ local
       val functions = !(cpc_compact_functions ())
       fun compile () =
         let
-          val nodes = cpc_term_table ()
+          val nodes = ref (Redblackmap.mkDict Int.compare)
           val holes = ref []
           val heads = ref []
           val definitions = ref []
@@ -861,23 +864,29 @@ local
                 (project_predicate (variables @ scope) [body])
             in reclose
               {kind = kind, variables = variables, body = projected} end
-          fun project tm = SmtPointerTable.memo nodes tm (fn () =>
+          fun project tm =
             if Term.is_var tm orelse Term.is_const tm then tm
             else if HOLset.isEmpty (free_vars tm) then hide tm
             else
-              let
-                val name = Term.genvar (Term.type_of tm)
-                val rhs =
-                  if is_binder tm then predicate tm
-                  else
+              let val key = identify tm in
+                case Redblackmap.peek (!nodes, key) of
+                  SOME name => name
+                | NONE =>
                     let
-                      val (f, x) = Term.dest_comb tm
-                      val operator = project f
-                    in Term.mk_comb (operator, project x) end
-              in
-                definitions := (name, rhs) :: !definitions;
-                name
-              end)
+                      val name = Term.genvar (Term.type_of tm)
+                      val rhs =
+                        if is_binder tm then predicate tm
+                        else
+                          let
+                            val (f, x) = Term.dest_comb tm
+                            val operator = project f
+                          in Term.mk_comb (operator, project x) end
+                    in
+                      nodes := Redblackmap.insert (!nodes, key, name);
+                      definitions := (name, rhs) :: !definitions;
+                      name
+                    end
+              end
           val root = project source
           val body = List.foldl (fn ((variable, value), result) =>
             boolSyntax.mk_let (Term.mk_abs (variable, result), value))
@@ -915,123 +924,106 @@ local
         in Term.list_mk_comb (function, actual) end
     in SmtPointerTable.memo functions source compile end
 
-  (* Cost the application graph across the bodies of nominal binders.
-     Keep each binder shell and the body's outer operator. A dependent
-     body can be packed before an enclosing HOL abstraction walks it. *)
-  fun compact_dependent_parts free_vars identity has_binders variables root =
+  type packing_scope =
+    {active : Term.term HOLset.set, lexical : alpha_scope}
+
+  (* Cost the graph in lexical scope. In particular a bound variable of an
+     open predicate cannot count as an enclosing capture with the same name.
+     Replay the cost decisions on the original occurrences, preserving their
+     binders and the source body's outer operator. *)
+  fun compact_dependent_parts free_vars (identify : alpha_identities Susp.susp)
+      has_binders variables root =
     let
-      val bound = HOLset.fromList Term.var_compare variables
-      fun dependent tm = (Term.is_comb tm orelse Term.is_abs tm) andalso
-        not (HOLset.isEmpty (HOLset.intersection (bound, free_vars tm)))
-      val representative = if has_binders andalso dependent root then
-          let
-            val seen = cpc_term_table ()
-            val choose = alpha_representatives identity
-            fun visit tm = SmtPointerTable.memo seen tm (fn () =>
-              if is_binder tm then choose tm
-              else if Term.is_comb tm then
-                let
-                  val (f, x) = Term.dest_comb tm
-                  val f' = visit f
-                  val x' = visit x
-                in
-                  if Portable.pointer_eq (f, f') andalso
-                     Portable.pointer_eq (x, x') then tm
-                  else intern_cpc_term (Term.mk_comb (f', x'))
-                end
-              else tm)
-          in visit end
-        else Lib.I
+      val initial = {active = HOLset.fromList Term.var_compare variables,
+        lexical = empty_alpha_scope}
+      fun enter ({active, lexical} : packing_scope) variables =
+        {active = HOLset.difference (active,
+           HOLset.fromList Term.var_compare variables),
+         lexical = extend_alpha_scope variables lexical}
+      fun dependent ({active, ...} : packing_scope) tm =
+        (Term.is_comb tm orelse Term.is_abs tm) andalso
+        not (HOLset.isEmpty (HOLset.intersection (active, free_vars tm)))
+      fun key ({lexical, ...} : packing_scope) tm =
+        #scope (Susp.force identify) lexical tm
       fun rebuild tm f x f' x' =
         if Portable.pointer_eq (f, f') andalso Portable.pointer_eq (x, x')
         then tm else intern_cpc_term (Term.mk_comb (f', x'))
       fun rebuild_binder tm ({kind, variables, body} : open_block) opened =
         if Portable.pointer_eq (body, opened) then tm
         else reclose {kind = kind, variables = variables, body = opened}
-      val image = representative root
-      val source = cpc_term_table ()
-      fun shared tm = dependent tm andalso
-        (not (SmtPointerTable.mark source tm) orelse
+      fun class_marks () =
+        let val seen = ref (HOLset.empty Int.compare)
+        in fn scope => fn tm =>
+          let val id = key scope tm in
+            if HOLset.member (!seen, id) then false
+            else (seen := HOLset.add (!seen, id); true)
+          end
+        end
+      (* The parser already interns ordinary applications. Without binders,
+         that identity is sufficient to screen for sharing before costing. *)
+      val source_mark = if has_binders then class_marks ()
+        else let val seen = cpc_term_table ()
+             in Lib.K (SmtPointerTable.mark seen) end
+      fun shared scope tm = dependent scope tm andalso
+        (not (source_mark scope tm) orelse
          case open_binder tm of
-           SOME {body, ...} => shared (representative body)
+           SOME {variables, body, ...} => shared (enter scope variables) body
          | NONE =>
              if Term.is_comb tm then
                let val (f, x) = Term.dest_comb tm
-               in shared f orelse shared x end
+               in shared scope f orelse shared scope x end
              else false)
-      val projected = cpc_term_table ()
-      val packed_image = cpc_term_table ()
-      fun encoded tm =
+      fun encoded scope tm =
         let
-          val seen = cpc_term_table ()
-          fun size node : IntInf.int =
-            if dependent node andalso SmtPointerTable.mark seen node then
+          val mark = class_marks ()
+          fun size current node : IntInf.int =
+            if dependent current node andalso mark current node then
               case open_binder node of
-                SOME {body, ...} => 5 + size body
+                SOME {variables, body, ...} =>
+                  5 + size (enter current variables) body
               | NONE =>
                   if Term.is_comb node then
                     let val (f, x) = Term.dest_comb node
-                    in 5 + size f + size x end
+                    in 5 + size current f + size current x end
                   else 1
             else 1
-        in size tm end
-      fun compact tm = SmtPointerTable.memo projected tm (fn () =>
-        if not (dependent tm) then (tm, 1)
-        else
+        in size scope tm end
+      val projected = scope_memo Int.compare Word.fromInt
+      fun compact scope tm =
+        if not (dependent scope tm) then (tm, 1)
+        else projected (key scope tm) tm (fn () =>
           case open_binder tm of
-            SOME (block as {kind, body, ...}) =>
+            SOME (block as {kind, variables, body}) =>
               let
-                val (body', work) = compact (representative body)
+                val (body', work) = compact (enter scope variables) body
                 val width = if kind = Lambda then 1 else 3
               in (rebuild_binder tm block body', width + work) end
           | NONE =>
               if Term.is_comb tm then
                 let
                   val (f, x) = Term.dest_comb tm
-                  val (f', left) = compact f
-                  val (x', right) = compact x
+                  val (f', left) = compact scope f
+                  val (x', right) = compact scope x
                   val exposed = rebuild tm f x f' x'
                   val work = 1 + left + right
                 in
-                  if work > encoded exposed then
+                  if work > encoded scope exposed then
                     let
-                      val packed =
-                        compact_cpc_function free_vars identity exposed
-                      val _ = SmtPointerTable.insert packed_image tm packed
+                      val packed = compact_cpc_function free_vars
+                        (#term (Susp.force identify)) exposed
                     in (packed, 1 + 2 * IntInf.fromInt
                           (List.length (#2 (boolSyntax.strip_comb packed)))) end
                   else (exposed, work)
                 end
               else (tm, 1))
-      (* Render nominal occurrences with their own variables. The packed
-         portions use the same representatives as the costing pass. *)
-      val rendered = cpc_term_table ()
-      fun render tm = SmtPointerTable.memo rendered tm (fn () =>
-        if not (dependent tm) then tm
-        else
-          case SmtPointerTable.lookup packed_image (representative tm) of
-            SOME packed => packed
-          | NONE =>
-              (case open_binder tm of
-                 SOME (block as {body, ...}) =>
-                   let val _ = compact (representative body)
-                   in rebuild_binder tm block (render body) end
-               | NONE =>
-                   if Term.is_comb tm then
-                     let val (f, x) = Term.dest_comb tm
-                     in rebuild tm f x (render f) (render x) end
-                   else tm))
     in
-      if not (shared image) then root
-      else if is_binder root then
-        let val _ = compact image in render root end
+      (* A leading nominal binder was already prepared with its enclosing
+         variables. Keep its lexical body and its operator boundary intact. *)
+      if is_binder root orelse not (shared initial root) then root
       else
         let
           val (head, operands) = boolSyntax.strip_comb root
-          val (_, images) = boolSyntax.strip_comb image
-          val compacted = List.map (#1 o compact) images
-          val arguments = if has_binders then List.map render operands
-            else compacted
+          val arguments = List.map (#1 o compact initial) operands
         in
           if ListPair.allEq Portable.pointer_eq (operands, arguments)
           then root else List.foldl (fn (arg, function) =>
@@ -1057,8 +1049,7 @@ local
   fun lexical_scopes () =
     let
       val free_vars = binder_free_variables ()
-      val identify = Susp.delay (fn () => #term (alpha_identities free_vars))
-      fun identity tm = Susp.force identify tm
+      val identify = Susp.delay (fn () => alpha_identities free_vars)
       val sources = !(cpc_scope_sources ())
       val views = !(cpc_scope_views ())
       fun entries table key = Option.getOpt
@@ -1156,7 +1147,7 @@ local
                   end
                 else intern_cpc_term term)
           val body = share root
-        in compact_dependent_parts free_vars identity (!has_binders)
+        in compact_dependent_parts free_vars identify (!has_binders)
              surrounding body end
     in (close, prepare) end
 
