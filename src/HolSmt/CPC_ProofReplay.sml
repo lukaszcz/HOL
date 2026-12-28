@@ -5995,40 +5995,10 @@ local
         bossLib.SIMP_TAC (bossLib.srw_ss()) [boolTheory.IMP_DISJ_THM])
     end
 
-  fun replay_alpha_equiv args =
-    let
-      val source = case args of tm :: _ => tm
-        | [] => raise ERR "alpha_equiv" "expected a quantified source term"
-      fun replay mk_quant strip_quant =
-        let
-          val (bound_vars, body) = strip_quant source
-          val n = List.length bound_vars
-          val mappings = List.drop (args, 1)
-          val _ = List.length mappings = 2 * n orelse
-            raise ERR "alpha_equiv" "binder mapping arity does not match source"
-          val old_vars = List.take (mappings, n)
-          val new_vars = List.drop (mappings, n)
-          val _ = ListPair.allEq (fn (bound, old) =>
-            Term.aconv bound old) (bound_vars, old_vars) orelse
-            raise ERR "alpha_equiv" "source binders do not match CPC mapping"
-          val _ = List.all Term.is_var new_vars orelse
-            raise ERR "alpha_equiv" "target CPC binders are not variables"
-          val rhs = mk_quant (new_vars,
-            Term.subst (ListPair.map (fn (old, new) =>
-              {redex = old, residue = new}) (old_vars, new_vars)) body)
-        in Thm.ALPHA source rhs end
-    in
-      (* Select the source constructor, not whichever replay attempt happens
-         to succeed.  A mapping mismatch must retain its original diagnostic
-         rather than being masked by an unrelated binder-kind retry. *)
-      if boolSyntax.is_forall source then
-        replay boolSyntax.list_mk_forall boolSyntax.strip_forall
-      else if boolSyntax.is_exists source then
-        replay boolSyntax.list_mk_exists boolSyntax.strip_exists
-      else if Term.is_abs source then
-        replay Term.list_mk_abs Term.strip_abs
-      else raise ERR "alpha_equiv" "expected a quantified source term"
-    end
+  fun replay_alpha_equiv (source :: mappings) =
+        CPC_ProofParser.alpha_equivalence source mappings
+    | replay_alpha_equiv [] =
+        raise ERR "alpha_equiv" "expected a quantified source term"
 
   (* If the branches of a Boolean conditional are complements, cvc5 rewrites
      the conditional to equality between its condition and then-branch.  The

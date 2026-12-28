@@ -742,21 +742,119 @@ local
         in Term.list_mk_comb (function, actual) end
     in SmtPointerTable.memo functions source compile end
 
+  datatype alpha_key =
+      AlphaAtom of Term.term
+    | AlphaBound of int
+    | AlphaApplication of int * int
+    | AlphaBinder of binder_kind * Type.hol_type * int
+
+  fun alpha_tag (AlphaAtom _) = 0
+    | alpha_tag (AlphaBound _) = 1
+    | alpha_tag (AlphaApplication _) = 2
+    | alpha_tag (AlphaBinder _) = 3
+
+  fun binder_tag Forall = 0
+    | binder_tag Exists = 1
+    | binder_tag Lambda = 2
+
+  fun compare_alpha_keys (AlphaAtom x, AlphaAtom y) = Term.compare (x, y)
+    | compare_alpha_keys (AlphaBound x, AlphaBound y) = Int.compare (x, y)
+    | compare_alpha_keys (AlphaApplication x, AlphaApplication y) =
+        Lib.pair_compare (Int.compare, Int.compare) (x, y)
+    | compare_alpha_keys (AlphaBinder (k, ty, x), AlphaBinder (j, ty', y)) =
+        Lib.pair_compare (Int.compare, Lib.pair_compare
+          (Type.compare, Int.compare)) ((binder_tag k, (ty, x)),
+            (binder_tag j, (ty', y)))
+    | compare_alpha_keys (x, y) = Int.compare (alpha_tag x, alpha_tag y)
+
+  (* Give bound occurrences lexical positions. Free atoms keep their exact
+     kernel identity. The quotient is local to this packing pass, and the
+     representatives are independent of the recorded nominal views. *)
+  fun alpha_representatives () =
+    let
+      val keys = ref (Redblackmap.mkDict compare_alpha_keys)
+      val representatives = ref (Redblackmap.mkDict Int.compare)
+      val roots = cpc_term_table ()
+      val empty = Redblackmap.mkDict Term.var_compare
+      fun number key =
+        case Redblackmap.peek (!keys, key) of
+          SOME id => id
+        | NONE =>
+            let val id = Redblackmap.numItems (!keys)
+            in keys := Redblackmap.insert (!keys, key, id); id end
+      fun identify level binders memo tm = SmtPointerTable.memo memo tm
+        (fn () =>
+          if Term.is_var tm then
+            (case Redblackmap.peek (binders, tm) of
+               SOME position => number (AlphaBound (level - position - 1))
+             | NONE => number (AlphaAtom tm))
+          else if level <> 0 andalso Term.is_abs tm andalso closed_function tm
+          then standalone tm
+          else if is_binder tm then
+            let
+              val {kind, variables, body} = binder_view tm
+              fun enter (variable, (depth, environment)) =
+                (depth + 1, Redblackmap.insert (environment, variable, depth))
+              val (depth, environment) = List.foldl enter
+                (level, binders) variables
+              val leaf = identify depth environment (cpc_term_table ()) body
+              fun abstract (variable, value) =
+                number (AlphaBinder (kind, Term.type_of variable, value))
+            in List.foldr abstract leaf variables end
+          else if Term.is_comb tm then
+            let
+              val (f, x) = Term.dest_comb tm
+              val visit = identify level binders memo
+            in number (AlphaApplication (visit f, visit x)) end
+          else number (AlphaAtom tm))
+      and standalone tm = identify 0 empty roots tm
+      fun choose tm =
+        let val key = standalone tm in
+          case Redblackmap.peek (!representatives, key) of
+            SOME representative => representative
+          | NONE =>
+              (representatives :=
+                 Redblackmap.insert (!representatives, key, tm); tm)
+        end
+    in choose end
+
   (* Pack bottom up. At each node compare its exposed tree after the
      children have been packed with a let for each distinct application.
      An already packed child is a small application of a closed function.
      Preserve the body's one outer operator, used by binder inferences. *)
-  fun compact_dependent_parts variables root =
+  fun compact_dependent_parts has_binders variables root =
     let
       val bound = HOLset.fromList Term.var_compare variables
       val free_vars = binder_free_variables ()
       fun dependent tm = Term.is_comb tm andalso not (HOLset.isEmpty
         (HOLset.intersection (bound, free_vars tm)))
+      val representative = if has_binders andalso dependent root then
+          let
+            val seen = cpc_term_table ()
+            val choose = alpha_representatives ()
+            fun visit tm = SmtPointerTable.memo seen tm (fn () =>
+              if is_binder tm then choose tm
+              else if Term.is_comb tm then
+                let
+                  val (f, x) = Term.dest_comb tm
+                  val f' = visit f
+                  val x' = visit x
+                in
+                  if Portable.pointer_eq (f, f') andalso
+                     Portable.pointer_eq (x, x') then tm
+                  else intern_cpc_term (Term.mk_comb (f', x'))
+                end
+              else tm)
+          in visit end
+        else Lib.I
+      val image = representative root
       val source = cpc_term_table ()
       fun shared tm = dependent tm andalso
         (not (SmtPointerTable.mark source tm) orelse
          let val (f, x) = Term.dest_comb tm in shared f orelse shared x end)
       val projected = cpc_term_table ()
+      val packed_image = if Portable.pointer_eq (root, image) then NONE
+        else SOME (cpc_term_table ())
       fun encoded tm =
         let
           val seen = cpc_term_table ()
@@ -778,21 +876,48 @@ local
             val work = 1 + left + right
           in
             if work > encoded exposed then
-              let val packed = compact_cpc_function free_vars exposed in
-                (packed, 1 + 2 * IntInf.fromInt
-                  (List.length (#2 (boolSyntax.strip_comb packed))))
-              end
+              let
+                val packed = compact_cpc_function free_vars exposed
+                val _ = Option.app (fn table =>
+                  SmtPointerTable.insert table tm packed) packed_image
+              in (packed, 1 + 2 * IntInf.fromInt
+                    (List.length (#2 (boolSyntax.strip_comb packed)))) end
             else (exposed, work)
           end
         else (tm, 1))
+      (* Keep the nominal syntax wherever the costing pass did not select
+         a packed segment. Only the segment's code uses representatives. *)
+      fun render_arguments table arguments =
+        let
+          val rendered = cpc_term_table ()
+          fun render tm = SmtPointerTable.memo rendered tm (fn () =>
+            case SmtPointerTable.lookup table (representative tm) of
+              SOME packed => packed
+            | NONE =>
+                if dependent tm andalso not (is_binder tm) then
+                  let
+                    val (f, x) = Term.dest_comb tm
+                    val f' = render f
+                    val x' = render x
+                  in
+                    if Portable.pointer_eq (f, f') andalso
+                       Portable.pointer_eq (x, x') then tm
+                    else intern_cpc_term (Term.mk_comb (f', x'))
+                  end
+                else tm)
+        in List.map render arguments end
     in
-      if shared root then
+      if shared image then
         let
           val (head, operands) = boolSyntax.strip_comb root
-          val arguments = List.map (#1 o compact) operands
+          val (_, images) = boolSyntax.strip_comb image
+          val compacted = List.map (#1 o compact) images
+          val arguments = case packed_image of
+              NONE => compacted
+            | SOME table => render_arguments table operands
         in
-          if ListPair.allEq Portable.pointer_eq (operands, arguments) then root
-          else List.foldl (fn (arg, function) =>
+          if ListPair.allEq Portable.pointer_eq (operands, arguments)
+          then root else List.foldl (fn (arg, function) =>
             intern_cpc_term (Term.mk_comb (function, arg))) head arguments
         end
       else root
@@ -868,37 +993,52 @@ local
       and prepare surrounding root =
         let
           val seen = cpc_term_table ()
-          fun share term = SmtPointerTable.memo seen term (fn () =>
-            if Term.is_abs term andalso closed_function term then term
-            else
-              case open_binder term of
-                SOME (block as {kind, ...}) =>
-                  let
-                    val key = binder_abstraction kind term
-                  in
-                    case List.find (fn view => #kind view = kind)
-                           (entries views key) of
-                      SOME {enclosing, source, variables, ...} =>
-                        if HOLset.equal (enclosing,
-                             ambient surrounding variables source) then term
-                        else close surrounding
-                          {kind = kind, variables = variables, body = source}
-                    | NONE => close surrounding block
-                  end
+          val has_binders = ref false
+          val bound = HOLset.fromList Term.var_compare surrounding
+          fun nominal term kind =
+            let
+              val key = binder_abstraction kind term
+            in
+              case List.find (fn view => #kind view = kind)
+                     (entries views key) of
+                SOME {enclosing, source, variables, ...} =>
+                  if HOLset.equal (enclosing,
+                       ambient surrounding variables source) then term
+                  else close surrounding
+                    {kind = kind, variables = variables, body = source}
               | NONE =>
-                  if Term.is_comb term then
-                    let
-                      val (f, x) = Term.dest_comb term
-                      val f' = share f
-                      val x' = share x
-                    in
-                      intern_cpc_term
-                        (if Portable.pointer_eq (f, f') andalso
-                            Portable.pointer_eq (x, x') then term
-                         else Term.mk_comb (f', x'))
-                    end
-                  else intern_cpc_term term)
-        in compact_dependent_parts surrounding (share root) end
+                  (case open_binder term of
+                     SOME block => close surrounding block
+                   | NONE =>
+                       if HOLset.isEmpty bound orelse HOLset.isEmpty
+                         (HOLset.intersection (bound, free_vars term)) then term
+                       else
+                         let
+                           val block = binder_view term
+                           val _ = remember_binder term block
+                         in close surrounding block end)
+            end
+          fun share term = SmtPointerTable.memo seen term (fn () =>
+            case binder_kind term of
+              SOME kind =>
+                (has_binders := true;
+                 if Term.is_abs term andalso closed_function term then term
+                 else nominal term kind)
+            | NONE =>
+                if Term.is_comb term then
+                  let
+                    val (f, x) = Term.dest_comb term
+                    val f' = share f
+                    val x' = share x
+                  in
+                    intern_cpc_term
+                      (if Portable.pointer_eq (f, f') andalso
+                          Portable.pointer_eq (x, x') then term
+                       else Term.mk_comb (f', x'))
+                  end
+                else intern_cpc_term term)
+          val body = share root
+        in compact_dependent_parts (!has_binders) surrounding body end
     in (close, prepare) end
 
   fun close_scope surrounding block = #1 (lexical_scopes ()) surrounding block
@@ -1175,6 +1315,38 @@ local
             in finish ends restore end
         end
     in align (left, right) end
+
+  (* CPC names the leading binders explicitly. Use their lexical views
+     for the mapping and close the renamed result through the same path
+     as a parsed binder. The checked alignment also checks capture. *)
+  fun alpha_equivalence source mappings =
+    let
+      val kind = case binder_kind source of
+          SOME kind => kind
+        | NONE => raise ERR "alpha_equiv" "expected a quantified source term"
+      fun prefix tm reversed =
+        if binder_kind tm = SOME kind then
+          let val {variables, body, ...} = binder_view tm
+          in prefix body (List.revAppend (variables, reversed)) end
+        else (List.rev reversed, tm)
+      val (bound, body) = prefix source []
+      val count = List.length bound
+      val _ = if List.length mappings = 2 * count then () else
+        raise ERR "alpha_equiv" "binder mapping arity does not match source"
+      val (old, variables) = Lib.split_after count mappings
+      val _ = List.all Term.is_var old andalso same_variables (bound, old)
+        orelse raise ERR "alpha_equiv" "source binders do not match CPC mapping"
+      val _ = ListPair.allEq (fn (x, y) => Term.is_var y andalso
+        Type.compare (Term.type_of x, Term.type_of y) = EQUAL) (old, variables)
+        orelse raise ERR "alpha_equiv" "target CPC binders have the wrong type"
+      val map = ListPair.foldlEq (fn (x, y, map) =>
+        Redblackmap.insert (map, x, y))
+        (Redblackmap.mkDict Term.var_compare) (old, variables)
+      val replacement = List.map (fn (redex, residue) =>
+        {redex = redex, residue = residue}) (Redblackmap.listItems map)
+      val target = close_scope [] {kind = kind, variables = variables,
+        body = substitute_view replacement body}
+    in align_cpc_binders source target end
 
   (* The body proof remains under its original hypotheses. Project large
      independent operands before kernel abstraction, then restore them and
@@ -5827,6 +5999,7 @@ in
   val open_binder = open_binder
   val is_binder = is_binder
   val bind_equality = bind_equality
+  val alpha_equivalence = alpha_equivalence
   val restore_binder_views = restore_binder_views
   val contains_compact = contains_compact
   val binder_view = binder_view
