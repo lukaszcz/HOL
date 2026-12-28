@@ -414,16 +414,12 @@ struct
   fun prove_cached ({decide, ...} : cache) word_prove retained =
     prove (decide word_prove retained)
 
-  fun discharge_native dividers theorem =
+  fun discharge_native definitions theorem =
     let
-      val active = hypset theorem
       fun prepare ((eq, witness), (substitution, facts)) =
-        if HOLset.member (active, eq) then
-          let val witness = Thm.INST substitution witness
-          in ((lhs eq |-> left witness) :: substitution, witness :: facts) end
-        else (substitution, facts)
-      val (substitution, facts) = List.foldl prepare ([], [])
-        (List.concat (List.map #definitions (dividers : divider list)))
+        let val witness = Thm.INST substitution witness
+        in ((lhs eq |-> left witness) :: substitution, witness :: facts) end
+      val (substitution, facts) = List.foldl prepare ([], []) definitions
     in
       List.foldl (fn (proof, th) => Drule.PROVE_HYP proof th)
         (Thm.INST substitution theorem) facts
@@ -431,10 +427,34 @@ struct
 
   fun discharge [] theorem = theorem
     | discharge dividers theorem =
-        SmtResource.with_word_tree_limit
-          (fn limit => fn proof =>
-            List.all (SmtResource.word_tree_within limit)
-              (concl proof :: hyp proof))
-          "word-divider-discharge" "unfolded term exceeds instantiation limit"
-          (discharge_native dividers) theorem
+        if HOLset.isEmpty (hypset theorem) then theorem
+        else
+          let
+            val definitions =
+              List.concat (List.map #definitions (dividers : divider list))
+            val owners = HOLset.addList (Term.empty_tmset,
+              List.map (lhs o #1) definitions)
+            fun owned_head premise =
+              is_eq premise andalso Term.is_var (lhs premise) andalso
+              HOLset.member (owners, lhs premise)
+            val possible = List.filter owned_head (hyp theorem)
+            val used =
+              if null possible then []
+              else
+                let val active = HOLset.addList
+                  (HOLset.empty (SmtSkeletonProve.new_semantic_order ()),
+                   possible)
+                in List.filter (fn (eq,_) => HOLset.member (active,eq))
+                  definitions end
+          in
+            if null used then theorem
+            else
+              SmtResource.with_word_tree_limit
+                (fn limit => fn proof =>
+                  List.all (SmtResource.word_tree_within limit)
+                    (concl proof :: hyp proof))
+                "word-divider-discharge"
+                "unfolded term exceeds instantiation limit"
+                (discharge_native used) theorem
+          end
 end
