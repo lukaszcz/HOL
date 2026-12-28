@@ -2906,10 +2906,6 @@ local
   fun parse_located_term dicts_ref get_token =
     locate_normalized_term dicts_ref (read_normal_term dicts_ref get_token)
 
-  fun parse_recorded_term dicts_ref get_token =
-    elaborate_normalized_term dicts_ref
-      (read_normal_term dicts_ref get_token)
-
   fun unavailable_term reason term : located_term =
     {term = term, provenance = UnavailableProvenance reason}
 
@@ -4040,46 +4036,17 @@ local
                  (intSyntax.mk_injected
                    (numSyntax.mk_numeral (Arbnum.fromInt index)))]
             end
-          fun exists_elim_inline () =
-            let
-              val _ = Library.expect_token "=" (get_token ())
-              val first = get_token ()
-              val (lhs, rhs) = if first = "(" then
-                let
-                  val quantifier = get_token ()
-                  val _ = if quantifier = "exists" then () else
-                    raise ERR "parse_step"
-                      "expected existential left side for exists-elim"
-                  val binder_name = get_token ()
-                  val binders =
-                    case lookup_cpc_list binder_name of
-                      SOME [] => raise ERR "parse_step"
-                        "CPC binder list must be nonempty"
-                    | SOME vars => vars
-                    | NONE => raise ERR "parse_step"
-                        ("undefined CPC @list alias " ^ binder_name)
-                  val body = parse_recorded_term dicts_ref get_token
-                  val _ = Library.expect_token ")" (get_token ())
-                  val rhs = parse_recorded_term dicts_ref get_token
-                in (boolSyntax.list_mk_exists (binders, body), rhs) end
-                else
-                  (parse_recorded_term dicts_ref
-                     (Library.undo_look_ahead [first] get_token),
-                   parse_recorded_term dicts_ref get_token)
-              val _ = Library.expect_token ")" (get_token ())
-            in
-              unavailable_term
-                "CPC exists-elim argument reconstructed from metadata"
-                (boolSyntax.mk_eq (lhs, rhs))
-            end
           fun exists_elim_args () =
             let
-              val token = get_token ()
-              val equality = if token = "(" then exists_elim_inline ()
-                else parse_located_term dicts_ref
-                  (Library.undo_look_ahead [token] get_token)
+              val equality = parse_located_term dicts_ref get_token
               val _ = Library.expect_token ")" (get_token ())
-            in [equality] end
+            in
+              case #provenance equality of
+                EqualityProvenance (BinderBlockProvenance ("exists", _, _),
+                    _) => [equality]
+              | _ => raise ERR "parse_step"
+                  "expected an equality with an existential for exists-elim"
+            end
           (* Some rules take a sort as an argument, e.g. [(Seq Int)].
              It is proof metadata, not a HOL term; keep it only as a
              variable [@cpc.sort] of that type. *)
