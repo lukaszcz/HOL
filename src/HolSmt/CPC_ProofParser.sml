@@ -415,17 +415,23 @@ local
     | bind Exists = boolSyntax.list_mk_exists
     | bind Lambda = Term.list_mk_abs
 
-  fun abstraction Lambda = Lib.I
-    | abstraction _ = Term.rand
+  fun binder_kind tm =
+    if Term.is_abs tm then SOME Lambda
+    else if boolSyntax.is_forall tm then SOME Forall
+    else if boolSyntax.is_exists tm then SOME Exists
+    else NONE
 
-  fun close_abstraction kind = abstraction kind o bind kind
+  fun is_binder tm = Option.isSome (binder_kind tm)
+
+  fun binder_abstraction Lambda tm = tm
+    | binder_abstraction _ tm = Term.rand tm
 
   fun cpc_term_table () = SmtPointerTable.new
     {hint = SmtReplayImport.pointer_code 4, initial = 7, plateau = 4093}
 
   type closure =
     {parameters : Term.term list, body : Term.term,
-     holes : (Term.term, Term.term) Lib.subst, source_beta : bool}
+     heads : (Term.term, Term.term) Lib.subst, source_beta : bool}
 
   val cpc_closed_functions = parse_table (fn () =>
     cpc_term_table () : closure SmtPointerTable.table)
@@ -433,16 +439,29 @@ local
   fun closed_function term = Option.isSome
     (SmtPointerTable.lookup (!(cpc_closed_functions ())) term)
 
+  (* Interning can rebuild a quantifier application over the same predicate.
+     Its nominal kind and that predicate identify the view together. *)
   val cpc_open_binders = parse_table (fn () =>
-    SmtPointerTable.new {hint = SmtReplayImport.pointer_code 4,
-      initial = 1, plateau = 4093} :
-      open_block SmtPointerTable.table)
+    cpc_term_table () : open_block list SmtPointerTable.table)
 
-  fun open_binder abstraction =
-    SmtPointerTable.lookup (!(cpc_open_binders ())) abstraction
+  fun open_binder tm =
+    case binder_kind tm of
+      NONE => NONE
+    | SOME kind =>
+        let
+          val blocks = SmtPointerTable.lookup (!(cpc_open_binders ()))
+            (binder_abstraction kind tm)
+        in Option.mapPartial
+          (List.find (fn block => #kind block = kind)) blocks end
 
-  fun remember_binder abstraction block =
-    SmtPointerTable.insert (!(cpc_open_binders ())) abstraction block
+  fun remember_binder term (block : open_block) =
+    let
+      val kind = #kind block
+      val key = binder_abstraction kind term
+      val table = !(cpc_open_binders ())
+      val old = Option.getOpt (SmtPointerTable.lookup table key, [])
+      val remaining = List.filter (fn view => #kind view <> kind) old
+    in SmtPointerTable.insert table key (block :: remaining) end
 
   fun binder_view tm =
     let
@@ -451,7 +470,7 @@ local
         else if boolSyntax.is_exists tm then (Exists, boolSyntax.dest_exists)
         else (Lambda, Term.dest_abs)
     in
-      case open_binder (abstraction kind tm) of
+      case open_binder tm of
         SOME block => block
       | NONE =>
           let val (variable, body) = dest tm
@@ -465,55 +484,60 @@ local
       fun free_vars tm = SmtPointerTable.memo free tm (fn () =>
         if Term.is_abs tm andalso closed_function tm then Term.empty_varset
         else if Term.is_var tm then HOLset.add (Term.empty_varset, tm)
-        else if Term.is_comb tm then
-          let val (f, x) = Term.dest_comb tm
-          in HOLset.union (free_vars f, free_vars x) end
-        else if Term.is_abs tm then
+        else if is_binder tm then
           (case open_binder tm of
              SOME {variables, body, ...} =>
                HOLset.difference (free_vars body,
                  HOLset.fromList Term.var_compare variables)
            | NONE => Term.FVL [tm] Term.empty_varset)
+        else if Term.is_comb tm then
+          let val (f, x) = Term.dest_comb tm
+          in HOLset.union (free_vars f, free_vars x) end
         else Term.empty_varset)
     in free_vars end
 
   (* Replace maximal pieces independent of the surrounding binders by
      fresh variables. Restore the pieces once, after constructing the
      binder or checking a theorem about its compact form. *)
-  fun abstract_binder_parts variables roots =
+  fun project_binder_parts keep variables roots =
     let
       val substitutions = ref []
+      val outside = cpc_term_table ()
       val free_vars = binder_free_variables ()
+      fun hide tm = SmtPointerTable.memo outside tm (fn () =>
+        let val variable = Term.genvar (Term.type_of tm) in
+          substitutions := {redex = variable, residue = tm} :: !substitutions;
+          variable
+        end)
       fun project bound roots =
         let
           val seen = SmtPointerTable.new
             {hint = SmtReplayImport.pointer_code 4, initial = 7, plateau = 4093}
           fun abstract tm =
-            if Term.is_var tm orelse Term.is_const tm then tm
+            if Term.is_var tm orelse Term.is_const tm orelse keep tm then tm
             else SmtPointerTable.memo seen tm (fn () =>
               if HOLset.isEmpty (HOLset.intersection (bound, free_vars tm)) then
-                let val variable = Term.genvar (Term.type_of tm) in
-                  substitutions := {redex = variable, residue = tm} ::
-                    !substitutions;
-                  variable
-                end
-              else if Term.is_comb tm then
-                let val (f, x) = Term.dest_comb tm
-                in Term.mk_comb (abstract f, abstract x) end
+                hide tm
+              else if is_binder tm then
+                (case open_binder tm of
+                   NONE => tm
+                 | SOME {kind, variables, body} =>
+                     let
+                       val opened = List.hd
+                         (project (HOLset.addList (bound, variables)) [body])
+                       val view = bind kind (variables, opened)
+                       val _ = remember_binder view
+                         {kind = kind, variables = variables, body = opened}
+                     in view end)
               else
-                case open_binder tm of
-                  NONE => tm
-                | SOME {kind, variables, body} =>
-                    let
-                      val opened = List.hd
-                        (project (HOLset.addList (bound, variables)) [body])
-                      val view = close_abstraction kind (variables, opened)
-                      val _ = remember_binder view
-                        {kind = kind, variables = variables, body = opened}
-                    in view end)
+                let val (f, x) = Term.dest_comb tm
+                in Term.mk_comb (abstract f, abstract x) end)
         in List.map abstract roots end
       val compact = project (HOLset.fromList Term.var_compare variables) roots
     in (compact, !substitutions) end
+
+  fun abstract_binder_parts variables roots =
+    project_binder_parts (Lib.K false) variables roots
 
   fun reclose ({kind, variables, body} : open_block) =
     if List.null variables then body
@@ -521,82 +545,19 @@ local
       let
         val (parts, restore) = abstract_binder_parts variables [body]
         val term = Term.subst restore (bind kind (variables, List.hd parts))
-        val _ = remember_binder (abstraction kind term)
+        val _ = remember_binder term
           {kind = kind, variables = variables, body = body}
       in term end
 
   val cpc_compact_functions = parse_table (fn () =>
     SmtPointerTable.new {hint = SmtReplayImport.pointer_code 4,
       initial = 1, plateau = 4093} :
-      (Term.term * Term.term list) SmtPointerTable.table)
+      Term.term SmtPointerTable.table)
 
   val cpc_closures = parse_table (fn () =>
     Redblackmap.mkDict Term.compare : (Term.term, closure) Redblackmap.dict)
 
   fun has_cpc_closures () = Redblackmap.numItems (!(cpc_closures ())) > 0
-
-  (* Substitute in shared syntax before closing any affected scope. A
-     retained variable that occurs in a residue must have a fresh identity
-     in the recorded body as well as in the actual abstraction. *)
-  fun substitute_syntax reduce_let_head substitutions root =
-    let
-      val free_vars = binder_free_variables ()
-      fun substitute substitutions =
-        let
-          val seen = cpc_term_table ()
-          val images = List.foldl (fn ({redex, residue}, map) =>
-            Redblackmap.insert (map, redex, residue))
-            (Redblackmap.mkDict Term.var_compare) substitutions
-          val domains = HOLset.fromList Term.var_compare
-            (List.map #redex substitutions)
-          fun walk tm = SmtPointerTable.memo seen tm (fn () =>
-            if HOLset.isEmpty (HOLset.intersection (domains, free_vars tm))
-              then tm
-            else if Term.is_comb tm then
-              let
-                val (f, x) = Term.dest_comb tm
-                val f' = walk f
-                val x' = walk x
-              in
-                if reduce_let_head andalso Term.is_abs f' andalso
-                   (let val (head, _) = boolSyntax.strip_comb f
-                    in Term.is_var head andalso HOLset.member (domains, head)
-                    end) then beta_syntax f' x'
-                else if Portable.pointer_eq (f, f') andalso
-                        Portable.pointer_eq (x, x') then tm
-                else intern_cpc_term (Term.mk_comb (f', x'))
-              end
-            else if Term.is_abs tm then
-              let
-                val {kind, variables, body} =
-                  case open_binder tm of
-                    SOME block => block
-                  | NONE => binder_view tm
-                val bound = HOLset.fromList Term.var_compare variables
-                val inner = List.filter (fn {redex, ...} =>
-                  not (HOLset.member (bound, redex))) substitutions
-                val incoming = List.foldl (fn ({residue, ...}, vars) =>
-                  HOLset.union (vars, free_vars residue)) Term.empty_varset inner
-                val fresh = List.map (fn variable =>
-                  if HOLset.member (incoming, variable) then
-                    Term.genvar (Term.type_of variable) else variable) variables
-                val renames = ListPair.mapEq (fn (redex, residue) =>
-                  {redex = redex, residue = residue}) (variables, fresh)
-                val rebuilt = reclose {kind = kind, variables = fresh,
-                  body = substitute (inner @ renames) body}
-              in abstraction kind rebuilt end
-            else if Term.is_var tm then
-              Option.getOpt (Redblackmap.peek (images, tm), tm)
-            else tm)
-        in walk end
-    in substitute substitutions root end
-  and beta_syntax function argument =
-    let
-      val {kind, variables, body} = binder_view function
-      val retained = reclose {kind = kind, variables = List.tl variables,
-        body = body}
-    in substitute_syntax false
-      [{redex = List.hd variables, residue = argument}] retained end
 
   (* Collect captures in source order, even below an inner binder. Memoize
      each term's own free occurrences so scopes never share a visited set. *)
@@ -612,17 +573,15 @@ local
       fun captures tm = SmtPointerTable.memo memo tm (fn () =>
         if Term.is_abs tm andalso closed_function tm then []
         else if Term.is_var tm then [tm]
-        else if Term.is_comb tm then
-          let val (f, x) = Term.dest_comb tm
-          in unique (captures f @ captures x) end
-        else if Term.is_abs tm then
+        else if is_binder tm then
           let
-            val (variables, body) = case open_binder tm of
-                SOME {variables, body, ...} => (variables, body)
-              | NONE => Lib.apfst (fn variable => [variable]) (Term.dest_abs tm)
+            val {variables, body, ...} = binder_view tm
             val locals = HOLset.fromList Term.var_compare variables
           in List.filter (fn v => not (HOLset.member (locals, v)))
                (captures body) end
+        else if Term.is_comb tm then
+          let val (f, x) = Term.dest_comb tm
+          in unique (captures f @ captures x) end
         else [])
     in captures end
 
@@ -632,7 +591,7 @@ local
     let
       val memo = cpc_term_table ()
       fun visit tm = SmtPointerTable.memo memo tm (fn () =>
-        if Term.is_comb tm then
+        if Term.is_comb tm andalso not (is_binder tm) then
           let val (f, x) = Term.dest_comb tm in
             if Term.is_abs f then
               case SmtPointerTable.lookup (!(cpc_closed_functions ())) f of
@@ -640,7 +599,7 @@ local
               | NONE => true
             else visit f orelse visit x
           end
-        else if Term.is_abs tm then
+        else if is_binder tm then
           case open_binder tm of
             SOME {body, ...} => visit body
           | NONE => false
@@ -656,11 +615,16 @@ local
         let
           val nodes = cpc_term_table ()
           val holes = ref []
+          val heads = ref []
           val definitions = ref []
           val captures = ordered_captures ()
           fun hide tm =
-            let val name = Term.genvar (Term.type_of tm) in
-              holes := {redex = name, residue = tm} :: !holes;
+            let
+              val name = Term.genvar (Term.type_of tm)
+              val target = if Term.is_abs tm andalso closed_function tm
+                then heads else holes
+            in
+              target := {redex = name, residue = tm} :: !target;
               name
             end
           fun project tm = SmtPointerTable.memo nodes tm (fn () =>
@@ -683,21 +647,24 @@ local
           val body = List.foldl (fn ((variable, value), result) =>
             boolSyntax.mk_let (Term.mk_abs (variable, result), value))
             root (!definitions)
-          val parameters = captures source
-          val rewritten = Term.subst (!holes)
-          val function = rewritten (Term.list_mk_abs (parameters, body))
-          val recipe = {parameters = parameters, body = body, holes = !holes,
+          val captures = captures source
+          (* Closed shared values are explicit arguments. Earlier generated
+             code can remain closed within the function and avoids adding its
+             higher-order type to each successive function's parameters. *)
+          val parameters = captures @ List.map #redex (List.rev (!holes))
+          val actual = captures @ List.map #residue (List.rev (!holes))
+          val expose_heads = Term.subst (!heads)
+          val function = expose_heads (Term.list_mk_abs (parameters, body))
+          val recipe = {parameters = parameters, body = body, heads = !heads,
             source_beta = has_source_beta source}
           val _ = SmtPointerTable.insert (!(cpc_closed_functions ()))
             function recipe
           val closures = cpc_closures ()
           val _ = closures := Redblackmap.insert (!closures, function, recipe)
           val _ = remember_binder function
-            {kind = Lambda, variables = parameters, body = rewritten body}
-        in (function, parameters) end
-      val (function, parameters) =
-        SmtPointerTable.memo functions source compile
-    in Term.list_mk_comb (function, parameters) end
+            {kind = Lambda, variables = parameters, body = expose_heads body}
+        in Term.list_mk_comb (function, actual) end
+    in SmtPointerTable.memo functions source compile end
 
   (* Pack bottom up. At each node compare its exposed tree after the
      children have been packed with a let for each distinct application.
@@ -735,8 +702,10 @@ local
             val work = 1 + left + right
           in
             if work > encoded exposed then
-              (compact_cpc_function free_vars exposed,
-               1 + 2 * IntInf.fromInt (HOLset.numItems (free_vars exposed)))
+              let val packed = compact_cpc_function free_vars exposed in
+                (packed, 1 + 2 * IntInf.fromInt
+                  (List.length (#2 (boolSyntax.strip_comb packed))))
+              end
             else (exposed, work)
           end
         else (tm, 1))
@@ -783,7 +752,7 @@ local
   (* A contraction is proved with fresh variables for its already evaluated
      operands, then instantiated once. The kernel never substitutes through
      an expanded value, and every occurrence receives the same DAG root. *)
-  fun open_cpc_closure term args ({parameters, body, holes, ...} : closure) =
+  fun open_cpc_closure term args ({parameters, body, heads, ...} : closure) =
     let
       val (actual, extra) = Lib.split_after (List.length parameters) args
       val initial = Term.list_mk_comb
@@ -792,7 +761,7 @@ local
         if Term.is_abs (Term.rator target) then Thm.BETA_CONV target
         else Conv.THENC (Conv.RATOR_CONV beta, Thm.BETA_CONV) target
       val values = ListPair.mapEq (fn (redex, residue) =>
-        {redex = redex, residue = residue}) (parameters, actual) @ holes
+        {redex = redex, residue = residue}) (parameters, actual) @ heads
       val first = Thm.INST values (beta initial)
       fun right proof = boolSyntax.rhs (Thm.concl proof)
       fun reduce values current proof =
@@ -833,6 +802,119 @@ local
           SOME (fn () => open_cpc_closure term args recipe)
         else NONE
     | NONE => NONE
+
+  fun contains_compact term =
+    if not (has_cpc_closures ()) then false
+    else
+      let
+        val memo = cpc_term_table ()
+        fun visit tm = SmtPointerTable.memo memo tm (fn () =>
+          if is_binder tm then
+            closed_function tm orelse
+            (case open_binder tm of
+               SOME {body, ...} => visit body
+             | NONE => visit (#body (binder_view tm)))
+          else if Term.is_comb tm then
+            Option.isSome (closure_use tm) orelse
+            let val (f, x) = Term.dest_comb tm in visit f orelse visit x end
+          else false)
+      in visit term end
+
+  (* A source let can make a captured function into a lambda. Open only
+     the affected closure path before substituting its application, and
+     recover the ordinary shared view when that application leaves scope. *)
+  fun open_owned_syntax root =
+    let
+      val memo = cpc_term_table ()
+      fun walk tm = SmtPointerTable.memo memo tm (fn () =>
+        case cpc_closure_application tm of
+          SOME open_term => walk (boolSyntax.rhs (Thm.concl (open_term ())))
+        | NONE =>
+            if Term.is_comb tm andalso not (is_binder tm) then
+              let
+                val (f, x) = Term.dest_comb tm
+                val f' = walk f
+                val x' = walk x
+              in
+                if Portable.pointer_eq (f, f') andalso
+                   Portable.pointer_eq (x, x') then tm
+                else intern_cpc_term (Term.mk_comb (f', x'))
+              end
+            else tm)
+    in walk root end
+
+  (* Substitute in shared syntax before closing any affected scope. A
+     retained variable that occurs in a residue must have a fresh identity
+     in the recorded body as well as in the actual abstraction. *)
+  fun substitute_syntax reduce_let_head substitutions root =
+    let
+      val free_vars = binder_free_variables ()
+      fun substitute surrounding substitutions =
+        let
+          val seen = cpc_term_table ()
+          val images = List.foldl (fn ({redex, residue}, map) =>
+            Redblackmap.insert (map, redex, residue))
+            (Redblackmap.mkDict Term.var_compare) substitutions
+          val domains = HOLset.fromList Term.var_compare
+            (List.map #redex substitutions)
+          fun walk tm = SmtPointerTable.memo seen tm (fn () =>
+            if HOLset.isEmpty (HOLset.intersection (domains, free_vars tm))
+              then tm
+            else if reduce_let_head andalso
+                    Option.isSome (cpc_closure_application tm) then
+              walk (boolSyntax.rhs (Thm.concl
+                ((valOf (cpc_closure_application tm)) ())))
+            else if is_binder tm then
+              let
+                val {kind, variables, body} = binder_view tm
+                val bound = HOLset.fromList Term.var_compare variables
+                val inner = List.filter (fn {redex, ...} =>
+                  not (HOLset.member (bound, redex))) substitutions
+                val incoming = List.foldl (fn ({residue, ...}, vars) =>
+                  HOLset.union (vars, free_vars residue)) Term.empty_varset inner
+                val fresh = List.map (fn variable =>
+                  if HOLset.member (incoming, variable) then
+                    Term.genvar (Term.type_of variable) else variable) variables
+                val renames = ListPair.mapEq (fn (redex, residue) =>
+                  {redex = redex, residue = residue}) (variables, fresh)
+                val active = fresh @ surrounding
+                val opened = substitute active (inner @ renames) body
+                val body = if reduce_let_head then
+                    compact_dependent_parts active (share_cpc_body opened)
+                  else opened
+              in reclose {kind = kind, variables = fresh, body = body} end
+            else if Term.is_comb tm then
+              let
+                val (f, x) = Term.dest_comb tm
+                val f' = walk f
+                val x' = walk x
+              in
+                if reduce_let_head andalso Term.is_abs f' andalso
+                   (let val (head, _) = boolSyntax.strip_comb f
+                    in Term.is_var head andalso HOLset.member (domains, head)
+                    end) then open_owned_syntax (beta_syntax f' x')
+                else if Portable.pointer_eq (f, f') andalso
+                        Portable.pointer_eq (x, x') then tm
+                else intern_cpc_term (Term.mk_comb (f', x'))
+              end
+            else if Term.is_var tm then
+              Option.getOpt (Redblackmap.peek (images, tm), tm)
+            else tm)
+        in walk end
+    in substitute (!(cpc_bound_variables ())) substitutions root end
+  and beta_syntax function argument =
+    let
+      val {kind, variables, body} = binder_view function
+      val retained = reclose {kind = kind, variables = List.tl variables,
+        body = body}
+    in substitute_syntax false
+      [{redex = List.hd variables, residue = argument}] retained end
+
+  fun keep_closure term = Term.is_abs term andalso
+    Option.isSome (closure_recipe term)
+
+  fun abstract_binder_data variables roots =
+    project_binder_parts keep_closure variables roots
 
   fun cpc_pair_memo () =
     let
@@ -876,15 +958,37 @@ local
       val endpoints = project (left, right)
     in (endpoints, !restore) end
 
-  (* An abstraction that represents a quantifier block contains the
-     inner quantifiers under its first variable. Lift in that order. *)
-  fun lift_abstraction kind variables theorem =
+  fun lift_binder kind variables theorem =
     let
       val lift = case kind of Forall => Drule.FORALL_EQ
         | Exists => Drule.EXISTS_EQ | Lambda => Thm.ABS
-      val body = List.foldr (fn (v, proof) => lift v proof)
-        theorem (List.tl variables)
-    in Thm.ABS (List.hd variables) body end
+    in List.foldr (fn (v, proof) => lift v proof) theorem variables end
+
+  fun register_binder_equality kind variables bodies theorem =
+    let
+      val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
+      val (left_body, right_body) = bodies
+      val _ = remember_binder left
+        {kind = kind, variables = variables, body = left_body}
+      val _ = remember_binder right
+        {kind = kind, variables = variables, body = right_body}
+    in theorem end
+
+  fun bind_equality source theorem =
+    let
+      val {kind, variables, ...} = binder_view source
+      val bodies = boolSyntax.dest_eq (Thm.concl theorem)
+    in register_binder_equality kind variables bodies
+      (lift_binder kind variables theorem) end
+
+  (* Restore independent operands after a native proof on a projected
+     template, retaining the nominal syntax of the small projected term. *)
+  fun restore_binder_views [] theorem = theorem
+    | restore_binder_views restore theorem =
+        let
+          val checked = Thm.INST restore theorem
+          val expected = substitute_syntax false restore (Thm.concl theorem)
+        in Thm.EQ_MP (Thm.ALPHA (Thm.concl checked) expected) checked end
 
   (* Compare terms structurally before opening. Thus agreement between two
      compact views never sends a shared body through kernel abstraction as
@@ -892,70 +996,129 @@ local
   fun align_cpc_binders left right =
     let
       val memo = cpc_pair_memo ()
+      val openings = cpc_term_table ()
+      fun endpoint proof = boolSyntax.rhs (Thm.concl proof)
       fun at_ends l r proof =
         let val (x, y) = boolSyntax.dest_eq (Thm.concl proof)
         in Thm.TRANS (Thm.ALPHA l x) (Thm.TRANS proof (Thm.ALPHA y r)) end
+      fun expose tm NONE = Thm.REFL tm
+        | expose tm (SOME open_term) =
+            SmtPointerTable.memo openings tm open_term
       fun align (key as (l, r)) =
         if Portable.pointer_eq (l, r) then Thm.REFL l
         else memo key (fn () =>
-          let
-            fun structural () =
-              if Term.is_comb l andalso Term.is_comb r then
+          case (cpc_closure_application l, cpc_closure_application r) of
+            (NONE, NONE) =>
+              if is_binder l andalso is_binder r then
+                (Thm.ALPHA l r handle Feedback.HOL_ERR _ => under l r)
+              else if Term.is_comb l andalso Term.is_comb r then
                 let
                   val (f, x) = Term.dest_comb l
                   val (g, y) = Term.dest_comb r
                 in at_ends l r (Thm.MK_COMB (align (f, g), align (x, y))) end
               else Thm.ALPHA l r
-            fun opened () =
+          | (left_open, right_open) =>
               let
-                fun expose tm = case cpc_closure_application tm of
-                    SOME step => step ()
-                  | NONE => Thm.REFL tm
-                val lp = expose l
-                val rp = expose r
-                val l' = boolSyntax.rhs (Thm.concl lp)
-                val r' = boolSyntax.rhs (Thm.concl rp)
+                fun opened () =
+                  let val lp = expose l left_open and rp = expose r right_open
+                  in Thm.TRANS lp
+                    (Thm.TRANS (align (endpoint lp, endpoint rp)) (Thm.SYM rp)) end
+                fun argument_views () =
+                  let
+                    val (f, xs) = boolSyntax.strip_comb l
+                    val (g, ys) = boolSyntax.strip_comb r
+                    val head = Thm.ALPHA f g
+                    val arguments = ListPair.mapEq align (xs, ys)
+                  in at_ends l r (List.foldl (fn (arg, proof) =>
+                    Thm.MK_COMB (proof, arg)) head arguments) end
               in
-                if Portable.pointer_eq (l, l') andalso
-                   Portable.pointer_eq (r, r') then
-                  if Term.is_abs l andalso Term.is_abs r then
-                    under l r
-                  else raise ERR "align_cpc_binders" "different terms"
-                else Thm.TRANS lp (Thm.TRANS (align (l', r')) (Thm.SYM rp))
-              end
-          in structural () handle Feedback.HOL_ERR _ => opened () end)
+                case (left_open, right_open) of
+                  (SOME _, SOME _) =>
+                    (argument_views () handle Feedback.HOL_ERR _ => opened ()
+                     | ListPair.UnequalLengths => opened ())
+                | _ => opened ()
+              end)
       and under l r =
         let
-          fun single () =
-            let
-              val v = Term.genvar (#1 (Type.dom_rng (Term.type_of l)))
-              fun body tm = boolSyntax.rhs (Thm.concl
-                (Thm.BETA_CONV (Term.mk_comb (tm, v))))
-            in at_ends l r (Thm.ABS v (align (body l, body r))) end
-          fun recorded (left : open_block, right : open_block) =
-            let
-              val {kind, variables, body} = left
-              val {kind = other, variables = rhs_vars, body = rhs_body} = right
-            in
-              if kind <> other orelse List.length variables <>
-                 List.length rhs_vars then single ()
-              else
-                let
-                  val common = List.map (Term.genvar o Term.type_of) variables
-                  fun rename old leaf = substitute_syntax false
-                    (ListPair.mapEq (fn (redex, residue) =>
-                      {redex = redex, residue = residue}) (old, common)) leaf
-                  val (ends, restore) = project_common_binder_parts common
-                    (rename variables body) (rename rhs_vars rhs_body)
-                in at_ends l r (Thm.INST restore
-                  (lift_abstraction kind common (align ends))) end
-            end
+          val left = binder_view l
+          val right = binder_view r
+          val {kind, variables, body} = left
+          val {kind = other, variables = rhs_vars, body = rhs_body} = right
+          fun first ({kind, variables, body} : open_block) =
+            (List.hd variables,
+             reclose {kind = kind, variables = List.tl variables, body = body})
+          val _ = if kind = other then () else
+            raise ERR "align_cpc_binders" "different binder kinds"
+          val (variables, body, rhs_vars, rhs_body) =
+            if List.length variables = List.length rhs_vars then
+              (variables, body, rhs_vars, rhs_body)
+            else
+              let val (lv, lb) = first left and (rv, rb) = first right
+              in ([lv], lb, [rv], rb) end
+          val common = List.map (Term.genvar o Term.type_of) variables
+          fun rename old leaf = substitute_syntax false
+            (ListPair.mapEq (fn (redex, residue) =>
+              {redex = redex, residue = residue}) (old, common)) leaf
+          fun finish (lhs, rhs) restore = at_ends l r (Thm.INST restore
+            (lift_binder kind common
+              (align (rename variables lhs, rename rhs_vars rhs))))
+          val (parts, restore) = abstract_binder_data
+            (variables @ rhs_vars) [body, rhs_body]
         in
-          case (open_binder l, open_binder r) of
-            (SOME left, SOME right) => recorded (left, right)
-          | _ => single ()
+          finish (Lib.pair_of_list parts) restore
+          handle Feedback.HOL_ERR _ =>
+            let val (ends, restore) = project_common_binder_parts
+              (variables @ rhs_vars) body rhs_body
+            in finish ends restore end
         end
     in align (left, right) end
+
+  (* Compare the derived formula with the caller's formula while its
+     independent operands are still variables. Restore the original values
+     only after the checked alignment. They may occur at different positions
+     in a generated application and in the caller's open syntax. *)
+  fun align_projected_binders restore theorem target =
+    let
+      val replacements = cpc_term_table ()
+      val free_vars = binder_free_variables ()
+      val _ = List.app (fn {redex, residue} =>
+        SmtPointerTable.insert replacements residue redex) restore
+      fun project bound =
+        let
+          val seen = cpc_term_table ()
+          fun preserve tm =
+            if is_binder tm andalso not (keep_closure tm) then
+              let
+                val {kind, variables, body} = binder_view tm
+                val opened = project (HOLset.addList (bound, variables)) body
+              in
+                if Portable.pointer_eq (body, opened) then tm
+                else reclose {kind = kind, variables = variables, body = opened}
+              end
+            else if Term.is_comb tm then
+              let
+                val (f, x) = Term.dest_comb tm
+                val f' = visit f
+                val x' = visit x
+              in
+                if Portable.pointer_eq (f, f') andalso
+                   Portable.pointer_eq (x, x') then tm
+                else Term.mk_comb (f', x')
+              end
+            else tm
+          and visit tm = SmtPointerTable.memo seen tm (fn () =>
+            case SmtPointerTable.lookup replacements tm of
+              SOME slot =>
+                if HOLset.isEmpty (HOLset.intersection (bound, free_vars tm))
+                then slot else preserve tm
+            | NONE => preserve tm)
+        in visit end
+      val projected = if List.null restore then target
+        else project Term.empty_varset target
+      val aligned = Thm.EQ_MP
+        (align_cpc_binders (Thm.concl theorem) projected) theorem
+      val checked = Thm.INST restore aligned
+    in Thm.EQ_MP (Thm.ALPHA (Thm.concl checked) target) checked end
 
   (* After partial specialization an application that no longer
      depends on the remaining binders also left scope. Transport the
@@ -978,14 +1141,14 @@ local
           val leaf = List.hd parts
           val marker = Term.genvar (Term.type_of tm)
           val template = boolSyntax.mk_eq
-            (marker, close_abstraction kind (variables, leaf))
+            (marker, bind kind (variables, leaf))
           val proof = Thm.SUBST
             ({redex = marker, residue = Thm.REFL tm} ::
              List.map witness visits) template (Thm.REFL tm)
           val result = boolSyntax.rhs (Thm.concl proof)
           val opened = substitute_syntax false (List.map image visits) leaf
-          val expected = abstraction kind
-            (reclose {kind = kind, variables = variables, body = opened})
+          val expected = reclose {kind = kind, variables = variables,
+            body = opened}
         in SOME (Thm.TRANS proof (Thm.ALPHA result expected)) end
       else NONE
     end
@@ -993,7 +1156,7 @@ local
   (* Open applications that leave their scope. Within remaining binders,
      transport independent operands and keep dependent ones compact. *)
   fun open_cpc_applications term =
-    if not (has_cpc_closures ()) then Thm.REFL term
+    if not (contains_compact term) then Thm.REFL term
     else
       let
         (* A directly printed instance may already own the opened DAG. *)
@@ -1014,7 +1177,9 @@ local
                   in SOME (case walk result of
                        NONE => proof | SOME next => Thm.TRANS proof next) end
               | NONE =>
-                  if Term.is_comb tm then
+                  if is_binder tm andalso not (closed_function tm) then
+                    Option.mapPartial (normalize_scope tm) (open_binder tm)
+                  else if Term.is_comb tm then
                     let val (f, x) = Term.dest_comb tm in
                       case (walk f, walk x) of
                         (NONE, NONE) => NONE
@@ -1022,8 +1187,6 @@ local
                       | (NONE, SOME xeq) => SOME (Thm.AP_TERM f xeq)
                       | (SOME feq, SOME xeq) => SOME (Thm.MK_COMB (feq, xeq))
                     end
-                  else if Term.is_abs tm andalso not (closed_function tm) then
-                    Option.mapPartial (normalize_scope tm) (open_binder tm)
                   else NONE)
             and normalize_scope tm block =
               let
@@ -1048,7 +1211,7 @@ local
                           project_common_binder_parts variables body compact
                         val bridge = align_cpc_binders left right
                         val lifted = Thm.INST restore
-                          (lift_abstraction kind variables bridge)
+                          (lift_binder kind variables bridge)
                         val next = Thm.TRANS (Thm.ALPHA binder
                           (boolSyntax.lhs (Thm.concl lifted))) lifted
                         val result = boolSyntax.rhs (Thm.concl next)
@@ -1135,7 +1298,9 @@ local
         let
           val memo = cpc_term_table ()
           fun walk tm = SmtPointerTable.memo memo tm (fn () =>
-            if Term.is_comb tm then
+            if is_binder tm andalso not (closed_function tm) then
+              under tm (binder_view tm)
+            else if Term.is_comb tm then
               case closure_use tm of
                 SOME (args, {source_beta, ...}) =>
                   if source_beta orelse List.exists Term.is_abs args then
@@ -1168,8 +1333,6 @@ local
                                else application))
                           end
                   end
-            else if Term.is_abs tm andalso not (closed_function tm) then
-              under tm (binder_view tm)
             else NONE)
           and fit proof =
             if List.null surrounding then proof
@@ -1198,7 +1361,7 @@ local
                     val proof = if Portable.pointer_eq (l, body) then step
                       else anchor r (Option.getOpt (nested l, Thm.REFL l))
                     val lifted = at_left current (Thm.INST restore
-                      (lift_abstraction kind variables proof))
+                      (lift_binder kind variables proof))
                     val _ = remember_binder (right lifted)
                       {kind = kind, variables = variables, body = target}
                   in SOME (case independent of
@@ -5501,16 +5664,20 @@ local
 
 in
   val open_binder = open_binder
+  val is_binder = is_binder
+  val bind_equality = bind_equality
+  val restore_binder_views = restore_binder_views
+  val contains_compact = contains_compact
   val binder_view = binder_view
   val specialize_cpc = specialize_cpc
   val beta_cpc = beta_cpc
   val beta_cpc_depth = beta_cpc_depth
   val compact_binder_body = fn variables =>
     compact_dependent_parts variables o share_cpc_body
-  val has_cpc_closures = has_cpc_closures
-  val open_cpc_applications = open_cpc_applications
   val align_cpc_binders = align_cpc_binders
   val abstract_binder_parts = abstract_binder_parts
+  val abstract_binder_data = abstract_binder_data
+  val align_projected_binders = align_projected_binders
 
   fun with_cpc_checked_post_scope action =
     with_cpc_intern_state (fn _ => action)

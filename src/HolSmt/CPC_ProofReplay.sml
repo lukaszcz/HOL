@@ -347,19 +347,19 @@ local
     else plain_shape
 
   fun term_shape term =
-    if Term.is_comb term then
-      SmtPointerTable.memo (!term_shapes) term (fn () =>
-        let val (operator, operand) = Term.dest_comb term in
-          application_shape term
-            (join_shapes (term_shape operator) (term_shape operand))
-        end)
-    else if Term.is_abs term then
+    if CPC_ProofParser.is_binder term then
       SmtPointerTable.memo (!term_shapes) term (fn () =>
         case CPC_ProofParser.open_binder term of
           SOME {body, ...} =>
             join_shapes {conjunction = false, regroups = false, binder = true}
               (term_shape body)
         | NONE => unshared_shape term)
+    else if Term.is_comb term then
+      SmtPointerTable.memo (!term_shapes) term (fn () =>
+        let val (operator, operand) = Term.dest_comb term in
+          application_shape term
+            (join_shapes (term_shape operator) (term_shape operand))
+        end)
     else plain_shape
 
   val term_contains_conjunction = #conjunction o term_shape
@@ -1023,24 +1023,59 @@ local
     Drule.EQT_INTRO (Thm.REFL (expect_one_arg "eq-refl" args))
 
   fun replay_instantiate args prems =
-    CPC_ProofParser.specialize_cpc args (expect_one_premise "instantiate" prems)
+    let
+      val premise = expect_one_premise "instantiate" prems
+      fun atomic term = Term.is_var term orelse Term.is_const term
+      fun ordinary earlier =
+        if List.all atomic earlier then Drule.SPECL args premise
+        else
+          let val variables = List.map (Term.genvar o Term.type_of) args in
+            Thm.INST (ListPair.mapEq (fn (redex, residue) =>
+                {redex = redex, residue = residue}) (variables, args))
+              (Drule.SPECL variables premise)
+          end
+    in
+      case List.rev args of
+        [] => premise
+      | _ :: earlier =>
+          if CPC_ProofParser.contains_compact (Thm.concl premise) orelse
+             List.exists CPC_ProofParser.contains_compact args then
+            CPC_ProofParser.specialize_cpc args premise
+          else ordinary earlier
+    end
 
   fun conversion_equal name conv target =
     Library.conversion_equal name conv (boolSyntax.dest_eq target)
 
   fun beta_boundary tm =
-    if CPC_ProofParser.has_cpc_closures () then CPC_ProofParser.beta_cpc tm
+    if CPC_ProofParser.contains_compact tm then
+      Conv.QCONV CPC_ProofParser.beta_cpc tm
     else Thm.BETA_CONV tm
 
   fun replay_beta_reduce args =
     let
-      val (source, target) = boolSyntax.dest_eq
-        (expect_one_arg "beta-reduce" args)
-      val theorem = if CPC_ProofParser.has_cpc_closures () then
-        CPC_ProofParser.beta_cpc_depth source
-      else Conv.TOP_DEPTH_CONV Thm.BETA_CONV source
-      val result = boolSyntax.rhs (Thm.concl theorem)
-    in Thm.TRANS theorem (CPC_ProofParser.align_cpc_binders result target) end
+      val target = expect_one_arg "beta-reduce" args
+      val (left, right) = boolSyntax.dest_eq target
+      fun directed source expected =
+        let
+          val theorem = if CPC_ProofParser.contains_compact source then
+            CPC_ProofParser.beta_cpc_depth source
+          else Conv.TOP_DEPTH_CONV Thm.BETA_CONV source
+          val result = boolSyntax.rhs (Thm.concl theorem)
+        in Thm.TRANS theorem (CPC_ProofParser.align_cpc_binders result expected)
+        end
+        handle Conv.UNCHANGED => raise ERR "beta-reduce"
+          "conversion made no change"
+    in
+      if CPC_ProofParser.contains_compact left orelse
+         CPC_ProofParser.contains_compact right then
+        (directed left right
+         handle Feedback.HOL_ERR _ => Thm.SYM (directed right left))
+      else (conversion_equal "beta-reduce" (Conv.TOP_DEPTH_CONV Thm.BETA_CONV)
+        target handle Feedback.HOL_ERR error =>
+          (Thm.ALPHA left right handle Feedback.HOL_ERR _ =>
+            raise Feedback.HOL_ERR error))
+    end
 
   fun replay_lambda_elim args =
     let
@@ -6769,38 +6804,35 @@ local
             case (prems, endpoints, rights) of
               ([premise], [endpoint], [right]) => (premise, endpoint, right)
             | _ => raise ERR "cong" "binder congruence expects one premise"
-          fun binder current =
-            if boolSyntax.is_forall current then Drule.FORALL_EQ
-            else if boolSyntax.is_exists current then Drule.EXISTS_EQ
-            else Thm.ABS
           fun lift current =
             let
-              val bind = binder current
               val {variables, body = rest, ...} =
                 CPC_ProofParser.binder_view current
               val align = CPC_ProofParser.align_cpc_binders
-              val use_closures = CPC_ProofParser.has_cpc_closures ()
+              val destination = boolSyntax.rhs (Thm.concl premise)
+              val affected = List.exists CPC_ProofParser.contains_compact
+                [rest, body, destination]
               fun transported () =
-                if use_closures then
+                if affected then
                   let
                     val bridge = align rest body
-                    val destination = CPC_ProofParser.compact_binder_body
-                      variables (boolSyntax.rhs (Thm.concl premise))
-                    val close = align (boolSyntax.rhs (Thm.concl premise))
-                      destination
-                  in Thm.TRANS bridge (Thm.TRANS premise close) end
+                    val compact = CPC_ProofParser.compact_binder_body
+                      variables destination
+                  in Thm.TRANS bridge (Thm.TRANS premise
+                       (align destination compact)) end
                 else SmtSkeletonProve.anchor_left rest premise
               val (theorem, size) =
-                if not use_closures andalso Term.aconv rest body then
+                if not affected andalso Term.aconv rest body then
                   (transported (), 0)
                 else
-                  case if use_closures then Lib.total transported ()
+                  case if affected then Lib.total transported ()
                        else NONE of
                     SOME proof => (proof, 0)
                   | NONE => lift rest
-              val lifted = List.foldr (fn (variable, proof) =>
-                bind variable proof) theorem variables
-            in (lifted, size + List.length variables) end
+            in
+              (CPC_ProofParser.bind_equality current theorem,
+               size + List.length variables)
+            end
           val (theorem, size) = lift term
         in
           finish theorem
@@ -18203,23 +18235,24 @@ in
          Retry their complete obligation only when none can discharge it. *)
       (* Parsed compact assumptions may be stated in ordinary syntax by the
          caller. Transport each matched hypothesis before general discharge. *)
-      val thm = if CPC_ProofParser.has_cpc_closures () then
+      val thm =
         let
           val context = boolSyntax.mk_neg g :: asl
           val extra = HOLset.listItems (HOLset.difference
             (Thm.hypset thm, allowed))
           fun discharge (hypothesis, result) =
-            let
-              fun prove source = Thm.EQ_MP
-                (CPC_ProofParser.align_cpc_binders source hypothesis)
-                (Thm.ASSUME source)
-            in
-              case Lib.total (Lib.tryfind prove) context of
-                SOME theorem => Drule.PROVE_HYP theorem result
-              | NONE => result
-            end
+            if CPC_ProofParser.contains_compact hypothesis then
+              let
+                fun prove source = Thm.EQ_MP
+                  (CPC_ProofParser.align_cpc_binders source hypothesis)
+                  (Thm.ASSUME source)
+              in
+                case Lib.total (Lib.tryfind prove) context of
+                  SOME theorem => Drule.PROVE_HYP theorem result
+                | NONE => result
+              end
+            else result
         in List.foldl discharge thm extra end
-      else thm
       fun discharge thm =
         let
           val (thm, retry) = profile "CPC(check:discharge_later_checked_steps)"

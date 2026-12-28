@@ -271,8 +271,10 @@ struct
         else ([], tm)
       val (variables, body) = open_block source
       val (guard, yes, no) = boolSyntax.dest_cond body
-      val (parts, restore) =
-        CPC_ProofParser.abstract_binder_parts variables [guard, yes, no]
+      val packed = CPC_ProofParser.contains_compact target
+      val abstract = if packed then CPC_ProofParser.abstract_binder_data
+        else CPC_ProofParser.abstract_binder_parts
+      val (parts, restore) = abstract variables [guard, yes, no]
       val compact = boolSyntax.mk_cond (Lib.triple_of_list parts)
       val named = List.map (Term.genvar o Term.type_of) variables
       (* The last binder of one name owns its occurrences in the body. *)
@@ -286,10 +288,17 @@ struct
       fun lift [_] = rewrite
         | lift (_ :: rest) = Conv.THENC (Conv.BINDER_CONV (lift rest), rewrite)
         | lift [] = raise ERR "instance" "expected a binder block"
-      val theorem = Thm.INST restore (lift named template)
+      val projected = lift named template
     in
-      Thm.EQ_MP (CPC_ProofParser.align_cpc_binders
-        (Thm.concl theorem) target) theorem
+      if packed then
+        (CPC_ProofParser.align_projected_binders restore projected target
+         handle Feedback.HOL_ERR _ =>
+           let val theorem = CPC_ProofParser.restore_binder_views restore projected
+           in Thm.EQ_MP (CPC_ProofParser.align_cpc_binders
+             (Thm.concl theorem) target) theorem end)
+      else
+        let val theorem = Thm.INST restore projected
+        in Thm.EQ_MP (Thm.ALPHA (Thm.concl theorem) target) theorem end
     end
 
   val choose_branch = Conv.FIRST_CONV
