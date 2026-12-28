@@ -164,6 +164,7 @@ struct
   type parser_cfg = {
     mk_let_bindings: dicts * bindings -> Term.term dict,
     mk_let: bindings * Term.term -> Term.term,
+    mk_let_var: string * Type.hol_type -> Term.term,
     bind_let: (Term.term dict * (string * Term.term) list ->
       Term.term dict) option,
     lambda_body_position: term_position -> term_position,
@@ -1937,7 +1938,7 @@ local
     | NONE =>
         let
           val bindings = List.map (fn (key, name, term) =>
-            (key, (#mk_bound_var cfg) (name, Term.type_of term), term))
+            (key, (#mk_let_var cfg) (name, Term.type_of term), term))
             definitions
           val dict = (#mk_let_bindings cfg) ((tydict, tmdict), bindings)
         in (#mk_let cfg) (bindings, parse_body dict) end
@@ -2320,6 +2321,7 @@ local
   val smtlib_cfg = {
     mk_let_bindings = smtlib_mk_let_bindings,
     mk_let = smtlib_mk_let,
+    mk_let_var = Term.mk_var,
     bind_let = NONE,
     lambda_body_position = Lib.I,
     with_binder_body = Lib.K Lib.I,
@@ -2362,6 +2364,7 @@ local
       val cfg : parser_cfg = {
         mk_let_bindings = extend,
         mk_let = smtlib_mk_let,
+        mk_let_var = Term.genvar o Lib.snd,
         bind_let = NONE,
         lambda_body_position = Lib.I,
         with_binder_body = Lib.K Lib.I,

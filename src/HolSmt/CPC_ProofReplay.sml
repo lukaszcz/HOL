@@ -1046,18 +1046,70 @@ local
     let
       val premise = expect_one_premise "instantiate" prems
       fun atomic term = Term.is_var term orelse Term.is_const term
-    in
-      case List.rev args of
-        _ :: earlier =>
-          if List.all atomic earlier then Drule.SPECL args premise
-          else
-            let val variables = List.map (Term.genvar o Term.type_of) args
-            in
-              Thm.INST (ListPair.map (fn (variable, arg) =>
-                  {redex = variable, residue = arg}) (variables, args))
-                (Drule.SPECL variables premise)
+      fun ordinary args premise =
+        case List.rev args of
+          _ :: earlier =>
+            if List.all atomic earlier then Drule.SPECL args premise
+            else
+              let val variables = List.map (Term.genvar o Term.type_of) args
+              in
+                Thm.INST (ListPair.map (fn (variable, arg) =>
+                    {redex = variable, residue = arg}) (variables, args))
+                  (Drule.SPECL variables premise)
+              end
+        | [] => premise
+      (* Keep independent values as residues even when SPEC opens an
+         abstraction. Specialize its projection, then check the original
+         premise against the restored quantified endpoint. *)
+      fun specialize [] premise = premise
+        | specialize args premise =
+            let val source = Thm.concl premise in
+              if not (boolSyntax.is_forall source) then ordinary args premise
+              else
+                case CPC_ProofParser.open_binder (Term.rand source) of
+                  NONE => ordinary args premise
+                | SOME {variables, body, ...} =>
+                    let
+                      val count = Int.min (List.length variables,
+                        List.length args)
+                      val (actual, remaining) = Lib.split_after count args
+                      val (parts, restore) =
+                        CPC_ProofParser.abstract_binder_parts variables [body]
+                      val template = boolSyntax.list_mk_forall
+                        (variables, List.hd parts)
+                      val fresh = List.map (Term.genvar o Term.type_of) actual
+                      val sigma = ListPair.mapEq (fn (redex, residue) =>
+                        {redex = redex, residue = residue}) (fresh, actual)
+                      val projected = Drule.SPECL fresh (Thm.ASSUME template)
+                      val restore = sigma @ restore
+                      val equation = Thm.INST restore
+                        (Thm.DISCH template projected)
+                      val theorem = Thm.MP equation premise
+                      val _ = if count < List.length variables then
+                        let
+                          fun open_rest 0 term = ([], term)
+                            | open_rest n term =
+                                let
+                                  val (v, rest) = boolSyntax.dest_forall term
+                                  val (vs, body) = open_rest (n - 1) rest
+                                in (v :: vs, body) end
+                          val (variables, body) = open_rest
+                            (List.length variables - count) (Thm.concl projected)
+                        in
+                          CPC_ProofParser.remember_residual_binder
+                            (Term.rand (Thm.concl theorem))
+                            {variables = variables,
+                             body = Term.subst restore body,
+                             close = Term.rand o boolSyntax.list_mk_forall}
+                        end
+                      else ()
+                    in specialize remaining theorem end
             end
-      | [] => premise
+      val theorem = specialize args premise
+    in
+      if CPC_ProofParser.has_cpc_closures () then
+        Conv.CONV_RULE CPC_ProofParser.open_cpc_applications theorem
+      else theorem
     end
 
   fun conversion_equal name conv target =
@@ -6786,22 +6838,42 @@ local
             case (prems, endpoints, rights) of
               ([premise], [endpoint], [right]) => (premise, endpoint, right)
             | _ => raise ERR "cong" "binder congruence expects one premise"
-          fun dest current =
+          fun binder current =
             if boolSyntax.is_forall current then
-              (Drule.FORALL_EQ, boolSyntax.dest_forall current)
+              (Drule.FORALL_EQ, Term.rand current, boolSyntax.dest_forall)
             else if boolSyntax.is_exists current then
-              (Drule.EXISTS_EQ, boolSyntax.dest_exists current)
-            else (Thm.ABS, Term.dest_abs current)
+              (Drule.EXISTS_EQ, Term.rand current, boolSyntax.dest_exists)
+            else (Thm.ABS, current, Term.dest_abs)
           fun lift current =
             let
-              val (bind, (variable, rest)) = dest current
+              val (bind, abs, dest) = binder current
+              val (variables, rest) =
+                case CPC_ProofParser.open_binder abs of
+                  SOME {variables, body, ...} => (variables, body)
+                | NONE => Lib.apfst (fn variable => [variable]) (dest current)
+              val align = CPC_ProofParser.align_cpc_binders
+              val use_closures = CPC_ProofParser.has_cpc_closures ()
+              fun transported () =
+                if use_closures then
+                  let
+                    val bridge = align rest body
+                    val destination = CPC_ProofParser.compact_binder_body
+                      variables (boolSyntax.rhs (Thm.concl premise))
+                    val close = align (boolSyntax.rhs (Thm.concl premise))
+                      destination
+                  in Thm.TRANS bridge (Thm.TRANS premise close) end
+                else SmtSkeletonProve.anchor_left rest premise
               val (theorem, size) =
-                if Term.aconv rest body then
-                  (if Portable.pointer_eq
-                        (rest, boolSyntax.lhs (Thm.concl premise)) then premise
-                   else SmtSkeletonProve.anchor_left rest premise, 1)
-                else Lib.apsnd (fn size => size + 1) (lift rest)
-            in (bind variable theorem, size) end
+                if not use_closures andalso Term.aconv rest body then
+                  (transported (), 0)
+                else
+                  case if use_closures then Lib.total transported ()
+                       else NONE of
+                    SOME proof => (proof, 0)
+                  | NONE => lift rest
+              val lifted = List.foldr (fn (variable, proof) =>
+                bind variable proof) theorem variables
+            in (lifted, size + List.length variables) end
           val (theorem, size) = lift term
         in
           finish theorem
@@ -18197,6 +18269,25 @@ in
           (instantiate_cpc_private_constants state allowed)) thm
       (* The checked pass may defer to one of the source-context bridges.
          Retry their complete obligation only when none can discharge it. *)
+      (* Parsed compact assumptions may be stated in ordinary syntax by the
+         caller. Transport each matched hypothesis before general discharge. *)
+      val thm = if CPC_ProofParser.has_cpc_closures () then
+        let
+          val context = boolSyntax.mk_neg g :: asl
+          val extra = HOLset.listItems (HOLset.difference
+            (Thm.hypset thm, allowed))
+          fun discharge (hypothesis, result) =
+            let
+              fun prove source = Thm.EQ_MP
+                (CPC_ProofParser.align_cpc_binders source hypothesis)
+                (Thm.ASSUME source)
+            in
+              case Lib.total (Lib.tryfind prove) context of
+                SOME theorem => Drule.PROVE_HYP theorem result
+              | NONE => result
+            end
+        in List.foldl discharge thm extra end
+      else thm
       fun discharge thm =
         let
           val (thm, retry) = profile "CPC(check:discharge_later_checked_steps)"

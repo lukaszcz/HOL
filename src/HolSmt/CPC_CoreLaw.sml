@@ -292,7 +292,8 @@ struct
         | lift [] = raise ERR "instance" "expected a binder block"
       val theorem = Thm.INST restore (lift named template)
     in
-      Thm.EQ_MP (Thm.ALPHA (Thm.concl theorem) target) theorem
+      Thm.EQ_MP (CPC_ProofParser.align_cpc_binders
+        (Thm.concl theorem) target) theorem
     end
 
   val choose_branch = Conv.FIRST_CONV

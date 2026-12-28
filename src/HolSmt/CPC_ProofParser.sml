@@ -418,6 +418,9 @@ local
   fun open_binder abstraction =
     SmtPointerTable.lookup (!(cpc_open_binders ())) abstraction
 
+  fun remember_binder abstraction block =
+    SmtPointerTable.insert (!(cpc_open_binders ())) abstraction block
+
   fun binder_free_variables () =
     let
       val free = SmtPointerTable.new
@@ -470,49 +473,78 @@ local
       val compact = project (HOLset.fromList Term.var_compare variables) roots
     in (compact, !substitutions) end
 
+  type closure =
+    {parameters : Term.term list, body : Term.term,
+     holes : (Term.term, Term.term) Lib.subst}
+
   val cpc_compact_functions = parse_table (fn () =>
     SmtPointerTable.new {hint = SmtReplayImport.pointer_code 4,
       initial = 1, plateau = 4093} :
       (Term.term * Term.term list) SmtPointerTable.table)
 
+  val cpc_closures = parse_table (fn () =>
+    Redblackmap.mkDict Term.compare : (Term.term, closure) Redblackmap.dict)
+
+  fun has_cpc_closures () = Redblackmap.numItems (!(cpc_closures ())) > 0
+
+  fun cpc_term_table () = SmtPointerTable.new
+    {hint = SmtReplayImport.pointer_code 4, initial = 7, plateau = 4093}
+
+  (* Collect captures in source order, even below an inner binder. Memoize
+     each term's own free occurrences so scopes never share a visited set. *)
+  fun ordered_captures () =
+    let
+      val memo = cpc_term_table ()
+      fun unique variables =
+        let
+          fun add (variable, (seen, ordered)) =
+            if HOLset.member (seen, variable) then (seen, ordered)
+            else (HOLset.add (seen, variable), variable :: ordered)
+        in List.rev (#2 (List.foldl add (Term.empty_varset, []) variables)) end
+      fun captures tm = SmtPointerTable.memo memo tm (fn () =>
+        if Term.is_var tm then [tm]
+        else if Term.is_comb tm then
+          let val (f, x) = Term.dest_comb tm
+          in unique (captures f @ captures x) end
+        else if Term.is_abs tm then
+          let
+            val (variables, body) = case open_binder tm of
+                SOME {variables, body, ...} => (variables, body)
+              | NONE => Lib.apfst (fn variable => [variable]) (Term.dest_abs tm)
+            val locals = HOLset.fromList Term.var_compare variables
+          in List.filter (fn v => not (HOLset.member (locals, v)))
+               (captures body) end
+        else [])
+    in captures end
+
   (* A function of the free variables represents a dependent DAG. Its
-     lets bind application results by position in the original DAG.
-     Parameters follow first-occurrence order so renaming a binder
-     leaves an alpha-equivalent function. *)
+     lets bind application results by position in the original DAG. *)
   fun compact_cpc_function free_vars source =
     let
       val functions = !(cpc_compact_functions ())
       fun compile () =
         let
-          val nodes = SmtPointerTable.new
-            {hint = SmtReplayImport.pointer_code 4,
-             initial = 7, plateau = 4093}
+          val nodes = cpc_term_table ()
           val holes = ref []
           val definitions = ref []
-          val parameters = ref []
-          val seen_parameters = ref Term.empty_varset
-          fun parameter variable =
-            if HOLset.member (!seen_parameters, variable) then ()
-            else
-              (seen_parameters := HOLset.add (!seen_parameters, variable);
-               parameters := variable :: !parameters)
+          val captures = ordered_captures ()
           fun hide tm =
             let val name = Term.genvar (Term.type_of tm) in
               holes := {redex = name, residue = tm} :: !holes;
               name
             end
           fun project tm = SmtPointerTable.memo nodes tm (fn () =>
-            if Term.is_var tm then (parameter tm; tm)
-            else if Term.is_const tm then tm
+            if Term.is_var tm orelse Term.is_const tm then tm
             else if HOLset.isEmpty (free_vars tm) then hide tm
             else
               let
                 val name = Term.genvar (Term.type_of tm)
-                val rhs =
-                  if Term.is_comb tm then
-                    let val (f, x) = Term.dest_comb tm
-                    in Term.mk_comb (project f, project x) end
-                  else (HOLset.app parameter (free_vars tm); tm)
+                val rhs = if Term.is_comb tm then
+                    let
+                      val (f, x) = Term.dest_comb tm
+                      val operator = project f
+                    in Term.mk_comb (operator, project x) end
+                  else tm
               in
                 definitions := (name, rhs) :: !definitions;
                 name
@@ -521,10 +553,13 @@ local
           val body = List.foldl (fn ((variable, value), result) =>
             boolSyntax.mk_let (Term.mk_abs (variable, result), value))
             root (!definitions)
-          val parameters = List.rev (!parameters)
+          val parameters = captures source
           val rewritten = Term.subst (!holes)
           val function = rewritten (Term.list_mk_abs (parameters, body))
-          val _ = SmtPointerTable.insert (!(cpc_open_binders ())) function
+          val closures = cpc_closures ()
+          val _ = closures := Redblackmap.insert (!closures, function,
+            {parameters = parameters, body = body, holes = !holes})
+          val _ = remember_binder function
             {variables = parameters, body = rewritten body,
              close = Term.list_mk_abs}
         in (function, parameters) end
@@ -532,51 +567,54 @@ local
         SmtPointerTable.memo functions source compile
     in Term.list_mk_comb (function, parameters) end
 
-  (* Track exposed work, excluding pieces which close without binding any
-     of these variables. Close a shared island only when its exposed
-     application spine would be large. Keep source conditionals available
-     to replay, while compacting their dependent operands. *)
+  val cpc_residual_binders = parse_table (fn () =>
+    cpc_term_table () : unit SmtPointerTable.table)
+
+  fun remember_residual_binder term block =
+    (remember_binder term block;
+     SmtPointerTable.insert (!(cpc_residual_binders ())) term ())
+
+  (* Compare the dependent tree with the number of nodes it would take to
+     bind each distinct application as a let. Retain the outer application
+     of a source body, including a conditional used by quantifier replay. *)
   fun compact_dependent_parts variables root =
     let
-      val threshold = 128
       val bound = HOLset.fromList Term.var_compare variables
       val free_vars = binder_free_variables ()
-      fun depends tm = not (HOLset.isEmpty
+      fun dependent tm = Term.is_comb tm andalso not (HOLset.isEmpty
         (HOLset.intersection (bound, free_vars tm)))
-      fun table () = SmtPointerTable.new
-        {hint = SmtReplayImport.pointer_code 4, initial = 7, plateau = 4093}
-      fun shared tm =
-        let
-          val seen = table ()
-          fun visit node =
-            Term.is_comb node andalso depends node andalso
-            (not (SmtPointerTable.mark seen node) orelse
-             let val (f, x) = Term.dest_comb node
-             in visit f orelse visit x end)
-        in visit tm end
-      val projected = table ()
-      fun compact tm = SmtPointerTable.memo projected tm (fn () =>
-        if not (Term.is_comb tm andalso depends tm)
-        then (Susp.delay (fn () => tm), 1)
+      val sizes = cpc_term_table ()
+      fun expanded tm = SmtPointerTable.memo sizes tm (fn () =>
+        if dependent tm then
+          let val (f, x) = Term.dest_comb tm
+          in 1 + expanded f + expanded x end
+        else 1 : IntInf.int)
+      fun compact tm =
+        if not (dependent tm) then tm
         else
           let
-            val (head, operands) = boolSyntax.strip_comb tm
-            val (pieces, sizes) = ListPair.unzip (List.map compact operands)
-            val work = List.foldl (fn (size, total) =>
-              Int.min (threshold + 1, total + size + 1)) 1 sizes
-            fun body () =
-              let val arguments = List.map Susp.force pieces in
-                if ListPair.allEq Portable.pointer_eq (operands, arguments)
-                then tm else Term.list_mk_comb (head, arguments)
-              end
+            val seen = cpc_term_table ()
+            fun encoded node : IntInf.int =
+              if dependent node andalso SmtPointerTable.mark seen node then
+                let val (f, x) = Term.dest_comb node
+                in 5 + encoded f + encoded x end
+              else 1
           in
-            if work > threshold andalso not (boolSyntax.is_cond tm) andalso
-               shared tm then
-              (Susp.delay (fn () => compact_cpc_function free_vars tm),
-               1 + 2 * HOLset.numItems (free_vars tm))
-            else (Susp.delay body, work)
-          end)
-    in if shared root then Susp.force (#1 (compact root)) else root end
+            if expanded tm > encoded tm then compact_cpc_function free_vars tm
+            else tm
+          end
+    in
+      if dependent root then
+        let
+          val (head, operands) = boolSyntax.strip_comb root
+          val arguments = List.map compact operands
+        in
+          if ListPair.allEq Portable.pointer_eq (operands, arguments)
+          then root
+          else Term.list_mk_comb (head, arguments)
+        end
+      else root
+    end
 
   (* An explicitly printed copy and a CPC alias must compact alike.
      Reuse the parser's application interning without opening binders. *)
@@ -601,19 +639,255 @@ local
   fun build_cpc_binder name close (variables, body) =
     let
       val (body, term) =
-        if Option.isSome (SmtReplayImport.bounded_raw_size 128 body)
-        then (body, close (variables, body))
-        else
-          let
-            val active = variables @ !(cpc_bound_variables ())
-            val body = compact_dependent_parts active (share_cpc_body body)
-            val (parts, restore) = abstract_binder_parts variables [body]
-          in (body, Term.subst restore (close (variables, List.hd parts))) end
+        let
+          val active = variables @ !(cpc_bound_variables ())
+          val body = compact_dependent_parts active (share_cpc_body body)
+          val (parts, restore) = abstract_binder_parts variables [body]
+        in (body, Term.subst restore (close (variables, List.hd parts))) end
       val abstraction = if name = "lambda" then Lib.I else Term.rand
       val _ = if List.null variables then () else
-        SmtPointerTable.insert (!(cpc_open_binders ())) (abstraction term)
+        remember_binder (abstraction term)
           {variables = variables, body = body, close = abstraction o close}
     in term end
+
+  (* A contraction is proved with fresh variables for its already evaluated
+     operands, then instantiated once. The kernel never substitutes through
+     an expanded value, and every occurrence receives the same DAG root. *)
+  fun open_cpc_closure term args ({parameters, body, holes} : closure) =
+    let
+      val (actual, extra) = Lib.split_after (List.length parameters) args
+      val initial = Term.list_mk_comb
+        (Term.list_mk_abs (parameters, body), parameters)
+      fun beta target =
+        if Term.is_abs (Term.rator target) then Thm.BETA_CONV target
+        else Conv.THENC (Conv.RATOR_CONV beta, Thm.BETA_CONV) target
+      val values = ListPair.mapEq (fn (redex, residue) =>
+        {redex = redex, residue = residue}) (parameters, actual) @ holes
+      val first = Thm.INST values (beta initial)
+      fun right proof = boolSyntax.rhs (Thm.concl proof)
+      fun reduce values current proof =
+        if boolSyntax.is_let current then
+          let
+            val (continuation, argument) = boolSyntax.dest_let current
+            val fresh = Term.genvar (Term.type_of argument)
+            val small = pairLib.let_CONV
+              (boolSyntax.mk_let (continuation, fresh))
+            val residue = Term.subst values argument
+            val next = Thm.INST ({redex = fresh, residue = residue} :: values)
+              small
+          in reduce ({redex = fresh, residue = residue} :: values)
+               (right small) (Thm.TRANS proof next) end
+        else proof
+      val opened = reduce values body first
+      val applied = List.foldl (fn (arg, eq) => Thm.AP_THM eq arg) opened extra
+    in Thm.TRANS (Thm.ALPHA term (boolSyntax.lhs (Thm.concl applied))) applied end
+
+  fun cpc_closure_application term =
+    if Term.is_comb term then
+      let val (head, args) = boolSyntax.strip_comb term in
+        if Term.is_abs head then
+          case Redblackmap.peek (!(cpc_closures ()), head) of
+            SOME (recipe as {parameters, ...}) =>
+              if List.length args >= List.length parameters then
+                SOME (fn () => open_cpc_closure term args recipe)
+              else NONE
+          | NONE => NONE
+        else NONE
+      end
+    else NONE
+
+  fun cpc_pair_memo () =
+    let
+      fun hint depth (l, r) = 0w97 * SmtReplayImport.pointer_code depth l +
+        SmtReplayImport.pointer_code depth r
+      fun same ((l, r), (x, y)) =
+        Portable.pointer_eq (l, x) andalso Portable.pointer_eq (r, y)
+    in SmtPointerTable.memo_deepening
+      {hint = hint, same = same, depth = 4, initial = 7, plateau = 4093} end
+
+  (* Keep unchanged independent siblings out of kernel abstraction while
+     a dependent application settles into its new lexical scope. *)
+  fun project_common_binder_parts variables left right =
+    let
+      val memo = cpc_pair_memo ()
+      val restore = ref []
+      val free_vars = binder_free_variables ()
+      val bound = HOLset.fromList Term.var_compare variables
+      fun ordinary tm = Term.is_comb tm andalso
+        not (Option.isSome (cpc_closure_application tm))
+      fun project (key as (l, r)) = memo key (fn () =>
+        if Portable.pointer_eq (l, r) andalso
+           (Term.is_comb l orelse Term.is_abs l) andalso
+           HOLset.isEmpty (HOLset.intersection (bound, free_vars l)) then
+          let val name = Term.genvar (Term.type_of l) in
+            restore := {redex = name, residue = l} :: !restore;
+            (name, name)
+          end
+        else if ordinary l andalso ordinary r then
+          let
+            val (f, x) = Term.dest_comb l
+            val (g, y) = Term.dest_comb r
+            val (f', g') = project (f, g)
+            val (x', y') = project (x, y)
+            fun apply original old_f old_x new_f new_x =
+              if Portable.pointer_eq (old_f, new_f) andalso
+                 Portable.pointer_eq (old_x, new_x) then original
+              else Term.mk_comb (new_f, new_x)
+          in (apply l f x f' x', apply r g y g' y') end
+        else key)
+      val endpoints = project (left, right)
+    in (endpoints, !restore) end
+
+  (* Compare terms structurally before opening. Thus agreement between two
+     compact views never sends a shared body through kernel abstraction as
+     a tree. Opening is reserved for a differing application at a boundary. *)
+  fun align_cpc_binders left right =
+    let
+      val memo = cpc_pair_memo ()
+      fun at_ends l r proof =
+        let val (x, y) = boolSyntax.dest_eq (Thm.concl proof)
+        in Thm.TRANS (Thm.ALPHA l x) (Thm.TRANS proof (Thm.ALPHA y r)) end
+      fun align (key as (l, r)) =
+        if Portable.pointer_eq (l, r) then Thm.REFL l
+        else memo key (fn () =>
+          let
+            fun structural () =
+              if Term.is_comb l andalso Term.is_comb r then
+                let
+                  val (f, x) = Term.dest_comb l
+                  val (g, y) = Term.dest_comb r
+                in at_ends l r (Thm.MK_COMB (align (f, g), align (x, y))) end
+              else Thm.ALPHA l r
+            fun opened () =
+              let
+                fun expose tm = case cpc_closure_application tm of
+                    SOME step => step ()
+                  | NONE => Thm.REFL tm
+                val lp = expose l
+                val rp = expose r
+                val l' = boolSyntax.rhs (Thm.concl lp)
+                val r' = boolSyntax.rhs (Thm.concl rp)
+              in
+                if Portable.pointer_eq (l, l') andalso
+                   Portable.pointer_eq (r, r') then
+                  if Term.is_abs l andalso Term.is_abs r then
+                    let
+                      val v = Term.genvar (#1 (Type.dom_rng (Term.type_of l)))
+                      fun body tm = boolSyntax.rhs (Thm.concl
+                        (Thm.BETA_CONV (Term.mk_comb (tm, v))))
+                    in at_ends l r (Thm.ABS v (align (body l, body r))) end
+                  else raise ERR "align_cpc_binders" "different terms"
+                else Thm.TRANS lp (Thm.TRANS (align (l', r')) (Thm.SYM rp))
+              end
+          in structural () handle Feedback.HOL_ERR _ => opened () end)
+    in align (left, right) end
+
+  (* Specialization leaves scope. Open generated applications at that
+     boundary, leaving genuine abstractions and source applications alone. *)
+  fun open_cpc_applications term =
+    if not (has_cpc_closures ()) then Thm.REFL term
+    else
+      let
+        val memo = cpc_term_table ()
+        (* A directly printed instance may already own the opened DAG. *)
+        fun canonical proof =
+          let val ordinary = boolSyntax.rhs (Thm.concl proof) in
+            Thm.TRANS proof (align_cpc_binders ordinary
+              (intern_cpc_term ordinary))
+          end
+        fun walk tm = SmtPointerTable.memo memo tm (fn () =>
+          case cpc_closure_application tm of
+            SOME open_term =>
+              let
+                val proof = open_term ()
+                val result = boolSyntax.rhs (Thm.concl proof)
+              in SOME (case walk result of
+                   NONE => proof | SOME next => Thm.TRANS proof next) end
+          | NONE =>
+              if Term.is_comb tm then
+                let val (f, x) = Term.dest_comb tm in
+                  case (walk f, walk x) of
+                    (NONE, NONE) => NONE
+                  | (SOME feq, NONE) => SOME (Thm.AP_THM feq x)
+                  | (NONE, SOME xeq) => SOME (Thm.AP_TERM f xeq)
+                  | (SOME feq, SOME xeq) => SOME (Thm.MK_COMB (feq, xeq))
+                end
+              else if Term.is_abs tm andalso
+                      Option.isSome (SmtPointerTable.lookup
+                        (!(cpc_residual_binders ())) tm)
+              then Option.mapPartial (residual tm) (open_binder tm)
+              else NONE)
+        and residual tm block =
+          let
+            val independent = outside tm block
+            val binder = case independent of
+                SOME proof => boolSyntax.rhs (Thm.concl proof)
+              | NONE => tm
+            val {variables, body, close} = Option.getOpt
+              (open_binder binder, block)
+            fun normalize proof =
+              let
+                val ordinary = boolSyntax.rhs (Thm.concl proof)
+                val compact = compact_dependent_parts variables
+                  (share_cpc_body ordinary)
+              in
+                if Term.aconv body compact then independent
+                else
+                  let
+                    val ((left, right), restore) =
+                      project_common_binder_parts variables body compact
+                    val bridge = align_cpc_binders left right
+                    val inner = List.foldr (fn (v, theorem) =>
+                      Drule.FORALL_EQ v theorem) bridge (List.tl variables)
+                    val lifted = Thm.INST restore
+                      (Thm.ABS (List.hd variables) inner)
+                    val next = Thm.TRANS (Thm.ALPHA binder
+                      (boolSyntax.lhs (Thm.concl lifted))) lifted
+                    val result = boolSyntax.rhs (Thm.concl next)
+                    val _ = remember_binder result
+                      {variables = variables, body = compact, close = close}
+                  in SOME (case independent of
+                       NONE => next | SOME proof => Thm.TRANS proof next) end
+              end
+          in case walk body of
+               NONE => independent | SOME proof => normalize proof
+          end
+        (* After partial specialization an application that no longer
+           depends on the remaining binders also left scope. Transport the
+           independent pieces through the small abstraction template. *)
+        and outside tm ({variables, body, close} : open_block) =
+          let
+            val (parts, holes) = abstract_binder_parts variables [body]
+            val visits = List.map (fn {redex, residue} =>
+              (redex, residue, Option.map canonical (walk residue))) holes
+            fun witness (redex, residue, step) =
+              {redex = redex, residue = Option.getOpt (step, Thm.REFL residue)}
+            fun image (redex, residue, step) =
+              {redex = redex, residue = case step of
+                 NONE => residue | SOME eq => boolSyntax.rhs (Thm.concl eq)}
+          in
+            if List.exists (Option.isSome o #3) visits then
+              let
+                val leaf = List.hd parts
+                val marker = Term.genvar (Term.type_of tm)
+                val template = boolSyntax.mk_eq (marker, close (variables, leaf))
+                val proof = Thm.SUBST
+                  ({redex = marker, residue = Thm.REFL tm} ::
+                   List.map witness visits) template (Thm.REFL tm)
+                val result = boolSyntax.rhs (Thm.concl proof)
+                val expected = Term.subst (List.map image visits)
+                  (boolSyntax.rhs template)
+                val proof = Thm.TRANS proof (Thm.ALPHA result expected)
+                val _ = remember_binder expected {variables = variables,
+                  body = Term.subst (List.map image visits) leaf, close = close}
+              in SOME proof end
+            else NONE
+          end
+      in
+        case walk term of
+          NONE => Thm.REFL term
+        | SOME proof => canonical proof
+      end
 
   (* Quoting is lexical for ordinary user symbols, but quoted spellings of
      syntax and baseline theory names denote separate user symbols.  Keep the
@@ -863,9 +1137,34 @@ local
         then SOME 0
         else NONE
 
+  (* Source lets substitute only their own fresh lexical placeholders.
+     Unaffected subterms, including every closed generated function, are
+     left shared. Only native abstractions affected by the substitution
+     need a capture-avoiding kernel substitution on a compact skeleton. *)
+  fun cpc_source_let (bindings, body) =
+    let
+      val memo = cpc_term_table ()
+      val free_vars = binder_free_variables ()
+      val substitutions = List.map (fn (_, redex, residue) =>
+        {redex = redex, residue = residue}) bindings
+      val replace = Term.subst substitutions
+      val variables = List.map #redex substitutions
+      val keys = HOLset.fromList Term.var_compare variables
+      fun walk tm = SmtPointerTable.memo memo tm (fn () =>
+        if HOLset.isEmpty (HOLset.intersection (keys, free_vars tm)) then tm
+        else if Term.is_comb tm then
+          let val (f, x) = Term.dest_comb tm
+          in intern_cpc_term (Term.mk_comb (walk f, walk x)) end
+        else if Term.is_abs tm then
+          let val (parts, restore) = abstract_binder_parts variables [tm]
+          in Term.subst (substitutions @ restore) (List.hd parts) end
+        else replace tm)
+    in walk body end
+
   val cpc_cfg : SmtLib_Parser.parser_cfg = {
     mk_let_bindings = SmtLib_Parser.smtlib_mk_let_bindings,
-    mk_let = SmtLib_Parser.smtlib_mk_let,
+    mk_let = cpc_source_let,
+    mk_let_var = Term.genvar o Lib.snd,
     bind_let = NONE,
     lambda_body_position = Lib.I,
     with_binder_body = with_cpc_binders,
@@ -2952,29 +3251,14 @@ local
   (* Stream tokens from the normalized tree's list tails. *)
   fun elaborate_normalized_term dicts_ref raw =
     let
-      val contains_let = ref false
-      fun enter_list (RawAtom "let" :: _) = contains_let := true
-        | enter_list _ = ()
-      val (next_token, finished) = raw_token_stream_using enter_list raw
+      val (next_token, finished) = raw_token_stream_using (fn _ => ()) raw
         (fn () => raise ERR "parse_located_term"
           "internal CPC occurrence token stream exhausted")
       val parsed_term = parse_term dicts_ref next_token
       val _ = finished () orelse
         raise ERR "parse_located_term"
           "internal CPC occurrence parser left trailing tokens"
-      (* SMT-LIB lets elaborate to kernel LET applications, while the exact
-         lexical provenance describes their simultaneous,
-         capture-avoiding substitution.  Reduce precisely those occurrences
-         before pairing the HOL term with that substituted occurrence tree.
-         The conversion is proof-producing; aliases consequently store the
-         same normalized term/provenance pair as direct commands. *)
-    in
-      if !contains_let then
-        boolSyntax.rhs (Thm.concl
-          (Conv.DEPTH_CONV pairLib.let_CONV parsed_term))
-        handle Conv.UNCHANGED => parsed_term
-      else parsed_term
-    end
+    in parsed_term end
 
   (* The reader of proof terms.  It reads a term into the raw tree of its
      normal form, rewriting each list as it closes, so that no pass over the
@@ -4919,6 +5203,12 @@ local
 
 in
   val open_binder = open_binder
+  val remember_residual_binder = remember_residual_binder
+  val compact_binder_body = fn variables =>
+    compact_dependent_parts variables o share_cpc_body
+  val has_cpc_closures = has_cpc_closures
+  val open_cpc_applications = open_cpc_applications
+  val align_cpc_binders = align_cpc_binders
   val abstract_binder_parts = abstract_binder_parts
 
   fun with_cpc_checked_post_scope action =
