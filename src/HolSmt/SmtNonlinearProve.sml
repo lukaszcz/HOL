@@ -1602,20 +1602,28 @@ struct
           val replacements = SmtReplayCanon.new_pointer_table ()
           val changed = ref false
           fun note () = changed := true
-          fun collect facts original theorem =
-            let
-              val equation = Option.map lift (visit original)
-              val normalized = case equation of
-                  NONE => theorem
-                | SOME eq => (note (); Thm.EQ_MP eq theorem)
-              val leaf = Thm.concl normalized
-              val () = SmtPointerTable.insert replacements original
-                (leaf, equation)
-            in
+          fun keep facts _ theorem =
+            let val leaf = Thm.concl theorem in
               if Redblackmap.inDomain (!leaves, leaf) then (note (); facts)
               else (leaves := Redblackmap.insert (!leaves, leaf, ());
-                normalized :: facts)
+                theorem :: facts)
             end
+          (* A rewritten operand can expose more of this connective. Walk
+             its already normalized nodes under the same hypothesis, with
+             a separate table from the raw operands that still need visit. *)
+          val normalized = junction_folder unpolar pair
+            (SmtReplayCanon.new_pointer_table ()) note keep
+          fun collect facts original theorem =
+            case visit original of
+              NONE => keep facts original theorem
+            | SOME equation =>
+                let
+                  val lifted = lift equation
+                  val proof = Thm.EQ_MP lifted theorem
+                  val () = note ()
+                  val () = SmtPointerTable.insert replacements original
+                    (unpolar (Thm.concl proof), lifted)
+                in normalized facts proof end
           val original = polar tm
           val facts = junction_folder unpolar pair
             (SmtReplayCanon.new_pointer_table ()) note collect []
@@ -1635,8 +1643,8 @@ struct
                   in (combine left right, rest) end
               val (forward, _) = join size (List.rev facts)
               val compact = Thm.concl forward
-              (* A normalized leaf can expose this same connective. Split
-                 only the branches that join introduced. *)
+              (* The normalized frontier consists of distinct leaves.
+                 Project it from the balanced conjunction or disjunction. *)
               fun split n theorem map =
                 if n = 1 then
                   Redblackmap.insert (map, Thm.concl theorem, theorem)
@@ -1648,21 +1656,26 @@ struct
                   in split (n - half) right (split half left map) end
               val projections = split size (Thm.ASSUME compact)
                 (Redblackmap.mkDict (Susp.force order))
-              val memo = SmtReplayCanon.new_pointer_table ()
-              fun rebuild t = SmtPointerTable.memo memo t (fn () =>
-                case Lib.total dest t of
-                  SOME (left, right) => SmtSkeletonProve.exact_conclusion
-                    (polar t) (combine (rebuild left) (rebuild right))
-                | NONE =>
-                    let
-                      val (leaf, equation) = Option.valOf
-                        (SmtPointerTable.lookup replacements t)
-                      val proof = SmtSkeletonProve.exact_conclusion leaf
-                        (Redblackmap.find (projections, leaf))
-                    in case equation of
-                        NONE => proof
-                      | SOME eq => Thm.EQ_MP (Thm.SYM eq) proof
-                    end)
+              fun leaf t =
+                let val goal = polar t in
+                  SmtSkeletonProve.exact_conclusion goal
+                    (Redblackmap.find (projections, goal))
+                end
+              fun rebuild_from leaf_proof =
+                let
+                  val memo = SmtReplayCanon.new_pointer_table ()
+                  fun rebuild t = SmtPointerTable.memo memo t (fn () =>
+                    case Lib.total dest t of
+                      SOME (left, right) => SmtSkeletonProve.exact_conclusion
+                        (polar t) (combine (rebuild left) (rebuild right))
+                    | NONE => leaf_proof t)
+                in rebuild end
+              val rebuild_normalized = rebuild_from leaf
+              val rebuild = rebuild_from (fn t =>
+                case SmtPointerTable.lookup replacements t of
+                  NONE => leaf t
+                | SOME (residue, equation) => Thm.EQ_MP (Thm.SYM equation)
+                    (rebuild_normalized residue))
               val antisymmetry = Library.law_specl implication_antisymmetry
                 [original, compact]
               val equality = Thm.MP
@@ -1681,12 +1694,38 @@ struct
            dest = boolSyntax.dest_disj, pair = disjunct_pair,
            combine = negate_conjunction, finish = unnegate} visit tm)
         else NONE
-      val rewrite = SmtReplayCanon.shared_rewriter_using
-        SmtReplayTermBridge.exact_left {whole = whole, node = Lib.K (Lib.K NONE)}
+      val finish = SmtReplayTermBridge.exact_left
+      val rewrite = SmtReplayCanon.shared_rewriter_using finish
+        {whole = whole, node = Lib.K (Lib.K NONE)}
+      (* Remove identical children on the original DAG before opening any
+         regions. An opposite idempotent gate can otherwise trigger a full
+         projection of a growing shared region at every exposure. *)
+      fun collapse dest law t =
+        let val (left, right) = dest t in
+          if Portable.pointer_eq (left, right) then SOME (Thm.INST
+            [{redex = SmtSkeletonProve.idempotent_variable, residue = left}]
+            law)
+          else NONE
+        end
+      fun idempotent_node t =
+        if boolSyntax.is_conj t then collapse boolSyntax.dest_conj
+          SmtSkeletonProve.conj_idempotent t
+        else if boolSyntax.is_disj t then collapse boolSyntax.dest_disj
+          SmtSkeletonProve.disj_idempotent t
+        else NONE
+      val idempotents = SmtReplayCanon.new_shared_rewriter finish
+        {whole = Lib.K NONE, node = idempotent_node}
+      fun normalize target =
+        case idempotents target of
+          NONE => rewrite target
+        | SOME first =>
+            case rewrite (boolSyntax.rhs (Thm.concl first)) of
+              NONE => SOME first
+            | SOME next => SOME (Thm.TRANS first next)
     in
       fn target => Option.map (fn equation =>
         (boolSyntax.rhs (Thm.concl equation), Thm.EQ_MP (Thm.SYM equation)))
-        (rewrite target)
+        (normalize target)
     end
   end
 
@@ -2413,7 +2452,8 @@ struct
 
   type plan =
     {euclidean : unit -> bool, nested : unit -> bool, mixed : unit -> bool,
-     bounded : unit -> bool, project : unit -> Term.term * (Thm.thm -> Thm.thm),
+     bounded : unit -> bool,
+     project : unit -> Term.term * (Thm.thm -> Thm.thm),
      prove : unit -> Thm.thm}
 
   fun plan tm : plan =
@@ -2484,8 +2524,8 @@ struct
         if Portable.pointer_eq (target, tm) then Susp.force boolean_goal
         else if Susp.force shared then compact_formula target
         else (target, Lib.I)
-      (* Share the compact residual and its restoration across native rungs.
-         Preserve casts and floor boundaries while compacting their operands. *)
+      (* Share the compact residual and restoration across native rungs.
+         Keep cast and floor boundaries while compacting their operands. *)
       val native_goal = Susp.delay (fn () =>
         let
           val shared = Susp.force shared
@@ -2497,9 +2537,10 @@ struct
               val order = SmtSkeletonProve.new_semantic_order ()
               val opaque = ref (HOLset.fromList order zero_divisions)
               fun interpreted t =
-                SmtReplayCanon.proposition t orelse SmtReplayCanon.real_polynomial t
-                orelse boolSyntax.is_cond t
-                orelse floor_application t orelse intrealSyntax.is_real_of_int t
+                SmtReplayCanon.proposition t
+                orelse SmtReplayCanon.real_polynomial t
+                orelse boolSyntax.is_cond t orelse floor_application t
+                orelse intrealSyntax.is_real_of_int t
                 orelse intSyntax.is_absval t orelse intSyntax.is_exp t
                 orelse SmtReplayCanon.is_euclidean_application t
                 orelse SmtReplayCanon.is_smt_rdiv t
@@ -2544,7 +2585,8 @@ struct
       fun refute target =
         let
           val (goal, restore) = formula target
-          val prove = refutation (fn classify => bounded := classify) (mixed ())
+          val prove =
+            refutation (fn classify => bounded := classify) (mixed ())
         in
           restore (case #opaque (Susp.force sites) of
             [] => prove goal

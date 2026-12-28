@@ -1961,7 +1961,8 @@ struct
   val cast_arithmetic_canon_conv = SmtReplayCanon.compose
     [SmtReplayCanon.cpc_term_canon_conv,
      SmtReplayCanon.dag_rewrite_conv (Conv.FIRST_CONV
-       (List.map (Conv.REWR_CONV o Conv.GSYM) SmtReplayCanon.cast_comparisons)),
+       (List.map (Conv.REWR_CONV o Conv.GSYM)
+         SmtReplayCanon.cast_comparisons)),
      SmtReplayCanon.cpc_term_canon_conv]
 
   fun prove_cast_linear target =
@@ -2158,7 +2159,8 @@ struct
               fun derived input =
                 if Susp.force order (goal, input) = EQUAL orelse
                    Susp.force order (target, input) = EQUAL
-                then raise ERR "prove_with_cases" "refutation already scheduled"
+                then raise ERR "prove_with_cases"
+                  "refutation already scheduled"
                 else nonlinear_cases input
               fun derived_ring input =
                 if (Portable.pointer_eq (goal, input) orelse
@@ -2175,12 +2177,12 @@ struct
                   else raise err
               else Library.arith_prove_with_cases derived goal
             end
-          val native = SmtResource.limited_rung SmtResource.max_split_query_time
-            (project cases) ()
-          val alternatives =
-            (if mixed then [SmtResource.limited_rung
-               SmtResource.max_split_query_time (project mixed_integer_ring) ()]
-             else []) @ (native :: (if Susp.force nonlinear then [sos] else []))
+          val trial = SmtResource.max_split_query_time
+          val native = SmtResource.limited_rung trial (project cases) ()
+          val ring = SmtResource.limited_rung trial
+            (project mixed_integer_ring) ()
+          val alternatives = (if mixed then [ring] else []) @
+            (native :: (if Susp.force nonlinear then [sos] else []))
         in SmtResource.budget_ladder refuter alternatives end
       else Library.arith_prove_with_cases nonlinear_cases target
     end

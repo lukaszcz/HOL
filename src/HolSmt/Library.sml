@@ -2606,7 +2606,8 @@ struct
             val sources = List.map #equation obligations
             val roots = ReplayN.roots plan @ [abstract_root,#node concrete]
             val resolution = case ReplayR.prepare graph scope
-                {flexible=flexible,assignments=List.map #assignment obligations,
+                {flexible=flexible,
+                 assignments=List.map #assignment obligations,
                  roots=roots @ sources,preserved=[#node concrete]} of
                 ReplayR.Resolved result =>
                   ReplayR.record_assignment_sources result sources
@@ -2952,7 +2953,8 @@ struct
           raise Feedback.mk_HOL_ERR "Library" "arith_prove_conditional"
             "conditional normalization made no progress"
         else
-          Thm.EQ_MP (Thm.SYM tm_eq_tm') (arith_prove_raw_using ring nonlinear tm')
+          Thm.EQ_MP (Thm.SYM tm_eq_tm')
+            (arith_prove_raw_using ring nonlinear tm')
       end
 
   (* The caller prepares the goal and supplies the same nonlinear search
