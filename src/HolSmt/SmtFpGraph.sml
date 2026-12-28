@@ -444,8 +444,9 @@ struct
     in
       case expand of
         NONE => Thm.TRANS exact exposed
-      | SOME prepare => Thm.TRANS exact (Thm.TRANS exposed
-          (prepare (boolSyntax.rhs (Thm.concl exposed))))
+      | SOME prepare =>
+          close_template (Thm.TRANS exact (Thm.TRANS exposed
+            (prepare (boolSyntax.rhs (Thm.concl exposed)))))
     end
 
   (* The constant's type identifies its formats. Extract and admit them only
