@@ -432,20 +432,26 @@ struct
           let
             val definitions =
               List.concat (List.map #definitions (dividers : divider list))
-            val owners = HOLset.addList (Term.empty_tmset,
-              List.map (lhs o #1) definitions)
-            fun owned_head premise =
-              is_eq premise andalso Term.is_var (lhs premise) andalso
-              HOLset.member (owners, lhs premise)
-            val possible = List.filter owned_head (hyp theorem)
-            val used =
-              if null possible then []
-              else
-                let val active = HOLset.addList
-                  (HOLset.empty (SmtSkeletonProve.new_semantic_order ()),
-                   possible)
-                in List.filter (fn (eq,_) => HOLset.member (active,eq))
-                  definitions end
+            val owners = List.foldl
+              (fn ((eq,_), index) => Redblackmap.insert (index, lhs eq, []))
+              (Redblackmap.mkDict Term.var_compare) definitions
+            (* Index only the variable heads. Compare complete equations
+               when deciding whether that variable's definition was used. *)
+            fun remember (premise, index) =
+              if is_eq premise andalso Term.is_var (lhs premise) then
+                let val head = lhs premise in
+                  case Redblackmap.peek (index, head) of
+                    NONE => index
+                  | SOME possible =>
+                      Redblackmap.insert (index, head, premise :: possible)
+                end
+              else index
+            val candidates = List.foldl remember owners (hyp theorem)
+            val order = SmtSkeletonProve.new_semantic_order ()
+            fun active (eq,_) =
+              List.exists (fn premise => order (eq,premise) = EQUAL)
+                (Redblackmap.find (candidates, lhs eq))
+            val used = List.filter active definitions
           in
             if null used then theorem
             else

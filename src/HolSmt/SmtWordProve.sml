@@ -330,17 +330,28 @@ struct
     end
     handle NoWordNames => NONE
 
-  fun name_word_circuit name_conditionals tm =
+  fun with_word_circuit_names name_conditionals consume tm =
     if boolSyntax.is_forall tm then
       SmtResource.with_quantified_word_tree "name_word_circuit"
-        (fn target => name_word_body name_conditionals target
-          (boolSyntax.strip_forall target)) tm
-    else name_word_body name_conditionals tm ([],tm)
+        (fn target => consume (name_word_body name_conditionals target
+          (boolSyntax.strip_forall target))) tm
+    else consume (name_word_body name_conditionals tm ([],tm))
+
+  (* A larger named goal can need the word CPU clock through the final
+     transport as well as the decision. Let the prover own its admission. *)
+  fun prove_named_word_circuit prove (named,justify) =
+    let fun work named = justify (prove named)
+    in
+      if SmtResource.step_factor () = 1 orelse native_word_tree named then
+        work named
+      else SmtResource.with_resource_step_time "BitVector"
+        "named-word-circuit" work named
+    end
 
   fun prove_with_shared_names prove target =
-    case name_word_circuit false target of
-      NONE => prove target
-    | SOME (named,justify) => justify (prove named)
+    with_word_circuit_names false (fn
+        NONE => prove target
+      | SOME names => prove_named_word_circuit prove names) target
 
   fun expose_conditionals prove tm =
     if not (SmtResource.exists_dag boolSyntax.is_cond tm) then
@@ -353,10 +364,9 @@ struct
           case lifting of
             NONE => tm
           | SOME equation => boolSyntax.rhs (Thm.concl equation)
-        val theorem =
-          case name_word_circuit true lifted of
+        val theorem = with_word_circuit_names true (fn
             NONE => prove lifted
-          | SOME (goal, justify) => justify (prove goal)
+          | SOME names => prove_named_word_circuit prove names) lifted
       in
         case lifting of
           NONE => theorem
@@ -417,11 +427,12 @@ struct
         val admitted = with_native_tree "normalized_blast" base
         val proof =
           if native_word_tree residue then base residue
-          else case name_word_circuit false residue of
-            NONE => admitted residue
-          | SOME (named,justify) =>
-              SmtResource.or_else (fn () => justify (admitted named))
-                (fn () => admitted residue)
+          else with_word_circuit_names false (fn
+              NONE => admitted residue
+            | SOME names =>
+                SmtResource.or_else
+                  (fn () => prove_named_word_circuit admitted names)
+                  (fn () => admitted residue)) residue
       in Thm.EQ_MP (Thm.SYM theorem) proof
       end
   end
@@ -854,13 +865,13 @@ struct
            fun native () =
              with_native_tree "bv-th-lemma" prove_after_rewrite target
            fun names () =
-             case name_word_circuit false target of
-               NONE => native ()
-             | SOME (named,justify) =>
-                 SmtResource.or_else
-                   (fn () => justify
-                     (with_native_tree "bv-th-lemma" prove_native named))
-                   native
+             with_word_circuit_names false (fn
+                 NONE => native ()
+               | SOME names =>
+                   SmtResource.or_else
+                     (fn () => prove_named_word_circuit
+                       (with_native_tree "bv-th-lemma" prove_native) names)
+                     native) target
          in
            SmtResource.or_else
              (fn () => SmtWordGraph.prove_with_retained target)
