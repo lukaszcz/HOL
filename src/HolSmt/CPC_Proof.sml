@@ -15,6 +15,11 @@ struct
     | PairwiseCong
     | DistinctTrue
     | DistinctCardConflict
+    | BvRepeatElim
+    | BvUmuloElim
+    | BvSmuloElim
+    | UbvToIntElim
+    | IntToBvElim
 
   (* One constructor per registered replay handler, named H followed by the
      handler in CamelCase.  [handler_name] is the string view. *)
@@ -1759,6 +1764,11 @@ struct
     mk_rule ProofRule ("concat_unify", HString),
     mk_rule ProofRule ("re_unfold_pos", HString),
     mk_rule ProofRule ("aci_norm", HAciNorm),
+    mk_rule ProofRule ("bv-repeat-elim", HCoreLaw BvRepeatElim),
+    mk_rule ProofRule ("bv-umulo-elim", HCoreLaw BvUmuloElim),
+    mk_rule ProofRule ("bv-smulo-elim", HCoreLaw BvSmuloElim),
+    mk_rule ProofRule ("ubv-to-int-elim", HCoreLaw UbvToIntElim),
+    mk_rule ProofRule ("int-to-bv-elim", HCoreLaw IntToBvElim),
     mk_rule ProofRule ("bv_poly_norm", HBvPolyNorm),
     mk_rule ProofRule ("bv_poly_norm_eq", HBvPolyNormEq),
     mk_rule ProofRule ("bv_bitblast_step", HBvPolyNorm),
