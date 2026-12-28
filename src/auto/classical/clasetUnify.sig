@@ -20,6 +20,9 @@ sig
      [rigid_apart]. A membership may also read as an application, and
      a pair reader may expose an unknown head. *)
   val head_readings : term -> term list
+  (* For formulas only. Inspect tupled abstractions applied to unknown
+     pairs but leave memberships open, without crossing them. *)
+  val closing_heads : term -> term list
   val rigid_apart : term * term -> bool
   (* An unknown pair bound to a pair of two new unknowns, which may hold
      what it may. *)

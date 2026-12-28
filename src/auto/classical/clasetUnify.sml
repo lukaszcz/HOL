@@ -134,6 +134,36 @@ fun head_readings tm =
          | NONE => [])
   end
 
+(* Don't unfold membership to decide whether to try closing: nested
+   crossings can duplicate an argument at every level. For a tupled
+   abstraction applied to an unknown pair we can avoid writing it out
+   just to see a clash. A constant heading the body survives substitution
+   for either component, unless it too reads a pair or a membership. *)
+fun closing_heads tm =
+  let
+    val (head, args) = strip_comb tm
+    fun under inner =
+      if not (is_abs inner) then [tm]
+      else
+        let val (result, _) = strip_comb (Term.body inner)
+        in
+          if is_const result andalso not (membership_head result) andalso
+             not (clasetNet.reads_pairs result)
+          then [head, result]
+          else [tm]
+        end
+    fun tuple [f, pair] =
+          if same_const head pairSyntax.uncurry_tm andalso
+             clasetMeta.is_meta pair andalso is_abs f
+          then under (Term.body f)
+          else [tm]
+      | tuple _ = [tm]
+  in
+    if clasetNet.reads_pairs head then tuple args
+    else if membership_head head then [tm]
+    else [head]
+  end
+
 (* Two heads no binding brings together: constants apart, a constant and
    a variable that is no unknown, or two such variables of other names. *)
 fun rigid_apart (left, right) =

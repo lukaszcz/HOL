@@ -1359,7 +1359,10 @@ fun major_premise_heads ({variables, body, ...} : clasetLib.prepared_form) =
           in if List.exists variable heads then NONE else SOME heads end
   end
 
-fun meets_major node pos prepared =
+fun compatible_heads heads reading =
+  List.exists (fn head => not (clasetUnify.rigid_apart (head, reading))) heads
+
+fun meets_major readings node pos prepared =
   let
     val rule_heads = Portable.HOLSusp.delay
       (fn () => major_premise_heads (Portable.HOLSusp.force prepared))
@@ -1368,11 +1371,8 @@ fun meets_major node pos prepared =
           NONE => true
         | SOME heads =>
             let
-              fun eligible reading =
-                not (List.all (fn head =>
-                  clasetUnify.rigid_apart (head, reading)) heads)
               fun possible form =
-                List.exists eligible (clasetUnify.head_readings form)
+                List.exists (compatible_heads heads) (readings form)
             in
               possible major orelse
               (case clasetGoal.written_spellings node pos of
@@ -1403,7 +1403,8 @@ fun rule_applications_admitting admit major_admitted note_skip mode imitate
               is_elim andalso
               (case asl of _ :: _ :: _ => true | _ => false)
             val origin = replay_origin many_majors cs duplicated theorem
-            val meets = meets_major node pos prepared
+            val meets =
+              meets_major clasetUnify.head_readings node pos prepared
             fun attempt assumption =
               (clasetGoal.note_attempt node;
                total (try_rule_admitting admit note_skip mode imitate origin
@@ -1745,7 +1746,10 @@ fun supplied_rule_results_with charge note_skip mode cs
     val entry = (tag, (elim, theorem))
     val prepared = prepare_rule elim theorem
     val origin = replay_origin elim cs false theorem
-    val meets = meets_major node pos prepared
+    fun readings form =
+      if clasetNorm.is_membership form then clasetUnify.head_readings form
+      else clasetUnify.closing_heads form
+    val meets = meets_major readings node pos prepared
     fun eligible NONE = true
       | eligible (SOME (i, major)) = meets i major
     val try_rule =
@@ -2349,10 +2353,17 @@ fun unifying_assumption_results (node, pos) =
     (fn () =>
       let
         val prepared = prepare_unifying_assumption node pos
+        val {asl, w, ...} = prepared
       in
-        map_closing_assumptions (#w prepared)
-          (unifying_assumption_candidate prepared)
-          (#asl prepared)
+        if null asl then seq.empty
+        else
+          let
+            val possible = compatible_heads (clasetUnify.closing_heads w)
+            fun candidate (entry as (_, asm)) =
+              if List.exists possible (clasetUnify.closing_heads asm) then
+                unifying_assumption_candidate prepared entry
+              else NONE
+          in map_closing_assumptions w candidate asl end
       end)
 
 type unifying_contradiction_context =
@@ -2415,7 +2426,9 @@ fun prepare_contradiction_major
       {mode = clasetUnify.Unify, rule_metas = created,
        imitate = clasetUnify.NoImitation}
   in
-    case clasetUnify.unify fresh_store config (result, w) of
+    if not (compatible_heads (clasetUnify.closing_heads major) negation) then
+      NONE
+    else case clasetUnify.unify fresh_store config (result, w) of
         NONE => NONE
       | SOME result_store =>
           Option.map
