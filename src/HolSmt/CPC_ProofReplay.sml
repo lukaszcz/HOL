@@ -12078,13 +12078,13 @@ local
 
     fun specialise theorem =
       let val law as (variables, _) = Library.specialised_law theorem
-      in fn (_, operands, _) =>
+      in fn (_, operands, _, _) =>
         if List.length operands = List.length variables then
           Library.law_specl law operands
         else raise ERR "arith_reduction" "wrong number of operands"
       end
 
-    fun reflexive (term, _, _) = Thm.REFL term
+    fun reflexive (term, _, _, _) = Thm.REFL term
     fun pair left right input = Thm.CONJ (left input) (right input)
 
     (* Literal divisors use the unconditional bounds for their sign. *)
@@ -12093,11 +12093,38 @@ local
        (SOME LESS, specialise HolSmtTheory.smt_ediv_total_bounds_neg),
        (NONE, specialise HolSmtTheory.smt_ediv_total_bounds)]
 
-    fun integer_bounds (input as (_, operands, _)) =
+    (* The source occurrence distinguishes a numeral from a unary minus
+       application with the same HOL image. A stated reduction can supply
+       the missing shape when the argument has no occurrence metadata. *)
+    fun literal_divisor provenance target =
+      let
+        fun stated_literal () =
+          case target () of
+            SOME ({term, ...} : located_term) =>
+              (case Lib.total boolSyntax.dest_conj term of
+                 SOME (_, bounds) =>
+                   (case Lib.total boolSyntax.dest_conj bounds of
+                      SOME (lower, _) => not (boolSyntax.is_imp lower)
+                    | NONE => false)
+               | NONE => false)
+          | NONE => false
+      in
+        case provenance of
+          ApplicationProvenance (_, [_, AtomicProvenance]) => true
+        | ApplicationProvenance (_, [_, UnavailableProvenance _]) =>
+            stated_literal ()
+        | ApplicationProvenance (_, [_, AmbiguousProvenance _]) =>
+            stated_literal ()
+        | ApplicationProvenance (_, [_, _]) => false
+        | _ => stated_literal ()
+      end
+
+    fun integer_bounds (input as (_, operands, provenance, target)) =
       case operands of
         [_, divisor] =>
           let
-            val sign = if intSyntax.is_int_literal divisor then
+            val sign = if intSyntax.is_int_literal divisor andalso
+                            literal_divisor provenance target then
                 SOME (Arbint.compare
                   (intSyntax.int_of_term divisor, Arbint.zero))
               else NONE
@@ -12121,14 +12148,15 @@ local
 
     (* CPC inserts a real coercion on each integer operand of division.
        The denominator's zero test uses its original sort. *)
-    fun real_division_reduction (input as (term, operands, provenance)) =
+    fun real_division_reduction
+        (input as (term, operands, provenance, target)) =
       case (operands, provenance) of
         ([numerator, denominator], ApplicationProvenance (_, [_, source])) =>
           (case (Lib.total intrealSyntax.dest_real_of_int denominator,
                  source) of
              (_, ApplicationProvenance ("to_real", _)) => real_division input
            | (SOME divisor, _) => integer_divisor
-               (term, [numerator, divisor], provenance)
+               (term, [numerator, divisor], provenance, target)
            | _ => real_division input)
       | _ => real_division input
 
@@ -12161,7 +12189,7 @@ local
        (realSyntax.div_tm, leaves,
         pair reflexive (specialise realTheory.REAL_DIV_LMUL))]
   in
-    fun replay_arith_reduction located_args =
+    fun replay_arith_reduction target located_args =
       let
         val {term, provenance} = expect_one_arg "arith_reduction" located_args
         val (head, operands) = boolSyntax.strip_comb term
@@ -12169,7 +12197,7 @@ local
         case List.find (fn (operator, _, _) => Term.same_const head operator)
                table of
           SOME (_, shape, prove) =>
-            let val theorem = prove (term, operands, provenance)
+            let val theorem = prove (term, operands, provenance, target)
             in (theorem, reduction_provenance shape (Thm.concl theorem)) end
         | NONE => raise ERR "arith_reduction"
             ("unsupported arithmetic reduction head " ^
@@ -16173,7 +16201,7 @@ local
            | HArithReduction =>
                let
                  val (theorem, provenance) =
-                   replay_arith_reduction located_args
+                   replay_arith_reduction target located_args
                in exact_result provenance theorem end
            | HArithMaxGeq1 => opaque ( replay_arith_max_geq1 args)
            | HArithMaxGeq2 => opaque ( replay_arith_max_geq2 args)
