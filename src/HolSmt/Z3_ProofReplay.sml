@@ -9164,7 +9164,8 @@ local
 
   fun z3_symm (state, thm, t) =
     (state, if SmtRegLanProve.is_equiv (Thm.concl thm) then
-       SmtRegLanProve.sym thm else Thm.SYM thm)
+       SmtReplayTermBridge.align_conclusion t (SmtRegLanProve.sym thm)
+     else Thm.SYM thm)
 
   datatype th_lemma_cache_policy =
       D1PerformanceCache
@@ -10794,7 +10795,8 @@ local
 
   fun z3_trans (state, thm1, thm2, t) =
     (state, if SmtRegLanProve.is_equiv t then
-       SmtRegLanProve.trans thm1 thm2 else Thm.TRANS thm1 thm2)
+       SmtReplayTermBridge.align_conclusion t (SmtRegLanProve.trans thm1 thm2)
+     else Thm.TRANS thm1 thm2)
 
   (* `z3_trans_star` is supposed to handle multiple symmetry and transitivity
      rules. Z3 provides the following example:
