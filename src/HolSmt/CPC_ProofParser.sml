@@ -841,11 +841,25 @@ local
         Portable.sort (fn a => fn b => a > b) (size :: sizes))
     end
 
+  fun cpc_forall_depth term =
+    let
+      fun count depth tm =
+        if boolSyntax.is_forall tm then
+          let val {variables, body, ...} = binder_view tm
+          in count (depth + List.length variables) body end
+        else depth
+    in count 0 term end
+
   fun cpc_skolem_block_sizes (SOME size) _ = [size]
     | cpc_skolem_block_sizes NONE quantified =
         case cpc_forall_block_size quantified of
-          [] => [List.length (#1 (boolSyntax.strip_forall quantified))]
+          [] => [cpc_forall_depth quantified]
         | sizes => sizes
+
+  fun same_cpc_term left right =
+    Portable.pointer_eq (left, right) orelse
+    let val identify = #term (proof_alpha ())
+    in identify left = identify right end
 
   fun record_cpc_binder_block (name, size, term) =
     if name = "forall" then record_forall_block (term, size) else ()
@@ -1626,7 +1640,7 @@ local
 
   (* Open applications that leave their scope. Within remaining binders,
      transport independent operands and keep dependent ones compact. *)
-  fun open_cpc_applications term =
+  fun open_cpc_applications_except keep term =
     if not (contains_compact term) then Thm.REFL term
     else
       let
@@ -1640,7 +1654,8 @@ local
           let
             val memo = cpc_term_table ()
             fun walk tm = SmtPointerTable.memo memo tm (fn () =>
-              case cpc_closure_application tm of
+              if keep tm then NONE
+              else case cpc_closure_application tm of
                 SOME open_term =>
                   let
                     val proof = open_term ()
@@ -1686,6 +1701,57 @@ local
           NONE => Thm.REFL term
         | SOME proof => canonical proof
       end
+
+  val open_cpc_applications = open_cpc_applications_except (Lib.K false)
+
+  (* Cut the native universal spine at the CPC block boundary. Construct
+     the selection proof on a small predicate and restore independent DAGs
+     only after the kernel has finished with the binders. *)
+  fun cpc_skolemization count quantified =
+    let
+      fun split 0 tm = ([], tm)
+        | split remaining tm =
+            let
+              val {variables, body, ...} = binder_view tm
+              val size = List.length variables
+            in
+              if remaining < size then
+                let val (outer, inner) = Lib.split_after remaining variables
+                in (outer, reclose
+                  {kind = Forall, variables = inner, body = body}) end
+              else
+                let val (rest, leaf) = split (remaining - size) body
+                in (variables @ rest, leaf) end
+            end
+      val (variables, body) = split count quantified
+      val (parts, restore) = abstract_binder_parts variables [body]
+      val source = boolSyntax.mk_neg (bind Forall (variables, List.hd parts))
+      val {theorem, witnesses = projected} =
+        CPC_Proof.cpc_skolem_witnesses count (Thm.ASSUME source)
+      fun restore_witness witness =
+        let
+          val (variable, predicate) = boolSyntax.dest_select witness
+          val _ = remember_binder (Term.rand witness)
+            {kind = Lambda, variables = [variable], body = predicate}
+        in substitute_view restore witness end
+      val witnesses = List.map restore_witness projected
+      fun prove premise =
+        let
+          val derived = Thm.INST restore (Thm.DISCH source theorem)
+          val antecedent = #1 (boolSyntax.dest_imp (Thm.concl derived))
+          val checked = Thm.MP derived (Thm.EQ_MP
+            (align_cpc_binders (Thm.concl premise) antecedent) premise)
+          val values = ListPair.mapEq (fn (redex, residue) =>
+            {redex = redex, residue = residue}) (variables, witnesses)
+          val target = boolSyntax.mk_neg (substitute_view values body)
+          val anchored = Thm.EQ_MP
+            (align_cpc_binders (Thm.concl checked) target) checked
+          (* Open packed applications in the specialized body while
+             preserving the choice terms named by the proof. *)
+          fun keep tm = List.exists (fn witness =>
+            Portable.pointer_eq (witness, tm)) witnesses
+        in Conv.CONV_RULE (open_cpc_applications_except keep) anchored end
+    in {witnesses = witnesses, prove = prove} end
 
   fun specialization_arguments args
       ({kind, variables, body} : open_block) =
@@ -2982,9 +3048,7 @@ local
             else cpc_skolem_error where_
               "expected a FORALL Boolean formula"
           val immediate_count = immediate_forall_block quantified
-          val {witnesses, ...} = CPC_Proof.cpc_skolem_witnesses
-            immediate_count
-            (Thm.ASSUME (boolSyntax.mk_neg quantified))
+          val {witnesses, ...} = cpc_skolemization immediate_count quantified
           fun witness_at _ [] = cpc_skolem_error where_
                 "binder index is outside the quantified formula"
             | witness_at current (witness :: rest) =
@@ -6165,6 +6229,9 @@ in
 
   val cpc_forall_block_size = cpc_forall_block_size
   val cpc_skolem_block_sizes = cpc_skolem_block_sizes
+  val cpc_forall_depth = cpc_forall_depth
+  val cpc_skolemization = cpc_skolemization
+  val same_cpc_term = same_cpc_term
   val open_binder = open_binder
   val is_binder = is_binder
   val bind_equality = bind_equality

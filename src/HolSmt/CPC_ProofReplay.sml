@@ -11486,49 +11486,74 @@ local
         | _ => NONE
       val sizes = CPC_ProofParser.cpc_skolem_block_sizes
         (Option.map #1 exact) quantified
-      fun derive size = #theorem (CPC_Proof.cpc_skolem_witnesses size premise)
-      val first = derive (List.hd sizes)
+      fun derive size = #prove
+        (CPC_ProofParser.cpc_skolemization size quantified) premise
       val theorem =
-        case List.tl sizes of
-          [] => first
-        | rest =>
+        case sizes of
+          [size] => derive size
+        | first :: rest =>
             (case target () of
-               NONE => first
+               NONE => derive first
              | SOME ({term, ...} : located_term) =>
                  let
-                   fun matches theorem =
-                     Library.same_term term (Thm.concl theorem)
-                   fun select [] = first
-                     | select (size :: sizes) =
-                         let val candidate = derive size
-                         in if matches candidate then candidate
-                            else select sizes end
-                 in if matches first then first else select rest end)
+                   val largest = Susp.delay (fn () => derive first)
+                   fun candidate size =
+                     if size = first then Susp.force largest else derive size
+                   (* Use the remaining spine to prioritize the candidate.
+                      Its checked conclusion still has to match. *)
+                   val preferred =
+                     case Lib.total boolSyntax.dest_neg term of
+                       SOME body =>
+                         CPC_ProofParser.cpc_forall_depth quantified -
+                         CPC_ProofParser.cpc_forall_depth body
+                     | NONE => first
+                   val ordered = if preferred = first orelse
+                       not (List.exists (fn size => size = preferred) rest)
+                     then sizes
+                     else preferred ::
+                       List.filter (fn size => size <> preferred) sizes
+                   fun select [] = Susp.force largest
+                     | select (size :: remaining) =
+                         let val result = candidate size
+                         in
+                           if CPC_ProofParser.same_cpc_term term
+                             (Thm.concl result) then result
+                           else select remaining
+                         end
+                 in select ordered end)
+        | [] => raise ERR "skolemize" "expected a universal binder block"
       (* SELECT substitutes choice terms for the consumed source variables.
          Preserve every unaffected source constructor and binder boundary,
          but mark atomic leaves unavailable because provenance does not label
          which atoms were substituted.  In particular, a nested source
          forall remains available as the immediate block of a later premise. *)
-      fun substituted provenance =
-        case provenance of
-          AtomicProvenance => UnavailableProvenance
-            "atomic occurrence may contain a skolem choice substitution"
-        | ParameterProvenance _ => provenance
-        | ApplicationProvenance (head, operands) =>
-            ApplicationProvenance (head, List.map substituted operands)
-        | BinderProvenance (head, body) =>
-            BinderProvenance (head, substituted body)
-        | BinderBlockProvenance (head, size, body) =>
-            BinderBlockProvenance (head, size, substituted body)
-        | EqualityProvenance (left, right) =>
-            EqualityProvenance (substituted left, substituted right)
-        | ConjunctionProvenance (source, operands) =>
-            ConjunctionProvenance (source, List.map substituted operands)
-        | UnavailableProvenance reason => UnavailableProvenance reason
-        | AmbiguousProvenance reason => AmbiguousProvenance reason
+      fun substituted_body root =
+        let
+          val memo = SmtPointerTable.new
+            {hint = Word.fromInt o provenance_bucket, initial = 7,
+             plateau = 4093}
+          fun substituted provenance = SmtPointerTable.memo memo provenance
+            (fn () => case provenance of
+                AtomicProvenance => UnavailableProvenance
+                  "atomic occurrence may contain a skolem substitution"
+              | ParameterProvenance _ => provenance
+              | ApplicationProvenance (head, operands) =>
+                  ApplicationProvenance (head, List.map substituted operands)
+              | BinderProvenance (head, body) =>
+                  BinderProvenance (head, substituted body)
+              | BinderBlockProvenance (head, size, body) =>
+                  BinderBlockProvenance (head, size, substituted body)
+              | EqualityProvenance (left, right) =>
+                  EqualityProvenance (substituted left, substituted right)
+              | ConjunctionProvenance (source, operands) =>
+                  ConjunctionProvenance (source, List.map substituted operands)
+              | UnavailableProvenance reason => UnavailableProvenance reason
+              | AmbiguousProvenance reason => AmbiguousProvenance reason)
+        in substituted root end
       val provenance =
         case exact of
-          SOME (_, body) => ApplicationProvenance ("not", [substituted body])
+          SOME (_, body) =>
+            ApplicationProvenance ("not", [substituted_body body])
         | NONE => UnavailableProvenance
             "skolemize premise lacks source binder-block provenance"
     in
