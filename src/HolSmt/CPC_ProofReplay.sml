@@ -15774,8 +15774,9 @@ local
        A graph invocation owns the outer scope when this worker is nested. *)
     SmtSeqProve.with_admission_errors (fn () =>
     let
-      val {id, conclusion = located_conclusion, instance = _, rule, premises,
+      val {id, conclusion = printed, instance = _, rule, premises,
         args = located_args, args_error} = step
+      val located_conclusion = Option.map Susp.force printed
       val conclusion = Option.map
         (fn (located : located_term) => #term located) located_conclusion
       val args = List.map (fn (located : located_term) => #term located)
@@ -18635,9 +18636,9 @@ in
       (args as (_, _, proof)) =
     (term_dictionary := dictionary;
      Portable.finally clear_proof_memos
-       (CPC_ProofParser.with_cpc_fp_private_proof proof
-         (profile "CPC(check_proof:total)"
-           (check_proof_impl definitions bag_arrays))) args)
+       (fn () => #with_context proof (fn () =>
+         profile "CPC(check_proof:total)"
+           (check_proof_impl definitions bag_arrays) args)) ())
 
   fun check_proof_with_definitions definitions =
     check_proof theory_dictionary definitions false

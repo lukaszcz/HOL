@@ -20,8 +20,8 @@ sig
 
   (* [conclusion definition rule arguments] is the conclusion of the instance
      of [rule] with [arguments], as cvc5 builds it, not yet in the normal form
-     of the parser's reader.  [definition] gives the term of a name that the
-     proof defines.  Such names stay as they are, except where the rule needs
+     of the parser's reader. [definition] follows the aliases in a proof
+     definition. Such names stay as they are, except where the rule needs
      the operands of a list argument.  Raises HOL_ERR if the number of
      arguments is wrong or a list argument is not a list of its operator. *)
   val conclusion : (string -> raw_term option) -> string -> raw_term list ->

@@ -2085,7 +2085,7 @@ struct
 
   type step = {
     id : string,
-    conclusion : located_term option,
+    conclusion : located_term Susp.susp option,
     (* what the rule states, for a step of a rewrite rule that prints no
        conclusion *)
     instance : located_term Susp.susp option,
@@ -2100,9 +2100,8 @@ struct
   (* What a step says its rule proves: the printed conclusion, else the
      instance of a rewrite rule. *)
   fun stated_conclusion ({conclusion, instance, ...} : step) =
-    case conclusion of
-      SOME _ => conclusion
-    | NONE => Option.map Susp.force instance
+    Option.map Susp.force
+      (case conclusion of SOME _ => conclusion | NONE => instance)
 
   datatype command = ASSUME of string * located_term
                    | ASSUME_PUSH of string * located_term
@@ -2110,7 +2109,8 @@ struct
 
   type proof = {
     commands : command list,
-    cvc_version : string
+    cvc_version : string,
+    with_context : (unit -> Thm.thm) -> Thm.thm
   }
 
   fun proof_commands (proof : proof) = #commands proof

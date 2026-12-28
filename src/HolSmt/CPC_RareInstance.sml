@@ -171,7 +171,7 @@ struct
         case term of
           RawAtom atom =>
             (case definition atom of
-               SOME value => resolve value
+               SOME value => value
              | NONE => term)
         | RawList _ => term
       (* cvc5 writes a list argument as an application of the operator, also
