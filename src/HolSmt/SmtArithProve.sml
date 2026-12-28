@@ -1855,27 +1855,6 @@ struct
       search_using search_target t
     end
 
-  fun decide method t =
-    direct t handle Feedback.HOL_ERR _ =>
-      let
-        val plan = SmtNonlinearProve.plan t
-        fun normalized () = profile "arith(total-and-casts)" normalized_prove t
-        fun ordinary () =
-          let
-            fun prove target =
-              method (if Portable.pointer_eq (target, t) then plan
-                      else SmtNonlinearProve.plan target) target
-          in
-            check_at_points t;
-            by_directions (literal_equivalence plan) prove t
-          end
-      in
-        if #mixed plan () then (check_at_points t; method plan t)
-        else if SmtReplayCanon.shared t then
-          ordinary () handle Feedback.HOL_ERR _ => normalized ()
-        else normalized () handle Feedback.HOL_ERR _ => ordinary ()
-      end
-
   (* A case is simplified once per shared node.  The equation is later
      used to transport the proof of the residual goal and its hypotheses. *)
   val bool_simplify = Conv.REPEATC (Rewrite.REWRITES_CONV Rewrite.bool_rewrites)
@@ -1899,6 +1878,82 @@ struct
       SmtReplayCanon.new_shared_rewriter SmtReplayTermBridge.exact_left
       {whole = whole, node = node} t
     end
+
+  fun split_conditional_guard solve guard target =
+    let
+      fun branch truth intro prop =
+        let
+          val assumption = Thm.ASSUME prop
+          val equality =
+            case simplify_case guard truth target of
+              SOME equality => Drule.PROVE_HYP (intro assumption) equality
+            | NONE => raise ERR "conditional_prove"
+                "guard substitution made no progress"
+          val residue = boolSyntax.rhs (Thm.concl equality)
+        in Thm.EQ_MP (Thm.SYM equality) (solve assumption residue) end
+    in
+      Thm.DISJ_CASES (Thm.SPEC guard boolTheory.EXCLUDED_MIDDLE)
+        (branch boolSyntax.T Drule.EQT_INTRO guard)
+        (branch boolSyntax.F Drule.EQF_INTRO (boolSyntax.mk_neg guard))
+    end
+
+  (* The refuter uses a linear certificate across all real branch bounds. *)
+  fun conditional_bounds_decision t =
+    if Library.term_contains_real_ty t then
+      (SmtNonlinearProve.prove t
+       handle Feedback.HOL_ERR _ => linear_decision t)
+    else linear_decision t
+
+  fun decide method t =
+    direct t handle error as Feedback.HOL_ERR _ =>
+      (if not (Library.contains_conditional t) then raise error
+       else
+         case Library.arith_conditional_atoms t of
+           [] => raise error
+         | atom :: rest =>
+             (profile "arith(abstract-conditionals)"
+                (Library.arith_prove_abstracted_conditionals
+                  linear_decision conditional_bounds_decision (atom :: rest)) t
+              handle failure as Feedback.HOL_ERR _ =>
+                let
+                  fun guard conditional =
+                    let val (condition, _, _) =
+                      boolSyntax.dest_cond conditional
+                    in if boolSyntax.is_neg condition
+                       then boolSyntax.dest_neg condition else condition
+                    end
+                  val pivot = guard atom
+                  val order = SmtSkeletonProve.new_semantic_order ()
+                  fun assume fact residue =
+                    Thm.MP (decide method
+                      (boolSyntax.mk_imp (Thm.concl fact, residue))) fact
+                in
+                  (* A shared guard needs only two residual proofs. *)
+                  if List.all (fn conditional => order (pivot,
+                       guard conditional) = EQUAL) rest then
+                    profile "arith(common-conditional-guard)"
+                      (split_conditional_guard assume pivot) t
+                  else raise failure
+                end))
+    handle Feedback.HOL_ERR _ =>
+      let
+        val plan = SmtNonlinearProve.plan t
+        fun normalized () = profile "arith(total-and-casts)" normalized_prove t
+        fun ordinary () =
+          let
+            fun prove target =
+              method (if Portable.pointer_eq (target, t) then plan
+                      else SmtNonlinearProve.plan target) target
+          in
+            check_at_points t;
+            by_directions (literal_equivalence plan) prove t
+          end
+      in
+        if #mixed plan () then (check_at_points t; method plan t)
+        else if SmtReplayCanon.shared t then
+          ordinary () handle Feedback.HOL_ERR _ => normalized ()
+        else normalized () handle Feedback.HOL_ERR _ => ordinary ()
+      end
 
   fun case_prover () =
     let
@@ -2156,7 +2211,7 @@ struct
   val prove_quantified_linear =
     with_prepared linear_with_quantified_atoms reject_quantifiers
 
-  val prove = with_prepared linear_with_quantified_atoms (fn t =>
+  fun prove_unquantified t =
     let
       fun with_cases plan s =
         search plan s
@@ -2168,7 +2223,70 @@ struct
       | NONE => prove_cases t
     end
     handle Counterexample =>
-      raise ERR "prove" "the goal is false for some values of its variables")
+      raise ERR "prove" "the goal is false for some values of its variables"
+
+  (* Open each universal under the preceding assumptions. Reclose those
+     assumptions in their original scopes and order. *)
+  fun prove_guarded_foralls t =
+    let
+      val variables = Susp.delay (fn () => SmtReplayImport.free_variables_dag t)
+      fun fresh ty =
+        let val v = Term.genvar ty in
+          if HOLset.member (Susp.force variables, v) then fresh ty else v
+        end
+      fun prove under premises target =
+        if boolSyntax.is_imp_only target then
+          let val (premise, body) = boolSyntax.dest_imp_only target
+          in Thm.DISCH premise (prove under (premise :: premises) body) end
+        else if boolSyntax.is_forall target then
+          let
+            val binder = Term.rand target
+            val () = if under then ()
+                     else SmtResource.admit_binder_opening binder
+            val (ty, _) = Type.dom_rng (Term.type_of binder)
+            val variable = fresh ty
+            val body = boolSyntax.rhs (Thm.concl
+              (Thm.Beta (Thm.REFL (Term.mk_comb (binder, variable)))))
+          in Thm.GEN variable (prove true premises body) end
+        else if under then
+          let
+            val premises = List.rev premises
+            val implication = boolSyntax.list_mk_imp (premises, target)
+            val proof = with_prepared reject_quantifiers prove_unquantified
+              implication
+          in Drule.LIST_MP (List.map Thm.ASSUME premises) proof end
+        else reject_quantifiers target
+    in exact_conclusion t (prove false [] t) end
+
+  (* Total division unfolds under either quantifier. Checked simplification
+     can use antecedents to eliminate a division guard in the binder body. *)
+  fun prove_quantified_total t =
+    if SmtResource.exists_dag SmtReplayCanon.is_total_application t then
+      let
+        val () = SmtResource.admit_binder_opening t
+        val normalization =
+          simpLib.SIMP_CONV (bossLib.srw_ss ())
+            [HolSmtTheory.smt_ediv_total_def, HolSmtTheory.smt_emod_total_def] t
+          handle Conv.UNCHANGED => reject_quantifiers t
+        val target = boolSyntax.rhs (Thm.concl normalization)
+        val theorem =
+          if SmtReplayCanon.equality_operands_alpha_equal
+             (Thm.concl normalization) then reject_quantifiers t
+          else if Term.aconv target boolSyntax.T then boolTheory.TRUTH
+          else with_prepared linear_with_quantified_atoms
+            prove_unquantified target
+      in Thm.EQ_MP (Thm.SYM normalization) theorem end
+    else reject_quantifiers t
+
+  fun prove_quantified t =
+    linear_with_quantified_atoms t
+    handle error as Feedback.HOL_ERR _ =>
+      (profile "arith(guarded-foralls)" prove_guarded_foralls t
+       handle Feedback.HOL_ERR _ =>
+         profile "arith(quantified-total-division)" prove_quantified_total t
+       handle Feedback.HOL_ERR _ => raise error)
+
+  val prove = with_prepared prove_quantified prove_unquantified
 
   fun nonlinear_cases target =
     let
@@ -2245,27 +2363,9 @@ struct
             (arithmetic
               (boolSyntax.list_mk_imp (List.map Thm.concl premises, term)))
         | conditional :: _ =>
-            let
-              val (guard, _, _) = boolSyntax.dest_cond conditional
-              fun branch truth intro prop =
-                let
-                  val assumption = Thm.ASSUME prop
-                  val equality =
-                    case simplify_case guard truth term of
-                      SOME equality => Drule.PROVE_HYP (intro assumption)
-                        equality
-                    | NONE => raise ERR "conditional_prove"
-                        "guard substitution made no progress"
-                  val residue = boolSyntax.rhs (Thm.concl equality)
-                in
-                  Thm.EQ_MP (Thm.SYM equality)
-                    (solve (assumption :: premises) residue)
-                end
-            in
-              Thm.DISJ_CASES (Thm.SPEC guard boolTheory.EXCLUDED_MIDDLE)
-                (branch boolSyntax.T Drule.EQT_INTRO guard)
-                (branch boolSyntax.F Drule.EQF_INTRO (boolSyntax.mk_neg guard))
-            end
+            let val (guard, _, _) = boolSyntax.dest_cond conditional
+            in split_conditional_guard (fn fact => solve (fact :: premises))
+              guard term end
     in
       Thm.EQ_MP (Thm.SYM normal)
         (solve [] (boolSyntax.rhs (Thm.concl normal)))

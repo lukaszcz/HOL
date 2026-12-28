@@ -2762,10 +2762,12 @@ struct
   (* Bound each conditional by its branches when their order follows from
      the premises.  Arithmetic over the abstracted atoms can use these
      facts without enumerating all combinations of guards. *)
-  fun arith_prove_conditional_bounds nonlinear atoms tm =
+  fun arith_prove_conditional_bounds prove atoms tm =
     let
       val (ants, body) = boolSyntax.strip_imp_only tm
-      val assumptions = HOLset.fromList Term.compare ants
+      val compare = SmtReplayTermBridge.new_term_order ()
+      val assumptions = HOLset.fromList compare ants
+      val conditional_terms = HOLset.fromList compare atoms
       val clean = List.filter (not o contains_conditional) ants
       val clean_facts = List.map Thm.ASSUME clean
       val clean_variables = List.foldl
@@ -2773,7 +2775,7 @@ struct
           HOLset.union (SmtReplayImport.free_variables_dag ant, vars))
         Term.empty_tmset clean
       val orders = ref (Redblackmap.mkDict
-        (Lib.pair_compare (Term.compare, Term.compare)))
+        (Lib.pair_compare (compare, compare)))
       fun order_syntax ty =
         if ty = intSyntax.int_ty then
           (intSyntax.leq_tm, integerTheory.INT_LE_REFL, intLib.ARITH_PROVE)
@@ -2825,7 +2827,7 @@ struct
           | NONE => decide ()
         end
       fun ordered a b =
-        let val key = if Term.compare (a,b) = GREATER then (b,a) else (a,b)
+        let val key = if compare (a,b) = GREATER then (b,a) else (a,b)
         in
           case Redblackmap.peek (!orders, key) of
             SOME result => result
@@ -2866,24 +2868,18 @@ struct
               end
         end
       val facts = List.concat (List.map bounds
-        (HOLset.listItems (HOLset.fromList Term.compare atoms)))
+        (HOLset.listItems conditional_terms))
       val _ = if null facts then
         raise Feedback.mk_HOL_ERR "Library" "arith_prove_conditional_bounds"
           "no proved branch bounds"
         else ()
-      val extended = boolSyntax.list_mk_imp (ants @ List.map Thm.concl facts,
-                                          body)
-      fun prove target =
-        (if term_contains_real_ty target
-         then arith_profile "real-arith" RealField.REAL_ARITH target
-         else arith_profile "int-arith" intLib.ARITH_PROVE target)
-        handle Feedback.HOL_ERR error =>
-          if is_nonlinear target andalso
-             not (contains_nonpolynomial_arithmetic target)
-          then arith_profile "nonlinear" nonlinear target
-          else raise Feedback.HOL_ERR error
+      val conclusions = List.map Thm.concl facts
+      val extended = boolSyntax.list_mk_imp (ants @ conclusions, body)
+      val introduced = arith_conditional_atoms
+        (boolSyntax.list_mk_conj conclusions)
+      val abstract = HOLset.addList (conditional_terms, introduced)
       val theorem = prove_abstracting_atoms prove
-        (arith_conditional_atoms extended) extended
+        (HOLset.listItems abstract) extended
       val result = List.foldr (fn (ant,thm) => Thm.DISCH ant thm)
         (Drule.LIST_MP (List.map Thm.ASSUME ants @ facts) theorem) ants
     in
@@ -2892,6 +2888,16 @@ struct
       else raise Feedback.mk_HOL_ERR "Library" "arith_prove_conditional_bounds"
         "unexpected sequent"
     end
+
+  (* Arithmetic over opaque branches may suffice before deriving their
+     bounds. Both methods return proofs over the original conditionals. *)
+  fun arith_prove_abstracted_conditionals abstract linear atoms target =
+    prove_abstracting_atoms abstract atoms target
+    handle Feedback.HOL_ERR _ =>
+      arith_profile "conditional-bounds"
+        (SmtResource.with_resource_step_time "Arithmetic"
+          "arith-conditional-bounds"
+          (arith_prove_conditional_bounds linear atoms)) target
 
   fun int_ring_prove target =
     arith_profile "int-ring" Tactical.TAC_PROOF
@@ -2908,22 +2914,21 @@ struct
         handle Feedback.HOL_ERR _ =>
           arith_profile "real-arith" RealField.REAL_ARITH target
       val atoms = arith_conditional_atoms tm
-      fun abstract_proof () = prove_abstracting_atoms
-        (fn abstract => raw abstract
-          handle Feedback.HOL_ERR error =>
-            if is_nonlinear abstract andalso
-               not (contains_nonpolynomial_arithmetic abstract)
-            then arith_profile "nonlinear" nonlinear abstract
-            else raise Feedback.HOL_ERR error) atoms tm
+      fun with_nonlinear solve target = solve target
+        handle Feedback.HOL_ERR error =>
+          if is_nonlinear target andalso
+             not (contains_nonpolynomial_arithmetic target)
+          then arith_profile "nonlinear" nonlinear target
+          else raise Feedback.HOL_ERR error
+      fun linear target =
+        if term_contains_real_ty target
+        then arith_profile "real-arith" RealField.REAL_ARITH target
+        else arith_profile "int-arith" intLib.ARITH_PROVE target
     in
       if List.null atoms then raw tm
       else
-        (abstract_proof ()
-         handle Feedback.HOL_ERR _ =>
-           arith_profile "conditional-bounds"
-             (SmtResource.with_resource_step_time "Arithmetic"
-               "arith-conditional-bounds"
-               (arith_prove_conditional_bounds nonlinear atoms)) tm
+        (arith_prove_abstracted_conditionals (with_nonlinear raw)
+           (with_nonlinear linear) atoms tm
          handle Feedback.HOL_ERR error =>
            if Option.isSome (SmtReplayImport.bounded_raw_size 256 tm)
            then raw tm else raise Feedback.HOL_ERR error)
