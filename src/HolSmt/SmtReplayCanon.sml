@@ -21,9 +21,12 @@ struct
   val smt_rdiv_tm = Term.prim_mk_const
     {Thy = "HolSmt", Name = "smt_rdiv"}
 
+  fun is_smt_rdiv tm =
+    Term.is_comb tm andalso Term.is_comb (Term.rator tm) andalso
+    Term.same_const (Term.rator (Term.rator tm)) smt_rdiv_tm
+
   fun prove_rdiv_nonzero prove tm =
-    if Term.is_comb tm andalso Term.is_comb (Term.rator tm) andalso
-       Term.same_const (Term.rator (Term.rator tm)) smt_rdiv_tm then
+    if is_smt_rdiv tm then
       let
         val numerator = Term.rand (Term.rator tm)
         val denominator = Term.rand tm

@@ -1352,9 +1352,14 @@ struct
                   else trial
       val shared = Susp.delay (fn () => expensive_sharing t)
       val compact = Susp.delay (fn () =>
-        if boolSyntax.is_imp_only t andalso Susp.force shared then
-          SmtNonlinearProve.project_implications t
-        else NONE)
+        case if boolSyntax.is_imp_only t andalso Susp.force shared then
+               SmtNonlinearProve.project_implications t
+             else NONE of
+          SOME projection => SOME projection
+        | NONE =>
+            if SmtReplayCanon.shared t then
+              Lib.total SmtReplayCanon.shared_polynomial_form t
+            else NONE)
       fun native method () =
         case Susp.force compact of
           NONE => method t
@@ -1789,9 +1794,15 @@ struct
 
   fun decide method t =
     direct t handle Feedback.HOL_ERR _ =>
-      profile "arith(total-and-casts)" normalized_prove t
-      handle Feedback.HOL_ERR _ =>
-      (check_at_points t; by_directions literal_equivalence method t)
+      let
+        fun normalized () = profile "arith(total-and-casts)" normalized_prove t
+        fun ordinary () =
+          (check_at_points t; by_directions literal_equivalence method t)
+      in
+        if SmtReplayCanon.shared t then
+          ordinary () handle Feedback.HOL_ERR _ => normalized ()
+        else normalized () handle Feedback.HOL_ERR _ => ordinary ()
+      end
 
   (* A case is simplified once per shared node.  The equation is later
      used to transport the proof of the residual goal and its hypotheses. *)

@@ -4030,6 +4030,19 @@ Proof
   asm_simp_tac (srw_ss()) [smt_rdiv_eq_div, realTheory.REAL_DIV_LMUL]
 QED
 
+Theorem real_div_cancel_clause:
+  !a b:real. (b = 0) \/ (b * (a / b) = a)
+Proof
+  metis_tac [realTheory.REAL_DIV_LMUL]
+QED
+
+Theorem real_div_zero_clause:
+  !a b:real. (b <> 0) \/ (a / b = 0)
+Proof
+  rpt gen_tac >> Cases_on `b = 0` >>
+  simp [realTheory.real_div, realTheory.REAL_INV_0]
+QED
+
 Theorem SMT_RDIV_INTRO_CANCEL_CLAUSE:
   (smt_rdiv x y = (k:real)) ==> ((y = 0) \/ (y * k = x))
 Proof
