@@ -8977,15 +8977,8 @@ local
        ever asserting it in the proof; the final hypothesis check still
        confines every source to the goal. *)
     let
-      fun prove_residue macro_fired owner residual =
-        let
-          fun shared () =
-            prove_closed "rewrite(step:assertion-substitution)" residual
-        in
-          if macro_fired then SmtResource.or_else shared (fn () =>
-            profile "rewrite(asserted-macro:owner)" owner residual)
-          else shared ()
-        end
+      (* The owner quickly declines word-to-natural remainder residues. *)
+      fun prove_residue _ owner = owner
       fun substitute indices assertions =
         asserted_equality_substitution_prove prove_residue
           (datatype_admit state) indices (HOLset.listItems assertions) t
