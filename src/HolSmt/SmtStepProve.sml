@@ -115,6 +115,7 @@ struct
       val arithmetic = ref false
       val finiteness = ref false
       val finite_image = ref false
+      val set_echo = ref false
       val conditional = ref false
       val fp_term = SmtFpProve.new_is_fp_theory_term ()
       val bag_encoding = SmtBagProve.new_encoding_classifier ()
@@ -136,6 +137,7 @@ struct
           else test sequences SmtSeqProve.is_sequence_head subterm;
           note_bags subterm;
           test arrays SmtArrayProve.is_array_family_node subterm;
+          test set_echo SmtArrayProve.is_set_echo_node subterm;
           test conditional numeric_conditional subterm;
           if carries Words ty then words := true
           else if carries Arithmetic ty then arithmetic := true
@@ -189,7 +191,8 @@ struct
          [(FloatingPoint, floating_point), (Strings, strings),
           (Sequences, sequences), (Bags, bags), (ArraysSets, arrays),
           (Datatypes, datatypes), (Words, words), (Arithmetic, arithmetic)],
-       !string_atoms, !finiteness, !conditional, !lowered_bags, !finite_image)
+       !string_atoms, !finiteness, !conditional, !lowered_bags, !finite_image,
+       !set_echo)
     end
 
   fun mentions_arithmetic t =
@@ -330,7 +333,7 @@ struct
       (SmtSkeletonDispatch.new_context leaf) t)
 
   (* The methods of one theory for [t], as rungs of a budget ladder.  The
-     string searches are not among them (see [prove_closed]).  String
+     string searches are not among them (see [prove_under]).  String
      evaluation is left out if not [evaluate]. *)
   fun theory_rungs cases evaluate t theory =
     let
@@ -371,7 +374,8 @@ struct
           else [rung "arithmetic" SmtArithProve.prove]
     end
 
-  and ladder cases close early leaf evaluate lowered_bags theories t =
+  and ladder cases (close, close_propositional)
+      early leaf evaluate lowered_bags theories t =
     let
       val (first, others) =
         if lowered_bags then
@@ -385,9 +389,8 @@ struct
       (* Lowered bag guards can trigger integer case splits in the skeleton.
          Read their checked multiplicities first. *)
       SmtResource.budget_ladder
-        (lift (profile "propositional"
-           (SmtResource.budget_rung (fn () =>
-             SmtSkeletonProve.propositional_prove t))))
+        (profile "propositional" (SmtResource.budget_rung (fn () =>
+           close_propositional (SmtSkeletonProve.propositional_prove t))))
         (early @ List.map lift (rungs first @ skeleton_rung :: rungs others))
     end
 
@@ -405,9 +408,9 @@ struct
     let
       val (closed, reopen) =
         SmtCongruence.close_equalities closed_type t
-      val (theories, _, _, _, lowered_bags, _) = theories_of closed
+      val (theories, _, _, _, lowered_bags, _, _) = theories_of closed
     in
-      reopen (ladder false Lib.I [] leaf true lowered_bags
+      reopen (ladder false (Lib.I, Lib.I) [] leaf true lowered_bags
         (List.filter wanted theories) closed)
     end
 
@@ -749,7 +752,7 @@ struct
     in
       if not changed then final ()
       else
-        back (ladder false Lib.I [] SmtArithProve.prove (evaluate ())
+        back (ladder false (Lib.I, Lib.I) [] SmtArithProve.prove (evaluate ())
           lowered_bags theories normalised)
         handle Feedback.HOL_ERR _ => final ()
     end
@@ -776,6 +779,44 @@ struct
              (SmtReplayCanon.is_finite_bag, array_sets)]
         end) ()
 
+  (* Applying an implication proof can introduce unused premises.
+     First try Boolean simplification on the supplied theorems so the
+     checked result keeps the hypotheses of the rules it used. *)
+  fun close_propositional premises conclusion close theorem =
+    let
+      fun connective t =
+        boolSyntax.is_imp_only t orelse boolSyntax.is_neg t orelse
+        boolSyntax.is_conj t orelse boolSyntax.is_disj t orelse
+        boolSyntax.is_cond t orelse boolSyntax.is_iff t
+      val relevant = connective o Thm.concl
+      val ss = boolSimps.bool_ss
+      fun simplify _ [] = simpLib.SIMP_PROVE ss premises conclusion
+        | simplify preceding (premise :: rest) =
+            let
+              fun next () = simplify (premise :: preceding) rest
+            in
+              if not (relevant premise) then next ()
+              else
+                let val proof = simpLib.SIMP_RULE ss
+                  (List.revAppend (preceding, rest)) premise
+                in
+                  if Term.aconv (Thm.concl proof) boolSyntax.F
+                  then Drule.CONTR conclusion proof else next ()
+                end
+            end
+      (* Leave one tick for simplification after allowing for the clock's
+         two ticks of rounding in the user and system counters. *)
+      fun attempt () = SmtResource.try_cpu_slice
+        (Time.fromReal (3.0 * SmtThreadClock.tick))
+        (profile "propositional:assumptions" (simplify [])) premises
+    in
+      if List.exists relevant premises then
+        (case Option.join (SmtResource.optional_step_metadata attempt ()) of
+           SOME proof => proof
+         | NONE => close theorem)
+      else close theorem
+    end
+
   (* General arithmetic reads a string atom as an arbitrary truth value.  A
      step with such atoms is a lemma about strings, so arithmetic is tried on
      it only after the string methods, the search among them. *)
@@ -784,7 +825,7 @@ struct
       val target = boolSyntax.list_mk_imp (List.map Thm.concl premises,
         conclusion)
       val (theories, string_atoms, finiteness, conditional, lowered_bags,
-           finite_image) = theories_of target
+           finite_image, set_echo) = theories_of target
       val string_steps = Susp.delay SmtStringProve.step_searches
       fun lemmas t = #lemmas (Susp.force string_steps) t
       fun search t = #search (Susp.force string_steps) t
@@ -844,13 +885,19 @@ struct
         (if bag_premises then [profile "bags:count-assumption" count_assumption]
          else []) @
         finite_rungs @
+        (if set_echo andalso not (null premises) then
+           [profile "arrays/sets:assumption" (SmtResource.limited_rung
+              SmtResource.max_split_query_time
+              (SmtArrayProve.set_assumption premises) conclusion)]
+         else []) @
         when (List.exists (Lib.equal Strings) theories andalso
               Option.getOpt (SmtResource.optional_step_metadata
                 SmtStringProve.states_occurrence target, false))
           "strings:lemmas" (fn () => close (lemmas (target, Lib.I)))
     in
-      (ladder conditional close early arithmetic_leaf true lowered_bags
-         first target
+      (ladder conditional
+         (close, close_propositional premises conclusion close)
+         early arithmetic_leaf true lowered_bags first target
        handle Feedback.HOL_ERR _ => close (after_normalisation (search, retry)
          first deferred lowered_bags target))
       handle Feedback.HOL_ERR failure =>

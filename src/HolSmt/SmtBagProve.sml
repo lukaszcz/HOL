@@ -526,16 +526,17 @@ struct
     (simpLib.++ (intLib.int_ss,
       simpLib.rewrites (Susp.force count_echo_rewrites))))
 
-  fun new_count_binder () =
+  fun new_count_admission () =
     let
       val bindings = SmtReplayCanon.new_pointer_table ()
       val check = SmtReplayArithmetic.new_type_check (fn () => ())
-    in
-      fn t => SmtPointerTable.memo bindings t (fn () =>
-        if Option.isSome (SmtReplayImport.bounded_raw_size_with_type_check
-             check (SmtResource.scaled SmtResource.max_bv_replay_term_nodes) t)
-        then SOME (SmtReplayImport.dest_abs_preserving_names t) else NONE)
-    end
+      fun fits t = Option.isSome
+        (SmtReplayImport.bounded_raw_size_with_type_check check
+           (SmtResource.scaled SmtResource.max_bv_replay_term_nodes) t)
+      fun open_binder t = SmtPointerTable.memo bindings t (fn () =>
+        if fits t then SOME (SmtReplayImport.dest_abs_preserving_names t)
+        else NONE)
+    in (fits, open_binder) end
 
   fun count_aliases order premises =
     let
@@ -878,16 +879,32 @@ struct
   datatype count_observation = Membership of Term.term
                             | Comparison of Term.term | OtherObservation
 
-  fun count_observation open_binder tm =
+  fun count_observation fits open_binder tm =
     let
       val (binders, body) = count_quantifiers open_binder tm
       val atom = if boolSyntax.is_neg body then boolSyntax.dest_neg body
                  else body
+      (* These checked reductions are used only to compare observations.
+         The final transport still uses the original source theorem. *)
+      fun project_let tm =
+        if boolSyntax.is_let tm andalso fits tm then
+          PairedLambda.GEN_LET_CONV tm
+        else raise Conv.UNCHANGED
+      val atom =
+        if boolSyntax.is_let atom then boolSyntax.rhs (Thm.concl
+          (Conv.QCONV (Conv.REPEATC project_let) atom))
+        else atom
       val (head, args) = boolSyntax.strip_comb atom
       fun close term = boolSyntax.list_mk_abs (List.map #2 binders, term)
       fun comparison term =
-        let val selected = Option.getOpt (Lib.total intSyntax.dest_injected term,
-                                           term)
+        let
+          val term =
+            if Term.is_comb term andalso Term.is_abs (Term.rator term)
+               andalso Option.isSome (open_binder (Term.rator term))
+            then boolSyntax.rhs (Thm.concl (Thm.BETA_CONV term))
+            else term
+          val selected = Option.getOpt (Lib.total intSyntax.dest_injected term,
+                                        term)
         in
           if Term.is_comb selected andalso Term.type_of selected = numSyntax.num
           then Comparison (close selected) else OtherObservation
@@ -913,7 +930,7 @@ struct
     let
       val ERR = ERR "count_assumption_prove"
       val order = SmtSkeletonProve.new_semantic_order ()
-      val open_binder = new_count_binder ()
+      val (fits, open_binder) = new_count_admission ()
       val aliases = count_aliases order premises
       val roots = target :: List.map Thm.concl premises
       val (relevant, convert, fallback) =
@@ -923,7 +940,7 @@ struct
       val native_goal = Susp.delay (fn () => fallback target)
       val matched_goal = Susp.delay (fn () => count_echo_conv target)
       val target_shape = Susp.delay (fn () =>
-        count_observation open_binder target)
+        count_observation fits open_binder target)
       val target_scopes = Susp.delay (fn () => count_scopes open_binder target)
       val scope_evidence = SmtReplayCanon.new_pointer_table ()
       fun native body = SmtPointerTable.memo scope_evidence body
@@ -986,7 +1003,8 @@ struct
       fun search () =
         let
           val candidates = List.map (fn source =>
-            (source, count_observation open_binder (Thm.concl source))) premises
+            (source, count_observation fits open_binder (Thm.concl source)))
+            premises
           val (direct, others) = List.partition
             (fn (_, (_, Membership _)) => true | _ => false) candidates
           val sources = direct @ List.filter

@@ -218,6 +218,24 @@ struct
          Conv.DEPTH_CONV Thm.BETA_CONV))
     end)
 
+  val set_echo_heads =
+    [pred_setSyntax.in_tm, pred_setSyntax.insert_tm, pred_setSyntax.delete_tm,
+     pred_setSyntax.empty_tm, pred_setSyntax.univ_tm, pred_setSyntax.subset_tm,
+     pred_setSyntax.diff_tm]
+
+  fun is_set_echo_node tm =
+    if Term.is_const tm then List.exists (Term.same_const tm) set_echo_heads
+    else (combinSyntax.is_update_comb tm orelse combinSyntax.is_K_1 tm) andalso
+         pred_setSyntax.is_set_type (Term.type_of tm)
+
+  (* Match a HOL set and its Boolean array spelling under any common
+     surrounding context, including binders and uninterpreted applications. *)
+  fun set_assumption premises target =
+    SmtReplayCanon.prove_normalized_assumption
+      (SmtReplayCanon.compose
+        [Susp.force set_update_conv, Rewrite.REWRITE_CONV []])
+      premises target
+
   val existential_singleton_choice =
     let
       val definition = Drule.SPEC_ALL pred_setTheory.SING_DEF
