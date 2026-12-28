@@ -6147,6 +6147,74 @@ Proof
   rw [arithmeticTheory.MAX_DEF] >> decide_tac
 QED
 
+Theorem smt_int_count_order:
+  !x y:int. (x - y <= 0 <=> x <= y) /\
+            (x - y < 0 <=> x < y) /\
+            (x < y \/ x <= y <=> x <= y) /\
+            (x <= y \/ x < y <=> x <= y)
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_nat_count_order:
+  !x y:num. (x < y \/ x <= y <=> x <= y) /\
+            (x <= y \/ x < y <=> x <= y)
+Proof
+  decide_tac
+QED
+
+Theorem smt_int_abs_le:
+  !x:int. (if 0 <= x then x else -x) = ABS x
+Proof
+  rw [integerTheory.INT_ABS] >> intLib.ARITH_TAC
+QED
+
+Theorem smt_nat_extrema_le:
+  !x y:num. ((if x <= y then x else y) = MIN x y) /\
+            ((if x <= y then y else x) = MAX x y)
+Proof
+  rw [arithmeticTheory.MIN_DEF, arithmeticTheory.MAX_DEF] >> decide_tac
+QED
+
+Theorem smt_int_extrema_le:
+  !x y:int. ((if x <= y then x else y) = int_min x y) /\
+            ((if x <= y then y else x) = int_max x y)
+Proof
+  rw [integerTheory.INT_MIN, integerTheory.INT_MAX] >> intLib.ARITH_TAC
+QED
+
+Theorem smt_int_min_comm:
+  !x y:int. int_min x y = int_min y x
+Proof
+  rw [integerTheory.INT_MIN] >> intLib.ARITH_TAC
+QED
+
+Theorem smt_int_max_comm:
+  !x y:int. int_max x y = int_max y x
+Proof
+  rw [integerTheory.INT_MAX] >> intLib.ARITH_TAC
+QED
+
+Theorem smt_int_min_repeat:
+  !x y:int. (int_min x x = x) /\
+            (int_min (int_min x y) x = int_min x y) /\
+            (int_min (int_min x y) y = int_min x y) /\
+            (int_min x (int_min x y) = int_min x y) /\
+            (int_min y (int_min x y) = int_min x y)
+Proof
+  rw [integerTheory.INT_MIN] >> intLib.ARITH_TAC
+QED
+
+Theorem smt_int_max_repeat:
+  !x y:int. (int_max x x = x) /\
+            (int_max (int_max x y) x = int_max x y) /\
+            (int_max (int_max x y) y = int_max x y) /\
+            (int_max x (int_max x y) = int_max x y) /\
+            (int_max y (int_max x y) = int_max x y)
+Proof
+  rw [integerTheory.INT_MAX] >> intLib.ARITH_TAC
+QED
+
 Theorem smt_bag_inter_count_left:
   !b c x. (BAG_INTER b c (x:'a) = b x) <=> b x <= c x
 Proof

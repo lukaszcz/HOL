@@ -9760,12 +9760,14 @@ local
       fun prove_scoped_bag budget =
         let
           (* Source hypotheses are the premises of the final closure. *)
-          val context = case bag_sources of
-            SOME sources => HOLset.listItems sources
-          | NONE => context_terms ()
+          val rung = case bag_sources of
+            SOME (sources, use_combination) =>
+              SmtBagProve.bag_contextual_rung_using use_combination
+                SmtStepProve.prove_multiplicities (HOLset.listItems sources)
+          | NONE => SmtBagProve.bag_contextual_rung
+                      SmtStepProve.prove_multiplicities (context_terms ())
         in
-          Option.map discharge_prems
-            (SmtBagProve.bag_contextual_rung context target budget)
+          Option.map discharge_prems (rung target budget)
         end
       val fp_lowering = Portable.HOLSusp.delay SmtFpGraph.new_lowering
       fun replay_fp () =
@@ -18024,6 +18026,11 @@ in
             (#2 (boolSyntax.strip_comb atom))
         end
       val limited = ref Term.empty_tmset
+      val contextual = ref (Redblackmap.mkDict Term.compare)
+      fun defer_combination hypothesis combine =
+        (contextual := Redblackmap.insert (!contextual, hypothesis, combine);
+         raise ERR "discharge_later_checked_steps"
+           "contextual arithmetic can follow source hypothesis matching")
       fun prove_exact_hyp proof result =
         let
           val conclusion = Thm.concl proof
@@ -18052,7 +18059,8 @@ in
           val proof = SmtResource.scoped_rung (fn error => raise error)
             (fn () =>
               replay_trust_admitted_mode_using word_circuit
-                SmtStepProve.prove (SOME allowed) false
+                SmtStepProve.prove
+                  (SOME (allowed, defer_combination hypothesis)) false
                 (SmtDatatypeProve.default_admission ())
                 false false state [] [hypothesis])
             SmtResource.Budgeted
@@ -18143,7 +18151,7 @@ in
                   result)
       (* Give the ordinary context bridges their original chance to prove
          this obligation before enlarging the retained word import. *)
-      fun retry hypothesis result =
+      fun retry_word hypothesis result =
         if HOLset.member (!limited,hypothesis) then
           (SmtResource.try_within_cpu_time
             SmtResource.max_hypothesis_entailment_time (fn () =>
@@ -18156,10 +18164,22 @@ in
               in prove_exact_hyp proof result end) ()
            handle Feedback.HOL_ERR _ => NONE)
         else NONE
+      fun retry hypothesis result =
+        case Redblackmap.peek (!contextual, hypothesis) of
+          NONE => retry_word hypothesis result
+        | SOME combine =>
+            (case SmtResource.try_within_cpu_time
+                    SmtResource.max_hypothesis_entailment_time
+                    (fn () => prove_exact_hyp (combine ()) result) () of
+               SOME proof => SOME proof
+             | NONE => retry_word hypothesis result)
+            handle Feedback.HOL_ERR _ => retry_word hypothesis result
       val discharged = HOLset.foldl discharge theorem extra
     in
       (discharged,
-       if HOLset.isEmpty (!limited) then no_fp_word_import_retry else retry)
+       if HOLset.isEmpty (!limited) andalso
+          Redblackmap.numItems (!contextual) = 0 then no_fp_word_import_retry
+       else retry)
     end
 
   (* The legacy receiver needs the same dynamic isolation as graph workers.

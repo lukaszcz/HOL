@@ -57,15 +57,39 @@ struct
        "BAG_CHOICE", "BAG_IMAGE", "BAG_EVERY", "ITBAG", "SET_OF_BAG",
        "BAG_OF_SET"] tm
 
-  (* The proof parser turns Z3's [(_ map +) a b] into
-     [\x. a x + b x].  Do not classify arbitrary Int-valued lambdas as bags:
-     array and arithmetic lemmas use those too. *)
+  fun extremum_operands t =
+    let
+      val (guard, yes, no) = boolSyntax.dest_cond t
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun comparison guard =
+        if intSyntax.is_less guard then intSyntax.dest_less guard
+        else if intSyntax.is_leq guard then intSyntax.dest_leq guard
+        else if numSyntax.is_less guard then numSyntax.dest_less guard
+        else numSyntax.dest_leq guard
+      val (l, r) = comparison
+        (if boolSyntax.is_neg guard then boolSyntax.dest_neg guard else guard)
+      fun same a b = order (a, b) = EQUAL
+    in
+      if (same l yes andalso same r no) orelse
+         (same r yes andalso same l no)
+      then (l, r) else raise ERR "extremum_operands" "unrelated branches"
+    end
+
+  fun read_operands (l, r) =
+    let
+      val (a, x) = Term.dest_comb l
+      val (b, y) = Term.dest_comb r
+      val order = SmtSkeletonProve.new_semantic_order ()
+    in
+      if order (x, y) = EQUAL then (a, b, x)
+      else raise ERR "read_operands" "distinct observation indices"
+    end
+
+  (* Z3's count encodings combine two reads at the bound index. *)
   fun is_int_count_lambda tm =
     SmtResource.or_else (fn () =>
     Term.is_abs tm andalso
     let
-      (* Recognition is not authority to open an unbounded native binder.
-         Use the existing public resource metric and primitive-Type gate. *)
       val check_type = SmtReplayArithmetic.new_type_check (fn () => ())
       val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       val _ = case SmtReplayImport.bounded_raw_size_with_type_check
@@ -73,20 +97,17 @@ struct
           SOME _ => ()
         | NONE => binder_too_large maximum
       val (x, body) = SmtReplayImport.dest_abs_preserving_names tm
-      val (head, args) = boolSyntax.strip_comb body
-      fun selected_at_x array =
-        let val (_, index) = Term.dest_comb array
-            val _ = check_type (Term.type_of index)
-        in Term.aconv index x end
-    in
-      Library.same_const intSyntax.plus_tm head andalso
-      (case args of
-         [left, right] => selected_at_x left andalso selected_at_x right
-       | _ => false)
-    end) (fn () => false)
+      val (l, r) =
+        if intSyntax.is_plus body then intSyntax.dest_plus body
+        else extremum_operands body
+      val (_, _, index) = read_operands (l, r)
+      val _ = check_type (Term.type_of index)
+    in Term.aconv index x end) (fn () => false)
 
   fun is_bag_encoding_node tm =
-    is_bag_constant tm orelse is_int_count_lambda tm
+    is_bag_constant tm orelse is_int_count_lambda tm orelse
+    (boolSyntax.is_cond tm andalso
+     Lib.can (read_operands o extremum_operands) tm)
 
   fun has_bag_encoding t = mentions is_bag_encoding_node t
 
@@ -255,7 +276,20 @@ struct
       integerTheory.INT_EQ_LADD, integerTheory.INT_EQ_RADD,
       arithmeticTheory.MIN_IDEM, arithmeticTheory.MAX_IDEM,
       HolSmtTheory.smt_min_repeat, HolSmtTheory.smt_max_repeat,
-      boolTheory.COND_CLAUSES,
+      HolSmtTheory.smt_int_min_repeat, HolSmtTheory.smt_int_max_repeat,
+      integerTheory.INT_MIN_NUM, integerTheory.INT_MAX_NUM,
+      HolSmtTheory.smt_int_extrema_le, HolSmtTheory.smt_nat_extrema_le,
+      Conv.GSYM arithmeticTheory.MIN_DEF, Conv.GSYM arithmeticTheory.MAX_DEF,
+      Conv.GSYM integerTheory.INT_MIN, Conv.GSYM integerTheory.INT_MAX,
+      arithmeticTheory.MIN_LE, arithmeticTheory.MAX_LE,
+      arithmeticTheory.LESS_EQ_REFL, prim_recTheory.NOT_LESS_0,
+      arithmeticTheory.NOT_LESS, arithmeticTheory.NOT_LESS_EQUAL,
+      HolSmtTheory.smt_int_count_order, HolSmtTheory.smt_nat_count_order,
+      integerTheory.INT_GE, integerTheory.INT_NOT_LE, integerTheory.INT_NOT_LT,
+      Conv.GSYM integerTheory.INT_NEG_MINUS1, Conv.GSYM integerTheory.int_sub,
+      integerTheory.INT_SUB_LE, integerTheory.INT_SUB_LT,
+      integerTheory.INT_POS, HolSmtTheory.smt_int_abs_le,
+      boolTheory.COND_CLAUSES, boolTheory.AND_CLAUSES, boolTheory.OR_CLAUSES,
       HolSmtTheory.smt_bag_member_count, bagTheory.BAG_INN,
       arithmeticTheory.GREATER_EQ, HolSmtTheory.smt_bag_sub_inter,
       HolSmtTheory.smt_bag_inter_count_left, boolTheory.LET_THM,
@@ -268,13 +302,40 @@ struct
       integerTheory.INT_ADD_LID, integerTheory.INT_ADD_RID,
       int_arithTheory.INT_NUM_SUB, Conv.GSYM int_arithTheory.INT_NUM_COND])
 
-  val count_rules =
-    {rewrite = SOME (fn t => pointwise t
-       handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED),
-     parts = count_parts,
-     constructor = Option.isSome o count_operator}
+  val commutative_counts = List.map (fn (operator, theorem) =>
+    (operator, Library.specialised_law theorem))
+    [(numSyntax.min_tm, arithmeticTheory.MIN_COMM),
+     (numSyntax.max_tm, arithmeticTheory.MAX_COMM),
+     (intSyntax.min_tm, HolSmtTheory.smt_int_min_comm),
+     (intSyntax.max_tm, HolSmtTheory.smt_int_max_comm)]
 
-  val reduce = SmtArrayProve.reduce_pointwise count_rules (fn _ => [])
+  fun count_rules () =
+    let
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun orient t =
+        if Term.is_comb (Term.rator t) then
+          let
+            val (partial, r) = Term.dest_comb t
+            val (operator, l) = Term.dest_comb partial
+          in
+            case List.find (fn (head, _) => Term.same_const head operator)
+                   commutative_counts of
+              SOME (_, law) =>
+                if order (l,r) = GREATER then Library.law_specl law [l,r]
+                else raise Conv.UNCHANGED
+            | NONE => raise Conv.UNCHANGED
+          end
+        else raise Conv.UNCHANGED
+      fun rewrite t = pointwise t
+        handle Conv.UNCHANGED => orient t | Feedback.HOL_ERR _ => orient t
+    in
+      {rewrite = SOME rewrite,
+       parts = count_parts,
+       constructor = Option.isSome o count_operator}
+    end
+
+  fun reduce target =
+    SmtArrayProve.reduce_pointwise (count_rules ()) (fn _ => []) target
 
   val finite_bag = bag_const "FINITE_BAG"
   val finite_rules = SmtSharedSimp.rules (simpLib.++
@@ -390,7 +451,8 @@ struct
          {whole = whole, node = node} end
 
   val expand_extremum = Rewrite.GEN_REWRITE_CONV Lib.I Rewrite.empty_rewrites
-    [arithmeticTheory.MIN_DEF, arithmeticTheory.MAX_DEF]
+    [arithmeticTheory.MIN_DEF, arithmeticTheory.MAX_DEF,
+     integerTheory.INT_MIN, integerTheory.INT_MAX]
 
   fun prove_scalar arith t =
     SmtResource.or_else (fn () => SmtSkeletonProve.propositional_prove t)
@@ -409,25 +471,30 @@ struct
                 (arith (boolSyntax.rhs (Thm.concl eq)))
         end)
 
-  fun prove_projection arith target =
+  fun prove_obligation arith defs goal =
     let
-      val (defs, goal, back) =
-        SmtArrayProve.pointwise_obligations count_rules (fn _ => []) target
-        handle Conv.UNCHANGED =>
-          raise ERR "reduce" "no pointwise observations"
       val scalar = prove_scalar arith
       fun close theorem =
-        back (List.foldr (fn (d, th) => Thm.DISCH d th) theorem defs)
+        List.foldr (fn (d, th) => Thm.DISCH d th) theorem defs
       fun dependent () =
         case normalize_definitions defs goal of
-          NONE => back (scalar (boolSyntax.list_mk_imp (defs, goal)))
+          NONE => scalar (boolSyntax.list_mk_imp (defs, goal))
         | SOME eq =>
             close (SmtReplayTermBridge.match_eq_mp (Thm.SYM eq)
               (scalar (boolSyntax.rhs (Thm.concl eq))))
     in
-      if List.null defs then back (scalar goal)
+      if List.null defs then scalar goal
       else SmtResource.or_else (fn () => close (scalar goal)) dependent
     end
+
+  fun prove_projection arith target =
+    let
+      val (defs, goal, back) =
+        SmtArrayProve.pointwise_obligations (count_rules ())
+          (fn _ => []) target
+        handle Conv.UNCHANGED =>
+          raise ERR "reduce" "no pointwise observations"
+    in back (prove_obligation arith defs goal) end
 
   fun prove_counts arith target =
     if not (SmtResource.exists_dag (Term.same_const finite_bag) target) then
@@ -478,7 +545,7 @@ struct
   fun contextual_counts context t =
     let
       val (normalize, _) =
-        SmtArrayProve.read_normalizer (#rewrite count_rules)
+        SmtArrayProve.read_normalizer (#rewrite (count_rules ()))
       fun project p =
         case normalize p of SOME eq => eq | NONE => Thm.REFL p
       val facts = List.map (fn p =>
@@ -508,15 +575,24 @@ struct
           (fn () => simplify asms))
     in SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) theorem end
 
-  fun bag_contextual_rung context t =
+  fun bag_contextual_rung_using use_combination arith context t =
     SmtResource.budget_rung (fn () =>
       SmtResource.or_else (fn () => contextual_counts context t) (fn () =>
         let
-          fun prove goal = Tactical.TAC_PROOF (goal,
+          fun simplify goal = Tactical.TAC_PROOF (goal,
             bossLib.ASM_SIMP_TAC boolSimps.bool_ss [])
+          fun unchanged () =
+            let
+              val goal = boolSyntax.list_mk_imp (context, t)
+              val theorem = SmtResource.or_else
+                (fn () => prove_finite goal) (fn () => prove_other arith goal)
+            in Drule.LIST_MP (List.map Thm.ASSUME context) theorem end
         in
-          SmtArrayProve.contextual_pointwise count_rules prove context t
-          handle Conv.UNCHANGED =>
-            raise ERR "prove" "no contextual count observations"
+          SmtArrayProve.contextual_pointwise (count_rules ())
+            (simplify, prove_obligation arith, use_combination) context t
+          handle Conv.UNCHANGED => use_combination unchanged
         end))
+
+  val bag_contextual_rung =
+    bag_contextual_rung_using (fn combine => combine ())
 end

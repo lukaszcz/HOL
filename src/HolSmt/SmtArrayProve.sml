@@ -1189,33 +1189,43 @@ struct
   (* Supply read observations as local facts for the scalar proof. Close
      just these and the auxiliary definitions before instantiating the
      scalar names. The remaining hypotheses are projected source facts. *)
-  fun contextual_pointwise rules prove context target =
+  fun contextual_pointwise rules (simplify, combine, use_combination)
+                            context target =
     let
       val input = boolSyntax.list_mk_imp (context, target)
       val {defs, observations, goal, back, normalize, ...} =
         reduce_body rules [] input
-      val _ = if List.null observations then raise Conv.UNCHANGED else ()
       fun peel [] term = ([], term)
         | peel (_ :: pending) term =
             let val (premise, rest) = boolSyntax.dest_imp_only term
                 val (premises, conclusion) = peel pending rest
             in (premise :: premises, conclusion) end
-      val (observed, body) = peel observations goal
-      val (premises, conclusion) = peel context body
-      val auxiliary = defs @ observed
-      val proof = prove (auxiliary @ premises, conclusion)
-      val projected = back (List.foldr (fn (p, th) => Thm.DISCH p th)
-        proof auxiliary)
       fun source p =
         let val assumption = Thm.ASSUME p in
           case normalize p of NONE => assumption
           | SOME eq => SmtReplayTermBridge.match_eq_mp eq assumption
         end
-      val theorem = restore_context_facts (List.map source context) projected
-    in
-      case normalize target of NONE => theorem
-      | SOME eq => SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) theorem
-    end
+      val sources = Susp.delay (fn () => List.map source context)
+      fun simple () =
+        if List.null observations then
+          raise ERR "contextual_pointwise" "no additional observations"
+        else
+          let
+            val (observed, body) = peel observations goal
+            val (premises, conclusion) = peel context body
+            val auxiliary = defs @ observed
+            val proof = simplify (auxiliary @ premises, conclusion)
+            val projected = back (List.foldr (fn (p, th) => Thm.DISCH p th)
+              proof auxiliary)
+          in restore_context_facts (Susp.force sources) projected end
+      fun combined () =
+        List.foldl (fn (fact, th) => SmtReplayTermBridge.match_mp th fact)
+          (back (combine defs goal)) (Susp.force sources)
+      fun original theorem =
+        case normalize target of NONE => theorem
+        | SOME eq => SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) theorem
+    in SmtResource.or_else (original o simple)
+         (fn () => use_combination (original o combined)) end
 
   val reduce_with = reduce_pointwise no_extra_rules
   val reduce = reduce_with (fn _ => [])
