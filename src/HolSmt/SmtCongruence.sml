@@ -681,7 +681,7 @@ struct
           SmtReplayTermBridge.match_mp th (Thm.REFL (restore term)))
           (Thm.INST sigma theorem) facts
     in
-      (boolSyntax.list_mk_imp (List.map #1 facts, goal), back)
+      (List.map #1 facts, goal, back)
     end
 
   fun oriented (a, b) =

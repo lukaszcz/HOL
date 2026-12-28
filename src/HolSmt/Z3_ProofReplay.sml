@@ -8412,8 +8412,7 @@ local
              val thm = rewrite_profile "bags" "rewrite(5)(bag)"
                (fn t =>
                   if SmtBagProve.has_bag_encoding t then
-                    SmtBagProve.encoded_bag_prove_with_admission
-                      (datatype_admit state) SmtArithProve.prove t
+                    SmtBagProve.prove SmtStepProve.prove_multiplicities t
                   else raise ERR "z3_rewrite" "no bag encoding") t
            in
              (state_cache_thm state thm, thm)
@@ -9899,7 +9898,7 @@ local
     let
       (* E1(b): the general Bag prover fails loudly outside its family. *)
       val thm = profile "th_lemma[bag](2)(bag_prove)"
-        (SmtBagProve.bag_steered (datatype_admit state) SmtArithProve.prove) t
+        (SmtBagProve.prove SmtStepProve.prove_multiplicities) t
     in
       (state_cache_thm state thm, thm)
     end)

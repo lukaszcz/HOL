@@ -1402,7 +1402,6 @@ local
 
   val current_bag_backend = ThreadCell.new (fn () => Z3ArrayBag)
   val current_bag_terms = ThreadCell.new (fn () => empty_marked_terms)
-  val current_bag_helpers = ThreadCell.new (fn () => ([] : string list))
 
   fun bag_const name = Term.prim_mk_const {Thy = "bag", Name = name}
 
@@ -4600,6 +4599,9 @@ local
           typed (apply_sort (sort_of function) arguments)
             (output_concat [output_text "(", document function, output_text " ",
               output_join " " (List.map document arguments), output_text ")"])
+    fun array_map operator arrays =
+      output_concat [output_text ("((_ map " ^ operator ^ ") "),
+        output_join " " (List.map document arrays), output_text ")"]
     fun array_parts name value =
       case sort_of value of
         Sort ("Array",[domain,range]) => (domain,range)
@@ -5592,14 +5594,6 @@ local
     fun fallback_bag_definition acc bag args body =
       fallback_array_definition "bag" "Int" (bag_element_type bag)
         acc bag (SOME (fn binder => body binder args))
-    fun z3_bag_helper name body () =
-      let val helpers = current_bag_helpers () in
-        if List.exists (fn saved => saved = name) (!helpers) then ([], name)
-        else
-          (helpers := name :: !helpers;
-           ([output_text ("(define-fun " ^ name ^
-              " ((x Int) (y Int)) Int " ^ body ^ ")\n")], name))
-      end
     val native_bag_count_application = fn head => fn args =>
       expected (fn () => native_bag_count_application head args)
     fun bag_count_expression bag element =
@@ -5700,21 +5694,41 @@ local
             val (acc, (defs, name)) =
               fallback_bag_definition acc tm names body
           in (acc, (decls @ defs, name)) end
-        fun binary native z3 fallback_body =
-          case names of [left, right] =>
-            (case !(current_bag_backend ()) of
-               CVC5NativeBag => (acc, (decls, sexpr native [left, right]))
-             | Z3ArrayBag =>
-                 let val (map_decls,map_name) = z3 () in
-                   (acc, (decls @ map_decls,
-                     typed (if z3_numbers then bag_operand_sort left
-                            else sort_of left)
-                       (output_concat
-                       [output_text ("((_ map " ^ map_name ^ ") "), document left,
-                        output_text " ", document right, output_text ")"])))
-                 end
-             | CVC5ArrayBag => fallback fallback_body)
+        fun count_at x bag = sexpr "select" [bag, x]
+        fun binary native z3 operation =
+          case names of
+            [left, right] =>
+              (case !(current_bag_backend ()) of
+                 CVC5NativeBag => (acc, (decls, sexpr native [left, right]))
+               | Z3ArrayBag =>
+                   let val sort = if z3_numbers then bag_operand_sort left
+                                  else sort_of left
+                   in (acc, (decls, typed sort (z3 operation left right))) end
+               | CVC5ArrayBag => fallback (fn x => fn _ =>
+                   operation (count_at x left) (count_at x right)))
           | _ => raise ERR "native_bag_builtin" "wrong binary bag arity"
+        fun map_sum _ left right = array_map "(+ (Int Int) Int)" [left, right]
+        fun pointwise operation left right =
+          let
+            val (domain, _) = array_parts "bag operation" left
+            val binder = bv_prefix ^ Int.toString (Redblackmap.numItems bounds)
+            val index = atom (emitted_sort_text domain) binder
+            fun count_binding name source =
+              output_concat [output_text ("(" ^ name ^ " "),
+                             document (count_at index source), output_text ")"]
+            val left_name = "bag_left"
+            val right_name = "bag_right"
+            val body = operation (atom "Int" left_name) (atom "Int" right_name)
+          in
+            output_concat
+              [output_text ("(lambda ((" ^ binder ^ " " ^
+                           emitted_sort_text domain ^ ")) (let ("),
+               count_binding left_name left, output_text " ",
+               count_binding right_name right, output_text ") ",
+               document body, output_text "))"]
+          end
+        fun counted_if left right yes no =
+          sexpr "ite" [sexpr "<" [left, right], yes, no]
       in
         if same_const rator bag_in_tm then
           (case names of [element, bag] =>
@@ -5734,37 +5748,15 @@ local
                    sexpr "+" [sexpr "select" [bag, element], atom "Int" "1"]]))
            | _ => raise ERR "native_bag_builtin" "wrong insert arity")
         else if same_const rator bagSyntax.BAG_UNION_tm then
-          binary "bag.union_disjoint"
-            (fn () => ([], "(+ (Int Int) Int)"))
-            (fn x => fn [left, right] =>
-              sexpr "+" [sexpr "select" [left, x],
-                sexpr "select" [right, x]]
-              | _ => raise ERR "native_bag_builtin" "wrong fallback arity")
+          binary "bag.union_disjoint" map_sum (fn l => fn r =>
+            sexpr "+" [l, r])
         else if same_const rator bagSyntax.BAG_DIFF_tm then
-          binary "bag.difference_subtract"
-            (z3_bag_helper "holsmt_bag_nat_sub" "(ite (< x y) 0 (- x y))")
-            (fn x => fn [left, right] =>
-              sexpr "ite" [sexpr "<" [sexpr "select" [left, x],
-                sexpr "select" [right, x]], atom "Int" "0",
-                sexpr "-" [sexpr "select" [left, x],
-                  sexpr "select" [right, x]]]
-              | _ => raise ERR "native_bag_builtin" "wrong fallback arity")
+          binary "bag.difference_subtract" pointwise (fn l => fn r =>
+            counted_if l r (atom "Int" "0") (sexpr "-" [l, r]))
         else if same_const rator bag_merge_tm then
-          binary "bag.union_max"
-            (z3_bag_helper "holsmt_bag_max" "(ite (< x y) y x)")
-            (fn x => fn [left, right] =>
-              sexpr "ite" [sexpr "<" [sexpr "select" [left, x],
-                sexpr "select" [right, x]], sexpr "select" [right, x],
-                sexpr "select" [left, x]]
-              | _ => raise ERR "native_bag_builtin" "wrong fallback arity")
+          binary "bag.union_max" pointwise (fn l => fn r => counted_if l r r l)
         else if same_const rator bag_inter_tm then
-          binary "bag.inter_min"
-            (z3_bag_helper "holsmt_bag_min" "(ite (< x y) x y)")
-            (fn x => fn [left, right] =>
-              sexpr "ite" [sexpr "<" [sexpr "select" [left, x],
-                sexpr "select" [right, x]], sexpr "select" [left, x],
-                sexpr "select" [right, x]]
-              | _ => raise ERR "native_bag_builtin" "wrong fallback arity")
+          binary "bag.inter_min" pointwise (fn l => fn r => counted_if l r l r)
         else if same_const rator bagSyntax.SUB_BAG_tm then
           (case names of [left, right] =>
              (case !(current_bag_backend ()) of
@@ -5838,9 +5830,31 @@ local
             in collect (v :: vars) inner end
           else (List.rev vars, body)
         val (v, body) = dest_abs tm
-        val (vars, body) = collect [v] body
+        fun lambda () =
+          let val (vars, body) = collect [v] body
+          in emit_binder {head = "lambda", nest_errors = true} acc vars body
+          end
+        (* Keep an Int array's natural-count image pointwise in Z3's
+           array theory so it can compose with other mapped operators. *)
+        fun abs_operand body =
+          if intSyntax.is_Num body andalso not (is_marked_raw_number body)
+          then intSyntax.dest_Num body else intSyntax.dest_absval body
+        fun pointwise_abs () =
+          case Lib.total (Term.dest_comb o abs_operand) body of
+            SOME (source, index) =>
+              if Term.term_eq v index andalso not (Term.free_in v source) then
+                (let
+                   val (acc, (decls, name)) = translate (acc, (bounds, source))
+                 in SOME (acc, (decls, typed (sort_of name)
+                       (array_map "(abs (Int) Int)" [name]))) end
+                 handle DispatchFailure _ => NONE)
+              else NONE
+          | NONE => NONE
       in
-        emit_binder {head = "lambda", nest_errors = true} acc vars body
+        case if regime = HigherOrder Z3LambdaArray then pointwise_abs ()
+             else NONE of
+          SOME mapped => mapped
+        | NONE => lambda ()
       end
     fun partial_array_collection () =
       let val (rator, rands) = boolSyntax.strip_comb tm in
@@ -7024,7 +7038,6 @@ local
     val _ = current_raw_num_terms () := raw_numbers
     val _ = current_bag_backend () := bag_backend
     val _ = current_bag_terms () := marked_bags
-    val _ = current_bag_helpers () := []
     (* Finiteness is a semantic fact of cvc5's native finite collection
        models, including beneath Boolean connectives. Fold it at emission
        without changing the source terms used as collection keys. *)
@@ -7199,7 +7212,6 @@ local
           save_cell (emitted_term_sorts ()),
           save_cell (generated_array_definitions ()),
           save_cell (emitted_datatypes ()),
-          save_cell (current_bag_helpers ()),
           save_cell (current_eta_expansions ()),
           save_cell (current_translation_failures ())
         ]
@@ -7307,7 +7319,6 @@ local
       save_cell (current_raw_num_terms ()),
       save_cell (current_bag_backend ()),
       save_cell (current_bag_terms ()),
-      save_cell (current_bag_helpers ()),
       save_cell (current_collection_function_arguments ()),
       save_cell (current_contextual_signatures ()),
       save_cell (current_translation_failures ()),
@@ -10552,26 +10563,6 @@ end
       val (goal, scoped) = scope_bag_variables dialect input
     in (goal, Susp.delay (fn () => query_bag_terms dialect scoped goal)) end
 
-  (* An array used only by bag operators can retain its native Int counts.
-     A count appearing as ordinary HOL data needs the explicit numeric
-     transfer shared by its datatype and arithmetic consumers. Inspect the
-     original goal before function equality is expanded into pointwise use. *)
-  fun z3_bags_without_numeric_reads input =
-    if not (has_theory_constant "bag" input) then Term.empty_tmset
-    else
-      let
-        val ((asms, concl), bag_terms) = scoped_bag_terms Z3LambdaArray input
-        val bags = Susp.force bag_terms
-        val reads = ref Term.empty_tmset
-        fun visit tm =
-          if Term.is_comb tm andalso
-             same_type (Term.type_of tm, numSyntax.num) andalso
-             HOLset.member (bags, Term.rator tm)
-          then reads := Term.FVL [Term.rator tm] (!reads)
-          else ()
-        val _ = List.app (SmtResource.app_dag visit) (concl :: asms)
-      in HOLset.difference (bags, !reads) end
-
   local
     val indexed_or_coercion_heads =
       [Term.prim_mk_const {Thy="realax", Name="real_of_num"},
@@ -10897,14 +10888,10 @@ end
   fun SIMP_TAC_WITH {preserve_native_bags, preserve_bound_arith} simp_let g =
   let
     open Tactical simpLib
-    val z3_array_bags = Susp.delay (fn () => z3_bags_without_numeric_reads g)
-    fun preserve_z3_bag var = is_bag_type var andalso
-      HOLset.member (Susp.force z3_array_bags, var)
     fun num_to_int query =
-      if preserve_native_bags then
-        if cvc_native_bag_goal query then NUM_TO_INT_TAC_EXCEPT is_bag_type query
-        else NUM_TO_INT_TAC query
-      else NUM_TO_INT_TAC_EXCEPT preserve_z3_bag query
+      if preserve_native_bags andalso cvc_native_bag_goal query
+      then NUM_TO_INT_TAC_EXCEPT is_bag_type query
+      else NUM_TO_INT_TAC query
     fun residual_ranges g =
       let
         val arithmetic = residual_num_thms preserve_bound_arith
