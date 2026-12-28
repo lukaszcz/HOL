@@ -9,9 +9,13 @@ sig
 
   (* The lazy scan for divisions is shared. After a trial, [bounded]
      identifies a bounded univariate root obligation seen by that attempt. *)
-  val plan : Term.term ->
-    {euclidean : unit -> bool, nested : unit -> bool, bounded : unit -> bool,
+  type plan =
+    {euclidean : unit -> bool, nested : unit -> bool, mixed : unit -> bool,
+     bounded : unit -> bool,
+     project : unit -> Term.term * (Thm.thm -> Thm.thm),
      prove : unit -> Thm.thm}
+
+  val plan : Term.term -> plan
 
   (* Project the antecedents from one hypothesis and close the result. *)
   val implication_premises : Term.term -> Thm.thm list * (Thm.thm -> Thm.thm)
@@ -19,6 +23,9 @@ sig
   (* Delete repeated conjuncts, with a proof transport for the full goal. *)
   val project_implications : Term.term ->
     (Term.term * (Thm.thm -> Thm.thm)) option
+
+  (* Closed facts about a fully applied arithmetic operator. *)
+  val operator_facts : (Term.term * (Term.term -> Thm.thm list)) list
 
   val prove : Term.term -> Thm.thm
 
