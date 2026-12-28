@@ -1120,7 +1120,8 @@ end
    cases.  Connectedness cannot distinguish whole disjunctions because
    they have no decomposed atoms; scoring their cases is arithmetic unit
    propagation and avoids enumerating unrelated total-order choices. *)
-fun disj_elim_tac_with caller work config ctxt (assumptions, conclusion) =
+fun disj_elim_tac_with caller pending work config ctxt
+                       (assumptions, conclusion) =
   let
     val (disjunctions, literals) =
       List.partition
@@ -1144,7 +1145,10 @@ fun disj_elim_tac_with caller work config ctxt (assumptions, conclusion) =
           let
             val _ = candidate work
             val arms = boolSyntax.strip_disj disjunction
-            val collect = final_call caller andalso
+            (* A deferred split with a disjunction still pending has
+               more than one live exclusion. It cannot give the single
+               strict interval needed for a tie. *)
+            val collect = final_call caller andalso not pending andalso
                           (case arms of [_, _] => true | _ => false)
             fun count [] live rows = (live, rows)
               | count (tm :: rest) live rows =
@@ -1183,19 +1187,27 @@ fun disj_elim_tac_with caller work config ctxt (assumptions, conclusion) =
           List.exists (fn literal =>
             (candidate work; boolSyntax.is_neg literal andalso
              Term.aconv tm (boolSyntax.dest_neg literal))) literals
-        fun tie () =
+        fun tie miss =
+          case prove_tie work config ctxt decomposed (rev pairs) of
+              SOME proof => ([], K proof)
+            | NONE => miss ()
+        fun prefer run =
           if null pairs orelse not (Term.aconv conclusion boolSyntax.F)
-             orelse List.exists opposite rows
-          then NONE
-          else prove_tie work config ctxt decomposed (rev pairs)
+          then run ()
+          else if List.exists opposite rows then
+            (* The other arm can add exclusions that put the arithmetic
+               over its split limit. On genuine exhaustion try the tied
+               comparisons in the original context. *)
+            (run () handle error as Exhausted _ => tie (fn () => raise error))
+          else tie run
       in
-        (best, tie)
+        (best, prefer)
       end
-    val (chosen, tie) =
+    val (chosen, prefer) =
       case disjunctions of
           [] => raise ERR "disj_elim_tac" "no disjunctive assumption"
         | first :: rest =>
-            if null rest andalso not full_scan then (first, K NONE)
+            if null rest andalso not full_scan then (first, fn run => run ())
             else select first rest
     val (left, right) = boolSyntax.dest_disj chosen
     val common = List.filter (not o Term.aconv chosen) assumptions
@@ -1209,8 +1221,7 @@ fun disj_elim_tac_with caller work config ctxt (assumptions, conclusion) =
        of replay is not a request for a different operator. *)
     (if final_call caller andalso boolSyntax.is_conj left then Shared common
      else Supporting,
-     fn () =>
-       case tie () of NONE => (goals, justify) | SOME proof => ([], K proof))
+     fn expand => prefer (fn () => expand (goals, justify)))
   end
 
 (* A P-form operator split commonly leaves a complementary pair of
@@ -1416,24 +1427,25 @@ fun split_on_demand_with caller work function config
       case refutation_with (final_call caller) work config goal of
           linarithSolve.Immediate (SOME tactic) => tactic goal ctxt
         | linarithSolve.Immediate NONE =>
-            branch (case scope of Shared _ => Supporting | _ => scope)
+            branch false (case scope of Shared _ => Supporting | _ => scope)
               hint spent goal ctxt
         | linarithSolve.Deferred split =>
             (* The original system was over the disequality limit. Give
                its operator rules the same chance to settle the goal
                before taking on the newly available case analysis. *)
-            (branch scope hint spent goal ctxt
+            (branch true scope hint spent goal ctxt
              handle error as Exhausted _ =>
                case split () of
                    SOME tactic => tactic goal ctxt
                  | NONE => raise error)
-    and branch scope hint (spent as {splits, augmentations, processed})
+    and branch pending scope hint
+               (spent as {splits, augmentations, processed})
                (goal as (assumptions, conclusion)) ctxt =
       let
         val ordered = connected_split_entries assumptions
         val ordered_goal = (map #1 ordered, conclusion)
       in
-        case optional (disj_elim_tac_with scope work config ctxt)
+        case optional (disj_elim_tac_with scope pending work config ctxt)
                ordered_goal of
             SOME (first, split) =>
               let
@@ -1442,7 +1454,7 @@ fun split_on_demand_with caller work function config
                    alone can settle both arms. *)
                 fun next [] = node
                   | next _ = enter first
-              in expand next hint spent goal (split ()) ctxt end
+              in split (fn step => expand next hint spent goal step ctxt) end
           | NONE =>
               let
                 (* Move only the first direct split ahead of earlier buried

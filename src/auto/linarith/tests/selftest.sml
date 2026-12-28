@@ -5783,6 +5783,32 @@ val _ =
 
 val _ =
   check
+    ("an excluded equality can leave too many exclusions in the other arm",
+     fn () =>
+       let
+         val other = ``((x:num) <> 2 /\ P) \/ x = 1``
+         val tac = linarithLib.CFG_LINARITH_TAC
+           {neq_limit = 1, split_limit = 0} []
+         val given = [key, other] @ bounds @ [hd offsets]
+       in closes tac given end)
+
+val _ =
+  check
+    ("a deferred split keeps its turn after an excluded equality",
+     fn () =>
+       let
+         val b = searchBudget.create
+           {candidates = SOME 2000, applications = NONE, normalization = NONE}
+         val tac = linarithLib.CFG_LINARITH_TAC_BUDGETED b
+           {neq_limit = 2, split_limit = 0} []
+         val other = ``((x:num) <> 2 /\ P) \/ x = 1``
+         val given = [key, other] @ bounds @
+           [hd offsets, ``1 <= (x:num)``, ``(x:num) <> 3``,
+            ``(x:num) <> x + 2``]
+       in valid_closes tac (given, goal) end)
+
+val _ =
+  check
     ("an explicitly excluded case closes before more arithmetic",
      fn () =>
        let
