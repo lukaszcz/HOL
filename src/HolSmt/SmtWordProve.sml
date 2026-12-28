@@ -756,6 +756,12 @@ struct
         raise ERR "ring_prove" "the distributed ring view is too large"
     end
 
+  fun divider_prove target =
+    let
+      val elimination = SmtWordDivider.eliminate [] target
+      val theorem = SmtWordDivider.prove SmtWordGraph.prove elimination
+    in SmtWordDivider.discharge (#dividers elimination) theorem end
+
   fun prove target =
     (require_bv_family "bv-th-lemma" target;
      SmtResource.or_else
@@ -766,15 +772,18 @@ struct
               bv_resource_prove_after_admission
                 "bv-th-lemma" bv_concat_schema_prove target)
             (fn () =>
-              bv_resource_prove_after_admission "bv-th-lemma"
-                (fn t =>
-                  let
-                    val blast =
-                      SmtNonlinearAbstract.prove bv_th_lemma_prove_raw
-                  in
-                    SmtResource.or_else
-                      (fn () => blast t) (fn () => normalized_blast blast t)
-                  end)
-                target)))
+              SmtResource.or_else
+                (fn () =>
+                  bv_resource_prove_after_admission "bv-th-lemma"
+                    (fn t =>
+                      let
+                        val blast =
+                          SmtNonlinearAbstract.prove bv_th_lemma_prove_raw
+                      in
+                        SmtResource.or_else
+                          (fn () => blast t) (fn () => normalized_blast blast t)
+                      end)
+                    target)
+                (fn () => divider_prove target))))
 
 end

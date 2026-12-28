@@ -1,0 +1,30 @@
+(* Copyright (c) 2026 The HOL4 contributors. *)
+
+signature SmtWordDivider =
+sig
+  type divider = {definitions : (Term.term * Thm.thm) list,
+                  quotient : Term.term, remainder : Term.term}
+
+  (* Each equation has a theorem of its image when the fresh variables
+     are replaced by the corresponding dividend, quotient or remainder. *)
+  val divider : Term.term * Term.term -> divider
+
+  type cache
+  val new_cache : unit -> cache
+  val hypotheses : cache -> Thm.thm -> Term.term list
+
+  val contains_division : Term.term -> bool
+
+  type elimination =
+    {goal : Term.term, dividers : divider list, bridge : Thm.thm}
+
+  (* The bridge equates the input with the new goal under the definitions. *)
+  val eliminate : Thm.thm list -> Term.term -> elimination
+  val eliminate_cached : cache -> Thm.thm list -> Term.term -> elimination
+
+  (* Prove the original conclusion under the fresh equations. *)
+  val prove : (Term.term -> Thm.thm) -> elimination -> Thm.thm
+
+  (* Close an ordinary theorem under the supplied divider equations. *)
+  val discharge : divider list -> Thm.thm -> Thm.thm
+end
