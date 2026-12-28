@@ -147,6 +147,10 @@ val empty =
    occurring = Redblackset.empty string_compare,
    known = ref (Redblackmap.mkDict string_compare)}
 
+fun shares_bindings (left : store) (right : store) =
+  Portable.pointer_eq (#tm_bindings left, #tm_bindings right) andalso
+  Portable.pointer_eq (#ty_bindings left, #ty_bindings right)
+
 (* Siblings share the tables they inherit from their common store. *)
 fun merge_table table equal (left, right) =
   if Portable.pointer_eq (left, right) orelse Redblackmap.isEmpty right

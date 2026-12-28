@@ -106,7 +106,11 @@ sig
       EveryRule
     | Rules of {divided : bool, extended : bool}
   val opened_offer : node -> int -> offer
+  (* [set_store] accepts another branch's bindings or a rollback.
+     When a step only extends the node's store, [extend_store] can reuse
+     normalized goals. The new store must keep every old binding. *)
   val set_store : store -> node -> node
+  val extend_store : store -> node -> node
   val set_level : int -> node -> node
 
   (* Select and register an eigenvariable fresh for the node's complete

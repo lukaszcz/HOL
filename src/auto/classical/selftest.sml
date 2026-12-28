@@ -2193,6 +2193,34 @@ val _ =
          not (clasetGoal.is_safe_done other_cs node 1)
        end)
 
+val _ =
+  test
+    ("a safe step can close a goal after changing branches",
+     fn () =>
+       let
+         val (meta, store) =
+           clasetMeta.new_meta {allow = [], ty = bool_ty} clasetMeta.empty
+         fun branch tm = the_store (clasetMeta.bind (meta, tm) store)
+         fun atom name =
+           mk_comb (Term.mk_var (name, Type.ind --> bool_ty),
+                    Term.mk_var ("x", Type.ind))
+         val p = atom "branch_p"
+         fun stated w = {params = [], asl = [p], w = w}
+         val left = create_node
+           {goals = map stated [meta, goal_r],
+            store = branch (atom "branch_q"), level = 0}
+         val right = branch p
+         fun steps node =
+           not (seq.null (safe_step clasetLib.empty_cs (node, 1)))
+       in
+         not (steps left) andalso
+         steps (clasetGoal.set_store right left) andalso
+         steps (clasetGoal.replace_goal left
+           {pos = 2, children = [], store = right}) andalso
+         clasetGoal.has_unknowns (clasetGoal.set_store store left) 1 andalso
+         not (steps left)
+       end)
+
 val (kept_apart_steps, kept_open_steps, kept_forms) =
   let
     val [left, right, first, second] =

@@ -860,7 +860,7 @@ fun try_rule_admitting admit note_skip mode imitate origin node pos
     val working =
       case mode of
           clasetUnify.Match => node
-        | clasetUnify.Unify => clasetGoal.set_store final_store node
+        | clasetUnify.Unify => clasetGoal.extend_store final_store node
     val (children, child_store) =
       clasetGoal.children working
         {pos = pos, premises = normalized_premises, consumed = consumed}
@@ -2829,7 +2829,7 @@ fun direct_step results (node, pos) =
     (fn direct =>
       let
         val (_, validation) = direct_result direct
-        val stored = clasetGoal.set_store (direct_store direct) node
+        val stored = clasetGoal.extend_store (direct_store direct) node
         val children =
           case direct_children direct of
               SOME values => values
@@ -2968,7 +2968,7 @@ fun wrapped_step_in {written_too} ctxt apply_wrappers cascade cs
             clasetGoal.update_written (direct_written direct)
               {pos = pos, count = length children}
               (clasetGoal.replace_goal
-                 (clasetGoal.set_store store (stepped direct))
+                 (clasetGoal.extend_store store (stepped direct))
                  {pos = pos, children = children, store = store})
           end
 

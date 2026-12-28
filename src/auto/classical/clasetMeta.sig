@@ -13,6 +13,9 @@ sig
      domains.  Proof replay uses [absorb] to recover one covering store;
      unequal entries at a shared key report an engine invariant failure. *)
   val absorb : {base : store, extensions : store list} -> store
+  (* Stores sharing both binding tables apply the same substitution,
+     even if one has registered further eigenvariables or unknowns. *)
+  val shares_bindings : store -> store -> bool
   val new_meta : {allow : term list, ty : hol_type} -> store ->
                  meta * store
   val new_tymeta : store -> tymeta * store

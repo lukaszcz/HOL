@@ -171,10 +171,10 @@ fun read store ({asl, w, ...} : cgoal) : reading =
 
 fun not_read goals = map (fn _ => ref NONE) goals
 
-(* The entries of goals that go from a node of the store [old] to one of
-   [new], which has its bindings.  No unknown in a normalized goal has a
-   binding, so the goal reads the same while none of them gets one. *)
-fun kept_readings old new readings =
+(* When the store is extended, a normalized goal reads the same while
+   none of its remaining unknowns receives a binding. Switching to a
+   different branch can also change the bindings already read. *)
+fun kept_readings new readings =
   let
     fun bound meta = Option.isSome (clasetMeta.term_residue new meta)
     fun bound_type ty = Option.isSome (clasetMeta.type_residue new ty)
@@ -190,7 +190,7 @@ fun kept_readings old new readings =
           SOME reading => if keeps reading then entry else ref NONE
         | NONE => ref NONE
   in
-    if Portable.pointer_eq (old, new) then readings else map kept readings
+    map kept readings
   end
 
 fun cgoal_terms ({params, asl, w} : cgoal) = params @ (w :: asl)
@@ -464,7 +464,7 @@ fun avoids (Node {avoids, ...}) = avoids
 fun fresh_eigen node bound =
   register_fresh bound (avoids node) (store node)
 
-fun set_store store'
+fun with_store retain store'
   (node as Node {goals, goal_count, store, replay, level, paths, safe_done,
                  readings, untouched, avoids, forms, redexes, tried, written,
                  search, context, ...}) =
@@ -472,7 +472,13 @@ fun set_store store'
   else
     make_node (forms, redexes, tried, search, context) goals goal_count
       (register_params goals store') replay level paths safe_done
-      (kept_readings store store' readings) untouched written avoids
+      (if clasetMeta.shares_bindings store store' then readings
+       else if retain then kept_readings store' readings
+       else not_read goals)
+      untouched written avoids
+
+val set_store = with_store false
+val extend_store = with_store true
 
 fun set_level level'
   (Node {goals, goal_count, store, replay, size, paths, safe_done, untouched,
@@ -569,8 +575,9 @@ fun replace_goal
     val safe_done' = splice1 "replace_goal" safe_done pos
       (not_safe_done children)
     val readings' =
-      kept_readings (store node) store'
-        (splice1 "replace_goal" readings pos (not_read children))
+      if clasetMeta.shares_bindings (store node) store' then
+        splice1 "replace_goal" readings pos (not_read children)
+      else not_read goals'
     val added =
       map (fn {asl, ...} : cgoal => new_assumptions old_asl asl) children
     val {handed_over, params = old_untouched, loose, offered} =
