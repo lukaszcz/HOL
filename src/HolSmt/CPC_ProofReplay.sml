@@ -347,15 +347,24 @@ local
     else plain_shape
 
   fun term_shape term =
-    if Term.is_comb term then
+    if CPC_ProofParser.is_binder term then
+      SmtPointerTable.memo (!term_shapes) term (fn () =>
+        let val binder = {conjunction = false, regroups = false, binder = true}
+        in
+          case CPC_ProofParser.closure_parts term of
+            SOME parts => List.foldl (fn (part, shape) =>
+              join_shapes (term_shape part) shape) binder parts
+          | NONE =>
+              (case CPC_ProofParser.open_binder term of
+                 SOME {body, ...} => join_shapes binder (term_shape body)
+               | NONE => unshared_shape term)
+        end)
+    else if Term.is_comb term then
       SmtPointerTable.memo (!term_shapes) term (fn () =>
         let val (operator, operand) = Term.dest_comb term in
           application_shape term
             (join_shapes (term_shape operator) (term_shape operand))
         end)
-    else if Term.is_abs term then
-      SmtPointerTable.memo (!term_shapes) term (fn () =>
-        unshared_shape term)
     else plain_shape
 
   val term_contains_conjunction = #conjunction o term_shape
@@ -1018,33 +1027,61 @@ local
   fun replay_eq_refl args =
     Drule.EQT_INTRO (Thm.REFL (expect_one_arg "eq-refl" args))
 
-  (* Each SPEC rebuilds the body, with the operands earlier SPECs put
-     there.  Fresh variables and one INST keep compound operands shared. *)
   fun replay_instantiate args prems =
     let
       val premise = expect_one_premise "instantiate" prems
       fun atomic term = Term.is_var term orelse Term.is_const term
+      fun ordinary earlier =
+        if List.all atomic earlier then Drule.SPECL args premise
+        else
+          let val variables = List.map (Term.genvar o Term.type_of) args in
+            Thm.INST (ListPair.mapEq (fn (redex, residue) =>
+                {redex = redex, residue = residue}) (variables, args))
+              (Drule.SPECL variables premise)
+          end
     in
       case List.rev args of
-        _ :: earlier =>
-          if List.all atomic earlier then Drule.SPECL args premise
-          else
-            let val variables = List.map (Term.genvar o Term.type_of) args
-            in
-              Thm.INST (ListPair.map (fn (variable, arg) =>
-                  {redex = variable, residue = arg}) (variables, args))
-                (Drule.SPECL variables premise)
-            end
-      | [] => premise
+        [] => premise
+      | _ :: earlier =>
+          if CPC_ProofParser.contains_compact (Thm.concl premise) orelse
+             List.exists CPC_ProofParser.contains_compact args then
+            CPC_ProofParser.specialize_cpc args premise
+          else CPC_ProofParser.finish_ordinary_specialization
+            args premise (ordinary earlier)
     end
 
   fun conversion_equal name conv target =
     Library.conversion_equal name conv (boolSyntax.dest_eq target)
 
+  fun beta_boundary tm =
+    if CPC_ProofParser.contains_compact tm then
+      Conv.QCONV CPC_ProofParser.beta_cpc tm
+    else Thm.BETA_CONV tm
+
   fun replay_beta_reduce args =
-    conversion_equal "beta-reduce"
-      (Conv.TOP_DEPTH_CONV Thm.BETA_CONV)
-      (expect_one_arg "beta-reduce" args)
+    let
+      val target = expect_one_arg "beta-reduce" args
+      val (left, right) = boolSyntax.dest_eq target
+      fun directed source expected =
+        let
+          val theorem = if CPC_ProofParser.contains_compact source then
+            CPC_ProofParser.beta_cpc_depth source
+          else Conv.TOP_DEPTH_CONV Thm.BETA_CONV source
+          val result = boolSyntax.rhs (Thm.concl theorem)
+        in Thm.TRANS theorem (CPC_ProofParser.align_cpc_binders result expected)
+        end
+        handle Conv.UNCHANGED => raise ERR "beta-reduce"
+          "conversion made no change"
+    in
+      if CPC_ProofParser.contains_compact left orelse
+         CPC_ProofParser.contains_compact right then
+        (directed left right
+         handle Feedback.HOL_ERR _ => Thm.SYM (directed right left))
+      else (conversion_equal "beta-reduce" (Conv.TOP_DEPTH_CONV Thm.BETA_CONV)
+        target handle Feedback.HOL_ERR error =>
+          (Thm.ALPHA left right handle Feedback.HOL_ERR _ =>
+            raise Feedback.HOL_ERR error))
+    end
 
   fun replay_lambda_elim args =
     let
@@ -1978,67 +2015,6 @@ local
         boolTheory.COND_RATOR
     in Thm.TRANS (Thm.AP_THM rand right) rator end
 
-  (* ALL_DISTINCT [x; y] = ~(x = y) *)
-  val distinct_pair_law = Rewrite.REWRITE_CONV
-    [listTheory.ALL_DISTINCT, listTheory.MEM]
-    (listSyntax.mk_all_distinct (listSyntax.mk_list
-      ([Term.mk_var ("x", Type.alpha), Term.mk_var ("y", Type.alpha)],
-       Type.alpha)))
-
-  (* ALL_DISTINCT (h::t) = ~MEM h t /\ ALL_DISTINCT t *)
-  val all_distinct_cons_law =
-    Library.specialised_law HolSmtTheory.ALL_DISTINCT_CONS
-
-  (* ~MEM x (h::t) = ~(x = h) /\ ~MEM x t and ~MEM x [h] = ~(x = h) *)
-  val (not_member_cons_law, not_member_last_law) =
-    let
-      val x = Term.mk_var ("x", Type.alpha)
-      val h = Term.mk_var ("h", Type.alpha)
-      val t = Term.mk_var ("t", listSyntax.mk_list_type Type.alpha)
-      fun law list = Rewrite.REWRITE_CONV
-        [listTheory.MEM, boolTheory.DE_MORGAN_THM]
-        (boolSyntax.mk_neg (listSyntax.mk_mem (x, list)))
-    in
-      (([x, h, t], law (listSyntax.mk_cons (h, t))),
-       ([x, h], law (listSyntax.mk_list ([h], Type.alpha))))
-    end
-
-  (* ALL_DISTINCT [x1; ...; xn] = C for n >= 2, C conjoining ~(xi = xj)
-     for i < j in lexicographic order.  Each law instance takes the list's
-     own sublists, so the kernel's comparisons stop at them and the proof
-     is linear in the pairs. *)
-  fun all_distinct_unfolded list =
-    let
-      fun not_member element list =
-        let val (head, tail) = listSyntax.dest_cons list in
-          if listSyntax.is_nil tail
-          then Library.law_specl not_member_last_law [element, head]
-          else
-            let
-              val step = Library.law_specl not_member_cons_law
-                [element, head, tail]
-            in
-              Thm.TRANS step (Thm.AP_TERM
-                (Term.rator (boolSyntax.rhs (Thm.concl step)))
-                (not_member element tail))
-            end
-        end
-      val (head, tail) = listSyntax.dest_cons list
-      val (second, rest) = listSyntax.dest_cons tail
-    in
-      if listSyntax.is_nil rest
-      then law_instance distinct_pair_law (boolSyntax.mk_eq
-        (listSyntax.mk_all_distinct list,
-         boolSyntax.mk_neg (boolSyntax.mk_eq (head, second))))
-      else
-        let val step = Library.law_specl all_distinct_cons_law [head, tail]
-        in
-          Thm.TRANS step (Thm.MK_COMB
-            (Thm.AP_TERM boolSyntax.conjunction (not_member head tail),
-             all_distinct_unfolded tail))
-        end
-    end
-
   (* ~~w = w *)
   val not_not_law = Drule.SPEC_ALL wordsTheory.WORD_NOT_NOT
 
@@ -2543,7 +2519,7 @@ local
                   in
                     if i < j then theorem else Drule.NOT_EQ_SYM theorem
                   end
-              val unfolded = all_distinct_unfolded (listSyntax.mk_list
+              val unfolded = Library.all_distinct_unfolded (listSyntax.mk_list
                 (Vector.foldr op:: [] variables, element_type))
               val ordered = boolSyntax.rhs (Thm.concl unfolded)
               val _ = spread (Thm.ASSUME ordered) ordered
@@ -2856,7 +2832,7 @@ local
           (boolSyntax.mk_neg (boolSyntax.mk_imp (left, right)),
            boolSyntax.mk_conj (left, boolSyntax.mk_neg right)))
     | ("distinct-binary-elim", [left, right]) =>
-        law_instance distinct_pair_law (boolSyntax.mk_eq
+        law_instance Library.distinct_pair_law (boolSyntax.mk_eq
           (listSyntax.mk_all_distinct
              (listSyntax.mk_list ([left, right], Term.type_of left)),
            boolSyntax.mk_neg (boolSyntax.mk_eq (left, right))))
@@ -5942,26 +5918,25 @@ local
     let
       val name = "quant-miniscope-or"
       val (source, result) = boolSyntax.dest_eq target
+      val align = CPC_ProofParser.align_cpc_binders
       fun peel term goal =
-        if Term.aconv term goal then Thm.REFL term
-        else
-          let
-            val (goal_head, goal_rest) = boolSyntax.dest_disj goal
-              handle Feedback.HOL_ERR _ =>
-                raise ERR name "result has fewer disjuncts than the source"
-            val split = Conv.QCONV Conv.LIST_FORALL_OR_CONV term
-            val (head, rest) =
-              boolSyntax.dest_disj (boolSyntax.rhs (Thm.concl split))
-              handle Feedback.HOL_ERR _ =>
-                raise ERR name "source binders are shared between disjuncts"
-            val _ = Term.aconv head goal_head orelse
-              raise ERR name ("disjunct does not match: " ^
-                Library.term_to_string goal_head)
-          in
-            Thm.TRANS split
-              (Thm.AP_TERM (Term.mk_comb (boolSyntax.disjunction, head))
-                 (peel rest goal_rest))
-          end
+        case Lib.total (align term) goal of
+          SOME proof => proof
+        | NONE =>
+            let
+              val (goal_head, goal_rest) = boolSyntax.dest_disj goal
+                handle Feedback.HOL_ERR _ =>
+                  raise ERR name "result has fewer disjuncts than the source"
+              val split = Conv.QCONV Conv.LIST_FORALL_OR_CONV term
+              val (head, rest) =
+                boolSyntax.dest_disj (boolSyntax.rhs (Thm.concl split))
+                handle Feedback.HOL_ERR _ =>
+                  raise ERR name "source binders are shared between disjuncts"
+            in
+              Thm.TRANS split (Thm.MK_COMB
+                (Thm.AP_TERM boolSyntax.disjunction (align head goal_head),
+                 peel rest goal_rest))
+            end
       val proved = peel source result
     in
       Thm.EQ_MP (Thm.ALPHA (Thm.concl proved) target) proved
@@ -6003,8 +5978,16 @@ local
         let val (lhs, rhs) = boolSyntax.dest_eq target
         in Thm.ALPHA lhs rhs end
       else if name = "quant-miniscope-and" then
-        Tactical.TAC_PROOF (([], target),
-          bossLib.SIMP_TAC bossLib.bool_ss [boolTheory.FORALL_AND_THM])
+        let
+          val (left, right) = boolSyntax.dest_eq target
+          val normalize = Conv.QCONV (simpLib.SIMP_CONV bossLib.bool_ss
+            [boolTheory.FORALL_AND_THM])
+          val left_eq = normalize left
+          val right_eq = normalize right
+          fun result proof = boolSyntax.rhs (Thm.concl proof)
+          val bridge = CPC_ProofParser.align_cpc_binders
+            (result left_eq) (result right_eq)
+        in Thm.TRANS left_eq (Thm.TRANS bridge (Thm.SYM right_eq)) end
       else if name = "quant-miniscope-or" then
         replay_quant_miniscope_or target
       else if name = "quant-var-elim-eq" then
@@ -6017,40 +6000,10 @@ local
         bossLib.SIMP_TAC (bossLib.srw_ss()) [boolTheory.IMP_DISJ_THM])
     end
 
-  fun replay_alpha_equiv args =
-    let
-      val source = case args of tm :: _ => tm
-        | [] => raise ERR "alpha_equiv" "expected a quantified source term"
-      fun replay mk_quant strip_quant =
-        let
-          val (bound_vars, body) = strip_quant source
-          val n = List.length bound_vars
-          val mappings = List.drop (args, 1)
-          val _ = List.length mappings = 2 * n orelse
-            raise ERR "alpha_equiv" "binder mapping arity does not match source"
-          val old_vars = List.take (mappings, n)
-          val new_vars = List.drop (mappings, n)
-          val _ = ListPair.allEq (fn (bound, old) =>
-            Term.aconv bound old) (bound_vars, old_vars) orelse
-            raise ERR "alpha_equiv" "source binders do not match CPC mapping"
-          val _ = List.all Term.is_var new_vars orelse
-            raise ERR "alpha_equiv" "target CPC binders are not variables"
-          val rhs = mk_quant (new_vars,
-            Term.subst (ListPair.map (fn (old, new) =>
-              {redex = old, residue = new}) (old_vars, new_vars)) body)
-        in Thm.ALPHA source rhs end
-    in
-      (* Select the source constructor, not whichever replay attempt happens
-         to succeed.  A mapping mismatch must retain its original diagnostic
-         rather than being masked by an unrelated binder-kind retry. *)
-      if boolSyntax.is_forall source then
-        replay boolSyntax.list_mk_forall boolSyntax.strip_forall
-      else if boolSyntax.is_exists source then
-        replay boolSyntax.list_mk_exists boolSyntax.strip_exists
-      else if Term.is_abs source then
-        replay Term.list_mk_abs Term.strip_abs
-      else raise ERR "alpha_equiv" "expected a quantified source term"
-    end
+  fun replay_alpha_equiv (source :: mappings) =
+        CPC_ProofParser.alpha_equivalence source mappings
+    | replay_alpha_equiv [] =
+        raise ERR "alpha_equiv" "expected a quantified source term"
 
   (* If the branches of a Boolean conditional are complements, cvc5 rewrites
      the conditional to equality between its condition and then-branch.  The
@@ -6625,7 +6578,7 @@ local
           val applied = boolSyntax.rhs (Thm.concl head)
         in
           if Term.is_abs (Term.rator applied) then
-            Thm.TRANS head (Thm.BETA_CONV applied)
+            Thm.TRANS head (beta_boundary applied)
           else head
         end
 
@@ -6678,6 +6631,12 @@ local
     let
       fun mismatch () = raise ERR "cong"
         "premises do not rewrite the operands of the source"
+      val assignments = ListPair.foldlEq (fn (variable, premise, map) =>
+        Redblackmap.insert (map, variable, premise))
+        (Redblackmap.mkDict Term.var_compare) (variables, prems)
+      fun assigned term =
+        if Term.is_var term then Redblackmap.peek (assignments, term)
+        else NONE
       fun walk pattern part =
         if Portable.pointer_eq (pattern, part) then NONE
         else if Term.is_comb pattern then
@@ -6699,9 +6658,8 @@ local
                  (Term.mk_comb (pattern, variable))))) body)
           end
         else
-          case List.find (fn (saved, _) => Term.aconv saved pattern)
-              (ListPair.zip (variables, prems)) of
-            SOME (_, premise) =>
+          case assigned pattern of
+            SOME premise =>
               let val left = boolSyntax.lhs (Thm.concl premise) in
                 if Portable.pointer_eq (part, left) then SOME premise
                 else if Term.aconv part left then
@@ -6822,23 +6780,22 @@ local
             case (prems, endpoints, rights) of
               ([premise], [endpoint], [right]) => (premise, endpoint, right)
             | _ => raise ERR "cong" "binder congruence expects one premise"
-          fun dest current =
-            if boolSyntax.is_forall current then
-              (Drule.FORALL_EQ, boolSyntax.dest_forall current)
-            else if boolSyntax.is_exists current then
-              (Drule.EXISTS_EQ, boolSyntax.dest_exists current)
-            else (Thm.ABS, Term.dest_abs current)
-          fun lift current =
+          fun lift surrounding current =
             let
-              val (bind, (variable, rest)) = dest current
+              val {variables, body = rest, ...} =
+                CPC_ProofParser.binder_view current
+              fun matches () =
+                if Term.aconv rest body then Thm.ALPHA rest body
+                else CPC_ProofParser.align_cpc_binders rest body
               val (theorem, size) =
-                if Term.aconv rest body then
-                  (if Portable.pointer_eq
-                        (rest, boolSyntax.lhs (Thm.concl premise)) then premise
-                   else SmtSkeletonProve.anchor_left rest premise, 1)
-                else Lib.apsnd (fn size => size + 1) (lift rest)
-            in (bind variable theorem, size) end
-          val (theorem, size) = lift term
+                case Lib.total matches () of
+                  SOME bridge => (Thm.TRANS bridge premise, 0)
+                | NONE => lift (variables @ surrounding) rest
+            in
+              (CPC_ProofParser.bind_equality surrounding current theorem,
+               size + List.length variables)
+            end
+          val (theorem, size) = lift [] term
         in
           finish theorem
             (case provenance of
@@ -12361,12 +12318,15 @@ local
         ("CPC(arith_rel:premises=" ^ Int.toString (List.length prems) ^ ")")
     in profile "CPC(rung:arith_rel/general)" general () end
 
+  fun prove_distinct_value admit =
+    profile "CPC(rung:datatype/prove)"
+      (SmtDatatypeProve.datatype_prove_with_admission admit)
+
   fun replay_datatype admit args =
     case args of
       [left, right] =>
-        profile "CPC(rung:datatype/prove)"
-          (SmtDatatypeProve.datatype_prove_with_admission admit)
-          (boolSyntax.mk_neg (boolSyntax.mk_eq (left, right)))
+        prove_distinct_value admit (boolSyntax.mk_neg (boolSyntax.mk_eq
+          (left, right)))
     | _ => raise ERR "datatype" "expected two constructor values"
 
   fun replay_dt_split_with_admission admit args =
@@ -16353,6 +16313,43 @@ local
            | HString => opaque (
                replay_string datatype_admit state (#name rule) prems args)
            | HArray => unsupported_step step
+           | HCoreLaw law =>
+               let
+                 val located_target = ref NONE
+                 val positional_result = ref NONE
+                 fun congruence () =
+                   case located_args of
+                     [source] =>
+                       let val result =
+                         replay_positional_cong source premise_steps
+                       in
+                         positional_result := SOME result;
+                         result_theorem result
+                       end
+                   | _ => raise ERR "cong" "expected one application argument"
+                 fun stated () =
+                   let val located = target () in
+                     located_target := located;
+                     Option.map (fn (tm : located_term) => #term tm) located
+                   end
+                 val theorem = CPC_CoreLaw.prove_lazy law
+                   {premises = prems, args = args, stated = stated,
+                    congruence = congruence,
+                    distinct_value = prove_distinct_value datatype_admit}
+               in
+                 case (!positional_result, !located_target) of
+                   (SOME result, _) => result
+                 | (_, SOME located) =>
+                     located_result (#name rule) theorem located
+                 | _ =>
+                     (case located_args of
+                        [located] =>
+                          if Library.same_term (#term located)
+                              (Thm.concl theorem)
+                          then located_result (#name rule) theorem located
+                          else opaque theorem
+                      | _ => opaque theorem)
+               end
            | HStepProve => prove_stated ()
            | HScope => unsupported_step step
       fun direct () =
@@ -16366,9 +16363,12 @@ local
               else prove_stated ()
           | NONE => fast ()) ()
       fun dispatch () =
-        if handler = HStepProve orelse (pop_scope andalso handler <> HScope)
-        then direct ()
-        else (direct () handle Feedback.HOL_ERR err => recover err)
+        case handler of
+          HCoreLaw _ => direct ()
+        | HStepProve => direct ()
+        | _ =>
+            if pop_scope andalso handler <> HScope then direct ()
+            else (direct () handle Feedback.HOL_ERR err => recover err)
       fun report holerr =
         raise ERR "replay_step"
           ("CPC step " ^ id ^ " (rule " ^ #name rule ^
@@ -18195,6 +18195,26 @@ in
           (instantiate_cpc_private_constants state allowed)) thm
       (* The checked pass may defer to one of the source-context bridges.
          Retry their complete obligation only when none can discharge it. *)
+      (* Parsed compact assumptions may be stated in ordinary syntax by the
+         caller. Transport each matched hypothesis before general discharge. *)
+      val thm =
+        let
+          val context = boolSyntax.mk_neg g :: asl
+          val extra = HOLset.listItems (HOLset.difference
+            (Thm.hypset thm, allowed))
+          fun discharge (hypothesis, result) =
+            if CPC_ProofParser.contains_compact hypothesis then
+              let
+                fun prove source = Thm.EQ_MP
+                  (CPC_ProofParser.align_cpc_binders source hypothesis)
+                  (Thm.ASSUME source)
+              in
+                case Lib.total (Lib.tryfind prove) context of
+                  SOME theorem => Drule.PROVE_HYP theorem result
+                | NONE => result
+              end
+            else result
+        in List.foldl discharge thm extra end
       fun discharge thm =
         let
           val (thm, retry) = profile "CPC(check:discharge_later_checked_steps)"
