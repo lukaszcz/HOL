@@ -49,6 +49,97 @@ struct
     boolSyntax.is_cond tm andalso
     Type.compare (Term.type_of tm, numSyntax.num) = EQUAL
 
+  val num_image =
+    Conv.THENC (REWR_CONV integerTheory.Num_EQ_ABS,
+                REWR_CONV integerTheory.INT_ABS)
+
+  fun cast_value_facts record_selector (asms, concl) =
+    let
+      val seen = new_memo ()
+      val variables = ref Term.empty_tmset
+      fun keep v = variables := HOLset.add (!variables, v)
+
+      fun add_value tm =
+        case Lib.total intSyntax.dest_Num tm of
+          SOME v => if Term.is_var v then keep v else ()
+        | NONE => ()
+
+      fun add_field tm =
+        if num_cond tm then
+          let val (_, yes, no) = boolSyntax.dest_cond tm
+          in add_value yes; add_value no end
+        else add_value tm
+
+      (* Only the use of the LET variable is inspected under a binder.
+         Its value is outside the abstraction. *)
+      fun add_let tm =
+        let val (abstraction, value) = boolSyntax.dest_let tm in
+          case (Lib.total Term.dest_abs abstraction,
+                Lib.total intSyntax.dest_Num value) of
+            (SOME (v, body), SOME i) =>
+              if Term.is_var i andalso
+                 SmtResource.contains_with_pruning Term.is_abs
+                   (Term.aconv (intSyntax.mk_injected v)) body
+              then keep i else ()
+          | _ => ()
+        end
+
+      fun index_constructor scrutinee value index =
+        let val (head, args) = boolSyntax.strip_comb value in
+          if Term.is_const head andalso TypeBase.is_constructor head andalso
+             TypeBase.is_record_type (Term.type_of value)
+          then
+            let val previous = Option.getOpt
+                  (Redblackmap.peek (index, scrutinee), [])
+            in Redblackmap.insert (index, scrutinee, (head, args) :: previous)
+            end
+          else index
+        end
+
+      fun index_equality (premise, index) =
+        if boolSyntax.is_eq premise then
+          let val (left, right) = boolSyntax.dest_eq premise in
+            index_constructor left right (index_constructor right left index)
+          end
+        else index
+
+      val constructors = Susp.delay (fn () =>
+        List.foldl index_equality (Redblackmap.mkDict Term.compare) asms)
+
+      fun add_projection operand =
+        case record_selector operand of
+          SOME {constructor, selector_index, scrutinee} =>
+            let
+              fun add (head, args) =
+                if Term.same_const head constructor then
+                  add_field (List.nth (args, selector_index))
+                else ()
+            in
+              List.app add (Option.getOpt
+                (Redblackmap.peek (Susp.force constructors, scrutinee), []))
+            end
+        | NONE => ()
+
+      fun visit [] = ()
+        | visit (tm :: rest) =
+            if not (Term.is_comb tm) orelse
+               not (SmtPointerTable.mark seen tm) then visit rest
+            else
+              (if boolSyntax.is_let tm then add_let tm
+               else if intSyntax.is_injected tm then
+                 add_projection (intSyntax.dest_injected tm)
+               else ();
+               visit (SmtResource.term_children tm @ rest))
+    in
+      visit (concl :: asms);
+      List.map (num_image o intSyntax.mk_injected o intSyntax.mk_Num)
+        (HOLset.listItems (!variables))
+    end
+    handle failure as Feedback.HOL_ERR error =>
+      if SmtResource.is_limit error andalso
+         Feedback.top_function_of error = "contains_with_pruning" then []
+      else raise failure
+
   (* Give the integer image one outer branch when a source operand is
      conditional. This leaves arithmetic inside each branch. *)
   fun lift_conditional_operand tm =
@@ -189,9 +280,6 @@ struct
         let
           val args = scoped_arguments [] roots []
           val image_memo = new_memo ()
-          val num_image =
-            Conv.THENC (REWR_CONV integerTheory.Num_EQ_ABS,
-                   REWR_CONV integerTheory.INT_ABS)
 
           fun image tm = SmtPointerTable.memo image_memo tm (fn () =>
             let val cast = intSyntax.mk_injected tm in

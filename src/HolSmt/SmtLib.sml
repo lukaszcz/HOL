@@ -11291,13 +11291,31 @@ end
       if preserve_native_bags andalso cvc_native_bag_goal query
       then NUM_TO_INT_TAC_EXCEPT is_bag_type query
       else NUM_TO_INT_TAC query
-    fun residual_ranges g =
+    fun record_selector tm =
+      case parser_datatype_case tm of
+        SOME (ParserSelector (selector as {scrutinee, ...})) =>
+          if TypeBase.is_record_type (Term.type_of scrutinee)
+          then SOME selector else NONE
+      | _ => NONE
+    fun residual_ranges (g as (asms, _)) =
       let
         val arithmetic = residual_num_thms preserve_bound_arith
           (if preserve_native_bags then Standard27 else Z3LambdaArray) g
-        val (kept, facts) = residual_num_range_plan arithmetic g
+        val (kept, ranges) = residual_num_range_plan arithmetic g
+        val prior = kept @ ranges
+        val images =
+          if simp_let then SmtLib_ResidualNum.cast_value_facts record_selector g
+          else []
+        val fresh =
+          if null images orelse goal_entangles_num_and_word g then []
+          else
+            let val present = HOLset.addList
+                  (Term.empty_tmset, asms @ List.map Thm.concl prior)
+            in List.filter
+                 (fn th => not (HOLset.member (present, Thm.concl th))) images
+            end
       in
-        MAP_EVERY Tactic.ASSUME_TAC (kept @ facts) g
+        MAP_EVERY Tactic.ASSUME_TAC (prior @ fresh) g
       end
   in
     (HOL_STRING_TO_SMT_TAC THEN
