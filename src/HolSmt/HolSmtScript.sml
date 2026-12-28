@@ -6283,6 +6283,25 @@ Proof
   simp [word_div_def, word_0_n2w, arithmeticTheory.ZERO_DIV]
 QED
 
+Theorem SMT_BVUDIV_SELF:
+  !x:'a word. smt_bvudiv x x = if x = 0w then UINT_MAXw else 1w
+Proof
+  (gen_tac THEN Cases_on `x = 0w`) THENL
+    [simp [smt_bvudiv_def],
+     (`w2n x <> 0` by fs []) THEN
+     (`w2n x DIV w2n x = 1` by
+       (irule arithmeticTheory.DIV_ID THEN DECIDE_TAC)) THEN
+     asm_simp_tac std_ss [smt_bvudiv_def, word_div_def]]
+QED
+
+Theorem SMT_BVSDIV_SELF:
+  !x:'a word. smt_bvsdiv x x = if x = 0w then UINT_MAXw else 1w
+Proof
+  gen_tac >> simp_tac std_ss [SMT_BVSDIV_UNSIGNED, LET_THM] >>
+  Cases_on `word_msb x` >>
+  asm_simp_tac bool_ss [SMT_BVUDIV_SELF, WORD_NEG_EQ_0]
+QED
+
 Theorem SMT_BVUDIV_ODD_FACTOR:
   !a:'a word k m. 0 < m /\ 2 ** k * m < dimword(:'a) ==>
     (smt_bvudiv a (n2w (2 ** k * m)) = smt_bvudiv (a >>> k) (n2w m))

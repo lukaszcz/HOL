@@ -235,6 +235,8 @@ struct
   val one_division = Conv.REWR_CONV cpcRewriteTheory.bv_udiv_one
   val zero_division = Conv.REWR_CONV cpcRewriteTheory.bv_udiv_zero
   val one_remainder = Conv.REWR_CONV cpcRewriteTheory.bv_urem_one
+  val unsigned_self = Library.specialised_law HolSmtTheory.SMT_BVUDIV_SELF
+  val signed_self = Library.specialised_law HolSmtTheory.SMT_BVSDIV_SELF
 
   fun unsigned_factor term a b =
     case Lib.total dest_mod_word_literal b of
@@ -259,6 +261,25 @@ struct
             val theorem = Conv.CONV_RULE
               (Conv.LAND_CONV (Conv.RAND_CONV computeLib.EVAL_CONV)) theorem
           in Thm.INST [operand |-> a] theorem end
+
+  (* Z3 also writes a right shift as a zero prefix and a slice. Use the
+     same operand for both spellings before looking up its divider. *)
+  fun shift_from_slice term =
+    let
+      val (prefix, slice) = dest_word_concat term
+      val _ = #1 (dest_mod_word_literal prefix) = Arbnum.zero orelse
+        raise Conv.UNCHANGED
+      val (high, low, source, _) = dest_word_extract slice
+      val _ = numSyntax.is_numeral high andalso numSyntax.is_numeral low
+              andalso type_of source = type_of term orelse
+        raise Conv.UNCHANGED
+      val operand = genvar (type_of source)
+      val concat = mk_comb (rator term,
+        mk_word_extract (high, low, operand, dim_of slice))
+      val shift = mk_word_lsr (operand, low)
+      val law = SmtWordRewrite.prove (mk_eq (concat, shift))
+    in INST [operand |-> source] law end
+    handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
 
   type elimination = {goal : term, dividers : divider list, bridge : thm}
 
@@ -304,9 +325,15 @@ struct
         Option.map #1 (Lib.total dest_mod_word_literal b)
 
       fun lower tm =
-        case binary_parts tm of
+        if is_word_concat tm then shift_from_slice tm
+        else case binary_parts tm of
           SOME (head, a, b) =>
-            if same_const head udiv orelse same_const head word_mod_tm then
+            if (same_const head udiv orelse same_const head sdiv) andalso
+               SmtReplayCanon.equality_operands_alpha_equal (mk_eq (a,b)) then
+              Library.law_specl
+                (if same_const head udiv then unsigned_self else signed_self)
+                [a]
+            else if same_const head udiv orelse same_const head word_mod_tm then
               let val quotient = same_const head udiv in
                 case literal_value b of
                   SOME n =>
