@@ -167,28 +167,31 @@ struct
   fun instantiate definition name arguments template =
     let
       fun argument index = List.nth (arguments, index)
+      val splices = ref ([] : ((int * string) * raw_term list) list)
       fun resolve term =
         case term of
-          RawAtom atom =>
-            (case definition atom of
-               SOME value => resolve value
-             | NONE => term)
-        | RawList _ => term
-      (* cvc5 writes a list argument as an application of the operator, also
-         of one operand, or as the operator's neutral element if empty. *)
-      fun elements (index, operator) =
-        let
-          val value = resolve (argument index)
-          fun malformed () = raise ERR "conclusion"
-            ("argument " ^ Int.toString (index + 1) ^ " of rule " ^ name ^
-             " is not a list of " ^ operator)
-        in
-          if is_neutral operator value then []
-          else case value of
-            RawList (RawAtom head :: operands) =>
-              if same_operator head operator then operands else malformed ()
-          | _ => malformed ()
-        end
+          RawAtom atom => Option.getOpt (definition atom, (term, Lib.I))
+        | RawList _ => (term, Lib.I)
+      (* The list can name a definition, or it can give the operands
+         directly. Keep each defined operand in the scope that named it. *)
+      fun elements (splice as (index, operator)) =
+        case List.find (fn (key, _) => key = splice) (!splices) of
+          SOME (_, result) => result
+        | NONE =>
+            let
+              val (value, bind) = resolve (argument index)
+              fun malformed () = raise ERR "conclusion"
+                ("argument " ^ Int.toString (index + 1) ^ " of rule " ^ name ^
+                 " is not a list of " ^ operator)
+              val result =
+                if is_neutral operator value then []
+                else case value of
+                  RawList (RawAtom head :: operands) =>
+                    if same_operator head operator then List.map bind operands
+                    else malformed ()
+                | _ => malformed ()
+              val _ = splices := (splice, result) :: !splices
+            in result end
       fun term (Atom atom) = RawAtom atom
         | term (Argument index) = argument index
         | term (Splice _) =
