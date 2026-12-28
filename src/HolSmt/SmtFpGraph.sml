@@ -288,18 +288,20 @@ struct
         | _ => raise Declined "malformed floating-point type"
       fun width dimension =
         admitted_width admission (wordsSyntax.mk_word_type dimension)
-      val e = width exponent
-      val f = width fraction
-      val packed = Arbnum.+ (Arbnum.one, Arbnum.+ (e, f))
-      val _ = if Arbnum.< (e, Arbnum.fromInt 2) then
+    in (width exponent, width fraction) end
+
+  fun arithmetic_format_of admission ty =
+    if is_fp_type ty then
+      let
+        val (e, f) = float_format admission ty
+        val packed = Arbnum.+ (Arbnum.one, Arbnum.+ (e, f))
+      in
+        if Arbnum.< (e, Arbnum.fromInt 2) then
           raise Declined "floating-point exponent width is below two"
         else if Arbnum.>= (packed, Arbnum.fromInt 32) then
           raise Declined "floating-point arithmetic width is at least 32"
-        else ()
-    in (e, f) end
-
-  fun format_of admission ty =
-    if is_fp_type ty then Float (float_format admission ty)
+        else Float (e, f)
+      end
     else Bits (admitted_width admission ty)
 
   (* The widths of exponent and fraction of a floating-point result. *)
@@ -346,14 +348,14 @@ struct
       val c = max_width (minimum, max_width (signed, count))
     in [("'s", s), ("'d", Arbnum.* (Arbnum.two, s)), ("'c", c)] end
 
-  (* Binary operations on normalised significands use the same exponent
-     range. The product and the shifted quotient have different widths. *)
-  fun binary_rounder_widths intermediate_width formats =
+  (* Operations on normalised significands use the same exponent range.
+     Their intermediate words depend on the operation. *)
+  fun normalised_rounder_widths intermediate_widths formats =
     let
       val (e, f) = float_result formats
       val m = Arbnum.plus1 f
     in
-      [("'m", m), ("'p", intermediate_width m)] @
+      ("'m", m) :: intermediate_widths m @
       rounder_widths {fraction = f, minimum = Arbnum.+ (e, Arbnum.two),
         bound = Arbnum.* (Arbnum.two, Arbnum.+ (exponent_max e, f))}
     end
@@ -375,10 +377,16 @@ struct
         bound = max_width (operand_bound, result_bound)}
     end
 
-  val mul_widths = binary_rounder_widths (fn m => Arbnum.* (Arbnum.two, m))
+  val mul_widths = normalised_rounder_widths
+    (fn m => [("'p", Arbnum.* (Arbnum.two, m))])
 
-  val div_widths = binary_rounder_widths
-    (fn m => Arbnum.+ (Arbnum.* (Arbnum.fromInt 3, m), Arbnum.two))
+  val div_widths = normalised_rounder_widths
+    (fn m => [("'p", Arbnum.+ (Arbnum.* (Arbnum.fromInt 3, m), Arbnum.two))])
+
+  val sqrt_widths = normalised_rounder_widths
+    (fn m =>
+      let val p = Arbnum.+ (m, Arbnum.fromInt 5)
+      in [("'p", p), ("'u", Arbnum.plus1 p)] end)
 
   fun named_free name theorem =
     case List.find (fn variable =>
@@ -400,6 +408,14 @@ struct
     (Term.prim_mk_const
       {Thy = "smtfloat", Name = "smtfp_unpack_rounding"})))
 
+  fun arithmetic_formats admission operation =
+    let
+      val format = arithmetic_format_of admission o Term.type_of
+      val operands = List.filter
+        (fn argument => Term.type_of argument <> rounding_mode_type)
+        (Lib.snd (boolSyntax.strip_comb operation))
+    in {operands = List.map format operands, result = format operation} end
+
   (* An operation whose circuit ends in a rounding step.  Under conditions on
      the widths of the auxiliary words, [law] equates the circuit at the
      fields of the operands with the operation; [widths] gives these widths
@@ -409,16 +425,10 @@ struct
 
   (* [operation] is the operation applied to its operands, floating-point ones
      given by their fields. *)
-  fun build_rounded_schema admission ({law, circuit, widths} : rounded)
-      operation =
+  fun build_rounded_schema admission expand
+      ({law, circuit, widths} : rounded) formats operation =
     let
-      val format = format_of admission o Term.type_of
-      val operands = List.filter
-        (fn argument => Term.type_of argument <> rounding_mode_type)
-        (Lib.snd (boolSyntax.strip_comb operation))
-      val law = instantiate_widths admission
-        (widths {operands = List.map format operands,
-                 result = format operation}) law
+      val law = instantiate_widths admission (widths formats) law
       val (_, equation) = boolSyntax.dest_imp (Thm.concl law)
       val specialized = Drule.INST_TY_TERM
         (Term.match_term (boolSyntax.rhs equation) operation) law
@@ -431,10 +441,17 @@ struct
       val exposed = simpLib.SIMP_CONV bossLib.pure_ss
         [circuit, boolTheory.LET_THM, pairTheory.pair_CASE_def,
          pairTheory.UNCURRY] (boolSyntax.rhs (Thm.concl exact))
-    in Thm.TRANS exact exposed end
+    in
+      case expand of
+        NONE => Thm.TRANS exact exposed
+      | SOME prepare =>
+          close_template (Thm.TRANS exact (Thm.TRANS exposed
+            (prepare (boolSyntax.rhs (Thm.concl exposed)))))
+    end
 
-  (* [head] is the operation's constant; its type gives the formats. *)
-  fun rounded_schema admission cache rounded operation =
+  (* The constant's type identifies its formats. Extract and admit them only
+     when there is no cached schema. *)
+  fun rounded_schema admission cache expand rounded formats operation =
     let val head = Lib.fst (boolSyntax.strip_comb operation)
     in
       case List.find (fn entry : schema_entry =>
@@ -442,7 +459,8 @@ struct
         SOME entry => #theorem entry
       | NONE =>
           let
-            val theorem = build_rounded_schema admission rounded operation
+            val theorem = build_rounded_schema admission expand rounded
+              (formats ()) operation
             val _ = cache := {operation = head, theorem = theorem} :: !cache
           in theorem end
     end
@@ -506,7 +524,7 @@ struct
         {Thy = "smtfloat", Name = "smtfp_unpack_rounding"}, raw_mode))
     end
 
-  fun rounded_representation rounded
+  fun expanded_rounded_representation expand rounded
       ({recurse, word_admission, schema_cache, ...} : context) term =
     let
       val (head, arguments) = boolSyntax.strip_comb term
@@ -522,11 +540,37 @@ struct
       val converted = List.map convert arguments
       val congruence = rebuild head (List.map Lib.fst converted)
       val actual = boolSyntax.rhs (Thm.concl congruence)
-      val schema = rounded_schema word_admission schema_cache rounded
-        (Term.list_mk_comb (head, List.map Lib.snd converted))
+      val operation = Term.list_mk_comb (head, List.map Lib.snd converted)
+      val schema = rounded_schema word_admission schema_cache expand rounded
+        (fn () => arithmetic_formats word_admission operation) operation
       val instantiated = Drule.INST_TY_TERM
         (Term.match_term (boolSyntax.lhs (Thm.concl schema)) actual) schema
     in Thm.TRANS congruence instantiated end
+
+  val rounded_representation = expanded_rounded_representation NONE
+
+  (* Unroll the closed count into a chain of step applications. Field lowering
+     expands each step's word operations when these fields are demanded. *)
+  local
+    val count = Conv.RATOR_CONV o Conv.RAND_CONV
+    fun unroll term = Conv.ORELSEC
+      (Conv.REWR_CONV arithmeticTheory.FUNPOW_0,
+       Conv.EVERY_CONV [count numLib.num_CONV,
+         Conv.REWR_CONV arithmeticTheory.FUNPOW_SUC,
+         Conv.RAND_CONV unroll]) term
+    fun loop term =
+      if full_named "smtfloatWordSqrt" "smtfp_word_sqrt_loop" 3 term then
+        Conv.EVERY_CONV [count bossLib.EVAL,
+          Conv.REWR_CONV smtfloatWordSqrtTheory.smtfp_word_sqrt_loop_def,
+          unroll] term
+      else raise Conv.UNCHANGED
+  in
+    val expand_sqrt = Conv.THENC
+      (simpLib.SIMP_CONV bossLib.pure_ss
+        [smtfloatWordSqrtTheory.smtfp_word_sqrt_fields_def,
+         smtfloatWordSqrtTheory.smtfp_word_sqrt_significand_def],
+       Conv.DEPTH_CONV loop)
+  end
 
   (* The theorem that rewrites [head] applied to [arguments] by [law], after
      each floating-point argument is replaced by its representation.
@@ -1167,6 +1211,13 @@ struct
         {law = smtfloatWordDivTheory.smtfp_word_div_exact,
          circuit = smtfloatWordDivTheory.smtfp_word_div_def,
          widths = div_widths}},
+     {name = "smtfp_sqrt",
+      definitions = smtfloatWordSqrtTheory.smtfp_word_sqrt_step_def ::
+        rounder_definitions,
+      represent = expanded_rounded_representation (SOME expand_sqrt)
+        {law = smtfloatWordSqrtTheory.smtfp_word_sqrt_exact,
+         circuit = smtfloatWordSqrtTheory.smtfp_word_sqrt_def,
+         widths = sqrt_widths}},
      {name = "smtfp_to_fp",
       definitions = smtfloatWordConvertTheory.smtfp_word_to_fp_fields_def ::
         smtfloatWordConvertTheory.smtfp_word_convert_unpack_def ::
@@ -1664,9 +1715,10 @@ struct
       val law2 = addsub_law subtract (instantiate_widths word_admission
         (addsub_widths
           {operands = List.map
-             (format_of word_admission o Term.type_of)
+             (arithmetic_format_of word_admission o Term.type_of)
              [left_bits, right_bits],
-           result = format_of word_admission (Term.type_of left_bits)}) law)
+           result = arithmetic_format_of word_admission
+             (Term.type_of left_bits)}) law)
       val (_, equation) = boolSyntax.dest_imp (Thm.concl law2)
       (* Discharge and close the bounded observation over field holes, not
          the already represented operands in [actual]. *)

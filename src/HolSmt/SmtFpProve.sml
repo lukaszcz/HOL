@@ -65,7 +65,8 @@ struct
        "proforma rewrites, closed executable FP terms, checked " ^
        "packed decompositions, selected symbolic FP predicates, " ^
        "comparisons, abs/neg conversions, fp.to_real arithmetic, " ^
-       "and symbolic add/sub/mul/div, format conversion and word-to-FP " ^
+       "and symbolic add/sub/mul/div/sqrt, format conversion and " ^
+       "word-to-FP " ^
        "circuits below packed width 32; " ^
        "capability refusal: symbolic FP operations outside those named " ^
        "families or identities outside the proved schemas have no " ^
