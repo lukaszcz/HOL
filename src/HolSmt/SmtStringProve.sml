@@ -10,17 +10,17 @@ struct
   fun profile name f x = Profile.profile_with_exn_name name f x
 
   (* A String rung declines a goal beyond its node or step budget. *)
-  val maximum_nodes = SmtResource.max_bitblast_term_nodes
+  val string_node_budget = SmtResource.max_bitblast_term_nodes
 
   fun with_string_budget case_id prove t =
     SmtResource.with_resource_step_time "String" case_id
       (fn target =>
         (SmtResource.check_nodes case_id SmtResource.term_nodes_up_to
-           maximum_nodes target;
+           string_node_budget target;
          prove target)) t
 
   fun check_string_nodes case_id measure =
-    SmtResource.check_nodes case_id measure maximum_nodes
+    SmtResource.check_nodes case_id measure string_node_budget
 
   val string_admission =
     {within=SmtResource.with_resource_step_time "String",
@@ -1403,10 +1403,6 @@ struct
           "aut_accept"] @
        smtstring_consts "string" ["string_lt", "string_le"])
 
-  datatype family_scan_result =
-      FamilyAbsent
-    | FamilyFound of int
-    | TraversalLimit of int
 
   (* The visited set starts at its 4093-bucket plateau. Physical identity
      decides whether a node has already been visited. *)
@@ -1421,10 +1417,11 @@ struct
 
   fun is_string_theory_node term = is_named_const string_theory_names term
 
-  fun scan_string_family maximum t =
+  fun scan_string_family t =
     let
+      val maximum = SmtResource.scaled string_node_budget
       fun scan target =
-      let
+        let
           val seen = new_pointer_seen ()
           fun children term rest =
             if Term.is_comb term then
@@ -1434,42 +1431,29 @@ struct
               let val (_, body) = Term.dest_abs term in body :: rest end
             else
               rest
-          fun loop observed [] = FamilyAbsent
+          fun loop _ [] = false
             | loop observed (term :: rest) =
-                if seen term then
-                  loop observed rest
+                if seen term then loop observed rest
+                else if observed = maximum then
+                  (SmtResource.step_breached (); true)
                 else
                   let
-                    val observed = Int.min (maximum + 1, observed + 1)
-                    val named_head =
-                      let val (head, _) = boolSyntax.strip_comb term
-                      in is_named_const string_theory_names head end
-                      handle Feedback.HOL_ERR _ => false
+                    val (head, _) = boolSyntax.strip_comb term
                   in
-                    if observed > maximum then
-                      TraversalLimit observed
-                    else if named_head orelse
-                            is_named_const string_theory_names term then
-                      FamilyFound observed
-                    else
-                      loop observed (children term rest)
+                    is_named_const string_theory_names head orelse
+                    loop (observed + 1) (children term rest)
                   end
         in
           loop 0 [target]
         end
     in
-      case SmtResource.with_resource_step_time
-          "String" "family-admission" scan t of
-        FamilyAbsent => false
-      | _ => true
+      SmtResource.with_resource_step_time "String" "family-admission" scan t
     end
 
-  (* Classification is deliberately non-declining: a traversal cap or a
-     scan timeout means that the target is too large for this family, not
-     that it ceased to be a String target.  The caller's named rung budget
-     then declines it. *)
+  (* Incomplete classification steers replay toward the String prover.
+     If that path fails, a larger scan can reconsider the dispatch. *)
   fun has_string_theory_term t =
-    scan_string_family maximum_nodes t
+    scan_string_family t
     handle Feedback.HOL_ERR error =>
       if SmtResource.is_limit error then true
       else raise Feedback.HOL_ERR error
@@ -1949,7 +1933,7 @@ struct
         let
           fun work goal =
             ((SmtResource.check_nodes "rewrite" SmtResource.term_nodes_up_to
-                maximum_nodes goal)
+                string_node_budget goal)
              handle error as Feedback.HOL_ERR _ => raise BudgetRefused error;
              prove goal)
         in
