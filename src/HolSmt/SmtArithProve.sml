@@ -187,6 +187,7 @@ struct
   val rdiv_intro_cancel =
     rdiv_instance HolSmtTheory.SMT_RDIV_INTRO_CANCEL_CLAUSE
 
+  (* Initial limits for the closed-subterm evaluation pass. *)
   val ground_subterm_eval_max_nodes = 4096
   val ground_subterm_eval_max_calls = 8
   val ground_subterm_eval_steps_per_call = 100000
@@ -208,8 +209,10 @@ struct
     fun stop head =
       case Thread_Data.get steps_left of
           SOME left =>
-            if !left <= 0 then true
-            else (left := !left - 1; previous_stop head)
+            if !left > 0 then (left := !left - 1; previous_stop head)
+            else if !left = 0 then
+              (left := ~1; SmtResource.step_breached (); true)
+            else true
         | NONE => previous_stop head
     val () = computeLib.stoppers := SOME stop
   in
@@ -223,32 +226,25 @@ struct
      are not visited; an unchanged compound is not selected and the pass
      continues once through its children.  Thus every node is attempted at
      most once and maximal closed compounds changed by bounded EVAL are never
-     revisited.  The 4096-node preflight and eight-attempt guard are hard:
-     exceeding either raises without returning a rewrite.  Each EVAL call
-     instead has a soft 100000-step stopper.  Reaching it may return a
-     partially changed kernel theorem, and the conversion accepts that proved
-     partial rewrite.  Wholly unchanged inputs raise without manufacturing a
-     rewrite. *)
+     revisited.  The preflight and compound count defer this pass if it
+     reaches its budget. An EVAL call can return a checked partial rewrite
+     when it uses its allowance. Wholly unchanged inputs decline. *)
   fun ground_subterm_eval_conv target =
     let
-      val nodes = SmtResource.term_nodes_up_to
-        ground_subterm_eval_max_nodes target
-      val _ = nodes <= ground_subterm_eval_max_nodes orelse
-        raise ERR "ground_subterm_eval_conv"
-          ("resource limit: input exceeds " ^
-           Int.toString ground_subterm_eval_max_nodes ^
-           " syntax nodes")
+      val _ = SmtResource.check_nodes "ground_subterm_eval_conv"
+        SmtResource.term_nodes_up_to ground_subterm_eval_max_nodes target
       val calls = ref 0
+      val steps_per_call =
+        SmtResource.scaled ground_subterm_eval_steps_per_call
       fun eval_closed tm =
         let
-          val _ = !calls < ground_subterm_eval_max_calls orelse
-            raise ERR "ground_subterm_eval_conv"
-              ("resource limit: more than " ^
-               Int.toString ground_subterm_eval_max_calls ^
-               " closed-compound attempts")
+          val _ = if SmtResource.exceeds ground_subterm_eval_max_calls
+              (!calls + 1) then
+            SmtResource.raise_limit "ground_subterm_eval_conv"
+              "closed-compound evaluation budget reached"
+            else ()
           val _ = calls := !calls + 1
-          val th = with_eval_steps ground_subterm_eval_steps_per_call
-            bossLib.EVAL tm
+          val th = with_eval_steps steps_per_call bossLib.EVAL tm
           val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl th)
         in
           if lhs ~~ rhs then raise Conv.UNCHANGED else th
@@ -652,13 +648,11 @@ struct
   fun arith_prove_after_simp t =
     (* Preserve the generic simplifier fallback for small non-real goals;
        real division itself benefits from normalization before arithmetic. *)
-    if not (SmtResource.contains
-        (fn tm => Term.type_of tm = realSyntax.real_ty) t) andalso
-       SmtResource.term_nodes_up_to arith_split_max_target_nodes t >
-         arith_split_max_target_nodes then
-      raise ERR "arith_prove_after_simp" "large target without reals"
-    else
     let
+      val _ = if SmtResource.contains
+          (fn tm => Term.type_of tm = realSyntax.real_ty) t then ()
+        else SmtResource.check_nodes "arith_prove_after_simp"
+          SmtResource.term_nodes_up_to arith_split_max_target_nodes t
       val t_eq_t' =
         simpLib.SIMP_CONV (bossLib.srw_ss())
           [HolSmtTheory.smt_rdiv_eq_div] t
@@ -899,6 +893,7 @@ struct
         if walk goal then SOME (HOLset.listItems (!found)) else NONE
       end
 
+    (* The sample count steers false goals away from proof search. *)
     val number_of_points = 40
 
     (* A point of distinct values, then assignments of 0, 1, -1 and 2 to

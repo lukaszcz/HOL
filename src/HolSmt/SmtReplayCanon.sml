@@ -876,10 +876,12 @@ struct
       [guarded integerTheory.INT_NOT_LT,guarded realTheory.REAL_NOT_LT]
     end
 
+  (* Initial theorem size for conversion on a compact operator schema. *)
+  val canon_schema_node_budget = 4096
+
   fun compact_schema patterns graph scope conversion source =
     let
       exception Shape
-      val template_limit = 4096
       fun attempt pattern =
         let
           val types = new_type_order ()
@@ -951,7 +953,8 @@ struct
             (Redblackmap.listItems (!holes))
           val schema = checked_graph_schema graph scope
             {theorem = theorem,holes = List.map #2 pairs,
-             operands = List.map #1 pairs,template_limit = template_limit}
+             operands = List.map #1 pairs,
+             template_limit = canon_schema_node_budget}
         in
           if graph_schema_source schema = graph_schema_result schema then
             NONE else SOME schema

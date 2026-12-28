@@ -12,14 +12,14 @@
 structure CPC_AciProducer =
 struct
   open HolKernel
+  (* The template size steers larger obligations to checked native ACI. *)
   val maximum = SmtResource.max_skeleton_replay_dag_nodes
   exception Declined
 
   type product =
     {template : term, operands : (term * term) list, theorem : thm}
 
-  (* Pointer-only tables: structural Term.compare is NOT safe for an opaque
-     operand, even when that operand is a Boolean connective itself. *)
+  (* The plateau steers larger schemas to the full pointer-table size. *)
   val max_buckets = 4093
   fun table buckets = Array.array (buckets, [])
   (* Use only a two-level routing hint, not Resource's deeper metric hash.
@@ -39,8 +39,9 @@ struct
     end
   (* Two binary walks visit at most 2^(depth + 2) - 2 occurrences.
      Use an odd bucket count, capped at the full-depth size. *)
+  val bucket_sizing_depth = 10
   fun bucket_count depth =
-    if depth >= 0 andalso depth < 10 then
+    if depth >= 0 andalso depth < bucket_sizing_depth then
       IntInf.toInt (IntInf.pow (2, depth + 2)) - 1
     else max_buckets
 

@@ -46,10 +46,11 @@ struct
     let
       (* This grammar has no binders. Reject them on the syntax frontier,
          before a count-only opener can execute native range-Type work. *)
+      val maximum = SmtResource.scaled template_limit
       fun size [] count = count
         | size (term :: rest) count =
-            if count >= template_limit then
-              raise ERR "checked_graph_schema" "expanded operator schema"
+            if count >= maximum then
+              SmtResource.node_limit "checked_graph_schema" maximum
             else if Term.is_comb term then
               let val (operator,operand) = Term.dest_comb term
               in size (operator :: operand :: rest) (count + 1) end

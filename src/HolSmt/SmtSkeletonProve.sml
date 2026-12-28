@@ -2013,7 +2013,7 @@ struct
       fun tick () =
         (work := !work + 1;
          if !work <= limit then ()
-         else raise ERR "clause_frontier_prove" "Boolean frontier too large")
+         else SmtResource.node_limit "clause_frontier_prove" limit)
       fun clauses [] reversed = List.rev reversed
         | clauses (term :: pending) reversed =
             (tick ();
@@ -2093,12 +2093,13 @@ struct
             else literal term)
           val schematic = clause target
           val variables = List.map #2 (Redblackmap.listItems (!atoms))
-          val valuations = List.foldl
-            (fn (_, count) => if count > limit div 2 then limit + 1
-                             else count * 2) 1 variables
-          val _ = if valuations <= limit then ()
-            else raise ERR "clause_frontier_prove"
-              "Boolean truth table too large"
+          fun check_valuations [] _ = ()
+            | check_valuations (_ :: rest) remaining =
+                if remaining < 2 then
+                  SmtResource.raise_limit "clause_frontier_prove"
+                    "Boolean truth table exceeds its budget"
+                else check_valuations rest (remaining div 2)
+          val _ = check_valuations variables limit
           fun prove () =
             let
               val valuation = Array.array (List.length variables, false)
@@ -2273,6 +2274,8 @@ struct
       val admission = new_type_admission_context ()
       val cache = ref (Redblackmap.mkDict term_order)
       val visited = ref 0
+      val maximum = SmtResource.scaled
+        SmtResource.max_skeleton_replay_dag_nodes
       (* Match the distribution law against a constant-size schematic
          frontier, never against its opaque value DAGs or binder bodies.
          Native Type matching is admitted before constructing that frontier.
@@ -2303,10 +2306,8 @@ struct
         | NONE =>
             let
               val _ = visited := !visited + 1
-              val _ = !visited <=
-                  SmtResource.max_skeleton_replay_dag_nodes orelse
-                raise ERR "conditional_equality_conv"
-                  "conditional equality frontier too large"
+              val _ = SmtResource.check_effective_limit
+                "conditional_equality_conv" maximum (!visited)
               fun equality () =
                 let
                   val (left, right) = boolSyntax.dest_eq term
@@ -2353,6 +2354,8 @@ struct
       val cache = ref (Redblackmap.mkDict
         (pair_compare (term_order, term_order)))
       val visited = ref 0
+      val maximum = SmtResource.scaled
+        SmtResource.max_skeleton_replay_dag_nodes
       fun boolean_island left right =
         Term.type_of left = Type.bool andalso
         (Option.isSome (skeleton_children left) orelse
@@ -2366,9 +2369,8 @@ struct
           | NONE =>
               let
                 val _ = visited := !visited + 1
-                val _ = !visited <=
-                    SmtResource.max_skeleton_replay_dag_nodes orelse
-                  raise ERR "congruence_prove" "congruence frontier too large"
+                val _ = SmtResource.check_effective_limit
+                  "congruence_prove" maximum (!visited)
                 fun structural () =
                   if Term.is_comb left andalso Term.is_comb right then
                     let

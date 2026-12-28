@@ -17,6 +17,7 @@
 structure Z3_DefinitionProjection =
 struct
 
+  (* The operand bound steers larger projections to checked INST. *)
   val operand_budget = 8192
   datatype plan = Plan of
     {substitution : (Term.term,Term.term) Lib.subst,

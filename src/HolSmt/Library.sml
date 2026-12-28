@@ -2960,6 +2960,9 @@ struct
 
   (* Polynomial arithmetic should treat conditional branches as opaque atoms;
      splitting them first is both unnecessary and potentially exponential. *)
+  (* Initial allowance for the native conditional arithmetic fallback. *)
+  val conditional_arith_node_budget = 256
+
   fun arith_prove_raw_using ring nonlinear tm =
     let
       fun raw target =
@@ -2986,8 +2989,12 @@ struct
                "arith-conditional-bounds"
                (arith_prove_conditional_bounds nonlinear atoms)) tm
          handle Feedback.HOL_ERR error =>
-           if Option.isSome (SmtReplayImport.bounded_raw_size 256 tm)
-           then raw tm else raise Feedback.HOL_ERR error)
+           let val limit = SmtResource.scaled conditional_arith_node_budget in
+             case SmtReplayImport.bounded_raw_size limit tm of
+               SOME _ => raw tm
+             | NONE =>
+                 (SmtResource.step_breached (); raise Feedback.HOL_ERR error)
+           end)
     end
 
   (* cvc5 and Z3 may lower MIN/MAX or natural subtraction to conditionals.

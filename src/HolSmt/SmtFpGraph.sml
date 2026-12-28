@@ -214,7 +214,7 @@ struct
     if numSyntax.is_numeral count then Thm.REFL count
     else
       let
-        val limit = SmtResource.max_bv_replay_term_nodes
+        val limit = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
         val source_limit = case Int.maxInt of SOME n => n
           | NONE => SmtResource.max_metric
         val graph = G.new ()
@@ -243,7 +243,7 @@ struct
                 val right = boolSyntax.rhs (Thm.concl children)
                 val reduced =
                   case SmtReplayImport.bounded_raw_size limit right of
-                    NONE => Thm.REFL right
+                    NONE => (SmtResource.step_breached (); Thm.REFL right)
                   | SOME _ =>
                       (SmtWordGraph.admit_primitive_type admission
                          (Term.type_of right);

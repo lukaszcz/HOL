@@ -140,24 +140,13 @@ struct
   val max_fp_arithmetic_circuit_width = 32
   val max_bitblast_step_time = Time.fromSeconds 10
   val max_bitblast_term_nodes = 200000
-  (* TASK_17 measurement, commit 1f0a12403, Poly/ML 5.9.2: the authentic
-     word8 COND_BBLAST bridge clause has 1,695,351 tree nodes and completed
-     in 40.158 s (the prior independent measurement was 40.318 s).  Small
-     word8 word_decide/rewrite/BV-th-lemma cases took 0.038/0.083/0.006 s.
-     Two million nodes admits that legitimate clause; 90 seconds gives more
-     than 2x time headroom.  TASK_15's owned-fragment precondition is the
-     primary defense; these limits are the heap-pressure backstop. *)
+  (* Initial limits for replaying finite-word proof steps. *)
   val max_bv_replay_step_time = Time.fromSeconds 90
   val max_bv_replay_term_nodes = 2000000
-  (* This replay class is measured as a DAG, not an unfolded tree.  The
-     authentic word32 midpoint proof contains a 4,332-node shared skeleton;
-     8,192 is the next fixed power-of-two capacity.  Each admitted attempt
-     still has its independent 30-second kernel-replay boundary. *)
+  (* Initial limits for checked Boolean skeletons, measured as DAGs. *)
   val max_skeleton_replay_step_time = Time.fromSeconds 30
   val max_skeleton_replay_dag_nodes = 8192
-  (* Discharging a deferred proof hypothesis runs a general first-order
-     search, so bound it: an undischargeable hypothesis must fail with a
-     diagnostic rather than hang the replay. *)
+  (* Initial CPU-time allowance for deferred hypothesis entailment. *)
   val max_hypothesis_entailment_time = Time.fromSeconds 10
   (* The time that a case split over argument equations gives, at first, to
      its query that excludes them all: arithmetic can take exponential time
@@ -1118,10 +1107,7 @@ struct
      inferences either. *)
   val max_metis_time = Time.fromSeconds 1
 
-  (* Clausification is exponential in the nesting of conditionals and case
-     expressions, so a replay rung gives METIS only targets up to this many
-     nodes rather than spend its second of CPU time clausifying; the bound
-     is above every target METIS proves in HolSmt's tests and examples. *)
+  (* Initial bound on target size before METIS clausification. *)
   val metis_max_target_nodes = 1000
   fun metis_admits t =
     let val limit = scaled metis_max_target_nodes in

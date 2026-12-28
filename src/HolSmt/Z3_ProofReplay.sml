@@ -2155,20 +2155,25 @@ local
        target;
      measure target)
 
+  (* Initial limits for the checked schematic Boolean clause routes. *)
   val max_def_axiom_boolean_spine_nodes = 512
   val max_def_axiom_boolean_comparisons = 4096
   val max_def_axiom_atom_compare_nodes = 256
   val max_def_axiom_atom_compare_work = 131072
 
-  fun def_axiom_clause_frontier keep_negated_disjunctions (state : state) =
-    if Library.no_fastpath () then
-      if keep_negated_disjunctions then SmtSkeletonProve.clause_frontier_prove
-      else SmtSkeletonProve.clause_frontier_prove_initial
-    else
-      (if keep_negated_disjunctions then
-         SmtSkeletonProve.clause_frontier_prove_indexed
-       else SmtSkeletonProve.clause_frontier_prove_indexed_initial)
-        (#frontier_context state) (def_axiom_skeleton_context state)
+  fun def_axiom_clause_frontier keep_negated_disjunctions (state : state)
+      limit =
+    let
+      val prove = if Library.no_fastpath () then
+        if keep_negated_disjunctions then
+          SmtSkeletonProve.clause_frontier_prove
+        else SmtSkeletonProve.clause_frontier_prove_initial
+      else
+        (if keep_negated_disjunctions then
+           SmtSkeletonProve.clause_frontier_prove_indexed
+         else SmtSkeletonProve.clause_frontier_prove_indexed_initial)
+          (#frontier_context state) (def_axiom_skeleton_context state)
+    in prove (SmtResource.scaled limit) end
 
   datatype def_axiom_disjunction_step =
       DefAxiomDisjunctionLeft of term
@@ -2193,10 +2198,10 @@ local
 
   fun bounded_def_axiom_work counter maximum kind =
     (counter := !counter + 1;
-     if !counter <= maximum then ()
-     else raise DEF_AXIOM_DECLINE
-       ("def_axiom_boolean_spine",
-        kind ^ " exceeds its structural bound"))
+     if SmtResource.exceeds maximum (!counter) then
+       raise DEF_AXIOM_DECLINE ("def_axiom_boolean_spine",
+         kind ^ " exceeds its structural bound")
+     else ())
 
   fun def_axiom_conjunction counter target =
     let
@@ -2359,6 +2364,9 @@ local
 
   fun def_axiom_member_schema target =
     let
+      val atom_limit = SmtResource.scaled max_def_axiom_atom_compare_nodes
+      fun overflow nodes = if nodes > atom_limit then
+        (SmtResource.step_breached (); true) else false
       val _ = boolSyntax.is_disj target orelse
         def_axiom_decline "def_axiom_conjunction_member"
           "target is not a disjunction"
@@ -2374,22 +2382,24 @@ local
 
       fun add_work amount =
         (comparison_work := !comparison_work + amount;
-         if !comparison_work <= max_def_axiom_atom_compare_work then ()
-         else def_axiom_decline "def_axiom_conjunction_member"
-           "Boolean atom comparison work exceeds its structural bound")
+         if SmtResource.exceeds max_def_axiom_atom_compare_work
+             (!comparison_work) then
+           def_axiom_decline "def_axiom_conjunction_member"
+             "Boolean atom comparison work exceeds its structural bound"
+         else ())
 
       fun same_member actual =
         if Portable.pointer_eq (actual, right) then true
         else
           let
             val actual_nodes = SmtResource.term_nodes_up_to
-              max_def_axiom_atom_compare_nodes actual
+              atom_limit actual
             val right_nodes = SmtResource.term_nodes_up_to
-              max_def_axiom_atom_compare_nodes right
+              atom_limit right
             val _ = add_work (actual_nodes + right_nodes)
           in
-            actual_nodes <= max_def_axiom_atom_compare_nodes andalso
-            right_nodes <= max_def_axiom_atom_compare_nodes andalso
+            not (overflow actual_nodes) andalso
+            not (overflow right_nodes) andalso
             Term.aconv actual right
           end
 
@@ -2445,6 +2455,9 @@ local
      one of the complementary literals. *)
   fun def_axiom_clause_schema target =
     let
+      val atom_limit = SmtResource.scaled max_def_axiom_atom_compare_nodes
+      fun overflow nodes = if nodes > atom_limit then
+        (SmtResource.step_breached (); true) else false
       val disjunction_nodes = ref 0
       val conjunction_nodes = ref 0
       val comparisons = ref 0
@@ -2453,12 +2466,14 @@ local
 
       fun add_work amount =
         (comparison_work := !comparison_work + amount;
-         if !comparison_work <= max_def_axiom_atom_compare_work then ()
-         else def_axiom_decline "def_axiom_conjunction_clause"
-           "Boolean atom comparison work exceeds its structural bound")
+         if SmtResource.exceeds max_def_axiom_atom_compare_work
+             (!comparison_work) then
+           def_axiom_decline "def_axiom_conjunction_clause"
+             "Boolean atom comparison work exceeds its structural bound"
+         else ())
 
       fun term_nodes actual = SmtResource.term_nodes_up_to
-        max_def_axiom_atom_compare_nodes actual
+        atom_limit actual
 
       fun same_actual (left, left_nodes) (right, right_nodes) =
         (bounded_def_axiom_work comparisons
@@ -2466,8 +2481,8 @@ local
          if Portable.pointer_eq (left, right) then true
          else
            (add_work (left_nodes + right_nodes);
-            left_nodes <= max_def_axiom_atom_compare_nodes andalso
-            right_nodes <= max_def_axiom_atom_compare_nodes andalso
+            not (overflow left_nodes) andalso
+            not (overflow right_nodes) andalso
             Term.aconv left right))
 
       fun disjunction current entries =
@@ -2618,6 +2633,9 @@ local
 
   fun instantiate_def_axiom_schematic target substitution theorem =
     let
+      val atom_limit = SmtResource.scaled max_def_axiom_atom_compare_nodes
+      fun overflow nodes = if nodes > atom_limit then
+        (SmtResource.step_breached (); true) else false
       val _ = List.null (Thm.hyp theorem) orelse
         raise ERR "instantiate_def_axiom_schematic"
           "schematic theorem has hypotheses"
@@ -2628,18 +2646,18 @@ local
       val alpha_work = ref 0
       fun add_alpha_work amount =
         (alpha_work := !alpha_work + amount;
-         if !alpha_work <= max_def_axiom_atom_compare_work then ()
-         else raise SmtSkeletonProve.REANCHOR_LIMIT)
+         if SmtResource.exceeds max_def_axiom_atom_compare_work (!alpha_work)
+         then raise SmtSkeletonProve.REANCHOR_LIMIT else ())
       fun small_alpha left right =
         let
           val left_nodes = SmtResource.term_nodes_up_to
-            max_def_axiom_atom_compare_nodes left
+            atom_limit left
           val right_nodes = SmtResource.term_nodes_up_to
-            max_def_axiom_atom_compare_nodes right
+            atom_limit right
           val _ = add_alpha_work (left_nodes + right_nodes)
         in
-          if left_nodes <= max_def_axiom_atom_compare_nodes andalso
-             right_nodes <= max_def_axiom_atom_compare_nodes then
+          if not (overflow left_nodes) andalso
+             not (overflow right_nodes) then
             Thm.ALPHA left right
           else raise SmtSkeletonProve.REANCHOR_LIMIT
         end
@@ -2855,33 +2873,32 @@ local
           else tautLib.TAUT_PROVE target
         end) target
 
+  (* Initial limits for word replay by conditional case splitting. *)
+  val conditional_word_dag_budget = 128
+  val conditional_word_width_budget = 8
+
   fun bounded_conditional_word_prove target =
     let
-      (* Splitting conditionals is exponential in their Boolean spine.
-         This helper is a small finite-word rewrite rung; larger shared
-         character DAGs stay on their dedicated bounded routes. *)
-      val maximum = 128
       val _ = SmtWordProve.has_word_atom target orelse
         raise ERR "bounded_conditional_word_prove"
           "goal is outside the finite-word fragment"
       val _ = not (has_arith_atom target) orelse
         raise ERR "bounded_conditional_word_prove"
           "mixed arithmetic/word goal is outside this fragment"
-      fun oversized_word subterm =
-        wordsSyntax.is_word_type (Term.type_of subterm) andalso
-        Arbnum.toInt (wordsSyntax.size_of subterm) > 8
-        handle Overflow => true
-      val _ = not (#found
-          (Library.term_contains_measure oversized_word target)) orelse
-        raise ERR "bounded_conditional_word_prove"
-          "conditional word width exceeds the admission bound"
       val _ = #found (Library.term_contains_measure boolSyntax.is_cond target)
         orelse raise ERR "bounded_conditional_word_prove"
           "finite-word goal contains no conditional"
-      val observed = SmtResource.dag_nodes_up_to maximum target
-      val _ = observed <= maximum orelse
-        raise ERR "bounded_conditional_word_prove"
-          "conditional finite-word DAG exceeds the admission bound"
+      val width = Arbnum.fromInt
+        (SmtResource.scaled conditional_word_width_budget)
+      fun oversized_word subterm =
+        wordsSyntax.is_word_type (Term.type_of subterm) andalso
+        Arbnum.> (wordsSyntax.size_of subterm,width)
+      val _ = if #found (Library.term_contains_measure oversized_word target)
+        then SmtResource.raise_limit "bounded_conditional_word_prove"
+          "conditional word width exceeds its admission budget"
+        else ()
+      val _ = SmtResource.check_nodes "bounded_conditional_word_prove"
+        SmtResource.dag_nodes_up_to conditional_word_dag_budget target
     in
       SmtResource.with_resource_step_time "BitVector"
         "z3-rewrite-conditional-fp-word"
@@ -4109,10 +4126,10 @@ local
      splitting the same conditional branches. *)
   fun def_axiom_word_circuit target =
     let
-      val maximum = SmtResource.max_skeleton_replay_dag_nodes
-      val nodes = SmtResource.dag_nodes_up_to (maximum + 1) target
-      val _ = nodes <= maximum andalso
-        Library.term_contains_type wordsSyntax.is_word_type target orelse
+      val _ = SmtResource.check_nodes "def_axiom_word_circuit"
+        SmtResource.dag_nodes_up_to SmtResource.max_skeleton_replay_dag_nodes
+        target
+      val _ = Library.term_contains_type wordsSyntax.is_word_type target orelse
         raise ERR "def_axiom_word_circuit"
           "goal is outside the bounded word-circuit domain"
     in
@@ -9173,8 +9190,12 @@ local
   (* Past its DAG limit the skeleton declines, and the caller's legacy
      procedure runs. *)
   fun skeleton_general_attempt state target =
-    let val maximum = SmtResource.max_skeleton_replay_dag_nodes in
-      if SmtResource.dag_nodes_up_to maximum target > maximum then
+    let
+      val budget = SmtResource.max_skeleton_replay_dag_nodes
+      val maximum = SmtResource.scaled budget
+    in
+      if SmtResource.exceeds budget
+          (SmtResource.dag_nodes_up_to maximum target) then
         SmtSkeletonDispatch.Declined
       else SmtSkeletonDispatch.attempt (#skeleton_context state) target
     end
