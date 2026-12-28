@@ -1,19 +1,11 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 
-(* A decision procedure for closed SMT-LIB regular expressions, by Brzozowski
-   derivatives.  Closed means that the strings and numbers in an expression
-   are literals.  Every function raises HOL_ERR on other terms; for a relation
-   that does not hold, the message names a shortest separating word. *)
+(* Equivalence and inclusion of SMT-LIB regular expressions, by Boolean
+   reasoning and derivatives. Unsupported relations raise HOL_ERR. *)
 
 signature SmtRegLanDecide =
 sig
   include Abbrev
-
-  (* |- reglan_equiv r r', where r' is the normal form of r.  Expressions that
-     differ only in the order, grouping and repetition of the operands of
-     their unions and intersections have the same normal form, in this call
-     and any other. *)
-  val normal_conv : term -> thm
 
   (* |- reglan_equiv r s *)
   val equiv_prove : term * term -> thm
@@ -21,6 +13,17 @@ sig
   (* |- !u. re_lang r u ==> re_lang s u *)
   val subset_prove : term * term -> thm
 
-  (* smt_in_re s r = T or F, for a literal string s *)
+  (* Prove a conclusion separately in each character interval. The callback
+     may use the interval assumption and request an equivalence between the
+     derivative by that character and a proposed expression. *)
+  val derivative_cases :
+    term * term -> (thm -> (term -> thm) -> thm) -> thm
+
+  (* smt_in_re s r = T or F. Literal ends can settle membership of a
+     string with an unknown middle. *)
   val member_conv : conv
+  (* Compare two memberships after consuming their literal ends. *)
+  val shifted_equiv : term * term -> thm
+  val shifted_implication : thm list -> term -> thm
+
 end
