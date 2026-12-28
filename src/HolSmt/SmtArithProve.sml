@@ -1392,14 +1392,22 @@ struct
     else raise ERR "integer_ring" "no integer equality"
 
   fun compact_arithmetic_goal expensive target =
-    case if boolSyntax.is_imp_only target andalso expensive () then
-           SmtNonlinearProve.project_implications target
-         else NONE of
-      SOME projection => SOME projection
-    | NONE =>
-        if SmtReplayCanon.shared target then
-          Lib.total SmtReplayCanon.shared_polynomial_form target
+    let
+      fun compact_polynomial goal =
+        if SmtReplayCanon.shared goal then
+          Lib.total SmtReplayCanon.shared_polynomial_form goal
         else NONE
+    in
+      case if boolSyntax.is_imp_only target andalso expensive () then
+             SmtNonlinearProve.project_implications target
+           else NONE of
+        NONE => compact_polynomial target
+      | SOME (goal, restore) =>
+          (* Projecting premises can leave a shared polynomial conclusion. *)
+          (case compact_polynomial goal of
+             NONE => SOME (goal, restore)
+           | SOME (compact, transport) => SOME (compact, restore o transport))
+    end
 
   fun on_compact_arithmetic prove target =
     case compact_arithmetic_goal (fn () => expensive_sharing target) target of
@@ -1965,12 +1973,20 @@ struct
                   fun assume fact residue =
                     Thm.MP (decide method
                       (boolSyntax.mk_imp (Thm.concl fact, residue))) fact
+                  fun split goal =
+                    if Portable.pointer_eq (goal, t) orelse
+                       List.exists (fn conditional => order (pivot,
+                         guard conditional) = EQUAL)
+                         (Library.arith_conditional_atoms goal)
+                    then split_conditional_guard assume pivot goal
+                    (* Normalization can cancel all uses of the guard. *)
+                    else decide method goal
                 in
                   (* A shared guard needs only two residual proofs. *)
                   if List.all (fn conditional => order (pivot,
                        guard conditional) = EQUAL) rest then
                     profile "arith(common-conditional-guard)"
-                      (split_conditional_guard assume pivot) t
+                      (on_compact_arithmetic split) t
                   else raise failure
                 end))
     handle Feedback.HOL_ERR _ =>
