@@ -211,7 +211,9 @@ struct
         (Thm.AP_TERM numSyntax.less_tm card, length)
       val reduced = Conv.CONV_RULE (Conv.RAND_CONV (Conv.THENC
         (Rewrite.PURE_REWRITE_CONV
-           [arithmeticTheory.EXP_0, arithmeticTheory.EXP_1],
+           [arithmeticTheory.EXP_0, arithmeticTheory.EXP_1,
+            arithmeticTheory.MULT_0, arithmeticTheory.MULT_LEFT_1,
+            arithmeticTheory.MULT_RIGHT_1, arithmeticTheory.ADD_0],
          reduceLib.REDUCE_CONV))) comparison
       val proved = SmtStepProve.prove premises
         (boolSyntax.rhs (Thm.concl reduced))
@@ -265,7 +267,7 @@ struct
           let
             val (variables, body) =
               case CPC_ProofParser.open_binder (Term.rand tm) of
-                SOME opened => opened
+                SOME {variables, body, ...} => (variables, body)
               | NONE => Lib.apfst (fn variable => [variable])
                   (boolSyntax.dest_forall tm)
             val (inner, leaf) = open_block body

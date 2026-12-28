@@ -356,7 +356,7 @@ local
     else if Term.is_abs term then
       SmtPointerTable.memo (!term_shapes) term (fn () =>
         case CPC_ProofParser.open_binder term of
-          SOME (_, body) =>
+          SOME {body, ...} =>
             join_shapes {conjunction = false, regroups = false, binder = true}
               (term_shape body)
         | NONE => unshared_shape term)
@@ -6637,6 +6637,12 @@ local
     let
       fun mismatch () = raise ERR "cong"
         "premises do not rewrite the operands of the source"
+      val assignments = ListPair.foldlEq (fn (variable, premise, map) =>
+        Redblackmap.insert (map, variable, premise))
+        (Redblackmap.mkDict Term.var_compare) (variables, prems)
+      fun assigned term =
+        if Term.is_var term then Redblackmap.peek (assignments, term)
+        else NONE
       fun walk pattern part =
         if Portable.pointer_eq (pattern, part) then NONE
         else if Term.is_comb pattern then
@@ -6658,9 +6664,8 @@ local
                  (Term.mk_comb (pattern, variable))))) body)
           end
         else
-          case List.find (fn (saved, _) => Term.aconv saved pattern)
-              (ListPair.zip (variables, prems)) of
-            SOME (_, premise) =>
+          case assigned pattern of
+            SOME premise =>
               let val left = boolSyntax.lhs (Thm.concl premise) in
                 if Portable.pointer_eq (part, left) then SOME premise
                 else if Term.aconv part left then

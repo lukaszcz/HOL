@@ -398,10 +398,14 @@ local
 
   (* Keep the parser's open body. Reopening its closed image with the
      kernel's abstraction destructor would copy shared operands. *)
+  type open_block =
+    {variables : Term.term list, body : Term.term,
+     close : Term.term list * Term.term -> Term.term}
+
   val cpc_open_binders = parse_table (fn () =>
     SmtPointerTable.new {hint = SmtReplayImport.pointer_code 4,
       initial = 1, plateau = 4093} :
-      (Term.term list * Term.term) SmtPointerTable.table)
+      open_block SmtPointerTable.table)
 
   fun open_binder abstraction =
     SmtPointerTable.lookup (!(cpc_open_binders ())) abstraction
@@ -421,9 +425,9 @@ local
           in HOLset.union (free_vars f, free_vars x) end
         else if Term.is_abs tm then
           (case open_binder tm of
-             SOME (locals, body) =>
+             SOME {variables, body, ...} =>
                HOLset.difference (free_vars body,
-                 HOLset.fromList Term.var_compare locals)
+                 HOLset.fromList Term.var_compare variables)
            | NONE => Term.FVL [tm] Term.empty_varset)
         else Term.empty_varset)
       fun project bound roots =
@@ -445,10 +449,10 @@ local
               else
                 case open_binder tm of
                   NONE => tm
-                | SOME (locals, body) =>
-                    let val opened = project (HOLset.addList (bound, locals))
+                | SOME {variables, body, close} =>
+                    let val opened = project (HOLset.addList (bound, variables))
                       [body]
-                    in Term.list_mk_abs (locals, List.hd opened) end)
+                    in close (variables, List.hd opened) end)
         in List.map abstract roots end
       val compact = project (HOLset.fromList Term.var_compare variables) roots
     in (compact, !substitutions) end
@@ -461,9 +465,10 @@ local
         else
           let val (parts, restore) = abstract_binder_parts variables [body]
           in Term.subst restore (close (variables, List.hd parts)) end
+      val abstraction = if name = "lambda" then Lib.I else Term.rand
       val _ = if List.null variables then () else
-        SmtPointerTable.insert (!(cpc_open_binders ()))
-          (if name = "lambda" then term else Term.rand term) (variables, body)
+        SmtPointerTable.insert (!(cpc_open_binders ())) (abstraction term)
+          {variables = variables, body = body, close = abstraction o close}
     in term end
 
   (* Quoting is lexical for ordinary user symbols, but quoted spellings of
