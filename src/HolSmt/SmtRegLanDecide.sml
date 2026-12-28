@@ -375,6 +375,7 @@ struct
     {nodes : (key, re) Redblackmap.dict ref,
      opaque : (term, int) Redblackmap.dict ref,
      assignments : (term, term * bool) Redblackmap.dict,
+     share_opaque : term -> term,
      character : term,
      reversals : (int, normal) Redblackmap.dict ref,
      (* concatenations, unions and intersections of two normal forms, keyed
@@ -401,10 +402,11 @@ struct
      (* Residual words and opaque inputs are placed in one instantiation. *)
      parameters : (term, term) Lib.subst ref}
 
-  fun session_for character assignments : session =
+  fun session_for character share_opaque assignments : session =
     {nodes = ref (Redblackmap.mkDict key_compare),
      opaque = ref (Redblackmap.mkDict (SmtReplayTermBridge.new_term_order ())),
      assignments = assignments,
+     share_opaque = share_opaque,
      character = character,
      reversals = ref (Redblackmap.mkDict Int.compare),
      pairs = ref (Redblackmap.mkDict key_compare),
@@ -417,7 +419,7 @@ struct
      links = ref [],
      parameters = ref []}
 
-  fun new_session assignments = session_for (genvar numSyntax.num) assignments
+  fun new_session share = session_for (genvar numSyntax.num) share
 
   fun compound_groups (s : session) =
     List.partition #2 (!(#compounds s))
@@ -1249,9 +1251,10 @@ struct
      after the session is concluded. *)
   fun opaque_node (s : session) original operand =
     let
-      val canonical = case Redblackmap.peek (#assignments s, original) of
+      val shared = #share_opaque s original
+      val canonical = case Redblackmap.peek (#assignments s, shared) of
           SOME (term, _) => term
-        | NONE => original
+        | NONE => shared
       val key = memo (#opaque s) canonical
         (fn () => Redblackmap.numItems (!(#opaque s)))
     in
@@ -2198,28 +2201,50 @@ struct
   (* Entry points                                                         *)
   (* -------------------------------------------------------------------- *)
 
+  (* All case branches use the same graph for opaque operands. Restore
+     hypotheses with these representatives so kernel comparisons between
+     distinct guards can stop at equal shared arguments. The graph
+     retains abstractions in their original scopes. *)
+  fun new_opaque_sharing () =
+    let
+      open SmtReplayGraph
+      val graph = new ()
+      val scope = root_scope graph
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun visit tm = SmtPointerTable.memo seen tm (fn () =>
+        if is_comb tm then
+          application graph scope (visit (rator tm), visit (rand tm))
+        else if is_var tm then resolve_variable graph scope tm
+        else if is_const tm then constant graph scope tm
+        else #node (retain_source graph scope tm))
+    in representative graph o visit end
+
   (* Query the empty word only when a derivative needs to distinguish it.
      The same assignment is used throughout one exploration. *)
   fun with_nullability_align align run input =
     let
-      fun prove assumptions =
-        run (new_session assumptions) input
-        handle Split_nullable r =>
-          let
-            val positive = prove (Redblackmap.insert
-              (assumptions, r, (r,true)))
-            val negative = prove (Redblackmap.insert
-              (assumptions, r, (r,false)))
-            val test = mk_comb (nullable_tm, r)
-            val negative =
-              align (concl positive) negative
-              handle HOL_ERR _ => raise ERR "with_nullability"
-                "membership depends on nullability"
-          in
-            DISJ_CASES (SPEC test boolTheory.EXCLUDED_MIDDLE) positive negative
-          end
+      val empty = Redblackmap.mkDict (SmtReplayTermBridge.new_term_order ())
+      fun prove share assumptions =
+        run (new_session share assumptions) input
+        handle Split_nullable r => split share assumptions r
+      and split share assumptions original =
+        let
+          val r = share original
+          fun branch value = prove share (Redblackmap.insert
+            (assumptions, r, (r, value)))
+          val positive = branch true
+          val negative = branch false
+          val test = mk_comb (nullable_tm, r)
+          val negative =
+            align (concl positive) negative
+            handle HOL_ERR _ => raise ERR "with_nullability"
+              "membership depends on nullability"
+        in
+          DISJ_CASES (SPEC test boolTheory.EXCLUDED_MIDDLE) positive negative
+        end
     in
-      prove (Redblackmap.mkDict (SmtReplayTermBridge.new_term_order ()))
+      run (new_session I empty) input
+      handle Split_nullable r => split (new_opaque_sharing ()) empty r
     end
 
   fun with_nullability run =
@@ -2418,7 +2443,8 @@ struct
                 (Redblackmap.mkDict (SmtReplayTermBridge.new_term_order ()))
               fun compare target = memo comparisons target (fn () =>
                 let
-                  val session = session_for char_var (#assignments outer)
+                  val session = session_for char_var (#share_opaque outer)
+                    (#assignments outer)
                   val source = convert session regex
                   val output = convert session target
                   val dx = deriv session (any_character session member)
