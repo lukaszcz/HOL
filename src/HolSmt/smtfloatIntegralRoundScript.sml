@@ -1435,3 +1435,176 @@ Proof
     [LET_THM, smt_real_to_int_quotient_positive, smt_real_to_int_quotient_negative,
     wordsLib.WORD_DECIDE ``(1w : word1) <> 0w``]
 QED
+
+(* The local rounding intervals distinguish the adjacent integers.
+   The nearest candidates must also beat the two virtual infinity
+   endpoints used by the underlying IEEE rounding operation. *)
+Definition integral_choice_bounds_def:
+  integral_choice_bounds mode (x : real) (y : real) <=>
+   case mode of
+      RNE => 2 * abs (y - x) <= 1 /\
+             (2 * abs (y - x) = 1 ==> ?n. EVEN n /\ abs y = &n)
+    | RNA => 2 * abs (y - x) <= 1 /\
+             (2 * abs (y - x) = 1 ==> abs x <= abs y)
+    | RTP => y - 1 < x /\ x <= y
+    | RTN => y <= x /\ x < y + 1
+    | RTZ => abs y <= abs x /\ abs x < abs y + 1 /\
+             ((0 <= x /\ 0 <= y) \/ (x <= 0 /\ y <= 0))
+End
+
+Theorem integral_nonzero_input[local]:
+  float_is_integral (y : ('t,'w) float) /\ ~float_is_zero y /\
+  2 * abs (float_to_real y - x) <= 1 ==> x <> 0
+Proof
+  strip_tac >>
+  `1 <= abs (float_to_real y)` by
+    metis_tac [integral_float_abs_lt_one_is_zero, REAL_NOT_LT] >>
+  strip_tac >>
+  qpat_x_assum `2 * abs (float_to_real y - x) <= 1` mp_tac >>
+  qpat_x_assum `1 <= abs (float_to_real y)` mp_tac >>
+  asm_rewrite_tac [REAL_SUB_RZERO] >> realLib.REAL_ARITH_TAC
+QED
+
+Theorem integral_choice_RNA_value[local]:
+  -threshold (:'t # 'w) < x /\ x < threshold (:'t # 'w) /\
+  float_is_integral (y : ('t,'w) float) /\
+  2 * abs (float_to_real y - x) <= 1 /\
+  (2 * abs (float_to_real y - x) = 1 ==> abs x <= abs (float_to_real y)) /\
+  abs (float_to_real y - x) <
+    abs (float_to_real (float_plus_infinity (:'t # 'w)) - x) /\
+  abs (float_to_real y - x) <
+    abs (float_to_real (float_minus_infinity (:'t # 'w)) - x) ==>
+  float_to_real (integral_round_tiesToAway x : ('t,'w) float) =
+  float_to_real y
+Proof
+  strip_tac >> Cases_on `float_is_zero y`
+  >- (fs [binary_ieeeTheory.float_is_zero_to_real, ABS_NEG] >>
+      irule (iffLR binary_ieeeTheory.float_is_zero_to_real) >>
+      irule integral_round_RNA_zero_class >> simp [] >>
+      qpat_x_assum `2 * abs x <= 1` mp_tac >>
+      qpat_x_assum `2 * abs x = 1 ==> abs x <= 0` mp_tac >>
+      realLib.REAL_ARITH_TAC) >>
+  `x <> 0` by (irule integral_nonzero_input >> metis_tac []) >>
+  Cases_on `2 * abs (float_to_real y - x) = 1`
+  >- (`integral_round_tiesToAway x = y` by
+       (irule integral_round_tiesToAway_nearest >> simp []) >> simp []) >>
+  `2 * abs (float_to_real y - x) < 1` by metis_tac [REAL_LT_LE] >>
+  `integral_round_tiesToAway x = y` by
+    (irule integral_round_tiesToAway_strict_nearest >> simp []) >>
+  simp []
+QED
+
+Theorem integral_choice_RTZ_bracket[local]:
+  abs (y : real) <= abs x /\ abs x < abs y + 1 /\
+  ((0 <= x /\ 0 <= y) \/ (x <= 0 /\ y <= 0)) /\ y <> 0 ==>
+  (0 < y /\ y <= x /\ x < y + 1) \/
+  (y < 0 /\ y - 1 < x /\ x <= y)
+Proof
+  realLib.REAL_ARITH_TAC
+QED
+
+Theorem integral_choice_value[local]:
+  abs x <= largest (:'t # 'w) /\ float_is_integral (y : ('t,'w) float) /\
+  integral_choice_bounds mode x (float_to_real y) /\
+  ((mode = RNE \/ mode = RNA) ==>
+   abs (float_to_real y - x) <
+     abs (float_to_real (float_plus_infinity (:'t # 'w)) - x) /\
+   abs (float_to_real y - x) <
+     abs (float_to_real (float_minus_infinity (:'t # 'w)) - x)) ==>
+  float_to_real (smt_integral_round mode x : ('t,'w) float) =
+  float_to_real y
+Proof
+  strip_tac >>
+  `-largest (:'t # 'w) <= x /\ x <= largest (:'t # 'w)` by
+    fs [ABS_BOUNDS] >>
+  `-threshold (:'t # 'w) < x /\ x < threshold (:'t # 'w)` by
+    (rewrite_tac [GSYM ABS_BOUNDS_LT] >>
+     metis_tac [REAL_LET_TRANS, binary_ieeeTheory.largest_lt_threshold]) >>
+  Cases_on `mode` >> fs [smt_integral_round_def, integral_choice_bounds_def]
+  >- (Cases_on `2 * abs (float_to_real y - x) = 1`
+      >- (Cases_on `float_is_zero y`
+          >- (fs [binary_ieeeTheory.float_is_zero_to_real, ABS_NEG] >>
+              irule (iffLR binary_ieeeTheory.float_is_zero_to_real) >>
+              irule integral_round_RNE_zero_class >> simp [] >>
+              qpat_x_assum `2 * abs x <= 1` mp_tac >>
+              realLib.REAL_ARITH_TAC) >>
+          `integral_round roundTiesToEven x = y` by
+            (irule integral_round_RNE_nearest >> simp []) >> simp []) >>
+      `2 * abs (float_to_real y - x) < 1` by metis_tac [REAL_LT_LE] >>
+      irule integral_round_RNE_strict_value >> simp [])
+  >- (irule integral_choice_RNA_value >> simp [])
+  >- (Cases_on `float_is_zero y`
+      >- (fs [binary_ieeeTheory.float_is_zero_to_real] >>
+          irule (iffLR binary_ieeeTheory.float_is_zero_to_real) >>
+          irule integral_round_RTP_zero_class >> simp []) >>
+      `integral_round roundTowardPositive x = y` by
+        (irule integral_round_RTP_inrange >> simp []) >> simp [])
+  >- (Cases_on `float_is_zero y`
+      >- (fs [binary_ieeeTheory.float_is_zero_to_real] >>
+          irule (iffLR binary_ieeeTheory.float_is_zero_to_real) >>
+          irule integral_round_RTN_zero_class >> simp []) >>
+      `integral_round roundTowardNegative x = y` by
+        (irule integral_round_RTN_inrange >> simp []) >> simp []) >>
+  (Cases_on `float_is_zero y`
+   >- (fs [binary_ieeeTheory.float_is_zero_to_real] >>
+       irule (iffLR binary_ieeeTheory.float_is_zero_to_real) >>
+       irule integral_round_RTZ_zero_class >> simp []) >>
+   `(0 < float_to_real y /\ float_to_real y <= x /\
+     x < float_to_real y + 1) \/
+    (float_to_real y < 0 /\ float_to_real y - 1 < x /\
+     x <= float_to_real y)` by
+     (irule integral_choice_RTZ_bracket >> fs [binary_ieeeTheory.float_is_zero_to_real]) >>
+   `integral_round roundTowardZero x = y` by
+     metis_tac [integral_round_RTZ_positive, integral_round_RTZ_negative] >>
+   simp [])
+QED
+
+Theorem integral_restore_value[local]:
+  x.Sign = y.Sign /\ float_to_real z = float_to_real y ==>
+  smt_float_restore_zero_sign (x : ('t,'w) float) z = y
+Proof
+  strip_tac >> Cases_on `float_is_zero y`
+  >- (`float_is_zero z` by metis_tac [binary_ieeeTheory.float_is_zero_to_real] >>
+      `y = float_plus_zero (:'t # 'w) \/ y = float_minus_zero (:'t # 'w)` by
+        metis_tac [binary_ieeeTheory.float_is_zero_to_real,
+                   binary_ieeePropsTheory.float_to_real_EQ0_cases] >>
+      fs [smt_float_restore_zero_sign_def, binary_ieeeTheory.float_plus_zero_def,
+          binary_ieeeTheory.float_minus_zero_def,
+          binary_ieeeTheory.float_negate_def]) >>
+  `z = y` by metis_tac [binary_ieeeTheory.float_to_real_eq] >>
+  simp [smt_float_restore_zero_sign_def]
+QED
+
+Theorem smt_float_round_to_integral_candidate:
+  float_value (x : ('t,'w) float) = Float r /\
+  float_is_finite y /\ x.Sign = y.Sign /\
+  float_to_real y = real_of_int (smt_real_to_int mode r) /\
+  integral_choice_bounds mode r (float_to_real y) /\
+  ((mode = RNE \/ mode = RNA) ==>
+   abs (float_to_real y - r) <
+     abs (float_to_real (float_plus_infinity (:'t # 'w)) - r) /\
+   abs (float_to_real y - r) <
+     abs (float_to_real (float_minus_infinity (:'t # 'w)) - r)) ==>
+  smt_float_round_to_integral mode x = y
+Proof
+  strip_tac >>
+  `float_to_real x = r` by
+    metis_tac [binary_ieeePropsTheory.float_value_float_to_real] >>
+  `float_is_finite x` by metis_tac [binary_ieeeTheory.float_is_finite_thm] >>
+  `abs r <= largest (:'t # 'w)` by
+    metis_tac [lift_ieeeTheory.float_to_real_finite] >>
+  `float_is_integral y` by
+    (imp_res_tac binary_ieeePropsTheory.float_value_eq_float_to_real >>
+     asm_rewrite_tac [binary_ieeeTheory.float_is_integral_def] >>
+     simp [is_integral_real_of_int]) >>
+  `abs (float_to_real y) <= largest (:'t # 'w)` by
+    simp [lift_ieeeTheory.float_to_real_finite] >>
+  `~smt_float_integral_overflow mode x` by
+    (asm_rewrite_tac [smt_float_integral_overflow_def] >>
+     metis_tac [REAL_NOT_LT]) >>
+  `float_to_real (smt_integral_round mode r : ('t,'w) float) =
+   float_to_real y` by
+    (irule integral_choice_value >> metis_tac []) >>
+  simp [smt_float_round_to_integral_def] >>
+  irule integral_restore_value >> simp []
+QED
