@@ -224,7 +224,8 @@ struct
       fun binary definition = operation (count_law definition) NONE [0, 1]
     in
       [binary bagTheory.BAG_UNION, binary bagTheory.BAG_DIFF,
-       binary bagTheory.BAG_MERGE, binary bagTheory.BAG_INTER,
+       operation HolSmtTheory.smt_bag_merge_count NONE [0, 1],
+       operation HolSmtTheory.smt_bag_inter_count NONE [0, 1],
        operation HolSmtTheory.smt_bag_insert_count (SOME 0) [1],
        operation (count_law bagTheory.EMPTY_BAG_alt) NONE [],
        operation (count_law bagTheory.BAG_FILTER_DEF) NONE [0, 1],
@@ -250,6 +251,10 @@ struct
      [HolSmtTheory.smt_bag_additive_update_read,
       HolSmtTheory.smt_bag_count_sum_not_less,
       arithmeticTheory.ADD_SUB, arithmeticTheory.ADD_SUB2,
+      arithmeticTheory.EQ_ADD_LCANCEL, arithmeticTheory.EQ_ADD_RCANCEL,
+      integerTheory.INT_EQ_LADD, integerTheory.INT_EQ_RADD,
+      arithmeticTheory.MIN_IDEM, arithmeticTheory.MAX_IDEM,
+      HolSmtTheory.smt_min_repeat, HolSmtTheory.smt_max_repeat,
       boolTheory.COND_CLAUSES,
       HolSmtTheory.smt_bag_member_count, bagTheory.BAG_INN,
       arithmeticTheory.GREATER_EQ, HolSmtTheory.smt_bag_sub_inter,
@@ -384,15 +389,33 @@ struct
     in SmtReplayCanon.shared_rewriter_using SmtReplayTermBridge.exact_left
          {whole = whole, node = node} end
 
+  val expand_extremum = Rewrite.GEN_REWRITE_CONV Lib.I Rewrite.empty_rewrites
+    [arithmeticTheory.MIN_DEF, arithmeticTheory.MAX_DEF]
+
+  fun prove_scalar arith t =
+    SmtResource.or_else (fn () => SmtSkeletonProve.propositional_prove t)
+      (fn () =>
+        let
+          fun rewrite term =
+            SOME (expand_extremum term)
+            handle Conv.UNCHANGED => NONE | Feedback.HOL_ERR _ => NONE
+          val expand = SmtReplayCanon.new_shared_rewriter
+            SmtReplayTermBridge.exact_left {whole = Lib.K NONE, node = rewrite}
+        in
+          case expand t of
+            NONE => arith t
+          | SOME eq =>
+              SmtReplayTermBridge.match_eq_mp (Thm.SYM eq)
+                (arith (boolSyntax.rhs (Thm.concl eq)))
+        end)
+
   fun prove_projection arith target =
     let
       val (defs, goal, back) =
         SmtArrayProve.pointwise_obligations count_rules (fn _ => []) target
         handle Conv.UNCHANGED =>
           raise ERR "reduce" "no pointwise observations"
-      fun scalar goal = SmtResource.or_else
-        (fn () => SmtSkeletonProve.propositional_prove goal)
-        (fn () => arith goal)
+      val scalar = prove_scalar arith
       fun close theorem =
         back (List.foldr (fn (d, th) => Thm.DISCH d th) theorem defs)
       fun dependent () =
@@ -450,10 +473,50 @@ struct
 
   fun bag_rung arith t = SmtResource.budget_rung (fn () => prove arith t)
 
-  fun bag_contextual_rung arith context t =
+  (* Project reads in the conclusion and in hypothesis theorems. Recover
+     only the source assumptions used by the projected contextual proof. *)
+  fun contextual_counts context t =
+    let
+      val (normalize, _) =
+        SmtArrayProve.read_normalizer (#rewrite count_rules)
+      fun project p =
+        case normalize p of SOME eq => eq | NONE => Thm.REFL p
+      val facts = List.map (fn p =>
+        Thm.EQ_MP (project p) (Thm.ASSUME p)) context
+      val eq = project t
+      val goal = boolSyntax.rhs (Thm.concl eq)
+      fun finite p =
+        pred_setSyntax.is_finite p orelse
+        (Term.is_comb p andalso Term.same_const (Term.rator p) finite_bag)
+      val asms = List.map Thm.concl facts
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun lookup h =
+        Lib.first (fn fact => order (Thm.concl fact, h) = EQUAL) facts
+      fun simplify assumptions =
+        SmtArrayProve.restore_context_facts facts
+          (Tactical.TAC_PROOF ((assumptions, goal),
+             bossLib.ASM_SIMP_TAC (bossLib.srw_ss ()) []))
+      (* A count can follow from its finiteness guard alone. Prove this
+         before looking up an assertion of the same count. *)
+      val guards = List.filter finite asms
+      fun guarded () =
+        if not (List.null guards) andalso SmtResource.exists_dag finite goal
+        then simplify guards else raise ERR "prove" "no finite count guard"
+      val theorem = SmtResource.or_else guarded (fn () =>
+        SmtResource.or_else
+          (fn () => SmtReplayTermBridge.align_conclusion goal (lookup goal))
+          (fn () => simplify asms))
+    in SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) theorem end
+
+  fun bag_contextual_rung context t =
     SmtResource.budget_rung (fn () =>
-      let
-        val goal = boolSyntax.list_mk_imp (context, t)
-        val theorem = prove arith goal
-      in Drule.LIST_MP (List.map Thm.ASSUME context) theorem end)
+      SmtResource.or_else (fn () => contextual_counts context t) (fn () =>
+        let
+          fun prove goal = Tactical.TAC_PROOF (goal,
+            bossLib.ASM_SIMP_TAC boolSimps.bool_ss [])
+        in
+          SmtArrayProve.contextual_pointwise count_rules prove context t
+          handle Conv.UNCHANGED =>
+            raise ERR "prove" "no contextual count observations"
+        end))
 end

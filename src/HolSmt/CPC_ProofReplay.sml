@@ -9765,8 +9765,7 @@ local
           | NONE => context_terms ()
         in
           Option.map discharge_prems
-            (SmtBagProve.bag_contextual_rung SmtStepProve.prove_multiplicities
-               context target budget)
+            (SmtBagProve.bag_contextual_rung context target budget)
         end
       val fp_lowering = Portable.HOLSusp.delay SmtFpGraph.new_lowering
       fun replay_fp () =

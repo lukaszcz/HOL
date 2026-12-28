@@ -6117,6 +6117,36 @@ Proof
   simp [bagTheory.BAG_IN, bagTheory.BAG_INN] >> decide_tac
 QED
 
+Theorem smt_bag_inter_count:
+  !b c x. BAG_INTER b c (x:'a) = MIN (b x) (c x)
+Proof
+  simp [bagTheory.BAG_INTER, arithmeticTheory.MIN_DEF]
+QED
+
+Theorem smt_bag_merge_count:
+  !b c x. BAG_MERGE b c (x:'a) = MAX (b x) (c x)
+Proof
+  simp [bagTheory.BAG_MERGE, arithmeticTheory.MAX_DEF]
+QED
+
+Theorem smt_min_repeat:
+  !x y. (MIN (MIN x y) x = MIN x y) /\
+        (MIN (MIN x y) y = MIN x y) /\
+        (MIN x (MIN x y) = MIN x y) /\
+        (MIN y (MIN x y) = MIN x y)
+Proof
+  rw [arithmeticTheory.MIN_DEF] >> decide_tac
+QED
+
+Theorem smt_max_repeat:
+  !x y. (MAX (MAX x y) x = MAX x y) /\
+        (MAX (MAX x y) y = MAX x y) /\
+        (MAX x (MAX x y) = MAX x y) /\
+        (MAX y (MAX x y) = MAX x y)
+Proof
+  rw [arithmeticTheory.MAX_DEF] >> decide_tac
+QED
+
 Theorem smt_bag_inter_count_left:
   !b c x. (BAG_INTER b c (x:'a) = b x) <=> b x <= c x
 Proof

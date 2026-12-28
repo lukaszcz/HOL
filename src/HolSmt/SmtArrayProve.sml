@@ -423,12 +423,14 @@ struct
   fun read_normalizer rewrite =
     let
       val order = SmtSkeletonProve.new_semantic_order ()
-      val reads = SmtPointerTable.new
+      fun new_pairs () = SmtPointerTable.new
         {hint = fn (f, x) => Word.+ (SmtResource.pointer_code f,
                                      SmtResource.pointer_code x),
          initial = 31, plateau = 4093}
-      fun same_read ((f, x), (g, y)) =
+      fun same_pair ((f, x), (g, y)) =
         Portable.pointer_eq (f, g) andalso Portable.pointer_eq (x, y)
+      val reads = new_pairs ()
+      val comparisons = new_pairs ()
       val steps = SmtReplayCanon.new_pointer_table ()
       val rebuilt = SmtReplayCanon.new_pointer_table ()
       fun exposed t = List.mapPartial Lib.I
@@ -497,8 +499,12 @@ struct
         else NONE)
       and read t =
         let
-          val conversion = SmtPointerTable.memo_with same_read reads
-            (Term.dest_comb t) (fn () =>
+          (* A split builds new equality spines over existing operands. *)
+          val (table, operands) =
+            if boolSyntax.is_eq t then (comparisons, boolSyntax.dest_eq t)
+            else (reads, Term.dest_comb t)
+          val conversion = SmtPointerTable.memo_with same_pair table
+            operands (fn () =>
               (let
                  val equation = law t
                  val raw = thm_rhs equation
@@ -508,7 +514,8 @@ struct
                     | Feedback.HOL_ERR _ => NONE))
         in
           Option.map (fn (raw, theorem) =>
-            (SmtPointerTable.insert steps t raw; theorem)) conversion
+            (SmtPointerTable.insert steps t raw;
+             SmtReplayTermBridge.exact_left t theorem)) conversion
         end
 
     in (visit, exposed) end
@@ -1135,17 +1142,18 @@ struct
     in
       if Option.isSome normal orelse not (List.null facts) then
         let
+          val observations = List.map #1 facts
           val (defs, goal, restore) = SmtCongruence.instantiate_shared (!names)
-              (boolSyntax.list_mk_imp (List.map #1 facts, view))
-          fun back theorem =
-            let val restored = List.foldl
-                  (fn ((_, fact), th) => SmtReplayTermBridge.match_mp th fact)
-                  (restore theorem) facts
-            in case normal of NONE => restored
-               | SOME eq =>
-                   SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) restored
-            end
-        in (defs, goal, back) end
+            (boolSyntax.list_mk_imp (observations, view))
+          fun back theorem = List.foldl
+            (fn ((_, fact), th) => SmtReplayTermBridge.match_mp th fact)
+            (restore theorem) facts
+          fun original theorem =
+            case normal of NONE => theorem
+            | SOME eq =>
+                SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) theorem
+        in {defs = defs, observations = observations, goal = goal,
+            back = back, original = original, normalize = normalize} end
       else raise Conv.UNCHANGED
     end
 
@@ -1154,14 +1162,60 @@ struct
       val (variables, body) =
         if boolSyntax.is_forall target then boolSyntax.strip_forall target
         else ([], target)
-      val (defs, goal, back) = reduce_body rules (congruences body) body
+      val {defs, goal, back, original, ...} =
+        reduce_body rules (congruences body) body
     in
-      (defs, goal, fn theorem => Thm.GENL variables (back theorem))
+      (defs, goal, fn theorem => Thm.GENL variables (original (back theorem)))
     end
 
   fun reduce_pointwise rules congruences target =
     let val (defs, goal, back) = pointwise_obligations rules congruences target
     in (boolSyntax.list_mk_imp (defs, goal), back) end
+
+  (* Transport only the dependencies of the checked contextual theorem.
+     PROVE_HYP itself introduces its argument's hypotheses even if the
+     corresponding hypothesis has already been discharged. *)
+  fun restore_context_facts facts theorem =
+    let
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun restore (hyp, th) =
+        if HOLset.member (Thm.hypset th, hyp) then
+          let val fact = Lib.first (fn fact =>
+                order (Thm.concl fact, hyp) = EQUAL) facts
+          in Drule.PROVE_HYP fact th end
+        else th
+    in HOLset.foldl restore theorem (Thm.hypset theorem) end
+
+  (* Supply read observations as local facts for the scalar proof. Close
+     just these and the auxiliary definitions before instantiating the
+     scalar names. The remaining hypotheses are projected source facts. *)
+  fun contextual_pointwise rules prove context target =
+    let
+      val input = boolSyntax.list_mk_imp (context, target)
+      val {defs, observations, goal, back, normalize, ...} =
+        reduce_body rules [] input
+      val _ = if List.null observations then raise Conv.UNCHANGED else ()
+      fun peel [] term = ([], term)
+        | peel (_ :: pending) term =
+            let val (premise, rest) = boolSyntax.dest_imp_only term
+                val (premises, conclusion) = peel pending rest
+            in (premise :: premises, conclusion) end
+      val (observed, body) = peel observations goal
+      val (premises, conclusion) = peel context body
+      val auxiliary = defs @ observed
+      val proof = prove (auxiliary @ premises, conclusion)
+      val projected = back (List.foldr (fn (p, th) => Thm.DISCH p th)
+        proof auxiliary)
+      fun source p =
+        let val assumption = Thm.ASSUME p in
+          case normalize p of NONE => assumption
+          | SOME eq => SmtReplayTermBridge.match_eq_mp eq assumption
+        end
+      val theorem = restore_context_facts (List.map source context) projected
+    in
+      case normalize target of NONE => theorem
+      | SOME eq => SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) theorem
+    end
 
   val reduce_with = reduce_pointwise no_extra_rules
   val reduce = reduce_with (fn _ => [])

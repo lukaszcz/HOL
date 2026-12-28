@@ -19,6 +19,6 @@ sig
   val prove : (Term.term -> Thm.thm) -> Term.term -> Thm.thm
   val bag_rung : (Term.term -> Thm.thm) ->
     Term.term -> SmtResource.step_budget -> Thm.thm option
-  val bag_contextual_rung : (Term.term -> Thm.thm) -> Term.term list ->
+  val bag_contextual_rung : Term.term list ->
     Term.term -> SmtResource.step_budget -> Thm.thm option
 end
