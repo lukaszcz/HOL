@@ -48,6 +48,22 @@ val _ =
            SOME instance => Option.isSome (#discrete instance)
          | NONE => false)
 
+val _ =
+  check
+    ("LINARITH simplification saves its budget for transitivity",
+     fn () =>
+       let
+         val _ = linarithLib.clear_linarith_caches ()
+         val budget = searchBudget.create
+           {candidates = SOME 200, applications = NONE, normalization = NONE}
+         val ss = simpLib.++
+           (boolSimps.bool_ss,
+            linarithLib.LINARITH_ss_budgeted (Context.snapshot ()) budget)
+       in
+         valid_closes (simpLib.SIMP_TAC ss [])
+           ([], ``x:num < y ==> y < z ==> x < z``)
+       end)
+
 val num_x = Term.mk_var ("linarith_num_x", numSyntax.num)
 val num_y = Term.mk_var ("linarith_num_y", numSyntax.num)
 val num_z = Term.mk_var ("linarith_num_z", numSyntax.num)

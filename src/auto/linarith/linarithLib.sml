@@ -2386,10 +2386,12 @@ type component_prover =
 val budgeted_conversion : component_prover option ThreadLocal.t =
   ThreadLocal.new ()
 
+fun decline_component _ _ _ = decline ""
+
 fun asked_conversion () =
   case ThreadLocal.get budgeted_conversion of
       SOME (SOME conversion) => conversion
-    | _ => (fn _ => fn _ => fn _ => decline "")
+    | _ => decline_component
 
 val (budgeted_cached, clear_budgeted_components, budgeted_proofs) =
   component_caches (fn limited => fn context => fn tm =>
@@ -2564,7 +2566,7 @@ fun fixed_envelope facts =
    proof uses with the current facts, including on a cache hit. *)
 fun with_envelope clear (proofs : component_proofs)
       ({source, source_facts, extend, smaller, ...} : envelope)
-      (answers : answers) context tm prepare prove =
+      (answers : answers) context tm prepare =
   let
     val discharge = Lib.rev_itlist discharge_used source_facts
     val previous = ref NONE
@@ -2583,7 +2585,8 @@ fun with_envelope clear (proofs : component_proofs)
       end
     fun query narrow extend =
       let
-        val combined = prepare (extend context)
+        val combined = extend context
+        val prove = prepare narrow combined
         val find = proofs_from combined
         fun known direct proof =
           let val raw = Lib.rev_itlist discharge_used context proof
@@ -2603,7 +2606,7 @@ fun with_envelope clear (proofs : component_proofs)
           | NONE =>
               (case find boolSyntax.F (known false) of
                    SOME th => Drule.CONTR tm th
-                 | NONE => prove narrow combined)
+                 | NONE => prove ())
       end
     (* RCACHE tries a cached contradiction before a direct proof. A
        ground fact can contribute only through a contradiction. Keep
@@ -2699,8 +2702,9 @@ fun cached_with_source source context tm =
     val answers = answers_for clear_components global_answers envelope
     val reached = reached_by (#variables envelope) context tm
   in
-    with_envelope clear_components global_proofs envelope answers reached tm I
-      (fn narrow => fn combined => EQT_ELIM (cached_prove narrow combined tm))
+    with_envelope clear_components global_proofs envelope answers reached tm
+      (fn narrow => fn combined => fn () =>
+         EQT_ELIM (cached_prove narrow combined tm))
   end
 
 (* [cache_check] admits [~tm] exactly when [tm] decomposes: [~tm] is
@@ -2751,9 +2755,17 @@ fun budgeted_context_prove ctxt budget limited context tm =
    question either. *)
 (* The table answers under the registries and the [arith_split] table
    its entries were proved under, as the static procedure's does. *)
-val discard_stale_budgeted =
+(* Even another carrier can supply facts about natural-number
+   variables. Only use the numeric countermodel in the absence of
+   extensions, and recheck that condition with the cache key. *)
+val refresh_budgeted =
   linarithData.memo_with_splits
-    (fn _ => clear_budgeted_caches ())
+    (fn splits =>
+       (clear_budgeted_caches ();
+        null splits andalso null (linarithData.derived_injections ()) andalso
+        case linarithData.all_instances () of
+            [one] => Portable.pointer_eq (one, linarithNum.instance)
+          | _ => false))
 
 fun memo_budgeted_with_arith ctxt budget =
   let
@@ -2764,7 +2776,7 @@ fun memo_budgeted_with_arith ctxt budget =
       budgeted_context_prove ctxt budget limited context tm
       handle Declined _ => decline ""
            | error => (deferred := SOME error; raise error)
-    fun cached narrow combined tm =
+    fun cached conversion narrow combined tm =
       let val outer = Option.join (ThreadLocal.get budgeted_conversion)
       in
         ThreadLocal.set (budgeted_conversion, SOME conversion);
@@ -2775,19 +2787,16 @@ fun memo_budgeted_with_arith ctxt budget =
     (* Both the solver and the reducer screen the query before asking. *)
     fun ask context tm =
       let
-        val _ = discard_stale_budgeted ctxt
+        val numeric = refresh_budgeted ctxt
         val envelope = arith_envelope facts
         val answers =
           answers_for clear_budgeted_components budgeted_answers envelope
         val reached = reached_by (#variables envelope) context tm
-        fun prepare combined =
-          let fun charge _ = searchBudget.charge budget searchBudget.Candidate
-          in charge (); List.app charge combined; combined end
-        fun prove narrow combined =
+        fun prove solve narrow combined () =
           let
             val _ = deferred := NONE
             val equation =
-              cached narrow combined tm
+              cached solve narrow combined tm
               handle Portable.Interrupt =>
                        (clear_budgeted_components ();
                         raise Portable.Interrupt)
@@ -2803,10 +2812,24 @@ fun memo_budgeted_with_arith ctxt budget =
                   (clear_budgeted_components (); raise original)
               | NONE => EQT_ELIM equation
           end
+        (* The admitted context is already being scanned. If it has a
+           model falsifying the question, every component can decline,
+           including those checked just for contradiction. Keep RCACHE's
+           ordinary lookup and recording of these negative answers. *)
+        fun prepare narrow combined =
+          let
+            fun charge () = searchBudget.charge budget searchBudget.Candidate
+            val model =
+              if numeric then linarithNum.order_forest charge combined tm
+              else (charge (); List.app (fn _ => charge ()) combined; false)
+          in
+            prove (if model then decline_component else conversion)
+              narrow combined
+          end
       in
         (* A remembered answer does no work, so it charges none. *)
         with_envelope clear_budgeted_components budgeted_proofs envelope
-          answers reached tm prepare prove
+          answers reached tm prepare
       end
   in
     ask
@@ -2953,10 +2976,7 @@ fun linarith_solver_budgeted ctxt budget =
    instances/, which a client loads by naming the structure it wants, so
    the load is that client's request for the carrier; num is the carrier
    this library ships with and has to be there for everyone who opens
-   it.  This is also the library's only mention of linarithNum, so it is
-   what links the structure in at all: registering from linarithNum
-   instead leaves num unregistered for a client that names only
-   linarithLib. *)
+   it. *)
 val _ = linarithData.register_instance linarithNum.instance
 
 end

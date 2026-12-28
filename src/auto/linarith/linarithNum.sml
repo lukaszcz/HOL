@@ -146,4 +146,35 @@ val instance : linarithData.linarith_instance =
       linarithSeedTheory.NUM_SUB_SPLIT],
    atom_facts = atom_facts}
 
+(* While admitting the question and its context, check for a simple
+   countermodel. Each comparison between distinct variables must add
+   a new vertex. The resulting forest has no directed cycle, so distinct
+   topological ranks in num satisfy every comparison, strict or weak.
+   The same assignment works on every component. *)
+fun order_forest charge context tm =
+  let
+    fun edge negate term seen =
+      let
+        val (reverse, body) =
+          if boolSyntax.is_neg term then (not negate, rand term)
+          else (negate, term)
+        val (left, y) = dest_comb body
+        val (opn, x) = dest_comb left
+        val lt = same_const opn numSyntax.less_tm
+      in
+        if not (is_var x andalso is_var y andalso
+                (lt orelse same_const opn numSyntax.leq_tm)) then NONE
+        else if aconv x y then (if lt = reverse then SOME seen else NONE)
+        else if HOLset.member (seen, x) andalso HOLset.member (seen, y)
+        then NONE
+        else SOME (HOLset.add (HOLset.add (seen, x), y))
+      end handle HOL_ERR _ => NONE
+    val _ = charge ()
+    val initial =
+      if aconv tm boolSyntax.F then SOME Term.empty_varset
+      else edge true tm Term.empty_varset
+    fun add (th, seen) =
+      (charge (); Option.mapPartial (edge false (Thm.concl th)) seen)
+  in Option.isSome (List.foldl add initial context) end
+
 end

@@ -8602,6 +8602,18 @@ val _ =
          (clasimpLib.AUTO_TAC [FINITE_INDUCT])
          ([], ``p ==> p /\ spent_p 3``))
 
+val _ =
+  check
+    ("FORCE proves two dependent complete inductions from a cold start",
+     fn () =>
+       (linarithLib.clear_linarith_caches ();
+        valid_closes
+          (clasimpLib.FORCE_TAC [arithmeticTheory.COMPLETE_INDUCTION])
+          ([``!n. (!m. m < n ==> (Q:num->bool) m) ==> Q n``,
+            ``!n. (!m. m < n ==> (P:num->bool) m) /\ (Q:num->bool) n
+                  ==> P n``],
+           ``(P:num->bool) k``)))
+
 (* Simplifying the step before the base case can invoke the same
    induction again on the statements about sets in its own step. *)
 val _ =
