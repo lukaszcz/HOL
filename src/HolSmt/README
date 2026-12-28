@@ -50,8 +50,8 @@ SmtStepProve.{sig,sml}  The general prover for one proof step of either
                         congruence and first-order search.
 SmtStringProve.sml      Checked proofs for SMT-LIB String and RegLan operations.
 SmtWordProve.{sig,sml}  Checked proofs of bit-vector goals.
-SmtRegLanDecide.{sig,sml} Equivalence and inclusion of closed RegLan
-                        expressions, decided by derivatives.
+SmtRegLanDecide.{sig,sml} Checked membership, equivalence and inclusion for
+                        regular languages by Boolean reasoning and derivatives.
 SmtResource.sml         Budgets of ordered replay alternatives; term measures.
 SolverSpec.sml          Definition of SMT solvers.
 TRUSTED_CODE_BASE.md    Higher-order trusted-translation note.
@@ -488,10 +488,11 @@ equality: any residual raw-float term is emitted with an uninterpreted sort,
 never an FP sort.  Checked Z3 and cvc5 replay covers the corpus-demonstrated
 part of this surface; unsupported symbolic shapes are named D2 gates.
 
-Checked replay lowers format conversion and signed and unsigned word
-conversion through proved word circuits. It evaluates real conversions whose
-arguments are closed. Open real conversions enter the graph as opaque
-floating-point inputs.
+Checked replay lowers square root, format conversion, and signed and
+unsigned word conversion through proved word circuits. Symbolic
+square-root lowering requires a packed width below 32 bits. Replay
+evaluates real conversions whose arguments are closed. Open real
+conversions enter the graph as opaque floating-point inputs.
 
 Phase 4 FloatingPoint support and diagnostic matrix:
 

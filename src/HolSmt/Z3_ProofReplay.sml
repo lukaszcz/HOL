@@ -5425,10 +5425,7 @@ local
      `=` or `iff`, all represented in HOL4 terms as `boolSyntax.mk_eq`. *)
   fun z3_refl (state, t) =
   if SmtRegLanProve.is_equiv t then
-    let val (left, right) = SmtRegLanProve.dest_equiv t in
-      if Term.aconv left right then (state, SmtRegLanProve.refl left)
-      else raise ERR "z3_refl" "regular-language endpoints differ"
-    end
+    (state, SmtRegLanProve.refl_between (SmtRegLanProve.dest_equiv t))
   else let
     val (lhs, rhs) = boolSyntax.dest_eq t
   in
@@ -7141,12 +7138,12 @@ local
             NONE
         end
         handle Feedback.HOL_ERR _ => NONE
-      val rewrite_theorems = List.mapPartial oriented definitions
-      val _ = not (List.null rewrite_theorems) orelse
+      val definition_rewrites = List.mapPartial oriented definitions
+      val _ = not (List.null definition_rewrites) orelse
         raise ERR "definition_normalization_prove"
           "no checked proof-local equality definition"
       val normalization =
-        Library.checked_definition_rewrite_conv rewrite_theorems target
+        Library.checked_definition_rewrite_conv definition_rewrites target
       val normalized = boolSyntax.rhs (Thm.concl normalization)
       val _ = not (Term.aconv target normalized) orelse
         raise ERR "definition_normalization_prove"
@@ -9023,6 +9020,9 @@ local
   case Lib.total rewrite_boolean_constant_schema target of
     SOME theorem => (state, theorem)
   | NONE =>
+  (case Lib.total SmtStringProve.member_rewrite target of
+     SOME theorem => (state, theorem)
+   | NONE =>
   (case SOME (rewrite_fp_packed_atom target)
       handle Feedback.HOL_ERR _ => NONE
            | SmtFpGraph.Declined _ => NONE of
@@ -9078,7 +9078,7 @@ local
     val _ = if trace then
       (Feedback.HOL_MESG "Z3 rewrite: proved";
        TextIO.flushOut TextIO.stdOut) else ()
-  in result end)))
+  in result end))))
 
   (* |- ~(!x. P x y) <=> ~(P (sk y) y)
      |- (?x. P x y) <=> P (sk y) y *)
@@ -9164,7 +9164,8 @@ local
 
   fun z3_symm (state, thm, t) =
     (state, if SmtRegLanProve.is_equiv (Thm.concl thm) then
-       SmtRegLanProve.sym thm else Thm.SYM thm)
+       SmtReplayTermBridge.align_conclusion t (SmtRegLanProve.sym thm)
+     else Thm.SYM thm)
 
   datatype th_lemma_cache_policy =
       D1PerformanceCache
@@ -10794,7 +10795,8 @@ local
 
   fun z3_trans (state, thm1, thm2, t) =
     (state, if SmtRegLanProve.is_equiv t then
-       SmtRegLanProve.trans thm1 thm2 else Thm.TRANS thm1 thm2)
+       SmtReplayTermBridge.align_conclusion t (SmtRegLanProve.trans thm1 thm2)
+     else Thm.TRANS thm1 thm2)
 
   (* `z3_trans_star` is supposed to handle multiple symmetry and transitivity
      rules. Z3 provides the following example:

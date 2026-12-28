@@ -518,27 +518,6 @@ Proof
         smtstringTheory.smtstr_rep_def]
 QED
 
-Theorem aut_accept_plus_allchar:
-  aut_accept s k (reglan_plus reglan_allchar) <=>
-  DROP k (smtstr_rep s) <> []
-Proof
-  `EVERY (\c. c <= 196607) (DROP k (smtstr_rep s))` by
-    (irule rich_listTheory.EVERY_DROP >> simp []) >>
-  simp [aut_accept_compute, smtstringTheory.smt_in_re_plus_allchar,
-        GSYM smtstringTheory.smtstr_rep_eq_nil,
-        smtstringTheory.smtstr_rep_def]
-QED
-
-(* A loop whose two bounds have been driven down to zero accepts exactly the
-   empty word; the derivative lemmas below hand the terminal state back in
-   this shape. *)
-Theorem aut_accept_loop_empty:
-  aut_accept s k (reglan_loop r 0 0) <=>
-  aut_accept s k (reglan_to_re (SmtStr []))
-Proof
-  simp [aut_accept_compute, smtstringTheory.smt_in_re_loop_empty]
-QED
-
 Theorem aut_accept_nonnullable_length:
   aut_accept s k r /\ ~re_nullable r ==>
   SUC k <= LENGTH (smtstr_rep s)
@@ -624,19 +603,45 @@ Proof
   simp [integerTheory.INT_GE, integerTheory.INT_OF_NUM_LE]
 QED
 
-Theorem aut_accept_step:
+Theorem aut_accept_deriv:
   k < LENGTH (smtstr_rep s) ==>
   (aut_accept s k r <=>
-  aut_accept s (SUC k)
-     (re_deriv (seq_nth_i s k) r))
+   aut_accept s (SUC k) (re_deriv (EL k (smtstr_rep s)) r))
 Proof
   strip_tac >>
   `DROP k (smtstr_rep s) =
      EL k (smtstr_rep s)::DROP (SUC k) (smtstr_rep s)` by
     simp [rich_listTheory.DROP_CONS_EL] >>
-  `seq_nth_i s k = EL k (smtstr_rep s)` by
-    simp [seq_nth_i_def] >>
   simp [aut_accept_lang, smtstringTheory.re_deriv_lang]
+QED
+
+Theorem aut_accept_step:
+  k < LENGTH (smtstr_rep s) ==>
+  (aut_accept s k r <=> aut_accept s (SUC k) (re_deriv (seq_nth_i s k) r))
+Proof
+  simp [aut_accept_deriv, seq_nth_i_def]
+QED
+
+Theorem aut_accept_step_int:
+  &k < smtstr_len s ==>
+  (aut_accept s k r <=> aut_accept s (SUC k) (re_deriv (seq_nth_i s k) r))
+Proof
+  simp [smtstringTheory.smtstr_len_def, integerTheory.INT_OF_NUM_LT,
+        aut_accept_step]
+QED
+
+Theorem aut_accept_end:
+  LENGTH (smtstr_rep s) <= k ==>
+  (aut_accept s k r <=> re_nullable r)
+Proof
+  strip_tac >> `DROP k (smtstr_rep s) = []` by simp [] >>
+  simp [aut_accept_lang, smtstringTheory.re_nullable_lang]
+QED
+
+Theorem aut_accept_equiv:
+  reglan_equiv r t ==> (aut_accept s k r <=> aut_accept s k t)
+Proof
+  simp [aut_accept_lang, smtstringTheory.reglan_equiv_def]
 QED
 
 Theorem aut_accept_transition:
@@ -659,122 +664,6 @@ Proof
   simp [smtstringTheory.smtstr_len_def,
         integerTheory.INT_OF_NUM_LE] >>
   metis_tac [aut_accept_transition]
-QED
-
-(* The derivative of a regex the Z3 automaton walks over, computed once for
-   arbitrary range endpoints, arbitrary loop bounds and an arbitrary state.
-   The named instances further down are corollaries; nothing here is tied to
-   the endpoints or bounds a particular benchmark happens to use. *)
-
-Theorem aut_accept_range_deriv:
-  lo <= 196607 /\ hi <= 196607 ==>
-  (aut_accept s k
-      (re_deriv d (reglan_range (SmtStr [lo]) (SmtStr [hi]))) <=>
-   d <= hi /\ lo <= d /\
-   aut_accept s k (reglan_to_re (SmtStr [])))
-Proof
-  strip_tac >>
-  Cases_on `lo <= d /\ d <= hi`
-  >- (`d <= 196607` by decide_tac >>
-      fs [smtstringTheory.re_deriv_def, aut_accept_compute,
-          smtstringTheory.smt_in_re_def,
-          smtstringTheory.smtstr_rep_def])
-  >> fs [smtstringTheory.re_deriv_def, aut_accept_compute,
-         smtstringTheory.smt_in_re_def,
-         smtstringTheory.smtstr_rep_def]
-QED
-
-Theorem aut_accept_loop_range_deriv:
-  lo <= 196607 /\ hi <= 196607 ==>
-  (aut_accept s k
-      (re_deriv d
-        (reglan_loop (reglan_range (SmtStr [lo]) (SmtStr [hi])) i n)) <=>
-   n <> 0 /\ lo <= d /\ d <= hi /\
-   aut_accept s k
-     (reglan_loop (reglan_range (SmtStr [lo]) (SmtStr [hi]))
-       (i - 1) (n - 1)))
-Proof
-  strip_tac >>
-  simp [aut_accept_compute, smtstringTheory.re_deriv_loop_range]
-QED
-
-Theorem aut_accept_loop_deriv:
-  c <= 196607 ==>
-  (aut_accept s k
-      (re_deriv d (reglan_loop (reglan_to_re (SmtStr [c])) i n)) <=>
-   n <> 0 /\ d = c /\
-   aut_accept s k
-     (reglan_loop (reglan_to_re (SmtStr [c])) (i - 1) (n - 1)))
-Proof
-  strip_tac >>
-  simp [aut_accept_compute,
-        smtstringTheory.re_deriv_loop_singleton]
-QED
-
-Theorem aut_accept_loop_nullable_deriv:
-  c <= 196607 ==>
-  (aut_accept s k
-      (re_deriv d
-        (reglan_loop
-          (reglan_union (reglan_to_re (SmtStr [c])) (reglan_to_re (SmtStr [])))
-          i n)) <=>
-   i <= n /\ n <> 0 /\ d = c /\
-   aut_accept s k
-     (reglan_loop
-       (reglan_union (reglan_to_re (SmtStr [c])) (reglan_to_re (SmtStr [])))
-       0 (n - 1)))
-Proof
-  strip_tac >>
-  simp [aut_accept_compute,
-        smtstringTheory.re_deriv_loop_nullable_singleton]
-QED
-
-(* The transition steps Z3's 'aut.accept' proofs emit, again for arbitrary
-   endpoints, bounds and states. *)
-
-Theorem aut_accept_range_transition:
-  lo <= 196607 /\ hi <= 196607 ==>
-  (~aut_accept s k (reglan_range (SmtStr [lo]) (SmtStr [hi])) \/
-   smtstr_len s <= &k \/
-   (seq_nth_i s k <= hi /\ lo <= seq_nth_i s k /\
-    aut_accept s (SUC k) (reglan_to_re (SmtStr []))))
-Proof
-  strip_tac >>
-  Cases_on `aut_accept s k (reglan_range (SmtStr [lo]) (SmtStr [hi]))` >>
-  simp [smtstringTheory.smtstr_len_def,
-        integerTheory.INT_OF_NUM_LE] >>
-  drule aut_accept_transition >>
-  simp [aut_accept_range_deriv]
-QED
-
-Theorem aut_accept_loop_range_transition:
-  lo <= 196607 /\ hi <= 196607 ==>
-  (~aut_accept s k
-      (reglan_loop (reglan_range (SmtStr [lo]) (SmtStr [hi])) i n) \/
-   smtstr_len s <= &k \/
-   (n <> 0 /\ seq_nth_i s k <= hi /\ lo <= seq_nth_i s k /\
-    aut_accept s (SUC k)
-      (reglan_loop (reglan_range (SmtStr [lo]) (SmtStr [hi]))
-        (i - 1) (n - 1))))
-Proof
-  strip_tac >>
-  Cases_on
-    `aut_accept s k
-       (reglan_loop (reglan_range (SmtStr [lo]) (SmtStr [hi])) i n)` >>
-  simp [smtstringTheory.smtstr_len_def,
-        integerTheory.INT_OF_NUM_LE] >>
-  drule aut_accept_transition >>
-  simp [aut_accept_loop_range_deriv] >>
-  metis_tac []
-QED
-
-Theorem aut_accept_loop_once:
-  aut_accept s k (reglan_loop r 1 1) <=> aut_accept s k r
-Proof
-  simp [aut_accept_compute] >>
-  PURE_REWRITE_TAC [smtstringTheory.smt_in_re_rep] >>
-  simp [smtstringTheory.re_lang_def] >>
-  metis_tac [smtstringTheory.reglan_loop_lang_once]
 QED
 
 Theorem aut_accept_loop_range_length_int:
@@ -842,47 +731,6 @@ Proof
   metis_tac [smt_in_loop_range_nth_at]
 QED
 
-Theorem aut_accept_loop_transition:
-  c <= 196607 ==>
-  (~aut_accept s k (reglan_loop (reglan_to_re (SmtStr [c])) i n) \/
-   smtstr_len s <= &k \/
-   (n <> 0 /\ seq_nth_i s k = c /\
-    aut_accept s (SUC k)
-      (reglan_loop (reglan_to_re (SmtStr [c])) (i - 1) (n - 1))))
-Proof
-  strip_tac >>
-  Cases_on `aut_accept s k (reglan_loop (reglan_to_re (SmtStr [c])) i n)` >>
-  simp [smtstringTheory.smtstr_len_def,
-        integerTheory.INT_OF_NUM_LE] >>
-  drule aut_accept_transition >>
-  simp [aut_accept_loop_deriv]
-QED
-
-Theorem aut_accept_loop_nullable_transition:
-  c <= 196607 ==>
-  (~aut_accept s k
-      (reglan_loop
-        (reglan_union (reglan_to_re (SmtStr [c])) (reglan_to_re (SmtStr [])))
-        i n) \/
-   smtstr_len s <= &k \/
-   (i <= n /\ n <> 0 /\ seq_nth_i s k = c /\
-    aut_accept s (SUC k)
-      (reglan_loop
-        (reglan_union (reglan_to_re (SmtStr [c])) (reglan_to_re (SmtStr [])))
-        0 (n - 1))))
-Proof
-  strip_tac >>
-  Cases_on
-    `aut_accept s k
-       (reglan_loop
-         (reglan_union (reglan_to_re (SmtStr [c])) (reglan_to_re (SmtStr [])))
-         i n)` >>
-  simp [smtstringTheory.smtstr_len_def,
-        integerTheory.INT_OF_NUM_LE] >>
-  drule aut_accept_transition >>
-  simp [aut_accept_loop_nullable_deriv]
-QED
-
 Theorem aut_accept_empty_terminal_int:
   ~aut_accept s k (reglan_to_re (SmtStr [])) \/
   smtstr_len s <= &k \/ F
@@ -890,96 +738,6 @@ Proof
   simp [aut_accept_empty, smtstringTheory.smtstr_len_def,
         integerTheory.INT_OF_NUM_LE]
 QED
-
-(* The complement and intersection steps read the transition character out of
-   the string itself, so its code-point bound comes for free; only the
-   endpoints written into the regex need one. *)
-
-Theorem aut_accept_comp_transition:
-  ~aut_accept s k (reglan_comp (reglan_to_re (SmtStr [c]))) \/
-  smtstr_len s <= &k \/
-  (seq_nth_i s k <> c \/
-   aut_accept s (SUC k) (reglan_plus reglan_allchar))
-Proof
-  Cases_on `LENGTH (smtstr_rep s) <= k`
-  >- simp [smtstringTheory.smtstr_len_def,
-           integerTheory.INT_OF_NUM_LE]
-  >> `k < LENGTH (smtstr_rep s)` by decide_tac >>
-  `seq_nth_i s k = EL k (smtstr_rep s)` by
-    simp [seq_nth_i_def] >>
-  `DROP k (smtstr_rep s) =
-     EL k (smtstr_rep s)::DROP (SUC k) (smtstr_rep s)` by
-    simp [rich_listTheory.DROP_CONS_EL] >>
-  `EVERY (\c. c <= 196607) (DROP k (smtstr_rep s))` by
-    (irule rich_listTheory.EVERY_DROP >> simp []) >>
-  rfs [] >>
-  simp [aut_accept_lang, aut_accept_plus_allchar,
-        smtstringTheory.re_lang_def,
-        smtstringTheory.smtstr_rep_def] >>
-  metis_tac []
-QED
-
-Theorem aut_accept_comp_range_transition:
-  lo <= 196607 /\ hi <= 196607 ==>
-  (~aut_accept s k
-      (reglan_comp (reglan_range (SmtStr [lo]) (SmtStr [hi]))) \/
-   smtstr_len s <= &k \/
-   (seq_nth_i s k < lo \/ hi < seq_nth_i s k \/
-    aut_accept s (SUC k) (reglan_plus reglan_allchar)))
-Proof
-  strip_tac >>
-  Cases_on `LENGTH (smtstr_rep s) <= k`
-  >- simp [smtstringTheory.smtstr_len_def,
-           integerTheory.INT_OF_NUM_LE]
-  >> `k < LENGTH (smtstr_rep s)` by decide_tac >>
-  `seq_nth_i s k = EL k (smtstr_rep s)` by
-    simp [seq_nth_i_def] >>
-  `DROP k (smtstr_rep s) =
-     EL k (smtstr_rep s)::DROP (SUC k) (smtstr_rep s)` by
-    simp [rich_listTheory.DROP_CONS_EL] >>
-  `EVERY (\c. c <= 196607) (DROP k (smtstr_rep s))` by
-    (irule rich_listTheory.EVERY_DROP >> simp []) >>
-  rfs [] >>
-  simp [aut_accept_lang, aut_accept_plus_allchar,
-        smtstringTheory.re_lang_def,
-        smtstringTheory.smtstr_rep_def,
-        smtstringTheory.smtstr_len_def,
-        integerTheory.INT_OF_NUM_LE] >>
-  decide_tac
-QED
-
-Theorem aut_accept_inter_range_comp_transition:
-  lo <= 196607 /\ hi <= 196607 /\ m <= 196607 ==>
-  (~aut_accept s k
-      (reglan_inter
-        (reglan_range (SmtStr [lo]) (SmtStr [hi]))
-        (reglan_comp (reglan_to_re (SmtStr [m])))) \/
-   smtstr_len s <= &k \/
-   (lo <= seq_nth_i s k /\ seq_nth_i s k <= hi /\
-    seq_nth_i s k <> m /\
-    aut_accept s (SUC k) (reglan_to_re (SmtStr []))))
-Proof
-  strip_tac >>
-  Cases_on `LENGTH (smtstr_rep s) <= k`
-  >- simp [smtstringTheory.smtstr_len_def,
-           integerTheory.INT_OF_NUM_LE]
-  >> `k < LENGTH (smtstr_rep s)` by decide_tac >>
-  `seq_nth_i s k = EL k (smtstr_rep s)` by
-    simp [seq_nth_i_def] >>
-  `DROP k (smtstr_rep s) =
-     EL k (smtstr_rep s)::DROP (SUC k) (smtstr_rep s)` by
-    simp [rich_listTheory.DROP_CONS_EL] >>
-  `EVERY (\c. c <= 196607) (DROP k (smtstr_rep s))` by
-    (irule rich_listTheory.EVERY_DROP >> simp []) >>
-  rfs [] >>
-  simp [aut_accept_lang, aut_accept_empty,
-        smtstringTheory.re_lang_def,
-        smtstringTheory.smtstr_rep_def] >>
-  metis_tac []
-QED
-
-(* TASK_02 draft_substr and draft_re_comp record the length, at/nth_i,
-   and head/tail decomposition clauses below. *)
 
 (* 'seq_unit c' is a one-character string only for a real code point: out of
    range 'SmtStr [c]' is an unconstrained element of ':smtstr'. *)

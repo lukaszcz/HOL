@@ -718,6 +718,14 @@ in
     (``~(smtstring$smt_in_re (smtstring$SmtStr [97]) r /\
          ~smtstring$smt_in_re (smtstring$SmtStr [97]) r)``,
       [thm_Z3p_v4, thm_CVCp]),
+    (``smtstring$smt_in_re s (smtstring$reglan_union r r) <=>
+        smtstring$smt_in_re s r``, [thm_Z3p_v4, thm_CVCp]),
+    (``smtstring$smt_in_re s
+          (smtstring$reglan_concat r smtstring$reglan_none) <=>
+        smtstring$smt_in_re s smtstring$reglan_none``, [thm_Z3p_v4, thm_CVCp]),
+    (``smtstring$smt_in_re s (smtstring$reglan_star (smtstring$reglan_star r))
+        <=> smtstring$smt_in_re s (smtstring$reglan_star r)``,
+      [thm_Z3p_v4, thm_CVCp]),
     (``smtstring$smtstr_to_int (smtstring$SmtStr [49; 50]) = 12``,
       [thm_Z3p_v4, thm_CVCp]),
     (``smtstring$smtstr_lt
@@ -2600,6 +2608,13 @@ in
       [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_is_zero (x : (10,5) smtfp) /\ smtfp_is_infinite y ==>
        smtfp_is_zero (smtfp_div RTN x y)``, [thm_Z3p_v4]),
+
+    (``smtfp_is_nan (smtfp_sqrt RNE (smtfp_ninf : (4,3) smtfp))``,
+      [thm_Z3p_v4, thm_CVCp]),
+    (``smtfp_lt (x : (4,3) smtfp) smtfp_pzero ==>
+       smtfp_is_nan (smtfp_sqrt RTZ x)``, [thm_Z3p_v4]),
+    (``smtfp_is_zero (x : (4,3) smtfp) ==> smtfp_sqrt RNE x = x``,
+      [thm_Z3p_v4]),
 
     (* A native binary_ieee comparison is rewritten through the proved
        transfer kit and then replays over the SMT FloatingPoint sort.  This
