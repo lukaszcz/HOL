@@ -272,7 +272,7 @@ struct
                   same_const head integer_wordSyntax.word_sdiv_tm) andalso
                  literal_value b = SOME Arbnum.zero
               then raise Conv.UNCHANGED
-              else apply_law tm handle Conv.UNCHANGED => default head a b
+              else Conv.ORELSEC (apply_law, fn _ => default head a b) tm
             else raise Conv.UNCHANGED
           | NONE => raise Conv.UNCHANGED
 

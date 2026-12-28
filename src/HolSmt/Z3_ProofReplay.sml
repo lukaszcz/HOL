@@ -751,6 +751,7 @@ local
     proposed_bits : proposed_bits ref,
     (* The list-of-bits schemas that replaying this proof has needed. *)
     listed_bit_schemas : SmtListedBits.schemas,
+    word_dividers : SmtWordDivider.cache,
     (* Exact per-translation operator provenance.  Only definitions selected
        by SmtLib's EncodedSymbol records may be unfolded during replay. *)
     translation_definitions : SmtLib.emitted_definition list,
@@ -796,6 +797,7 @@ local
       boolean_aliases = #boolean_aliases s,
       proposed_bits = #proposed_bits s,
       listed_bit_schemas = #listed_bit_schemas s,
+      word_dividers = #word_dividers s,
       translation_definitions = #translation_definitions s,
       skeleton_context = #skeleton_context s,
       word_context = #word_context s,
@@ -860,10 +862,10 @@ local
         (Term.empty_tmset, Term.empty_tmset) variables))
     end
 
-  fun state_define_with_fresh_bits (s : state) terms fresh_bits : state =
+  fun state_define_in (s : state) terms fresh_bits var_set : state =
     let
       val newly_rigid = List.mapPartial
-        (oriented_definition_name (#var_set s)) terms
+        (oriented_definition_name var_set) terms
       fun make_rigid (name, flexible) =
         HOLset.delete (flexible, name)
         handle HOLset.NotFound => flexible
@@ -890,7 +892,7 @@ local
       allowed_equations = #allowed_equations s,
       definition_hyps = HOLset.addList (#definition_hyps s, terms),
       definitions_by_lhs =
-        List.foldl (index_definition (#var_set s))
+        List.foldl (index_definition var_set)
           (#definitions_by_lhs s) terms,
       fp_context = #fp_context s,
       definition_occurrences_rev =
@@ -900,7 +902,7 @@ local
       datatype_services = #datatype_services s,
       thm_cache = #thm_cache s,
       large_thm_cache = #large_thm_cache s,
-      var_set = #var_set s,
+      var_set = var_set,
       fresh_data = #fresh_data s,
       packed_words = packed_words,
       fresh_bits = fresh_bits,
@@ -908,6 +910,7 @@ local
       boolean_aliases = #boolean_aliases s,
       proposed_bits = proposed_bits,
       listed_bit_schemas = #listed_bit_schemas s,
+      word_dividers = #word_dividers s,
       translation_definitions = #translation_definitions s,
       skeleton_context = #skeleton_context s,
       word_context = #word_context s,
@@ -918,14 +921,26 @@ local
       supplied_version = #supplied_version s
     } end
 
+  fun state_define_with_fresh_bits (s : state) terms fresh_bits =
+    state_define_in s terms fresh_bits (#var_set s)
+
   fun state_define (s : state) terms =
     state_define_with_fresh_bits s terms (#fresh_bits s)
+
+  (* New circuit names enter replay only when a checked step uses them. *)
+  fun state_divider_hypotheses (s : state) theorem =
+    case List.filter (fn eq => not (HOLset.member (#definition_hyps s, eq)))
+        (SmtWordDivider.hypotheses (#word_dividers s) theorem) of
+      [] => s
+    | equations => state_define_in s equations (#fresh_bits s)
+        (HOLset.addList (#var_set s, List.map boolSyntax.lhs equations))
 
   (* Net indexing walks the unfolded term.  A large shared conclusion is
      cheap as a DAG but can be prohibitively expensive to index.  Keep such
      theorems in an exact-match cache instead. *)
   fun state_cache_thm (s : state) (thm : Thm.thm) : state =
     let
+      val s = state_divider_hypotheses s thm
       val conclusion = Thm.concl thm
       val large = SmtResource.term_nodes_up_to 16384 conclusion > 16384
     in {
@@ -953,6 +968,7 @@ local
       boolean_aliases = #boolean_aliases s,
       proposed_bits = #proposed_bits s,
       listed_bit_schemas = #listed_bit_schemas s,
+      word_dividers = #word_dividers s,
       translation_definitions = #translation_definitions s,
       skeleton_context = #skeleton_context s,
       word_context = #word_context s,
@@ -6080,8 +6096,7 @@ local
     end
     handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
 
-  (* The word-graph prover does not look into [v2w], which is what a stated
-     link of fresh Booleans is once they have their definitions. *)
+  (* Compact contiguous slices and lists of projections before blasting. *)
   fun fresh_word_prove (state : state) word_prover target =
     let
       fun compact term =
@@ -6096,6 +6111,11 @@ local
       val theorem = word_prover (#word_context state)
         (boolSyntax.rhs (Thm.concl normalized))
     in Thm.EQ_MP (Thm.SYM normalized) theorem end
+
+  fun divider_word_prove (state : state) prover target =
+    let val elimination =
+          SmtWordDivider.eliminate_cached (#word_dividers state) [] target
+    in SmtWordDivider.prove prover elimination end
 
   (* Proves [equation] from the definitions of the fresh bits in it. *)
   fun bit_definition_prove_using blast packed_owner state =
@@ -6112,7 +6132,10 @@ local
         else SmtWordGraph.prove_in context target
     in
       fn definitions => fn equation =>
-        blast (fresh_word_prove state word_prover) definitions equation
+        blast (fn target => SmtResource.or_else
+          (fn () => fresh_word_prove state word_prover target)
+          (fn () => divider_word_prove state
+            (word_prover (#word_context state)) target)) definitions equation
     end
 
   fun bit_definition_prove (state : state) =
@@ -6677,7 +6700,7 @@ local
   fun with_proposed_bits (state : state) variables target =
     let
       fun apply NONE = (state, false)
-        | apply (SOME ({definitions, ...} : chosen_bits)) =
+        | apply (SOME ({definitions, theorems} : chosen_bits)) =
             let
               fun defined definition = HOLset.member
                 (#fresh_bits state, boolSyntax.lhs definition)
@@ -6689,7 +6712,11 @@ local
             in
               if List.null new orelse List.exists clashes definitions
               then (state, false)
-              else (define_bits (state, new, []), true)
+              else
+                let val installed = Redblackmap.foldl
+                      (fn (_, theorem, s) => state_divider_hypotheses s theorem)
+                      state theorems
+                in (define_bits (installed, new, []), true) end
             end
       fun applicable () =
         Option.isSome (HOLset.find (undefined_numbered state) (variables ()))
@@ -8539,6 +8566,16 @@ local
       val thm =
         (bv_rewrite_prove word_arithmetic (rewrite_profile "bit-vectors")
            pre_bblast_skeleton remember_refutation state t
+         handle Feedback.HOL_ERR _ =>
+
+        rewrite_profile "bit-vectors" "rewrite(18a)(divider)"
+          (fn target =>
+            if SmtWordDivider.contains_division target then
+              SmtResource.or_else
+                (fn () => SmtWordRewrite.prove target)
+                (fn () => divider_word_prove state
+                  (SmtWordGraph.prove_in (#word_context state)) target)
+            else raise ERR "z3_rewrite" "no word division") t
          handle Feedback.HOL_ERR _ =>
 
         (* Before arithmetic, use the semantic bridge whenever simp can
@@ -12051,6 +12088,7 @@ in
       Susp.delay (fn () => Z3_FreshDefinitions.boolean_aliases data),
     proposed_bits = ref (Unsearched data),
     listed_bit_schemas = SmtListedBits.new_schemas (),
+    word_dividers = SmtWordDivider.new_cache (),
     translation_definitions = definitions,
     skeleton_context = SmtSkeletonDispatch.new_context SmtArithProve.prove,
     word_context = SmtWordGraph.new_context (),
