@@ -1419,8 +1419,12 @@ datatype 'a budget_outcome =
        trail_assignments : int,
        resume : unit -> 'a budget_outcome}
 
+(* Only [step] can pause a run for the scheduler. *)
+exception TURN_OVER
+
 datatype 'a run_outcome =
     RunDone of 'a measured_result
+  | RunPaused of unit -> 'a run_outcome
   | RunYielded of
       {kind : searchBudget.kind, usage : searchBudget.usage,
        trail_assignments : int,
@@ -1465,7 +1469,8 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
     exception YIELDED
     datatype 'a move = Next of unit -> 'a move | Done of 'a
     val suspended = ref NONE
-    val suspended_limit = ref NONE
+    fun suspend limit next =
+      (suspended := SOME (limit, next); raise YIELDED)
     val state = newState ()
     val closed = ref 0
     val created = ref 1
@@ -2115,11 +2120,9 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
       in
         work ()
         handle searchBudget.LimitReached limit =>
-          (suspended_limit := SOME limit;
-           suspended := SOME (fn () =>
-             (restoreAssignments state (mark, assignments);
-              restartable mark work ()));
-           raise YIELDED)
+          suspend (SOME limit) (fn () =>
+            (restoreAssignments state (mark, assignments);
+             restartable mark work ()))
       end
 
     (* A phase needs a restart point, but only an alternative needs a
@@ -2283,14 +2286,14 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
         in
           advance entry_mark entry_attempted entry_followed input
           handle searchBudget.LimitReached limit =>
-            (clearTo state entry_mark;
-             suspended_limit := SOME limit;
-             suspended :=
-               SOME (fn () =>
-                 (attempted := entry_attempted;
-                  followed := entry_followed;
-                  prv input));
-             raise YIELDED)
+                   (clearTo state entry_mark;
+                    suspend (SOME limit) (fn () =>
+                      (attempted := entry_attempted;
+                       followed := entry_followed;
+                       prv input)))
+               | TURN_OVER =>
+                   (* [step] has not changed the tableau. *)
+                   suspend NONE (fn () => prv input)
         end)
     and advance entry_mark entry_attempted entry_followed
           (tacs, trace, choices, open_count, brs) =
@@ -3033,13 +3036,16 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                  report Interrupted NONE)
             | YIELDED =>
                 let
-                  val (kind, usage) = valOf (!suspended_limit)
-                  val next = valOf (!suspended)
+                  val (limit, next) = valOf (!suspended)
+                  fun resume () = execute next
                 in
-                  RunYielded
-                    {kind = kind, usage = usage,
-                     trail_assignments = trailSize state,
-                     resume = fn () => execute next}
+                  case limit of
+                      NONE => RunPaused resume
+                    | SOME (kind, usage) =>
+                        RunYielded
+                          {kind = kind, usage = usage,
+                           trail_assignments = trailSize state,
+                           resume = resume}
                 end
             | STOP_EXCEPTION exn => (cleanupRun exn; raise exn)
             | exn => (cleanupRun exn; raise exn))
@@ -3107,7 +3113,8 @@ fun stepOn ({safe, opened} : way) ({open_branches, only_safe, ...} : front) =
    Isabelle's order goes on as if it were alone.
 
    The other searches are run from within a step of the first, or after it,
-   so only the first has to stop and go on with the budget. *)
+   and charge no search steps. Replay can exhaust the budget in any
+   order, even during the last turn. *)
 fun searchInTurns ctxt resumable allowance claset depth goal accept =
   let
     exception OTHER_PROVED
@@ -3153,8 +3160,8 @@ fun searchInTurns ctxt resumable allowance claset depth goal accept =
          resumable = resumable, order = order, step = step}
         rule_cache Restore instrumentation claset depth translate cont
 
-    (* [until n] goes on until the search has made [n] steps, and [last_turn]
-       until a branch is too far away; both give a proof if there is one. *)
+    (* Only a private pause ends a turn early. A replay refusal leaves
+       the very same turn to be continued by the caller. *)
     fun other_search order =
       let
         val made = ref 0
@@ -3174,10 +3181,7 @@ fun searchInTurns ctxt resumable allowance claset depth goal accept =
                     end
           in
             if goes_on then made := !made + 1
-            else
-              raise searchBudget.LimitReached
-                (searchBudget.Candidate,
-                 {candidates = 0, applications = 0, normalization = 0})
+            else raise TURN_OVER
           end
         val rest =
           ref (SOME (fn () =>
@@ -3187,13 +3191,15 @@ fun searchInTurns ctxt resumable allowance claset depth goal accept =
               NONE => NONE
             | SOME go_on =>
                 (case go_on () of
-                     RunYielded {resume, ...} => (rest := SOME resume; NONE)
-                   | RunDone (report as {result, ...}) =>
+                     RunPaused resume => (rest := SOME resume; NONE)
+                   | yielded as RunYielded {resume, ...} =>
+                       (rest := SOME resume; SOME yielded)
+                   | done as RunDone {result, ...} =>
                        (rest := NONE;
-                        if isSome result then SOME report else NONE))
+                        if isSome result then SOME done else NONE))
       in
         {until = fn steps => (most := steps; turn ()),
-         last_turn = fn () => (way := SOME {safe = [], opened = 0}; turn ())}
+         last_turn = fn () => (way := SOME {safe = [], opened = 0}; turn)}
       end
     val last_first = other_search LastFirst
     val own_last_first = other_search OwnLastFirst
@@ -3203,34 +3209,49 @@ fun searchInTurns ctxt resumable allowance claset depth goal accept =
     val next_turn = ref first_turn
     val other_proof = ref NONE
 
+    (* If replay yields inside [first_step], pause the usual order too.
+       Forward the yielding order's limit and trail; its [rest] holds
+       the retry. This step has already counted and scheduled the turn. *)
+    val retry = ref NONE
+    fun play () =
+      case #until last_first (!made div steps_for_one) of
+          NONE => ()
+        | SOME (RunYielded (y as {kind, usage, ...})) =>
+            if resumable then (retry := SOME y; raise TURN_OVER)
+            else raise searchBudget.LimitReached (kind, usage)
+        | proved => (other_proof := proved; raise OTHER_PROVED)
+
     fun first_step ({orders_differ, ...} : front) =
-      (made := !made + 1;
-       if orders_differ then order_matters := true else ();
-       if not orders_differ orelse !made < !next_turn then ()
-       else
-         (next_turn := 2 * !made;
-          case #until last_first (!made div steps_for_one) of
-              NONE => ()
-            | proved => (other_proof := proved; raise OTHER_PROVED)))
+      if isSome (!retry) then (retry := NONE; play ())
+      else
+        (made := !made + 1;
+         if orders_differ then order_matters := true else ();
+         if not orders_differ orelse !made < !next_turn then ()
+         else (next_turn := 2 * !made; play ()))
+
+    fun yield {kind, usage, trail_assignments, resume = _} next =
+      RunYielded
+        {kind = kind, usage = usage, trail_assignments = trail_assignments,
+         resume = let val start = pause ()
+                  in fn () => (start (); next ()) end}
+
+    (* Retry [turn], not [last_turn]: don't reset the way. *)
+    fun last turn failed =
+      case turn () of
+          NONE => failed ()
+        | SOME (RunYielded y) => yield y (fn () => last turn failed)
+        | SOME proved => proved
 
     fun first go_on =
-      case go_on () handle OTHER_PROVED => RunDone (valOf (!other_proof)) of
-          RunYielded {kind, usage, trail_assignments, resume} =>
-            RunYielded
-              {kind = kind, usage = usage,
-               trail_assignments = trail_assignments,
-               resume = let val start = pause ()
-                        in fn () => (start (); first resume) end}
+      case go_on () handle OTHER_PROVED => valOf (!other_proof) of
+          RunPaused resume => yield (valOf (!retry)) (fn () => first resume)
+        | RunYielded y => yield y (fn () => first (#resume y))
         | failed as
             RunDone {result = NONE,
                      statistics = {cut_by_depth = true, ...}, ...} =>
             if !order_matters then
-              (case #last_turn last_first () of
-                   SOME proved => RunDone proved
-                 | NONE =>
-                     case #last_turn own_last_first () of
-                         SOME proved => RunDone proved
-                       | NONE => failed)
+              last (#last_turn last_first ()) (fn () =>
+                last (#last_turn own_last_first ()) (fn () => failed))
             else failed
         | finished => finished
   in
@@ -3254,7 +3275,7 @@ fun searchGoalMeasured ctxt {debug, stop} claset depth goal cont =
            (On {debug = debug, checks = Poll stop})
            claset depth translate cont of
         RunDone report => report
-      | RunYielded _ => raise Fail "unbudgeted tableau yielded"
+      | _ => raise Fail "unbudgeted tableau yielded"
   end
 
 fun searchGoalResumableForReplay ctxt budget claset depth goal cont =
@@ -3273,6 +3294,7 @@ fun searchGoalResumableForReplay ctxt budget claset depth goal cont =
           BudgetFinished
             {result = #result report,
              statistics = #statistics report}
+      | convert (RunPaused _) = raise Fail "unexpected tableau pause"
       | convert (RunYielded
                    {kind, usage, trail_assignments, resume}) =
           BudgetYielded
@@ -3298,6 +3320,7 @@ fun searchGoalForReplay ctxt claset depth goal cont =
         RunDone finished =>
           {result = #result finished,
            statistics = #statistics finished}
+      | RunPaused _ => raise Fail "unexpected tableau pause"
       | RunYielded {kind, usage, ...} =>
           raise searchBudget.LimitReached (kind, usage)
   end

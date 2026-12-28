@@ -1950,6 +1950,53 @@ val _ =
 
 val _ =
   test
+    ("a replay refusal yields even when another order finds the proof",
+     fn () =>
+       let
+         val ctxt = Context.snapshot ()
+         val cs = clasetLib.the_claset ()
+         val target = ``Q (c:num):bool``
+         fun check other reject =
+           let
+             val goal = ([``!x:num. Q x``, other], target)
+             val budget = searchBudget.unbounded ()
+             val charge = #candidate (searchBudget.charger budget)
+             val calls = ref 0
+             fun accept proof =
+               (calls := !calls + 1;
+                if !calls = 1 then
+                  searchBudget.with_at_most budget searchBudget.Candidate 0
+                    charge ()
+                else if !calls = 2 andalso reject then
+                  raise blastSearch.PROOF_FAILED
+                else ();
+                reconstruct ctxt goal proof)
+           in
+             case resumable_search ctxt budget cs 1 goal accept of
+                 blastSearch.BudgetYielded
+                   {kind = searchBudget.Candidate, usage, resume, ...} =>
+                     !calls = 1 andalso usage = searchBudget.usage budget
+                     andalso
+                     (case resume () of
+                          blastSearch.BudgetFinished
+                            {result = SOME (SOME ([], validate)), ...} =>
+                              !calls = (if reject then 3 else 2) andalso
+                              Term.aconv (concl (validate [])) target
+                        | _ => false)
+               | _ => false
+           end
+         (* The longer assumption keeps the first order busy while the
+            other offers a proof. Reject it on retry and search on. *)
+         val x = ``x:num``
+         fun atom i =
+           mk_comb (mk_var ("Z" ^ Int.toString i, ``:num -> bool``), x)
+         val long = mk_forall (x, list_mk_conj (List.tabulate (34, atom)))
+       in
+         check ``!x:num. P x`` false andalso check long true
+       end)
+
+val _ =
+  test
     ("budgeted replay omits history and preserves search across yields",
      fn () =>
        let
