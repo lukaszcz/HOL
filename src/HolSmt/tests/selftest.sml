@@ -2540,6 +2540,11 @@ in
          (smtfp_bits 0w 5w 4w : (4,3) smtfp)
          (smtfp_bits 0w 4w 0w : (4,3) smtfp) =
        smtfp_bits 0w 3w 0w``, [thm_Z3p_v4, thm_CVCp]),
+    (``smtfp_round_to_integral RTZ
+         (smtfp_round_to_integral RNE (x : (4,3) smtfp)) =
+       smtfp_round_to_integral RNE x``, [thm_Z3p_v4]),
+    (``smtfp_is_zero (x : (4,3) smtfp) ==>
+       smtfp_round_to_integral RTP x = x``, [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_round_to_integral RNA
          (smtfp_bits 1w 4w 4w : (4,3) smtfp) =
        smtfp_bits 1w 4w 8w``, [thm_Z3p_v4, thm_CVCp]),

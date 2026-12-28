@@ -712,96 +712,103 @@ fun integral_round_CONV tm =
           raise ERR "integral_round_CONV"
             "zero result requires float-facing signed-zero restoration"
         else if mode ~~ binary_ieeeSyntax.roundTiesToEven_tm then
-          if can_prove
-               (mk_leq
-                  (realSyntax.mk_mult (``2r``, distance), ``1r``)) then
-            let
-              val even_abs = prove_even_abs (i, ry)
-              val ants =
-                map prove
-                  [mk_lt (nthreshold, x), mk_lt (x, threshold),
-                   integral, nonzero,
-                   mk_leq
-                     (realSyntax.mk_mult (``2r``, distance), ``1r``)] @
-                [even_abs] @
-                map prove
-                  [mk_lt (distance,
-                     realSyntax.mk_absval
-                       (realSyntax.mk_minus (f2r pinf, x))),
-                   mk_lt (distance,
-                     realSyntax.mk_absval
-                       (realSyntax.mk_minus (f2r ninf, x)))]
-            in
-              Drule.MATCH_MP
-                smtfloatIntegralRoundTheory.integral_round_RNE_nearest
-                (Drule.LIST_CONJ ants)
-              |> normalize_rhs
-            end
-          else
-            let
-              fun directed mode =
-                Term.mk_comb
-                  (Term.mk_comb (Term.rator (Term.rator tm), mode), x)
-              val floor_thm = integral_round_CONV
-                (directed binary_ieeeSyntax.roundTowardNegative_tm)
-              val ceiling_thm = integral_round_CONV
-                (directed binary_ieeeSyntax.roundTowardPositive_tm)
-              val lo = rhsc floor_thm
-              val hi = rhsc ceiling_thm
-              val rlo = f2r lo
-              val rhi = f2r hi
-              val lo_integral =
-                binary_ieeeSyntax.mk_float_is_integral lo
-              val hi_integral =
-                binary_ieeeSyntax.mk_float_is_integral hi
-              val lo_side = mk_leq (rlo, x)
-              val hi_side = realSyntax.mk_geq (rhi, x)
-              val bounds = [mk_leq (nlarge, x), mk_leq (x, large)]
-              val floor_cert =
-                IntegralRound.directed_floor_result_is_closest
-              val floor_closest = Drule.MATCH_MP
-                floor_cert
-                (Drule.LIST_CONJ
-                  (map prove bounds @ [floor_thm] @
-                   map prove [lo_integral, lo_side]))
-              val ceiling_cert =
-                IntegralRound.directed_ceiling_result_is_closest
-              val ceiling_closest = Drule.MATCH_MP
-                ceiling_cert
-                (Drule.LIST_CONJ
-                  (map prove bounds @ [ceiling_thm] @
-                   map prove [hi_integral, hi_side]))
-              val dlo = abs_diff (lo, x)
-              val dhi = abs_diff (hi, x)
-
-              fun choose theorem chosen strict =
+          let
+            val twice_distance = realSyntax.mk_mult (``2r``, distance)
+            val bounds = [mk_lt (nthreshold, x), mk_lt (x, threshold),
+                          integral, nonzero]
+          in
+            case Lib.total prove (mk_lt (twice_distance, ``1r``)) of
+              SOME strict =>
+                Drule.MATCH_MP IntegralRound.integral_round_RNE_strict
+                  (Drule.LIST_CONJ (map prove bounds @ [strict]))
+                |> normalize_rhs
+            | NONE =>
+              if can_prove (mk_leq (twice_distance, ``1r``)) then
                 let
-                  val even_abs = prove_float_even_abs chosen
+                  val even_abs = prove_even_abs (i, ry)
                   val ants =
                     map prove
-                      [mk_lt (nthreshold, x), mk_lt (x, threshold)] @
-                    [floor_closest, ceiling_closest] @
+                      (bounds @ [mk_leq (twice_distance, ``1r``)]) @
+                    [even_abs] @
                     map prove
-                      [lo_integral, lo_side, hi_integral, hi_side,
-                       mk_not (zero chosen), strict] @
-                    [even_abs]
+                      [mk_lt (distance,
+                         realSyntax.mk_absval
+                           (realSyntax.mk_minus (f2r pinf, x))),
+                       mk_lt (distance,
+                         realSyntax.mk_absval
+                           (realSyntax.mk_minus (f2r ninf, x)))]
                 in
-                  Drule.MATCH_MP theorem (Drule.LIST_CONJ ants)
+                  Drule.MATCH_MP
+                    smtfloatIntegralRoundTheory.integral_round_RNE_nearest
+                    (Drule.LIST_CONJ ants)
                   |> normalize_rhs
                 end
-            in
-              if can_prove (mk_lt (dlo, dhi)) then
-                choose
-                  IntegralRound.integral_round_RNE_from_directed_lower
-                  lo (mk_lt (dlo, dhi))
-              else if can_prove (mk_lt (dhi, dlo)) then
-                choose
-                  IntegralRound.integral_round_RNE_from_directed_upper
-                  hi (mk_lt (dhi, dlo))
               else
-                raise ERR "integral_round_CONV"
-                  "ambiguous equidistant directed integral candidates"
-            end
+                let
+                  fun directed mode =
+                    Term.mk_comb
+                      (Term.mk_comb (Term.rator (Term.rator tm), mode), x)
+                  val floor_thm = integral_round_CONV
+                    (directed binary_ieeeSyntax.roundTowardNegative_tm)
+                  val ceiling_thm = integral_round_CONV
+                    (directed binary_ieeeSyntax.roundTowardPositive_tm)
+                  val lo = rhsc floor_thm
+                  val hi = rhsc ceiling_thm
+                  val rlo = f2r lo
+                  val rhi = f2r hi
+                  val lo_integral =
+                    binary_ieeeSyntax.mk_float_is_integral lo
+                  val hi_integral =
+                    binary_ieeeSyntax.mk_float_is_integral hi
+                  val lo_side = mk_leq (rlo, x)
+                  val hi_side = realSyntax.mk_geq (rhi, x)
+                  val bounds = [mk_leq (nlarge, x), mk_leq (x, large)]
+                  val floor_cert =
+                    IntegralRound.directed_floor_result_is_closest
+                  val floor_closest = Drule.MATCH_MP
+                    floor_cert
+                    (Drule.LIST_CONJ
+                      (map prove bounds @ [floor_thm] @
+                       map prove [lo_integral, lo_side]))
+                  val ceiling_cert =
+                    IntegralRound.directed_ceiling_result_is_closest
+                  val ceiling_closest = Drule.MATCH_MP
+                    ceiling_cert
+                    (Drule.LIST_CONJ
+                      (map prove bounds @ [ceiling_thm] @
+                       map prove [hi_integral, hi_side]))
+                  val dlo = abs_diff (lo, x)
+                  val dhi = abs_diff (hi, x)
+
+                  fun choose theorem chosen strict =
+                    let
+                      val even_abs = prove_float_even_abs chosen
+                      val ants =
+                        map prove
+                          [mk_lt (nthreshold, x), mk_lt (x, threshold)] @
+                        [floor_closest, ceiling_closest] @
+                        map prove
+                          [lo_integral, lo_side, hi_integral, hi_side,
+                           mk_not (zero chosen), strict] @
+                        [even_abs]
+                    in
+                      Drule.MATCH_MP theorem (Drule.LIST_CONJ ants)
+                      |> normalize_rhs
+                    end
+                in
+                  if can_prove (mk_lt (dlo, dhi)) then
+                    choose
+                      IntegralRound.integral_round_RNE_from_directed_lower
+                      lo (mk_lt (dlo, dhi))
+                  else if can_prove (mk_lt (dhi, dlo)) then
+                    choose
+                      IntegralRound.integral_round_RNE_from_directed_upper
+                      hi (mk_lt (dhi, dlo))
+                  else
+                    raise ERR "integral_round_CONV"
+                      "ambiguous equidistant directed integral candidates"
+                end
+          end
         else if mode ~~ binary_ieeeSyntax.roundTowardZero_tm andalso
                 can_prove (mk_lt (``0r``, ry)) then
           certify smtfloatIntegralRoundTheory.integral_round_RTZ_positive
@@ -973,30 +980,42 @@ fun smt_float_round_to_integral_CONV tm =
     val (mode, x) = dest_smt_float_round_to_integral tm
     val value_thm = binary_ieeeLib.float_value_CONV
       (binary_ieeeSyntax.mk_float_value x)
+    val unfolded =
+      Conv.REWR_CONV smtfloatTheory.smt_float_round_to_integral_def
     val result =
       if binary_ieeeSyntax.is_float (rhsc value_thm) then
         let
           val r = binary_ieeeSyntax.dest_float (rhsc value_thm)
-          val integral = mk_smt_integral_round (mode, r, Term.type_of x)
-          val zero_thm = smt_integral_zero_class integral
-          val result = Drule.MATCH_MP
-            smtfloatTheory.smt_float_round_to_integral_zero_class
-            (Thm.CONJ value_thm zero_thm)
+          val ty = Term.type_of x
+          val test = Term.list_mk_comb
+            (Term.mk_thy_const
+               {Thy = "smtfloat", Name = "smt_float_integral_overflow",
+                Ty = Type.mk_type ("fun", [Term.type_of mode,
+                       Type.mk_type ("fun", [ty, Type.bool])])},
+             [mode, x])
+          val overflow = EVAL test
+          val expose_result =
+            unfolded THENC
+            simpLib.SIMP_CONV pureSimps.pure_ss [value_thm, overflow]
         in
-          normalize_rhs result
+          if Term.aconv (rhsc overflow) boolSyntax.T then
+            (expose_result THENC EVAL) tm
+          else
+            let
+              val integral = mk_smt_integral_round (mode, r, ty)
+              val zero_thm = smt_integral_zero_class integral
+              val result = Drule.MATCH_MP
+                smtfloatTheory.smt_float_round_to_integral_zero_class
+                (Drule.LIST_CONJ
+                  [value_thm, Drule.EQF_ELIM overflow, zero_thm])
+            in
+              normalize_rhs result
+            end
+            handle Conv.UNCHANGED =>
+              (expose_result THENC
+               Conv.ONCE_DEPTH_CONV smt_integral_round_CONV THENC EVAL) tm
         end
-        handle Conv.UNCHANGED =>
-          (Conv.REWR_CONV smtfloatTheory.smt_float_round_to_integral_def
-           THENC Conv.ONCE_DEPTH_CONV
-             (fn t => if binary_ieeeSyntax.is_float_value t then
-                binary_ieeeLib.float_value_CONV t
-              else raise Conv.UNCHANGED)
-           THENC simpLib.SIMP_CONV pureSimps.pure_ss []
-           THENC Conv.ONCE_DEPTH_CONV smt_integral_round_CONV
-           THENC EVAL) tm
-      else
-        (Conv.REWR_CONV smtfloatTheory.smt_float_round_to_integral_def
-         THENC EVAL) tm
+      else (unfolded THENC EVAL) tm
   in
     checked_smt_float_round_to_integral_result tm result
   end

@@ -7694,7 +7694,7 @@ local
      theorem = smtfloatTheory.native_float_round_transfer},
     {surface = ["real_to_float with nonzero result or matching zero sign"],
      theorem = smtfloatTheory.native_real_to_float_transfer},
-    {surface = ["float_round_to_integral with nonzero result"],
+    {surface = ["float_round_to_integral outside overflow, nonzero result"],
      theorem = smtfloatTheory.native_float_round_to_integral_transfer}
   ]
 
@@ -7707,6 +7707,8 @@ local
      smtfloatTheory.smtfp_unordered_expansion,
      smtfloatTheory.smtfp_is_signalling_expansion,
      smtfloatTheory.smtfp_is_integral_expansion,
+     smtfloatTheory.smt_float_integral_overflow_RTZ,
+     smtfloatTheory.smt_float_integral_overflow_safe,
      smtfloatTheory.smtfp_rounding_of_binary_def,
      binary_ieeeTheory.rounding_case_def]
 
@@ -7724,7 +7726,10 @@ local
     [smtfloatTheory.native_float_to_real_transfer,
      smtfloatTheory.native_float_round_transfer,
      smtfloatTheory.native_real_to_float_transfer,
-     smtfloatTheory.native_float_round_to_integral_transfer]
+     smtfloatTheory.native_float_round_to_integral_transfer,
+     smtfloatTheory.smt_float_integral_overflow_RTZ,
+     smtfloatTheory.smt_float_integral_overflow_safe,
+     smtfloatTheory.smtfp_rounding_of_binary_def]
 
   val native_float_ground_guard_transfers =
     [smtfloatTheory.native_float_round_transfer,
@@ -7732,34 +7737,59 @@ local
 
   fun guarded_context_pattern theorem =
     let
-      val (lhs, _) = boolSyntax.dest_eq (Thm.concl theorem)
-      val (_, predicate_application) = boolSyntax.dest_imp lhs
+      val (lhs, _) = boolSyntax.dest_eq
+        (Lib.snd (boolSyntax.strip_imp (Thm.concl theorem)))
+      val (antecedent, predicate_application) = boolSyntax.dest_imp lhs
       val (predicate, arguments) =
         boolSyntax.strip_comb predicate_application
       val _ = List.length arguments = 1 orelse
         raise ERR "guarded_context_pattern"
           "guarded transfer predicate is not unary"
     in
-      (predicate, List.hd arguments)
+      (antecedent, predicate, List.hd arguments)
     end
 
-  (* HO_REWR_CONV deliberately does not guess an arbitrary surrounding
-     predicate from an implication.  Match the raw result first, abstract
-     its actual consequent context, and only then invoke the theorem-backed
-     higher-order rewrite. *)
-  fun instantiate_guarded_context theorem raw_pattern consequent occurrence =
+  fun abstract_guarded_result name consequent occurrence =
     let
-      val theorem = Drule.INST_TY_TERM
-        (Term.match_term raw_pattern occurrence) theorem
-      val (predicate, _) = guarded_context_pattern theorem
       val hole = Term.variant (Term.free_vars consequent)
-        (Term.mk_var ("guarded_float_result", Term.type_of occurrence))
-      val context = Term.mk_abs (hole,
-        Term.subst [{redex = occurrence, residue = hole}] consequent)
+        (Term.mk_var (name, Term.type_of occurrence))
     in
-      Conv.BETA_RULE
-        (Thm.INST [{redex = predicate, residue = context}] theorem)
+      Term.mk_abs (hole,
+        Term.subst [{redex = occurrence, residue = hole}] consequent)
     end
+
+  (* Keep the original left-to-right occurrence order. An opened binder
+     introduces a new scope: an occurrence depending on its variable is
+     not a free occurrence of the result in the surrounding context. *)
+  fun first_guarded_occurrence select root =
+    let
+      fun search bound term =
+        let
+          val seen = Susp.delay SmtReplayCanon.new_pointer_table
+          fun visit tm =
+            if Term.is_comb tm orelse Term.is_abs tm then
+              SmtPointerTable.memo (Susp.force seen) tm (fn () =>
+                if Term.is_comb tm then
+                  case select tm (fn () =>
+                      not (List.exists (fn v => Term.free_in v tm) bound)) of
+                    result as SOME _ => result
+                  | NONE =>
+                      let
+                        val (operator, operand) = Term.dest_comb tm
+                      in
+                        case visit operator of
+                          result as SOME _ => result
+                        | NONE => visit operand
+                      end
+                else
+                  let
+                    val (v, body) = Term.dest_abs tm
+                  in
+                    search (v :: bound) body
+                  end)
+            else NONE
+        in visit term end
+    in search [] root end
 
   val raw_float_result_predicates =
     [binary_ieeeSyntax.is_float_to_real,
@@ -7769,125 +7799,152 @@ local
 
   fun count_raw_float_results tm =
     let
-      val here = if List.exists (fn pred => pred tm)
-        raw_float_result_predicates then 1 else 0
-      val below =
-        if Term.is_comb tm then
-          let val (rator, rand) = Term.dest_comb tm in
-            count_raw_float_results rator + count_raw_float_results rand
-          end
-        else if Term.is_abs tm then
-          count_raw_float_results (Lib.snd (Term.dest_abs tm))
-        else
-          0
-    in
-      here + below
-    end
+      val seen = Susp.delay SmtReplayCanon.new_pointer_table
+      fun count term =
+        if Term.is_comb term orelse Term.is_abs term then
+          SmtPointerTable.memo (Susp.force seen) term (fn () =>
+            if Term.is_comb term then
+              let
+                val (operator, operand) = Term.dest_comb term
+                val below = Arbnum.+ (count operator, count operand)
+              in
+                if List.exists (fn pred => pred term)
+                     raw_float_result_predicates
+                then Arbnum.plus1 below else below
+              end
+            else count (Term.body term))
+        else Arbnum.zero
+    in count tm end
 
   fun recognize_native_float_guarded_context tm =
     let
-      fun guarded_implication () =
-        if not (boolSyntax.is_imp tm) then NONE
-        else
-          let
-            val (_, consequent) = boolSyntax.dest_imp tm
-            val occurrences = Library.subterms consequent
-            fun first_instantiation theorem =
-              let
-                val (_, raw_pattern) = guarded_context_pattern theorem
-                fun scan [] = NONE
-                  | scan (occurrence :: rest) =
+      fun prove proposition =
+        let val evaluated = bossLib.EVAL proposition in
+          if Term.aconv (boolSyntax.rhs (Thm.concl evaluated)) boolSyntax.T
+          then SOME (Drule.EQT_ELIM evaluated)
+          else NONE
+        end
+
+      fun prove_integral_guard guard =
+        case Lib.total (Drule.PART_MATCH
+            (Lib.snd o boolSyntax.dest_imp)
+            smtfloatTheory.smt_float_integral_overflow_safe) guard of
+          NONE => NONE
+        | SOME sufficient =>
+            let
+              val (format, _) = boolSyntax.dest_imp (Thm.concl sufficient)
+              val x = Term.rand (boolSyntax.dest_neg guard)
+            in
+              case prove format of
+                SOME safe => SOME (Thm.MP sufficient safe)
+              | NONE =>
+                  if smtfloatLib.is_ground_float x then prove guard
+                  else NONE
+            end
+
+      fun instantiate theorem match =
+        Drule.INST_TY_TERM match theorem
+
+      fun guarded_implication antecedent consequent theorem =
+        let
+          val (guard_pattern, predicate, raw_pattern) =
+            guarded_context_pattern theorem
+
+          fun abstract matched occurrence =
+            let
+              val (_, hole, _) = guarded_context_pattern matched
+              val context = abstract_guarded_result "guarded_float_result"
+                consequent occurrence
+            in
+              Conv.CONV_RULE (Conv.BINOP_CONV (Conv.RAND_CONV Thm.BETA_CONV))
+                (Thm.INST [{redex = hole, residue = context}] matched)
+            end
+
+          fun find guard_match =
+            let
+              val fresh = Term.genvar (Term.type_of predicate)
+              val theorem =
+                Thm.INST [{redex = predicate, residue = fresh}] theorem
+            in
+              case Lib.total boolSyntax.dest_imp (Thm.concl theorem) of
+                SOME _ =>
+                  (* The integral guard fixes the mode and operand.
+                     Discharge safety before looking at the consequent. *)
+                  let
+                    val matched = instantiate theorem guard_match
+                    val (safety, _) = boolSyntax.dest_imp (Thm.concl matched)
+                    val (_, _, raw_result) = guarded_context_pattern matched
+                  in
+                    case prove_integral_guard safety of
+                      NONE => NONE
+                    | SOME safe =>
+                        first_guarded_occurrence (fn occurrence => fn free =>
+                          if Term.aconv raw_result occurrence andalso free ()
+                          then SOME (abstract (Thm.MP matched safe) occurrence)
+                          else NONE) consequent
+                  end
+              | NONE =>
+                  (* A sign guard alone may leave some result parameters
+                     unspecified. Fix those at a matching free occurrence. *)
+                  first_guarded_occurrence (fn occurrence => fn free =>
                     if FCNet.can_match_term raw_pattern occurrence then
                       let
-                        val instantiated = instantiate_guarded_context
-                          theorem raw_pattern consequent occurrence
-                        val (lhs, _) =
-                          boolSyntax.dest_eq (Thm.concl instantiated)
+                        val matched = instantiate theorem
+                          (Term.match_term raw_pattern occurrence)
+                        val (guard, _, _) = guarded_context_pattern matched
                       in
-                        if FCNet.can_match_term lhs tm then
-                          SOME (Drule.INST_TY_TERM
-                            (Term.match_term lhs tm) instantiated)
-                        else
-                          scan rest
+                        if Term.aconv guard antecedent andalso free ()
+                        then SOME (abstract matched occurrence)
+                        else NONE
                       end
-                    else scan rest
-              in scan occurrences end
-            fun first_theorem [] = NONE
-              | first_theorem (theorem :: rest) =
-                  (case first_instantiation theorem of
-                     SOME instantiated => SOME instantiated
-                   | NONE => first_theorem rest)
-          in
-            first_theorem native_float_guarded_context_rewrites
-          end
+                    else NONE) consequent
+            end
+        in
+          if FCNet.can_match_term guard_pattern antecedent
+          then find (Term.match_term guard_pattern antecedent)
+          else NONE
+        end
 
-      fun ground_pattern theorem =
+      fun ground_instantiation theorem =
         let
           val (_, transfer) = boolSyntax.dest_imp (Thm.concl theorem)
-        in
-          Lib.fst (boolSyntax.dest_eq transfer)
-        end
-
-      fun lift_transfer consequent occurrence transfer =
-        let
-          val hole = Term.variant (Term.free_vars consequent)
-            (Term.mk_var
-              ("ground_guarded_float_result", Term.type_of occurrence))
-          val context = Term.mk_abs (hole,
-            Term.subst [{redex = occurrence, residue = hole}] consequent)
-        in
-          Conv.BETA_RULE (Thm.AP_TERM context transfer)
-        end
-
-      fun ground_instantiation theorem occurrences =
-        let
-          val pattern = ground_pattern theorem
-          fun scan [] = NONE
-            | scan (occurrence :: rest) =
-              if FCNet.can_match_term pattern occurrence then
-                let
-                  val instantiated = Drule.INST_TY_TERM
-                    (Term.match_term pattern occurrence) theorem
-                  val (guard, _) =
-                    boolSyntax.dest_imp (Thm.concl instantiated)
-                in
-                  if List.null (Term.free_vars guard) then
+          val pattern = boolSyntax.lhs transfer
+          fun select occurrence free =
+            if FCNet.can_match_term pattern occurrence then
+              let
+                val instantiated = instantiate theorem
+                  (Term.match_term pattern occurrence)
+                val (guard, _) = boolSyntax.dest_imp (Thm.concl instantiated)
+              in
+                if null (Term.free_vars guard) andalso free () then
+                  Option.map (fn safe =>
                     let
-                      val evaluated = bossLib.EVAL guard
-                      val (_, verdict) =
-                        boolSyntax.dest_eq (Thm.concl evaluated)
+                      val context = abstract_guarded_result
+                        "ground_guarded_float_result" tm occurrence
                     in
-                      if Term.aconv verdict boolSyntax.T then
-                        let
-                          val transfer = Drule.MATCH_MP instantiated
-                            (Drule.EQT_ELIM evaluated)
-                        in
-                          SOME (lift_transfer tm occurrence transfer)
-                        end
-                      else
-                        scan rest
-                    end
-                  else
-                    scan rest
-                end
-              else
-                scan rest
-        in scan occurrences end
+                      Conv.CONV_RULE (Conv.BINOP_CONV Thm.BETA_CONV)
+                        (Thm.AP_TERM context (Thm.MP instantiated safe))
+                    end) (prove guard)
+                else NONE
+              end
+            else NONE
+        in first_guarded_occurrence select tm end
 
-      fun ground_theorem _ [] = NONE
-        | ground_theorem occurrences (theorem :: rest) =
-            (case ground_instantiation theorem occurrences of
-               SOME instantiated => SOME instantiated
-             | NONE => ground_theorem occurrences rest)
+      fun first choose [] = NONE
+        | first choose (theorem :: rest) =
+            (case choose theorem of SOME result => SOME result
+             | NONE => first choose rest)
+
+      val implication =
+        case Lib.total boolSyntax.dest_imp tm of
+          NONE => NONE
+        | SOME (antecedent, consequent) =>
+            first (guarded_implication antecedent consequent)
+              native_float_guarded_context_rewrites
     in
-      case guarded_implication () of
-        SOME instantiated => SOME instantiated
-      | NONE =>
-      let
-        val occurrences = Library.subterms tm
-      in
-        ground_theorem occurrences native_float_ground_guard_transfers
-      end
+      case implication of
+        SOME result => SOME result
+      | NONE => first ground_instantiation native_float_ground_guard_transfers
     end
 
   fun native_float_guarded_context_match_conv_with prove tm =
@@ -7902,16 +7959,12 @@ local
           "admitted proof theorem has the wrong left-hand side"
       val count_before = count_raw_float_results tm
       val count_after = count_raw_float_results rhs
-      val _ = count_after < count_before orelse
+      val _ = Arbnum.< (count_after, count_before) orelse
         raise ERR "native_float_guarded_context_match_conv_with"
           "admitted proof theorem does not strictly reduce raw FP results"
     in
       result
     end
-
-  fun native_float_guarded_context_match_conv tm =
-    native_float_guarded_context_match_conv_with
-      (fn theorem => Conv.HO_REWR_CONV theorem) tm
 
   fun rewrite_preprocessing_binder visit tm =
     let val (variable, body) = Term.dest_abs tm
@@ -7920,6 +7973,10 @@ local
   fun anchor_preprocessing tm theorem =
     if Portable.pointer_eq (tm, boolSyntax.lhs (Thm.concl theorem))
     then theorem else Thm.TRANS (Thm.REFL tm) theorem
+
+  fun native_float_guarded_context_match_conv tm =
+    anchor_preprocessing tm
+      (native_float_guarded_context_match_conv_with Lib.K tm)
 
   (* Intern application spines by child ID and construct checked transport
      to the chosen representative only when a conversion uses it. *)
