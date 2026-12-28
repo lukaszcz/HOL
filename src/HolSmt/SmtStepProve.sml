@@ -450,9 +450,7 @@ struct
                           target =
     let
       val evaluate =
-        Conv.THENC
-          (SmtStringProve.ground_eval_conv,
-           computeLib.CBV_CONV SmtFpProve.ground_eval_compset)
+        SmtFpGraph.ground_eval_with SmtStringProve.ground_eval_conv
       val (evaluation, normalisation) =
         profile "normalise" (fn () =>
           let

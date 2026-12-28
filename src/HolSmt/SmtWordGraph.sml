@@ -1945,6 +1945,11 @@ struct
       | _ => false
     end
 
+  (* Blast's variable shift expansion needs at least two bits. *)
+  val word1_shift_bit = Conv.FIRST_CONV (List.map Conv.REWR_CONV
+    (HolSmtTheory.word1_shift_projections ::
+     Drule.CONJUNCTS HolSmtTheory.word1_right_shift_projections))
+
   (* Project these operators before expanding a whole word into bits. *)
   fun builtin_bit_conversion term =
     let
@@ -1976,7 +1981,7 @@ struct
           else theorem
         end
     in
-      (if direct then Conv.ORELSEC (project, blast) else blast) term
+      Conv.ORELSEC (if direct then project else word1_shift_bit, blast) term
     end
 
   (* Inside with_shared_schemas, checked operator schemas proved by the

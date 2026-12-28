@@ -5767,6 +5767,22 @@ Proof
   asm_simp_tac bool_ss []
 QED
 
+(* A one-bit shift has only a zero and a one count. *)
+Theorem word1_shift_projections:
+  ((x : word1) <<~ y) ' 0 <=> x ' 0 /\ ~(y ' 0)
+Proof
+  wordsLib.Cases_on_word_value `x` >>
+  wordsLib.Cases_on_word_value `y` >> EVAL_TAC
+QED
+
+Theorem word1_right_shift_projections:
+  (((x : word1) >>>~ y) ' 0 <=> x ' 0 /\ ~(y ' 0)) /\
+  (((x : word1) >>~ y) ' 0 <=> x ' 0)
+Proof
+  wordsLib.Cases_on_word_value `x` >>
+  wordsLib.Cases_on_word_value `y` >> EVAL_TAC
+QED
+
 Theorem smt_array_eq_at_choice =
 let
   open HolKernel
