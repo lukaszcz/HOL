@@ -158,17 +158,12 @@ struct
      replays it under the nearest measured dialect. *)
   val supported_cvc_versions = ["1.3.4"]
 
-  (* CPC names each skolem with [@quantifiers_skolemize q i], while its
-     skolemize proof rule exposes all witnesses at once.  Construct both from
-     the same kernel operation so their choice terms cannot drift.  The CPC
-     contract starts specifically from a source [~(forall (x1 ... xn) body)]
-     block, with n > 0.  HOL erases whether adjacent foralls came from that
-     block or a nested source forall, so callers supply the recorded immediate
-     block size.  Push NOT_FORALL and select through exactly that boundary.
-     Neither a direct existential nor a binder inside [body] belongs to it. *)
-  fun cpc_skolem_witnesses immediate_count theorem =
+  (* Push negation through the source block and select its variables.
+     Keep earlier witnesses as variables in each later predicate. The
+     choice equalities justify these placeholders in the resulting proof. *)
+  fun cpc_skolem_selection immediate_count theorem =
     let
-      val ERR = Feedback.mk_HOL_ERR "CPC_Proof" "cpc_skolem_witnesses"
+      val ERR = Feedback.mk_HOL_ERR "CPC_Proof" "cpc_skolem_selection"
       val _ = if immediate_count > 0 then ()
         else raise ERR "expected a positive immediate FORALL binder count"
       val conclusion = Thm.concl theorem
@@ -196,14 +191,20 @@ struct
             else raise ERR "malformed leading ~FORALL binder spine"
       val prenexed = Conv.CONV_RULE
         (push_not_foralls variables) theorem
-      fun select_exact [] thm witnesses =
-            {theorem = thm, witnesses = List.rev witnesses}
-        | select_exact (_ :: rest) thm witnesses =
-            (case Lib.total boolSyntax.dest_exists (Thm.concl thm) of
-               SOME (variable, body) =>
-                 select_exact rest (Drule.SELECT_RULE thm)
-                   (boolSyntax.mk_select (variable, body) :: witnesses)
-             | NONE => raise ERR "malformed generated existential spine")
+      fun select_exact [] thm choices =
+            {theorem = thm, choices = List.rev choices}
+        | select_exact (_ :: rest) thm choices =
+            let
+              val (variable, body) = boolSyntax.dest_exists (Thm.concl thm)
+              val slot = Term.genvar (Term.type_of variable)
+              val choice = boolSyntax.mk_select (variable, body)
+              val equation = Thm.ASSUME (boolSyntax.mk_eq (choice, slot))
+              val template = Term.subst [{redex = variable, residue = slot}]
+                body
+              val next = Thm.SUBST [{redex = slot, residue = equation}]
+                template (Drule.SELECT_RULE thm)
+            in select_exact rest next
+                 ({redex = slot, residue = choice} :: choices) end
     in
       select_exact variables prenexed []
     end

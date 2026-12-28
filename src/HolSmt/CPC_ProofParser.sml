@@ -1707,7 +1707,7 @@ local
   (* Cut the native universal spine at the CPC block boundary. Construct
      the selection proof on a small predicate and restore independent DAGs
      only after the kernel has finished with the binders. *)
-  fun cpc_skolemization count quantified =
+  fun build_skolemization count quantified =
     let
       fun split 0 tm = ([], tm)
         | split remaining tm =
@@ -1726,21 +1726,27 @@ local
       val (variables, body) = split count quantified
       val (parts, restore) = abstract_binder_parts variables [body]
       val source = boolSyntax.mk_neg (bind Forall (variables, List.hd parts))
-      val {theorem, witnesses = projected} =
-        CPC_Proof.cpc_skolem_witnesses count (Thm.ASSUME source)
-      fun restore_witness witness =
+      val {theorem, choices} =
+        CPC_Proof.cpc_skolem_selection count (Thm.ASSUME source)
+      fun restore_choice ({redex, residue}, (values, witnesses)) =
         let
-          val (variable, predicate) = boolSyntax.dest_select witness
-          val _ = remember_binder (Term.rand witness)
+          val (variable, predicate) = boolSyntax.dest_select residue
+          val _ = remember_binder (Term.rand residue)
             {kind = Lambda, variables = [variable], body = predicate}
-        in substitute_view restore witness end
-      val witnesses = List.map restore_witness projected
-      fun prove premise =
+          val witness = if List.null values then residue
+            else substitute_view values residue
+        in ({redex = redex, residue = witness} :: values,
+            witness :: witnesses) end
+      val (substitutions, reversed) =
+        List.foldl restore_choice (restore, []) choices
+      val witnesses = List.rev reversed
+      fun prove () =
         let
-          val derived = Thm.INST restore (Thm.DISCH source theorem)
+          val selected = Thm.INST substitutions (Thm.DISCH source theorem)
+          val derived = List.foldl (fn (witness, thm) =>
+            Drule.PROVE_HYP (Thm.REFL witness) thm) selected witnesses
           val antecedent = #1 (boolSyntax.dest_imp (Thm.concl derived))
-          val checked = Thm.MP derived (Thm.EQ_MP
-            (align_cpc_binders (Thm.concl premise) antecedent) premise)
+          val checked = Thm.MP derived (Thm.ASSUME antecedent)
           val values = ListPair.mapEq (fn (redex, residue) =>
             {redex = redex, residue = residue}) (variables, witnesses)
           val target = boolSyntax.mk_neg (substitute_view values body)
@@ -1750,7 +1756,40 @@ local
              preserving the choice terms named by the proof. *)
           fun keep tm = List.exists (fn witness =>
             Portable.pointer_eq (witness, tm)) witnesses
-        in Conv.CONV_RULE (open_cpc_applications_except keep) anchored end
+        in Thm.DISCH antecedent
+             (Conv.CONV_RULE (open_cpc_applications_except keep) anchored) end
+    in {witnesses = witnesses, rule = Susp.delay prove} end
+
+  type skolem_recipe = {witnesses : Term.term list, rule : Thm.thm Susp.susp}
+
+  (* These proof-local entries own only a discharged rule. Each use
+     supplies its own checked premise and retains its hypotheses. *)
+  val cpc_skolemizations = parse_table (fn () => cpc_term_table () :
+    (int * open_block option * skolem_recipe) list SmtPointerTable.table)
+
+  fun cpc_skolemization count quantified =
+    let
+      val table = !(cpc_skolemizations ())
+      val view = open_binder quantified
+      fun same_view (NONE, NONE) = true
+        | same_view (SOME left, SOME right) = Portable.pointer_eq (left, right)
+        | same_view _ = false
+      val entries = Option.getOpt (SmtPointerTable.lookup table quantified, [])
+      val {witnesses, rule} =
+        case List.find (fn (size, saved, _) =>
+               count = size andalso same_view (view, saved)) entries of
+          SOME (_, _, result) => result
+        | NONE =>
+            let val result = build_skolemization count quantified
+            in SmtPointerTable.insert table quantified
+                 ((count, view, result) :: entries);
+               result end
+      fun prove premise =
+        let
+          val derived = Susp.force rule
+          val antecedent = #1 (boolSyntax.dest_imp (Thm.concl derived))
+        in Thm.MP derived (Thm.EQ_MP
+             (align_cpc_binders (Thm.concl premise) antecedent) premise) end
     in {witnesses = witnesses, prove = prove} end
 
   fun specialization_arguments args
