@@ -6060,33 +6060,6 @@ local
     | _ => raise ERR "ite-neg-branch"
         "expected condition, then-branch, and else-branch arguments"
 
-  (* (a = b) = (c = d) whose sides coincide as objects (a, b are c, d in
-     either order, or a is b and c is d) is an instance of a fixed
-     equality law, proved over the abstracted sides.  Any other argument
-     goes to the provers whole: its validity can depend on what is inside
-     the sides. *)
-  fun replay_bv_poly_norm_eq args =
-    let
-      val target = expect_one_arg "bv_poly_norm_eq" args
-      fun same pair = Portable.pointer_eq pair
-      val operands =
-        case Lib.total boolSyntax.dest_eq target of
-          SOME (left, right) =>
-            (case (Lib.total boolSyntax.dest_eq left,
-                   Lib.total boolSyntax.dest_eq right) of
-               (SOME (a, b), SOME (c, d)) =>
-                 if same (a, c) andalso same (b, d) orelse
-                    same (a, d) andalso same (b, c) orelse
-                    same (a, b) andalso same (c, d)
-                 then [a, b, c, d]
-                 else []
-             | _ => [])
-        | NONE => []
-    in
-      if List.null operands then tautology "bv_poly_norm_eq" target
-      else schematic (tautology "bv_poly_norm_eq") operands target
-    end
-
   fun mk_disj_terms [tm] = tm
     | mk_disj_terms (tm :: rest) = boolSyntax.mk_disj (tm, mk_disj_terms rest)
     | mk_disj_terms [] = boolSyntax.F
@@ -16297,13 +16270,6 @@ local
                  case located_args of
                    [target] => located_result
                      "bv_poly_norm exact target" theorem target
-                 | _ => opaque theorem
-               end
-           | HBvPolyNormEq =>
-               let val theorem = replay_bv_poly_norm_eq args in
-                 case located_args of
-                   [target] => located_result
-                     "bv_poly_norm_eq exact target" theorem target
                  | _ => opaque theorem
                end
            | HSeqRewrite => opaque (
