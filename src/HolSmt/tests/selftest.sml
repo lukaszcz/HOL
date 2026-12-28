@@ -1626,7 +1626,7 @@ in
        non-empty sorts) can prove it *)
     (``?x. x = x``, thm_no_yices_v4),
     (``(?y. !x. P x y) ==> (!x. ?y. P x y)``,
-      [thm_AUTO, (*thm_CVC,*) thm_YO, thm_Z3, thm_Z3p_v4 (*, thm_CVCp *)]),
+      [thm_AUTO, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVCp]),
     (* CVC5 1.0.8 and Yices 1.0.28 report `unknown' for the next goal *)
     (``(!x. ?y. P x y) ==> (?y. !x. P x y)``,
       [(* sat_Z3, sat_Z3p: Z3 4.11 returns unknown on this polymorphic
@@ -7516,6 +7516,13 @@ val _ = block (fn () =>
        ("Z3 replays a renamed rule inside a let",
         ("unit-resolution", "new-rule"))]
   end)
+
+val _ = block (fn () =>
+  List.app (fn goal => proves cvc ([], goal))
+    [``intreal$is_int x <=> (x = real_of_int (intreal$INT_FLOOR x))``,
+     ``abs (x:real) = if x < 0 then -x else x``,
+     ``(?x:'a. P x /\ Q x) ==> (?x. P x) /\ ?x. Q x``,
+     ``s SUBSET t /\ t SUBSET u ==> s SUBSET (u:'a set)``])
 
 val () =
   case List.rev (!failures) of

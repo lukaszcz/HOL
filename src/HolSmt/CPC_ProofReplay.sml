@@ -57,6 +57,8 @@ local
       fun visit AtomicProvenance = emit "atom"
         | visit (ParameterProvenance name) =
             (emit "parameter("; emit name; emit ")")
+        | visit (ArithmeticReductionProvenance _) =
+            emit "arithmetic reduction operand syntax"
         | visit (ApplicationProvenance (head, operands)) =
             (emit "application("; emit head; emit ",";
              visit_operands operands; emit ")")
@@ -110,6 +112,7 @@ local
       val code = case item of
           AtomicProvenance => 0
         | ParameterProvenance name => 59 * string_hash name
+        | ArithmeticReductionProvenance _ => 61
         | ApplicationProvenance (head, operands) =>
             17 * string_hash head + arity 8 operands
         | BinderProvenance (head, _) => 31 * string_hash head + 1
@@ -226,6 +229,7 @@ local
                   case item of
                     AtomicProvenance => (AtomicProvenance, true, false)
                   | ParameterProvenance _ => (item, true, false)
+                  | ArithmeticReductionProvenance _ => (item, true, false)
                   | UnavailableProvenance _ => (item, false, false)
                   | AmbiguousProvenance _ => (item, false, false)
                   | EqualityProvenance (left, right) =>
@@ -468,10 +472,8 @@ local
 
   val max_cached_theorem_entries = 1024
 
-  fun cacheable_theorem theorem =
-    HOLset.isEmpty (Thm.hypset theorem) andalso
-    SmtResource.dag_nodes_up_to
-      (max_cached_theorem_dag_nodes + 1) (Thm.concl theorem) <=
+  fun cacheable_conclusion term =
+    SmtResource.dag_nodes_up_to (max_cached_theorem_dag_nodes + 1) term <=
     max_cached_theorem_dag_nodes
 
   type cache_stats = {
@@ -640,7 +642,7 @@ local
       (SmtReplayImport.FVL_dag [tm] Term.empty_tmset))
 
   fun cache_thm state thm =
-    if not (cacheable_theorem thm) then
+    if not (HOLset.isEmpty (Thm.hypset thm)) then
       (profile_event "CPC(cache:insert_not_cacheable)";
        state)
     else
@@ -648,15 +650,22 @@ local
         val stats = #cache_stats state
         val reset = !(#cardinality stats) >= max_cached_theorem_entries
         val thm_cache = if reset then Net.empty else #thm_cache state
-        val () = if reset then profile_event "CPC(cache:reset)" else ()
+        val conclusion = Thm.concl thm
+        (* Admit the native tree before the DAG counter can open a binder. *)
+        fun insert () =
+          if cacheable_conclusion conclusion then
+            SOME (Net.insert (conclusion, {thm = thm}) thm_cache)
+          else NONE
       in
-      case Library.optional_fastpath "CPC theorem cache" (Thm.concl thm)
-          (fn () => Net.insert (Thm.concl thm, {thm = thm})
-            thm_cache) () of
+      case Library.optional_fastpath "CPC theorem cache" conclusion insert () of
         NONE =>
         (profile_event "CPC(cache:insert_budget_refused)";
          state)
-      | SOME thm_cache => let
+      | SOME NONE =>
+        (profile_event "CPC(cache:insert_not_cacheable)";
+         state)
+      | SOME (SOME thm_cache) => let
+          val () = if reset then profile_event "CPC(cache:reset)" else ()
           val cardinality = if reset then 1 else !(#cardinality stats) + 1
           val () = #cardinality stats := cardinality
           val () = #peak_cardinality stats :=
@@ -2036,24 +2045,7 @@ local
        law wordsTheory.word_asr_bv_def)
     end
 
-  (* ~(y = 0) ==> y * (x / y) = x *)
-  val real_div_lmul_law = Drule.SPEC_ALL realTheory.REAL_DIV_LMUL
-
   (* Multi-operand laws, for Library.law_specl *)
-  val ediv_reduction_law =
-    Library.specialised_law HolSmtTheory.smt_ediv_reduction
-  val emod_reduction_law =
-    Library.specialised_law HolSmtTheory.smt_emod_reduction
-  val rdiv_reduction_law =
-    Library.specialised_law HolSmtTheory.smt_rdiv_reduction
-  val ediv_total_bounds_law =
-    Library.specialised_law HolSmtTheory.smt_ediv_total_bounds
-  val ediv_total_bounds_pos_law =
-    Library.specialised_law HolSmtTheory.smt_ediv_total_bounds_pos
-  val ediv_total_bounds_neg_law =
-    Library.specialised_law HolSmtTheory.smt_ediv_total_bounds_neg
-  val emod_total_ediv_law =
-    Library.specialised_law HolSmtTheory.smt_emod_total_ediv
   val abs_gt_law = Library.specialised_law HolSmtTheory.smt_int_abs_gt
   val ediv_total_eq_law =
     Library.specialised_law HolSmtTheory.smt_ediv_total_eq_ediv
@@ -11452,62 +11444,95 @@ local
             List.map step_provenance premise_steps))
     end
 
-  (* The immediate source binder block determines the witnesses. *)
-  fun replay_skolemize located_args premise_steps =
+  fun replay_skolemize target (premise_steps : replayed_step list) =
     let
-      val _ = if List.null located_args then ()
-        else raise ERR "skolemize"
-          "skolemize expects no explicit CPC :args terms"
-      val premise_step =
-        case premise_steps of
-          [premise_step] => premise_step
-        | _ => raise ERR "skolemize" "expected exactly one CPC premise"
-      val (immediate_count, body_provenance) =
+      val premise_step = expect_one_premise "skolemize" premise_steps
+      val premise = step_theorem premise_step
+      val quantified =
+        case Lib.total boolSyntax.dest_neg (Thm.concl premise) of
+          SOME term =>
+            if boolSyntax.is_forall term then term
+            else raise ERR "skolemize" "expected a negated universal premise"
+        | NONE => raise ERR "skolemize" "expected a negated universal premise"
+      val exact =
         case step_provenance premise_step of
           ApplicationProvenance
-              ("not", [BinderBlockProvenance
-                ("forall", size, body)]) => (size, body)
-        | AmbiguousProvenance reason => raise ERR "skolemize"
-            ("premise binder-block provenance is ambiguous: " ^ reason)
-        | UnavailableProvenance reason => raise ERR "skolemize"
-            ("premise binder-block provenance is unavailable: " ^ reason)
-        | provenance => raise ERR "skolemize"
-            ("premise lacks exact negated FORALL binder-block provenance: " ^
-             provenance_shape provenance)
-      val _ = if immediate_count > 0 then ()
-        else raise ERR "skolemize"
-          "expected an unambiguous positive immediate FORALL binder count"
-      (* The shared builder checks that the recorded immediate boundary fits
-         the semantic ~FORALL theorem and consumes exactly that boundary. *)
-      val {theorem, witnesses} = CPC_Proof.cpc_skolem_witnesses
-        immediate_count (step_theorem premise_step)
-      val _ = if List.length witnesses = immediate_count then ()
-        else raise ERR "skolemize"
-          "shared witness builder crossed the immediate FORALL boundary"
+              ("not", [BinderBlockProvenance ("forall", size, body)]) =>
+            SOME (size, body)
+        | _ => NONE
+      val sizes = CPC_ProofParser.cpc_skolem_block_sizes
+        (Option.map #1 exact) quantified
+      fun derive size = #prove
+        (CPC_ProofParser.cpc_skolemization size quantified) premise
+      val theorem =
+        case sizes of
+          [size] => derive size
+        | first :: rest =>
+            (case target () of
+               NONE => derive first
+             | SOME ({term, ...} : located_term) =>
+                 let
+                   val largest = Susp.delay (fn () => derive first)
+                   fun candidate size =
+                     if size = first then Susp.force largest else derive size
+                   (* Use the remaining spine to prioritize the candidate.
+                      Its checked conclusion still has to match. *)
+                   val preferred =
+                     case Lib.total boolSyntax.dest_neg term of
+                       SOME body =>
+                         CPC_ProofParser.cpc_forall_depth quantified -
+                         CPC_ProofParser.cpc_forall_depth body
+                     | NONE => first
+                   val ordered = if preferred = first orelse
+                       not (List.exists (fn size => size = preferred) rest)
+                     then sizes
+                     else preferred ::
+                       List.filter (fn size => size <> preferred) sizes
+                   fun select [] = Susp.force largest
+                     | select (size :: remaining) =
+                         let val result = candidate size
+                         in
+                           if CPC_ProofParser.same_cpc_term term
+                             (Thm.concl result) then result
+                           else select remaining
+                         end
+                 in select ordered end)
+        | [] => raise ERR "skolemize" "expected a universal binder block"
       (* SELECT substitutes choice terms for the consumed source variables.
          Preserve every unaffected source constructor and binder boundary,
          but mark atomic leaves unavailable because provenance does not label
          which atoms were substituted.  In particular, a nested source
          forall remains available as the immediate block of a later premise. *)
-      fun substituted provenance =
-        case provenance of
-          AtomicProvenance => UnavailableProvenance
-            "atomic occurrence may contain a skolem choice substitution"
-        | ParameterProvenance _ => provenance
-        | ApplicationProvenance (head, operands) =>
-            ApplicationProvenance (head, List.map substituted operands)
-        | BinderProvenance (head, body) =>
-            BinderProvenance (head, substituted body)
-        | BinderBlockProvenance (head, size, body) =>
-            BinderBlockProvenance (head, size, substituted body)
-        | EqualityProvenance (left, right) =>
-            EqualityProvenance (substituted left, substituted right)
-        | ConjunctionProvenance (source, operands) =>
-            ConjunctionProvenance (source, List.map substituted operands)
-        | UnavailableProvenance reason => UnavailableProvenance reason
-        | AmbiguousProvenance reason => AmbiguousProvenance reason
-      val provenance = ApplicationProvenance
-        ("not", [substituted body_provenance])
+      fun substituted_body root =
+        let
+          val memo = SmtPointerTable.new
+            {hint = Word.fromInt o provenance_bucket, initial = 7,
+             plateau = 4093}
+          fun substituted provenance = SmtPointerTable.memo memo provenance
+            (fn () => case provenance of
+                AtomicProvenance => UnavailableProvenance
+                  "atomic occurrence may contain a skolem substitution"
+              | ParameterProvenance _ => provenance
+              | ArithmeticReductionProvenance _ => provenance
+              | ApplicationProvenance (head, operands) =>
+                  ApplicationProvenance (head, List.map substituted operands)
+              | BinderProvenance (head, body) =>
+                  BinderProvenance (head, substituted body)
+              | BinderBlockProvenance (head, size, body) =>
+                  BinderBlockProvenance (head, size, substituted body)
+              | EqualityProvenance (left, right) =>
+                  EqualityProvenance (substituted left, substituted right)
+              | ConjunctionProvenance (source, operands) =>
+                  ConjunctionProvenance (source, List.map substituted operands)
+              | UnavailableProvenance reason => UnavailableProvenance reason
+              | AmbiguousProvenance reason => AmbiguousProvenance reason)
+        in substituted root end
+      val provenance =
+        case exact of
+          SOME (_, body) =>
+            ApplicationProvenance ("not", [substituted_body body])
+        | NONE => UnavailableProvenance
+            "skolemize premise lacks source binder-block provenance"
     in
       exact_result provenance theorem
     end
@@ -12040,143 +12065,142 @@ local
     (realSyntax.dest_greater, HolSmtTheory.smt_real_int_tight_lb)
     (fn (n, d) => Arbint.+ (Arbint.div (n, d), Arbint.one))
 
-  fun replay_arith_reduction args =
-    let
-      val reduction = expect_one_arg "arith_reduction" args
-      val (head, operands) = boolSyntax.strip_comb reduction
-      val int_ediv_tm = Term.prim_mk_const
-        {Thy = "integer", Name = "ediv"}
-      val int_emod_tm = Term.prim_mk_const
-        {Thy = "integer", Name = "emod"}
-      val smt_ediv_total_tm = Term.prim_mk_const
-        {Thy = "HolSmt", Name = "smt_ediv_total"}
-      val smt_emod_total_tm = Term.prim_mk_const
-        {Thy = "HolSmt", Name = "smt_emod_total"}
-      val smt_rdiv_tm = Term.prim_mk_const
-        {Thy = "HolSmt", Name = "smt_rdiv"}
-      fun exact_nonconjunction detail term =
-        conjunction_free_semantic_provenance
-          ("arith_reduction " ^ detail ^ " unexpectedly contains a conjunction")
-          term
-      fun exact_theorem detail theorem =
-        exact_nonconjunction detail (Thm.concl theorem)
-      fun exact_binary_conjunction detail theorem =
-        let
-          val (left, right) = boolSyntax.dest_conj (Thm.concl theorem)
-        in
-          ConjunctionProvenance (ArithReductionConjunction,
-            [exact_nonconjunction (detail ^ " left conjunct") left,
-             exact_nonconjunction (detail ^ " right conjunct") right])
-        end
-      fun nonconjunction theorem =
-        (theorem, conjunction_free_semantic_provenance
-          "arith_reduction unexpectedly produced a conjunction"
-          (Thm.concl theorem))
-      fun div_reduction () =
-        (case operands of
-           [a, b] => nonconjunction
-             (Library.law_specl ediv_reduction_law [a, b])
-         | _ => raise ERR "arith_reduction"
-             "ediv reduction expects two operands")
-      fun mod_reduction () =
-        (case operands of
-           [a, b] => nonconjunction
-             (Library.law_specl emod_reduction_law [a, b])
-         | _ => raise ERR "arith_reduction"
-             "emod reduction expects two operands")
-      fun real_div_reduction () =
-        (case operands of
-           [a, b] => nonconjunction
-             (Library.law_specl rdiv_reduction_law [a, b])
-         | _ => raise ERR "arith_reduction"
-             "real division reduction expects two operands")
-      (* cvc5 states only the case that holds for a literal divisor. *)
-      fun total_bounds (a, b) =
-        if intSyntax.is_int_literal b then
+  local
+    datatype reduction_shape = ReductionLeaf
+      | ReductionPair of reduction_shape * reduction_shape
+
+    fun reduction_provenance ReductionLeaf term =
+          conjunction_free_semantic_provenance
+            "arith_reduction operand contains a conjunction" term
+      | reduction_provenance (ReductionPair (left_shape, right_shape)) term =
+          let val (left, right) = boolSyntax.dest_conj term
+          in ConjunctionProvenance (ArithReductionConjunction,
+               [reduction_provenance left_shape left,
+                reduction_provenance right_shape right]) end
+
+    fun specialise theorem =
+      let val law as (variables, _) = Library.specialised_law theorem
+      in fn (_, operands, _, _) =>
+        if List.length operands = List.length variables then
+          Library.law_specl law operands
+        else raise ERR "arith_reduction" "wrong number of operands"
+      end
+
+    fun reflexive (term, _, _, _) = Thm.REFL term
+    fun pair left right input = Thm.CONJ (left input) (right input)
+
+    (* Literal divisors use the unconditional bounds for their sign. *)
+    val divisor_bounds =
+      [(SOME GREATER, specialise HolSmtTheory.smt_ediv_total_bounds_pos),
+       (SOME LESS, specialise HolSmtTheory.smt_ediv_total_bounds_neg),
+       (NONE, specialise HolSmtTheory.smt_ediv_total_bounds)]
+
+    (* The source occurrence distinguishes a numeral from a unary minus
+       application with the same HOL image. A stated reduction can supply
+       the missing shape when the argument has no occurrence metadata. *)
+    fun literal_divisor provenance target =
+      let
+        fun stated_literal () =
+          case target () of
+            SOME ({term, ...} : located_term) =>
+              (case Lib.total boolSyntax.dest_conj term of
+                 SOME (_, bounds) =>
+                   (case Lib.total boolSyntax.dest_conj bounds of
+                      SOME (lower, _) => not (boolSyntax.is_imp lower)
+                    | NONE => false)
+               | NONE => false)
+          | NONE => false
+      in
+        case provenance of
+          ArithmeticReductionProvenance IntegerNumeralDivisor => true
+        | ArithmeticReductionProvenance IntegerExpressionDivisor => false
+        | _ => stated_literal ()
+      end
+
+    fun integer_bounds (input as (_, operands, provenance, target)) =
+      case operands of
+        [_, divisor] =>
           let
-            val (law, relation) =
-              if Arbint.< (intSyntax.int_of_term b, Arbint.zero) then
-                (ediv_total_bounds_neg_law, intSyntax.mk_less)
-              else (ediv_total_bounds_pos_law, intSyntax.mk_greater)
-          in
-            Thm.MP (Library.law_specl law [a, b])
-              (Drule.EQT_ELIM (SmtReplayCanon.ground_evaluate_conv
-                 (relation (b, intSyntax.zero_tm))))
+            val sign = if intSyntax.is_int_literal divisor andalso
+                            literal_divisor provenance target then
+                SOME (Arbint.compare
+                  (intSyntax.int_of_term divisor, Arbint.zero))
+              else NONE
+            val bounds = case List.find (fn (kind, _) => kind = sign)
+                           divisor_bounds of
+                SOME (_, prove) => prove input
+              | NONE => raise ERR "arith_reduction"
+                  "total integer reduction has a literal zero divisor"
+          in case sign of
+               NONE => bounds
+             | SOME _ =>
+                 let val guard = #1 (boolSyntax.dest_imp (Thm.concl bounds))
+                 in Thm.MP bounds (Drule.EQT_ELIM
+                      (SmtReplayCanon.ground_evaluate_conv guard)) end
           end
-        else Library.law_specl ediv_total_bounds_law [a, b]
-      fun total_div_reduction () =
-        (case operands of
-           [a, b] => let
-             val equality = Thm.REFL reduction
-             val bounds = total_bounds (a, b)
-           in
-             (Thm.CONJ equality bounds,
-              ConjunctionProvenance (ArithReductionConjunction,
-                [exact_theorem "equality conjunct" equality,
-                 exact_binary_conjunction "bounds" bounds]))
-           end
-         | _ => raise ERR "arith_reduction"
-             "div_total reduction expects two operands")
-      fun total_mod_reduction () =
-        (case operands of
-           [a, b] =>
-             let
-               val equality = Library.law_specl emod_total_ediv_law [a, b]
-               val bounds = total_bounds (a, b)
-             in
-               (Thm.CONJ equality bounds,
-                ConjunctionProvenance (ArithReductionConjunction,
-                  [exact_theorem "equality conjunct" equality,
-                   exact_binary_conjunction "bounds" bounds]))
-             end
-         | _ => raise ERR "arith_reduction"
-             "mod_total reduction expects two operands")
-      fun total_real_div_reduction () =
-        (case operands of
-           [a, b] =>
-             let
-               val side = boolSyntax.mk_imp
-                 (boolSyntax.mk_neg
-                   (boolSyntax.mk_eq (b, realSyntax.zero_tm)),
-                  boolSyntax.mk_eq
-                    (realSyntax.mk_mult
-                       (b, realSyntax.mk_div (a, b)), a))
-               val side_thm = law_instance real_div_lmul_law side
-             in
-               (Thm.CONJ (Thm.REFL reduction) side_thm,
-                ConjunctionProvenance (ArithReductionConjunction,
-                  [exact_theorem "equality conjunct"
-                     (Thm.REFL reduction),
-                   exact_theorem "nonzero-side conjunct" side_thm]))
-             end
-         | _ => raise ERR "arith_reduction"
-             "/_total reduction expects two operands")
-      fun floor_reduction () =
-        let
-          val real = intrealSyntax.dest_INT_FLOOR reduction
-          val bounds = Thm.SPEC real HolSmtTheory.int_floor_remainder_bounds
-        in
-          (Thm.CONJ (Thm.REFL reduction) bounds,
-           ConjunctionProvenance (ArithReductionConjunction,
-             [exact_theorem "equality conjunct" (Thm.REFL reduction),
-              exact_binary_conjunction "bounds" bounds]))
-        end
-      fun abs_reduction () =
-        nonconjunction (Thm.SPEC (intSyntax.dest_absval reduction)
-          integerTheory.INT_ABS)
-    in
-      if Term.aconv head intrealSyntax.INT_FLOOR_tm then floor_reduction ()
-      else if Term.aconv head intSyntax.absval_tm then abs_reduction ()
-      else if Term.aconv head int_ediv_tm then div_reduction ()
-      else if Term.aconv head int_emod_tm then mod_reduction ()
-      else if Term.aconv head smt_rdiv_tm then real_div_reduction ()
-      else if Term.aconv head smt_ediv_total_tm then total_div_reduction ()
-      else if Term.aconv head smt_emod_total_tm then total_mod_reduction ()
-      else if Term.aconv head realSyntax.div_tm then total_real_div_reduction ()
-      else raise ERR "arith_reduction"
-        ("unsupported arithmetic reduction head " ^
-         Library.term_to_string head)
-    end
+      | _ => raise ERR "arith_reduction" "expected two integer operands"
+
+    val real_division = specialise HolSmtTheory.smt_rdiv_reduction
+    val integer_divisor = specialise
+      HolSmtTheory.smt_rdiv_integer_divisor_reduction
+
+    (* The by-zero witness always takes the elaborated real numerator.
+       The denominator's zero test uses its original sort. *)
+    fun real_division_reduction
+        (input as (term, operands, provenance, target)) =
+      case (operands, provenance) of
+        ([numerator, denominator],
+         ArithmeticReductionProvenance
+           (RealDivisionOperands (_, ReductionInt))) =>
+          integer_divisor (term,
+            [numerator, intrealSyntax.dest_real_of_int denominator],
+            provenance, target)
+      | _ => real_division input
+
+    val log2_bounds = specialise (Conv.CONV_RULE
+      (Conv.TOP_DEPTH_CONV PairedLambda.GEN_LET_CONV)
+      HolSmtTheory.smt_int_log2_bounds)
+
+    fun constant theory name = Term.prim_mk_const {Thy = theory, Name = name}
+    val leaf = ReductionLeaf
+    val leaves = ReductionPair (leaf, leaf)
+    val bounded = ReductionPair (leaf, leaves)
+    val table =
+      [(intrealSyntax.INT_FLOOR_tm, bounded,
+        pair reflexive (specialise HolSmtTheory.int_floor_remainder_bounds)),
+       (intrealSyntax.is_int_tm, bounded,
+        specialise HolSmtTheory.smt_is_int_reduction),
+       (intSyntax.absval_tm, leaf, specialise integerTheory.INT_ABS),
+       (realSyntax.absval_tm, leaf,
+        specialise HolSmtTheory.smt_real_abs_reduction),
+       (constant "HolSmt" "smt_int_log2", bounded, pair reflexive log2_bounds),
+       (constant "integer" "ediv", leaf,
+        specialise HolSmtTheory.smt_ediv_reduction),
+       (constant "integer" "emod", leaf,
+        specialise HolSmtTheory.smt_emod_reduction),
+       (constant "HolSmt" "smt_rdiv", leaf, real_division_reduction),
+       (constant "HolSmt" "smt_ediv_total", bounded,
+        pair reflexive integer_bounds),
+       (constant "HolSmt" "smt_emod_total", bounded,
+        pair (specialise HolSmtTheory.smt_emod_total_ediv) integer_bounds),
+       (realSyntax.div_tm, leaves,
+        pair reflexive (specialise realTheory.REAL_DIV_LMUL))]
+  in
+    fun replay_arith_reduction target located_args =
+      let
+        val {term, provenance} = expect_one_arg "arith_reduction" located_args
+        val (head, operands) = boolSyntax.strip_comb term
+      in
+        case List.find (fn (operator, _, _) => Term.same_const head operator)
+               table of
+          SOME (_, shape, prove) =>
+            let val theorem = prove (term, operands, provenance, target)
+            in (theorem, reduction_provenance shape (Thm.concl theorem)) end
+        | NONE => raise ERR "arith_reduction"
+            ("unsupported arithmetic reduction head " ^
+             Library.term_to_string head)
+      end
+  end
 
   (* cvc5's modus_ponens: the premises F1 and F1 ==> F2, in this order *)
   fun replay_modus_ponens prems =
@@ -16165,7 +16189,7 @@ local
                    replay_and_intro premise_steps
                in exact_result provenance theorem end
            | HSkolemize =>
-               replay_skolemize located_args premise_steps
+               replay_skolemize target premise_steps
            | HArithMultNeg => opaque ( replay_arith_mult_neg args)
            | HArithMultPos => opaque ( replay_arith_mult_pos args)
            | HArithMultSign => opaque ( replay_arith_mult_sign args)
@@ -16173,7 +16197,8 @@ local
                opaque (replay_arith_trichotomy prems)
            | HArithReduction =>
                let
-                 val (theorem, provenance) = replay_arith_reduction args
+                 val (theorem, provenance) =
+                   replay_arith_reduction target located_args
                in exact_result provenance theorem end
            | HArithMaxGeq1 => opaque ( replay_arith_max_geq1 args)
            | HArithMaxGeq2 => opaque ( replay_arith_max_geq2 args)
