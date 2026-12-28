@@ -132,13 +132,19 @@ struct
 
   val divider = #divider o compile
   type cache = {lookup : term * term -> compiled,
-                equations : term HOLset.set ref}
+                equations : term HOLset.set ref,
+                decide : (term -> SmtWordGraph.outcome) -> bool ->
+                         term -> thm}
 
   fun new_cache () =
     let
       val compare = SmtSkeletonProve.new_semantic_order ()
       val cache = ref (Redblackmap.mkDict (Lib.pair_compare (compare, compare)))
       val equations = ref Term.empty_tmset
+      val known = ref (Redblackmap.mkDict compare)
+      val stopped = ref (Redblackmap.mkDict
+        (Lib.pair_compare (Lib.pair_compare (Lib.bool_compare, IntInf.compare),
+                           compare)))
       fun lookup operands =
         case Redblackmap.peek (!cache, operands) of
           SOME compiled => compiled
@@ -150,7 +156,43 @@ struct
             in cache := Redblackmap.insert (!cache, operands, compiled);
                compiled
             end
-    in {lookup=lookup, equations=equations} end
+      (* The implication contains every equation used by the proof. Only
+         a checked counterexample is conclusive across replay budgets. *)
+      fun decide prove retained target =
+        let
+          fun finish (SmtWordGraph.Proved theorem) =
+                SmtSkeletonProve.exact_conclusion target theorem
+            | finish SmtWordGraph.Refuted = Library.sat_counterexample ()
+          fun save result =
+            (known := Redblackmap.insert (!known, target, result);
+             finish result)
+          fun budgeted () =
+            let
+              val key = ((retained, SmtResource.step_factor ()), target)
+              fun exhausted () =
+                (SmtResource.budget_breached ();
+                 SmtResource.refuse_limit "word-divider"
+                   "whole-divider SAT budget")
+            in
+              case Redblackmap.peek (!stopped, key) of
+                SOME () => exhausted ()
+              | NONE =>
+                  case SmtResource.try_resource_step_time "Skeleton"
+                         "word-divider" prove target of
+                    SOME result => save result
+                  | NONE =>
+                      (stopped := Redblackmap.insert (!stopped, key, ());
+                       exhausted ())
+            end
+        in
+          case Redblackmap.peek (!known, target) of
+            SOME result => finish result
+          | NONE =>
+              case SmtResource.current_budget () of
+                SmtResource.Budgeted => budgeted ()
+              | SmtResource.Unbudgeted => save (prove target)
+        end
+    in {lookup=lookup, equations=equations, decide=decide} end
 
   fun hypotheses ({equations, ...} : cache) theorem =
     if HOLset.isEmpty (!equations) then []
@@ -233,11 +275,30 @@ struct
         in if use_quotient then quotient_proof else remainder_proof end
 
       val apply_law = Conv.FIRST_CONV (List.map Conv.REWR_CONV rules)
+      fun signed_instance law a b =
+        if is_word_literal b then
+          let
+            (* Settle the absolute value of a literal divisor on the
+               schematic body before lowering its unsigned division. *)
+            val operand = genvar (type_of a)
+            val theorem = Library.law_specl law [operand, b]
+            val sign = wordsLib.WORD_EVAL_CONV (mk_word_msb b)
+            fun literal_negation tm =
+              if is_word_2comp tm andalso is_word_literal (dest_word_2comp tm)
+              then wordsLib.WORD_EVAL_CONV tm else raise Conv.UNCHANGED
+            val simplify = Conv.THENC
+              (Rewrite.PURE_REWRITE_CONV [sign, boolTheory.COND_CLAUSES],
+               Conv.TRY_CONV (Conv.DEPTH_CONV literal_negation))
+          in INST [operand |-> a]
+            (Conv.CONV_RULE (Conv.RAND_CONV simplify) theorem) end
+        else Library.law_specl law [a, b]
       fun default head a b =
-        case List.find (same_const head o #1)
-            (normalized_signed_laws @ default_laws) of
-          SOME (_, law) => Library.law_specl law [a, b]
-        | NONE => raise Conv.UNCHANGED
+        case List.find (same_const head o #1) normalized_signed_laws of
+          SOME (_, law) => signed_instance law a b
+        | NONE =>
+            case List.find (same_const head o #1) default_laws of
+              SOME (_, law) => Library.law_specl law [a, b]
+            | NONE => raise Conv.UNCHANGED
 
       fun literal_value b =
         Option.map #1 (Lib.total dest_mod_word_literal b)
@@ -289,7 +350,9 @@ struct
     let
       val active = hypset bridge
       val equations = List.filter (fn eq => HOLset.member (active, eq))
-        (List.concat (List.map (List.map #1 o #definitions) dividers))
+        (List.concat (List.map (List.map #1 o #definitions)
+          (Listsort.sort (fn (a : divider, b : divider) =>
+            Term.compare (#quotient a, #quotient b)) dividers)))
       val proof =
         if null equations then word_prove goal
         else
@@ -297,6 +360,9 @@ struct
               val proof = word_prove (mk_imp (premise, goal))
           in MP proof (Drule.LIST_CONJ (List.map ASSUME equations)) end
     in EQ_MP (SYM bridge) proof end
+
+  fun prove_cached ({decide, ...} : cache) word_prove retained =
+    prove (decide word_prove retained)
 
   fun discharge dividers theorem =
     let

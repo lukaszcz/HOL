@@ -2724,9 +2724,12 @@ struct
   fun prove_with_retained target =
     prove_with_retained_in (schema_sharing_context (new_context ())) target
 
-  fun prove_outcome target =
+  fun prove_outcome_in context target =
     Proved (prove_using_context false prove_refutable_discovered_in
-      (schema_sharing_context (new_context ())) target)
+      context target)
     handle CheckedRefutation => Refuted
+
+  fun prove_outcome target =
+    prove_outcome_in (schema_sharing_context (new_context ())) target
 
 end

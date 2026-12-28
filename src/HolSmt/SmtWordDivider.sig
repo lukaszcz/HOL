@@ -24,6 +24,8 @@ sig
 
   (* Prove the original conclusion under the fresh equations. *)
   val prove : (Term.term -> Thm.thm) -> elimination -> Thm.thm
+  val prove_cached : cache -> (Term.term -> SmtWordGraph.outcome) -> bool ->
+                     elimination -> Thm.thm
 
   (* Close an ordinary theorem under the supplied divider equations. *)
   val discharge : divider list -> Thm.thm -> Thm.thm

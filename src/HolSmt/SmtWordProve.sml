@@ -318,6 +318,14 @@ struct
     end
     handle NoWordNames => NONE
 
+  fun native_word_tree target =
+    let val limit = SmtResource.max_bv_replay_term_nodes
+    in SmtResource.term_nodes_up_to limit target <= limit end
+
+  fun require_native_tree caller target =
+    if native_word_tree target then ()
+    else raise ERR caller "unfolded term exceeds native word admission"
+
   fun prove_with_shared_names prove target =
     case name_word_circuit false target of
       NONE => prove target
@@ -344,10 +352,6 @@ struct
         | SOME equation => Thm.EQ_MP (Thm.SYM equation) theorem
       end
 
-  fun native_word_tree target =
-    let val limit = SmtResource.max_bv_replay_term_nodes
-    in SmtResource.term_nodes_up_to limit target <= limit end
-
   val bv_th_lemma_prove_raw =
   let
     val converter = Library.contain_sat (blastLib.BBLAST_CONV_WITH_PROFILES
@@ -357,8 +361,8 @@ struct
     (* BBLAST_CONV looks for no counterexample, so declining is cheap and
        silent. *)
     fun prove t =
-      if native_word_tree t then Drule.EQT_ELIM (Conv.QCONV converter t)
-      else raise ERR "bv-th-lemma" "word simplifier needs a bounded tree"
+      (require_native_tree "bv-th-lemma" t;
+       Drule.EQT_ELIM (Conv.QCONV converter t))
   in
     profile "th_lemma[bv](3)(COND_BBLAST)" (expose_conditionals prove)
   end
@@ -769,9 +773,7 @@ struct
 
   fun divider_prove target =
     let
-      val _ = if native_word_tree target then ()
-              else raise ERR "divider_prove"
-                "division proof needs an ordinary term"
+      val _ = require_native_tree "divider_prove" target
       val elimination = SmtWordDivider.eliminate [] target
       val theorem = SmtWordDivider.prove SmtWordGraph.prove elimination
     in SmtWordDivider.discharge (#dividers elimination) theorem end
