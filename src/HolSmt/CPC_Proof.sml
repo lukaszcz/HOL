@@ -12,6 +12,9 @@ struct
     | SetsSingletonInj
     | QuantMiniscopeIte
     | ArithMultTangent
+    | PairwiseCong
+    | DistinctTrue
+    | DistinctCardConflict
 
   (* One constructor per registered replay handler, named H followed by the
      handler in CamelCase.  [handler_name] is the string view. *)
@@ -1712,6 +1715,7 @@ struct
     mk_rule ProofRule ("symm", HSymm),
     mk_rule ProofRule ("trans", HTrans),
     mk_rule ProofRule ("cong", HCong),
+    mk_rule ProofRule ("pairwise_cong", HCoreLaw PairwiseCong),
     mk_rule ProofRule ("nary_cong", HCong),
     mk_rule ProofRule ("ho_cong", HHoCong),
     mk_rule ProofRule ("beta-reduce", HBetaReduce),
@@ -1723,6 +1727,9 @@ struct
     mk_rule ProofRule ("contra", HContra),
     mk_rule ProofRule ("false_intro", HFalseIntro),
     mk_rule ProofRule ("false_elim", HFalseElim),
+    mk_rule ProofRule ("distinct-true", HCoreLaw DistinctTrue),
+    mk_rule ProofRule ("distinct-card-conflict",
+      HCoreLaw DistinctCardConflict),
     mk_rule ProofRule ("distinct_values", HDatatype),
     mk_rule ProofRule ("dt_split", HDtSplit),
     mk_rule ProofRule ("dt-cycle", HDtCycle),

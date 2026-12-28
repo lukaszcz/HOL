@@ -1996,67 +1996,6 @@ local
         boolTheory.COND_RATOR
     in Thm.TRANS (Thm.AP_THM rand right) rator end
 
-  (* ALL_DISTINCT [x; y] = ~(x = y) *)
-  val distinct_pair_law = Rewrite.REWRITE_CONV
-    [listTheory.ALL_DISTINCT, listTheory.MEM]
-    (listSyntax.mk_all_distinct (listSyntax.mk_list
-      ([Term.mk_var ("x", Type.alpha), Term.mk_var ("y", Type.alpha)],
-       Type.alpha)))
-
-  (* ALL_DISTINCT (h::t) = ~MEM h t /\ ALL_DISTINCT t *)
-  val all_distinct_cons_law =
-    Library.specialised_law HolSmtTheory.ALL_DISTINCT_CONS
-
-  (* ~MEM x (h::t) = ~(x = h) /\ ~MEM x t and ~MEM x [h] = ~(x = h) *)
-  val (not_member_cons_law, not_member_last_law) =
-    let
-      val x = Term.mk_var ("x", Type.alpha)
-      val h = Term.mk_var ("h", Type.alpha)
-      val t = Term.mk_var ("t", listSyntax.mk_list_type Type.alpha)
-      fun law list = Rewrite.REWRITE_CONV
-        [listTheory.MEM, boolTheory.DE_MORGAN_THM]
-        (boolSyntax.mk_neg (listSyntax.mk_mem (x, list)))
-    in
-      (([x, h, t], law (listSyntax.mk_cons (h, t))),
-       ([x, h], law (listSyntax.mk_list ([h], Type.alpha))))
-    end
-
-  (* ALL_DISTINCT [x1; ...; xn] = C for n >= 2, C conjoining ~(xi = xj)
-     for i < j in lexicographic order.  Each law instance takes the list's
-     own sublists, so the kernel's comparisons stop at them and the proof
-     is linear in the pairs. *)
-  fun all_distinct_unfolded list =
-    let
-      fun not_member element list =
-        let val (head, tail) = listSyntax.dest_cons list in
-          if listSyntax.is_nil tail
-          then Library.law_specl not_member_last_law [element, head]
-          else
-            let
-              val step = Library.law_specl not_member_cons_law
-                [element, head, tail]
-            in
-              Thm.TRANS step (Thm.AP_TERM
-                (Term.rator (boolSyntax.rhs (Thm.concl step)))
-                (not_member element tail))
-            end
-        end
-      val (head, tail) = listSyntax.dest_cons list
-      val (second, rest) = listSyntax.dest_cons tail
-    in
-      if listSyntax.is_nil rest
-      then law_instance distinct_pair_law (boolSyntax.mk_eq
-        (listSyntax.mk_all_distinct list,
-         boolSyntax.mk_neg (boolSyntax.mk_eq (head, second))))
-      else
-        let val step = Library.law_specl all_distinct_cons_law [head, tail]
-        in
-          Thm.TRANS step (Thm.MK_COMB
-            (Thm.AP_TERM boolSyntax.conjunction (not_member head tail),
-             all_distinct_unfolded tail))
-        end
-    end
-
   (* ~~w = w *)
   val not_not_law = Drule.SPEC_ALL wordsTheory.WORD_NOT_NOT
 
@@ -2561,7 +2500,7 @@ local
                   in
                     if i < j then theorem else Drule.NOT_EQ_SYM theorem
                   end
-              val unfolded = all_distinct_unfolded (listSyntax.mk_list
+              val unfolded = Library.all_distinct_unfolded (listSyntax.mk_list
                 (Vector.foldr op:: [] variables, element_type))
               val ordered = boolSyntax.rhs (Thm.concl unfolded)
               val _ = spread (Thm.ASSUME ordered) ordered
@@ -2874,7 +2813,7 @@ local
           (boolSyntax.mk_neg (boolSyntax.mk_imp (left, right)),
            boolSyntax.mk_conj (left, boolSyntax.mk_neg right)))
     | ("distinct-binary-elim", [left, right]) =>
-        law_instance distinct_pair_law (boolSyntax.mk_eq
+        law_instance Library.distinct_pair_law (boolSyntax.mk_eq
           (listSyntax.mk_all_distinct
              (listSyntax.mk_list ([left, right], Term.type_of left)),
            boolSyntax.mk_neg (boolSyntax.mk_eq (left, right))))
@@ -15962,27 +15901,6 @@ local
         case target () of
           SOME located => general_step located
         | NONE => unsupported_step step
-      fun core_law law =
-        let
-          val located_target = ref NONE
-          fun stated () =
-            let val located = target () in
-              located_target := located;
-              Option.map (fn (tm : located_term) => #term tm) located
-            end
-          val theorem = CPC_CoreLaw.prove_lazy law
-            {premises = prems, args = args, stated = stated}
-        in
-          case !located_target of
-            SOME located => located_result (#name rule) theorem located
-          | NONE =>
-              (case located_args of
-                 [located] =>
-                   if Library.same_term (#term located) (Thm.concl theorem)
-                   then located_result (#name rule) theorem located
-                   else opaque theorem
-               | _ => opaque theorem)
-        end
       fun recover fast_error =
         let
           val fallback = case target () of
@@ -16385,7 +16303,28 @@ local
            | HString => opaque (
                replay_string datatype_admit state (#name rule) prems args)
            | HArray => unsupported_step step
-           | HCoreLaw law => core_law law
+           | HCoreLaw law =>
+               let
+                 val located_target = ref NONE
+                 fun stated () =
+                   let val located = target () in
+                     located_target := located;
+                     Option.map (fn (tm : located_term) => #term tm) located
+                   end
+                 val theorem = CPC_CoreLaw.prove_lazy law
+                   {premises = prems, args = args, stated = stated}
+               in
+                 case !located_target of
+                   SOME located => located_result (#name rule) theorem located
+                 | NONE =>
+                     (case located_args of
+                        [located] =>
+                          if Library.same_term (#term located)
+                              (Thm.concl theorem)
+                          then located_result (#name rule) theorem located
+                          else opaque theorem
+                      | _ => opaque theorem)
+               end
            | HStepProve => prove_stated ()
            | HScope => unsupported_step step
       fun direct () =

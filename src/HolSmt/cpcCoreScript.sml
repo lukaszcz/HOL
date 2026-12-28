@@ -1,7 +1,8 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 
 Theory cpcCore
-Ancestors HolSmt integer real
+Ancestors
+  HolSmt integer real list pred_set cardinalityCore pair fcp words
 Libs intLib RealField
 
 Theorem xor_elim1:
@@ -115,3 +116,64 @@ QED
 
 Theorem arith_mult_tangent =
   CONJ arith_mult_tangent_int arith_mult_tangent_real
+
+Theorem pairwise_cong:
+  f = g ==> x = y ==> f x = g y
+Proof
+  simp[]
+QED
+
+Theorem distinct_true:
+  ALL_DISTINCT (xs:'a list) ==> (ALL_DISTINCT xs = T)
+Proof
+  simp[]
+QED
+
+Theorem distinct_card_conflict:
+  FINITE univ(:'a) /\ CARD univ(:'a) < LENGTH (xs:'a list) ==>
+  (ALL_DISTINCT xs = F)
+Proof
+  rpt strip_tac >>
+  CCONTR_TAC >> fs[] >>
+  drule ALL_DISTINCT_CARD_LIST_TO_SET >> strip_tac >>
+  ‘CARD (set xs) <= CARD univ(:'a)’ by (irule CARD_SUBSET >> simp[]) >>
+  decide_tac
+QED
+
+Theorem univ_product_size:
+  univ(:'a) HAS_SIZE m /\ univ(:'b) HAS_SIZE n ==>
+  univ(:'a # 'b) HAS_SIZE (m * n)
+Proof
+  simp [CROSS_UNIV, HAS_SIZE, FINITE_CROSS, CARD_CROSS]
+QED
+
+Theorem finite_set_exp_card[local]:
+  !B:'b set. FINITE B ==> !A:'a set. FINITE A ==>
+    CARD (set_exp A B) = CARD A ** CARD B
+Proof
+  Induct_on ‘FINITE’ >> simp [EMPTY_set_exp] >> rpt strip_tac >>
+  rename1 ‘CARD (set_exp A (e INSERT B)) = _’ >>
+  ‘FINITE (set_exp A (e INSERT B))’ by simp[] >>
+  ‘CARD (set_exp A (e INSERT B)) = CARD (A CROSS set_exp A B)’
+    by metis_tac [exp_INSERT_cardeq, CARDEQ_CARD] >>
+  simp [CARD_CROSS, CARD_INSERT, arithmeticTheory.EXP]
+QED
+
+Theorem univ_function_size:
+  univ(:'a) HAS_SIZE m /\ univ(:'b) HAS_SIZE n ==>
+  univ(:'a -> 'b) HAS_SIZE (n ** m)
+Proof
+  simp [HAS_SIZE, UNIV_fun_exp, finite_set_exp_card] >> metis_tac []
+QED
+
+Theorem univ_word_size:
+  FINITE univ(:'a) ==> univ(:'a word) HAS_SIZE (2 ** dimindex(:'a))
+Proof
+  simp [HAS_SIZE, CARD_WORD]
+QED
+
+Theorem singleton_size:
+  !x:'a. {x} HAS_SIZE 1
+Proof
+  simp [HAS_SIZE]
+QED
