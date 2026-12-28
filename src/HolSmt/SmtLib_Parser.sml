@@ -167,7 +167,8 @@ struct
     bind_let: (Term.term dict * (string * Term.term) list ->
       Term.term dict) option,
     lambda_body_position: term_position -> term_position,
-    with_binder_body: (unit -> Term.term) -> unit -> Term.term,
+    with_binder_body: Term.term list -> (unit -> Term.term) ->
+      unit -> Term.term,
     mk_lambda: Term.term list * Term.term -> Term.term,
     build_binder: string -> (Term.term list * Term.term -> Term.term) ->
       Term.term list * Term.term -> Term.term,
@@ -2028,10 +2029,11 @@ local
       (#mk_let_bindings cfg) ((tydict, tmdict),
         List.map (fn (name, var) => (name, var, var)) vars)
     fun parse_body () = parse_term_at cfg position get_token (tydict, tmdict)
-    val body = if List.null vars then parse_body ()
-               else (#with_binder_body cfg) parse_body ()
+    val variables = List.map Lib.snd vars
+    val body = if List.null variables then parse_body ()
+               else (#with_binder_body cfg) variables parse_body ()
     val _ = Library.expect_token ")" (get_token ())
-    val term = #build_binder cfg name mk_binder (List.map Lib.snd vars, body)
+    val term = #build_binder cfg name mk_binder (variables, body)
     val _ = (#record_binder_block cfg) (name, List.length vars, term)
   in
     term
@@ -2320,7 +2322,7 @@ local
     mk_let = smtlib_mk_let,
     bind_let = NONE,
     lambda_body_position = Lib.I,
-    with_binder_body = Lib.I,
+    with_binder_body = Lib.K Lib.I,
     mk_lambda = Term.list_mk_abs,
     build_binder = Lib.K Lib.I,
     mk_bound_var = Term.mk_var,
@@ -2362,7 +2364,7 @@ local
         mk_let = smtlib_mk_let,
         bind_let = NONE,
         lambda_body_position = Lib.I,
-        with_binder_body = Lib.I,
+        with_binder_body = Lib.K Lib.I,
         mk_lambda = Term.list_mk_abs,
         build_binder = Lib.K Lib.I,
         mk_bound_var = Term.genvar o Lib.snd,

@@ -1591,7 +1591,7 @@ local
         mk_let = SmtLib_Parser.smtlib_mk_let,
         bind_let = SOME bind_let,
         lambda_body_position = fn _ => SmtLib_Parser.Operand,
-        with_binder_body = Portable.with_flag (under_binder, true),
+        with_binder_body = fn _ => Portable.with_flag (under_binder, true),
         mk_lambda = mk_lambda,
         build_binder = Lib.K Lib.I,
         mk_bound_var = Term.genvar o Lib.snd,

@@ -327,6 +327,12 @@ local
 
   val read_raw_term = CPC_RareInstance.read_raw_term
 
+  val cpc_bound_variables = parse_table (fn () => ([] : Term.term list))
+
+  fun with_cpc_binders variables =
+    let val current = cpc_bound_variables ()
+    in Portable.with_flag (current, variables @ !current) end
+
   type empty_vectors = (string, unit -> bool) Redblackmap.dict
 
   datatype definition_value =
@@ -339,7 +345,7 @@ local
     {raw: raw_term, value: definition_value, context: term_context}
   withtype term_context =
     {dicts: dicts, definitions: (string, definition) Redblackmap.dict,
-     empty_vectors: empty_vectors}
+     empty_vectors: empty_vectors, bound: Term.term list}
 
   val cpc_definitions = parse_table (fn () =>
     (Redblackmap.mkDict String.compare :
@@ -349,9 +355,10 @@ local
 
   fun term_context (dicts_ref : dicts ref) : term_context =
     {dicts = !dicts_ref, definitions = !(cpc_definitions ()),
-     empty_vectors = !(cpc_empty_vectors ())}
+     empty_vectors = !(cpc_empty_vectors ()),
+     bound = !(cpc_bound_variables ())}
 
-  fun suspend_term {dicts, definitions, empty_vectors} elaborate =
+  fun suspend_term {dicts, definitions, empty_vectors, bound} elaborate =
     let
       fun build () =
         let
@@ -362,7 +369,8 @@ local
           fun run () =
             (defs := definitions;
              empties := empty_vectors;
-             elaborate (ref dicts))
+             Portable.with_flag (cpc_bound_variables (), bound)
+               elaborate (ref dicts))
         in
           Portable.finally
             (fn () => (defs := saved_defs; empties := saved_empties)) run ()
@@ -410,14 +418,10 @@ local
   fun open_binder abstraction =
     SmtPointerTable.lookup (!(cpc_open_binders ())) abstraction
 
-  (* Replace maximal pieces independent of the surrounding binders by
-     fresh variables. Restore the pieces once, after constructing the
-     binder or checking a theorem about its compact form. *)
-  fun abstract_binder_parts variables roots =
+  fun binder_free_variables () =
     let
       val free = SmtPointerTable.new
         {hint = SmtReplayImport.pointer_code 4, initial = 7, plateau = 4093}
-      val substitutions = ref []
       fun free_vars tm = SmtPointerTable.memo free tm (fn () =>
         if Term.is_var tm then HOLset.add (Term.empty_varset, tm)
         else if Term.is_comb tm then
@@ -430,6 +434,15 @@ local
                  HOLset.fromList Term.var_compare variables)
            | NONE => Term.FVL [tm] Term.empty_varset)
         else Term.empty_varset)
+    in free_vars end
+
+  (* Replace maximal pieces independent of the surrounding binders by
+     fresh variables. Restore the pieces once, after constructing the
+     binder or checking a theorem about its compact form. *)
+  fun abstract_binder_parts variables roots =
+    let
+      val substitutions = ref []
+      val free_vars = binder_free_variables ()
       fun project bound roots =
         let
           val seen = SmtPointerTable.new
@@ -457,14 +470,145 @@ local
       val compact = project (HOLset.fromList Term.var_compare variables) roots
     in (compact, !substitutions) end
 
+  val cpc_compact_functions = parse_table (fn () =>
+    SmtPointerTable.new {hint = SmtReplayImport.pointer_code 4,
+      initial = 1, plateau = 4093} :
+      (Term.term * Term.term list) SmtPointerTable.table)
+
+  (* A function of the free variables represents a dependent DAG. Its
+     lets bind application results by position in the original DAG.
+     Parameters follow first-occurrence order so renaming a binder
+     leaves an alpha-equivalent function. *)
+  fun compact_cpc_function free_vars source =
+    let
+      val functions = !(cpc_compact_functions ())
+      fun compile () =
+        let
+          val nodes = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4,
+             initial = 7, plateau = 4093}
+          val holes = ref []
+          val definitions = ref []
+          val parameters = ref []
+          val seen_parameters = ref Term.empty_varset
+          fun parameter variable =
+            if HOLset.member (!seen_parameters, variable) then ()
+            else
+              (seen_parameters := HOLset.add (!seen_parameters, variable);
+               parameters := variable :: !parameters)
+          fun hide tm =
+            let val name = Term.genvar (Term.type_of tm) in
+              holes := {redex = name, residue = tm} :: !holes;
+              name
+            end
+          fun project tm = SmtPointerTable.memo nodes tm (fn () =>
+            if Term.is_var tm then (parameter tm; tm)
+            else if Term.is_const tm then tm
+            else if HOLset.isEmpty (free_vars tm) then hide tm
+            else
+              let
+                val name = Term.genvar (Term.type_of tm)
+                val rhs =
+                  if Term.is_comb tm then
+                    let val (f, x) = Term.dest_comb tm
+                    in Term.mk_comb (project f, project x) end
+                  else (HOLset.app parameter (free_vars tm); tm)
+              in
+                definitions := (name, rhs) :: !definitions;
+                name
+              end)
+          val root = project source
+          val body = List.foldl (fn ((variable, value), result) =>
+            boolSyntax.mk_let (Term.mk_abs (variable, result), value))
+            root (!definitions)
+          val parameters = List.rev (!parameters)
+          val rewritten = Term.subst (!holes)
+          val function = rewritten (Term.list_mk_abs (parameters, body))
+          val _ = SmtPointerTable.insert (!(cpc_open_binders ())) function
+            {variables = parameters, body = rewritten body,
+             close = Term.list_mk_abs}
+        in (function, parameters) end
+      val (function, parameters) =
+        SmtPointerTable.memo functions source compile
+    in Term.list_mk_comb (function, parameters) end
+
+  (* Track exposed work, excluding pieces which close without binding any
+     of these variables. Close a shared island only when its exposed
+     application spine would be large. Keep source conditionals available
+     to replay, while compacting their dependent operands. *)
+  fun compact_dependent_parts variables root =
+    let
+      val threshold = 128
+      val bound = HOLset.fromList Term.var_compare variables
+      val free_vars = binder_free_variables ()
+      fun depends tm = not (HOLset.isEmpty
+        (HOLset.intersection (bound, free_vars tm)))
+      fun table () = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 4, initial = 7, plateau = 4093}
+      fun shared tm =
+        let
+          val seen = table ()
+          fun visit node =
+            Term.is_comb node andalso depends node andalso
+            (not (SmtPointerTable.mark seen node) orelse
+             let val (f, x) = Term.dest_comb node
+             in visit f orelse visit x end)
+        in visit tm end
+      val projected = table ()
+      fun compact tm = SmtPointerTable.memo projected tm (fn () =>
+        if not (Term.is_comb tm andalso depends tm)
+        then (Susp.delay (fn () => tm), 1)
+        else
+          let
+            val (head, operands) = boolSyntax.strip_comb tm
+            val (pieces, sizes) = ListPair.unzip (List.map compact operands)
+            val work = List.foldl (fn (size, total) =>
+              Int.min (threshold + 1, total + size + 1)) 1 sizes
+            fun body () =
+              let val arguments = List.map Susp.force pieces in
+                if ListPair.allEq Portable.pointer_eq (operands, arguments)
+                then tm else Term.list_mk_comb (head, arguments)
+              end
+          in
+            if work > threshold andalso not (boolSyntax.is_cond tm) andalso
+               shared tm then
+              (Susp.delay (fn () => compact_cpc_function free_vars tm),
+               1 + 2 * HOLset.numItems (free_vars tm))
+            else (Susp.delay body, work)
+          end)
+    in if shared root then Susp.force (#1 (compact root)) else root end
+
+  (* An explicitly printed copy and a CPC alias must compact alike.
+     Reuse the parser's application interning without opening binders. *)
+  fun share_cpc_body root =
+    let
+      val seen = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 4, initial = 7, plateau = 4093}
+      fun share term = SmtPointerTable.memo seen term (fn () =>
+        if Term.is_comb term then
+          let
+            val (f, x) = Term.dest_comb term
+            val f' = share f
+            val x' = share x
+          in
+            intern_cpc_term
+              (if Portable.pointer_eq (f, f') andalso Portable.pointer_eq (x, x')
+               then term else Term.mk_comb (f', x'))
+          end
+        else intern_cpc_term term)
+    in share root end
+
   fun build_cpc_binder name close (variables, body) =
     let
-      val term =
+      val (body, term) =
         if Option.isSome (SmtReplayImport.bounded_raw_size 128 body)
-        then close (variables, body)
+        then (body, close (variables, body))
         else
-          let val (parts, restore) = abstract_binder_parts variables [body]
-          in Term.subst restore (close (variables, List.hd parts)) end
+          let
+            val active = variables @ !(cpc_bound_variables ())
+            val body = compact_dependent_parts active (share_cpc_body body)
+            val (parts, restore) = abstract_binder_parts variables [body]
+          in (body, Term.subst restore (close (variables, List.hd parts))) end
       val abstraction = if name = "lambda" then Lib.I else Term.rand
       val _ = if List.null variables then () else
         SmtPointerTable.insert (!(cpc_open_binders ())) (abstraction term)
@@ -724,7 +868,7 @@ local
     mk_let = SmtLib_Parser.smtlib_mk_let,
     bind_let = NONE,
     lambda_body_position = Lib.I,
-    with_binder_body = Lib.I,
+    with_binder_body = with_cpc_binders,
     mk_lambda = Term.list_mk_abs,
     build_binder = build_cpc_binder,
     mk_bound_var = fn spec =>
@@ -2198,7 +2342,8 @@ local
               case lookup_cpc_list binders of
                 SOME vars =>
                   let
-                    val body = parse_term dicts_ref get_token
+                    val body = with_cpc_binders vars
+                      (fn () => parse_term dicts_ref get_token) ()
                     val _ = Library.expect_token ")" (get_token ())
                   in
                     bind vars body
@@ -2219,7 +2364,8 @@ local
                       if binder_head = "@list" then
                         let
                           val vars = inline_binders []
-                          val body = parse_term dicts_ref get_token
+                          val body = with_cpc_binders vars
+                            (fn () => parse_term dicts_ref get_token) ()
                           val _ = Library.expect_token ")" (get_token ())
                         in
                           bind vars body
