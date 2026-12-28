@@ -122,9 +122,9 @@ target: `UNSAT NONE` from the generic SMT tactic is not an acceptable
 it is outside the checked `Z3_TAC` trusted-code-base boundary.
 
 `CVC_TAC` is the checked cvc5 tactic.  Its default proof format is cvc5 CPC
-with `--proof-granularity=dsl-rewrite`; the CPC parser version-gates every
-rule and the replay engine reconstructs a HOL theorem before `CVC.sml` checks
-its hypotheses, conclusion, and oracle tags.  Set `HOL4_CVC_EXECUTABLE` to
+with `--proof-granularity=dsl-rewrite` and `--proof-print-conclusion`.
+Replay reconstructs a HOL theorem before `CVC.sml` checks its hypotheses,
+conclusion, and oracle tags.  Set `HOL4_CVC_EXECUTABLE` to
 select cvc5, or set it to the empty string to disable cvc5.  If unset,
 HolSmt tries `CVC5` and then `cvc5` on `PATH`.  CPC is the sole checked
 cvc5 replay format.
@@ -466,8 +466,7 @@ for the full SMT-LIB alphabet and regular-language operations.
 
 The transfer rewrites literal images to `SmtStr` values for checked replay.
 CPC replay uses substring identities for symbolic prefixes and suffixes.
-When cvc5 omits the result of `str-contains-refl`, replay derives it
-from the argument and checks any explicit result against that theorem.
+CPC replay derives the result of `str-contains-refl` from its argument.
 
 FloatingPoint replay covers goals stated over the canonical-NaN `smtfp`
 carrier.  Native `binary_ieee` goals reach the SMT FloatingPoint sort only
@@ -871,15 +870,15 @@ proof format is CPC at `dsl-rewrite` granularity.
 
 - `CVC.sml` records the original goal, invokes cvc5 in CPC mode, validates the
   reconstructed theorem against that goal, and rejects oracle tags.
-- `CPC_Proof.sml` version-gates the cvc5 CPC rule vocabulary.
-- `CPC_ProofParser.sml` treats CPC proof text as untrusted input; unknown
-  constructs or rules fail with the cvc5 version in the diagnostic.
-- `CPC_ProofReplay.sml` reconstructs supported steps through HOL kernel
-  inferences and checked tactic certificates. If a rewrite handler declines
-  or proves a different conclusion, the shared step prover tries the stated
-  conclusion from the cited premises. A rewrite without its own handler
-  uses the shared prover directly. When cvc5 omits the conclusion, replay
-  builds it from the published rewrite schema and the proof arguments.
+- `CPC_Proof.sml` selects specialized handlers for the measured CPC dialect.
+- `CPC_ProofParser.sml` treats proof text as untrusted input. Definitions
+  and printed conclusions are elaborated on demand in their original
+  declaration environments.
+- `CPC_ProofReplay.sml` reconstructs each step through HOL kernel inferences
+  and checked tactic certificates. When a rule has no specialized handler
+  or its handler declines, the shared step prover tries the stated
+  conclusion from the cited premises. When a rewrite omits its conclusion,
+  replay builds it from the published rewrite schema and proof arguments.
 
 `CVC_ORACLE_TAC` and `CVC.CVC_SMT_Oracle` are outside this checked boundary.
 For `CVC_TAC`, `UNSAT NONE` is not accepted: CPC replay must produce

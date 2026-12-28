@@ -287,12 +287,9 @@ local
   fun intern_located ({term, provenance} : located_term) =
     {term = intern_cpc_term term, provenance = provenance}
 
-  (* The state that elaborating the terms of a proof reads.  A table is filled
-     by the parse and emptied before and after it; an input is left as the
-     caller and the parse set it.  Every cell of either kind is declared with
-     [parse_table] or [parse_input], so that [save_parse_state] covers it.
-     State that replay keeps as well (the term interning table, the
-     floating-point bindings and the binder blocks) is not part of it. *)
+  (* Mutable elaboration information belongs to one proof. A table starts
+     empty, while an input can be supplied by the caller. Replay restores the
+     proof's state so delayed terms share the same variable allocations. *)
   local
     val savers = ref ([] : (unit -> unit -> unit) list)
     val clearers = ref ([] : (unit -> unit) list)
@@ -317,32 +314,72 @@ local
      the state stays in [context]. *)
   fun with_parse_context context action input =
     let
-      val restore = save_parse_state ()
-      val _ = (!context) ()
+      fun install () =
+        let val restore = save_parse_state ()
+        in (!context) (); restore end
+      fun save_and_restore restore =
+        (context := save_parse_state (); restore ())
     in
-      Portable.finally
-        (fn () => (context := save_parse_state (); restore ())) action input
+      Portable.bracket install save_and_restore (fn _ => action input)
     end
 
-  (* Named CPC lists retain the source occurrences of their elements.
-     Binder consumers only need the elaborated terms. *)
-  val cpc_list_definitions =
-    parse_table (fn () => (Redblackmap.mkDict String.compare))
-  val cpc_list_names = parse_table (fn () => ([] : string list))
+  datatype raw_term = datatype CPC_RareInstance.raw_term
 
-  (* Definitions are syntax aliases.  Keep their exact occurrence tree so an
-     alias use retains CPC's operand boundaries without consulting HOL-term
-     identity.  This dictionary is used only to elaborate the current proof;
-     every command receives its own copied provenance value. *)
-  val cpc_term_provenances = parse_table (fn () =>
+  val read_raw_term = CPC_RareInstance.read_raw_term
+
+  type empty_vectors = (string, unit -> bool) Redblackmap.dict
+
+  datatype definition_value =
+      TermAlias of {located: located_term Susp.susp,
+                    empty: (unit -> bool) option}
+    | ListAlias of located_term list Susp.susp
+    | ListMetadata
+
+  datatype definition = Definition of
+    {raw: raw_term, value: definition_value, context: term_context}
+  withtype term_context =
+    {dicts: dicts, definitions: (string, definition) Redblackmap.dict,
+     empty_vectors: empty_vectors}
+
+  val cpc_definitions = parse_table (fn () =>
     (Redblackmap.mkDict String.compare :
-      (string, term_provenance) Redblackmap.dict))
+      (string, definition) Redblackmap.dict))
+  val cpc_empty_vectors = parse_table (fn () =>
+    (Redblackmap.mkDict String.compare : empty_vectors))
+
+  fun term_context (dicts_ref : dicts ref) : term_context =
+    {dicts = !dicts_ref, definitions = !(cpc_definitions ()),
+     empty_vectors = !(cpc_empty_vectors ())}
+
+  fun suspend_term {dicts, definitions, empty_vectors} elaborate =
+    let
+      fun build () =
+        let
+          val defs = cpc_definitions ()
+          val empties = cpc_empty_vectors ()
+          val saved_defs = !defs
+          val saved_empties = !empties
+          fun run () =
+            (defs := definitions;
+             empties := empty_vectors;
+             elaborate (ref dicts))
+        in
+          Portable.finally
+            (fn () => (defs := saved_defs; empties := saved_empties)) run ()
+        end
+    in
+      Susp.delay build
+    end
+
+  fun record_definition key definition =
+    cpc_definitions () := Redblackmap.insert
+      (!(cpc_definitions ()), key, definition)
 
   (* HOL represents a flat source forall block and the corresponding nested
      source foralls by the same term. Index by alpha equivalence and retain
      the first occurrence. A second distinct immediate block size makes the
      term ambiguous to the term-only parameterized-skolem callback. *)
-  val cpc_forall_blocks = ThreadCell.new (fn () =>
+  val cpc_forall_blocks = parse_table (fn () =>
     (Redblackmap.mkDict Term.compare :
       (Term.term, Term.term * int option) Redblackmap.dict))
 
@@ -387,68 +424,55 @@ local
      it as [foo] or [|foo|]. *)
   fun provenance_key name = quoted_symbol_key name
 
-  fun add_term_provenance name provenance =
-    cpc_term_provenances () := Redblackmap.insert
-      (!(cpc_term_provenances ()), provenance_key name, provenance)
+  fun lookup_definition name =
+    Redblackmap.peek (!(cpc_definitions ()), provenance_key name)
 
   fun lookup_term_provenance name =
-    SOME (Redblackmap.find (!(cpc_term_provenances ()), provenance_key name))
-    handle Redblackmap.NotFound => NONE
-
-  fun add_cpc_list name terms =
-    let val key = provenance_key name in
-      cpc_list_definitions () := Redblackmap.insert
-        (!(cpc_list_definitions ()), key, terms);
-      cpc_list_names () := key :: !(cpc_list_names ())
-    end
-
-  (* [@bv_empty] is the bit-vector of width 0, which HOL does not have.  It
-     is never elaborated; these are the names that a proof defines as it. *)
-  val cpc_bv_empty_names =
-    parse_table (fn () => (HOLset.empty String.compare))
-
-  fun add_bv_empty_name name =
-    cpc_bv_empty_names () :=
-      HOLset.add (!(cpc_bv_empty_names ()), provenance_key name)
+    case lookup_definition name of
+      SOME (Definition {value = TermAlias {located, ...}, ...}) =>
+        SOME (#provenance (Susp.force located))
+    | _ => NONE
 
   fun lookup_located_cpc_list name =
-    SOME (Redblackmap.find
-      (!(cpc_list_definitions ()), provenance_key name))
-    handle Redblackmap.NotFound => NONE
+    case lookup_definition name of
+      SOME (Definition {value = ListAlias terms, ...}) =>
+        SOME (Susp.force terms)
+    | _ => NONE
 
   fun lookup_cpc_list name =
     Option.map (List.map (fn (item : located_term) => #term item))
       (lookup_located_cpc_list name)
 
-  (* The raw terms of the definitions whose operands or spelling an
-     instance of a rewrite rule may need: those of the list operators, atoms,
-     and the applications that can be the neutral element of a list. *)
-  val cpc_raw_definitions =
-    parse_table (fn () =>
-      (Redblackmap.mkDict String.compare
-         : (string, CPC_RareInstance.raw_term) Redblackmap.dict))
-  val cpc_raw_pending =
-    parse_table (fn () => ([] : (string * CPC_RareInstance.raw_term) list))
+  fun cpc_list_names () =
+    Redblackmap.foldr
+      (fn (name, Definition {value = ListAlias _, ...}, names) =>
+           name :: names
+        | (_, _, names) => names) [] (!(cpc_definitions ()))
 
-  (* Every definition of a proof is queued, few are looked up: they are
-     indexed on the first lookup. *)
-  fun add_raw_definition name raw =
-    cpc_raw_pending () := (name, raw) :: !(cpc_raw_pending ())
-
-  fun lookup_raw_definition name =
+  (* Follow raw list aliases in their own declaration scopes. The splice
+     keeps each operand in the same scope as the list that supplied it. *)
+  fun lookup_raw_definition bind context name =
     let
-      val _ =
-        case !(cpc_raw_pending ()) of
-          [] => ()
-        | pending =>
-            (cpc_raw_definitions () := List.foldl
-               (fn ((defined, raw), index) =>
-                 Redblackmap.insert (index, provenance_key defined, raw))
-               (!(cpc_raw_definitions ())) pending;
-             cpc_raw_pending () := [])
-    in
-      Redblackmap.peek (!(cpc_raw_definitions ()), provenance_key name)
-    end
+      fun resolve ({definitions, ...} : term_context) name =
+        case Redblackmap.peek (definitions, provenance_key name) of
+          SOME (Definition {raw, value, context}) =>
+            let
+              fun body () =
+                case raw of
+                  RawAtom alias => resolve context alias
+                | _ => NONE
+              val empty =
+                case value of
+                  TermAlias {empty = SOME test, ...} => test ()
+                | _ => false
+            in
+              if empty then SOME (RawAtom "@bv_empty", bind context)
+              else case body () of
+                SOME resolved => SOME resolved
+              | NONE => SOME (raw, bind context)
+            end
+        | NONE => NONE
+    in resolve context name end
 
   val cpc_fp_private_parse_avoid =
     parse_table (fn () => ([] : Term.term list))
@@ -721,16 +745,6 @@ local
         HOLset.add (!(cpc_fp_private_allocated ()), marker)
     in marker end
 
-  fun add_term (dicts_ref : dicts ref) name tm =
-    let
-      val (tydict, tmdict) = !dicts_ref
-      val tmdict = Library.extend_dict ((name,
-        SmtLib_Theories.K_zero_zero tm), tmdict)
-    in
-      dicts_ref := (tydict, tmdict);
-      if Term.is_var tm then reserve_cpc_name tm else ()
-    end
-
   (* CPC prints rational literals as atoms (for example `-1` and `4/3`),
      while SMT-LIB normally uses constructor syntax.  These occur in proof
      arguments and definitions even when the source query contained no
@@ -993,14 +1007,14 @@ local
   }
 
   val cpc_fp_private_bindings_ref =
-    ThreadCell.new (fn () => ([] : cpc_fp_private_binding list))
+    parse_table (fn () => ([] : cpc_fp_private_binding list))
 
   val cpc_fp_private_buckets =
     parse_table (fn () =>
       (NONE : (int, cpc_fp_private_binding list) Redblackmap.dict option))
 
   val cpc_fp_private_unbound_markers_ref =
-    ThreadCell.new (fn () => ([] : (Term.term * string) list))
+    parse_table (fn () => ([] : (Term.term * string) list))
 
   (* Markers are variables. Compare shared type annotations with a
      short-lived memo so the index never retains a lookup's types. *)
@@ -1016,7 +1030,7 @@ local
 
   fun empty_private_identity_index () = HOLset.empty private_identity_compare
   val cpc_fp_private_identity_index =
-    ThreadCell.new empty_private_identity_index
+    parse_table empty_private_identity_index
   fun register_cpc_fp_private_identity marker =
     cpc_fp_private_identity_index () := HOLset.add
       (!(cpc_fp_private_identity_index ()),marker)
@@ -1029,77 +1043,6 @@ local
   fun cpc_fp_private_bindings () = !(cpc_fp_private_bindings_ref ())
   fun cpc_fp_private_unbound_markers () =
     !(cpc_fp_private_unbound_markers_ref ())
-
-  (* Only syntactic FP metadata is retained here, never replay results or
-     theorem authority. An entry keeps the parsed proof record to recognise
-     it: a record rebuilt over the same command spine (shared, not copied)
-     is the same proof, and so is the record itself when the spine is
-     empty, since empty spines are shared immediates. Only the newest
-     cpc_fp_private_proof_limit proofs are kept, so retained proofs do not
-     accumulate across calls. *)
-  type cpc_fp_private_proof_entry = {
-    proof : proof,
-    bindings : cpc_fp_private_binding list,
-    unbound : (Term.term * string) list,
-    identities : Term.term HOLset.set
-  }
-
-  val cpc_fp_private_proof_limit = 8
-
-  (* Per thread: a proof's private markers are found only on the thread
-     that parsed it, or one running under that thread's ThreadCell.carry.
-     Replaying it elsewhere finds no entry, as for an evicted proof. *)
-  val cpc_fp_private_proofs =
-    ThreadCell.new (fn () => ([] : cpc_fp_private_proof_entry list))
-
-  fun same_cpc_fp_private_proof (saved : proof) (proof : proof) =
-    if List.null (#commands proof) then Portable.pointer_eq (saved, proof)
-    else Portable.pointer_eq (#commands saved, #commands proof)
-
-  fun retain_cpc_fp_private_proof proof =
-    if List.null (!(cpc_fp_private_bindings_ref ())) andalso
-       List.null (!(cpc_fp_private_unbound_markers_ref ())) then ()
-    else
-      let
-        val others = List.filter
-          (fn {proof = saved, ...} : cpc_fp_private_proof_entry =>
-             not (same_cpc_fp_private_proof saved proof))
-          (!(cpc_fp_private_proofs ()))
-        val kept =
-          if length others < cpc_fp_private_proof_limit then others
-          else List.take (others, cpc_fp_private_proof_limit - 1)
-      in
-        cpc_fp_private_proofs () := {
-          proof = proof,
-          bindings = !(cpc_fp_private_bindings_ref ()),
-          unbound = !(cpc_fp_private_unbound_markers_ref ()),
-          identities = !(cpc_fp_private_identity_index ())
-        } :: kept
-      end
-
-  fun with_cpc_fp_private_proof proof action input =
-    let
-      fun matches ({proof = saved, ...} : cpc_fp_private_proof_entry) =
-        same_cpc_fp_private_proof saved proof
-      val saved_bindings = !(cpc_fp_private_bindings_ref ())
-      val saved_buckets = !(cpc_fp_private_buckets ())
-      val saved_unbound = !(cpc_fp_private_unbound_markers_ref ())
-      val saved_identities = !(cpc_fp_private_identity_index ())
-      val (bindings, unbound, identities) =
-        case List.find matches (!(cpc_fp_private_proofs ())) of
-          SOME {bindings, unbound, identities, ...} =>
-            (bindings, unbound, identities)
-        | NONE => ([], [], empty_private_identity_index ())
-      val _ = cpc_fp_private_bindings_ref () := bindings
-      val _ = cpc_fp_private_buckets () := NONE
-      val _ = cpc_fp_private_unbound_markers_ref () := unbound
-      val _ = cpc_fp_private_identity_index () := identities
-      fun restore () =
-        (cpc_fp_private_bindings_ref () := saved_bindings;
-         cpc_fp_private_buckets () := saved_buckets;
-         cpc_fp_private_unbound_markers_ref () := saved_unbound;
-         cpc_fp_private_identity_index () := saved_identities)
-    in Portable.finally restore action input end
 
   fun cpc_fp_private_abbreviation token sort_marker source =
     let
@@ -2213,15 +2156,11 @@ local
                     ("undefined CPC @list alias " ^ binders ^
                      " (known aliases: " ^
                      String.concatWith ", "
-                       (List.rev (!(cpc_list_names ()))) ^ ")")
+                       (cpc_list_names ()) ^ ")")
             end
           else ordinary ["(", marked_head]
         end
     end
-
-  datatype raw_term = datatype CPC_RareInstance.raw_term
-
-  val read_raw_term = CPC_RareInstance.read_raw_term
 
   val cpc_nary_operators = CPC_RareInstance.cpc_nary_operators
 
@@ -2633,6 +2572,14 @@ local
       Redblackmap.insert (saved, provenance_key bound, provenance))
       environment bindings
 
+  fun sorted_binder_names binders =
+    let
+      fun names [] = SOME []
+        | names (RawList [RawAtom name, _] :: rest) =
+            Option.map (fn tail => name :: tail) (names rest)
+        | names _ = NONE
+    in names binders end
+
   (* Only sorted variables and explicit alias atoms have lexical keys.
      Descriptors and whole-list aliases contribute binder arity without
      introducing a bare name into the body dictionary. *)
@@ -2651,14 +2598,8 @@ local
           handle Feedback.HOL_ERR _ => NONE
         end
     | RawList binders =>
-        let
-          fun binder_name (RawList [RawAtom name, _]) = name
-            | binder_name _ = raise ERR "provenance_of_raw"
-                "unsupported SMT-LIB binder declaration"
-        in
-          SOME (List.length binders, List.map binder_name binders)
-          handle Feedback.HOL_ERR _ => NONE
-        end
+        Option.map (fn names => (List.length names, names))
+          (sorted_binder_names binders)
     | RawAtom alias =>
         (case lookup_cpc_list alias of
            SOME variables =>
@@ -2738,7 +2679,18 @@ local
     | RawList [RawAtom "=", left, right] =>
         sparse_equality (provenance_of_raw_in environment left)
           (provenance_of_raw_in environment right)
-    | RawList [RawAtom "@var", _, _] => AtomicProvenance
+    | RawList (RawAtom "!" :: term :: _) =>
+        provenance_of_raw_in environment term
+    | RawList (RawAtom "@var" :: _) => AtomicProvenance
+    | RawList (RawAtom "as" :: _) => AtomicProvenance
+    | RawList (RawAtom "_" :: _) => AtomicProvenance
+    | RawList (RawAtom "@const" :: _) => AtomicProvenance
+    | RawList (RawAtom "@witness_string_length" :: _ :: operands) =>
+        exact_application "@witness_string_length"
+          (List.map (provenance_of_raw_in environment) operands)
+    | RawList (RawList (RawAtom "_" :: RawAtom head :: _) :: operands) =>
+        exact_application head
+          (List.map (provenance_of_raw_in environment) operands)
     | RawList [RawAtom head, binders, body] =>
         if head = "forall" orelse head = "exists" orelse
            head = "lambda"
@@ -2759,6 +2711,7 @@ local
                  (extend_lexical_provenance bindings environment) body
            | NONE => UnavailableProvenance
                "unsupported SMT-LIB let provenance")
+        else if Lib.mem head cpc_fp_private_names then AtomicProvenance
         else exact_application head
           [provenance_of_raw_in environment binders,
            provenance_of_raw_in environment body]
@@ -2769,15 +2722,11 @@ local
         else if head = "match" orelse head = "par" then
           UnavailableProvenance
             ("unsupported binding form " ^ head)
-        else if head = "@const" then AtomicProvenance
         else exact_application head
           (List.map (provenance_of_raw_in environment) operands)
     | RawList entries =>
         exact_application "<computed-head>"
           (List.map (provenance_of_raw_in environment) entries)
-
-  fun provenance_of_raw raw =
-    provenance_of_raw_in (Redblackmap.mkDict String.compare) raw
 
   (* Stream tokens from the normalized tree's list tails. *)
   fun elaborate_normalized_term dicts_ref raw =
@@ -2829,10 +2778,6 @@ local
 
      A list of any other shape, malformed ones included, stays as it is. *)
 
-  fun indexed_head dicts_ref name =
-    cpc_indexed_identifier (fn name =>
-      Option.isSome (Redblackmap.peek (#2 (!dicts_ref), name))) name
-
   (* A width that does not elaborate on its own, such as one that uses a
      bound name, is left to the elaboration of the whole term. *)
   fun is_zero_width dicts_ref width =
@@ -2870,18 +2815,18 @@ local
     RawList [RawAtom "update", RawList [selector, record], value]
 
   (* The normal form of the list [entries], each of them in normal form. *)
-  fun rewrite_list dicts_ref entries =
+  fun rewrite_list indexed_head is_zero_width splice_list entries =
     case entries of
       RawAtom head :: operands =>
         (case (head, operands) of
            ("_", RawAtom name :: _) =>
-             if indexed_head dicts_ref name then RawList entries
+             if indexed_head name then RawList entries
              else RawList (RawAtom "@" :: operands)
          | ("_", _) => RawList (RawAtom "@" :: operands)
          | ("concat", _) => rewrite_bits head operands
          | ("@from_bools", _) => rewrite_bits head operands
          | ("@bv", [_, width]) =>
-             if is_zero_width dicts_ref width then raw_bv_empty
+             if is_zero_width width then raw_bv_empty
              else RawList entries
          | ("is", [constructor as RawAtom _, scrutinee]) =>
              datatype_tester constructor scrutinee
@@ -2892,6 +2837,11 @@ local
          | ("set.insert",
              [RawList (RawAtom "@list" :: (elements as _ :: _)), set]) =>
              RawList (RawAtom head :: elements @ [set])
+         | ("set.insert", [RawAtom name, set]) =>
+             (case splice_list name of
+                SOME (items as _ :: _) =>
+                  RawList (RawAtom head :: items @ [set])
+              | _ => RawList entries)
          | ("@purify", [payload]) => payload
          | ("@purify", _ :: _ :: _) => RawList (RawAtom "@" :: operands)
          | ("let", [RawList [], body]) => body
@@ -2904,34 +2854,143 @@ local
         datatype_update selector record value
     | _ => RawList entries
 
+  val empty_cpc_list =
+    listSyntax.mk_list ([], Type.mk_vartype "'cpc_list")
+
+  fun with_spliced_operands dicts_ref [] = dicts_ref
+    | with_spliced_operands dicts_ref operands =
+        let
+          val (sorts, terms) = !dicts_ref
+          fun bind ((key, item : located_term), dict) =
+            Library.extend_dict
+              ((key, SmtLib_Theories.K_zero_zero (#term item)), dict)
+        in ref (sorts, List.foldl bind terms operands) end
+
   fun read_normal_term dicts_ref get_token =
     let
-      val no_names = HOLset.empty String.compare
-      (* [empty]: the names that stand for the empty bit-vector here. *)
-      fun term empty "(" = list empty (get_token ())
+      val spliced = ref (0, [] : (string * located_term) list)
+      (* The list elements already elaborate in their defining scope. Give
+         each a private name in this occurrence, as in a rule instance. *)
+      fun splice item =
+        if Term.aconv (#term item) empty_cpc_list then raw_bv_empty
+        else
+          let
+            val (index, operands) = !spliced
+            val key = "\001CPCListOperand:" ^ Int.toString index
+            val _ = spliced := (index + 1, (key, item) :: operands)
+          in RawAtom key end
+      fun raw token =
+        read_raw_term (Library.undo_look_ahead [token] get_token)
+      fun without_name (name, (empty, locals)) =
+        let val key = provenance_key name
+        in
+          ((if Redblackmap.inDomain (empty, key) then
+              #1 (Redblackmap.remove (empty, key))
+            else empty),
+           HOLset.add (locals, key))
+        end
+      fun rewrite (_, locals) entries =
+        let
+          fun declared name =
+            HOLset.member (locals, name) orelse
+            Redblackmap.inDomain (#2 (!dicts_ref), name)
+          fun width term =
+            let
+              val dicts = with_spliced_operands dicts_ref (#2 (!spliced))
+            in
+              if HOLset.isEmpty locals then is_zero_width dicts term
+              else
+                let
+                  val (sorts, terms) = !dicts
+                  fun remove (name, map) =
+                    if Redblackmap.inDomain (map, name) then
+                      #1 (Redblackmap.remove (map, name))
+                    else map
+                in
+                  is_zero_width (ref (sorts, HOLset.foldl remove terms locals))
+                    term
+                end
+            end
+          fun splice_list name =
+            if HOLset.member (locals, provenance_key name) then NONE
+            else Option.map (List.map splice) (lookup_located_cpc_list name)
+        in
+          rewrite_list (cpc_indexed_identifier declared) width
+            splice_list entries
+        end
+      (* The names that may stand for the empty bit-vector here. *)
+      fun term scope "(" = list scope (get_token ())
         | term _ ")" =
             raise ERR "read_normal_term" "unexpected closing parenthesis"
-        | term empty token =
-            if not (HOLset.isEmpty empty) andalso
-               HOLset.member (empty, provenance_key token)
-            then raw_bv_empty
-            else RawAtom token
+        | term (empty, _) token =
+            if Redblackmap.numItems empty = 0 then RawAtom token
+            else case Redblackmap.peek (empty, provenance_key token) of
+              SOME empty_vector =>
+                if empty_vector () then raw_bv_empty else RawAtom token
+            | NONE => RawAtom token
       (* The list that [token] starts, after its "(". *)
       and list _ ")" = RawList []
-        | list empty "let" = rewrite_list dicts_ref (let_entries empty)
+        | list empty "let" = rewrite empty (let_entries empty)
+        | list empty "forall" = binder empty "forall"
+        | list empty "exists" = binder empty "exists"
+        | list empty "lambda" = binder empty "lambda"
+        | list empty "!" =
+            let
+              val first = get_token ()
+            in
+              if first = ")" then RawList [RawAtom "!"]
+              else
+                let val body = term empty first
+                in ignore (raw_rest []); body end
+            end
+        | list _ "as" = RawList (RawAtom "as" :: raw_rest [])
+        | list _ "@var" = RawList (RawAtom "@var" :: raw_rest [])
+        | list empty "is" =
+            rewrite empty
+              (RawAtom "is" :: metadata_after empty 0 [])
         | list empty "(" =
-            rewrite_list dicts_ref
+            rewrite empty
               (head_list empty (get_token ()) :: rest empty [])
         | list empty token =
-            rewrite_list dicts_ref (RawAtom token :: rest empty [])
+            let val operands =
+              case cpc_sort_operand token of
+                SOME before_sort => metadata_after empty before_sort []
+              | NONE => rest empty []
+            in rewrite empty (RawAtom token :: operands) end
       (* A list in head position: [(_ f i)] is an indexed identifier or
          the indexed head of an application and stays as it is. *)
-      and head_list empty "_" = RawList (RawAtom "_" :: rest empty [])
+      and head_list empty "_" =
+        (case get_token () of
+           ")" => RawList [RawAtom "_"]
+         | name =>
+             RawList (RawAtom "_" :: RawAtom name ::
+               (if name = "is" orelse name = "update" then raw_rest []
+                else rest empty [])))
         | head_list empty token = list empty token
       and rest empty entries =
         case get_token () of
           ")" => List.rev entries
         | token => rest empty (term empty token :: entries)
+      and binder scope head =
+        let
+          val binding = raw (get_token ())
+          val inner = case binding of
+              RawList binders =>
+                List.foldl without_name scope
+                  (Option.getOpt (sorted_binder_names binders, []))
+            | _ => scope
+        in RawList (RawAtom head :: binding :: rest inner []) end
+      and raw_rest entries =
+        case get_token () of
+          ")" => List.rev entries
+        | token => raw_rest (raw token :: entries)
+      and metadata_after empty remaining entries =
+        case get_token () of
+          ")" => List.rev entries
+        | token =>
+            if remaining = 0 then rest empty (raw token :: entries)
+            else metadata_after empty (remaining - 1)
+              (term empty token :: entries)
       and let_entries empty =
         case get_token () of
           ")" => [RawAtom "let"]
@@ -2947,16 +3006,15 @@ local
         | "(" =>
             (case binding empty of
                binding as [RawAtom name, value] =>
-                 let val key = provenance_key name
+                 let
+                   val key = provenance_key name
+                   val protected as (visible, locals) = without_name (name, inner)
                  in
                    if is_raw_bv_empty value then
-                     let_bindings empty (HOLset.add (inner, key)) bindings
-                   else
                      let_bindings empty
-                       (if HOLset.member (inner, key) then
-                          HOLset.delete (inner, key)
-                        else inner)
-                       (RawList binding :: bindings)
+                       (Redblackmap.insert (visible, key, fn () => true), locals)
+                       bindings
+                   else let_bindings empty protected (RawList binding :: bindings)
                  end
              | binding =>
                  let_bindings empty inner (RawList binding :: bindings))
@@ -2967,8 +3025,10 @@ local
       and binding empty =
         case get_token () of
           ")" => []
-        | name => rest empty [term no_names name]
-    in term (!(cpc_bv_empty_names ())) (get_token ()) end
+        | name => rest empty [RawAtom name]
+      val raw = term (!(cpc_empty_vectors ()), HOLset.empty String.compare)
+        (get_token ())
+    in (raw, #2 (!spliced)) end
 
   (* The normal form of a term that was read raw. *)
   fun normalize_located_term dicts_ref source =
@@ -2977,11 +3037,15 @@ local
         "internal CPC occurrence token stream exhausted")))
 
   (* The raw occurrence tree retains each conjunction's operand boundaries. *)
-  fun locate_normalized_term dicts_ref raw : located_term =
+  fun locate_normalized_term dicts_ref (raw, operands) : located_term =
     let
-      val term = elaborate_normalized_term dicts_ref raw
+      val term = elaborate_normalized_term
+        (with_spliced_operands dicts_ref operands) raw
+      val provenance = extend_lexical_provenance
+        (List.map (fn (key, item : located_term) => (key, #provenance item))
+          operands) (Redblackmap.mkDict String.compare)
     in
-      {term = term, provenance = provenance_of_raw raw}
+      {term = term, provenance = provenance_of_raw_in provenance raw}
     end
 
   fun elaborate_located_term dicts_ref source =
@@ -2991,15 +3055,8 @@ local
   fun parse_located_term dicts_ref get_token =
     locate_normalized_term dicts_ref (read_normal_term dicts_ref get_token)
 
-  fun parse_recorded_term dicts_ref get_token =
-    elaborate_normalized_term dicts_ref
-      (read_normal_term dicts_ref get_token)
-
   fun unavailable_term reason term : located_term =
     {term = term, provenance = UnavailableProvenance reason}
-
-  val empty_cpc_list =
-    listSyntax.mk_list ([], Type.mk_vartype "'cpc_list")
 
   (* Where CPC gives an argument or a list element, the empty bit-vector is
      the empty [:list]. *)
@@ -3008,18 +3065,19 @@ local
 
   fun parse_argument dicts_ref get_token =
     let
-      val raw = read_normal_term dicts_ref get_token
+      val normal as (raw, _) = read_normal_term dicts_ref get_token
     in
       if is_raw_bv_empty raw then empty_bv_argument
-      else locate_normalized_term dicts_ref raw
+      else locate_normalized_term dicts_ref normal
     end
 
   fun parse_list_element dicts_ref get_token =
     let
-      val raw = read_normal_term dicts_ref get_token
+      val (raw, operands) = read_normal_term dicts_ref get_token
     in
       if is_raw_bv_empty raw then empty_cpc_list
-      else elaborate_normalized_term dicts_ref raw
+      else elaborate_normalized_term (with_spliced_operands dicts_ref operands)
+        raw
     end
 
   fun skip_sexp get_token =
@@ -3751,6 +3809,57 @@ local
 
   (* A CPC definition is a term alias, not a HOL hypothesis.  Resolving it in
      the parser preserves sharing without granting the solver any theorem. *)
+  (* Only terms whose normal form may be the empty bit-vector need a
+     separately shared normalization. Other aliases elaborate in one pass. *)
+  fun may_be_empty names (RawAtom token) =
+        token = "@bv_empty" orelse
+        Redblackmap.inDomain (names, provenance_key token)
+    | may_be_empty names (RawList (RawAtom "!" :: body :: _)) =
+        may_be_empty names body
+    | may_be_empty names (RawList (RawAtom head :: operands)) =
+        head = "@bv" orelse head = "concat" orelse
+        head = "@from_bools" orelse head = "let" orelse
+        (case operands of
+           [operand] => (head = "@purify" orelse is_nary head) andalso
+             may_be_empty names operand
+         | _ => false)
+    | may_be_empty _ _ = false
+
+  fun bind_term_alias dicts_ref key (context : term_context) raw =
+    let
+      val normalized =
+        if may_be_empty (#empty_vectors context) raw then
+          SOME (suspend_term context
+            (fn dicts => normalize_located_term dicts raw))
+        else NONE
+      val empty = Option.map
+        (fn normal => fn () => is_raw_bv_empty (#1 (Susp.force normal)))
+        normalized
+      val located = suspend_term context (fn dicts =>
+        let
+          val body = case normalized of
+              SOME raw => Susp.force raw
+            | NONE => normalize_located_term dicts raw
+          val result = intern_located (locate_normalized_term dicts body)
+          val term = #term result
+          val _ = if Term.is_var term then reserve_cpc_name term else ()
+        in result end)
+      fun parse token indices args =
+        if null indices andalso null args then #term (Susp.force located)
+        else SmtLib_Theories.decline ("<" ^ token ^ ">")
+          "CPC definitions take no arguments"
+      val (tydict, tmdict) = !dicts_ref
+      val _ = dicts_ref :=
+        (tydict, Library.extend_dict ((key, parse), tmdict))
+      val _ = Option.app (fn test =>
+        cpc_empty_vectors () := Redblackmap.insert
+          (!(cpc_empty_vectors ()), key, test)) empty
+    in
+      record_definition key (Definition {raw = raw,
+        value = TermAlias {located = located, empty = empty},
+        context = context})
+    end
+
   fun parse_define dicts_ref get_token =
     let
       val marked_name = get_token ()
@@ -3781,81 +3890,36 @@ local
               "CPC parameterized definitions are unsupported"
           end
         else definition_start
-      (* [raw] in normal form; [recorded] is its entry in the table of raw
-         definitions, if it has one. *)
-      fun defined (recorded, raw) =
-        (Option.app (add_raw_definition key) recorded;
-         if is_raw_bv_empty raw then
-           (add_bv_empty_name key;
-            Library.expect_token ")" (get_token ());
-            NONE)
-         else SOME (locate_normalized_term dicts_ref raw))
-      fun definition tokens =
-        let
-          val raw = read_normal_term dicts_ref
-            (Library.undo_look_ahead tokens get_token)
-          val recorded =
-            case raw of
-              RawAtom _ => SOME raw
-            | RawList (RawAtom "as" :: _) => SOME raw
-            | RawList (RawAtom "str.to_re" :: _) => SOME raw
-            | _ => NONE
-        in
-          defined (recorded, raw)
-        end
-      (* A list operator keeps its operands as written: the normal form of a
-         list of one operand is that operand, which is also how the proof
-         would write a list of that operand's operands. *)
-      fun list_definition head =
-        let
-          fun operands acc =
-            let val token = get_token () in
-              if token = ")" then List.rev acc
-              else operands (read_normal_term dicts_ref
-                (Library.undo_look_ahead [token] get_token) :: acc)
-            end
-          val entries = RawAtom head :: operands []
-          val raw = rewrite_list dicts_ref entries
-        in
-          defined
-            (SOME (if is_raw_bv_empty raw then raw else RawList entries), raw)
-        end
-      val defined_term =
+      val raw =
         if first = "@list" then
-          (* An unparenthesized @list is the same opaque resolution metadata
-             as ``(@list ...)`` below. *)
-          (skip_sexp get_token; NONE)
-        else if first = "(" then
-          let val head = get_token () in
-            if head = "@list" then
-              let
-                fun list_terms acc =
-                  let val token = get_token () in
-                    if token = ")" then List.rev acc
-                    else list_terms (parse_argument dicts_ref
-                      (Library.undo_look_ahead [token] get_token) :: acc)
-                  end
-                val terms = list_terms []
-                val _ = add_cpc_list key terms
-                val _ = Library.expect_token ")" (get_token ())
-              in NONE end
-            else if head = "@var" then
-              SOME {term = parse_cpc_var get_token (#1 (!dicts_ref)),
-                provenance = AtomicProvenance}
-            else if is_nary head then list_definition head
-            else definition ["(", head]
-          end
-        else definition [first]
-      val _ = case defined_term of
-          SOME ({term, provenance} : located_term) =>
-            let
-              val term = intern_cpc_term term
-            in
-              Library.expect_token ")" (get_token ());
-              add_term dicts_ref key term;
-              add_term_provenance key provenance
-            end
-        | NONE => ()
+          (* An unparenthesized list marker carries opaque metadata. *)
+          (skip_sexp get_token; RawAtom first)
+        else
+          let
+            val term = read_raw_term
+              (Library.undo_look_ahead [first] get_token)
+            val _ = Library.expect_token ")" (get_token ())
+          in term end
+      fun list_terms entries dicts =
+        List.map (fn entry => intern_located (parse_argument dicts
+          (Lib.fst (raw_token_stream entry (fn () =>
+            raise ERR "parse_define" "incomplete CPC list element")))))
+          entries
+      val context = term_context dicts_ref
+      fun record value =
+        record_definition key (Definition
+          {raw = raw, value = value, context = context})
+      val _ =
+        case raw of
+          RawAtom "@list" => record ListMetadata
+        | RawList (RawAtom "@list" :: entries) =>
+            record (ListAlias (suspend_term context (list_terms entries)))
+        | RawAtom alias =>
+            (case lookup_definition alias of
+               SOME (Definition {value = value as ListAlias _, ...}) =>
+                 record value
+             | _ => bind_term_alias dicts_ref key context raw)
+        | _ => bind_term_alias dicts_ref key context raw
       val _ = cpc_proof_term_symbols () :=
         HOLset.add (!(cpc_proof_term_symbols ()), key)
     in
@@ -3875,44 +3939,47 @@ local
     else raise ERR "parse_step"
       ("unknown premise ID '" ^ premise ^ "' in CPC step " ^ id)
 
-  (* The parser state at the end of the current parse, for the terms that are
-     elaborated after it. *)
-  val cpc_parse_context =
-    ThreadCell.new (fn () => ref (fn () => ()))
-
-  (* Does elaborating the term record something that replay reads: the
-     variable of a private floating-point term, or the binder block of a
-     quantifier? *)
-  fun records_for_replay (RawAtom token) =
-        token = "forall" orelse
-        String.isPrefix "@fp." token andalso
-        List.exists (Lib.equal token) cpc_fp_private_names
-    | records_for_replay (RawList entries) =
-        List.exists records_for_replay entries
-
-  fun parse_step dicts_ref version known_ids record_unsupported id get_token =
+  fun parse_step dicts_ref version known_ids record_unsupported
+      pop_scope id get_token =
     let
       val first = get_token ()
-      (* CPC serializes the conclusion before [:rule].  Buffer exactly one
-         raw term so rule dispatch can happen before SMT semantic parsing.
-         Only an exact registered unsupported RARE rule may bypass semantic
-         elaboration, and even that route validates the complete step below. *)
+      (* Buffer the printed conclusion before reading the rule name.
+         Replay elaborates it when a handler needs it or declines. *)
       val (raw_conclusion, attr) =
         if first = ":rule" then (NONE, first)
         else
-          (SOME (read_raw_term
-             (Library.undo_look_ahead [first] get_token)),
-           get_token ())
+          (SOME (if first = "(" then read_raw_term
+             (Library.undo_look_ahead [first] get_token)
+           else if first = ")" then raise ERR "parse_step" "expected :rule"
+           else RawAtom first), get_token ())
       val _ = if attr = ":rule" then () else
         raise ERR "parse_step" "expected :rule"
-      val rule_name = get_token ()
+      val rule_token = get_token ()
+      val rule_name =
+        case SmtLib_Parser.proof_quoted_symbol_token rule_token of
+          SOME name => name
+        | NONE =>
+            if cpc_simple_symbol rule_token then rule_token
+            else raise ERR "parse_step" "expected a CPC rule name"
+      val unsupported_diagnostic = rare_unsupported_diagnostic rule_name
       val rule =
-        case lookup_rule version rule_name of
-          SOME rule => rule
-        | NONE => raise ERR "parse_step"
+        case (lookup_rule version rule_name, raw_conclusion,
+              unsupported_diagnostic) of
+          (SOME rule, _, NONE) => rule
+        | (_, SOME _, _) => mk_rule ProofRule (rule_name, HStepProve)
+        | (SOME rule, NONE, SOME _) => rule
+        | (NONE, NONE, _) => raise ERR "parse_step"
             (registry_lookup_failure version rule_name)
-      val unsupported_diagnostic =
-        rare_unsupported_diagnostic rule_name
+      val stated_only = #replay_handler rule = HStepProve andalso
+        Option.isSome raw_conclusion
+      fun argument_value () =
+        case get_token () of
+          "(" => skip_sexp get_token
+        | ")" => raise ERR "parse_step" "missing CPC step attribute value"
+        | token =>
+            if String.isPrefix ":" token then
+              raise ERR "parse_step" "missing CPC step attribute value"
+            else ()
       (* Unsupported entries may contain symbols for which HOL deliberately
          has no dictionary entry.  They still have to be valid CPC steps:
          consume and check every premise/argument occurrence, every attribute,
@@ -3993,39 +4060,41 @@ local
       fun parse_supported () =
       let
       val printed_conclusion =
-        Option.map (elaborate_located_term dicts_ref) raw_conclusion
+        Option.map (fn raw => suspend_term (term_context dicts_ref)
+          (fn dicts => Profile.profile "CPC(parse:printed_conclusion)"
+            (intern_located o elaborate_located_term dicts) raw))
+          raw_conclusion
       val is_rewrite = CPC_RareInstance.is_rule rule_name
       val rewrite_args = ref ([] : CPC_RareInstance.raw_term list)
       val args_error = ref (NONE : string option)
-      (* A step of a rewrite rule that prints no conclusion states the
-         instance of the rule with its arguments.  It is built when it is
-         first asked for, from the parser state at the end of the parse; the
-         dictionaries are those of this step.  Where the arguments make its
-         elaboration record something that replay reads, it is built at once,
-         so that replay sees what it would after a printed conclusion. *)
+      (* A rewrite without a printed conclusion states its rule instance. *)
       fun rule_instance () =
         if Option.isSome printed_conclusion orelse not is_rewrite then NONE
         else
           let
-            val dicts = !dicts_ref
             val entries = !rewrite_args
-            val context = !(cpc_parse_context ())
-            fun build () =
-              intern_located (elaborate_located_term (ref dicts)
-                (CPC_RareInstance.conclusion lookup_raw_definition rule_name
-                   entries))
+            val context = term_context dicts_ref
+            fun build dicts =
+              let
+                val next = ref 0
+                (* A control character keeps these operand names private
+                   to the instance. The ordinary term reader shares their
+                   values and source trees just as for printed aliases. *)
+                fun bind scope raw =
+                  let
+                    val key = "\001CPCOperand:" ^ Int.toString (!next)
+                    val _ = next := !next + 1
+                    val _ = bind_term_alias dicts key scope raw
+                  in RawAtom key end
+                val raw = CPC_RareInstance.conclusion
+                  (lookup_raw_definition bind context) rule_name entries
+              in intern_located (elaborate_located_term dicts raw) end
               handle Feedback.HOL_ERR holerr =>
                 raise ERR "parse_step"
                   ("could not build the conclusion of CPC step " ^ id ^
                    " (rule " ^ rule_name ^ "): " ^
                    Feedback.message_of holerr)
-          in
-            SOME
-              (if List.exists records_for_replay entries then
-                 let val built = build ()
-                 in Susp.delay (fn () => built) end
-               else Susp.delay (with_parse_context context build))
-          end
+          in SOME (suspend_term context build) end
       (* The arguments of a step, from the tokens after their "(". *)
       fun parse_args get_token =
         let
@@ -4097,114 +4166,45 @@ local
                     in target :: polarities @ pivots end
                 end
             end
-          fun and_elim_index () =
-            let
-              val text = get_token ()
-              val index =
-                case Int.fromString text of
-                  SOME n => if n < 0 then raise ERR "parse_step"
-                    "negative CPC and_elim index" else n
-                | NONE => raise ERR "parse_step"
-                    ("non-numeral CPC and_elim index '" ^ text ^ "'")
-              val _ = Library.expect_token ")" (get_token ())
-            in
-              [unavailable_term "CPC and_elim index metadata"
-                (intSyntax.mk_injected
-                  (numSyntax.mk_numeral (Arbnum.fromInt index)))]
-            end
-          fun not_or_elim_index () =
-            let
-              val text = get_token ()
-              val index =
-                case Int.fromString text of
-                  SOME n => if n < 0 then raise ERR "parse_step"
-                    "negative CPC not_or_elim index" else n
-                | NONE => raise ERR "parse_step"
-                    ("non-numeral CPC not_or_elim index '" ^ text ^ "'")
-              val _ = Library.expect_token ")" (get_token ())
-            in
-              [unavailable_term "CPC not_or_elim index metadata"
-                (intSyntax.mk_injected
-                  (numSyntax.mk_numeral (Arbnum.fromInt index)))]
-            end
-          fun cnf_and_pos_args () =
-            let
-              val first = get_token ()
-              val conjunction = parse_located_term dicts_ref
-                (Library.undo_look_ahead [first] get_token)
-              val text = get_token ()
-              val index =
-                case Int.fromString text of
-                  SOME n => if n < 0 then raise ERR "parse_step"
-                    "negative CPC cnf_and_pos index" else n
-                | NONE => raise ERR "parse_step"
-                    ("non-numeral CPC cnf_and_pos index '" ^ text ^ "'")
-              val _ = Library.expect_token ")" (get_token ())
-            in
-              [conjunction,
-               unavailable_term "CPC cnf_and_pos index metadata"
-                 (intSyntax.mk_injected
-                   (numSyntax.mk_numeral (Arbnum.fromInt index)))]
-            end
-          fun cnf_or_neg_args () =
-            let
-              val first = get_token ()
-              val disjunction = parse_located_term dicts_ref
-                (Library.undo_look_ahead [first] get_token)
-              val text = get_token ()
-              val index =
-                case Int.fromString text of
-                  SOME n => if n < 0 then raise ERR "parse_step"
-                    "negative CPC cnf_or_neg index" else n
-                | NONE => raise ERR "parse_step"
-                    ("non-numeral CPC cnf_or_neg index '" ^ text ^ "'")
-              val _ = Library.expect_token ")" (get_token ())
-            in
-              [disjunction,
-               unavailable_term "CPC cnf_or_neg index metadata"
-                 (intSyntax.mk_injected
-                   (numSyntax.mk_numeral (Arbnum.fromInt index)))]
-            end
-          fun exists_elim_inline () =
-            let
-              val _ = Library.expect_token "=" (get_token ())
-              val first = get_token ()
-              val (lhs, rhs) = if first = "(" then
-                let
-                  val quantifier = get_token ()
-                  val _ = if quantifier = "exists" then () else
-                    raise ERR "parse_step"
-                      "expected existential left side for exists-elim"
-                  val binder_name = get_token ()
-                  val binders =
-                    case lookup_cpc_list binder_name of
-                      SOME [] => raise ERR "parse_step"
-                        "CPC binder list must be nonempty"
-                    | SOME vars => vars
-                    | NONE => raise ERR "parse_step"
-                        ("undefined CPC @list alias " ^ binder_name)
-                  val body = parse_recorded_term dicts_ref get_token
-                  val _ = Library.expect_token ")" (get_token ())
-                  val rhs = parse_recorded_term dicts_ref get_token
-                in (boolSyntax.list_mk_exists (binders, body), rhs) end
-                else
-                  (parse_recorded_term dicts_ref
-                     (Library.undo_look_ahead [first] get_token),
-                   parse_recorded_term dicts_ref get_token)
-              val _ = Library.expect_token ")" (get_token ())
-            in
-              unavailable_term
-                "CPC exists-elim argument reconstructed from metadata"
-                (boolSyntax.mk_eq (lhs, rhs))
-            end
-          fun exists_elim_args () =
+          fun index () =
             let
               val token = get_token ()
-              val equality = if token = "(" then exists_elim_inline ()
-                else parse_located_term dicts_ref
-                  (Library.undo_look_ahead [token] get_token)
+              fun malformed () = raise ERR "parse_step"
+                ("expected a nonnegative numeral index for " ^ rule_name)
+              val value =
+                if token <> "" andalso CharVector.all Char.isDigit token then
+                  Arbint.fromNat (Arbnum.fromString token)
+                else if cpc_simple_symbol token orelse
+                  Option.isSome (SmtLib_Parser.proof_quoted_symbol_token token)
+                then
+                  let val term = parse_term dicts_ref
+                    (Library.undo_look_ahead [token] get_token)
+                  in
+                    if intSyntax.is_int_literal term then
+                      intSyntax.int_of_term term
+                    else malformed ()
+                  end
+                else malformed ()
+              val _ = if Arbint.< (value, Arbint.zero) then malformed () else ()
               val _ = Library.expect_token ")" (get_token ())
-            in [equality] end
+            in
+              unavailable_term ("CPC " ^ rule_name ^ " index metadata")
+                (intSyntax.term_of_int value)
+            end
+          fun connective_index () =
+            let val connective = parse_located_term dicts_ref get_token
+            in [connective, index ()] end
+          fun exists_elim_args () =
+            let
+              val equality = parse_located_term dicts_ref get_token
+              val _ = Library.expect_token ")" (get_token ())
+            in
+              case #provenance equality of
+                EqualityProvenance (BinderBlockProvenance ("exists", _, _),
+                    _) => [equality]
+              | _ => raise ERR "parse_step"
+                  "expected an equality with an existential for exists-elim"
+            end
           (* Some rules take a sort as an argument, e.g. [(Seq Int)].
              It is proof metadata, not a HOL term; keep it only as a
              variable [@cpc.sort] of that type. *)
@@ -4323,16 +4323,13 @@ local
             (* Macro/chain resolution gives its result clause first;
                the remaining arguments only describe its pivots. *)
             macro_resolution_args ()
-          else if handler = CPC_Proof.HAndElim then
-            and_elim_index ()
-          else if handler = CPC_Proof.HNotOrElim then
-            not_or_elim_index ()
+          else if handler = CPC_Proof.HAndElim orelse
+                  handler = CPC_Proof.HNotOrElim then
+            [index ()]
           else if handler = CPC_Proof.HExistsElim then
             exists_elim_args ()
-          else if rule_name = "cnf_and_pos" then
-            cnf_and_pos_args ()
-          else if rule_name = "cnf_or_neg" then
-            cnf_or_neg_args ()
+          else if rule_name = "cnf_and_pos" orelse rule_name = "cnf_or_neg" then
+            connective_index ()
           else if rule_name = "arith-mod-over-mod" orelse
                   rule_name = "arith-mod-over-mod-mult" then
             structured_terms []
@@ -4369,7 +4366,8 @@ local
       fun attrs seen_premises seen_args premises args =
         case get_token () of
           ")" => {id = id,
-                   conclusion = Option.map intern_located printed_conclusion,
+                   pop_scope = pop_scope,
+                   conclusion = printed_conclusion,
                    instance = rule_instance (),
                    rule = rule, premises = premises,
                    args = List.map intern_located args,
@@ -4388,26 +4386,34 @@ local
         | ":args" =>
             if seen_args then raise ERR "parse_step"
               ("duplicate :args in CPC step " ^ id)
+            else if stated_only then
+              (Library.expect_token "(" (get_token ());
+               skip_sexp get_token;
+               attrs seen_premises true premises args)
             else if is_rewrite then
               attrs seen_premises true premises (rewrite_step_args ())
             else
               let val _ = Library.expect_token "(" (get_token ()) in
                 attrs seen_premises true premises (parse_args get_token)
               end
-        | attribute => raise ERR "parse_step"
-            ("unknown CPC step attribute " ^ attribute ^
-             " in cvc5 version " ^ version)
+        | attribute =>
+            if stated_only andalso attribute <> ":rule" andalso
+               String.isPrefix ":" attribute then
+              (argument_value (); attrs seen_premises seen_args premises args)
+            else raise ERR "parse_step"
+              ("unknown CPC step attribute " ^ attribute ^
+               " in cvc5 version " ^ version)
       in
         attrs false false [] []
       end
     in
-      case unsupported_diagnostic of
-        SOME diagnostic =>
+      case (unsupported_diagnostic, raw_conclusion) of
+        (SOME diagnostic, NONE) =>
           (Option.app validate_raw raw_conclusion;
            consume_unsupported false false diagnostic;
            record_unsupported (rule_name, diagnostic);
            (id, NONE))
-      | NONE => (id, SOME (parse_supported ()))
+      | _ => (id, SOME (parse_supported ()))
     end
 
   datatype command_signature =
@@ -4477,7 +4483,7 @@ local
             (not (null (!scope_snapshots))) kind id get_token
           val result =
             parse_step dicts_ref version known_ids record_unsupported
-              id next
+              (kind = "step-pop") id next
           val _ = check ()
         in
           result
@@ -4599,7 +4605,6 @@ in
   val cpc_re_unfold_pos_component = cpc_re_unfold_pos_component
   type cpc_fp_private_binding = cpc_fp_private_binding
   val cpc_fp_private_bindings = cpc_fp_private_bindings
-  val with_cpc_fp_private_proof = with_cpc_fp_private_proof
   val with_cpc_fp_private_source_terms = with_cpc_fp_private_source_terms
   val is_cpc_fp_private_marker = is_cpc_fp_private_marker
   val cpc_fp_private_markers_registered = cpc_fp_private_markers_registered
@@ -4631,16 +4636,8 @@ local
       (* Resolve once, here: everything downstream -- rule lookup, gating and
          diagnostics -- then works with a tested version. *)
       val version = resolve_version version
-      val _ = cpc_fp_private_bindings_ref () := []
       val _ = cpc_fp_private_buckets () := SOME (Redblackmap.mkDict Int.compare)
-      val _ = cpc_fp_private_unbound_markers_ref () := []
-      val _ =
-        cpc_fp_private_identity_index () := empty_private_identity_index ()
       val _ = reset_term_intern ()
-      (* Set below, when the whole proof has been read. *)
-      val _ = cpc_parse_context () := ref (fn () => ())
-      (* The standalone skolem test helper also looks up this metadata. *)
-      val _ = cpc_forall_blocks () := Redblackmap.mkDict Term.compare
       val _ = cpc_reserved_symbols () := legacy_reserved_symbols
       fun source_keys dictionary = Redblackmap.foldl
         (fn (key, _, set) =>
@@ -4688,31 +4685,20 @@ local
         case !pending of
           SOME (rule_name, diagnostic) => raise ERR rule_name diagnostic
         | NONE => ()
-      val proof = {commands = commands, cvc_version = version}
-      val _ = retain_cpc_fp_private_proof proof
-      val _ = !(cpc_parse_context ()) := save_parse_state ()
+      val intern = !(cpc_term_intern ())
+      val context = ref (save_parse_state ())
+      fun with_context replay =
+        with_cpc_intern_state (fn _ => fn () =>
+          (cpc_term_intern () := intern;
+           cpc_shell_parents () := [];
+           with_parse_context context replay ())) ()
     in
-      proof
+      {commands = commands, cvc_version = version, with_context = with_context}
     end
 
 in
-  (* The checked postprocessor either handles a status without interning,
-     or starts a fresh table in parse_stream_with_version before replay. *)
-  fun with_cpc_checked_post_scope action input =
-    let
-      val forall_blocks = !(cpc_forall_blocks ())
-      val bindings = !(cpc_fp_private_bindings_ref ())
-      val buckets = !(cpc_fp_private_buckets ())
-      val unbound = !(cpc_fp_private_unbound_markers_ref ())
-      val identities = !(cpc_fp_private_identity_index ())
-      fun restore () =
-        (cpc_forall_blocks () := forall_blocks;
-         cpc_fp_private_bindings_ref () := bindings;
-         cpc_fp_private_buckets () := buckets;
-         cpc_fp_private_unbound_markers_ref () := unbound;
-         cpc_fp_private_identity_index () := identities)
-      fun run _ () = (cpc_shell_parents () := []; action input)
-    in Portable.finally restore (with_cpc_intern_state run) () end
+  fun with_cpc_checked_post_scope action =
+    with_cpc_intern_state (fn _ => action)
 
   (* The dictionaries that the terms of a proof are parsed with. *)
   fun proof_term_dictionaries dicts = with_cpc_literals dicts
@@ -4736,9 +4722,14 @@ in
     end
 
   fun parse_stream_with_version dicts version instream =
-    (clear_parse_tables ();
-     Portable.finally clear_parse_tables (parse_stream_impl dicts version)
-       instream)
+    let
+      val restore = save_parse_state ()
+      fun parse () =
+        (clear_parse_tables ();
+         cpc_shell_parents () := [];
+         parse_stream_impl dicts version instream)
+    in Portable.finally restore
+      (with_cpc_intern_state (fn _ => parse)) () end
 end
 
 end

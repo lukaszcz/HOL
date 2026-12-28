@@ -323,7 +323,8 @@ structure CVC = struct
   (* CPC is the sole checked cvc5 proof format. *)
   val cpc_proof_cmd =
     " --quiet --produce-proofs --proof-format-mode=cpc " ^
-    "--proof-granularity=dsl-rewrite --fp-exp --sets-exp --lang smt "
+    "--proof-granularity=dsl-rewrite --proof-print-conclusion " ^
+    "--fp-exp --sets-exp --lang smt "
 
   fun cpc_command_with options (_, (_, arrays_exp)) =
     cpc_proof_cmd ^ options ^ arrays_exp_option arrays_exp

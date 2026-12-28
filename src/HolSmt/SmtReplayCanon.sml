@@ -21,16 +21,21 @@ struct
   val smt_rdiv_tm = Term.prim_mk_const
     {Thy = "HolSmt", Name = "smt_rdiv"}
 
+  fun is_smt_rdiv tm =
+    Term.is_comb tm andalso Term.is_comb (Term.rator tm) andalso
+    Term.same_const (Term.rator (Term.rator tm)) smt_rdiv_tm
+
+  val rdiv_eq_div = Library.specialised_law HolSmtTheory.smt_rdiv_eq_div
+
   fun prove_rdiv_nonzero prove tm =
-    if Term.is_comb tm andalso Term.is_comb (Term.rator tm) andalso
-       Term.same_const (Term.rator (Term.rator tm)) smt_rdiv_tm then
+    if is_smt_rdiv tm then
       let
         val numerator = Term.rand (Term.rator tm)
         val denominator = Term.rand tm
         val nonzero = prove
           (boolSyntax.mk_eq (denominator, realSyntax.zero_tm))
-      in Thm.MP (Drule.SPECL [numerator, denominator]
-           HolSmtTheory.smt_rdiv_eq_div) nonzero
+      in Thm.MP (Library.law_specl rdiv_eq_div [numerator, denominator])
+           nonzero
       end
       handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
     else raise Conv.UNCHANGED
@@ -112,18 +117,16 @@ struct
       visit
     end
 
-  fun shared_rewriter_using finish {whole, node} =
+  (* [term_children] declines a binder too large to open. *)
+  fun shared_binder visit tm =
     let
-      (* [term_children] declines a binder too large to open. *)
-      fun binder visit tm =
-        let
-          val _ = SmtResource.term_children tm
-          val (variable, body) = Term.dest_abs tm
-        in Option.map (Thm.ABS variable) (visit body) end
-    in
-      new_shared_rewriter_with_binders binder finish
-        {whole = whole, node = node}
-    end
+      val _ = SmtResource.term_children tm
+      val (variable, body) = Term.dest_abs tm
+    in Option.map (Thm.ABS variable) (visit body) end
+
+  fun shared_rewriter_using finish {whole, node} =
+    new_shared_rewriter_with_binders shared_binder finish
+      {whole = whole, node = node}
 
   fun shared_rewriter finish {whole, node} =
     shared_rewriter_using finish {whole = whole, node = Lib.K node}
@@ -133,6 +136,11 @@ struct
 
   fun rewrite_shared rules tm =
     new_shared_rewriter (Lib.K Lib.I) rules tm
+
+  val cast_comparisons =
+    [intrealTheory.real_of_int_11,
+     intrealTheory.real_of_int_lt,
+     intrealTheory.real_of_int_le]
 
   fun normalize_literal_rdiv tm =
     if Library.exists_shared_subterm (Term.same_const smt_rdiv_tm) tm then
@@ -1742,17 +1750,19 @@ struct
         else normal term
     end
 
-  fun shared_polynomial_form target =
+  fun shared_polynomial_form_under descend target =
     let
       fun conv term = polynomial_conv (Term.type_of term) term
       fun other normal term =
-        if proposition term then operand_congruence normal term else NONE
+        if descend term then operand_congruence normal term else NONE
     in
       case shared_polynomial_conv polynomial conv other target of
         NONE => raise ERR "shared_polynomial_form" "no polynomial to normalize"
       | SOME theorem =>
           (boolSyntax.rhs (Thm.concl theorem), Thm.EQ_MP (Thm.SYM theorem))
     end
+
+  val shared_polynomial_form = shared_polynomial_form_under proposition
 
   (* CPC and Z3 use "polynomial normalization" for both expression
      equalities and equivalent arithmetic atoms (including negated order
