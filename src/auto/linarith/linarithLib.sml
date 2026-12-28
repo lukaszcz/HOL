@@ -838,6 +838,11 @@ fun augmentation_with work function limit processed assumptions =
     loop (remember assumptions Termtab.empty) processed [] 0 assumptions
   end
 
+datatype arm = ClosedArm | LiveArm | DeferredRow of linarithSolve.decomp
+
+fun exclusion (linarithSolve.Decomp {rel, ...}) =
+  rel = linarithSolve.REL_NEQ
+
 (* Whether a disjunct can be added to the literals already assumed
    without the arithmetic refuting the result.  A disjunct that cannot
    is a case the split would close immediately, so counting them
@@ -847,22 +852,148 @@ fun augmentation_with work function limit processed assumptions =
 fun consistent_with (work : work) config decomposed disjunct =
   let
     val _ = normalization work
-    val facts = (disjunct, linarithDecomp.decomp disjunct) :: decomposed
+    val row = linarithDecomp.decomp disjunct
+    val facts = (disjunct, row) :: decomposed
   in
     (* Scoring needs only immediate contradictions. Do not force a
        deferred split for every disjunct before choosing an operator. *)
     case linarithSolve.prove_decomposed_omitting (#level work) (#budget work)
            config linarithDecomp.vacuous linarithDecomp.decomp
            linarithDecomp.is_nonnegative facts boolSyntax.F of
-        linarithSolve.Immediate (_, SOME _) => false
-      | _ => true
+        linarithSolve.Immediate (_, SOME _) => ClosedArm
+      | linarithSolve.Deferred _ =>
+          (case row of
+               SOME d => if exclusion d then LiveArm else DeferredRow d
+             | NONE => LiveArm)
+      | _ => LiveArm
+  end
+
+(* A final proof can use either of two sufficient sets of assumptions.
+   Not so a proof that may answer another question from the cache or
+   settle both arms of a split: changing its support can lose that use. *)
+datatype purpose = Final | Supporting
+
+(* From [x <> y] and [x <= y] the interval from x to y is strict.
+   A disjunct [a <= b] across it, with [y <= a] and [b <= x], gives
+   a small refutation. Take bounds as stated, allowing identical ends.
+   No elimination or path search is needed to choose the premises. *)
+fun across_interval work facts =
+  let
+    open linarithSolve
+    fun directions (tm, Decomp {rel, negated, ...}) =
+      let
+        val body = if negated then boolSyntax.dest_neg tm else tm
+        val (_, a, b) = linarithDecomp.binary_parts body
+      in
+        if rel = REL_EQ then [(a, b), (b, a)]
+        else if negated then [(b, a)] else [(a, b)]
+      end
+    fun collect ((tm, row), (bounds, excluded)) =
+      let
+        fun add ((a, b), table) =
+          Termtab.map_default (a, Termtab.empty)
+            (Termtab.update (b, [tm])) table
+      in
+        candidate work;
+        case row of
+            NONE => (bounds, excluded)
+          | SOME d =>
+              if not (exclusion d) then
+                (List.foldl add bounds (directions (tm, d)), excluded)
+              else if linarithDecomp.vacuous d then (bounds, excluded)
+              else (bounds, tm :: excluded)
+      end
+    val (bounds, excluded) = List.foldl collect (Termtab.empty, []) facts
+    fun bound a b =
+      if Term.aconv a b then SOME []
+      else Option.mapPartial (fn table => Termtab.lookup table b)
+             (Termtab.lookup bounds a)
+  in
+    case excluded of
+        [neq] =>
+          let
+            val (x, y) = boolSyntax.dest_eq (boolSyntax.dest_neg neq)
+            fun across low high (a, b) =
+              case (bound low high, bound high a, bound b low) of
+                  (SOME middle, SOME left, SOME right) =>
+                    SOME (neq :: middle @ left @ right)
+                | _ => NONE
+            fun support ends =
+              (candidate work;
+               case across x y ends of
+                   NONE => across y x ends
+                 | result => result)
+          in
+            fn arm as (tm, _) =>
+              Option.map (fn facts => tm :: facts)
+                (Lib.get_first support (directions arm))
+          end
+      | _ => K NONE
+  end
+
+(* Prefer a tied pair of comparisons if both already force an
+   excluded equality. Require both proofs before changing course. *)
+fun prove_tie work config ctxt facts pairs =
+  let
+    (* The contradiction uses only the order of the endpoints. Keep
+       literals as constants to avoid new columns. Replay the rest on
+       variables so normalization need not distribute products or expand
+       any other opaque expression. *)
+    fun prove premises =
+      let
+        val variables = ref Termtab.empty
+        fun is_literal tm =
+          case linarithData.instance_for (Term.type_of tm) of
+              SOME instance => Lib.can (#dest_lit (#dest instance)) tm
+            | NONE => false
+        fun name tm =
+          if is_literal tm then tm
+          else
+            case Termtab.lookup (!variables) tm of
+                SOME v => v
+              | NONE =>
+                  let val v = Term.genvar (Term.type_of tm)
+                  in variables := Termtab.update (tm, v) (!variables); v end
+        fun literal tm =
+          let
+            val _ = normalization work
+            val neg = boolSyntax.is_neg tm
+            val body = if neg then boolSyntax.dest_neg tm else tm
+            val (rel, a, b) = linarithDecomp.binary_parts body
+            val atom = Term.list_mk_comb (rel, [name a, name b])
+          in if neg then boolSyntax.mk_neg atom else atom end
+        val _ = application work
+        val goal = (map literal premises, boolSyntax.F)
+        fun restore tac =
+          let
+            val (_, validation) = tac goal ctxt
+            val th = validation []
+            val subst = Termtab.fold (fn (tm, v) => fn acc =>
+              (v |-> tm) :: acc) (!variables) []
+          in normalization work; Thm.INST subst th end
+      in
+        Option.map restore
+          (linarithSolve.finish (refutation_with work config goal))
+      end
+    fun attempt support [] = NONE
+      | attempt support ((choice, a, b) :: tail) =
+          case (support b, support a) of
+              (SOME ys, SOME xs) =>
+                (case (prove ys, prove xs) of
+                     (SOME y, SOME x) =>
+                       (normalization work;
+                        SOME (Thm.DISJ_CASES (Thm.ASSUME choice) x y))
+                   | _ => attempt support tail)
+            | _ => attempt support tail
+  in
+    attempt (across_interval work facts) pairs
   end
 
 (* Eliminate the disjunction with the fewest arithmetically consistent
    cases.  Connectedness cannot distinguish whole disjunctions because
    they have no decomposed atoms; scoring their cases is arithmetic unit
    propagation and avoids enumerating unrelated total-order choices. *)
-fun disj_elim_tac_with work config (assumptions, conclusion) =
+fun disj_elim_tac_with caller work config ctxt (assumptions, conclusion) =
   let
     val (disjunctions, literals) =
       List.partition
@@ -878,34 +1009,66 @@ fun disj_elim_tac_with work config (assumptions, conclusion) =
             (fn tm => (normalization work; (tm, linarithDecomp.decomp tm)))
             literals
         val consistent = consistent_with work config decomposed
+        (* An arm can introduce more exclusions, making a deferred
+           comparison too expensive to settle later. Save the rows
+           already scored, without looking inside a propositional case
+           that the proof may never need. *)
         fun score stop disjunction =
           let
-            fun count [] live = live
-              | count (disjunct :: remaining) live =
-                  if stop live then live
-                  else count remaining
-                    (if consistent disjunct then live + 1 else live)
+            val _ = candidate work
+            val arms = boolSyntax.strip_disj disjunction
+            val collect = caller = Final andalso
+                          (case arms of [_, _] => true | _ => false)
+            fun count [] live rows = (live, rows)
+              | count (tm :: rest) live rows =
+                  if stop live then (live, [])
+                  else case consistent tm of
+                      ClosedArm => count rest live rows
+                    | LiveArm => count rest (live + 1) rows
+                    | DeferredRow d =>
+                        count rest (live + 1)
+                          (if collect then (tm, d) :: rows else rows)
           in
-            candidate work;
-            count (boolSyntax.strip_disj disjunction) 0
+            count arms 0 []
           end
-        fun cheaper (disjunction, best as (fewest, _)) =
-          if not full_scan andalso fewest = 0 then best
+        fun cheaper (disjunction, result as ((fewest, rows), best, pairs)) =
+          if not full_scan andalso fewest = 0 then result
           else
             let
-              val live = score (fn n => not full_scan andalso n >= fewest)
-                disjunction
+              val scored as (live, deferred) =
+                score (fn n => not full_scan andalso n >= fewest) disjunction
             in
-              if live < fewest then (live, disjunction) else best
+              if live < fewest then (scored, disjunction, [])
+              else
+                (* Break a tie between one deferred comparison and two.
+                   A winning pair already has its turn. *)
+                case (fewest, rows, deferred) of
+                    (2, [_], [b, a]) =>
+                      ((fewest, rows), best, (disjunction, a, b) :: pairs)
+                  | _ => result
             end
+        val ((_, rows), best, pairs) =
+          List.foldl cheaper (score (K false) first, first, []) rest
+        (* An explicitly excluded equality closes by opposite_tac
+           without any arithmetic. Keep that cheaper opportunity. *)
+        fun opposite (tm, _) =
+          boolSyntax.is_eq tm andalso
+          List.exists (fn literal =>
+            (candidate work; boolSyntax.is_neg literal andalso
+             Term.aconv tm (boolSyntax.dest_neg literal))) literals
+        fun tie () =
+          if null pairs orelse not (Term.aconv conclusion boolSyntax.F)
+             orelse List.exists opposite rows
+          then NONE
+          else prove_tie work config ctxt decomposed (rev pairs)
       in
-        #2 (List.foldl cheaper (score (K false) first, first) rest)
+        (best, tie)
       end
-    val chosen =
+    val (chosen, tie) =
       case disjunctions of
           [] => raise ERR "disj_elim_tac" "no disjunctive assumption"
         | first :: rest =>
-            if null rest andalso not full_scan then first
+            if null rest andalso not full_scan then (first, K NONE)
             else select first rest
     val (left, right) = boolSyntax.dest_disj chosen
     val common = List.filter (not o Term.aconv chosen) assumptions
@@ -915,7 +1078,10 @@ fun disj_elim_tac_with work config (assumptions, conclusion) =
           Thm.DISJ_CASES (Thm.ASSUME chosen) left_case right_case
       | justify _ = raise ERR "disj_elim_tac" "invalid justification"
   in
-    (goals, justify)
+    (* Certify and replay outside the optional scoring probe: a failure
+       of replay is not a request for a different operator. *)
+    fn () =>
+      case tie () of NONE => (goals, justify) | SOME proof => ([], K proof)
   end
 
 (* A P-form operator split commonly leaves a complementary pair of
@@ -1065,7 +1231,7 @@ fun complementary_implications_tac_with work config cache ctxt
 type search_branch =
   {splits : int, augmentations : int, processed : Termtab.set}
 
-fun split_on_demand_with work function config
+fun split_on_demand_with caller work function config
                          {tac = split_tac, redex_of, has_direct,
                           mentions_split} =
   let
@@ -1095,10 +1261,11 @@ fun split_on_demand_with work function config
     (* Lib.total would absorb a work refusal inside a scoring probe. *)
     fun optional f x = SOME (f x) handle HOL_ERR _ => NONE
 
-    fun node hint spent goal ctxt =
+    fun enter scope hint spent goal ctxt =
       (application work;
        normalization work;
-       Tactical.THEN (flatten, decide hint spent) goal ctxt)
+       Tactical.THEN (flatten, decide scope hint spent) goal ctxt)
+    and node hint spent = enter Supporting hint spent
     and open_node hint spent goal ctxt =
       (application work;
        candidate work;
@@ -1108,27 +1275,29 @@ fun split_on_demand_with work function config
            SOME split => expand node hint spent goal split ctxt
          | NONE =>
              (normalization work;
-              Tactical.THEN (flatten, decide hint spent) goal ctxt))
-    and decide hint spent goal ctxt =
+              Tactical.THEN (flatten, decide Supporting hint spent) goal ctxt))
+    and decide scope hint spent goal ctxt =
       case refutation_with work config goal of
           linarithSolve.Immediate (SOME tactic) => tactic goal ctxt
-        | linarithSolve.Immediate NONE => branch hint spent goal ctxt
+        | linarithSolve.Immediate NONE => branch scope hint spent goal ctxt
         | linarithSolve.Deferred split =>
             (* The original system was over the disequality limit. Give
                its operator rules the same chance to settle the goal
                before taking on the newly available case analysis. *)
-            (branch hint spent goal ctxt handle error as Exhausted _ =>
+            (branch scope hint spent goal ctxt
+             handle error as Exhausted _ =>
                case split () of
                    SOME tactic => tactic goal ctxt
                  | NONE => raise error)
-    and branch hint (spent as {splits, augmentations, processed})
+    and branch scope hint (spent as {splits, augmentations, processed})
                (goal as (assumptions, conclusion)) ctxt =
       let
         val ordered = connected_split_entries assumptions
         val ordered_goal = (map #1 ordered, conclusion)
       in
-        case optional (disj_elim_tac_with work config) ordered_goal of
-            SOME split => expand node hint spent goal split ctxt
+        case optional (disj_elim_tac_with scope work config ctxt)
+               ordered_goal of
+            SOME split => expand node hint spent goal (split ()) ctxt
           | NONE =>
               let
                 (* Move only the first direct split ahead of earlier buried
@@ -1195,7 +1364,7 @@ fun split_on_demand_with work function config
             (Tactical.MAP_EVERY Tactic.ASSUME_TAC facts,
              Tactical.THEN
                (flatten,
-                decide hint
+                decide Supporting hint
                   {splits = splits,
                    augmentations = augmentations + 1,
                    processed = processed'})) goal ctxt
@@ -1224,7 +1393,7 @@ fun split_on_demand_with work function config
         ([], fn _ => refutation)
       end
   in
-    fn hint => fn goal => fn ctxt => node hint start goal ctxt
+    fn hint => fn goal => fn ctxt => enter caller hint start goal ctxt
   end
 
 type linarith_config = linarithData.linarith_config
@@ -1262,7 +1431,7 @@ fun cfg_linarith_tac_with make_work function config arguments =
             (linarithData.arith_facts_of ctxt @ argument_facts),
           let
             val search =
-              split_on_demand_with work function config (split ctxt)
+              split_on_demand_with Final work function config (split ctxt)
           in
             fn inner as (_, conclusion) =>
               full_search work search conclusion inner
@@ -1296,11 +1465,11 @@ fun atomized_assumptions premises =
    would decide less than the tactic. *)
 val forward_search_name = "forward_search"
 
-fun forward_search_with work ctxt conclusion =
+fun forward_search_with caller work ctxt conclusion =
   let
     val _ = normalization work
     val search =
-      split_on_demand_with work forward_search_name
+      split_on_demand_with caller work forward_search_name
         linarithData.default_config (cached_splitter ctxt)
   in
     full_search work search conclusion
@@ -1315,11 +1484,11 @@ fun discharge_used premise proof =
 
 (* The search on the atomized premises, discharged against them; NONE
    when the search is exhausted. *)
-fun forward_prove_with work function ctxt premises conclusion =
+fun forward_prove_with caller work function ctxt premises conclusion =
   let
     val premise_theorems = atomized_assumptions premises
     val premise_terms = map Thm.concl premise_theorems
-    val search = forward_search_with work ctxt conclusion
+    val search = forward_search_with caller work ctxt conclusion
     val outcome =
       SOME (search (premise_terms, conclusion) ctxt)
       handle Exhausted _ => NONE
@@ -1342,7 +1511,8 @@ fun forward_prove premises conclusion =
     val ctxt = Context.snapshot ()
     val work = free_work (traceUtil.level_of linarithData.tracer ctxt)
   in
-    case forward_prove_with work "forward_prove" ctxt premises conclusion of
+    case forward_prove_with Final work "forward_prove" ctxt premises
+           conclusion of
         SOME theorem => theorem
       | NONE => decline ""
   end
@@ -1384,8 +1554,8 @@ fun LINARITH_PROVE_BUDGETED_IN ctxt budget tm =
     val (variables, body) = boolSyntax.strip_forall tm
     val (premises, conclusion) = boolSyntax.strip_imp_only body
   in
-    case forward_prove_with work "LINARITH_PROVE_BUDGETED_IN" ctxt premises
-           conclusion of
+    case forward_prove_with Final work "LINARITH_PROVE_BUDGETED_IN"
+           ctxt premises conclusion of
         NONE => LinarithExhausted
       | SOME supported =>
           let
@@ -1467,7 +1637,7 @@ fun cache_check tm =
 fun context_prove work ctxt limited context tm =
   let
     val theorem =
-      case forward_prove_with work "context_prove" ctxt
+      case forward_prove_with Supporting work "context_prove" ctxt
              (map Thm.concl context) tm of
           SOME theorem => theorem
         | NONE =>

@@ -5658,6 +5658,158 @@ val _ =
 
 val _ =
   check
+    ("a disjunction can force equality across an interval",
+     fn () =>
+       let
+         val tac = linarithLib.CFG_LINARITH_TAC
+           {neq_limit = 1, split_limit = 0} []
+         val given = [``(a:num) <= b``, ``(w:num) <> w + 1``,
+                      ``(b:num) <= a \/ c <= a``,
+                      ``(p:num) <> q \/ (r:num) <= s``]
+         val goal = ``(a:num) = b``
+       in
+         valid_closes tac (``(b:num) <= c`` :: given, goal) andalso
+         tactic_fails tac (given, goal)
+       end)
+
+local
+  val key = ``1 <= (x:num) \/ y <= x``
+  val bounds = [``(x:num) <> 1``, ``(x:num) <= 1``]
+  val goal = ``(y:num) < 1``
+  val extra = [``(y:num) <= (f:num->num) (MIN i j)``,
+               ``(f:num->num) i < 1``, ``(f:num->num) j < 1``]
+  val offsets = List.tabulate (#neq_limit linarithLib.default_config,
+    fn i => let val k = numSyntax.term_of_int (i + 1)
+            in ``(x:num) <> x + ^k`` end)
+  val more = boolSyntax.list_mk_conj facts
+  fun uses choice tac assumptions =
+    case Tactical.VALID tac (assumptions, goal) (Context.snapshot ()) of
+        ([], proof) =>
+          let val th = proof []
+          in Term.aconv (Thm.concl th) goal andalso
+             HOLset.equal (Thm.hypset th,
+               HOLset.addList (Term.empty_tmset, choice :: bounds)) end
+      | _ => false
+  val closes = uses key
+  fun within candidates assumptions =
+    let
+      val b = searchBudget.create
+        {candidates = SOME candidates, applications = NONE,
+         normalization = NONE}
+      val tm = boolSyntax.list_mk_imp (assumptions, goal)
+    in
+      case linarithLib.LINARITH_PROVE_BUDGETED_IN
+             (Context.snapshot ()) b tm of
+          linarithLib.LinarithProved th =>
+            null (Thm.hyp th) andalso Term.aconv (Thm.concl th) tm
+        | _ => false
+    end
+in
+val _ =
+  check
+    ("a bound on a witness cannot settle a case about a free variable",
+     fn () =>
+       let
+         val witness = ``?x:num. x <> 1 /\ x <= 1``
+         val other = ``((y:num) = 0 /\ (z:num) <> 2) \/ (y = 0 /\ z = 2)``
+         val given = [witness, key, other] @ offsets
+         val tm = boolSyntax.list_mk_imp (given, goal)
+         val proof = linarithLib.LINARITH_PROVE tm
+       in
+         null (Thm.hyp proof) andalso Term.aconv (Thm.concl proof) tm andalso
+         valid_closes (linarithLib.LINARITH_TAC []) (given, goal)
+       end)
+
+val _ =
+  check
+    ("a tied arithmetic choice can close without operator splitting",
+     fn () =>
+       let
+         val other = ``(MIN (k:num) l <= 3 /\ x <> 2) \/ 1 <= (x:num)``
+         val given = [key, other] @ bounds @ extra @ [hd offsets]
+         fun run n = closes (linarithLib.CFG_LINARITH_TAC
+                       {neq_limit = 1, split_limit = n} []) given
+       in run 1 andalso run 0 end)
+
+val _ =
+  check
+    ("a competing disjunction cannot bury a sufficient exclusion",
+     fn () =>
+       let val other = ``(x:num) <= 10 \/ ^more``
+           val run = closes (linarithLib.LINARITH_TAC [])
+       in run ([key, other] @ bounds @ offsets) andalso
+          run ([other, key] @ bounds @ offsets) end)
+
+val _ =
+  check
+    ("an interval proof does not need to expand a product of sums",
+     fn () =>
+       let
+         val product = ``(a:num) * (b + (c + (d + e)))``
+         val other = ``(x:num) <= 10 \/ ^more``
+         val given = [key, other] @ bounds @ offsets
+         val replace = Term.subst [{redex = ``x:num``, residue = product}]
+       in valid_closes (linarithLib.LINARITH_TAC [])
+            (map replace given, goal) end)
+
+val _ =
+  check
+    ("an explicitly excluded case closes before more arithmetic",
+     fn () =>
+       let
+         fun cases n equality =
+           let val other = ``((y:num) < 1 /\ P) \/ ^equality``
+           in within n ([key, other] @ bounds @ offsets) end
+       in
+         cases 1000 ``(x:num) = 1`` andalso
+         cases 1500 ``1 = (x:num)`` andalso
+         cases 1500 ``(x:num) + 1 = 2``
+       end)
+
+val _ =
+  check
+    ("the arithmetic choice stays cheap beside many competing MINs",
+     fn () =>
+       let
+         val sum = ``MIN (k:num) l + MIN m n + MIN a b + MIN c d + MIN e h +
+                     MIN p q + MIN r s + MIN t u + MIN v w``
+         val other = ``(^sum <= (3:num) /\ ^more) \/ 1 <= (x:num)``
+         val given = [key, other] @ bounds @ extra @ offsets
+       in closes (linarithLib.LINARITH_TAC []) given andalso
+          within 10000 given end)
+
+val _ =
+  check
+    ("a chain of inequalities need not be searched for a bound",
+     fn () =>
+       let
+         val other = ``((y:num) <= 0 /\ x <> 2) \/ (y + 1 <= 1 /\ x <= 2)``
+         val chain = List.tabulate (13, fn i =>
+           Term.mk_var ("q" ^ Int.toString i, numSyntax.num))
+         val links = ListPair.map numSyntax.mk_leq
+           (``x:num`` :: chain, chain @ [``1:num``])
+         val given = [key, other, hd bounds] @ offsets @ links
+       in
+         within 100000 given andalso
+         within 100000 (given @ [List.last bounds])
+       end)
+
+val _ =
+  check
+    ("an arithmetic proof independent of a later disjunction suffices",
+     fn () =>
+       let
+         val first = ``((y:num) <= 0 /\ x <> 2) \/ 1 <= (x:num)``
+         val next = ``1 <= (x:num) \/ z <= x``
+         val last = ``^more \/ 1 <= (z:num)``
+       in
+         uses first (linarithLib.LINARITH_TAC [])
+           ([first, next, last] @ bounds @ offsets)
+       end)
+end
+
+val _ =
+  check
     ("division can give a bound independently of case assumptions",
      fn () => independent
        (``x DIV 2 <= x + 1`` :: ``x DIV 2 <> x + 1`` :: tl facts)
