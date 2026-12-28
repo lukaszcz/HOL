@@ -702,6 +702,10 @@ struct
                          else Arbrat.ceil q)
       end
     fun emod (a, b) = Arbrat.- (a, Arbrat.* (b, ediv (a, b)))
+    (* HOL integer division rounds down, so a nonzero remainder has
+       the divisor's sign. *)
+    fun int_div (a, b) = Arbrat.fromAInt (Arbrat.floor (quotient (a, b)))
+    fun int_mod (a, b) = Arbrat.- (a, Arbrat.* (b, int_div (a, b)))
     (* A sample is only a filter.  Skip powers when the estimated bit
        length of the numerator or denominator exceeds this budget. *)
     val sample_power_bits = Arbnum.fromInt 4096
@@ -737,6 +741,10 @@ struct
           Number (Arbrat.- (number a, number b))),
        (intSyntax.mult_tm, fn (a, b) =>
           Number (Arbrat.* (number a, number b))),
+       (intSyntax.div_tm, fn (a, b) =>
+          Number (int_div (number a, number b))),
+       (intSyntax.mod_tm, fn (a, b) =>
+          Number (int_mod (number a, number b))),
        (realSyntax.plus_tm, fn (a, b) =>
           Number (Arbrat.+ (number a, number b))),
        (realSyntax.minus_tm, fn (a, b) =>
@@ -1949,66 +1957,109 @@ struct
        handle Feedback.HOL_ERR _ => linear_decision t)
     else linear_decision t
 
+  (* Arithmetic samples leave opaque applications unevaluated. A checked
+     zero instance can still refute a small goal if simplification erases
+     those applications or identifies their arguments. *)
+  val simplify_zero_instance = simpLib.SIMP_CONV boolSimps.bool_ss
+    [integerTheory.INT_LT, integerTheory.INT_LE, integerTheory.INT_GT,
+     integerTheory.INT_GE, prim_recTheory.NOT_LESS_0,
+     arithmeticTheory.ZERO_LESS_EQ]
+
+  fun false_at_zero target =
+    let
+      fun replacement v =
+        let
+          val ty = Term.type_of v
+          val value =
+            if ty = intSyntax.int_ty then SOME intSyntax.zero_tm
+            else if ty = numSyntax.num then SOME numSyntax.zero_tm
+            else if ty = realSyntax.real_ty then SOME realSyntax.zero_tm
+            else if ty = Type.bool then SOME boolSyntax.F else NONE
+        in Option.map (fn residue => {redex = v, residue = residue}) value end
+      val variables = HOLset.listItems
+        (SmtReplayImport.free_variables_dag target)
+      val instance = Term.subst (List.mapPartial replacement variables) target
+      val eq = simplify_zero_instance instance
+    in Term.term_eq (boolSyntax.rhs (Thm.concl eq)) boolSyntax.F end
+    handle Conv.UNCHANGED => false
+         | error as Feedback.HOL_ERR detail =>
+             if SmtResource.is_limit detail then raise error else false
+
   fun decide method t =
-    direct t handle error as Feedback.HOL_ERR _ =>
-      (if not (Library.contains_conditional t) then raise error
-       else
-         case Library.arith_conditional_atoms t of
-           [] => raise error
-         | atom :: rest =>
-             (profile "arith(abstract-conditionals)"
-                (Library.arith_prove_abstracted_conditionals
-                  (on_compact_arithmetic conditional_polynomial_decision)
-                  (on_compact_arithmetic conditional_bounds_decision)
-                  (atom :: rest)) t
-              handle failure as Feedback.HOL_ERR _ =>
-                let
-                  fun guard conditional =
-                    let val (condition, _, _) =
-                      boolSyntax.dest_cond conditional
-                    in if boolSyntax.is_neg condition
-                       then boolSyntax.dest_neg condition else condition
-                    end
-                  val pivot = guard atom
-                  val order = SmtSkeletonProve.new_semantic_order ()
-                  fun assume fact residue =
-                    Thm.MP (decide method
-                      (boolSyntax.mk_imp (Thm.concl fact, residue))) fact
-                  fun split goal =
-                    if Portable.pointer_eq (goal, t) orelse
-                       List.exists (fn conditional => order (pivot,
-                         guard conditional) = EQUAL)
-                         (Library.arith_conditional_atoms goal)
-                    then split_conditional_guard assume pivot goal
-                    (* Normalization can cancel all uses of the guard. *)
-                    else decide method goal
-                in
-                  (* A shared guard needs only two residual proofs. *)
-                  if List.all (fn conditional => order (pivot,
-                       guard conditional) = EQUAL) rest then
-                    profile "arith(common-conditional-guard)"
-                      (on_compact_arithmetic split) t
-                  else raise failure
-                end))
-    handle Feedback.HOL_ERR _ =>
-      let
-        val plan = SmtNonlinearProve.plan t
-        fun normalized () = profile "arith(total-and-casts)" normalized_prove t
-        fun ordinary () =
-          let
-            fun prove target =
-              method (if Portable.pointer_eq (target, t) then plan
-                      else SmtNonlinearProve.plan target) target
-          in
-            check_at_points t;
-            by_directions (literal_equivalence plan) prove t
-          end
-      in
-        if #mixed plan () then (check_at_points t; method plan t)
-        else if SmtReplayCanon.shared t then
-          ordinary () handle Feedback.HOL_ERR _ => normalized ()
-        else normalized () handle Feedback.HOL_ERR _ => ordinary ()
-      end
+    let
+      val point_check = Susp.delay (fn () => check_at_points t)
+      fun check_points () = Susp.force point_check
+      fun ordinary () =
+        let
+          val plan = SmtNonlinearProve.plan t
+          fun normalized () =
+            profile "arith(total-and-casts)" normalized_prove t
+          fun prove target =
+            method (if Portable.pointer_eq (target, t) then plan
+                    else SmtNonlinearProve.plan target) target
+          fun checked () =
+            (check_points ();
+             by_directions (literal_equivalence plan) prove t)
+        in
+          if #mixed plan () then (check_points (); method plan t)
+          else if SmtReplayCanon.shared t then
+            checked () handle Feedback.HOL_ERR _ => normalized ()
+          else normalized () handle Feedback.HOL_ERR _ => checked ()
+        end
+      fun abstract atoms =
+        profile "arith(abstract-conditionals)"
+          (Library.arith_prove_abstracted_conditionals
+            (on_compact_arithmetic conditional_polynomial_decision)
+            (on_compact_arithmetic conditional_bounds_decision)
+            atoms) t
+      fun split atom rest failure =
+        let
+          fun guard conditional =
+            let val (condition, _, _) = boolSyntax.dest_cond conditional
+            in if boolSyntax.is_neg condition
+               then boolSyntax.dest_neg condition else condition
+            end
+          val pivot = guard atom
+          val order = SmtSkeletonProve.new_semantic_order ()
+          fun same_guard conditional = order (pivot, guard conditional) = EQUAL
+          fun assume fact residue =
+            Thm.MP (decide method
+              (boolSyntax.mk_imp (Thm.concl fact, residue))) fact
+          fun prove goal =
+            if Portable.pointer_eq (goal, t) orelse
+               List.exists same_guard (Library.arith_conditional_atoms goal)
+            then split_conditional_guard assume pivot goal
+            (* Normalization can cancel all uses of the guard. *)
+            else decide method goal
+        in
+          if List.all same_guard rest then
+            profile "arith(common-conditional-guard)"
+              (on_compact_arithmetic prove) t
+          else raise failure
+        end
+      fun schedule [] = ordinary ()
+        | schedule (atoms as atom :: rest) =
+            if List.null rest andalso not (expensive_sharing t) then
+              (* A single conditional can benefit from opaque arithmetic.
+                 Splitting its guard offers no sharing advantage here, so
+                 try ordinary arithmetic before constructing the branches. *)
+              (check_points ();
+               if Library.small_arithmetic_target t andalso false_at_zero t
+               then raise Counterexample
+               else
+                 (abstract atoms handle error as Feedback.HOL_ERR _ =>
+                   (ordinary () handle Feedback.HOL_ERR _ =>
+                      split atom rest error)))
+            else
+              (abstract atoms handle error as Feedback.HOL_ERR _ =>
+                (split atom rest error
+                 handle Feedback.HOL_ERR _ => ordinary ()))
+    in
+      direct t handle Feedback.HOL_ERR _ =>
+        if Library.contains_conditional t then
+          schedule (Library.arith_conditional_atoms t)
+        else ordinary ()
+    end
 
   fun case_prover () =
     let
