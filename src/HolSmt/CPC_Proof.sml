@@ -11,6 +11,7 @@ struct
     | ArraysReadOverWriteContra
     | SetsSingletonInj
     | QuantMiniscopeIte
+    | ArithMultTangent
 
   (* One constructor per registered replay handler, named H followed by the
      handler in CamelCase.  [handler_name] is the string view. *)
@@ -1900,6 +1901,7 @@ struct
     mk_rule ProofRule ("not_or_elim", HNotOrElim),
     mk_rule ProofRule ("not_not_elim", HNotNotElim),
     mk_rule ProofRule ("and_intro", HAndIntro),
+    mk_rule ProofRule ("arith_mult_tangent", HCoreLaw ArithMultTangent),
     mk_rule ProofRule ("arith_mult_neg", HArithMultNeg),
     mk_rule ProofRule ("arith_mult_pos", HArithMultPos),
     mk_rule ProofRule ("arith_mult_sign", HArithMultSign),
