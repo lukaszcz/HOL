@@ -2033,6 +2033,67 @@ struct
   fun exact_inst thm t =
     Drule.INST_TY_TERM (Term.match_term (Thm.concl thm) t) thm
 
+  (* ALL_DISTINCT [x; y] = ~(x = y) *)
+  val distinct_pair_law = Rewrite.REWRITE_CONV
+    [listTheory.ALL_DISTINCT, listTheory.MEM]
+    (listSyntax.mk_all_distinct (listSyntax.mk_list
+      ([Term.mk_var ("x", Type.alpha), Term.mk_var ("y", Type.alpha)],
+       Type.alpha)))
+
+  (* ALL_DISTINCT (h::t) = ~MEM h t /\ ALL_DISTINCT t *)
+  val all_distinct_cons_law =
+    specialised_law HolSmtTheory.ALL_DISTINCT_CONS
+
+  (* ~MEM x (h::t) = ~(x = h) /\ ~MEM x t and ~MEM x [h] = ~(x = h) *)
+  val (not_member_cons_law, not_member_last_law) =
+    let
+      val x = Term.mk_var ("x", Type.alpha)
+      val h = Term.mk_var ("h", Type.alpha)
+      val t = Term.mk_var ("t", listSyntax.mk_list_type Type.alpha)
+      fun law list = Rewrite.REWRITE_CONV
+        [listTheory.MEM, boolTheory.DE_MORGAN_THM]
+        (boolSyntax.mk_neg (listSyntax.mk_mem (x, list)))
+    in
+      (([x, h, t], law (listSyntax.mk_cons (h, t))),
+       ([x, h], law (listSyntax.mk_list ([h], Type.alpha))))
+    end
+
+  (* ALL_DISTINCT [x1; ...; xn] = C for n >= 2, C conjoining ~(xi = xj)
+     for i < j in lexicographic order.  Each law instance takes the list's
+     own sublists, so the kernel's comparisons stop at them and the proof
+     is linear in the pairs. *)
+  fun all_distinct_unfolded list =
+    let
+      fun not_member element list =
+        let val (head, tail) = listSyntax.dest_cons list in
+          if listSyntax.is_nil tail
+          then law_specl not_member_last_law [element, head]
+          else
+            let
+              val step = law_specl not_member_cons_law
+                [element, head, tail]
+            in
+              Thm.TRANS step (Thm.AP_TERM
+                (Term.rator (boolSyntax.rhs (Thm.concl step)))
+                (not_member element tail))
+            end
+        end
+      val (head, tail) = listSyntax.dest_cons list
+      val (second, rest) = listSyntax.dest_cons tail
+    in
+      if listSyntax.is_nil rest
+      then exact_inst distinct_pair_law (boolSyntax.mk_eq
+        (listSyntax.mk_all_distinct list,
+         boolSyntax.mk_neg (boolSyntax.mk_eq (head, second))))
+      else
+        let val step = law_specl all_distinct_cons_law [head, tail]
+        in
+          Thm.TRANS step (Thm.MK_COMB
+            (Thm.AP_TERM boolSyntax.conjunction (not_member head tail),
+             all_distinct_unfolded tail))
+        end
+    end
+
   fun term_contains_measure pred tm =
     let
       val seen = ref Term.empty_tmset
