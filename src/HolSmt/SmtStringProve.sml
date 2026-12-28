@@ -951,14 +951,21 @@ struct
     let
       val (word, r) = dest_membership left
       val (other, s) = dest_membership right
+      val same_word = SmtRegLanProve.new_operand_equality ()
       fun whole_languages () =
         let
           val equiv = SmtRegLanDecide.equiv_prove (r, s)
-          val rule = membership_equiv (boolSyntax.mk_eq (left, right))
-        in Thm.MP rule equiv end
+          val rule = membership_equiv
+            (boolSyntax.mk_eq (left, membership word s))
+          val theorem = SmtReplayTermBridge.match_mp rule equiv
+        in
+          SmtReplayTermBridge.align_conclusion (boolSyntax.mk_eq (left, right))
+            theorem
+        end
       fun shifted () = SmtRegLanDecide.shifted_equiv (left, right)
     in
-      if Term.aconv word other then SmtResource.or_else whole_languages shifted
+      if same_word (word, other)
+      then SmtResource.or_else whole_languages shifted
       else shifted ()
     end
 
@@ -980,8 +987,12 @@ struct
   fun member_implication facts (word, rhs) =
     let
       val signed = List.mapPartial (Lib.total signed_membership) facts
+      val same_word = SmtRegLanProve.new_operand_equality ()
       fun matching ((other, r), th) =
-        if Term.aconv word other then SOME (r, th) else NONE
+        if same_word (word, other) then
+          SOME (r, SmtReplayTermBridge.align_conclusion
+            (membership word r) th)
+        else NONE
       fun intersect ((a, left), (b, right)) =
         let val r = Term.list_mk_comb (regex_inter, [a, b])
         in (r, Thm.EQ_MP (Thm.SYM (membership_inter (membership word r)))
@@ -1041,7 +1052,10 @@ struct
                Term.aconv destination boolSyntax.F then
               SmtRegLanDecide.member_conv member
             else Conv.REWR_CONV smtstringTheory.smt_in_re_to_re member
-        in Thm.TRANS proof (Thm.REFL destination) end
+        in
+          Thm.TRANS proof (SmtReplayTermBridge.nodewise_equality
+            (boolSyntax.rhs (Thm.concl proof)) destination)
+        end
     in
       if left_member andalso right_member then member_equivalence left right
       else if left_member then eliminate left right
@@ -1054,8 +1068,13 @@ struct
     let
       open boolSyntax
       val (assumptions, goal) = strip_imp_only target
-      val facts = Susp.delay (fn () => List.concat (List.map
-        (SmtSeqEquations.conjunctive_facts o Thm.ASSUME) assumptions))
+      val combined =
+        if null assumptions then NONE else SOME (list_mk_conj assumptions)
+      val facts = Susp.delay (fn () =>
+        case combined of
+          NONE => []
+        | SOME premise =>
+            SmtSeqEquations.conjunctive_facts (Thm.ASSUME premise))
       fun deny conjunction =
         let
           val facts = SmtSeqEquations.conjunctive_facts
@@ -1080,7 +1099,27 @@ struct
             member_target (Susp.force facts) goal
           end
     in
-      List.foldr (fn (p, th) => Thm.DISCH p th) proof assumptions
+      case (assumptions, combined) of
+        ([_], SOME premise) => Thm.DISCH premise proof
+      | (_, SOME premise) =>
+          (* The working facts share one hypothesis. Build currying on
+             names so the kernel does not compare the copied word terms
+             while merging hypotheses. *)
+          let
+            val names = List.map (fn _ => Term.genvar Type.bool) assumptions
+            val result = Term.genvar Type.bool
+            val rule = mk_imp (list_mk_conj names, result)
+            val facts = Drule.LIST_CONJ (List.map Thm.ASSUME names)
+            val body = Thm.MP (Thm.ASSUME rule) facts
+            val theorem = Thm.DISCH rule
+              (List.foldr (fn (p, th) => Thm.DISCH p th) body names)
+            val instance = Thm.INST
+              ({redex = result, residue = goal} ::
+               ListPair.map (fn (v, p) => {redex = v, residue = p})
+                 (names, assumptions)) theorem
+            val exact = SmtReplayTermBridge.align_conclusion goal proof
+          in Thm.MP instance (Thm.DISCH premise exact) end
+      | (_, NONE) => proof
     end
 
   val aut_accept_tm = Term.prim_mk_const

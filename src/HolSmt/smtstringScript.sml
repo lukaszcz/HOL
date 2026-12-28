@@ -902,6 +902,13 @@ Proof
   Cases_on `b` >> simp [reglan_equiv_refl]
 QED
 
+Theorem reglan_cond_cong:
+  a = b /\ reglan_equiv r r' /\ reglan_equiv s s' ==>
+  reglan_equiv (if a then r else s) (if b then r' else s')
+Proof
+  simp [reglan_cond_equiv]
+QED
+
 Definition re_nullable_def:
   (re_nullable reglan_none = F) /\
   (re_nullable reglan_all = T) /\

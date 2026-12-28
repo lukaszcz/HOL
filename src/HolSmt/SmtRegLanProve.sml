@@ -97,7 +97,7 @@ struct
      smtstringTheory.reglan_opt_equiv,
      smtstringTheory.reglan_power_equiv,
      smtstringTheory.reglan_loop_equiv,
-     smtstringTheory.reglan_cond_equiv,
+     smtstringTheory.reglan_cond_cong,
      smtstringTheory.smt_in_re_equiv_eq,
      smtstringTheory.smt_in_re_cong]
 

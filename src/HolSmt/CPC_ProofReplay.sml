@@ -918,40 +918,41 @@ local
         case Lib.total Term.dest_thy_const head of
           SOME {Thy, Name, ...} => Thy = thy andalso Name = name
         | NONE => false
-      fun semantic_target destination =
+      fun semantic_target destination oriented =
         let
           val _ = require_consumed ()
           val target = Term.list_mk_comb
             (reglan_equiv_tm, [source, destination])
         in
-          replay_reglan_cong target prems
+          replay_reglan_cong target oriented
         end
       val (head, operands) = boolSyntax.strip_comb source
       fun unary make =
         case operands of
           [regex] =>
-            let val (_, regex') = reglan_operand regex
-            in semantic_target (make regex') end
+            let val (premise, regex') = reglan_operand regex
+            in semantic_target (make regex') [premise] end
         | _ => raise ERR "cong" "RegLan unary constructor has wrong arity"
       fun binary make =
         case operands of
           [left, right] =>
             let
-              val (_, left') = reglan_operand left
-              val (_, right') = reglan_operand right
+              val (left_premise, left') = reglan_operand left
+              val (right_premise, right') = reglan_operand right
             in
-              semantic_target (make left' right')
+              semantic_target (make left' right') [left_premise, right_premise]
             end
         | _ => raise ERR "cong" "RegLan binary constructor has wrong arity"
       fun rebuild operator arguments = Term.list_mk_comb (operator, arguments)
       fun conditional () =
         let
           val (test, yes, no) = boolSyntax.dest_cond source
-          val (_, test') = equality_operand test
-          val (_, yes') = reglan_operand yes
-          val (_, no') = reglan_operand no
+          val (guard, test') = equality_operand test
+          val (yes_premise, yes') = reglan_operand yes
+          val (no_premise, no') = reglan_operand no
         in
           semantic_target (boolSyntax.mk_cond (test', yes', no'))
+            [guard, yes_premise, no_premise]
         end
     in
       if boolSyntax.is_cond source then conditional ()

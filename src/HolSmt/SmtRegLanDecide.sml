@@ -395,7 +395,9 @@ struct
      leaves : (term, normal) Redblackmap.dict ref,
      (* the theorems about normal forms that the input needs, newest first,
         each with the place for its instance at the expressions *)
-     links : (thm option ref * thm Susp.susp) list ref}
+     links : (thm option ref * thm Susp.susp) list ref,
+     (* Residual words share the same final instantiation as regex nodes. *)
+     words : (term, term) Lib.subst ref}
 
   fun session_for character assignments : session =
     {nodes = ref (Redblackmap.mkDict key_compare),
@@ -410,7 +412,8 @@ struct
      definitions = ref NONE,
      converted = SmtReplayCanon.new_pointer_table (),
      leaves = ref (Redblackmap.mkDict Term.compare),
-     links = ref []}
+     links = ref [],
+     words = ref []}
 
   fun new_session assignments = session_for (genvar numSyntax.num) assignments
 
@@ -1100,7 +1103,7 @@ struct
 
   (* Restore a group of shared definitions from children to parents.
      Variables from the other group remain named. *)
-  fun restore_compounds compounds th =
+  fun restore_compounds words compounds th =
     let
       fun written full tm =
         if is_comb tm then
@@ -1119,7 +1122,7 @@ struct
       fun remove [] th = th
         | remove expressions th = discharge (List.map REFL expressions) th
     in
-      remove independent (remove dependent (INST theta th))
+      remove independent (remove dependent (INST (words @ theta) th))
     end
 
   (* Restore all remaining definitions for the delayed theorems together. *)
@@ -1129,7 +1132,8 @@ struct
     | links =>
         let
           val proofs = List.map (Susp.force o #2) links
-          val th = restore_compounds (!(#compounds s)) (conjoined proofs)
+          val th = restore_compounds (!(#words s)) (!(#compounds s))
+            (conjoined proofs)
         in
           List.app (fn (instance, th) => instance := SOME th)
             (projections th links)
@@ -1153,7 +1157,7 @@ struct
   (* The code points of a literal string, with |- smtstr_rep t = [...]. *)
   fun literal t =
     let
-      val th = computeLib.EVAL_CONV (mk_comb (rep_tm, t))
+      val th = SmtReplayCanon.ground_reduce_conv (mk_comb (rep_tm, t))
       val (codes, _) = listSyntax.dest_list (rhs (concl th))
         handle HOL_ERR _ =>
           raise ERR "literal" ("not a literal string: " ^ described t)
@@ -2128,7 +2132,8 @@ struct
          specialized, so their independent subgraphs stay shared. *)
       val (dependent, _) = compound_groups s
       val premise = GEN char_var
-        (if null dependent then closed else restore_compounds dependent closed)
+        (if null dependent then closed
+         else restore_compounds [] dependent closed)
       val (premise, start_fact) = CONJ_PAIR (seal premise)
     in
       later s (Susp.delay (fn () => finish premise start_fact))
@@ -2482,6 +2487,19 @@ struct
      a string representation or an append of representations. *)
   fun unexamined word = ([], word, REFL word)
 
+  (* Only the exposed list spine is reduced. The remainder can contain
+     shared regexes inside an opaque string expression. *)
+  val append_nil = REWR_CONV (CONJUNCT1 listTheory.APPEND)
+  val append_cons = REWR_CONV (CONJUNCT2 listTheory.APPEND)
+
+  fun join_lists tm =
+    let val (prefix, _) = listSyntax.dest_append tm in
+      if listSyntax.is_nil prefix then append_nil tm
+      else if listSyntax.is_cons prefix then
+        (append_cons THENC RAND_CONV join_lists) tm
+      else REFL tm
+    end
+
   fun join_prefix opening (codes, tail, first) next =
     let
       val (more, rest, second) =
@@ -2489,8 +2507,7 @@ struct
         else unexamined (rand (rhs (concl opening)))
       val append = rator (rator (rhs (concl opening)))
       val equation = TRANS opening (MK_COMB (AP_TERM append first, second))
-      val joined = CONV_RULE (RAND_CONV
-        (PURE_REWRITE_CONV [listTheory.APPEND])) equation
+      val joined = CONV_RULE (RAND_CONV join_lists) equation
       val residual =
         if listSyntax.is_nil tail then rest
         else listSyntax.mk_append (tail, rest)
@@ -2565,15 +2582,15 @@ struct
 
   val empty_word_law = SYM (SPEC_ALL re_nullable_lang)
 
-  fun decide_at r rest =
+  fun decide_at s r rest =
     let
       val target = membership (term_of r) rest
       fun unfold () = PURE_ONCE_REWRITE_CONV [re_lang_def] target
     in
       if listSyntax.is_nil rest then
-        SOME (fn () =>
+        SOME (later s (Susp.delay (fn () =>
           TRANS (INST [expression_var |-> term_of r] empty_word_law)
-            (nullable_thm r))
+            (nullable_thm r))))
       else if is_empty r then SOME unfold
       else if is_universal r then
         SOME (fn () =>
@@ -2585,22 +2602,44 @@ struct
       else NONE
     end
 
+  (* Keep the unknown word out of INST until the normal forms are restored.
+     The exposed characters can still be read with the ordinary step law. *)
+  fun read_known_end (s : session) codes rest start =
+    let
+      val tail =
+        if listSyntax.is_nil rest then rest
+        else
+          let val name = genvar (type_of rest)
+          in #words s := (name |-> rest) :: !(#words s); name end
+      val word =
+        List.foldr (fn (code, tail) => listSyntax.mk_cons (code_tm code, tail))
+          tail codes
+      val (last, steps) = derivatives s codes start
+      val proof = later s (Susp.delay (fn () =>
+        read_word steps (REFL (membership (term_of start) word))))
+    in (last, proof) end
+
+  fun compose_membership first next =
+    TRANS first (SmtReplayTermBridge.exact_left (rhs (concl first)) next)
+
   (* A right derivative is a left derivative of the reversed residual.
      Both ends are consumed in the same normalization session. *)
-  fun read_suffix s r rest (codes, word) =
+  fun read_suffix s r rest (codes, middle, word) =
     let
       val reversal = reverse s r
-      val (last, steps) = derivatives s codes (#1 reversal)
+      val rev_proof = later s (#2 reversal)
+      val (last, reading) = read_known_end s codes middle (#1 reversal)
       val law = SPEC_ALL reglan_lang_reverse_step
     in
       (last, fn () =>
         let
-          val rev_th = proof_of reversal
+          val rev_th = rev_proof ()
           val theta = #1 (match_term (lhand (concl law)) (concl rev_th))
           val exchange = MP (INST ((word_var |-> rest) :: theta) law) rev_th
-          val link = AP_TERM (mk_comb (lang_tm, term_of (#1 reversal))) word
+          val predicate = rator (rhs (concl exchange))
+          val exposed = TRANS exchange (AP_TERM predicate word)
         in
-          TRANS exchange (read_word steps link)
+          compose_membership exposed (reading ())
         end)
     end
 
@@ -2614,25 +2653,17 @@ struct
     let
       val word = rhs (concl rep)
       val start = convert s regex
-      val (last, steps) = derivatives s codes (#1 start)
-      val reading = fn () =>
-        read_word steps (REFL (membership (term_of (#1 start)) word))
-      fun finish close =
+      val (last, reading) = read_known_end s codes rest (#1 start)
+      fun prove () =
         let
-          val proof = later s
-            (Susp.delay (fn () => TRANS (reading ()) (close ())))
+          val opening = TRANS (REWR_CONV smt_in_re_rep tm)
+                                (AP_TERM (mk_comb (lang_tm, regex)) rep)
+          val normalized = TRANS opening (language_at (proof_of start) word)
         in
-          fn () =>
-            let
-              val opening = TRANS (REWR_CONV smt_in_re_rep tm)
-                                    (AP_TERM (mk_comb (lang_tm, regex)) rep)
-            in
-              TRANS opening
-                (TRANS (language_at (proof_of start) word) (proof ()))
-            end
+          compose_membership normalized (reading ())
         end
     in
-      (last, rest, finish)
+      (last, rest, prove)
     end
 
   fun undecided_membership () =
@@ -2641,22 +2672,22 @@ struct
   fun member s tm =
     let
       val (string, regex) = dest_member tm
-      val (last, rest, finish) = read_prefix s tm regex (literal_prefix string)
-      val decide = case decide_at last rest of
+      val (last, rest, prefix) = read_prefix s tm regex (literal_prefix string)
+      val decide = case decide_at s last rest of
         SOME decision => decision
       | NONE =>
           let
-            val (codes, middle, word) = literal_suffix rest
+            val suffix as (codes, middle, _) = literal_suffix rest
             val _ = if null codes then undecided_membership () else ()
-            val (final, exchange) = read_suffix s last rest (codes, word)
+            val (final, exchange) = read_suffix s last rest suffix
           in
-            case decide_at final middle of
-              SOME proof => (fn () => TRANS (exchange ()) (proof ()))
+            case decide_at s final middle of
+              SOME proof =>
+                (fn () => compose_membership (exchange ()) (proof ()))
             | NONE => undecided_membership ()
           end
-      val proved = finish decide
       val () = conclude s
-    in proved () end
+    in compose_membership (prefix ()) (decide ()) end
 
   val member_conv = with_nullability member
 
@@ -2695,15 +2726,20 @@ struct
 
       val target as (_, _, (codes, rest, _), (suffix, tail, _)) =
         prepare right
+      val order = Susp.delay SmtReplayTermBridge.new_term_order
+      fun same_word (left, right) =
+        Portable.pointer_eq (left, right) orelse
+        (Susp.force order) (left, right) = EQUAL
       fun align fact =
         let
           val source as (_, _, (p, u, _), (q, v, _)) = prepare (concl fact)
           val backwards = not (null suffix andalso null q)
-          val same_word = if backwards then aconv tail v else aconv rest u
+          val aligned =
+            same_word (if backwards then (tail, v) else (rest, u))
           val literal_end =
             not (null codes andalso null p andalso null suffix andalso null q)
         in
-          if same_word then
+          if aligned then
             SOME (source, fact, backwards,
                   literal_end orelse listSyntax.is_nil rest)
           else NONE
@@ -2713,13 +2749,21 @@ struct
         else raise ERR "shifted" "no aligned membership with a literal end"
       val backwards = List.exists #3 sources
       val word = if backwards then tail else rest
-      fun read (tm, regex, prefix, (codes, _, word)) =
-        let
-          val (state, rest, finish) = read_prefix s tm regex prefix
-          val (result, exchange) =
-            if backwards then read_suffix s state rest (codes, word)
-            else (state, fn () => REFL (membership (term_of state) rest))
-        in (result, finish exchange) end
+      fun align_word theorem =
+        let val (language, residual) = dest_comb (rhs (concl theorem)) in
+          if Portable.pointer_eq (residual, word) then theorem
+          else TRANS theorem (AP_TERM language
+            (SmtReplayTermBridge.nodewise_equality residual word))
+        end
+      fun read (tm, regex, prefix, suffix) =
+        let val (state, rest, prove) = read_prefix s tm regex prefix in
+          if backwards then
+            let val (result, exchange) = read_suffix s state rest suffix in
+              (result, fn () =>
+                align_word (compose_membership (prove ()) (exchange ())))
+            end
+          else (state, fn () => align_word (prove ()))
+        end
 
       val (y, prove_right) = read target
       fun source (input, fact, _, _) =
