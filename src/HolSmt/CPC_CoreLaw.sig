@@ -1,0 +1,15 @@
+(* Copyright (c) 2026 The HOL4 contributors. *)
+
+signature CPC_CoreLaw =
+sig
+  val theorems : CPC_Proof.law -> Thm.thm list
+
+  val prove : CPC_Proof.law ->
+    {premises : Thm.thm list, args : Term.term list,
+     stated : Term.term option} -> Thm.thm
+
+  (* Replay can infer a conclusion before reading the printed one. *)
+  val prove_lazy : CPC_Proof.law ->
+    {premises : Thm.thm list, args : Term.term list,
+     stated : unit -> Term.term option} -> Thm.thm
+end

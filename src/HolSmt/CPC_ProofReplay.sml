@@ -15962,6 +15962,27 @@ local
         case target () of
           SOME located => general_step located
         | NONE => unsupported_step step
+      fun core_law law =
+        let
+          val located_target = ref NONE
+          fun stated () =
+            let val located = target () in
+              located_target := located;
+              Option.map (fn (tm : located_term) => #term tm) located
+            end
+          val theorem = CPC_CoreLaw.prove_lazy law
+            {premises = prems, args = args, stated = stated}
+        in
+          case !located_target of
+            SOME located => located_result (#name rule) theorem located
+          | NONE =>
+              (case located_args of
+                 [located] =>
+                   if Library.same_term (#term located) (Thm.concl theorem)
+                   then located_result (#name rule) theorem located
+                   else opaque theorem
+               | _ => opaque theorem)
+        end
       fun recover fast_error =
         let
           val fallback = case target () of
@@ -16364,6 +16385,7 @@ local
            | HString => opaque (
                replay_string datatype_admit state (#name rule) prems args)
            | HArray => unsupported_step step
+           | HCoreLaw law => core_law law
            | HStepProve => prove_stated ()
            | HScope => unsupported_step step
       fun direct () =
@@ -16377,9 +16399,12 @@ local
               else prove_stated ()
           | NONE => fast ()) ()
       fun dispatch () =
-        if handler = HStepProve orelse (pop_scope andalso handler <> HScope)
-        then direct ()
-        else (direct () handle Feedback.HOL_ERR err => recover err)
+        case handler of
+          HCoreLaw _ => direct ()
+        | HStepProve => direct ()
+        | _ =>
+            if pop_scope andalso handler <> HScope then direct ()
+            else (direct () handle Feedback.HOL_ERR err => recover err)
       fun report holerr =
         raise ERR "replay_step"
           ("CPC step " ^ id ^ " (rule " ^ #name rule ^

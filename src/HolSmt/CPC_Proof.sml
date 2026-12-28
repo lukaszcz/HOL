@@ -7,6 +7,8 @@ struct
 
   datatype proof_version_support = CVCVersions of string list
 
+  datatype law = XorElim1 | XorElim2 | NotXorElim1 | NotXorElim2
+
   (* One constructor per registered replay handler, named H followed by the
      handler in CamelCase.  [handler_name] is the string view. *)
   datatype replay_handler =
@@ -19,7 +21,7 @@ struct
       | HBvAshrByConst0 | HBvBitwiseSlicing | HBvLshrByConst0 | HBvNotIdemp
       | HBvPolyNorm | HBvPolyNormEq | HBvShlByConst0 | HBvShlByConst2
       | HBvWordRewrite | HBvXorDuplicate | HBvZeroExtendEliminate0 | HCnf
-      | HCong | HContra | HDatatype | HDatatypeEq | HDtCycle
+      | HCong | HContra | HCoreLaw of law | HDatatype | HDatatypeEq | HDtCycle
       | HDtSplit | HEqRefl
       | HEqResolve | HEquivElim1 | HEquivElim2 | HEvaluate | HExistsElim
       | HFactoring | HFalseElim | HFalseIntro | HHoCong | HImpliesElim
@@ -75,6 +77,7 @@ struct
     | HCnf => "cnf"
     | HCong => "cong"
     | HContra => "contra"
+    | HCoreLaw _ => "core_law"
     | HDatatype => "datatype"
     | HDatatypeEq => "datatype_eq"
     | HDtCycle => "dt_cycle"
@@ -1851,6 +1854,10 @@ struct
     mk_rule ProofRule ("cnf_ite_neg1", HCnf),
     mk_rule ProofRule ("cnf_ite_neg2", HCnf),
     mk_rule ProofRule ("cnf_ite_neg3", HCnf),
+    mk_rule ProofRule ("xor_elim1", HCoreLaw XorElim1),
+    mk_rule ProofRule ("xor_elim2", HCoreLaw XorElim2),
+    mk_rule ProofRule ("not_xor_elim1", HCoreLaw NotXorElim1),
+    mk_rule ProofRule ("not_xor_elim2", HCoreLaw NotXorElim2),
     mk_rule ProofRule ("not_equiv_elim1", HNotEquivElim1),
     mk_rule ProofRule ("not_equiv_elim2", HNotEquivElim2),
     mk_rule ProofRule ("equiv_elim2", HEquivElim2),

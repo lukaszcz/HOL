@@ -1,0 +1,28 @@
+(* Copyright (c) 2026 The HOL4 contributors. *)
+
+Theory cpcCore
+Ancestors HolSmt
+
+Theorem xor_elim1:
+  xor p q ==> p \/ q
+Proof
+  REWRITE_TAC [xor_def] >> tautLib.TAUT_TAC
+QED
+
+Theorem xor_elim2:
+  xor p q ==> ~p \/ ~q
+Proof
+  REWRITE_TAC [xor_def] >> tautLib.TAUT_TAC
+QED
+
+Theorem not_xor_elim1:
+  ~xor p q ==> p \/ ~q
+Proof
+  REWRITE_TAC [xor_def] >> tautLib.TAUT_TAC
+QED
+
+Theorem not_xor_elim2:
+  ~xor p q ==> ~p \/ q
+Proof
+  REWRITE_TAC [xor_def] >> tautLib.TAUT_TAC
+QED
