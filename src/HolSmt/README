@@ -39,7 +39,8 @@ SmtNonlinearProve.{sig,sml} Checked nonlinear arithmetic by case splits,
                         facts, including univariate polynomial certificates.
 SmtListedBits.{sig,sml} Proofs about a word given as a list of its bits.
 SmtSeqEquations.{sig,sml}
-                        Equations between concatenations of lists and strings.
+                        Concatenation, prefix, suffix, order and replacement
+                        proofs for lists and strings.
 SmtSeqProve.{sig,sml}   Checked proofs for SMT-LIB sequence operations.
 SmtStepProve.{sig,sml}  The general prover for one proof step of either
                         solver: propositional skeleton, then the provers of
@@ -487,6 +488,11 @@ It does not claim that raw `float` record equality is SMT FloatingPoint
 equality: any residual raw-float term is emitted with an uninterpreted sort,
 never an FP sort.  Checked Z3 and cvc5 replay covers the corpus-demonstrated
 part of this surface; unsupported symbolic shapes are named D2 gates.
+
+Checked replay lowers format conversion and signed and unsigned word
+conversion through proved word circuits. It evaluates real conversions whose
+arguments are closed. Open real conversions enter the graph as opaque
+floating-point inputs.
 
 Phase 4 FloatingPoint support and diagnostic matrix:
 

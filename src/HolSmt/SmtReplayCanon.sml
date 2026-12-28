@@ -124,9 +124,12 @@ struct
       val (variable, body) = Term.dest_abs tm
     in Option.map (Thm.ABS variable) (visit body) end
 
-  fun shared_rewriter finish {whole, node} =
+  fun shared_rewriter_using finish {whole, node} =
     new_shared_rewriter_with_binders shared_binder finish
-      {whole = whole, node = fn _ => node}
+      {whole = whole, node = node}
+
+  fun shared_rewriter finish {whole, node} =
+    shared_rewriter_using finish {whole = whole, node = Lib.K node}
 
   fun new_shared_rewriter finish {whole, node} =
     shared_rewriter finish {whole = Lib.K whole, node = node}
@@ -471,6 +474,39 @@ struct
         end
     in finish (eval tm) end
 
+  (* Ground evaluation visits only the selected branch of a conditional. *)
+  fun new_shared_ground_rewriter_with_outer finish outer node =
+    let
+      val (choose_true, choose_false) =
+        Drule.CONJ_PAIR (Drule.SPEC_ALL boolTheory.COND_CLAUSES)
+      fun whole visit tm =
+        if boolSyntax.is_cond tm then
+          let
+            val (guard, _, _) = boolSyntax.dest_cond tm
+            val guard_eq = visit guard
+            val value = case guard_eq of
+                SOME theorem => right_side theorem
+              | NONE => guard
+            fun lift theorem =
+              Conv.RATOR_CONV (Conv.RATOR_CONV
+                (Conv.RAND_CONV (Lib.K theorem))) tm
+            val rewritten = Option.map lift guard_eq
+            fun select law =
+              let val theorem = Option.getOpt (rewritten, Thm.REFL tm)
+                  val selected = Conv.REWR_CONV law (right_side theorem)
+              in SOME (continue_reduction visit
+                   (Thm.TRANS theorem selected)) end
+          in SOME
+            (if Term.aconv value boolSyntax.T then select choose_true
+             else if Term.aconv value boolSyntax.F then select choose_false
+             else rewritten)
+          end
+        else outer visit tm
+    in shared_rewriter_using finish {whole = whole, node = node} end
+
+  fun new_shared_ground_rewriter finish node =
+    new_shared_ground_rewriter_with_outer finish (Lib.K (Lib.K NONE)) node
+
   fun shared_ground_reduce root =
     let
       (* Lifting a reduction with an opaque operand keeps residual shared
@@ -502,32 +538,7 @@ struct
           else if null substitutions then SOME result
           else SOME (Thm.INST substitutions result)
         end
-      val (choose_true, choose_false) =
-        Drule.CONJ_PAIR (Drule.SPEC_ALL boolTheory.COND_CLAUSES)
-      fun whole visit tm =
-        if boolSyntax.is_cond tm then
-          let
-            val (guard, _, _) = boolSyntax.dest_cond tm
-            val guard_eq = visit guard
-            val value = case guard_eq of
-                SOME theorem => right_side theorem
-              | NONE => guard
-            fun lift theorem =
-              Conv.RATOR_CONV (Conv.RATOR_CONV
-                (Conv.RAND_CONV (Lib.K theorem))) tm
-            val rewritten = Option.map lift guard_eq
-            fun select law =
-              let val theorem = Option.getOpt (rewritten, Thm.REFL tm)
-                  val selected = Conv.REWR_CONV law (right_side theorem)
-              in SOME (continue_reduction visit
-                   (Thm.TRANS theorem selected)) end
-          in SOME
-            (if Term.aconv value boolSyntax.T then select choose_true
-             else if Term.aconv value boolSyntax.F then select choose_false
-             else rewritten)
-          end
-        else NONE
-      val visit = shared_rewriter exact_left {whole = whole, node = node}
+      val visit = new_shared_ground_rewriter exact_left (Lib.K node)
       fun finish theorem =
         let val result = right_side theorem in
           if is_literal result then theorem

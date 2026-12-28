@@ -1,7 +1,7 @@
 (* Copyright (c) 2026 The HOL4 contributors. *)
 
-(* Checked proofs about equations between concatenations of lists and of
-   SMT-LIB strings.  Strings are read as their lists of code points. *)
+(* Checked proofs about concatenations, prefixes, suffixes, lexicographic
+   order and replacement. SMT-LIB strings are read as code-point lists. *)
 
 signature SmtSeqEquations =
 sig
@@ -16,13 +16,21 @@ sig
      equality between string representations is returned as string equality. *)
   val cancel_fact : Thm.thm -> Thm.thm list
 
-  (* Two provers of a Boolean combination of such equations, lengths and
-     arithmetic, by refuting its negation.  HOL_ERR if no concatenation
-     occurs in an equation or no proof is found. *)
+  (* Prove Boolean combinations of sequence constraints and lengths by
+     refutation. Raises HOL_ERR if no sequence constraint or proof is found. *)
 
-  (* Substitution, cuts where the lengths of leading components are
-     provably equal, and arithmetic on lengths.  It ends by itself. *)
+  (* Cancellation, substitution, cuts at equal lengths, prefix and suffix
+     decomposition, lexicographic closure and arithmetic on lengths. *)
   val cancel_prove : Term.term -> Thm.thm
+
+  (* Prove a numeric guard using checked normalization of sequence lengths. *)
+  val prove_length_bound : Thm.thm list -> Term.term -> Thm.thm
+
+  (* Share ordinary cancellation failures during one proof step. *)
+  val with_cancellation_cache : ('a -> 'b) -> 'a -> 'b
+
+  (* Cancellation and order closure, admitted only for order constraints. *)
+  val order_prove : Term.term -> Thm.thm
 
   (* Splitting belongs after cancellation and the other cheap methods.
      The first pass directs the search by the size of the equation system. *)

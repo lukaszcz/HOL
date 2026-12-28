@@ -8,7 +8,10 @@
    universe and binders need no relativization in either direction. *)
 Theory smtstring
 Ancestors[qualified]
-  ASCIInumbers integer rich_list
+  ASCIInumbers HolSmt integer rich_list
+
+(* The string theory's numeric notation uses the integer grammar. *)
+val _ = set_grammar_ancestry ["ASCIInumbers", "integer", "rich_list"]
 
 Theorem SMTSTR_EXISTS[local]:
   ?l. (\l. EVERY (\c : num. c <= 196607) l) l
@@ -2925,113 +2928,89 @@ Proof
   metis_tac [smtstr_replace_raw_append_some]
 QED
 
-Definition smtstr_replace_all_aux_def:
-  (smtstr_replace_all_aux 0 (s : num list) t u = s) /\
-  (smtstr_replace_all_aux (SUC fuel) [] t u = []) /\
-  (smtstr_replace_all_aux (SUC fuel) (h::s) t u =
-     if IS_PREFIX (h::s) t then
-       u ++ smtstr_replace_all_aux fuel
-         (DROP (LENGTH t) (h::s)) t u
-     else h::smtstr_replace_all_aux fuel s t u)
-End
-
 Definition smtstr_replace_all_def:
   smtstr_replace_all s t u =
-    if smtstr_rep t = [] then s
-    else
-      SmtStr
-        (smtstr_replace_all_aux (LENGTH (smtstr_rep s))
-           (smtstr_rep s) (smtstr_rep t) (smtstr_rep u))
+    SmtStr (HolSmt$smt_seq_replace_all
+      (smtstr_rep s) (smtstr_rep t) (smtstr_rep u))
 End
+
+Theorem smtstr_rep_replace_all:
+  smtstr_rep (smtstr_replace_all s t u) =
+    HolSmt$smt_seq_replace_all (smtstr_rep s) (smtstr_rep t) (smtstr_rep u)
+Proof
+  simp [smtstr_replace_all_def, smtstr_rep_def,
+        HolSmtTheory.smt_seq_replace_all_every]
+QED
 
 Theorem smtstr_replace_all_empty:
   smtstr_len t = 0 ==> smtstr_replace_all s t u = s
 Proof
   strip_tac >>
-  `smtstr_rep t = []` by
-    (Cases_on `smtstr_rep t` >> fs [smtstr_len_def]) >>
-  simp [smtstr_replace_all_def]
+  `smtstr_rep t = []` by (Cases_on `smtstr_rep t` >> fs [smtstr_len_def]) >>
+  irule (iffLR smtstr_rep_11) >>
+  PURE_REWRITE_TAC [smtstr_rep_replace_all] >>
+  simp [HolSmtTheory.smt_seq_replace_all_empty]
 QED
 
-Theorem smtstr_replace_all_aux_nil[local]:
-  !fuel t u. smtstr_replace_all_aux fuel [] t u = []
+Theorem smtstr_replace_all_empty_pattern:
+  smtstr_replace_all s (SmtStr []) u = s
 Proof
-  Cases >> simp [smtstr_replace_all_aux_def]
+  simp [smtstr_replace_all_empty, smtstr_len_def]
+QED
+
+Theorem smtstr_replace_all_nil:
+  smtstr_replace_all (SmtStr []) t u = SmtStr []
+Proof
+  irule (iffLR smtstr_rep_11) >>
+  PURE_REWRITE_TAC [smtstr_rep_replace_all] >>
+  simp [HolSmtTheory.smt_seq_replace_all_nil]
 QED
 
 Theorem smtstr_replace_all_self:
   smtstr_len s <> 0 ==> smtstr_replace_all s s u = u
 Proof
   strip_tac >>
+  `smtstr_rep s <> []` by (strip_tac >> fs [smtstr_len_def]) >>
   irule (iffLR smtstr_rep_11) >>
-  Cases_on `smtstr_rep s` >>
-  fs [smtstr_len_def] >>
-  simp [smtstr_replace_all_def, smtstr_replace_all_aux_def,
-        smtstr_replace_all_aux_nil,
-        rich_listTheory.IS_PREFIX_REFL]
+  PURE_REWRITE_TAC [smtstr_rep_replace_all] >>
+  simp [HolSmtTheory.smt_seq_replace_all_self]
 QED
 
-Theorem smtstr_replace_all_aux_absent[local]:
-  !s t u. ~IS_SUBLIST s t ==>
-    smtstr_replace_all_aux (LENGTH s) s t u = s
+Theorem smtstr_replace_all_match:
+  t <> SmtStr [] ==> (smtstr_replace_all t t u = u)
 Proof
-  Induct
-  >- simp [smtstr_replace_all_aux_def] >>
-  rpt gen_tac >>
   strip_tac >>
-  `smtstr_indexof_aux t 0 (h::s) = NONE` by
-    simp [smtstr_indexof_aux_none] >>
-  fs [smtstr_indexof_aux_def] >>
-  `~IS_SUBLIST s t` by
-    metis_tac [smtstr_indexof_aux_none] >>
-  simp [smtstr_replace_all_aux_def] >>
-  first_x_assum irule
-QED
-
-Theorem smtstr_replace_all_aux_id[local]:
-  !fuel s t. LENGTH s <= fuel /\ t <> [] ==>
-    smtstr_replace_all_aux fuel s t t = s
-Proof
-  Induct
-  >- (rpt gen_tac >> strip_tac >>
-      `s = []` by (Cases_on `s` >> fs []) >>
-      simp [smtstr_replace_all_aux_def]) >>
-  rpt gen_tac >> strip_tac >>
-  Cases_on `s`
-  >- simp [smtstr_replace_all_aux_def] >>
-  rw [smtstr_replace_all_aux_def]
-  >- (`LENGTH (DROP (LENGTH t) (h::t')) <= fuel` by
-        (simp [listTheory.LENGTH_DROP] >>
-         Cases_on `t` >> fs [] >> decide_tac) >>
-      `smtstr_replace_all_aux fuel
-         (DROP (LENGTH t) (h::t')) t t =
-       DROP (LENGTH t) (h::t')` by
-        (first_x_assum irule >> simp []) >>
-      `t ++ DROP (LENGTH t) (h::t') = h::t'` by
-        (fs [rich_listTheory.IS_PREFIX_APPEND] >>
-         simp [rich_listTheory.DROP_LENGTH_APPEND]) >>
-      metis_tac []) >>
-  first_x_assum irule >>
-  fs [] >>
-  decide_tac
+  irule (iffLR smtstr_rep_11) >>
+  PURE_REWRITE_TAC [smtstr_rep_replace_all] >>
+  simp [smtstr_rep_eq_nil, HolSmtTheory.smt_seq_replace_all_self]
 QED
 
 Theorem smtstr_replace_all_absent:
   ~smtstr_contains s t ==> smtstr_replace_all s t u = s
 Proof
   strip_tac >>
-  fs [smtstr_contains_def] >>
-  rw [smtstr_replace_all_def] >>
   irule (iffLR smtstr_rep_11) >>
-  simp [smtstr_replace_all_aux_absent]
+  PURE_REWRITE_TAC [smtstr_rep_replace_all] >>
+  fs [smtstr_contains_def, HolSmtTheory.smt_seq_replace_all_absent]
 QED
 
 Theorem smtstr_replace_all_id:
   smtstr_replace_all s t t = s
 Proof
-  rw [smtstr_replace_all_def] >>
   irule (iffLR smtstr_rep_11) >>
-  simp [smtstr_replace_all_aux_id]
+  PURE_REWRITE_TAC [smtstr_rep_replace_all] >>
+  simp [HolSmtTheory.smt_seq_replace_all_id]
+QED
+
+Theorem smtstr_replace_all_prefix:
+  t <> SmtStr [] ==>
+  (smtstr_replace_all (smtstr_concat t s) t u =
+    smtstr_concat u (smtstr_replace_all s t u))
+Proof
+  strip_tac >>
+  irule (iffLR smtstr_rep_11) >>
+  PURE_REWRITE_TAC [smtstr_rep_concat, smtstr_rep_replace_all] >>
+  simp [smtstr_rep_eq_nil, HolSmtTheory.smt_seq_replace_all_prefix]
 QED
 
 Definition smtstr_shortest_re_aux_def:

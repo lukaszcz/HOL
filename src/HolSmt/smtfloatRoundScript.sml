@@ -674,6 +674,30 @@ Proof
   fs [wordsTheory.dimword_def]
 QED
 
+(* The first subnormal cell includes zero and the nearest-mode half tie. *)
+Theorem smt_float_round_initial_cell:
+  !mode (format : ('t,'w) smtfp) (x : real).
+    2 <= dimindex (:'w) /\ 0 < abs x /\ abs x < ulp (:'t # 'w) ==>
+    smt_float_round mode (x < 0) x =
+    smtfp_rep (smtfp_circuit_endpoint format (if x < 0 then 1w else 0w) 1
+      (if smtfp_real_round_up mode (if x < 0 then 1w else 0w) 0
+            (abs x) (ulp (:'t # 'w)) then 1 else 0))
+Proof
+  rpt strip_tac >>
+  `4 <= dimword (:'w)` by metis_tac [smtfp_four_le_dimword] >>
+  `1 <= dimword (:'w) - 2` by decide_tac >>
+  qabbrev_tac `sign = if x < 0 then (1w : word1) else 0w` >>
+  `(sign = 1w <=> x < 0) /\
+   (if sign = 0w then abs x else -abs x) = x` by
+    (qunabbrev_tac `sign` >> Cases_on `x < 0` >>
+     asm_simp_tac (srw_ss()) [word1_distinct, realTheory.abs,
+       GSYM realTheory.REAL_NOT_LT, realTheory.REAL_NEG_NEG]) >>
+  mp_tac (Q.SPECL [`mode`, `format`, `sign`, `1`, `0`, `abs x`,
+    `ulp (:'t # 'w)`] smt_float_round_cell) >>
+  impl_tac >- (asm_simp_tac (srw_ss()) [realTheory.POW_0]) >>
+  asm_simp_tac (srw_ss()) []
+QED
+
 (* The top cell starts at the largest float; [e] is its biased exponent and
    [q] the largest significand.  Above the cell, and in it when rounding goes
    up, the result is the overflow value of the rounding mode. *)

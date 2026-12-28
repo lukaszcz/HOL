@@ -2593,6 +2593,14 @@ in
     (``smtfp_mul RNE x y = smtfp_mul RNE y (x : (4,3) smtfp)``,
       [thm_Z3p_v4, thm_CVCp]),
 
+    (``smtfp_div RNE smtfp_nan (x : (4,3) smtfp) = smtfp_nan``,
+      [thm_Z3p_v4, thm_CVCp]),
+    (``smtfp_is_nan
+         (smtfp_div RNE (smtfp_pzero : (4,3) smtfp) smtfp_pzero)``,
+      [thm_Z3p_v4, thm_CVCp]),
+    (``smtfp_is_zero (x : (10,5) smtfp) /\ smtfp_is_infinite y ==>
+       smtfp_is_zero (smtfp_div RTN x y)``, [thm_Z3p_v4]),
+
     (* A native binary_ieee comparison is rewritten through the proved
        transfer kit and then replays over the SMT FloatingPoint sort.  This
        is the evidence for the support record's checked-replay claim. *)
@@ -2662,6 +2670,31 @@ in
          smtfp_from_ieee_bv v /\
        float_pack_ieee_bv (canon (x : (4,3) binary_ieee$float)) =
          smtfp_pack_ieee_bv (smtfp_intro x)``, [thm_Z3p_v4, thm_CVCp]),
+    (``(smtfp_to_fp RNE (x : (2,2) smtfp) : (4,3) smtfp) =
+       smtfp_to_fp RTZ x``, [thm_CVCp]),
+    (``(smtfp_from_ubv RNE (v : word2) : (4,3) smtfp) =
+       smtfp_from_ubv RTZ v``, [thm_Z3p_v4]),
+    (``smtfp_is_negative (smtfp_from_sbv RNE (v : word4) : (10,5) smtfp) <=>
+       word_msb v``, [thm_CVCp]),
+    (``smtfp_is_positive (smtfp_from_real RNE (1 / 3) : (4,3) smtfp)``,
+      [thm_CVCp]),
+    (``smtfp_is_negative (smtfp_from_sbv RNE (v : word1) : (4,3) smtfp) <=>
+       word_msb v``, [thm_Z3p_v4]),
+    (``smtfp_is_zero (smtfp_from_ubv RNE (v : word1) : (4,3) smtfp) <=>
+       v = 0w``, [thm_Z3p_v4]),
+    (``smtfp_is_negative (smtfp_from_real RNE (-1 / 500) : (4,3) smtfp) /\
+       smtfp_is_zero (smtfp_from_real RNE (-1 / 500) : (4,3) smtfp)``,
+      [thm_Z3p_v4]),
+    (``smtfp_is_zero (smtfp_from_real RNE (smtfp_to_real
+         (if T then smtfp_pzero else smtfp_pinf : (4,3) smtfp)) :
+       (4,3) smtfp)``,
+      [thm_Z3p_v4]),
+    (let
+       val guarded = ``smtfp_from_real RNE
+         (if p then 0 else smtfp_to_real
+           (smtfp_div RNE (x : (4,3) smtfp) y)) : (4,3) smtfp``
+     in ``p ==> ~smtfp_lt (smtfp_abs ^guarded) ^guarded`` end,
+     [thm_Z3p_v4]),
     (``((float_to_ubv RTZ (x : (4,3) binary_ieee$float) : word8) =
           smtfp_to_ubv RTZ (smtfp_intro x)) /\
        ((float_to_sbv RTZ x : word8) =
@@ -2936,6 +2969,30 @@ fun prove_with prove (name, configured, tac) (goal as (asms, concl)) =
   end
 
 val proves = prove_with Tactical.TAC_PROOF
+
+val _ = block (fn () =>
+  List.app (fn goal => proves z3 ([], goal))
+    [``(x:int list) <<= y /\ y <<= z ==> x <<= z``,
+     ``IS_SUFFIX (x:int list) y /\ IS_SUFFIX y z ==> IS_SUFFIX x z``,
+     ``(x:int list) <<= y /\ y <<= x ==> x = y``])
+
+val _ = block (fn () =>
+  List.app (fn goal => proves z3 ([], goal))
+    [``string_lt x y /\ string_lt y z ==> string_lt x z``,
+     ``string_le x y /\ string_le y x ==> x = y``])
+
+val _ = block (fn () =>
+  (proves z3 ([], ``smtstr_replace_all s (SmtStr []) u = s``);
+   proves z3 ([], ``smtstr_replace_all s t t = s``);
+   proves cvc ([], ``smtstr_replace_all s t t = s``)))
+
+val _ = block (fn () =>
+  proves z3 ([], ``(s:string) <<= t ==> STRLEN s <= STRLEN t``))
+
+val _ = block (fn () =>
+  List.app (fn goal => proves cvc ([], goal))
+    [``(s = STRCAT s t) <=> (t = "")``,
+     ``(s = STRCAT t s) <=> (t = "")``])
 
 val _ = new_constant ("eq_num_f", ``:num -> num``)
 val _ = new_constant ("eq_num_g", ``:num -> num``)
