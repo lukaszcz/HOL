@@ -594,9 +594,22 @@ in
     (``!(a:'a) b. CARD {a; b} = 2 <=> a <> b``, [thm_CVCp]),
     (``!(a:'a) b c. CARD {a; b; c} = 3 <=>
         a <> b /\ a <> c /\ b <> c``, [thm_CVCp]),
-    (* Z3 proves this through an array lemma outside its checked Bag replay
-       ladder; cvc5 supplies the native checked Bag certificate. *)
-    (``BAG_IN (x : bool) (BAG_INSERT y EMPTY_BAG) <=> x = y``, [thm_CVCp]),
+    (``BAG_IN (x : bool) (BAG_INSERT y EMPTY_BAG) <=> x = y``,
+      [thm_Z3p, thm_CVCp]),
+    (``BAG_UNION (BAG_UNION (a:int bag) b) (BAG_UNION c d) =
+        BAG_UNION (BAG_UNION a c) (BAG_UNION d b)``, [thm_Z3p, thm_CVCp]),
+    (``BAG_INTER (a:int bag) b = BAG_INTER b a``, [thm_Z3p, thm_CVCp]),
+    (``BAG_UNION (a (k:bool):bool bag) b = BAG_UNION b (a k)``, [thm_Z3p]),
+    (``BAG_UNION (a T:bool bag) b = BAG_UNION b (a F)``, [sat_Z3p]),
+    (``BAG_IN (x:bool) (if p then a else b:bool bag) <=>
+        0i < &((if p then a else b) x)``, [thm_Z3p]),
+    (``BAG_IN (x:bool) (if p then a else b:bool bag) <=>
+        0i < &((if p then b else a) x)``, [sat_Z3p]),
+    (``BAG_IN (x:word8) (a T) /\ BAG_IN x (a F) ==>
+        0i < &(a p x)``, [thm_Z3p]),
+    (``(k:bool) = j ==>
+        (BAG_IN (x:bool) ((if p then a else b) k) <=>
+         0i < &((if p then a else b) j x))``, [thm_Z3p]),
     (``!(b:int -> num) x.
         FINITE_BAG b ==> BAG_IN x b ==> 0i < &(b x)``, [thm_CVCp_ho]),
     (``!(p:(int -> int) -> bool) (b:int -> num) x.
@@ -6109,6 +6122,48 @@ val _ = block (fn () =>
         else die (Hol_pp.thm_to_string th)
       end)
   in () end)
+
+val _ = block (fn () =>
+  if not (Z3.is_configured ()) then () else
+  let
+    val selected = ``(if p then a else b) T:word8 bag``
+    val shared = Term.subst [``b:word8 bag`` |-> selected]
+      ``BAG_MERGE (b:word8 bag) b``
+    val instantiate = Term.subst [``m:word8 bag`` |-> shared]
+    val premise = instantiate ``BAG_IN (x:word8) m``
+    val same = instantiate ``BAG_IN (x:word8) (BAG_MERGE m m)``
+    val other = instantiate ``BAG_IN (y:word8) (BAG_MERGE m m)``
+    val bridge = boolSyntax.mk_imp (premise,other)
+    fun check (label,asms,goal,required) = run_test (fn () =>
+      let
+        val _ = testutils.tprint label
+        val theorem = Tactical.TAC_PROOF ((asms,goal),HolSmtLib.Z3_TAC)
+        val hyps = Thm.hyp theorem
+      in
+        if Thm.concl theorem ~~ goal
+           andalso List.all (fn h => List.exists (Term.aconv h) hyps) required
+           andalso List.all (fn h => List.exists (Term.aconv h) asms) hyps then
+          (check_oracle_tags label theorem; testutils.OK ())
+        else die (Hol_pp.thm_to_string theorem)
+      end)
+  in
+    List.app check
+      [("Z3 keeps membership of a shared conditional bag",
+        [premise,``q:bool``],same,[premise]),
+       ("Z3 shares bag terms across a premise and an implication",
+        [premise,bridge],other,[premise,bridge]),
+       ("Z3 shares bag terms across an implication and a premise",
+        [bridge,premise],other,[premise,bridge])];
+    run_test (fn () =>
+      let
+        val _ = testutils.tprint "Z3 leaves a shared conditional bag open"
+        val leaf = ``(if p then a else b) T:bool bag``
+        val shared = Term.subst [``c:bool bag`` |-> leaf]
+          ``BAG_MERGE (c:bool bag) c``
+        val goal = Term.subst [``m:bool bag`` |-> shared]
+          ``BAG_MERGE (m:bool bag) m = EMPTY_BAG``
+      in expect_sat "Z3 (proofs)" HolSmtLib.Z3_TAC goal; testutils.OK () end)
+  end)
 
 val _ = block (fn () =>
   if not (CVC.is_configured ()) then () else

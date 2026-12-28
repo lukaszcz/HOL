@@ -9522,8 +9522,8 @@ local
       else SmtSkeletonProve.exact_conclusion target (Conv.CONV_RULE codes law)
     end
 
-  fun replay_trust_admitted_mode_using word_circuit general native_bag
-      candidate_validation
+  fun replay_trust_admitted_mode_using word_circuit general
+      bag_sources candidate_validation
       admit allow_defer force_fp state prems args =
     SmtSeqProve.with_admission_errors (fn () =>
     let
@@ -9678,25 +9678,19 @@ local
           ("unsupported CPC Set step: rule=trust; theory=set; " ^
            "conclusion=" ^ Library.term_to_string target)
       fun replay_bag budget =
-        SmtBagProve.bag_rung admit arith_prove target budget
+        SmtBagProve.bag_rung SmtStepProve.prove_multiplicities target budget
       fun prove_scoped_bag budget =
         let
-          val context =
-              HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
-              List.map Thm.concl prems
-          val rung = if native_bag then
-              SmtBagProve.bag_contextual_rung_with_source_retry arith_prove
-            else SmtBagProve.bag_contextual_rung
-          val theorem = rung admit context target budget
+          (* Source hypotheses are the premises of the final closure. *)
+          val rung = case bag_sources of
+            SOME (sources, use_combination) =>
+              SmtBagProve.bag_contextual_rung_using use_combination
+                SmtStepProve.prove_multiplicities (HOLset.listItems sources)
+          | NONE => SmtBagProve.bag_contextual_rung
+                      SmtStepProve.prove_multiplicities (context_terms ())
         in
-          Option.map (fn thm => List.foldl
-            (fn (premise, proved) => Drule.PROVE_HYP premise proved) thm prems)
-            theorem
+          Option.map discharge_prems (rung target budget)
         end
-        handle Feedback.HOL_ERR _ =>
-          raise ERR "trust"
-            ("unsupported CPC Bag step: rule=trust; theory=bag; " ^
-             "conclusion=" ^ Library.term_to_string target)
       val fp_lowering = Portable.HOLSusp.delay SmtFpGraph.new_lowering
       fun replay_fp () =
         SmtFpProve.fp_prove_with_atom_lowering
@@ -11145,11 +11139,11 @@ local
 
   val replay_trust_admitted_mode =
     replay_trust_admitted_mode_using bounded_fp_word_circuit
-      SmtStepProve.prove false
+      SmtStepProve.prove NONE
 
-  fun replay_trust_admitted general native_bag admit state prems args =
-    replay_trust_admitted_mode_using bounded_fp_word_circuit general native_bag
-      false admit true false state prems args
+  fun replay_trust_admitted general admit state prems args =
+    replay_trust_admitted_mode_using bounded_fp_word_circuit general
+      NONE false admit true false state prems args
 
   fun replay_ite_eq args =
     let
@@ -15495,7 +15489,7 @@ local
       ("unsupported CPC step: rule=" ^ #name rule ^ "; namespace=" ^
        namespace_name (#namespace rule) ^ "; step=" ^ id)
 
-  fun replay_step_admitted native_bag datatype_admit record_scope
+  fun replay_step_admitted datatype_admit record_scope
       strong_canon state (step : step) =
     SmtResource.replay_step (#name (#rule step)) (fn state =>
     (* Keep Seq admission failures opaque to every enclosing HOL_ERR rung.
@@ -16117,7 +16111,7 @@ local
                      raise ERR "trust" "specialized methods failed"
                    else SmtStepProve.prove premises target
                in opaque
-                 (replay_trust_admitted general native_bag datatype_admit
+                 (replay_trust_admitted general datatype_admit
                    state prems args)
                end
            | HIteEq => opaque ( replay_ite_eq args)
@@ -16386,7 +16380,7 @@ local
 
   (* All legacy/default entries retain the original opaque scope result. *)
   fun replay_step_with_scope_boundary record_scope strong_canon state step =
-    replay_step_admitted true (SmtDatatypeProve.default_admission ())
+    replay_step_admitted (SmtDatatypeProve.default_admission ())
       record_scope strong_canon state step
 
   fun replay_step strong_canon state step =
@@ -16875,12 +16869,40 @@ local
         end
     end
 
+  (* An array bag echo has the same pointwise count meaning as a
+     source hypothesis. Share the checked lookups across both
+     closure passes. *)
+  fun array_bag_echoes reuse context =
+    let
+      val conv = SmtBagProve.count_echo_conv
+      val lookup = index_hypotheses reuse context
+        (Conv.CONV_RULE conv o Thm.ASSUME)
+      val cache = SmtReplayCanon.new_pointer_table ()
+      fun prove hyp =
+        let val equation = conv hyp in
+          Drule.EQT_ELIM equation handle Feedback.HOL_ERR _ => lookup equation
+        end
+      fun checked hyp = Exn.Res
+        (profile "CPC(closure:array_bag_echo)"
+          (SmtResource.step_clock Timeout.apply
+            (SmtResource.scaled_time
+              SmtResource.max_hypothesis_entailment_time)
+            (fn _ => SmtResource.raise_limit "array_bag_echoes"
+              "bag echo timeout") prove) hyp)
+        handle failure as Feedback.HOL_ERR detail =>
+          if SmtResource.is_limit detail then raise failure
+          else Exn.Exn failure
+    in
+      fn hyp => Exn.release
+        (SmtPointerTable.memo cache hyp (fn () => checked hyp))
+    end
+
   (* cvc5's preprocessing can expose canonical arithmetic spellings, record
      and datatype eliminators, and FP bit representations in a proof
      assumption while the HOL goal retains its surface form.  Discharge only
      hypotheses that follow from the original replay context; this is a
      checked normalization bridge, never an assumption drop. *)
-  fun remove_extra_hyps bag_arrays retry (asl, g, thm) =
+  fun remove_extra_hyps bag_echo retry (asl, g, thm) =
     let
       val context = boolSyntax.mk_neg g :: asl
       val expected = HOLset.addList (Term.empty_tmset, context)
@@ -16970,27 +16992,15 @@ local
           identity () handle Feedback.HOL_ERR _ =>
             array_set_context hyp_eq
         end
-      val array_bag_context = index_context (fn assumption =>
-        Thm.EQ_MP (SmtBagProve.count_echo_conv assumption) (Thm.ASSUME assumption))
-      fun prove_array_bag_hyp hyp =
-        let val equation = SmtBagProve.count_echo_conv hyp in
-          Drule.EQT_ELIM equation handle Feedback.HOL_ERR _ =>
-            array_bag_context equation
-        end
       fun prove_array_hyp hyp =
         let
           fun prove_set () =
             profile "CPC(remove_extra_hyps:array_set)" prove_array_set_hyp hyp
-          fun prove_bag () =
-            profile "CPC(remove_extra_hyps:array_bag)"
-              (SmtResource.step_clock Timeout.apply
-                (SmtResource.scaled_time
-                  SmtResource.max_hypothesis_entailment_time)
-                (fn _ => SmtResource.raise_limit "prove_array_bag_hyp"
-                  "bag echo timeout") prove_array_bag_hyp) hyp
         in
-          if bag_arrays then SmtResource.or_else prove_bag prove_set
-          else prove_set ()
+          case bag_echo of
+            NONE => prove_set ()
+          | SOME prove_bag =>
+              SmtResource.or_else (fn () => prove_bag hyp) prove_set
         end
       fun prove_from_context hyp =
         Tactical.TAC_PROOF ((context, hyp),
@@ -17952,7 +17962,7 @@ in
           (boolSyntax.rhs (Thm.concl normalize)))
     end
 
-  fun discharge_later_checked_steps state allowed theorem =
+  fun discharge_later_checked_steps state allowed bag_echo theorem =
     let
       val extra = HOLset.difference (Thm.hypset theorem, allowed)
       val trace = cpc_trace_on ()
@@ -17998,7 +18008,21 @@ in
         index_hypotheses (HOLset.numItems extra > 1)
           (List.filter is_sequence_equation (HOLset.listItems allowed))
           (Conv.CONV_RULE sequence_hyp_canon o Thm.ASSUME))
+      fun opaque_function_echo hypothesis =
+        let
+          val atom = if boolSyntax.is_neg hypothesis
+            then boolSyntax.dest_neg hypothesis else hypothesis
+        in
+          SmtStepProve.is_opaque_application atom andalso
+          List.exists (Lib.can Type.dom_rng o Term.type_of)
+            (#2 (boolSyntax.strip_comb atom))
+        end
       val limited = ref Term.empty_tmset
+      val contextual = ref (Redblackmap.mkDict Term.compare)
+      fun defer_combination hypothesis combine =
+        (contextual := Redblackmap.insert (!contextual, hypothesis, combine);
+         raise ERR "discharge_later_checked_steps"
+           "contextual arithmetic can follow source hypothesis matching")
       fun prove_exact_hyp proof result =
         let
           val conclusion = Thm.concl proof
@@ -18027,7 +18051,8 @@ in
           val proof = SmtResource.scoped_rung (fn error => raise error)
             (fn () =>
               replay_trust_admitted_mode_using word_circuit
-                SmtStepProve.prove false false
+                SmtStepProve.prove
+                  (SOME (allowed, defer_combination hypothesis)) false
                 (SmtDatatypeProve.default_admission ())
                 false false state [] [hypothesis])
             SmtResource.Budgeted
@@ -18055,12 +18080,24 @@ in
           fun replay () =
             replay_checked (record_import_limit hypothesis) hypothesis
           fun from_context_or_replay () =
-            if is_sequence_equation hypothesis then
-              SmtResource.or_else
-                (fn () => Susp.force sequence_context
-                            (sequence_hyp_canon hypothesis))
-                replay
-            else replay ()
+            let
+              fun remaining () =
+                if is_sequence_equation hypothesis then
+                  SmtResource.or_else
+                    (fn () => Susp.force sequence_context
+                                (sequence_hyp_canon hypothesis))
+                    replay
+                else replay ()
+            in
+              (* Match count echoes before searching contextual consequences
+                 of opaque higher-order applications. *)
+              case bag_echo of
+                SOME prove =>
+                  if opaque_function_echo hypothesis then
+                    SmtResource.or_else (fn () => prove hypothesis) remaining
+                  else remaining ()
+              | NONE => remaining ()
+            end
           fun checked_proof () =
             let
               val large =
@@ -18106,7 +18143,7 @@ in
                   result)
       (* Give the ordinary context bridges their original chance to prove
          this obligation before enlarging the retained word import. *)
-      fun retry hypothesis result =
+      fun retry_word hypothesis result =
         if HOLset.member (!limited,hypothesis) then
           (SmtResource.try_within_cpu_time
             SmtResource.max_hypothesis_entailment_time (fn () =>
@@ -18119,10 +18156,22 @@ in
               in prove_exact_hyp proof result end) ()
            handle Feedback.HOL_ERR _ => NONE)
         else NONE
+      fun retry hypothesis result =
+        case Redblackmap.peek (!contextual, hypothesis) of
+          NONE => retry_word hypothesis result
+        | SOME combine =>
+            (case SmtResource.try_within_cpu_time
+                    SmtResource.max_hypothesis_entailment_time
+                    (fn () => prove_exact_hyp (combine ()) result) () of
+               SOME proof => SOME proof
+             | NONE => retry_word hypothesis result)
+            handle Feedback.HOL_ERR _ => retry_word hypothesis result
       val discharged = HOLset.foldl discharge theorem extra
     in
       (discharged,
-       if HOLset.isEmpty (!limited) then no_fp_word_import_retry else retry)
+       if HOLset.isEmpty (!limited) andalso
+          Redblackmap.numItems (!contextual) = 0 then no_fp_word_import_retry
+       else retry)
     end
 
   (* The legacy receiver needs the same dynamic isolation as graph workers.
@@ -18209,12 +18258,19 @@ in
         in List.foldl discharge thm extra end
       fun discharge thm =
         let
+          val bag_echo =
+            if bag_arrays then
+              let val extra = HOLset.difference (Thm.hypset thm, allowed) in
+                SOME (array_bag_echoes (HOLset.numItems extra > 1)
+                  (boolSyntax.mk_neg g :: asl))
+              end
+            else NONE
           val (thm, retry) = profile "CPC(check:discharge_later_checked_steps)"
-            (discharge_later_checked_steps state allowed) thm
+            (discharge_later_checked_steps state allowed bag_echo) thm
           val _ = trace_check "checked hypotheses discharged"
         in
           profile "CPC(check:remove_extra_hyps)"
-            (remove_extra_hyps bag_arrays retry) (asl, g, thm)
+            (remove_extra_hyps bag_echo retry) (asl, g, thm)
         end
       val thm = SmtResource.replay_step "CPC remove_extra_hyps" discharge thm
       val _ = trace_check "extra hypotheses removed"
