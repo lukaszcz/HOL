@@ -12135,7 +12135,8 @@ local
           | NONE => false
       in
         case provenance of
-          ApplicationProvenance (_, [_, AtomicProvenance]) => true
+          ApplicationProvenance (_, [_, ParameterProvenance "numeral"]) => true
+        | ApplicationProvenance (_, [_, AtomicProvenance]) => stated_literal ()
         | ApplicationProvenance (_, [_, UnavailableProvenance _]) =>
             stated_literal ()
         | ApplicationProvenance (_, [_, AmbiguousProvenance _]) =>

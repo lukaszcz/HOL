@@ -4592,6 +4592,65 @@ local
       else locate_normalized_term dicts_ref normal
     end
 
+  (* Arithmetic reduction distinguishes a source numeral from an
+     application whose normalized image is a numeral. Observe just the
+     needed source operands in their definition and let scopes. *)
+  datatype arithmetic_source = SourceAtom of string
+    | SourceCall of string * (unit -> arithmetic_source) list
+    | OtherSource
+
+  fun arithmetic_source context raw =
+    let
+      val empty = Redblackmap.mkDict String.compare
+      fun inspect context locals raw =
+        case raw of
+          RawAtom token =>
+            (case Redblackmap.peek (locals, provenance_key token) of
+               SOME binding => binding ()
+             | NONE =>
+                 (case lookup_raw_definition Lib.I context token of
+                    SOME (rhs, origin) => inspect origin empty rhs
+                  | NONE => SourceAtom token))
+        | RawList (RawAtom "!" :: body :: _) => inspect context locals body
+        | RawList [RawAtom "let", RawList declarations, body] =>
+            let
+              fun bind (RawList [RawAtom name, rhs], environment) =
+                    Redblackmap.insert (environment, provenance_key name,
+                      fn () => inspect context locals rhs)
+                | bind (_, environment) = environment
+            in inspect context (List.foldr bind locals declarations) body end
+        | RawList (RawAtom operator :: operands) => SourceCall (operator,
+            List.map (fn operand => fn () => inspect context locals operand)
+              operands)
+        | _ => OtherSource
+    in inspect context empty raw end
+
+  fun parse_reduction_argument dicts_ref get_token =
+    let
+      val raw = read_raw_term get_token
+      val {term, provenance} = elaborate_located_term dicts_ref raw
+      fun is_numeral token =
+        let val digits = if String.isPrefix "-" token then
+                String.extract (token, 1, NONE) else token
+        in digits <> "" andalso CharVector.all Char.isDigit digits end
+      fun observe (SourceCall (head, [_, divisor])) =
+            if head = "div_total" orelse head = "mod_total" then
+              let
+                val form = case divisor () of
+                    SourceAtom token =>
+                      if is_numeral token then "numeral" else "expression"
+                  | _ => "expression"
+              in ApplicationProvenance
+                (head, [AtomicProvenance, ParameterProvenance form]) end
+            else provenance
+        | observe (SourceCall (head, [operand])) =
+            if head = "@purify" orelse is_nary head then observe (operand ())
+            else provenance
+        | observe _ = provenance
+    in {term = term,
+        provenance = observe (arithmetic_source (term_context dicts_ref) raw)}
+    end
+
   fun parse_list_element dicts_ref get_token =
     let
       val (raw, operands) = read_normal_term dicts_ref get_token
@@ -5748,7 +5807,8 @@ local
                  " (rule " ^ rule_name ^ "): " ^
                  Feedback.message_of holerr)
           fun term_argument tokens =
-            parse_argument dicts_ref
+            (if #replay_handler rule = HArithReduction then
+               parse_reduction_argument else parse_argument) dicts_ref
               (Library.undo_look_ahead tokens get_token)
             handle Feedback.HOL_ERR holerr =>
               raise ERR "parse_step"
