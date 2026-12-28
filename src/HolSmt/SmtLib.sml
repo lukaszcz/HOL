@@ -6274,7 +6274,8 @@ local
       (* The count already has the Int representation used by the cast. *)
       fun use_bag_count_cast () =
         !(current_bag_backend ()) <> Z3ArrayBag orelse
-        (z3_numbers andalso not (Redblackset.isEmpty (!(current_bag_terms ()))))
+        (z3_numbers andalso
+         not (Redblackset.isEmpty (!(current_bag_terms ()))))
       fun cast_bag_count () =
         case rands of
           [count] =>
@@ -9512,12 +9513,13 @@ in
     (let val (args, result) = boolSyntax.strip_fun (Term.type_of variable)
      in result = numSyntax.num andalso List.length args >= min_arity end)
 
-  fun needs_bag_count_range variable =
+  fun needs_bag_count_range entangled variable =
     Term.is_var variable andalso
     (case boolSyntax.strip_fun (Term.type_of variable) of
        (_ :: _ :: _, result) => result = numSyntax.num
      | ([index], result) =>
-         result = numSyntax.num andalso Library.type_contains_word index
+         result = numSyntax.num andalso
+         (Library.type_contains_word index orelse Susp.force entangled)
      | _ => false)
 
   fun has_bag_operator roots =
@@ -9530,10 +9532,10 @@ in
         candidate) roots
     end
 
-  fun has_curried_bag_results (asms, concl) =
+  fun has_bag_count_ranges needs_range (asms, concl) =
     let val roots = concl :: asms
     in List.exists (Library.exists_shared_atom intSyntax.is_int_literal
-         needs_bag_count_range) roots andalso has_bag_operator roots end
+         needs_range) roots andalso has_bag_operator roots end
 
   (* Share lifted equations by operator and argument spine after scoping. *)
   fun curried_bag_applications relevant =
@@ -9603,7 +9605,7 @@ in
         else NONE
     in new_shared_preprocessor node end
 
-  fun curried_bag_result_heads goal =
+  fun curried_bag_result_heads needs_range goal =
     let
       val inventory = ref []
       fun note term = inventory := term :: !inventory
@@ -9652,7 +9654,7 @@ in
       val heads = List.foldl (fn (bag, heads) =>
         HOLset.union (supplying bag,heads)) Term.empty_tmset bags
       (* Word contexts can leave a marked num-valued bag untransferred. *)
-      val selected = case HOLset.find needs_bag_count_range heads of
+      val selected = case HOLset.find needs_range heads of
           SOME _ => heads
         | NONE => Term.empty_tmset
       fun carries_counts source =
@@ -9701,6 +9703,9 @@ in
     let
       open Tactic Tactical
 
+      val entangled = Susp.delay (fn () => goal_entangles_num_and_word input)
+      val needs_range = needs_bag_count_range entangled
+
       fun transport (selected,carries_counts) (held, current) context =
         let
           (* Kernel binding and substitution visit the term as a tree.
@@ -9740,7 +9745,7 @@ in
       fun prepare (goal as (_, current)) =
         let
           val ((_, named), _) = scope_bag_variables Z3LambdaArray ([],current)
-          val plan as (selected,_) = curried_bag_result_heads named
+          val plan as (selected,_) = curried_bag_result_heads needs_range named
         in
           if HOLset.isEmpty selected then raise Conv.UNCHANGED
           else
@@ -9757,20 +9762,21 @@ in
            EVERY (List.map (Lib.K DISCH_TAC) numeric)) input context
         end
     in
-      if has_curried_bag_results input then
+      if has_bag_count_ranges needs_range input then
         SmtResource.replay_step "curried bag preparation" work context
         handle Conv.UNCHANGED => Tactical.ALL_TAC input context
       else Tactical.ALL_TAC input context
     end
 
-  (* Promote comparisons before theorem discovery can add the opaque
-     natural arithmetic bridge. Only reads of marked bags participate. *)
+  (* Lower comparisons and casts of marked bag reads before theorem
+     discovery adds the opaque natural arithmetic bridge. *)
   fun Z3_WORD_BAG_COMPARE_TAC (goal as (asms,concl)) =
     let
       open Tactic Tactical
 
       val bags = Susp.delay (fn () => query_bag_terms Z3LambdaArray false goal)
       val lower = simpLib.SIMP_CONV pureSimps.pure_ss num_transfer_rewrites
+      val lower_cast = Conv.REWR_CONV integerTheory.Num_EQ_ABS
       fun marked bag = HOLset.member (Susp.force bags,bag)
       fun observed_read term =
         Term.is_comb term andalso Term.type_of term = numSyntax.num andalso
@@ -9786,16 +9792,21 @@ in
            else marked bag
          end)
       fun promote _ term =
-        if Term.is_comb term andalso Term.is_comb (Term.rator term) then
-          let
-            val ((head,left),right) = (Term.dest_comb (Term.rator term),
-              Term.rand term)
-          in
-            if List.exists (same_const head)
-                 [numSyntax.less_tm, numSyntax.leq_tm, numSyntax.greater_tm,
-                  numSyntax.geq_tm, boolSyntax.equality] andalso
-               (observed_read left orelse observed_read right)
-            then SOME (lower term)
+        if Term.is_comb term then
+          let val (operator, right) = Term.dest_comb term in
+            if same_const intSyntax.int_injection operator andalso
+               intSyntax.is_Num right andalso observed_read right then
+              SOME (lower_cast term)
+            else if Term.is_comb operator then
+              let val (head, left) = Term.dest_comb operator in
+                if List.exists (same_const head)
+                     [numSyntax.less_tm, numSyntax.leq_tm,
+                      numSyntax.greater_tm, numSyntax.geq_tm,
+                      boolSyntax.equality] andalso
+                   (observed_read left orelse observed_read right)
+                then SOME (lower term)
+                else NONE
+              end
             else NONE
           end
         else NONE
