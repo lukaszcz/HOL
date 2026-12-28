@@ -10420,8 +10420,6 @@ local
                       val width = Arbnum.toInt
                         (fcpLib.index_to_num
                           (wordsSyntax.dest_word_type ty))
-                      val _ = width <= 256 orelse raise ERR "trust"
-                        "word equality exceeds decomposition width"
                       val (left_var, right_var, law) =
                         case List.find (fn (saved_type, _, _, _) =>
                             Type.compare (saved_type, ty) = EQUAL)
