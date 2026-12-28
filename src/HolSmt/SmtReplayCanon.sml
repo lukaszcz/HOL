@@ -65,6 +65,8 @@ struct
     (* The SMT-LIB encoding spells to_int ceiling through negated to_int
        floor.  Canonicalize HOL's surface ceiling to that emitted form. *)
     HolSmtTheory.int_ceiling_floor,
+    integerTheory.INT_NEGNEG,
+    realTheory.REAL_NEGNEG,
     HolSmtTheory.smt_rdiv_lneg,
     HolSmtTheory.smt_rdiv_rneg
   ]

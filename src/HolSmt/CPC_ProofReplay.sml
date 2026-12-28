@@ -17064,22 +17064,9 @@ local
                 smtfloatTheory.smtfp_bits_ninf,
                 smtfloatTheory.smtfp_is_finite_expansion]))
           (fn () =>
-        SmtResource.or_else
-          (fn () =>
-            profile "CPC(remove_extra_hyps:floor_ceiling_neg)"
-            Tactical.TAC_PROOF
-            ((boolSyntax.mk_neg g :: asl, hyp),
-             bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-               [(* cvc5 pushes real negation through to_int floor and
-                   exposes the equivalent negated ceiling. *)
-                intrealTheory.INT_FLOOR_NEG,
-                (* cvc5 pushes real negation through encoded ceiling and
-                   exposes the equivalent negated floor. *)
-                intrealTheory.INT_CEILING_NEG]))
-          (fn () =>
             profile "CPC(remove_extra_hyps:datatype)"
               (SmtDatatypeProve.datatype_consequence_with_retry remember)
-              (context, hyp)))))
+              (context, hyp))))
       val premises = Susp.delay (fn () => List.map Thm.ASSUME context)
       fun remove_hyp (hyp, result) =
         let
