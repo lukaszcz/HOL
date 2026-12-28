@@ -7554,10 +7554,25 @@ local
         SOME theorem => theorem | NONE => Thm.REFL target
     end
 
+  fun prove_assertion_residual same premises prove equality =
+    let
+      val (original, residual) = boolSyntax.dest_eq (Thm.concl equality)
+      val _ = same original residual andalso
+        raise ERR "prove_assertion_residual" "substitution is unchanged"
+    in Drule.LIST_MP premises
+      (Thm.EQ_MP (Thm.SYM equality) (prove residual))
+    end
+
+  fun first_assertion_plan [] =
+        raise ERR "asserted_equality_substitution_prove" "no substitution"
+    | first_assertion_plan [last] = last ()
+    | first_assertion_plan (next :: rest) =
+        SmtResource.or_else next (fn () => first_assertion_plan rest)
+
   (* Substitution retains the hypotheses used by the conversion. The
      residual equality is decided by its owning theory. *)
-  fun asserted_equality_substitution_prove admit indices assertions
-      target =
+  fun asserted_equality_substitution_prove prove_residue admit indices
+      assertions target =
     let
       val order = SmtSkeletonProve.new_semantic_order ()
       fun same a b = order (a, b) = EQUAL
@@ -7589,10 +7604,6 @@ local
             not (same (boolSyntax.lhs (Thm.concl macro_step))
               (boolSyntax.rhs (Thm.concl macro_step)))
           val substitution = Thm.TRANS equality_step macro_step
-          val substituted = boolSyntax.rhs (Thm.concl substitution)
-          val _ = not (same target substituted) orelse
-            raise ERR "asserted_equality_substitution_prove"
-              "explicit equalities do not occur in target"
           fun reflexive residue =
             let val (left, right) = boolSyntax.dest_eq residue
             in
@@ -7677,13 +7688,14 @@ local
                 end
               else congruence ()
             end
-          val decision =
-            if connectives substituted then
-              split substituted
-              handle Feedback.HOL_ERR _ => decide substituted
-            else decide substituted
+          fun owner residual =
+            if connectives residual then
+              split residual
+              handle Feedback.HOL_ERR _ => decide residual
+            else decide residual
         in
-          Thm.EQ_MP (Thm.SYM substitution) decision
+          prove_assertion_residual same [] (prove_residue macro_fired owner)
+            substitution
         end
       fun conversion direction = Susp.delay (fn () =>
         indexed_assertion_conv direction indices target)
@@ -7692,18 +7704,13 @@ local
       val either = conversion Either
       fun attempt expand = map (fn plan => fn () =>
         prove_with expand (Susp.force plan)) [forward, backward, either]
-      fun first [] =
-            raise ERR "asserted_equality_substitution_prove" "no substitution"
-        | first [last] = last ()
-        | first (next :: rest) =
-            SmtResource.or_else next (fn () => first rest)
     in
-      SmtResource.or_else (fn () => first (attempt false))
+      SmtResource.or_else (fn () => first_assertion_plan (attempt false))
         (fn () =>
           if List.null (Susp.force macros) then
             raise ERR "asserted_equality_substitution_prove"
               "no asserted macro expansion"
-          else first (attempt true @
+          else first_assertion_plan (attempt true @
             [fn () => prove_with true (Thm.REFL target)]))
     end
 
@@ -7794,6 +7801,80 @@ local
           | NONE => prove_closed_step name target
         end
     in prove end
+
+  fun assertion_terms (state : state) =
+    HOLset.union (#asserted_hyps state, #allowed_asserted_hyps state)
+
+  fun assertion_facts assertions = List.concat (List.map
+    (SmtSeqEquations.conjunctive_facts o Thm.ASSUME)
+    (HOLset.listItems assertions))
+
+  fun checked_assertion_substitution select_definitions
+      (state : state) direction indices target =
+    let
+      val (definitions, normalized) =
+        checked_definition_normalization (#var_set state)
+          (select_definitions state target) target
+        handle Feedback.HOL_ERR _ => (Thm.REFL target, target)
+    in Thm.TRANS definitions
+      (indexed_assertion_conv direction (indices ()) normalized)
+    end
+
+  fun recover_with_assertions
+      {select_definitions, prove_closed, substitution_profile,
+       residual_profile, context_profile, combine_residual}
+      state {facts, direction, indices} premises target =
+    let
+      fun contextual name prems goal =
+        case Susp.force facts of
+          [] => raise ERR "prove_from_assertions" "no admissible assertions"
+        | context => profile name (SmtStepProve.prove (context @ prems)) goal
+      fun original () = contextual context_profile premises target
+      val implication = boolSyntax.list_mk_imp (List.map Thm.concl premises,
+                                               target)
+      fun substituted () =
+        let
+          val equality = checked_assertion_substitution
+            select_definitions state direction indices implication
+          fun prove residual =
+            let fun lean () = prove_closed substitution_profile residual in
+              if combine_residual then SmtResource.or_else lean
+                (fn () => contextual residual_profile [] residual)
+              else lean ()
+            end
+          fun same left right =
+            SmtReplayCanon.new_term_order () (left, right) = EQUAL
+        in prove_assertion_residual same premises prove equality end
+    in SmtResource.or_else substituted original end
+
+  fun both_assertion_sources (state : state) =
+    {facts = Susp.delay (fn () => assertion_facts (assertion_terms state)),
+     direction = Forward,
+     indices = fn () => [Susp.force (#asserted_equations state),
+                         Susp.force (#allowed_equations state)]}
+
+  fun relevant_definitions select state target =
+    select state (replay_free_variables target)
+
+  fun prove_from_assertions prove_closed state target =
+    recover_with_assertions
+      {select_definitions = relevant_definitions definitions_of,
+       prove_closed = prove_closed,
+       substitution_profile = "step(assertion-substitution)",
+       residual_profile = "step(assertions)",
+       context_profile = "step(assertions)",
+       combine_residual = false}
+      state (both_assertion_sources state) [] target
+
+  fun recover_rewrite_assertions prove_closed state target =
+    recover_with_assertions
+      {select_definitions = relevant_definitions definition_closure,
+       prove_closed = prove_closed,
+       substitution_profile = "step(assertion-substitution)",
+       residual_profile = "rewrite(step:substituted-assertions)",
+       context_profile = "step(assertions)",
+       combine_residual = true}
+      state (both_assertion_sources state) [] target
 
     fun z3_rewrite_in_step prove_closed defer_recovery under_binder
         source_match (refuted, remember_refutation) (state, t) =
@@ -8896,9 +8977,18 @@ local
        ever asserting it in the proof; the final hypothesis check still
        confines every source to the goal. *)
     let
+      fun prove_residue macro_fired owner residual =
+        let
+          fun shared () =
+            prove_closed "rewrite(step:assertion-substitution)" residual
+        in
+          if macro_fired then SmtResource.or_else shared (fn () =>
+            profile "rewrite(asserted-macro:owner)" owner residual)
+          else shared ()
+        end
       fun substitute indices assertions =
-        asserted_equality_substitution_prove (datatype_admit state)
-          indices (HOLset.listItems assertions) t
+        asserted_equality_substitution_prove prove_residue
+          (datatype_admit state) indices (HOLset.listItems assertions) t
       val theorem = rewrite_profile "asserted-equality-substitution"
         "rewrite(25c)(asserted-equality-substitution)"
         (fn () => budgeted_rewrite asserted_retry (fn () =>
@@ -10311,25 +10401,8 @@ local
     end)
 
   val z3_th_lemma_array_generic =
-    th_lemma_wrapper D1PerformanceCache "array" (fn (state, t) =>
-    (SmtResource.or_else
-       (fn () =>
-         let
-           (* E1(b): the budgeted array procedure covers selected beta, update,
-              symbolic-index and extensional shapes and fails loudly outside
-              them or at its D4 boundary. *)
-           val thm = profile "th_lemma[array](3)(array_prove)"
-             SmtArrayProve.array_steered t
-         in
-           (* cache 'thm' *)
-           (state_cache_thm state thm, thm)
-         end)
-       (fn () =>
-         raise ERR "z3_th_lemma_array"
-           ("unsupported th-lemma shape: theory=array; checked replay is " ^
-            "only implemented for function-update " ^
-            "select/store/extensionality " ^
-            "lemmas; conclusion=" ^ Library.term_to_string t))))
+    th_lemma_wrapper D1PerformanceCache "array" (fn _ =>
+      raise ERR "z3_th_lemma_array" "unsupported th-lemma shape: theory=array")
 
   fun th_lemma_target (_, thms, t) =
     boolSyntax.list_mk_imp (List.map Thm.concl thms, t)
@@ -10367,56 +10440,11 @@ local
 
   val z3_th_lemma_basic =
     th_lemma_wrapper D1PerformanceCache "basic" (fn (state, t) =>
-    let
-      fun unsupported attempts =
-        raise ERR "z3_th_lemma_basic"
-          ("unsupported th-lemma shape: theory=basic; " ^
-           "attempted fragment classes=[" ^
-           String.concatWith ", " (List.rev attempts) ^
-           "]; checked replay is implemented for Boolean, arithmetic, " ^
-           "bit-vector and array equality simplification lemmas; " ^
-           "conclusion=" ^ Library.term_to_string t)
-
-      fun metis attempts =
-        (* E1(b): METIS is general proof search with a loud boundary. *)
-        profile "th_lemma[basic](6)(METIS)" metis_prove ([], t)
-        handle Feedback.HOL_ERR _ => unsupported
-          ("first-order-proof-search" :: attempts)
-
-      fun array attempts =
-        if has_array_atom t then
-          ((* E1(b): the budgeted selected array/set procedure has a loud
-               unsupported boundary. *)
-           SmtResource.or_else
-             (fn () =>
-               profile "th_lemma[basic](5)(array)" SmtArrayProve.array_prove t)
-             (fn () => metis ("array" :: attempts)))
-        else metis attempts
-
-      fun bv attempts =
-        bv_th_lemma_basic_branch
-          (* E1(a): the terminal BBLAST route decides bit-vectors. *)
-          (profile "th_lemma[basic](4)(bv)" SmtWordProve.prove)
-          (fn _ => array attempts)
-          (fn _ => array ("bv" :: attempts)) t
-
-      fun arith attempts =
-        if has_arith_atom t then
-          ((* E1(b): arithmetic has complete linear and loud NLA routes. *)
-           profile "th_lemma[basic](3)(arith)" SmtArithProve.prove t
-           handle Feedback.HOL_ERR _ => bv ("arith" :: attempts))
-        else bv attempts
-
-      (* E1(a): TAUT_PROVE decides the propositional fragment. *)
-      val thm = SmtResource.or_else
-        (fn () =>
-          profile "th_lemma[basic](2)(TAUT_PROVE)"
-            (bounded_taut_prove "z3-basic-taut") t)
-        (fn () => arith ["boolean"])
-    in
-      (* cache 'thm' *)
-      (state_cache_thm state thm, thm)
-    end)
+      let val theorem = profile "th_lemma[basic](2)(TAUT_PROVE)"
+            (bounded_taut_prove "z3-basic-taut") t
+      in (state_cache_thm state theorem, theorem) end
+      handle Feedback.HOL_ERR _ => raise ERR "z3_th_lemma_basic"
+        "unsupported th-lemma shape: theory=basic")
 
   val z3_th_lemma_bv =
     th_lemma_wrapper D1PerformanceCache "bv" (fn (state, t) =>
@@ -11275,32 +11303,6 @@ local
 
   (* Some certificates use a goal fact without printing a proof premise
      for it. Substitution and the context proof retain their hypotheses. *)
-  fun prove_from_assertions prove_closed (state : state) target =
-    let
-      val assertions = HOLset.union (#asserted_hyps state,
-                                    #allowed_asserted_hyps state)
-      val premises = Susp.delay (fn () => List.concat (List.map
-        (SmtSeqEquations.conjunctive_facts o Thm.ASSUME)
-        (HOLset.listItems assertions)))
-      fun contextual () = profile "step(assertions)"
-        (SmtStepProve.prove (Susp.force premises)) target
-      val (definitions, normalized) =
-        checked_definition_normalization (#var_set state)
-          (definitions_of state (replay_free_variables target)) target
-        handle Feedback.HOL_ERR _ => (Thm.REFL target, target)
-      val indices = [Susp.force (#asserted_equations state),
-                     Susp.force (#allowed_equations state)]
-      val substitution = Thm.TRANS definitions
-        (indexed_assertion_conv Forward indices normalized)
-      val residue = boolSyntax.rhs (Thm.concl substitution)
-      fun substituted () = Thm.EQ_MP (Thm.SYM substitution)
-        (prove_closed "step(assertion-substitution)" residue)
-    in
-      if SmtReplayCanon.equality_operands_alpha_equal
-           (Thm.concl substitution) then contextual ()
-      else SmtResource.or_else substituted contextual
-    end
-
   fun finish_with_assertions prove_closed name state target =
     SmtResource.or_else
       (fn () => prove_closed name target)
@@ -11331,35 +11333,61 @@ local
         (state, target)
       handle failure as Feedback.HOL_ERR _ =>
         ((state,
-          if refuted () then prove_from_assertions prove_closed state target
-          else finish_with_assertions prove_closed "rewrite(step)"
-                 state target)
+          let fun contextual () = recover_rewrite_assertions
+                prove_closed state target
+          in
+            if refuted () then contextual ()
+            else SmtResource.or_else
+              (fn () => prove_closed "rewrite(step)" target) contextual
+          end)
          handle Feedback.HOL_ERR _ => raise failure)
     end
 
+  (* Cache the same closed implication that the native wrapper would
+     cache. The caller supplies the real premise theorems afterwards. *)
+  fun shared_th_lemma_cache (state : state, premises, target) =
+    let
+      val conclusions = List.map Thm.concl premises
+      val theorem = SmtStepProve.prove (List.map Thm.ASSUME conclusions) target
+      val schema = List.foldr (fn (t, proof) => Thm.DISCH t proof)
+        theorem conclusions
+      val state = if null (Thm.hyp schema) then state_cache_thm state schema
+                  else state
+    in (state, Drule.LIST_MP premises schema) end
+
+  fun shared_th_lemma_direct (state, premises, target) =
+    (state, SmtStepProve.prove premises target)
+
+  fun shared_th_lemma lean (args as (state : state, premises, target)) =
+    profile "th_lemma(step)" lean args
+    handle failure as Feedback.HOL_ERR _ =>
+      if HOLset.isEmpty (assertion_terms state) andalso
+         HOLset.isEmpty (#definition_hyps state) then raise failure
+      else (state, recover_with_assertions
+        {select_definitions = relevant_definitions definition_closure,
+         prove_closed = prove_closed_step,
+         substitution_profile = "th_lemma(step:assertion-substitution)",
+         residual_profile = "th_lemma(step:substituted-assertions)",
+         context_profile = "th_lemma(step:assertions)", combine_residual = true}
+        state (both_assertion_sources state) premises target)
+
   (* Keep the rule's diagnostic if the shared step prover also declines. *)
-  fun z3_th_lemma_step handler (args as (state, premises, target)) =
+  fun z3_th_lemma_with_ending lean handler args =
     handler args
     handle failure as Feedback.HOL_ERR _ =>
-      ((state, profile "th_lemma(step)" (SmtStepProve.prove premises) target)
-       handle Feedback.HOL_ERR _ => raise failure)
+      (shared_th_lemma lean args handle Feedback.HOL_ERR _ => raise failure)
 
-  fun z3_array_th_lemma_step (args as (state, premises, _)) =
-    z3_th_lemma_array args
-    handle failure as Feedback.HOL_ERR _ =>
-      (let
-         val target = th_lemma_target args
-         val theorem =
-           finish_with_assertions prove_closed_step "th_lemma(step)"
-             state target
-       in (state, Drule.LIST_MP premises theorem) end
-       handle Feedback.HOL_ERR _ => raise failure)
+  val z3_th_lemma_step = z3_th_lemma_with_ending shared_th_lemma_direct
+  val z3_array_th_lemma_step =
+    z3_th_lemma_with_ending shared_th_lemma_cache z3_th_lemma_array
+  val z3_basic_th_lemma_step =
+    z3_th_lemma_with_ending shared_th_lemma_cache z3_th_lemma_basic
 
-  fun z3_datatype_th_lemma_step (args as (state, premises, target)) =
+  fun z3_datatype_th_lemma_step args =
     SmtDatatypeProve.with_metis_retry
       (fn remember => z3_th_lemma_datatype remember args)
       (SmtResource.budget_rung (fn () =>
-        (state, profile "th_lemma(step)" (SmtStepProve.prove premises) target)))
+        shared_th_lemma shared_th_lemma_direct args))
 
   fun zero_prems (state : state, proof : proof)
       (name : string)
@@ -11606,7 +11634,7 @@ local
     | thm_of_proofterm (state_proof, TH_LEMMA_BASIC (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
-          (z3_th_lemma_step z3_th_lemma_basic) (pts, concl) continuation []
+          z3_basic_th_lemma_step (pts, concl) continuation []
     | thm_of_proofterm (state_proof, TH_LEMMA_BV (metadata, pts, concl))
         continuation =
         list_prems state_proof (th_lemma_rule_name metadata)
