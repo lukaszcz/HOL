@@ -15,6 +15,12 @@ struct
     | PairwiseCong
     | DistinctTrue
     | DistinctCardConflict
+    | BvPolyNormEq
+    | BvRepeatElim
+    | BvUmuloElim
+    | BvSmuloElim
+    | UbvToIntElim
+    | IntToBvElim
 
   (* One constructor per registered replay handler, named H followed by the
      handler in CamelCase.  [handler_name] is the string view. *)
@@ -26,7 +32,7 @@ struct
       | HArithSumUb | HArithTrichotomy | HArray | HArraysExt
       | HArraysReadOverWrite | HArraysSelectConst | HBetaReduce | HBool
       | HBvAshrByConst0 | HBvBitwiseSlicing | HBvLshrByConst0 | HBvNotIdemp
-      | HBvPolyNorm | HBvPolyNormEq | HBvShlByConst0 | HBvShlByConst2
+      | HBvPolyNorm | HBvShlByConst0 | HBvShlByConst2
       | HBvWordRewrite | HBvXorDuplicate | HBvZeroExtendEliminate0 | HCnf
       | HCong | HContra | HCoreLaw of law | HDatatype | HDatatypeEq | HDtCycle
       | HDtSplit | HEqRefl
@@ -75,7 +81,6 @@ struct
     | HBvLshrByConst0 => "bv_lshr_by_const_0"
     | HBvNotIdemp => "bv_not_idemp"
     | HBvPolyNorm => "bv_poly_norm"
-    | HBvPolyNormEq => "bv_poly_norm_eq"
     | HBvShlByConst0 => "bv_shl_by_const_0"
     | HBvShlByConst2 => "bv_shl_by_const_2"
     | HBvWordRewrite => "bv_word_rewrite"
@@ -1759,8 +1764,13 @@ struct
     mk_rule ProofRule ("concat_unify", HString),
     mk_rule ProofRule ("re_unfold_pos", HString),
     mk_rule ProofRule ("aci_norm", HAciNorm),
+    mk_rule ProofRule ("bv-repeat-elim", HCoreLaw BvRepeatElim),
+    mk_rule ProofRule ("bv-umulo-elim", HCoreLaw BvUmuloElim),
+    mk_rule ProofRule ("bv-smulo-elim", HCoreLaw BvSmuloElim),
+    mk_rule ProofRule ("ubv-to-int-elim", HCoreLaw UbvToIntElim),
+    mk_rule ProofRule ("int-to-bv-elim", HCoreLaw IntToBvElim),
     mk_rule ProofRule ("bv_poly_norm", HBvPolyNorm),
-    mk_rule ProofRule ("bv_poly_norm_eq", HBvPolyNormEq),
+    mk_rule ProofRule ("bv_poly_norm_eq", HCoreLaw BvPolyNormEq),
     mk_rule ProofRule ("bv_bitblast_step", HBvPolyNorm),
     mk_rule RareRewrite ("bv-extract-whole", HBvWordRewrite),
     mk_rule RareRewrite ("bv-extract-not", HBvWordRewrite),
