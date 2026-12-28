@@ -489,7 +489,13 @@ struct
 
   (* Public applications only; abstractions remain opaque and unopened.
      Count exposed DAG misses before constructing any alpha bridges. *)
-  fun plan_imports g scope maximum originals =
+  exception ImportExhausted of int
+
+  fun import_limit maximum =
+    (SmtResource.growing_limit_reached maximum;
+     raise ERR "import" "application import DAG budget exhausted")
+
+  fun plan_bounded g scope maximum originals =
     let
       val _ = if maximum >= 1 then () else
         raise ERR "import" "nonpositive application import budget"
@@ -507,8 +513,7 @@ struct
           let
             val _ = observations := !observations+1
             val _ = if !observations <= maximum then () else
-              raise ERR "import"
-                "application import DAG budget exhausted"
+              raise ImportExhausted maximum
           in if Term.is_comb term then
                let val (f,x) = Term.dest_comb term in visit f;visit x end
              else if Term.is_var term orelse Term.is_const term orelse
@@ -522,6 +527,10 @@ struct
                        original = original} end
     in List.map plan originals end
 
+  fun plan_imports g scope maximum originals =
+    plan_bounded g scope maximum originals
+    handle ImportExhausted limit => import_limit limit
+
   fun plan_import g scope maximum original =
     List.hd (plan_imports g scope maximum [original])
   fun import_term g scope maximum original =
@@ -531,7 +540,7 @@ struct
           NONE => ()
         | SOME limit =>
             if !observations < limit then observations := !observations + 1
-            else raise ERR "import" "application import DAG budget exhausted"
+            else raise ImportExhausted limit
       fun visit term = case memo_peek g scope term of
           SOME source => source
         | NONE =>
@@ -568,8 +577,20 @@ struct
           in source end
     in visit original end
 
-  fun execute_import (ImportPlan {graph,scope,maximum,original}) =
+  fun execute_bounded (ImportPlan {graph,scope,maximum,original}) =
     import_term graph scope (SOME maximum) original
+
+  fun execute_import plan = execute_bounded plan
+    handle ImportExhausted limit => import_limit limit
+
+  fun import_fits graph scope maximum original =
+    (ignore (plan_bounded graph scope maximum [original]); true)
+    handle ImportExhausted _ => false
+
+  fun try_import graph scope maximum original =
+    SOME (execute_bounded
+      (List.hd (plan_bounded graph scope maximum [original])))
+    handle ImportExhausted _ => NONE
 
   fun import_uncapped g scope original = import_term g scope NONE original
 
@@ -611,12 +632,12 @@ struct
      size means an opaque descendant, which stays opaque in this node. *)
   fun unfolded_nodes g metric limit node =
     let
-      val _ = if limit >= 0 andalso limit < cap then () else
+      val _ = if limit >= 0 andalso limit <= cap then () else
         raise ERR "unfolded_nodes" "invalid size limit"
       val fields = entry g node
       val size = case metric of RawNodes => #raw fields
                               | BinderInclusiveNodes => #inclusive fields
-    in Option.map (fn n => Int.min (limit+1,n)) size end
+    in Option.map (fn n => Int.min (plus limit 1,n)) size end
   exception UnknownFreeVariables
 
   fun free_variable_nodes g root =
@@ -699,7 +720,8 @@ struct
       val inclusive = sum (#inclusive binder_fields) (#inclusive body_fields)
       val _ = case raw of SOME size =>
           if size <= maximum then () else
-            raise ERR "abstraction" "bounded binder budget exhausted"
+            (SmtResource.growing_limit_reached maximum;
+             raise ERR "abstraction" "bounded binder budget exhausted")
         | NONE => raise ERR "abstraction" "opaque binder body is unadmitted"
       val binder_name = #1 (Term.dest_var (#term binder_fields))
       val _ = case free_variable_nodes g body of NONE =>
@@ -818,7 +840,8 @@ struct
     if not (Term.is_abs original) then
       raise ERR "admit_binder" "not an abstraction"
     else case SmtReplayImport.bounded_raw_size maximum original of
-        NONE => raise ERR "admit_binder" "bounded binder budget exhausted"
+        NONE => (SmtResource.growing_limit_reached maximum;
+                 raise ERR "admit_binder" "bounded binder budget exhausted")
       | SOME _ => admit_binder_within g scope maximum original
 
   (* Cache the checked bridge from the original node to its opened view. *)
@@ -834,8 +857,9 @@ struct
          | NONE =>
            let
              val _ = if !remaining > 0 then remaining := !remaining-1
-               else raise ERR "record_opened_view"
-                 "opened recipe discovery budget exhausted"
+               else (SmtResource.growing_limit_reached maximum;
+                     raise ERR "record_opened_view"
+                       "opened recipe discovery budget exhausted")
              val term = representative g node
              val source = case view g node of
                  OpaqueRetained => admit_binder g scope maximum term

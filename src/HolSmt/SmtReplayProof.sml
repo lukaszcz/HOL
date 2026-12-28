@@ -59,7 +59,8 @@ struct
               case G.unfolded_nodes graph metric template_limit current of
                 SOME count => if count <= !remaining then
                     remaining := !remaining-count
-                  else raise ERR "record_conversion" "conversion exceeds cap"
+                  else (SmtResource.growing_limit_reached template_limit;
+                        raise ERR "record_conversion" "conversion exceeds cap")
               | NONE => raise ERR "record_conversion" "unknown syntax metric"
         in List.app node [#node source_view,#node target_view] end
       val _ = List.app bound [G.RawNodes,G.BinderInclusiveNodes]
@@ -72,7 +73,9 @@ struct
       val remaining = ref template_limit
       fun types [] = ()
         | types (ty::rest) =
-            if !remaining = 0 then raise ERR "record_conversion" "type cap"
+            if !remaining = 0 then
+              (SmtResource.growing_limit_reached template_limit;
+               raise ERR "record_conversion" "type cap")
             else (remaining := !remaining-1;
               if Type.is_vartype ty then types rest
               else types (#2 (Type.dest_type ty) @ rest))
@@ -163,10 +166,10 @@ struct
       val _ = List.app add entries
     in peek end
 
-  (* A refusal steers only an explicitly scoped legacy caller. The fixed
-     route retains its original admission. *)
-  fun template_refusal budget operation message =
-    (case budget of ScopedTemplate _ => SmtResource.budget_breached ()
+  (* Scoped callers can also retry within their local method ladder. *)
+  fun template_refusal budget maximum operation message =
+    (SmtResource.growing_limit_reached maximum;
+     case budget of ScopedTemplate _ => SmtResource.budget_breached ()
      | FixedTemplate => ();
      raise ERR operation message)
 
@@ -180,7 +183,7 @@ struct
         | _ => true
       val witness_count = List.length conversions
       val _ = if bounded andalso witness_count > template_limit then
-        template_refusal budget "freeze" "conversion incidence exceeds cap"
+        template_refusal budget template_limit "freeze" "conversion incidence exceeds cap"
         else ()
       val conversion_roots = List.concat (List.map (fn conversion =>
         [conversion_source conversion,conversion_target conversion])
@@ -211,7 +214,7 @@ struct
       val _ = if not bounded then () else
         case SmtReplayImport.bounded_raw_size template_limit context of
           SOME _ => ()
-        | NONE => template_refusal budget "freeze"
+        | NONE => template_refusal budget template_limit "freeze"
             "compact context exceeds template bound"
       val names = (Redblackmap.foldl
         (fn (_, (_, variable), set) => HOLset.add (set, variable))
@@ -330,7 +333,7 @@ struct
         else let
           val _ = case SmtReplayImport.bounded_raw_size template_limit term of
               SOME _ => ()
-            | NONE => template_refusal budget "guard"
+            | NONE => template_refusal budget template_limit "guard"
                 "expanded compact proof template"
           fun visit under_binder term =
             if Term.is_var term then

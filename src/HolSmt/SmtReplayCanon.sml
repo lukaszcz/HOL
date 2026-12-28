@@ -776,15 +776,32 @@ struct
      native island cannot be admitted, without opening an unadmitted body.
      Admitted small alpha-equivalent binders must still share an ID, so a
      reflexive schema sees a single hole for their two occurrences. *)
-  fun import_binder_island graph scope maximum operation term =
-    (admit_native operation term;
-     G.admit_binder graph scope maximum term)
-    handle Feedback.HOL_ERR detail =>
-      if SmtResource.is_limit detail andalso
-          (Feedback.top_function_of detail = operation orelse
-           Feedback.top_function_of detail = "canon-type-work") then
-        (admit_type (Term.type_of term);G.import graph scope 1 term)
-      else raise Feedback.HOL_ERR detail
+  (* Raw size steers large opaque islands away from optional interning. *)
+  val opaque_binder_intern_limit = SmtResource.max_bv_replay_term_nodes
+
+  fun import_binder_island_with_limit graph scope maximum operation term =
+    let
+      fun attempt term =
+        let val limit = Int.min (maximum,opaque_binder_intern_limit) in
+          case SmtReplayImport.bounded_raw_size_with_type_check
+              admit_count_type limit term of
+            NONE => NONE
+          | SOME _ =>
+              (admit_native operation term;
+               SOME (G.admit_binder graph scope maximum term))
+        end
+        handle Feedback.HOL_ERR detail =>
+          if SmtResource.is_limit detail andalso
+              (Feedback.top_function_of detail = operation orelse
+               Feedback.top_function_of detail = "canon-type-work")
+          then NONE else raise Feedback.HOL_ERR detail
+    in case #1 (SmtResource.track_step_breach_with false attempt term) of
+        SOME source => source
+      | NONE => (admit_type (Term.type_of term); G.import graph scope 1 term)
+    end
+
+  fun import_binder_island graph scope budget =
+    import_binder_island_with_limit graph scope (SmtResource.scaled budget)
 
   (* Optional sharing retains the old DAG allowance and opaque-binder
      fallback. Exhaustion is still identity, never a new replay refusal. *)
@@ -826,9 +843,10 @@ struct
         let
           val graph = G.new ()
           val scope = G.root_scope graph
-          val _ = if reuse_atoms then ignore (G.plan_import graph scope
-              maximum root) else ()
-          val binder = import_binder_island graph scope maximum
+          val _ = if reuse_atoms andalso
+            not (G.import_fits graph scope maximum root) then raise SHARE_LIMIT
+            else ()
+          val binder = import_binder_island_with_limit graph scope maximum
             "canon-binder-sharing"
         in #bridge (#1 (import_nodewise graph scope (SOME maximum)
           reuse_atoms binder root))
@@ -839,15 +857,10 @@ struct
       else prove true
     end
     handle SHARE_LIMIT => checked_refl root
-      | Feedback.HOL_ERR error =>
-          if Feedback.top_structure_of error = "SmtReplayGraph" andalso
-             Feedback.top_function_of error = "import" andalso
-             Feedback.message_of error =
-               "application import DAG budget exhausted"
-          then checked_refl root else raise Feedback.HOL_ERR error
 
   fun share_conv root =
-    share_with_limit SmtResource.max_bv_replay_term_nodes root
+    share_with_limit (SmtResource.scaled SmtResource.max_bv_replay_term_nodes)
+      root
 
   (* Expose exactly a declaration's constructor shape, not an arbitrary
      depth of the source DAG. Pattern variables are opaque typed holes;
@@ -978,17 +991,19 @@ struct
     let
       val graph = G.new ()
       val scope = G.root_scope graph
-      val maximum = SmtResource.max_bv_replay_term_nodes
+      val binder_budget = SmtResource.max_bv_replay_term_nodes
+      val maximum = SmtResource.scaled binder_budget
       val binder_changed = ref false
       fun binder term =
         if not descend then
-          import_binder_island graph scope maximum "canon-binder-import" term
+          import_binder_island_with_limit graph scope maximum
+            "canon-binder-import" term
         else
           let
             (* Opening only needs the raw body and range classification.
                Name-only clash handling preserves native names without a
                full annotation admission. Unchanged binders need no ABS. *)
-            val _ = admit_count_up_to "canon-binder-opening" maximum term
+            val _ = admit_count_up_to "canon-binder-opening" binder_budget term
             val (variable,body) =
               SmtReplayImport.dest_abs_preserving_names term
             val (body_thm,changed,_) = compact_conversion_status patterns
@@ -996,7 +1011,7 @@ struct
             val result = boolSyntax.rhs (Thm.concl body_thm)
           in
             if not changed then
-              import_binder_island graph scope maximum
+              import_binder_island_with_limit graph scope maximum
                 "canon-binder-import" term
             else
               let

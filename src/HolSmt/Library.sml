@@ -961,7 +961,8 @@ struct
                binder = local_proof}
             else general ()
         in Thm.TRANS left (Thm.TRANS theorem (Thm.SYM right)) end
-      val binder_limit = SmtResource.max_bv_replay_term_nodes
+      val binder_limit =
+        SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       fun graph_attempt (left : ReplayG.source) (right : ReplayG.source) =
         let
           val relations = ref []
@@ -1030,17 +1031,18 @@ struct
                  (if !raw_needed then "bounded binder mismatch" else reason)
            | InstantiationDeclined (_,true) => NONE
         end
-      fun admit_nodes (left : ReplayG.source) (right : ReplayG.source) =
-        (ReplayB.admit graph binder_limit left,
-         ReplayB.admit graph binder_limit right)
     in case graph_attempt left right of SOME theorem => theorem
-      | NONE => let val (left,right) = admit_nodes left right in
-          case graph_attempt left right of SOME theorem => theorem
+      | NONE =>
+          let
+            val exhausted = ref false
+            fun refuse () = exhausted := true
+            val admit = ReplayB.admit refuse graph binder_limit
+          in case graph_attempt (admit left) (admit right) of
+              SOME theorem => theorem
             | NONE =>
-                (* Only an opaque binder beyond local admission can remain.
-                   Never retry native discovery/substitution over the input
-                   application DAG, even when the DAG itself is small. *)
-                instantiation_declined "binder admission"
+                (if !exhausted then
+                   SmtResource.growing_limit_reached binder_limit else ();
+                 instantiation_declined "binder admission")
           end end
   end
 

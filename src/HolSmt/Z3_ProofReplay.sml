@@ -2365,8 +2365,7 @@ local
   fun def_axiom_member_schema target =
     let
       val atom_limit = SmtResource.scaled max_def_axiom_atom_compare_nodes
-      fun overflow nodes = if nodes > atom_limit then
-        (SmtResource.step_breached (); true) else false
+      val overflow = SmtResource.exceeds_effective atom_limit
       val _ = boolSyntax.is_disj target orelse
         def_axiom_decline "def_axiom_conjunction_member"
           "target is not a disjunction"
@@ -2456,8 +2455,7 @@ local
   fun def_axiom_clause_schema target =
     let
       val atom_limit = SmtResource.scaled max_def_axiom_atom_compare_nodes
-      fun overflow nodes = if nodes > atom_limit then
-        (SmtResource.step_breached (); true) else false
+      val overflow = SmtResource.exceeds_effective atom_limit
       val disjunction_nodes = ref 0
       val conjunction_nodes = ref 0
       val comparisons = ref 0
@@ -2634,8 +2632,7 @@ local
   fun instantiate_def_axiom_schematic target substitution theorem =
     let
       val atom_limit = SmtResource.scaled max_def_axiom_atom_compare_nodes
-      fun overflow nodes = if nodes > atom_limit then
-        (SmtResource.step_breached (); true) else false
+      val overflow = SmtResource.exceeds_effective atom_limit
       val _ = List.null (Thm.hyp theorem) orelse
         raise ERR "instantiate_def_axiom_schematic"
           "schematic theorem has hypotheses"
@@ -11665,6 +11662,8 @@ local
         (G.plan_imports graph scope dag_limit originals)
       (* Remaining binders must have known dependencies. Retain the old
          bounded binder admission; do not treat an opaque binder as closed. *)
+      val binder_limit =
+        SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       val opened = ref (Redblackmap.mkDict Int.compare)
       fun open_node node =
         case Redblackmap.peek (!opened, G.node_id node) of
@@ -11678,8 +11677,7 @@ local
                     val term = G.representative graph node
                     val _ = ignore (SmtResource.term_children term)
                   in
-                    #node (G.admit_binder graph scope
-                      SmtResource.max_bv_replay_term_nodes term)
+                    #node (G.admit_binder graph scope binder_limit term)
                   end
               | _ => node
             val () = opened := Redblackmap.insert
@@ -11710,7 +11708,7 @@ local
         {scope = scope, allocated = allocated, sources = sources,
          needed = needed, roots = roots}
       val admission = {metric = G.RawNodes,
-        limit = SmtResource.max_bv_replay_term_nodes,
+        limit = binder_limit,
         check_type = fn _ => ()}
       val projection_budget = Z3_DefinitionProjection.operand_budget
       val large_original = List.exists (fn node =>

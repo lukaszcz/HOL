@@ -17246,7 +17246,7 @@ in
             (fn ({marker,...} : CPC_ProofParser.cpc_fp_private_binding) =>
               (marker,G.variable graph root G.SolverFlexible marker)) bindings
           val scope = G.new_scope graph root declarations
-          val limit = SmtResource.max_bv_replay_term_nodes
+          val limit = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
           val opened = ref (Redblackmap.mkDict Int.compare)
           fun admit node = case Redblackmap.peek (!opened,G.node_id node) of
               SOME result => result

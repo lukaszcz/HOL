@@ -117,8 +117,13 @@ struct
     Feedback.top_structure_of holerr = "SmtResource" andalso
     String.isPrefix limit_prefix (Feedback.message_of holerr)
 
-  fun exceeds limit observed =
-    observed > scaled limit andalso (step_breached (); true)
+  fun growing_limit_reached maximum =
+    if SOME maximum = Int.maxInt then () else step_breached ()
+
+  fun exceeds_effective maximum observed =
+    observed > maximum andalso (growing_limit_reached maximum; true)
+
+  fun exceeds limit observed = exceeds_effective (scaled limit) observed
 
   fun node_limit function_name maximum =
     raise_limit function_name ("more than " ^ Int.toString maximum ^ " nodes")
