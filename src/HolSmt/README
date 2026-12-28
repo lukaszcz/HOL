@@ -454,8 +454,12 @@ then uses the general word decision procedures.
 CPC word replay supports whole-word extraction (`bv-extract-whole`),
 extraction from the lower word of a concatenation (`bv-extract-concat-1`),
 literal logical shifts (`bv-shl-by-const-1`, `bv-lshr-by-const-1`) and
-`bv-bitwise-slicing`. It also eliminates quantified word variables in
-conditions of the form `!x. word_1comp x <> a \/ P x`, when `a` does not
+`bv-bitwise-slicing`. It checks individual CPC steps for word repeat,
+unsigned word-to-integer and integer-to-word conversion, and signed and
+unsigned multiplication overflow. The `bv_poly_norm_eq` step derives an
+equivalence of word equalities from a premise equating the differences
+scaled by odd coefficients. Replay also eliminates quantified word variables
+in conditions of the form `!x. word_1comp x <> a \/ P x`, when `a` does not
 contain `x`.
 
 Use ordinary HOL strings for equality, ordering, `STRCAT`, `STRLEN`,

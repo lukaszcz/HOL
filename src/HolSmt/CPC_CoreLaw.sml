@@ -420,16 +420,14 @@ struct
      Option.isSome (attempt (fn () =>
        SmtSkeletonProve.nodewise_equality left right)))
 
-  (* Replace the indicated subterms while retaining the operator DAG. *)
-  fun schematic operands reject prove source target =
+  (* Project the circuit at its operand positions without opening a slot. *)
+  fun project_circuit replace reject =
     let
-      val variables = List.map (fn tm =>
-        (tm, Term.genvar (Term.type_of tm))) operands
       val memo = SmtReplayCanon.new_pointer_table ()
       fun project term =
         SmtPointerTable.memo memo term (fn () =>
-          case List.find (fn (tm, _) => same_frontier tm term) variables of
-            SOME (_, variable) => variable
+          case replace term of
+            SOME projected => projected
           | NONE =>
               if reject term then
                 raise ERR "word circuit" "unexpected product in circuit"
@@ -444,9 +442,26 @@ struct
                   then term else Term.mk_comb (f', x')
                 end
               else term)
-      val restore = List.map (fn (tm, variable) =>
-        {redex = variable, residue = tm}) variables
-    in Thm.INST restore (prove (project source) (project target)) end
+    in project end
+
+  fun extract_slots slots =
+    let
+      val memo = SmtReplayCanon.new_pointer_table ()
+      fun lookup operand =
+        SmtPointerTable.memo memo operand (fn () =>
+          Option.map #2 (List.find (fn (tm, _) => same_frontier tm operand)
+            slots))
+    in
+      fn term =>
+        case Lib.total wordsSyntax.dest_word_extract term of
+          SOME (high, low, operand, dim) =>
+            Option.map (fn variable =>
+              wordsSyntax.mk_word_extract (high, low, variable, dim))
+              (lookup operand)
+        | NONE => NONE
+    end
+
+  fun fresh term = Term.genvar (Term.type_of term)
 
   fun finish_equation conversion theorem target =
     let val expected = right theorem in
@@ -501,17 +516,20 @@ struct
   fun ubv_to_int_elim source target =
     let
       val operand = wordsSyntax.dest_w2n (intSyntax.dest_injected source)
-      fun expand source target =
-        let
-          val theorem = word_law cpcCoreTheory.ubv_to_int_bits source
-          val expanded = Conv.CONV_RULE (Conv.RHS_CONV word_unroll) theorem
-          val reduce = simpLib.SIMP_CONV
-            (simpLib.++ (bossLib.srw_ss (), bossLib.ARITH_ss))
-            ([cpcCoreTheory.word_bit_extract_one,
-              integerTheory.INT_ADD_ASSOC] @
-             index_laws)
-        in finish_equation reduce expanded target end
-    in schematic [operand] (Lib.K false) expand source target end
+      val variable = fresh operand
+      val formal = intSyntax.mk_injected (wordsSyntax.mk_w2n variable)
+      val projected = project_circuit (extract_slots [(operand, variable)])
+        (Lib.K false) target
+      val theorem = word_law cpcCoreTheory.ubv_to_int_bits formal
+      val expanded = Conv.CONV_RULE (Conv.RHS_CONV word_unroll) theorem
+      val reduce = simpLib.SIMP_CONV
+        (simpLib.++ (bossLib.srw_ss (), bossLib.ARITH_ss))
+        ([cpcCoreTheory.word_bit_extract_one,
+          integerTheory.INT_ADD_ASSOC] @ index_laws)
+    in
+      Thm.INST [{redex = variable, residue = operand}]
+        (finish_equation reduce expanded projected)
+    end
 
   fun int_word_slices source target =
     let
@@ -540,25 +558,50 @@ struct
     in Thm.TRANS initial (prove (right initial) target) end
 
   fun int_to_bv_elim source target =
-    schematic [#1 (integer_wordSyntax.dest_i2w source)] (Lib.K false)
-      int_word_slices source target
+    let
+      val (operand, dim) = integer_wordSyntax.dest_i2w source
+      val variable = fresh operand
+      val formal = integer_wordSyntax.mk_i2w (variable, dim)
+      val mod_total = SmtReplayCanon.smt_emod_total_tm
+      val dest_mod = HolKernel.dest_binop mod_total (ERR "int-to-bv" "mod")
+      fun dividend term =
+        case Lib.total dest_mod term of
+          SOME (value, modulus) =>
+            if same_frontier operand value then
+              SOME (Term.list_mk_comb (mod_total, [variable, modulus]))
+            else NONE
+        | NONE => NONE
+      val projected = project_circuit dividend (Lib.K false) target
+    in
+      Thm.INST [{redex = variable, residue = operand}]
+        (int_word_slices formal projected)
+    end
 
   datatype overflow = Unsigned | Signed
 
+  fun overflow_operands Unsigned source =
+        let val (a, b) = numSyntax.dest_mult (boolSyntax.lhand source)
+        in (wordsSyntax.dest_w2n a, wordsSyntax.dest_w2n b) end
+    | overflow_operands Signed source =
+        let val (a, b) = intSyntax.dest_mult
+              (boolSyntax.lhand (#1 (boolSyntax.dest_disj source)))
+        in (integer_wordSyntax.dest_w2i a, integer_wordSyntax.dest_w2i b) end
+
+  (* The signed circuit extracts from the word XOR-ed with its sign mask. *)
+  fun magnitude Unsigned _ word = word
+    | magnitude Signed width word =
+        let
+          val top = numSyntax.mk_numeral (Arbnum.- (width, Arbnum.one))
+          val bit = wordsSyntax.mk_word_extract
+            (top, top, word, oneSyntax.one_ty)
+          val mask = wordsSyntax.mk_sw2sw (bit, wordsSyntax.dim_of word)
+        in wordsSyntax.mk_word_xor (word, mask) end
+
   fun mul_overflow mode source target =
     let
-      val (a, b) =
-        case mode of
-          Unsigned =>
-            let val (a, b) = numSyntax.dest_mult (boolSyntax.lhand source)
-            in (wordsSyntax.dest_w2n a, wordsSyntax.dest_w2n b) end
-        | Signed =>
-            let val (a, b) = intSyntax.dest_mult
-                  (boolSyntax.lhand (#1 (boolSyntax.dest_disj source)))
-            in (integer_wordSyntax.dest_w2i a, integer_wordSyntax.dest_w2i b)
-            end
+      val (a, b) = overflow_operands mode source
       val width = Library.word_width a
-      fun prove source target =
+    in
       if Arbnum.compare (width, Arbnum.one) = EQUAL then
         let val schema =
           case mode of Unsigned => cpcCoreTheory.bv_umulo_one
@@ -570,26 +613,44 @@ struct
           val schema =
             case mode of Unsigned => cpcCoreTheory.bv_umulo_bits
             | Signed => cpcCoreTheory.bv_smulo_bits
-          val law = word_law (Thm.INST_TYPE
-            [{redex = Type.beta, residue = extended}] schema) source
+          val law = discharge_ground (Thm.INST_TYPE
+            [{redex = Type.alpha, residue = wordsSyntax.dim_of a},
+             {redex = Type.beta, residue = extended}] schema)
+          val (x, y) = overflow_operands mode (boolSyntax.lhs (Thm.concl law))
+          val (law, operands) =
+            if same_frontier a b then
+              (Thm.INST [{redex = y, residue = x}] law, [(a, x)])
+            else (law, [(a, x), (b, y)])
           val expand_pair = Conv.LAND_CONV
             (Conv.REWR_CONV cpcCoreTheory.high_bit_pair_scan)
           val theorem = Conv.CONV_RULE
             (Conv.RHS_CONV (Conv.THENC (expand_pair, word_unroll))) law
-          val expected = right theorem
           val high = #2 (boolSyntax.dest_disj (right law))
           val high_bit = case mode of Unsigned => high | Signed =>
             boolSyntax.lhs (boolSyntax.dest_neg high)
           val product = #2 (wordsSyntax.dest_word_bit high_bit)
-          fun check left right =
-            SmtWordGraph.prove_retained_in (SmtWordGraph.new_context ())
-              (boolSyntax.mk_eq (left, right))
-          val bridge =
-            if Library.same_term expected target then Thm.REFL target
-            else schematic [product] wordsSyntax.is_word_mul check
-              expected target
-        in Thm.TRANS theorem bridge end
-    in schematic [a, b] (Lib.K false) prove source target end
+          val opaque_product = fresh product
+          val restore = List.map (fn (term, variable) =>
+            {redex = variable, residue = term}) operands
+          (* The target can share operand terms with internal masks and
+             literals. Only extraction positions refer to circuit slots. *)
+          val slots = (Term.subst restore product, opaque_product) ::
+            List.map (fn (term, variable) =>
+              (magnitude mode width term, magnitude mode width variable))
+              operands
+          fun abstract_product term =
+            if same_frontier product term then SOME opaque_product else NONE
+          val left = project_circuit abstract_product wordsSyntax.is_word_mul
+            (right theorem)
+          val right = project_circuit (extract_slots slots)
+            wordsSyntax.is_word_mul target
+          val bridge = SmtWordGraph.prove_retained_in
+            (SmtWordGraph.new_context ()) (boolSyntax.mk_eq (left, right))
+        in
+          Thm.INST restore (Thm.TRANS theorem
+            (Thm.INST [{redex = opaque_product, residue = product}] bridge))
+        end
+    end
 
   val right_unit = Conv.REWR_CONV (List.nth
     (Drule.CONJUNCTS (Drule.SPEC_ALL wordsTheory.WORD_MULT_CLAUSES), 3))
