@@ -407,18 +407,15 @@ Coverage within these rows is mechanism-based rather than a list of
 recorded proof shapes.  Core CPC terms cross one proved canonical-form
 boundary and arithmetic rewrites use polynomial normal forms.  Before linear
 arithmetic decision, a proof-producing one-pass conversion covers closed
-compounds for which resource-bounded EVAL produces a changed theorem.  The
-hard guards refuse inputs above 4096 syntax nodes or a traversal requiring a
-ninth closed-compound attempt; neither refusal returns a rewrite, and the
-step runs without the conversion.  Each EVAL call instead has a soft
-100000-step stopper.  At that boundary EVAL may return
-a partially changed, kernel-proved theorem, and replay accepts that partial
-rewrite.  A changed compound is not traversed again; an unchanged compound is
-traversed once to find nested EVAL-reducible compounds.  Wholly unsupported or
-unchanged terms produce no rewrite and remain for the other checked replay
-procedures, which may fail closed.  String and regex replay specializes
-parametric transition theorems for the state in the proof. String and sequence
-word equations share cancellation and length cuts. When these leave a split,
+compounds for which resource-bounded EVAL produces a changed theorem. The
+pass has admission budgets for syntax size and the number of compounds to
+try. Reaching either defers the conversion until a retry. Each EVAL call can
+produce a checked partial rewrite within its own budget. A changed compound
+is rewritten once. The conversion visits the children of unchanged compounds
+and leaves unresolved terms to other checked procedures. String and regex
+replay specializes parametric transition theorems for the proof state.
+String and sequence word equations share cancellation and length cuts.
+When these leave a split,
 search starts with a depth bound based on the equation system. A retry deepens
 the search under the caller's time budget. Sequence replay also normalizes
 numeral spellings and searches append-boundary witnesses.
@@ -768,25 +765,17 @@ and the experimental kernel.  Outside HolSmt and HolSat, the libraries it
 uses carry only independent additions; existing definitions, interfaces and
 initialization are unchanged.
 
-Checked replay accepts proof text of any size. A caller can set a deadline
-for the whole invocation. Each proof step and final obligation starts with
-the initial limits. If a round fails with a `HOL_ERR` after reaching a
-scalable limit, replay retries from the same input with eight times the
-previous scalable limits. Success or a failure without a limit hit ends
-replay of that step or obligation. Caller timeouts and interrupts propagate.
+Replay budgets determine the order of checked procedures for each proof
+step and final obligation. Each starts with the initial budgets. If its
+methods decline after reaching a scalable budget, replay retries the same
+obligation with larger budgets. Some methods also have a local continuation
+that runs after the other methods decline. A successful method ends replay
+of the obligation. Failure without a budget hit produces a diagnostic.
 
-Local replay ladders try their procedures in order. If the other methods
-decline, a method that reached its own bound can run a local continuation.
-The general prover's case-split and final Metis searches use the scaled
-clock in each round and receive more time through replay retries. Fixed
-format restrictions and independent termination guards keep their own
-bounds.
-
-The initial per-attempt limits in `SmtResource.sml` are 200,000 term nodes
-and 10 seconds for bit blasting, 2,000,000 term nodes and 90 seconds for
-bit-vector replay, and 8,192 DAG nodes and 30 seconds for skeleton replay.
-Deferred hypothesis entailment starts with 10 seconds. Metis rungs and the
-general prover's case-split search start with 1 second each.
+CPU budgets for bit blasting, hypothesis entailment, case splitting and
+Metis grow with the replay round. A caller can set a deadline for the whole
+invocation. That deadline and caller interrupts terminate ongoing retries.
+The floating-point support restrictions described above still apply.
 
 CPU budgets use the replaying thread's time from `/proc/thread-self/stat`
 where available, or the lesser of wall-clock and process CPU time. A
