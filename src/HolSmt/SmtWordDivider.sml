@@ -53,7 +53,7 @@ struct
     let
       val ty = type_of dividend
       val dimension = dim_of dividend
-      val width = fcpLib.index_to_num dimension
+      val width = SmtWordGraph.word_width (SmtWordGraph.new_type_admission ()) ty
       val size = Arbnum.toInt width
       val dim = fcpLib.DIMINDEX width
       val a = genvar ty
@@ -132,13 +132,13 @@ struct
 
   val divider = #divider o compile
   type cache = {lookup : term * term -> compiled,
-                proofs : term HOLset.set ref}
+                equations : term HOLset.set ref}
 
   fun new_cache () =
     let
       val compare = SmtSkeletonProve.new_semantic_order ()
       val cache = ref (Redblackmap.mkDict (Lib.pair_compare (compare, compare)))
-      val proofs = ref Term.empty_tmset
+      val equations = ref Term.empty_tmset
       fun lookup operands =
         case Redblackmap.peek (!cache, operands) of
           SOME compiled => compiled
@@ -146,15 +146,15 @@ struct
             let
               val compiled = compile operands
               val definitions = List.map #1 (#definitions (#divider compiled))
-              val _ = proofs := HOLset.addList (!proofs, definitions)
+              val _ = equations := HOLset.addList (!equations, definitions)
             in cache := Redblackmap.insert (!cache, operands, compiled);
                compiled
             end
-    in {lookup=lookup, proofs=proofs} end
+    in {lookup=lookup, equations=equations} end
 
-  fun hypotheses ({proofs, ...} : cache) theorem =
-    if HOLset.isEmpty (!proofs) then []
-    else List.filter (fn eq => HOLset.member (!proofs, eq)) (hyp theorem)
+  fun hypotheses ({equations, ...} : cache) theorem =
+    if HOLset.isEmpty (!equations) then []
+    else HOLset.listItems (HOLset.intersection (!equations, hypset theorem))
 
   fun binary_parts term =
     if is_comb term andalso is_comb (rator term) then
@@ -181,8 +181,7 @@ struct
 
   val normalized_signed_laws =
     List.map (fn (operator, law) =>
-      let val (variables, _) = Library.specialised_law law
-          val body = Drule.SPECL variables law
+      let val (variables, body) = Library.specialised_law law
       in (operator, (variables, open_let body)) end)
     [(sdiv, HolSmtTheory.SMT_BVSDIV_UNSIGNED),
      (word_rem_tm, HolSmtTheory.WORD_REM_UNSIGNED),
@@ -301,14 +300,19 @@ struct
 
   fun discharge dividers theorem =
     let
+      val limit = SmtResource.max_bv_replay_term_nodes
+      fun admit term =
+        if SmtResource.term_nodes_up_to limit term <= limit then ()
+        else raise ERR "discharge" "unfolded term exceeds instantiation limit"
+      val _ = List.app admit (concl theorem :: hyp theorem)
+      val active = hypset theorem
       fun prepare ((eq, witness), (substitution, facts)) =
-        let val witness = Thm.INST substitution witness
-        in ((lhs eq |-> left witness) :: substitution, witness :: facts) end
+        if HOLset.member (active, eq) then
+          let val witness = Thm.INST substitution witness
+          in ((lhs eq |-> left witness) :: substitution, witness :: facts) end
+        else (substitution, facts)
       val (substitution, facts) = List.foldl prepare ([], [])
         (List.concat (List.map #definitions (dividers : divider list)))
-      val limit = SmtResource.max_bv_replay_term_nodes
-      val _ = List.app (SmtResource.check_nodes "word-divider-instantiation"
-        SmtResource.term_nodes_up_to limit) (concl theorem :: hyp theorem)
     in
       List.foldl (fn (proof, th) => Drule.PROVE_HYP proof th)
         (Thm.INST substitution theorem) facts

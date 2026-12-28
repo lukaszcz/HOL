@@ -5907,6 +5907,17 @@ local
           (rewrite_profile rule arithmetic)) target
     end
 
+  (* Native rewrite retries still need a tractable unfolded term. Shared
+     circuits are handled by the graph rungs. *)
+  fun native_rewrite_retry component target run input =
+    let val limit = SmtResource.max_bv_replay_term_nodes
+    in
+      if SmtResource.current_budget () = SmtResource.Unbudgeted andalso
+         SmtResource.term_nodes_up_to limit target > limit then
+        raise ERR component "unfolded term exceeds native rewrite admission"
+      else run input
+    end
+
   fun budgeted_rewrite pending run =
     case pending of
       NONE => run ()
@@ -8355,8 +8366,9 @@ local
                   let
                     fun proforma () = rewrite_profile "proforma-fastpaths"
                       "rewrite(9)(proforma)"
-                      (Library.require_fastpath "Z3 rewrite proforma" t
-                        Z3_ProformaThms.prove_rewrite) t
+                      (native_rewrite_retry "rewrite(proforma)" t
+                        (Library.require_fastpath "Z3 rewrite proforma" t
+                          Z3_ProformaThms.prove_rewrite)) t
                   in (state, budgeted_rewrite proforma_retry proforma) end
                   handle Feedback.HOL_ERR _ =>
                   (* Shared application structure is a kernel congruence

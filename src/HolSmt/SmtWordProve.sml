@@ -344,6 +344,10 @@ struct
         | SOME equation => Thm.EQ_MP (Thm.SYM equation) theorem
       end
 
+  fun native_word_tree target =
+    let val limit = SmtResource.max_bv_replay_term_nodes
+    in SmtResource.term_nodes_up_to limit target <= limit end
+
   val bv_th_lemma_prove_raw =
   let
     val converter = Library.contain_sat (blastLib.BBLAST_CONV_WITH_PROFILES
@@ -352,7 +356,9 @@ struct
       (profile "th_lemma[bv](3)(COND_BBLAST:BIT_TAUT_CONV)"))
     (* BBLAST_CONV looks for no counterexample, so declining is cheap and
        silent. *)
-    fun prove t = Drule.EQT_ELIM (Conv.QCONV converter t)
+    fun prove t =
+      if native_word_tree t then Drule.EQT_ELIM (Conv.QCONV converter t)
+      else raise ERR "bv-th-lemma" "word simplifier needs a bounded tree"
   in
     profile "th_lemma[bv](3)(COND_BBLAST)" (expose_conditionals prove)
   end
@@ -623,6 +629,11 @@ struct
             let
               val _ = affordable (Susp.force source_work) schematic orelse
                 raise ExpensiveView
+              val _ = if SmtResource.current_budget () = SmtResource.Unbudgeted
+                andalso not (Option.isSome (SmtReplayImport.bounded_raw_size
+                  SmtResource.max_bv_replay_term_nodes schematic)) then
+                  raise ExpensiveView
+                else ()
               val result = Conv.QCONV wordsLib.WORD_ARITH_CONV schematic
               val residue = boolSyntax.rhs (Thm.concl result)
             in
@@ -758,6 +769,9 @@ struct
 
   fun divider_prove target =
     let
+      val _ = if native_word_tree target then ()
+              else raise ERR "divider_prove"
+                "division proof needs an ordinary term"
       val elimination = SmtWordDivider.eliminate [] target
       val theorem = SmtWordDivider.prove SmtWordGraph.prove elimination
     in SmtWordDivider.discharge (#dividers elimination) theorem end
@@ -774,16 +788,18 @@ struct
             (fn () =>
               SmtResource.or_else
                 (fn () =>
-                  bv_resource_prove_after_admission "bv-th-lemma"
-                    (fn t =>
-                      let
-                        val blast =
-                          SmtNonlinearAbstract.prove bv_th_lemma_prove_raw
-                      in
-                        SmtResource.or_else
+                  if not (native_word_tree target) then
+                    SmtWordGraph.prove_with_retained target
+                  else
+                    bv_resource_prove_after_admission "bv-th-lemma"
+                      (fn t =>
+                        let
+                          val blast =
+                            SmtNonlinearAbstract.prove bv_th_lemma_prove_raw
+                        in SmtResource.or_else
                           (fn () => blast t) (fn () => normalized_blast blast t)
-                      end)
-                    target)
+                        end)
+                      target)
                 (fn () => divider_prove target))))
 
 end
