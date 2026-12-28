@@ -65,7 +65,7 @@ struct
        "proforma rewrites, closed executable FP terms, checked " ^
        "packed decompositions, selected symbolic FP predicates, " ^
        "comparisons, abs/neg conversions, fp.to_real arithmetic, " ^
-       "and symbolic add/sub/mul, format conversion and word-to-FP " ^
+       "and symbolic add/sub/mul/div, format conversion and word-to-FP " ^
        "circuits below packed width 32; " ^
        "capability refusal: symbolic FP operations outside those named " ^
        "families or identities outside the proved schemas have no " ^
@@ -1148,7 +1148,7 @@ struct
                   Option.map (fn is_finite => Drule.EQT_INTRO
                     (select (product_zero_fact mode is_zero is_finite)))
                     (finite_fact right)
-            fun producer_fact head arg =
+            fun zero_producer_fact head arg =
               if Term.same_const head zero then
                 (case boolSyntax.strip_comb arg of
                    (mul, [mode,left,right]) =>
@@ -1159,6 +1159,16 @@ struct
                      else NONE
                  | _ => NONE)
               else NONE
+            fun producer_fact head arg =
+              case zero_producer_fact head arg of
+                SOME theorem => SOME theorem
+              | NONE =>
+                  if fp_head head andalso fp_value arg then
+                    (SOME (SmtFpGraph.simplify_producer_classification
+                       known (Term.mk_comb (head, arg)))
+                     handle Conv.UNCHANGED => NONE
+                          | Feedback.HOL_ERR _ => NONE)
+                  else NONE
             fun reflexivity left right =
               if not (fp_value left) then NONE
               else

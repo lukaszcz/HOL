@@ -346,14 +346,14 @@ struct
       val c = max_width (minimum, max_width (signed, count))
     in [("'s", s), ("'d", Arbnum.* (Arbnum.two, s)), ("'c", c)] end
 
-  (* The unpacked significands, their product, and a bound of twice the sum of
-     the largest exponent and the number of bits of fraction. *)
-  fun mul_widths formats =
+  (* Binary operations on normalised significands use the same exponent
+     range. The product and the shifted quotient have different widths. *)
+  fun binary_rounder_widths intermediate_width formats =
     let
       val (e, f) = float_result formats
       val m = Arbnum.plus1 f
     in
-      [("'m", m), ("'p", Arbnum.* (Arbnum.two, m))] @
+      [("'m", m), ("'p", intermediate_width m)] @
       rounder_widths {fraction = f, minimum = Arbnum.+ (e, Arbnum.two),
         bound = Arbnum.* (Arbnum.two, Arbnum.+ (exponent_max e, f))}
     end
@@ -374,6 +374,11 @@ struct
       rounder_widths {fraction = f, minimum = Arbnum.one,
         bound = max_width (operand_bound, result_bound)}
     end
+
+  val mul_widths = binary_rounder_widths (fn m => Arbnum.* (Arbnum.two, m))
+
+  val div_widths = binary_rounder_widths
+    (fn m => Arbnum.+ (Arbnum.* (Arbnum.fromInt 3, m), Arbnum.two))
 
   fun named_free name theorem =
     case List.find (fn variable =>
@@ -1149,6 +1154,19 @@ struct
         {law = smtfloatWordMulTheory.smtfp_word_mul_exact,
          circuit = smtfloatWordMulTheory.smtfp_word_mul_def,
          widths = mul_widths}},
+     {name = "smtfp_div",
+      definitions =
+        smtfloatWordDivTheory.smtfp_word_div_fields_def ::
+        smtfloatWordDivTheory.smtfp_word_div_finite_def ::
+        smtfloatWordDivTheory.smtfp_word_div_quotient_def ::
+        smtfloatWordDivTheory.smtfp_word_div_significand_def ::
+        smtfloatWordDivTheory.smtfp_word_div_round_def ::
+        smtfloatWordDivTheory.smtfp_word_div_shift_def ::
+        rounder_definitions,
+      represent = rounded_representation
+        {law = smtfloatWordDivTheory.smtfp_word_div_exact,
+         circuit = smtfloatWordDivTheory.smtfp_word_div_def,
+         widths = div_widths}},
      {name = "smtfp_to_fp",
       definitions = smtfloatWordConvertTheory.smtfp_word_to_fp_fields_def ::
         smtfloatWordConvertTheory.smtfp_word_convert_unpack_def ::
@@ -1178,6 +1196,12 @@ struct
       represent = constant smtfloatTheory.smtfp_ninf_bits false},
      {name = "smtfp_nan", definitions = [],
       represent = constant smtfloatTheory.smtfp_nan_bits true}]
+
+  fun find_producer term =
+    case head_name term of
+      SOME ("smtfloat", name) =>
+        List.find (fn producer => #name producer = name) producers
+    | _ => NONE
 
   val helpers =
     let
@@ -1462,11 +1486,7 @@ struct
              schema_cache memo,
            admission = admission, word_admission = word_admission,
            schema_cache = schema_cache}
-        val producer = case head_name term of
-            SOME ("smtfloat", name) =>
-              List.find (fn producer => #name producer = name) producers
-          | _ => NONE
-        val equality = case producer of
+        val equality = case find_producer term of
             SOME entry => #represent entry context term
           | NONE => if opaque_head term then expose_leaf term
                     else raise Declined "unsupported floating-point producer"
@@ -1748,4 +1768,121 @@ struct
     (SmtWordGraph.normalize_with_node_conversion
        (convert_word_projection_in context))
     (convert_atom_in context)
+
+  val classification_rewrites =
+    let
+      val all_ones_nonzero = Rewrite.REWRITE_RULE [wordsTheory.WORD_NEG_1]
+        wordsTheory.word_T_not_zero
+    in
+      [smtfloatTheory.smtfp_nan_pattern_def, all_ones_nonzero,
+       Drule.NOT_EQ_SYM all_ones_nonzero, pairTheory.FST, pairTheory.SND]
+    end
+
+  val classifier_names = List.filter (fn name => atom_arity name = 1)
+    atom_names
+
+  (* Select a result branch on the operation's typed parameters and literal
+     fields. Only the shallow operation goes through simplification. *)
+  fun simplify_producer_classification known atom =
+    let
+      val (classifier, arguments, _) = classify_atom atom
+      val operation = case arguments of
+          [operand] => operand
+        | _ => raise Conv.UNCHANGED
+      val _ = Option.isSome (find_producer operation)
+        orelse raise Conv.UNCHANGED
+      val (operator, operands) = boolSyntax.strip_comb operation
+      fun observations input =
+        let
+          val ty = Term.type_of input
+          fun observe name =
+            let
+              val predicate = Term.mk_thy_const
+                {Thy = "smtfloat", Name = name, Ty = Type.--> (ty, Type.bool)}
+            in Option.map (fn fact => (predicate, fact))
+                 (known (Term.mk_comb (predicate, input))) end
+        in
+          if is_fp_type ty then List.mapPartial observe classifier_names
+          else []
+        end
+      val observations = List.map observations operands
+      val _ = not (List.all List.null observations) orelse raise Conv.UNCHANGED
+      fun parameter operand =
+        let
+          val ty = Term.type_of operand
+          fun literal word = Term.is_const word orelse
+            wordsSyntax.is_word_literal word
+          val concrete = is_fp_type ty andalso
+            (Term.is_const operand orelse
+             full_named "smtfloat" "smtfp_bits" 3 operand andalso
+             List.all literal (#2 (boolSyntax.strip_comb operand)))
+        in
+          if concrete then (operand, NONE)
+          else let val variable = Term.genvar ty
+               in (variable, SOME (variable |-> operand)) end
+        end
+      fun classify () =
+        let
+          val (parameters, bindings) =
+            ListPair.unzip (List.map parameter operands)
+          val schematic = Term.mk_comb (classifier,
+            Term.list_mk_comb (operator, parameters))
+          fun assume (parameter, observations) =
+            List.map (fn (predicate, fact) =>
+              (boolSyntax.mk_eq (Term.mk_comb (predicate, parameter),
+                 boolSyntax.rhs (Thm.concl fact)), fact)) observations
+          val facts = List.concat (ListPair.mapEq assume
+            (parameters, observations))
+          val context = new_lowering ()
+          val convert = convert_atom_in context
+          fun field_facts (assumption, _) =
+            let
+              val equality = Thm.TRANS (Thm.SYM
+                (convert (boolSyntax.lhs assumption))) (Thm.ASSUME assumption)
+            in
+              if boolSyntax.Teq (boolSyntax.rhs assumption) then
+                Drule.CONJUNCTS (Drule.EQT_ELIM equality)
+              else [equality]
+            end
+          val project = Conv.QCONV (convert_word_projection_in context)
+          fun expose term =
+            if pairSyntax.is_fst term orelse pairSyntax.is_snd term then
+              project term
+            else if Term.type_of term = Type.bool then
+              let val (head, arguments) = boolSyntax.strip_comb term in
+                rebuild head (List.map expose arguments)
+              end
+            else Thm.REFL term
+          val converted = convert schematic
+          val conversion = Thm.TRANS converted
+            (expose (boolSyntax.rhs (Thm.concl converted)))
+          val rewrite = simpLib.SIMP_CONV boolSimps.bool_ss
+            (classification_rewrites @
+             List.concat (List.map field_facts facts))
+          val evaluated = Conv.RIGHT_CONV_RULE rewrite conversion
+          val residue = boolSyntax.rhs (Thm.concl evaluated)
+          val _ = boolSyntax.Teq residue orelse boolSyntax.Feq residue
+            orelse raise Conv.UNCHANGED
+          val used = List.filter (fn (assumption, _) =>
+            HOLset.member (Thm.hypset evaluated, assumption)) facts
+          val compact = List.foldr (fn ((assumption, _), thm) =>
+            Thm.DISCH assumption thm) evaluated used
+          val substitution = List.mapPartial Lib.I bindings
+          val _ = SmtReplayTermBridge.prepare_schema_substitution
+            (SmtResource.term_nodes_up_to SmtResource.max_bv_replay_term_nodes
+              (Thm.concl compact)) compact substitution
+          (* Instantiate the compact implication all at once, then supply
+             the original checked facts to exactly the premises it used. *)
+          fun discharge ((_, fact), thm) =
+            let val (premise, _) = boolSyntax.dest_imp (Thm.concl thm) in
+              Thm.MP thm (SmtSkeletonProve.exact_conclusion premise fact)
+            end
+          val instantiated = List.foldl discharge
+            (Thm.INST substitution compact) used
+        in SmtReplayTermBridge.exact_left atom instantiated end
+    in
+      SmtResource.with_bitblast_step_time "fp-producer-classification"
+        classify ()
+    end
+    handle Declined _ => raise Conv.UNCHANGED
 end

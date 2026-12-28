@@ -2589,6 +2589,14 @@ in
     (``smtfp_mul RNE x y = smtfp_mul RNE y (x : (4,3) smtfp)``,
       [thm_Z3p_v4, thm_CVCp]),
 
+    (``smtfp_div RNE smtfp_nan (x : (4,3) smtfp) = smtfp_nan``,
+      [thm_Z3p_v4, thm_CVCp]),
+    (``smtfp_is_nan
+         (smtfp_div RNE (smtfp_pzero : (4,3) smtfp) smtfp_pzero)``,
+      [thm_Z3p_v4, thm_CVCp]),
+    (``smtfp_is_zero (x : (10,5) smtfp) /\ smtfp_is_infinite y ==>
+       smtfp_is_zero (smtfp_div RTN x y)``, [thm_Z3p_v4]),
+
     (* A native binary_ieee comparison is rewritten through the proved
        transfer kit and then replays over the SMT FloatingPoint sort.  This
        is the evidence for the support record's checked-replay claim. *)
