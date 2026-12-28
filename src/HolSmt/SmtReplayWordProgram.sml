@@ -52,6 +52,12 @@ fun prepare_source context target =
     in SmtSkeletonProve.exact_conclusion target
       (Thm.EQ_MP (Thm.SYM equality) actual) end
  in native end;
+(* Source size steers short programs to their original proof producer. *)
+val program_reuse_threshold = 256;
+(* These cache preparation bounds steer misses to the original proof. *)
+val program_cache_cost_limit = 8192;
+val program_cache_walk_limit = 8192;
+
 fun prove_in (owner:SmtSkeletonProve.sat_context) hole source admit =
 let
  val make=admit ()
@@ -64,11 +70,11 @@ let
    val _= #refresh_caches owner ()
    val prepared=prepare_program hole source
    val {key,context,aliases,inputs,memo,cost,dag,id}=prepared
-   val _=dag>256 orelse raise Declined
+   val _ = dag > program_reuse_threshold orelse raise Declined
    val capture=SmtSkeletonProve.cache_signature ()
    val generic=SmtSkeletonProve.cached_sat_proof owner key cost
      (fn () =>let
-       val _=cost<=8192 orelse raise Declined
+       val _ = cost <= program_cache_cost_limit orelse raise Declined
        val theorem=original ()
        val _=List.null (Thm.hyp theorem) orelse
          raise ERR "prove_in" "original proof has hypotheses"
@@ -91,7 +97,7 @@ let
         in case List.find (fn (old,_)=>Portable.pointer_eq (old,term))
                previous of SOME (_,proof)=>proof
          | NONE=>let
-           val _= !used<8192 orelse raise Declined
+           val _ = !used < program_cache_walk_limit orelse raise Declined
            val _=used:= !used+1
            val proof=if Term.is_comb term then
                Thm.TRANS (Thm.REFL term)

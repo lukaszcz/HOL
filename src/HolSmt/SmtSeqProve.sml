@@ -700,11 +700,14 @@ struct
                beta argument. This is optional discovery, not a new input
                limit. Preserve generic application/binder syntax; there is
                no whitelist of controllers or list wrappers. *)
+            (* Literal size steers the speculative match to an opaque hole. *)
+            val speculative_literal_limit = 32
             fun skeleton bound actual =
               if List.exists (fn v => Term.aconv v actual) bound orelse
                   Term.aconv actual boolSyntax.T orelse
                   Term.aconv actual boolSyntax.F orelse
-                  (scalar_literal actual andalso Term.term_size actual <= 32)
+                  (scalar_literal actual andalso
+                   Term.term_size actual <= speculative_literal_limit)
                 then actual
               else if listSyntax.is_nil actual then actual
               else if not (Lib.can listSyntax.dest_list_type

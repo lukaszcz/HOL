@@ -1348,11 +1348,15 @@ struct
     SmtReplayCanon.is_euclidean_application tm andalso
     not (intSyntax.is_int_literal (Term.rand tm)))
 
+  (* Estimated duplication steers shared goals toward compact projection
+     and decides when to try the native linear and nonlinear routes. *)
+  val sharing_cost_threshold = 1000
+
   fun expensive_sharing t =
-    SmtResource.term_nodes_up_to arith_split_max_target_nodes t >
-      arith_split_max_target_nodes andalso
+    SmtResource.term_nodes_up_to sharing_cost_threshold t >
+      sharing_cost_threshold andalso
     let val {tree_nodes, dag_nodes} = SmtResource.term_measure t in
-      tree_nodes - dag_nodes > arith_split_max_target_nodes
+      tree_nodes - dag_nodes > sharing_cost_threshold
     end
 
   fun nonlinear_rungs target (plan : SmtNonlinearProve.plan) native =

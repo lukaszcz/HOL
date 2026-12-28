@@ -7963,6 +7963,9 @@ local
   (* Gate count steers larger circuits to the longer bit-vector CPU clock. *)
   val fp_circuit_time_threshold = 256
 
+  (* Size steers larger normalized residues to checked structural lowering. *)
+  val fp_circuit_frontier_threshold = SmtResource.max_skeleton_replay_dag_nodes
+
   val fp_trust_trace_node_threshold = 256
 
   fun word_circuit_leaf_rewrites () =
@@ -9010,17 +9013,15 @@ local
                       SOME theorem =>
                         let
                           val residue = boolSyntax.rhs (Thm.concl theorem)
-                          val maximum =
-                            SmtResource.max_skeleton_replay_dag_nodes
+                          val threshold = fp_circuit_frontier_threshold
                           val _ = circuit_trace "frontier admission begin"
-                          (* A public physical-DAG scan opens binders. Admit
-                             their native range/count work before that scan,
-                             not after it. The two original limits stay put. *)
+                          (* Admit binder opening before the public DAG scan,
+                             which would otherwise open an oversized body. *)
                           val bounded =
                             Option.isSome (#raw_size circuit_admission
-                              maximum residue) andalso
-                            SmtResource.dag_nodes_up_to (maximum + 1)
-                              residue <= maximum
+                              threshold residue) andalso
+                            SmtResource.dag_nodes_up_to threshold
+                              residue <= threshold
                           val _ = circuit_trace (if bounded then
                             "frontier bounded" else "frontier structural")
                         in

@@ -4646,6 +4646,10 @@ local
       Thm.EQ_MP (Thm.ALPHA (Thm.concl instance) t) instance
     end
 
+  (* Size steers larger variable applications to a checked binder instance.
+     The original simplifier remains available when the instance declines. *)
+  val unused_binder_instance_threshold = 64
+
   (* Unused binders can occur beneath retained, used binders. *)
   fun z3_elim_unused (state, t) =
     let
@@ -4657,7 +4661,8 @@ local
            Term.is_comb right andalso
            let val (operator, argument) = Term.dest_comb right in
              Term.is_var operator andalso Term.is_comb argument andalso
-             SmtResource.term_nodes_up_to 64 argument > 64 andalso
+             SmtResource.term_nodes_up_to unused_binder_instance_threshold
+               argument > unused_binder_instance_threshold andalso
              variable_applications argument
            end
          end handle Feedback.HOL_ERR _ => false)

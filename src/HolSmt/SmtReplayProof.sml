@@ -233,10 +233,10 @@ struct
           | (_, _, map) => map)
         (Redblackmap.mkDict Int.compare) leaves
       val source_count = List.length sources
-      (* Repeated successful scans can justify building a shared index.
-         A block using few witnesses keeps the original preparation cost. *)
+      (* Witness count steers larger blocks to a shared lookup index. *)
+      val witness_index_threshold = 64
       val witness_index =
-        if witness_count >= 64 then SOME
+        if witness_count >= witness_index_threshold then SOME
           {remaining = ref (128 * IntInf.fromInt witness_count),
            count = witness_count, slots = ref NONE}
         else NONE

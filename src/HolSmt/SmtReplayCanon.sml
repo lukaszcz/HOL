@@ -774,8 +774,7 @@ struct
 
   (* Binder interning is optional here. Keep the opaque fallback when its
      native island cannot be admitted, without opening an unadmitted body.
-     Admitted small alpha-equivalent binders must still share an ID, so a
-     reflexive schema sees a single hole for their two occurrences. *)
+     Admitted small alpha-equivalent binders still share an ID. *)
   (* Raw size steers large opaque islands away from optional interning. *)
   val opaque_binder_intern_limit = SmtResource.max_bv_replay_term_nodes
 
@@ -865,8 +864,7 @@ struct
      depth of the source DAG. Pattern variables are opaque typed holes;
      repeated source IDs share a hole at the same declaration Type, even
      across different pattern vars. Distinct generic Types must stay apart
-     until specialization. This handles reflexivity without matching the
-     expanded operand. *)
+     until specialization. *)
   fun schema_patterns theorem =
     List.map (boolSyntax.lhs o Thm.concl) (Rewrite.mk_rewrites theorem)
 
@@ -874,7 +872,7 @@ struct
     let
       val laws = cpc_alias_rewrites @
         [boolTheory.EQ_SYM_EQ,boolTheory.CONJ_COMM,boolTheory.DISJ_COMM,
-         boolTheory.REFL_CLAUSE,HolSmtTheory.COND_NEG,
+         HolSmtTheory.COND_NEG,
          integerTheory.INT_NOT_LT,integerTheory.INT_NOT_LE,
          realTheory.REAL_NOT_LT,realTheory.REAL_NOT_LE,
          integerTheory.INT_ADD_COMM,realTheory.REAL_ADD_COMM]
@@ -977,6 +975,19 @@ struct
             case attempt pattern of NONE => choose rest | some => some
     in choose patterns end
 
+  fun open_conversion_binder term =
+    (admit_count_up_to "canon-binder-opening"
+       SmtResource.max_bv_replay_term_nodes term;
+     SmtReplayImport.dest_abs_preserving_names term)
+
+  fun close_conversion_binder term variable body_thm =
+    let
+      val _ = admit_native "canon-binder-opening" term
+      val _ = List.app (admit_native "canon-binder-hypothesis")
+        (Thm.hyp body_thm)
+      val _ = admit_body_result (boolSyntax.rhs (Thm.concl body_thm))
+    in anchor_left term (Thm.ABS variable body_thm) end
+
   (* Discover on IDs and prove only bounded constructor prefixes. The
      original operands enter neither matching nor schema INST: assembly
      uses graph names and realization happens once, after closing D.
@@ -990,8 +1001,7 @@ struct
     let
       val graph = G.new ()
       val scope = G.root_scope graph
-      val binder_budget = SmtResource.max_bv_replay_term_nodes
-      val maximum = SmtResource.scaled binder_budget
+      val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       val binder_changed = ref false
       fun binder term =
         if not descend then
@@ -1002,12 +1012,9 @@ struct
             (* Opening only needs the raw body and range classification.
                Name-only clash handling preserves native names without a
                full annotation admission. Unchanged binders need no ABS. *)
-            val _ = admit_count_up_to "canon-binder-opening" binder_budget term
-            val (variable,body) =
-              SmtReplayImport.dest_abs_preserving_names term
+            val (variable,body) = open_conversion_binder term
             val (body_thm,changed,_) = compact_conversion_status patterns
               true revisit propose body
-            val result = boolSyntax.rhs (Thm.concl body_thm)
           in
             if not changed then
               import_binder_island_with_limit graph scope maximum
@@ -1017,11 +1024,7 @@ struct
                 (* ABS and the final alpha anchor can inspect BOTH sides,
                    including annotations erased by the body conversion. *)
                 val _ = binder_changed := true
-                val _ = admit_native "canon-binder-opening" term
-                val _ = List.app (admit_native "canon-binder-hypothesis")
-                  (Thm.hyp body_thm)
-                val _ = admit_body_result result
-                val theorem = anchor_left term (Thm.ABS variable body_thm)
+                val theorem = close_conversion_binder term variable body_thm
                 val target = boolSyntax.rhs (Thm.concl theorem)
                 val _ = admit_native "canon-binder-import" target
                 val imported = G.admit_binder graph scope maximum target
@@ -1488,22 +1491,48 @@ struct
 
   fun z3_rewrite_canon_conv tm = #1 (z3_rewrite_canon_with_source tm)
 
-  fun reflexive_orientation order term =
+  (* Prove reflexivity even when optional sharing keeps two opaque nodes.
+     The order admits native binder comparison. The kernel checks equality. *)
+  fun reflexive_reduction order term =
     if boolSyntax.is_eq term then
       let val (left,right) = boolSyntax.dest_eq term in
         if order (left,right) = EQUAL then
-          SOME (Conv.REWR_CONV boolTheory.REFL_CLAUSE)
+          let val equal =
+            if Term.is_abs left andalso not (Portable.pointer_eq (left,right))
+            then Thm.ALPHA left right
+            else nodewise_equality left right
+          in SOME (exact_left term (Drule.EQT_INTRO equal)) end
         else NONE
       end
     else NONE
 
   fun reflexive_equality_conv term =
     let val _ = boolSyntax.dest_eq term in
-      root_conversion (reflexive_orientation (new_term_order ())) term
+      case reflexive_reduction (new_term_order ()) term of
+        SOME theorem => theorem
+      | NONE => raise Conv.UNCHANGED
     end
 
-  fun reflexive_canon_conv term = compact_conversion true false
-    (reflexive_orientation (new_term_order ())) term
+  fun reflexive_canon_conv term =
+    let
+      val order = new_term_order ()
+      fun possible current =
+        boolSyntax.is_eq current andalso
+        order (boolSyntax.dest_eq current) = EQUAL
+      val reduce = reflexive_reduction order
+      fun binder visit current =
+        let val (variable,body) = open_conversion_binder current
+        in Option.map (close_conversion_binder current variable)
+          (visit body) end
+    in
+      if may_trigger possible term then
+        case new_shared_rewriter_with_binders binder exact_left
+            {whole = Lib.K (Option.map SOME o reduce),
+             node = Lib.K reduce} term of
+          SOME theorem => theorem
+        | NONE => checked_refl term
+      else checked_refl term
+    end
 
   fun equality_canon_conv term = compact_conversion true false
     (equality_orientation (new_term_order ())) term
