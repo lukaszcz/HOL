@@ -470,7 +470,7 @@ struct
       (smtstring_consts "smtstring"
         ["smtstr_at", "smtstr_concat", "smtstr_len", "smtstr_update",
          "smtstr_lt", "smtstr_le", "smtstr_prefixof", "smtstr_suffixof",
-         "smtstr_contains"] @
+         "smtstr_contains", "smtstr_replace_all"] @
        smtstring_consts "smtstringz3" ["seq_nth_i", "seq_unit"])
 
   fun is_symbolic_string_goal t = mentions_any symbolic_string_names t
@@ -1105,7 +1105,8 @@ struct
        smtstring_consts "smtstringz3"
          ["seq_unit", "seq_tail", "seq_eq", "seq_nth_i", "seq_stoi",
           "seq_digit", "char_is_digit", "char_bit", "aut_state",
-          "aut_accept"])
+          "aut_accept"] @
+       smtstring_consts "string" ["string_lt", "string_le"])
 
   datatype family_scan_result =
       FamilyAbsent

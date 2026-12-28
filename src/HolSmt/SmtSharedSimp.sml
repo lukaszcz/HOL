@@ -21,12 +21,17 @@ struct
   fun new_table () =
     SmtPointerTable.new
       {hint = SmtReplayImport.pointer_code 16, initial = 31, plateau = 4093}
+  val smtstr_tm = Term.rator (boolSyntax.lhs (Thm.concl
+    (Drule.SPEC_ALL smtstringTheory.SmtStr_smtstr_rep)))
+
   fun value_term values =
     let
       fun is_value term =
         is_true term orelse is_false term orelse
         numSyntax.is_numeral term orelse intSyntax.is_int_literal term orelse
         stringSyntax.is_char_literal term orelse
+        (Term.is_comb term andalso Term.same_const (Term.rator term) smtstr_tm
+         andalso is_value (Term.rand term)) orelse
         (case Lib.total listSyntax.dest_cons term of
            SOME cons =>
              SmtPointerTable.memo values term (fn () => cons_value cons)

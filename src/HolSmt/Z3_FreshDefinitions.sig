@@ -35,6 +35,8 @@ sig
     flexible : Term.term HOLset.set} -> Term.term * Term.term HOLset.set ->
     Term.term list
   val is_packed_sign_definition : Term.term -> bool
+  (* Closed values for the typed sequence witnesses recorded by parsing. *)
+  val sequence_definitions : proof_data -> Term.term list
   val named : proof_data -> Term.term list Termtab.table * Term.term list
   val boolean_aliases : proof_data -> Term.term Termtab.table
   val numbered : Term.term -> bool

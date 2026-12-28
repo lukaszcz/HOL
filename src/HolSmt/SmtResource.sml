@@ -593,18 +593,19 @@ struct
       in visit (root, 0) < 0 handle Answer answer => answer end
   end
 
+  fun admit_binder_opening term =
+    let val maximum = scaled max_bv_replay_term_nodes in
+      if SOME maximum = Int.maxInt orelse Option.isSome
+          (SmtReplayImport.bounded_raw_size maximum term)
+      then ()
+      else raise_limit "term_children"
+        ("binder body of more than " ^
+         Int.toString maximum ^ " nodes as a tree")
+    end
+
   (* A binder below one already opened needs no extra raw-size check. *)
   fun term_binder_under under term =
-    if under then Term.dest_abs term
-    else
-      let val maximum = scaled max_bv_replay_term_nodes in
-        if SOME maximum = Int.maxInt orelse Option.isSome
-            (SmtReplayImport.bounded_raw_size maximum term)
-        then Term.dest_abs term
-        else raise_limit "term_children"
-          ("binder body of more than " ^
-           Int.toString maximum ^ " nodes as a tree")
-      end
+    (if under then () else admit_binder_opening term; Term.dest_abs term)
 
   fun term_children_under under term =
     if Term.is_comb term then

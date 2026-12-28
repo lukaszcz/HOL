@@ -29,6 +29,7 @@ sig
   val smt_ubv_to_fp_CONV : Conv.conv
   val smt_sbv_to_fp_CONV : Conv.conv
 
+  val is_ground_float : Term.term -> bool
   val add_smtfloat_to_compset :
     computeLib.compset -> computeLib.compset
 end

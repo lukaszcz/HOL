@@ -34,12 +34,13 @@ SmtCongruence.{sig,sml} Equality reasoning written into a goal for provers:
                         congruence, symmetry and transitivity.
 SmtDatatypeProve.sml    Checked proofs for SMT-LIB datatype operations.
 SmtFpProve.sml          Checked proofs for SMT-LIB floating-point operations.
-SmtNonlinearProve.{sig,sml} Checked proofs about products and integer
-                        division: case splits, linear arithmetic over
-                        monomials and products of pairs of facts.
+SmtNonlinearProve.{sig,sml} Checked nonlinear arithmetic by case splits,
+                        linear arithmetic over monomials, and products of
+                        facts, including univariate polynomial certificates.
 SmtListedBits.{sig,sml} Proofs about a word given as a list of its bits.
 SmtSeqEquations.{sig,sml}
-                        Equations between concatenations of lists and strings.
+                        Concatenation, prefix, suffix, order and replacement
+                        proofs for lists and strings.
 SmtSeqProve.{sig,sml}   Checked proofs for SMT-LIB sequence operations.
 SmtStepProve.{sig,sml}  The general prover for one proof step of either
                         solver: propositional skeleton, then the provers of
@@ -121,9 +122,9 @@ target: `UNSAT NONE` from the generic SMT tactic is not an acceptable
 it is outside the checked `Z3_TAC` trusted-code-base boundary.
 
 `CVC_TAC` is the checked cvc5 tactic.  Its default proof format is cvc5 CPC
-with `--proof-granularity=dsl-rewrite`; the CPC parser version-gates every
-rule and the replay engine reconstructs a HOL theorem before `CVC.sml` checks
-its hypotheses, conclusion, and oracle tags.  Set `HOL4_CVC_EXECUTABLE` to
+with `--proof-granularity=dsl-rewrite` and `--proof-print-conclusion`.
+Replay reconstructs a HOL theorem before `CVC.sml` checks its hypotheses,
+conclusion, and oracle tags.  Set `HOL4_CVC_EXECUTABLE` to
 select cvc5, or set it to the empty string to disable cvc5.  If unset,
 HolSmt tries `CVC5` and then `cvc5` on `PATH`.  CPC is the sole checked
 cvc5 replay format.
@@ -430,8 +431,15 @@ Arithmetic replay can reject a goal using a sampled counterexample. Early
 linear trials can simplify plain polynomials or treat products and symbolic
 divisors as opaque. Direct product bounds can be tried before refutation.
 SmtNonlinearProve tests the available facts by linear arithmetic over
-monomials before deriving products or splitting branches. Nested divisions
-and heavily shared arithmetic can put this refutation first. Linear goals
+monomials before cancelling common factors by sign or deriving products of
+facts. For one real variable, it uses exact rational Bernstein coefficients
+over the tightest bounds, dividing the interval when necessary. A single
+bound can also certify a polynomial whose expansion in powers of that bound
+has the required sign. When a nonlinear fact excludes a tail of the real
+line, that certificate supplies a missing interval endpoint. Nonzero literal
+SMT real divisors are converted to
+field division before linear and nonlinear arithmetic. Nested divisions and
+heavily shared arithmetic can put refutation first. Linear goals
 with literal Euclidean divisors can run the native procedure under the
 enclosing budget. A compact equivalence in that fragment can try the native
 procedure on both directions together before proving them separately.
@@ -458,8 +466,7 @@ for the full SMT-LIB alphabet and regular-language operations.
 
 The transfer rewrites literal images to `SmtStr` values for checked replay.
 CPC replay uses substring identities for symbolic prefixes and suffixes.
-When cvc5 omits the result of `str-contains-refl`, replay derives it
-from the argument and checks any explicit result against that theorem.
+CPC replay derives the result of `str-contains-refl` from its argument.
 
 FloatingPoint replay covers goals stated over the canonical-NaN `smtfp`
 carrier.  Native `binary_ieee` goals reach the SMT FloatingPoint sort only
@@ -480,6 +487,11 @@ It does not claim that raw `float` record equality is SMT FloatingPoint
 equality: any residual raw-float term is emitted with an uninterpreted sort,
 never an FP sort.  Checked Z3 and cvc5 replay covers the corpus-demonstrated
 part of this surface; unsupported symbolic shapes are named D2 gates.
+
+Checked replay lowers format conversion and signed and unsigned word
+conversion through proved word circuits. It evaluates real conversions whose
+arguments are closed. Open real conversions enter the graph as opaque
+floating-point inputs.
 
 Phase 4 FloatingPoint support and diagnostic matrix:
 
@@ -858,15 +870,15 @@ proof format is CPC at `dsl-rewrite` granularity.
 
 - `CVC.sml` records the original goal, invokes cvc5 in CPC mode, validates the
   reconstructed theorem against that goal, and rejects oracle tags.
-- `CPC_Proof.sml` version-gates the cvc5 CPC rule vocabulary.
-- `CPC_ProofParser.sml` treats CPC proof text as untrusted input; unknown
-  constructs or rules fail with the cvc5 version in the diagnostic.
-- `CPC_ProofReplay.sml` reconstructs supported steps through HOL kernel
-  inferences and checked tactic certificates. If a rewrite handler declines
-  or proves a different conclusion, the shared step prover tries the stated
-  conclusion from the cited premises. A rewrite without its own handler
-  uses the shared prover directly. When cvc5 omits the conclusion, replay
-  builds it from the published rewrite schema and the proof arguments.
+- `CPC_Proof.sml` selects specialized handlers for the measured CPC dialect.
+- `CPC_ProofParser.sml` treats proof text as untrusted input. Definitions
+  and printed conclusions are elaborated on demand in their original
+  declaration environments.
+- `CPC_ProofReplay.sml` reconstructs each step through HOL kernel inferences
+  and checked tactic certificates. When a rule has no specialized handler
+  or its handler declines, the shared step prover tries the stated
+  conclusion from the cited premises. When a rewrite omits its conclusion,
+  replay builds it from the published rewrite schema and proof arguments.
 
 `CVC_ORACLE_TAC` and `CVC.CVC_SMT_Oracle` are outside this checked boundary.
 For `CVC_TAC`, `UNSAT NONE` is not accepted: CPC replay must produce

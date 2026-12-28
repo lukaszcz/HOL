@@ -7110,7 +7110,8 @@ local
         raise ERR "linear_arithmetic_rewrite_prove"
           "conditional rewrite is outside polynomial normal form"
     in
-      SmtReplayCanon.arith_poly_norm_prove target
+      SmtReplayCanon.arith_poly_norm_prove
+        SmtArithProve.prove_with_cases target
     end
 
   fun unsupported_rewrite version attempts target =
@@ -7759,7 +7760,7 @@ local
     val deferred_unification = ref (NONE : (thm * term list) option)
     val checked_normalization =
       ref (NONE : (thm * term * thm option Susp.susp) option)
-    val deferred_array = ref false
+    val deferred_array = ref (NONE : (term -> thm) option)
     val pre_bblast_skeleton_attempted = ref false
     val pre_bblast_state = ref (NONE : state option)
     fun retry_slot () =
@@ -7773,16 +7774,16 @@ local
       else attempts := !attempts @ [fragment]
     fun rewrite_profile fragment name prove input =
       (record_attempt fragment; profile name prove input)
-    fun array_rewrite name =
+    fun array_rewrite name prove =
       let
-        val thm = rewrite_profile "arrays/set" name SmtArrayProve.array_prove t
+        val thm = rewrite_profile "arrays/set" name prove t
       in
         (state_cache_thm state thm, thm)
       end
     fun deferred_array_rewrite () =
-      if !deferred_array then
-        array_rewrite "rewrite(25b)(deferred-array-set)"
-      else raise ERR "z3_rewrite" "Array replay was not deferred"
+      case !deferred_array of
+        SOME prove => array_rewrite "rewrite(25b)(deferred-array-set)" prove
+      | NONE => raise ERR "z3_rewrite" "Array replay was not deferred"
     fun skeleton_congruence rewrite_child =
       let
         fun same_head (left, right) =
@@ -8347,14 +8348,24 @@ local
                    else raise ERR "z3_rewrite"
                      "no function-valued application congruence")
                   handle Feedback.HOL_ERR _ =>
-                  (* Check quantified Boolean structure before Array
-                     extensionality, keeping the complete Array fallback. *)
-                  (if quantified_context () andalso
-                      not (SmtArrayProve.has_update_comb t) andalso
-                      SmtArrayProve.has_array_family t
-                   then (deferred_array := true;
-                     raise ERR "z3_rewrite" "deferred Array replay")
-                   else array_rewrite "rewrite(10)(array-set)")))))
+                  (case SmtArrayProve.classify_rewrite
+                          (quantified_context ()) t of
+                     SmtArrayProve.EarlyArray =>
+                       array_rewrite "rewrite(10)(array-set)"
+                         SmtArrayProve.admitted_rewrite_prove
+                   | SmtArrayProve.EarlySimplifiers =>
+                       (array_rewrite "rewrite(10)(array-set)"
+                          SmtArrayProve.admitted_rewrite_simplify
+                        handle error as Feedback.HOL_ERR _ =>
+                          (deferred_array :=
+                             SOME SmtArrayProve.admitted_rewrite_reduce;
+                           raise error))
+                   | SmtArrayProve.DeferredArray =>
+                       (deferred_array :=
+                          SOME SmtArrayProve.admitted_rewrite_prove;
+                        raise ERR "z3_rewrite" "deferred Array replay")
+                   | SmtArrayProve.NoArray =>
+                       raise ERR "z3_rewrite" "no Array rewrite")))))
         (fn () =>
     (* E1(c): theorem reuse is a redundant performance cache. *)
       (state, rewrite_profile "cached-checked-theorems"
@@ -10527,6 +10538,196 @@ local
       (state_cache_thm state thm, thm)
     end)
 
+  val witness_rules = SmtSharedSimp.rules (simpLib.++
+    (boolSimps.bool_ss, simpLib.rewrites
+      [smtstringz3Theory.seq_eq_def,
+       smtstringz3Theory.seq_witness_suffix_characteristic,
+       smtstringz3Theory.seq_witness_suffix_length,
+       smtstringz3Theory.smtstr_witness_suffix_characteristic,
+       smtstringz3Theory.smtstr_witness_suffix_length_characteristic,
+       smtstringz3Theory.seq_witness_head_tail_characteristic,
+       smtstringz3Theory.smtstr_witness_head_tail_characteristic,
+       smtstringz3Theory.smtstr_witness_prefix_mismatch_lengths,
+       smtstringz3Theory.smtstr_witness_mismatch,
+       smtstringz3Theory.smtstr_witness_char_bound]))
+
+  fun guarded_witness_prove facts target =
+    let
+      val assumed = Thm.ASSUME (boolSyntax.mk_neg target)
+      val branch = SmtSeqEquations.conjunctive_facts assumed
+      val available = branch @ facts
+      val order = Susp.delay SmtReplayTermBridge.new_term_order
+      fun body th = boolSyntax.dest_neg (Thm.concl th)
+      fun apply rule theorem =
+        Thm.MP (Drule.PART_MATCH (#1 o boolSyntax.dest_imp) rule
+          (Thm.concl theorem)) theorem
+      fun strip_seq_eq th =
+        case Lib.total (Conv.CONV_RULE (Conv.RAND_CONV
+            (Conv.REWR_CONV smtstringz3Theory.seq_eq_def))) th of
+          SOME fact => fact
+        | NONE => th
+      val denied = Susp.delay (fn () => List.map strip_seq_eq branch)
+      fun same a b =
+        if Susp.force order (a, b) = EQUAL then
+          SOME (SmtReplayTermBridge.nodewise_equality a b)
+        else NONE
+      fun cancel a b =
+        let
+          val left = SmtSeqEquations.normal_conv a
+          val right = SmtSeqEquations.normal_conv b
+          val middle = same (boolSyntax.rhs (Thm.concl left))
+                            (boolSyntax.rhs (Thm.concl right))
+        in Option.map (fn middle =>
+          Thm.TRANS left (Thm.TRANS middle (Thm.SYM right))) middle end
+      fun contradict compare denied theorem =
+        Option.map (fn equality => Thm.MP denied (Thm.EQ_MP equality theorem))
+          (compare (Thm.concl theorem) (body denied))
+      fun align a b =
+        case same a b of
+          SOME equality => SOME equality
+        | NONE => if boolSyntax.is_eq b then
+            SmtResource.or_else (fn () => cancel a b) (fn () => NONE)
+          else NONE
+      fun close theorem =
+        if boolSyntax.is_neg (Thm.concl theorem) then
+          Lib.get_first (contradict same theorem) (Susp.force denied)
+        else Lib.get_first (fn fact =>
+          if boolSyntax.is_neg (Thm.concl fact) then
+            case contradict align fact theorem of
+              SOME proof => SOME proof
+            | NONE => contradict align fact (Thm.SYM theorem)
+          else NONE) (Susp.force denied)
+      fun split bounds =
+        let
+          val guards = Drule.CONJUNCTS bounds
+          val rules = List.concat (List.map Drule.CONJUNCTS
+            [smtstringz3Theory.seq_witness_head_tail_characteristic,
+             smtstringz3Theory.smtstr_witness_head_tail_characteristic])
+          fun decompose guard =
+            Lib.get_first (fn rule =>
+              case Lib.total (apply rule) guard of
+                SOME theorem => close (Drule.EQT_ELIM theorem)
+              | NONE => NONE) rules
+          fun mismatch rule =
+            case Lib.total (apply rule) bounds of
+              SOME theorem =>
+                (case close theorem of
+                   SOME result => SOME result
+                 | NONE =>
+                     let val reversed = Conv.CONV_RULE
+                       (Conv.RAND_CONV Conv.SYM_CONV) theorem
+                     in close reversed end)
+            | NONE => NONE
+        in
+          case Lib.get_first decompose guards of
+            SOME result => SOME result
+          | NONE => Lib.get_first mismatch
+              [smtstringz3Theory.seq_witness_mismatch,
+               smtstringz3Theory.smtstr_witness_mismatch]
+        end
+      fun order_bounds prefix =
+        Lib.get_first (fn other =>
+          if boolSyntax.is_neg (Thm.concl other) then
+            Lib.get_first (fn rule =>
+              Option.mapPartial split
+                (Lib.total (apply rule) (Thm.CONJ prefix other)))
+              [smtstringz3Theory.smtstr_witness_mismatch_order,
+               smtstringz3Theory.seq_witness_mismatch_order]
+          else NONE) available
+      val length_head = Term.prim_mk_const
+        {Thy = "smtstring", Name = "smtstr_len"}
+      val numeric = Susp.delay (fn () => List.filter (fn th =>
+        SmtResource.exists_dag (fn t => listSyntax.is_length t orelse
+          Term.same_const t length_head) (Thm.concl th)) available)
+      fun length_bounds prefix =
+        let
+          fun use rule =
+            let
+              val rule = Drule.SPEC_ALL rule
+              val (tests, _) = boolSyntax.dest_imp (Thm.concl rule)
+              val (negative, bound) = boolSyntax.dest_conj tests
+              val rule = Thm.DISCH negative (Thm.DISCH bound
+                (Thm.MP rule (Thm.CONJ (Thm.ASSUME negative)
+                                      (Thm.ASSUME bound))))
+            in
+              case Lib.total (apply rule) prefix of
+                NONE => NONE
+              | SOME remainder =>
+                  let
+                    val (goal, _) = boolSyntax.dest_imp (Thm.concl remainder)
+                    val bound = SmtResource.or_else
+                      (fn () => SOME (SmtSeqEquations.prove_length_bound
+                        (Susp.force numeric) goal))
+                      (fn () => NONE)
+                  in Option.mapPartial (split o Thm.MP remainder) bound end
+            end
+        in Lib.get_first use
+          [smtstringz3Theory.smtstr_witness_prefix_mismatch_lengths,
+           smtstringz3Theory.seq_witness_mismatch_lengths]
+        end
+      val prefix_heads = [
+        Term.prim_mk_const {Thy = "list", Name = "isPREFIX"},
+        Term.prim_mk_const {Thy = "smtstring", Name = "smtstr_prefixof"}]
+      fun negative_prefix fact =
+        case Lib.total body fact of
+          SOME atom =>
+            let val (head, args) = boolSyntax.strip_comb atom in
+              length args = 2 andalso List.exists (Term.same_const head)
+                prefix_heads
+            end
+        | NONE => false
+      fun from_prefix fact =
+        if negative_prefix fact then
+          case order_bounds fact of
+            SOME result => SOME result
+          | NONE => length_bounds fact
+        else NONE
+    in
+      case Lib.get_first from_prefix available of
+        SOME contradiction => Thm.CCONTR target contradiction
+      | NONE => raise ERR "guarded_witness_prove" "no proved witness guard"
+    end
+
+  (* Use the definitions of the typed sequence witnesses in the step.
+     Any definition used in its proof is discharged at finalization. *)
+  fun z3_seq_witnesses candidates (state : state, premises, goal) =
+    let
+      fun decline () =
+        raise ERR "z3_seq_witnesses" "no sequence witness occurs"
+      val variables = replay_free_variables goal
+      val definitions = List.filter (fn equation =>
+        HOLset.member (variables, boolSyntax.lhs equation)) candidates
+      val () = if null definitions then decline () else ()
+      val (unfold, term) =
+        checked_definition_normalization (#var_set state) definitions goal
+      fun simplify facts =
+        let
+          val implication =
+            boolSyntax.list_mk_imp (List.map Thm.concl facts, term)
+          val rewrite = Option.getOpt
+            (SmtSharedSimp.normal_form witness_rules [] implication,
+             Thm.REFL implication)
+          val reduced = boolSyntax.rhs (Thm.concl rewrite)
+          val theorem =
+            if Term.aconv reduced boolSyntax.T then boolTheory.TRUTH
+            else SmtSeqEquations.cancel_prove reduced
+        in Drule.LIST_MP facts (Thm.EQ_MP (Thm.SYM rewrite) theorem) end
+      fun prove facts = SmtResource.or_else
+        (fn () => guarded_witness_prove facts term)
+        (fn () => simplify facts)
+      fun contextual () =
+        let
+          val assertions = HOLset.union (#asserted_hyps state,
+                                        #allowed_asserted_hyps state)
+          val facts = List.concat (List.map
+            (SmtSeqEquations.conjunctive_facts o Thm.ASSUME)
+            (HOLset.listItems assertions))
+        in prove facts end
+      val theorem = SmtResource.or_else (fn () => prove []) contextual
+    in
+      (state, Drule.LIST_MP premises (Thm.EQ_MP (Thm.SYM unfold) theorem))
+    end
+
   (* Z3's `seq` tag covers both Phase-4 Strings and polymorphic sequences.
      The latter are native HOL lists, while String remains on its dedicated
      carrier.  Keep the existing string wrapper intact for the former and
@@ -10563,21 +10764,28 @@ local
          smtstringz3Theory.smtstr_to_code_length_one_upper_clause,
          smtstringz3Theory.char_seq_unit_inv,
          smtstringz3Theory.seq_head_tail_word18_z3_index]
+      fun ordinary () =
+        if SmtSeqProve.has_seq_type target then z3_th_lemma_native_seq args
+        else
+          case (SmtResource.or_else
+            (fn () => SOME (profile "th_lemma_seq(word-equations)"
+               SmtSeqEquations.cancel_prove target))
+            (fn () => SmtResource.or_else
+               (fn () =>
+                  SOME (SmtStringProve.replay_parametric_seq_prove target))
+               (fn () => NONE))) of
+            SOME theorem => (state, Drule.LIST_MP thms theorem)
+          | NONE => string_route ()
     in
       case direct of
         SOME result => result
-      | NONE => if SmtSeqProve.has_seq_type target then
-        z3_th_lemma_native_seq args
-      else
-        case (SmtResource.or_else
-          (fn () => SOME (profile "th_lemma_seq(word-equations)"
-             SmtSeqEquations.cancel_prove target))
-          (fn () => SmtResource.or_else
-             (fn () =>
-                SOME (SmtStringProve.replay_parametric_seq_prove target))
-             (fn () => NONE))) of
-          SOME theorem => (state, Drule.LIST_MP thms theorem)
-        | NONE => string_route ()
+      | NONE =>
+          case Z3_FreshDefinitions.sequence_definitions (#fresh_data state) of
+            [] => ordinary ()
+          | definitions =>
+              SmtResource.or_else
+                (fn () => z3_seq_witnesses definitions (state, thms, target))
+                ordinary
     end
 
   fun z3_th_lemma_char metadata =
@@ -11856,6 +12064,7 @@ in
     let
       val data = Z3_FreshDefinitions.prepare proof
       val (named, equations) = Z3_FreshDefinitions.named data
+      val equations = equations @ Z3_FreshDefinitions.sequence_definitions data
       val state = new_replay_state_using services allowed definitions proof
         data named
     in

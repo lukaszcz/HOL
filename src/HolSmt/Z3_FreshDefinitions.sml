@@ -501,7 +501,34 @@ struct
                   variables : Term.term HOLset.set Susp.susp}
   type pack_rewrite = int * Term.term * Term.term HOLset.set
   type pack_index = (Term.term, pack_rewrite list) Redblackmap.dict
+  fun sequence_definition (name, kind) =
+    let
+      open Z3_Proof
+      fun constant thy constant = Term.prim_mk_const {Thy=thy, Name=constant}
+      val string = #1 (Type.dom_rng (Term.type_of name)) =
+        SmtLib_Theories.UnicodeStrings.string_ty
+      fun select string_name seq_name =
+        constant "smtstringz3" (if string then string_name else seq_name)
+      fun side string_name seq_name left =
+        Term.mk_comb (select string_name seq_name,
+          if left then boolSyntax.T else boolSyntax.F)
+      val head = side "smtstr_witness_head" "seq_witness_head"
+      val rest = side "smtstr_witness_rest" "seq_witness_rest"
+      val value =
+        case kind of
+          PrefixSuffix => select "smtstr_witness_suffix" "seq_witness_suffix"
+        | CommonPrefix =>
+            if string then constant "smtstringz3" "smtstr_witness_prefix"
+            else constant "rich_list" "lcp2"
+        | LeftHead => head true
+        | RightHead => head false
+        | LeftRest => rest true
+        | RightRest => rest false
+      val inst = Type.match_type (Term.type_of value) (Term.type_of name)
+    in boolSyntax.mk_eq (name, Term.inst inst value) end
+
   type proof_data = {rewrites : rewrite list Susp.susp,
+                     sequence_definitions : Term.term list Susp.susp,
                      stated : link list Susp.susp,
                      packs : pack_index Susp.susp,
                      named : (Term.term list Termtab.table * Term.term list)
@@ -574,6 +601,8 @@ struct
       val packs = Susp.delay (fn () => pack_index vars (Susp.force rewrites))
     in
       {rewrites=rewrites, stated=stated, packs=packs,
+       sequence_definitions=Susp.delay (fn () =>
+         List.map sequence_definition (Z3_Proof.sequence_witnesses proof)),
        named=Susp.delay (fn () =>
          case Z3_Proof.proof_introductions proof of
            [] => (Termtab.empty, [])
@@ -585,6 +614,8 @@ struct
 
   fun rewrites (data : proof_data) = Susp.force (#rewrites data)
   fun stated (data : proof_data) = Susp.force (#stated data)
+  fun sequence_definitions (data : proof_data) =
+    Susp.force (#sequence_definitions data)
   fun named (data : proof_data) = Susp.force (#named data)
   fun boolean_aliases (data : proof_data) = Susp.force (#boolean_aliases data)
 
