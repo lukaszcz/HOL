@@ -80,12 +80,9 @@ struct
   val string_rev_tm = const "smtstr_rev"
   val reverse_tm = const "reglan_reverse"
   val in_re_tm = const "smt_in_re"
+  val equiv_tm = const "reglan_equiv"
   val char_in_tm = const "reglan_char_in"
   val lang_tm = const "re_lang"
-
-  (* The variables of the proofs are generated, so that they differ from the
-     variables of the expressions. *)
-  val char_var = genvar numSyntax.num
 
   val code_tm = numSyntax.term_of_int
   val max_code_tm = code_tm max_code
@@ -288,6 +285,7 @@ struct
            (* the character sets that a derivative depends on *)
            ranges : interval list list Susp.susp,
            has_opaque_derivative : bool,
+           character_dependent : bool,
            nullable_thm : thm Susp.susp}
   and shape =
       Empty
@@ -312,6 +310,8 @@ struct
   fun ranges_of (Re {ranges, ...}) = Susp.force ranges
   fun has_opaque_derivative (Re {has_opaque_derivative, ...}) =
     has_opaque_derivative
+  fun character_dependent (Re {character_dependent, ...}) =
+    character_dependent
   fun nullable_thm (Re {nullable_thm, ...}) = Susp.force nullable_thm
 
   fun same r s = id_of r = id_of s
@@ -375,13 +375,13 @@ struct
     {nodes : (key, re) Redblackmap.dict ref,
      opaque : (term, int) Redblackmap.dict ref,
      assignments : (term * bool) list,
-     symbolic_derivative : bool ref,
+     character : term,
      reversals : (int, normal) Redblackmap.dict ref,
      (* concatenations, unions and intersections of two normal forms, keyed
         by the operation: a tag of a semilattice, or 2 for concatenation *)
      pairs : (key, normal) Redblackmap.dict ref,
-     (* id, variable and definition of the compound nodes, newest first *)
-     compounds : (int * (term * term)) list ref,
+     (* Id, character dependency, and equation, newest first. *)
+     compounds : (int * bool * (term * term)) list ref,
      (* derivatives, keyed by membership in the character sets, and by the
         character if it is a given one *)
      derivs : (key, normal) Redblackmap.dict ref,
@@ -399,11 +399,11 @@ struct
         each with the place for its instance at the expressions *)
      links : (thm option ref * thm Susp.susp) list ref}
 
-  fun new_session assignments : session =
+  fun session_for character assignments : session =
     {nodes = ref (Redblackmap.mkDict key_compare),
      opaque = ref (Redblackmap.mkDict (SmtReplayTermBridge.new_term_order ())),
      assignments = assignments,
-     symbolic_derivative = ref false,
+     character = character,
      reversals = ref (Redblackmap.mkDict Int.compare),
      pairs = ref (Redblackmap.mkDict key_compare),
      compounds = ref [],
@@ -413,6 +413,11 @@ struct
      converted = SmtReplayCanon.new_pointer_table (),
      leaves = ref (Redblackmap.mkDict Term.compare),
      links = ref []}
+
+  fun new_session assignments = session_for (genvar numSyntax.num) assignments
+
+  fun compound_groups (s : session) =
+    List.partition #2 (!(#compounds s))
 
   fun memo table key compute =
     case Redblackmap.peek (!table, key) of
@@ -429,13 +434,15 @@ struct
           SOME table => table
         | NONE =>
             let
+              val (dependent, independent) = compound_groups s
+              fun hypotheses [] = []
+                | hypotheses entries = assumed
+                    (List.map (fn (id, _, eq) => (id, mk_eq eq)) entries)
               val table =
                 List.foldl (fn ((id, th), table) =>
                   Redblackmap.insert (table, ([id], []), th))
                   (Redblackmap.mkDict key_compare)
-                  (assumed
-                     (List.map (fn (id, eq) => (id, mk_eq eq))
-                        (!(#compounds s))))
+                  (hypotheses dependent @ hypotheses independent)
             in
               #definitions s := SOME table; table
             end
@@ -529,9 +536,8 @@ struct
                (fn () => is_number Arbnum.zero i orelse nullable r), [r])
           | Opaque (_, tm) => (tm, fn () => #1 (assume_nullable s tm), [])
           | OpaqueDerivative (r, c) =>
-              (#symbolic_derivative s := true;
-               (list_mk_comb (deriv_tm, [c, term_of r]),
-                unsupported_derivative, [r]))
+              (list_mk_comb (deriv_tm, [c, term_of r]),
+               unsupported_derivative, [r])
         val chars =
           case shape of
             Range interval => SOME [interval]
@@ -551,16 +557,21 @@ struct
               List.foldl (fn (r, sets) => merge_ranges (ranges_of r, sets))
                 [] children
         val id = Redblackmap.numItems (!(#nodes s))
+        val dependent =
+          (case shape of OpaqueDerivative (_, c) => is_var c | _ => false)
+          orelse List.exists character_dependent children
         val (term, definition) =
           if List.null children then (tm, NONE)
           else
             let val v = genvar reglan_ty
             in
-              #compounds s := (id, (v, tm)) :: !(#compounds s); (v, SOME tm)
+              #compounds s := (id, dependent, (v, tm)) :: !(#compounds s);
+              (v, SOME tm)
             end
       in
         Re {id = id, shape = shape, term = term, definition = definition,
             nullable = Susp.delay empty_word, chars = chars,
+            character_dependent = dependent,
             ranges = Susp.delay ranges,
             has_opaque_derivative =
               (case shape of OpaqueDerivative _ => true
@@ -1089,40 +1100,38 @@ struct
       fn () => valOf (!instance)
     end
 
-  (* Instantiate the theorems given to 'later', together: replace their
-     variables by the expressions, sharing subterms, and discharge the
-     hypothesis about them.  This is the one step whose cost depends on the
-     number of all nodes, and the last use of the definitions. *)
+  (* Restore a group of shared definitions from children to parents.
+     Variables from the other group remain named. *)
+  fun restore_compounds compounds th =
+    let
+      fun written full tm =
+        if is_comb tm then
+          mk_comb (written full (rator tm), written full (rand tm))
+        else
+          case Redblackmap.peek (full, tm) of SOME e => e | NONE => tm
+      val (_, theta, dependent, independent) =
+        List.foldr (fn ((_, depends, (v, tm)), (full, theta, yes, no)) =>
+          let
+            val e = written full tm
+            val (yes, no) = if depends then (e :: yes, no) else (yes, e :: no)
+          in
+            (Redblackmap.insert (full, v, e), (v |-> e) :: theta, yes, no)
+          end)
+          (Redblackmap.mkDict Term.compare, [], [], []) compounds
+      fun remove [] th = th
+        | remove expressions th = discharge (List.map REFL expressions) th
+    in
+      remove independent (remove dependent (INST theta th))
+    end
+
+  (* Restore all remaining definitions for the delayed theorems together. *)
   fun conclude (s : session) =
     case !(#links s) of
       [] => ()
     | links =>
         let
-          (* forcing the proofs makes the definitions, if any is needed *)
           val proofs = List.map (Susp.force o #2) links
-          (* tm with each variable replaced by its expression *)
-          fun written full tm =
-            if is_comb tm then
-              mk_comb (written full (rator tm), written full (rand tm))
-            else
-              case Redblackmap.peek (full, tm) of
-                SOME e => e
-              | NONE => tm
-          (* children before parents; the expressions end up newest first, as
-             the definitions are *)
-          val (_, theta, expressions) =
-            List.foldr (fn ((_, (v, tm)), (full, theta, expressions)) =>
-              let val e = written full tm
-              in
-                (Redblackmap.insert (full, v, e), (v |-> e) :: theta,
-                 e :: expressions)
-              end)
-              (Redblackmap.mkDict Term.compare, [], []) (!(#compounds s))
-          val th = INST theta (conjoined proofs)
-          val th =
-            case !(#definitions s) of
-              NONE => th
-            | SOME _ => discharge (List.map REFL expressions) th
+          val th = restore_compounds (!(#compounds s)) (conjoined proofs)
         in
           List.app (fn (instance, th) => instance := SOME th)
             (projections th links)
@@ -1228,19 +1237,14 @@ struct
   fun char_in_at chr (a, b) =
     list_mk_comb (char_in_tm, [code_tm a, code_tm b, chr])
 
-  fun char_in interval = char_in_at char_var interval
-
-  fun char_set intervals = list_mk_disj (List.map char_in intervals)
-
   (* The character derived by: a variable or a numeral, the sets it lies in,
      and the proofs of the facts about it. *)
   type character =
     {term : term, member : interval list -> bool, holds : term -> thm}
 
-  (* char_var, as a character of the given class; facts about it are
-     assumed *)
-  fun any_character member : character =
-    {term = char_var, member = member, holds = ASSUME}
+  (* The symbolic character of a class, with its properties assumed. *)
+  fun any_character (s : session) member : character =
+    {term = #character s, member = member, holds = ASSUME}
 
   val deriv_chars = by_definitions reglan_deriv_chars
   val deriv_concat_nullable = by_definitions reglan_deriv_concat_nullable
@@ -1279,6 +1283,7 @@ struct
   and derivative s (c : character) x : normal =
     let
       val {term = chr, member, holds} = c
+      val char_var = #character s
       fun derivative_of tm = list_mk_comb (deriv_tm, [chr, tm])
       val raw = derivative_of (term_of x)
       val d = deriv s c
@@ -1765,7 +1770,7 @@ struct
               val successors =
                 List.map (fn class : char_class =>
                   let
-                    val c = any_character (#member class)
+                    val c = any_character s (#member class)
                     val (dx, dy) = (deriv s c x, deriv s c y)
                   in (class, dx, dy, context relation (#1 dx, #1 dy)) end)
                   classes
@@ -1850,8 +1855,10 @@ struct
             fold pair (mp context_join (CONJ (close left) (close right)))
     in close end
 
-  fun discharge_class s ranges ((lo, hi), member, th) =
+  fun discharge_class (s : session) ranges ((lo, hi), member, th) =
     let
+      val char_in = char_in_at (#character s)
+      fun char_set intervals = list_mk_disj (List.map char_in intervals)
       val inside = char_in (lo, hi)
       fun fact (tag, bounds) prove =
         memo (#facts s) (tag :: lo :: hi :: bounds, []) prove
@@ -1954,6 +1961,7 @@ struct
                      ({pair = (x, y), successors} : explored) =
     let
       val ranges = merge_ranges (ranges_of x, ranges_of y)
+      val char_var = #character s
       val certify = successor_context s relation members
       fun class_theorem ({member, intervals}, dx : normal, dy : normal, ctx) =
         let
@@ -1991,6 +1999,7 @@ struct
                 (explored as {pair = (x, y), ...} : explored) =
     let
       val (_, _, definition) = closure_theorem relation
+      val char_var = #character s
       val unfolded =
         SPECL [relation_var, char_var, term_of x, term_of y] definition
       val (empty_word, successor) = dest_conj (rhs (concl unfolded))
@@ -2074,6 +2083,7 @@ struct
   fun relate s relation (start as (x0, y0)) =
     let
       val explored = explore s relation start
+      val char_var = #character s
       val _ = if null explored then () else ignore (node s Empty)
       val (law, step_tm, _) = closure_theorem relation
       (* The relation stays a variable until the end, and each of its pairs
@@ -2115,31 +2125,15 @@ struct
       fun finish premise start_fact =
         MP (SPECL [term_of x0, term_of y0]
           (MP (SPEC relation_tm law) premise)) start_fact
+      (* Only the definitions mentioning the character prevent GEN.
+         The relation and the start pair stay named when they are
+         specialized, so their independent subgraphs stay shared. *)
+      val (dependent, _) = compound_groups s
+      val premise = GEN char_var
+        (if null dependent then closed else restore_compounds dependent closed)
+      val (premise, start_fact) = CONJ_PAIR (seal premise)
     in
-      if !(#symbolic_derivative s) then
-        (* The definitions of opaque derivatives can mention char_var.  Apply
-           them to the whole closure proof before generalizing the character.
-           Instantiate the closure law at the same relation and start pair. *)
-        let
-          val live = CONJ (seal closed)
-            (LIST_CONJ [REFL (term_of x0), REFL (term_of y0),
-                        REFL relation_tm])
-          val expanded = later s (Susp.delay (fn () => live))
-        in
-          fn () =>
-            let
-              val (both, parameters) = CONJ_PAIR (expanded ())
-              val (x, rest) = CONJ_PAIR parameters
-              val (y, relation) = CONJ_PAIR rest
-              val rel = lhs (concl relation)
-              val theorem = MP (SPEC rel law) (GEN char_var (CONJUNCT1 both))
-            in MP (SPECL [lhs (concl x), lhs (concl y)] theorem)
-                 (CONJUNCT2 both)
-            end
-        end
-      else
-        let val (premise, start_fact) = CONJ_PAIR (seal (GEN char_var closed))
-        in later s (Susp.delay (fn () => finish premise start_fact)) end
+      later s (Susp.delay (fn () => finish premise start_fact))
     end
 
   (* -------------------------------------------------------------------- *)
@@ -2181,23 +2175,24 @@ struct
 
   val right_var_of_subset = mk_var ("s", reglan_ty)
 
+  fun transport_subset (r, t) (left, right) inclusion =
+    let
+      val law = INST
+        [expression_var |-> r, left_lang_var |-> rand (concl left),
+         right_var_of_subset |-> t, right_lang_var |-> rand (concl right)]
+        reglan_equiv_subset
+    in
+      MP law (LIST_CONJ [left, right, inclusion])
+    end
+
   fun derivative_subset s (r, t) =
     let
       val x = convert s r
       val y = convert s t
       val related = relate s Inclusion (#1 x, #1 y)
       val () = conclude s
-      val x_th = proof_of x
-      val y_th = proof_of y
-      (* under the quantifier of the last premise, matching would traverse
-         the expressions *)
-      val law =
-        INST
-          [expression_var |-> r, left_lang_var |-> rand (concl x_th),
-           right_var_of_subset |-> t, right_lang_var |-> rand (concl y_th)]
-          reglan_equiv_subset
     in
-      MP law (LIST_CONJ [x_th, y_th, related ()])
+      transport_subset (r, t) (proof_of x, proof_of y) (related ())
     end
 
   (* Each Boolean node has one name.  The SAT goal contains only equations
@@ -2259,8 +2254,7 @@ struct
                       TRANS (AP_THM (AP_TERM lang_tm (lookup v)) u)
                         (REWR_CONV law (membership definition u))
                   in
-                    definitions := (v, mk_eq (v, definition), e) ::
-                      !definitions;
+                    definitions := (v, mk_eq (v, definition)) :: !definitions;
                     (mk_eq (p, body), fact)
                   end
               | NONE => (mk_imp (p, valid), fn _ =>
@@ -2285,7 +2279,7 @@ struct
             List.foldl (fn ((v, th), table) =>
               Redblackmap.insert (table, v, th))
               (Redblackmap.mkDict Term.compare)
-              (assumed (List.map (fn (v, pair, _) => (v, pair)) defs))
+              (assumed defs)
         fun lookup v = Redblackmap.find (proofs, v)
         val generic = GEN u (MP (INST (!names) theorem)
           (conjoined (List.map (fn (_, fact) => fact lookup) (!clauses))))
@@ -2296,11 +2290,29 @@ struct
         | Inclusion => generic
         (* Generalize and apply the equivalence law before restoring the
            input graph. Discharge all constructor definitions together. *)
+        val restore = subst (!expressions)
         val result = INST (!expressions) generic
+        fun definition_instance (_, equation) =
+          let val (a, b) = dest_eq (restore equation)
+          in SmtReplayTermBridge.nodewise_equality a b end
+        val result =
+          case !definitions of
+            [] => result
+          | defs => discharge (List.map definition_instance defs) result
+        val (left, right) = (restore left, restore right)
       in
-        case !definitions of
-          [] => result
-        | defs => discharge (List.map (fn (_, _, e) => REFL e) defs) result
+        if Portable.pointer_eq (left, r) andalso
+           Portable.pointer_eq (right, t) then result
+        else
+          case relation of
+            Equivalence =>
+              SmtReplayTermBridge.align_conclusion
+                (list_mk_comb (equiv_tm, [r, t])) result
+          | Inclusion =>
+              transport_subset (r, t)
+                (equal_equiv (SmtReplayTermBridge.nodewise_equality r left),
+                 equal_equiv (SmtReplayTermBridge.nodewise_equality t right))
+                result
       end
   in
     fun equiv_prove (pair as (r, t)) =
@@ -2323,6 +2335,7 @@ struct
       val derivative_congruence = SPEC_ALL reglan_equiv_deriv
       fun prove outer () =
         let
+          val char_var = #character outer
           val start = convert outer regex
           val ranges = ranges_of (#1 start)
           fun in_class ({member, intervals} : char_class) =
@@ -2331,10 +2344,11 @@ struct
                 (Redblackmap.mkDict (SmtReplayTermBridge.new_term_order ()))
               fun compare target = memo comparisons target (fn () =>
                 let
-                  val session = new_session (#assignments outer)
+                  val session = session_for char_var (#assignments outer)
                   val source = convert session regex
                   val output = convert session target
-                  val dx = deriv session (any_character member) (#1 source)
+                  val dx = deriv session (any_character session member)
+                    (#1 source)
                   val related = relate session Equivalence
                     (#1 dx, #1 output)
                   val derivative = later session (#2 dx)
@@ -2379,7 +2393,7 @@ struct
   (* |- !c. facts about c ==> reglan_equiv (re_deriv c x) y, from the proof at
      char_var.  Quantifying traverses the hypothesis about the definitions;
      specialising does not. *)
-  fun quantified (derivative : normal) =
+  fun quantified char_var (derivative : normal) =
     let
       val th = proof_of derivative
       (* the definitions are an equation or a conjunction, the facts not *)
@@ -2447,8 +2461,8 @@ struct
               val general =
                 memo theorems class (fn () =>
                   Susp.delay
-                    (let val g = deriv s (any_character member) x
-                     in fn () => quantified g end))
+                    (let val g = deriv s (any_character s member) x
+                     in fn () => quantified (#character s) g end))
             in
               memo instances (names, [Arbnum.fromInt code]) (fn () =>
                 proved (#1 d, fn () =>
@@ -2648,6 +2662,29 @@ struct
 
   val member_conv = with_nullability member
 
+  val intersection_at =
+    let
+      val sample = membership
+        (list_mk_comb (inter_tm, [left_lang_var, right_lang_var])) word_var
+      val law = PURE_ONCE_REWRITE_CONV [re_lang_def] sample
+    in
+      fn target => INST_TY_TERM (match_term (lhs (concl law)) target) law
+    end
+
+  val subset_at = SPEC_ALL reglan_subset_at
+
+  (* Specializing the expanded inclusion would traverse both regexes.
+     Instantiate the small rule simultaneously at the endpoints and word. *)
+  fun include_at inclusion source destination =
+    let
+      val left = concl source
+      val (_, result) = dest_imp (concl subset_at)
+      val instance = INST_TY_TERM
+        (match_term result (mk_imp (left, destination))) subset_at
+    in
+      MP (MP instance inclusion) source
+    end
+
   (* Memberships can describe one residual word after a solver moves
      literal ends between the string and the regular expression. *)
   fun shifted relation s (facts, right) =
@@ -2698,7 +2735,7 @@ struct
             let
               val equivalent = link ()
               val opening = membership (equiv_lhs (concl equivalent)) word
-              val rule = PURE_ONCE_REWRITE_CONV [re_lang_def] opening
+              val rule = intersection_at opening
               val both = EQ_MP (SYM rule) (CONJ (left ()) (right ()))
             in EQ_MP (language_at equivalent word) both end
         in (joined, prove) end
@@ -2719,8 +2756,10 @@ struct
             val related = relate s Inclusion (x, y)
             val () = conclude s
           in
-            EQ_MP (SYM (prove_right ()))
-              (MP (SPEC word (related ())) (prove_left ()))
+            let val right = prove_right () in
+              EQ_MP (SYM right)
+                (include_at (related ()) (prove_left ()) (rhs (concl right)))
+            end
           end
       | _ => raise ERR "shifted" "expected a membership premise"
     end
@@ -2730,8 +2769,5 @@ struct
 
   fun shifted_implication facts right =
     with_nullability (shifted Inclusion) (facts, right)
-
-  fun shifted_subset (left, right) =
-    DISCH left (shifted_implication [ASSUME left] right)
 
 end

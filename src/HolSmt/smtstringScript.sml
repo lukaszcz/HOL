@@ -842,6 +842,13 @@ Proof
   simp [reglan_equiv_def]
 QED
 
+Theorem reglan_subset_at:
+  (!u. re_lang r u ==> re_lang s u) ==>
+  (re_lang r w ==> re_lang s w)
+Proof
+  metis_tac []
+QED
+
 Theorem smt_in_re_subset:
   (!u. re_lang r u ==> re_lang s u) ==>
   smt_in_re t r ==> smt_in_re t s

@@ -24,7 +24,6 @@ sig
   val member_conv : conv
   (* Compare two memberships after consuming their literal ends. *)
   val shifted_equiv : term * term -> thm
-  val shifted_subset : term * term -> thm
   val shifted_implication : thm list -> term -> thm
 
 end
