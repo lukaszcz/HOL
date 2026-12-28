@@ -10,6 +10,8 @@ struct
     | theorems XorElim2 = [cpcCoreTheory.xor_elim2]
     | theorems NotXorElim1 = [cpcCoreTheory.not_xor_elim1]
     | theorems NotXorElim2 = [cpcCoreTheory.not_xor_elim2]
+    | theorems ArraysReadOverWriteContra =
+        [cpcCoreTheory.arrays_read_over_write_contra]
 
   fun argument_equation [tm] =
         if boolSyntax.is_eq tm then SOME tm else NONE

@@ -8,6 +8,7 @@ struct
   datatype proof_version_support = CVCVersions of string list
 
   datatype law = XorElim1 | XorElim2 | NotXorElim1 | NotXorElim2
+    | ArraysReadOverWriteContra
 
   (* One constructor per registered replay handler, named H followed by the
      handler in CamelCase.  [handler_name] is the string view. *)
@@ -1729,6 +1730,8 @@ struct
     mk_rule ProofRule ("reordering", HReordering),
     mk_rule ProofRule ("arith", HArith),
     mk_rule ProofRule ("array", HArray),
+    mk_rule ProofRule ("arrays_read_over_write_contra",
+      HCoreLaw ArraysReadOverWriteContra),
     mk_rule ProofRule ("arrays_ext", HArraysExt),
     mk_rule ProofRule ("arrays-select-const", HArraysSelectConst),
     mk_rule ProofRule ("arrays_read_over_write_1", HArraysReadOverWrite),

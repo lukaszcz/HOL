@@ -26,3 +26,9 @@ Theorem not_xor_elim2:
 Proof
   REWRITE_TAC [xor_def] >> tautLib.TAUT_TAC
 QED
+
+Theorem arrays_read_over_write_contra:
+  ~(((i:'a) =+ (e:'b)) a j = a j) ==> j = i
+Proof
+  metis_tac [HolSmtTheory.z3_array_store_select_other]
+QED
