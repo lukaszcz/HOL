@@ -2681,19 +2681,22 @@ struct
       graph_projection atoms target
       handle BinderObligation => requires_native ()
 
+    fun native_arithmetic_abstraction prove atoms target =
+      let
+        val replacements = List.map (fn atom =>
+          (Term.genvar (Term.type_of atom), atom)) atoms
+        val abstract = Term.subst (List.map (fn (variable,atom) =>
+          {redex=atom,residue=variable}) replacements) target
+      in Thm.INST (List.map (fn (variable,atom) =>
+          {redex=variable,residue=atom}) replacements) (prove abstract)
+      end
+
     fun prove_abstracting_atoms_with {native_fallback} prove atoms target =
       let
         fun native () =
-          if not native_fallback then requires_native ()
-          else
-            let
-              val replacements = List.map (fn atom =>
-                (Term.genvar (Term.type_of atom), atom)) atoms
-              val abstract = Term.subst (List.map (fn (variable,atom) =>
-                {redex=atom,residue=variable}) replacements) target
-            in Thm.INST (List.map (fn (variable,atom) =>
-              {redex=variable,residue=atom}) replacements) (prove abstract)
-            end
+          if native_fallback then
+            native_arithmetic_abstraction prove atoms target
+          else requires_native ()
       in
         let val (goal, restore) = graph_projection atoms target
         in restore (prove goal) end
@@ -2708,6 +2711,14 @@ struct
 
   fun prove_abstracting_atoms prove atoms target =
     prove_abstracting_atoms_with {native_fallback = true} prove atoms target
+
+  fun small_arithmetic_target target =
+    Option.isSome (SmtReplayImport.bounded_raw_size 256 target)
+
+  fun prove_arithmetic_shell prove atoms target =
+    if small_arithmetic_target target then
+      native_arithmetic_abstraction prove atoms target
+    else prove_abstracting_atoms prove atoms target
 
   fun arith_conditional_atoms tm =
     let
@@ -2878,7 +2889,7 @@ struct
       val introduced = arith_conditional_atoms
         (boolSyntax.list_mk_conj conclusions)
       val abstract = HOLset.addList (conditional_terms, introduced)
-      val theorem = prove_abstracting_atoms prove
+      val theorem = prove_arithmetic_shell prove
         (HOLset.listItems abstract) extended
       val result = List.foldr (fn (ant,thm) => Thm.DISCH ant thm)
         (Drule.LIST_MP (List.map Thm.ASSUME ants @ facts) theorem) ants
@@ -2892,7 +2903,7 @@ struct
   (* Arithmetic over opaque branches may suffice before deriving their
      bounds. Both methods return proofs over the original conditionals. *)
   fun arith_prove_abstracted_conditionals abstract linear atoms target =
-    prove_abstracting_atoms abstract atoms target
+    prove_arithmetic_shell abstract atoms target
     handle Feedback.HOL_ERR _ =>
       arith_profile "conditional-bounds"
         (SmtResource.with_resource_step_time "Arithmetic"
@@ -2930,7 +2941,7 @@ struct
         (arith_prove_abstracted_conditionals (with_nonlinear raw)
            (with_nonlinear linear) atoms tm
          handle Feedback.HOL_ERR error =>
-           if Option.isSome (SmtReplayImport.bounded_raw_size 256 tm)
+           if small_arithmetic_target tm
            then raw tm else raise Feedback.HOL_ERR error)
     end
 
