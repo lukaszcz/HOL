@@ -1396,6 +1396,10 @@ in
        0 <= i / a + j / b + k / c /\
        i / a + j / b + k / c <= i + j + k``,
       [z3_checked_division, thm_CVCp]),
+    (* Exercise the direct Euclidean-division certificate too. *)
+    (``0 < (a:int) /\ 0 < b /\ 0 < c /\ 0 <= i /\ 0 <= j /\ 0 <= k ==>
+       0 <= ediv i a + ediv j b + ediv k c /\
+       ediv i a + ediv j b + ediv k c <= i + j + k``, [thm_Z3p_v4]),
 
     (* arithmetic inequalities: <, <=, >, >= *)
 
@@ -3315,6 +3319,12 @@ val proved_goals = [
   ([z3], ([``(\i:int. Num (h i)) =
       (if p then (\i. if i = k then (1:num) else 0)
        else (\i. if i = j then 1 else 0))``], ``(x:int) < x + 1``)),
+  (* Natural casts of LET variables and record projections. *)
+  ([z3, cvc], ([``(r:num option) =
+        (let n = Num i in if &n <= (k:int) then NONE else SOME n)``,
+      ``r = (NONE:num option)``, ``(i:int) < 0``], ``-i <= (k:int)``)),
+  ([z3, cvc], ([``(p:person) = q with age := (if b then Num i else n)``,
+      ``b:bool``, ``(i:int) < 0``], ``-(i:int) = &((p:person).age)``)),
   (* Datatypes in function domains, nested and recursive datatypes. *)
   ([z3, cvc], ([``(f:smt_keyed_store -> int) x < f y``],
      ``(x:smt_keyed_store) <> y``)),

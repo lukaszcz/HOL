@@ -12883,8 +12883,10 @@ local
         | (head, [string]) =>
             if same_const "smtstring" "smtstr_to_code" head then
               let
-                val generic = Drule.SPEC_ALL
-                  smtstringTheory.smtstr_to_code_eager_reduction
+                (* CPC spells the lower bound as (>= (str.to_code s) 0). *)
+                val generic = Rewrite.PURE_REWRITE_RULE
+                  [Conv.GSYM integerTheory.INT_GE]
+                  (Drule.SPEC_ALL smtstringTheory.smtstr_to_code_eager_reduction)
                 val variable = Lib.singleton_of_list
                   (Term.free_vars (Thm.concl generic))
               in
@@ -15159,20 +15161,19 @@ local
                   "str-at-elim" =>
                   (case args of
                      [sequence, index] =>
-                       if is_smtstr_type (Term.type_of sequence) then
-                         owning_procedure ()
-                       else
-                         let
-                           val theorem = Drule.SPECL [sequence, index]
-                             HolSmtTheory.smt_seq_at_extract
-                         in
-                           if Term.aconv (Thm.concl theorem) expected
-                           then theorem
-                           else if Term.aconv (Thm.concl (Thm.SYM theorem))
-                               expected then Thm.SYM theorem
-                           else raise ERR name
-                             "generic Seq at/extract theorem did not match"
-                         end
+                       let
+                         val law = if is_smtstr_type (Term.type_of sequence)
+                           then smtstr_at_def
+                           else HolSmtTheory.smt_seq_at_extract
+                         val theorem = Drule.SPECL [sequence, index] law
+                         val symmetric = Thm.SYM theorem
+                       in
+                         if Term.aconv (Thm.concl theorem) expected
+                         then theorem
+                         else if Term.aconv (Thm.concl symmetric) expected
+                         then symmetric
+                         else raise ERR name "at/extract theorem did not match"
+                       end
                    | _ => raise ERR name
                        "expected sequence and index source arguments")
                 | "str-substr-concat1" =>
