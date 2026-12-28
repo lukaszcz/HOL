@@ -349,11 +349,16 @@ local
   fun term_shape term =
     if CPC_ProofParser.is_binder term then
       SmtPointerTable.memo (!term_shapes) term (fn () =>
-        case CPC_ProofParser.open_binder term of
-          SOME {body, ...} =>
-            join_shapes {conjunction = false, regroups = false, binder = true}
-              (term_shape body)
-        | NONE => unshared_shape term)
+        let val binder = {conjunction = false, regroups = false, binder = true}
+        in
+          case CPC_ProofParser.closure_parts term of
+            SOME parts => List.foldl (fn (part, shape) =>
+              join_shapes (term_shape part) shape) binder parts
+          | NONE =>
+              (case CPC_ProofParser.open_binder term of
+                 SOME {body, ...} => join_shapes binder (term_shape body)
+               | NONE => unshared_shape term)
+        end)
     else if Term.is_comb term then
       SmtPointerTable.memo (!term_shapes) term (fn () =>
         let val (operator, operand) = Term.dest_comb term in
