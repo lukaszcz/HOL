@@ -132,7 +132,8 @@ exception Declined of string
 (* The hint travels with the search rather than being recomputed at the
    failure site: CCONTR_TAC has replaced the conclusion by F long before
    the search gives up. *)
-fun no_proof function hint = raise ERR function (search_failed ^ hint)
+fun failure function hint = ERR function (search_failed ^ hint)
+fun no_proof function hint = raise failure function hint
 
 fun decline hint = raise Declined hint
 
@@ -200,13 +201,8 @@ fun refutation_with (work : work) config (assumptions, conclusion) =
     (#level work) (#budget work) config assumptions conclusion
 
 (* Only the search's own exhaustion may be answered by another attempt.
-   In particular a replay error is not a failure to find a certificate. *)
-fun exhausted_search function exn =
-  case exn of
-      Feedback.HOL_ERR error =>
-        Feedback.top_structure_of error = "linarithLib" andalso
-        Feedback.top_function_of error = function
-    | _ => false
+   A replay or extension error can carry the same public diagnostic. *)
+exception Exhausted of exn
 
 (* The diagnostics report the goal as preprocessing left it, so they stay
    on this side of the interface; the failure is reported under the
@@ -219,12 +215,12 @@ fun exhausted (work : work) function hint (assumptions, conclusion) =
      assumptions;
    linarithData.trace_terms (#level work) 2 "preprocessed conclusion"
      [conclusion];
-   no_proof function hint)
+   failure function hint)
 
 fun core_with work function hint config goal ctxt =
   case linarithSolve.finish (refutation_with work config goal) of
       SOME tactic => tactic goal ctxt
-    | NONE => exhausted work function hint goal
+    | NONE => raise exhausted work function hint goal
 
 (* Everything the session owns -- the [arith] table here, and the
    registry and the [arith_split] table at the entry below -- is read
@@ -467,7 +463,7 @@ fun limit_exceeded (work : work) function limit =
     val _ = traceUtil.trace (#level work) 1 (fn () => message)
     val _ = #limited work := true
   in
-    raise ERR function message
+    raise Exhausted (ERR function message)
   end
 
 (* One theorem per conclusion, compared by Term.compare (that is, up
@@ -1099,12 +1095,10 @@ fun split_on_demand_with work function config
             (* The original system was over the disequality limit. Give
                its operator rules the same chance to settle the goal
                before taking on the newly available case analysis. *)
-            (branch hint spent goal ctxt handle error =>
-               if exhausted_search function error then
-                 (case split () of
-                      SOME tactic => tactic goal ctxt
-                    | NONE => raise error)
-               else raise error)
+            (branch hint spent goal ctxt handle error as Exhausted _ =>
+               case split () of
+                   SOME tactic => tactic goal ctxt
+                 | NONE => raise error)
     and branch hint (spent as {splits, augmentations, processed})
                (goal as (assumptions, conclusion)) ctxt =
       let
@@ -1171,7 +1165,8 @@ fun split_on_demand_with work function config
         (* decide has already run the refutation on this goal and been
            told NONE, and augmentation has nothing to add, so the leaf
            is exhausted: report it rather than searching it again. *)
-        if null facts then exhausted work function hint goal
+        if null facts then
+          raise Exhausted (exhausted work function hint goal)
         else if augmentations >= limit then limit_exceeded work function limit
         else
           Tactical.THEN
@@ -1250,6 +1245,7 @@ fun cfg_linarith_tac_with make_work function config arguments =
             fn inner as (_, conclusion) =>
               full_search work search conclusion inner
           end) goal ctxt
+        handle Exhausted error => raise error
       end
   end
 
@@ -1304,8 +1300,7 @@ fun forward_prove_with work function ctxt premises conclusion =
     val search = forward_search_with work ctxt conclusion
     val outcome =
       SOME (search (premise_terms, conclusion) ctxt)
-      handle exn =>
-        if exhausted_search forward_search_name exn then NONE else raise exn
+      handle Exhausted _ => NONE
     fun discharge premise theorem =
       (normalization work; discharge_used premise theorem)
   in

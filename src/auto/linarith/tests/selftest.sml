@@ -4720,6 +4720,50 @@ val broken_norm_instance =
 fun error_of operation =
   ((operation (); NONE) handle Feedback.HOL_ERR error => SOME error)
 
+local
+  fun diagnostic operation =
+    Option.map (fn e => (Feedback.top_structure_of e,
+                         Feedback.top_function_of e, Feedback.message_of e))
+      (error_of operation)
+in
+(* A callback can itself invoke linarith. Its failure is not exhaustion
+   of the calling search, even with identical text. *)
+val _ =
+  check
+    ("a deferred split cannot hide a nested tactic failure",
+     fn () =>
+       let
+         val extra = num_not (num_eq public_x (num_plus public_x num_one))
+         val goal = (extra :: neq_assumptions, neq_goal)
+         val tac = linarithLib.CFG_LINARITH_TAC full_neq_one []
+         fun facts _ =
+           (ignore (linarithLib.LINARITH_TAC [] ([], boolSyntax.F)
+                      (Context.snapshot ())); [])
+         fun run () = ignore (valid_closes tac goal)
+       in
+         valid_closes tac goal andalso
+         with_num_instances [(num_instance_with_atom_facts facts,
+           fn () => diagnostic run =
+             SOME ("linarithLib", "CFG_LINARITH_TAC",
+                   "linear arithmetic found no proof"))]
+       end)
+
+val _ =
+  check
+    ("a forward search propagates a namesake extension error",
+     fn () =>
+       let
+         fun facts _ =
+           raise Feedback.mk_HOL_ERR "linarithLib" "forward_search"
+             "broken atom facts"
+         fun run () = ignore (linarithLib.LINARITH_PROVE public_x_lt_y)
+       in
+         with_num_instances [(num_instance_with_atom_facts facts,
+           fn () => diagnostic run =
+             SOME ("linarithLib", "forward_search", "broken atom facts"))]
+       end)
+end
+
 val successor_implication =
   boolSyntax.mk_imp (public_x_lt_y, public_successor_le_y)
 
