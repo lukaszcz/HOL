@@ -9,9 +9,9 @@ sig
   type store
 
   val empty : store
-  (* Sibling proof-search subtrees extend a common store on disjoint
-     domains.  Proof replay uses [absorb] to recover one covering store;
-     unequal entries at a shared key report an engine invariant failure. *)
+  (* Merge sibling stores for proof replay. Branches may introduce
+     distinct eigenvariables with the same name. Conflicting bindings
+     or allow-sets for a shared unknown are an engine error. *)
   val absorb : {base : store, extensions : store list} -> store
   (* Stores sharing both binding tables apply the same substitution,
      even if one has registered further eigenvariables or unknowns. *)

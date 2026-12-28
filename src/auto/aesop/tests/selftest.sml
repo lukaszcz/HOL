@@ -5381,6 +5381,31 @@ val _ =
            ([], ``hyp_fix_w``)
        end)
 
+val _ =
+  check
+    ("AESOP replays sibling parameters of different types with one name",
+     fn () =>
+       let
+         val cs = clasetLib.add_rule
+           {kind = clasetRules.Intro, safe = false, prio = NONE}
+           ("cases", boolTheory.EXCLUDED_MIDDLE) clasetLib.empty_cs
+         fun run () =
+           let
+             val _ = aesopLib.augment_aesop
+               {name = "split", phase = aesopRule.RSafe,
+                tactic = NTactical.LIFT Tactic.CONJ_TAC}
+             val tactic = aesopLib.CS_AESOP_TAC aesopLib.default_config cs
+               simpLib.empty_ss
+             val left = ``!x:bool. x \/ ~x``
+             val right = ``!x:ind. P x \/ ~P x``
+           in
+             valid_closes tactic ([], boolSyntax.mk_conj (left, right)) andalso
+             valid_closes tactic ([], boolSyntax.mk_conj (right, left))
+           end
+       in
+         aesopRule.with_tactic_rules run ()
+       end)
+
 (* A member of a set is named apart from the variable [x] that the cited
    theorem's hypothesis fixes, and the rewrite that introduces it is used
    no more than once for it. *)

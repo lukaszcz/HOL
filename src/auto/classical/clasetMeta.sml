@@ -152,20 +152,27 @@ fun shares_bindings (left : store) (right : store) =
   Portable.pointer_eq (#ty_bindings left, #ty_bindings right)
 
 (* Siblings share the tables they inherit from their common store. *)
-fun merge_table table equal (left, right) =
+fun combine merge (left, right) =
   if Portable.pointer_eq (left, right) orelse Redblackmap.isEmpty right
   then left
   else if Redblackmap.isEmpty left then right
+  else Redblackmap.unionWithi merge (left, right)
+
+fun merge_table table equal =
+  combine (fn (key, value1, value2) =>
+    if equal value1 value2 then value1
+    else
+      raise mk_HOL_ERR "clasetMeta" "absorb"
+        ("conflicting " ^ table ^ " entry for key " ^ key))
+
+(* The name indexes a set of typed variables, not a single assignment.
+   Independent goals can each introduce a parameter named [x]. *)
+fun merge_eigens (_, left, right) =
+  if Portable.pointer_eq (left, right) orelse Lib.list_eq aconv left right
+  then left
   else
-    let
-      fun merge (key, value1, value2) =
-        if equal value1 value2 then value1
-        else
-          raise mk_HOL_ERR "clasetMeta" "absorb"
-            ("conflicting " ^ table ^ " entry for key " ^ key)
-    in
-      Redblackmap.unionWithi merge (left, right)
-    end
+    HOLset.listItems
+      (HOLset.addList (HOLset.addList (Term.empty_varset, left), right))
 
 fun absorb {base, extensions} =
   let
@@ -176,8 +183,7 @@ fun absorb {base, extensions} =
            merge_table "allow-set" (Lib.list_eq aconv)
              (#allows store, #allows extension),
          eigens =
-           merge_table "eigenvariable" (Lib.list_eq aconv)
-             (#eigens store, #eigens extension),
+           combine merge_eigens (#eigens store, #eigens extension),
          metas =
            merge_table "term metavariable" aconv
              (#metas store, #metas extension),

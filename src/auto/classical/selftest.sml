@@ -435,6 +435,9 @@ val _ =
            Term.mk_var ("absorb_left_eigen", bool_ty)
          val right_eigen =
            Term.mk_var ("absorb_right_eigen", bool_ty)
+         val predicate =
+           Term.mk_var ("absorb_left_eigen", bool_ty --> bool_ty)
+         val applied = Term.mk_comb (predicate, boolSyntax.T)
          val (base_meta, base0) =
            clasetMeta.new_meta {allow = [], ty = bool_ty}
              clasetMeta.empty
@@ -452,8 +455,8 @@ val _ =
            the_store (clasetMeta.bind_ty (left_tymeta, bool_ty) left3)
 
          val (right_probe, right0) =
-           clasetMeta.new_meta {allow = [right_eigen], ty = bool_ty}
-             base
+           clasetMeta.new_meta
+             {allow = [right_eigen, predicate], ty = bool_ty} base
          val (right_bound, right1) =
            clasetMeta.new_meta {allow = [], ty = bool_ty} right0
          val right2 =
@@ -472,6 +475,10 @@ val _ =
            (clasetMeta.bind_ty (base_tymeta, bool_ty) merged) andalso
          clasetMeta.is_eigen merged left_eigen andalso
          clasetMeta.is_eigen merged right_eigen andalso
+         clasetMeta.is_eigen merged predicate andalso
+         Option.isSome (clasetMeta.bind (right_probe, applied) merged) andalso
+         not (Option.isSome (clasetMeta.bind (left_probe, applied) merged))
+         andalso
          Option.isSome (clasetMeta.bind (left_probe, left_eigen) merged)
          andalso
          not (Option.isSome
