@@ -11468,38 +11468,42 @@ local
             List.map step_provenance premise_steps))
     end
 
-  (* The immediate source binder block determines the witnesses. *)
-  fun replay_skolemize located_args premise_steps =
+  fun replay_skolemize target (premise_steps : replayed_step list) =
     let
-      val _ = if List.null located_args then ()
-        else raise ERR "skolemize"
-          "skolemize expects no explicit CPC :args terms"
-      val premise_step =
-        case premise_steps of
-          [premise_step] => premise_step
-        | _ => raise ERR "skolemize" "expected exactly one CPC premise"
-      val (immediate_count, body_provenance) =
+      val premise_step = expect_one_premise "skolemize" premise_steps
+      val premise = step_theorem premise_step
+      val quantified =
+        case Lib.total boolSyntax.dest_neg (Thm.concl premise) of
+          SOME term =>
+            if boolSyntax.is_forall term then term
+            else raise ERR "skolemize" "expected a negated universal premise"
+        | NONE => raise ERR "skolemize" "expected a negated universal premise"
+      val exact =
         case step_provenance premise_step of
           ApplicationProvenance
-              ("not", [BinderBlockProvenance
-                ("forall", size, body)]) => (size, body)
-        | AmbiguousProvenance reason => raise ERR "skolemize"
-            ("premise binder-block provenance is ambiguous: " ^ reason)
-        | UnavailableProvenance reason => raise ERR "skolemize"
-            ("premise binder-block provenance is unavailable: " ^ reason)
-        | provenance => raise ERR "skolemize"
-            ("premise lacks exact negated FORALL binder-block provenance: " ^
-             provenance_shape provenance)
-      val _ = if immediate_count > 0 then ()
-        else raise ERR "skolemize"
-          "expected an unambiguous positive immediate FORALL binder count"
-      (* The shared builder checks that the recorded immediate boundary fits
-         the semantic ~FORALL theorem and consumes exactly that boundary. *)
-      val {theorem, witnesses} = CPC_Proof.cpc_skolem_witnesses
-        immediate_count (step_theorem premise_step)
-      val _ = if List.length witnesses = immediate_count then ()
-        else raise ERR "skolemize"
-          "shared witness builder crossed the immediate FORALL boundary"
+              ("not", [BinderBlockProvenance ("forall", size, body)]) =>
+            SOME (size, body)
+        | _ => NONE
+      val sizes = CPC_ProofParser.cpc_skolem_block_sizes
+        (Option.map #1 exact) quantified
+      fun derive size = #theorem (CPC_Proof.cpc_skolem_witnesses size premise)
+      val first = derive (List.hd sizes)
+      val theorem =
+        case List.tl sizes of
+          [] => first
+        | rest =>
+            (case target () of
+               NONE => first
+             | SOME ({term, ...} : located_term) =>
+                 let
+                   fun matches theorem =
+                     Library.same_term term (Thm.concl theorem)
+                   fun select [] = first
+                     | select (size :: sizes) =
+                         let val candidate = derive size
+                         in if matches candidate then candidate
+                            else select sizes end
+                 in if matches first then first else select rest end)
       (* SELECT substitutes choice terms for the consumed source variables.
          Preserve every unaffected source constructor and binder boundary,
          but mark atomic leaves unavailable because provenance does not label
@@ -11522,8 +11526,11 @@ local
             ConjunctionProvenance (source, List.map substituted operands)
         | UnavailableProvenance reason => UnavailableProvenance reason
         | AmbiguousProvenance reason => AmbiguousProvenance reason
-      val provenance = ApplicationProvenance
-        ("not", [substituted body_provenance])
+      val provenance =
+        case exact of
+          SOME (_, body) => ApplicationProvenance ("not", [substituted body])
+        | NONE => UnavailableProvenance
+            "skolemize premise lacks source binder-block provenance"
     in
       exact_result provenance theorem
     end
@@ -12117,7 +12124,8 @@ local
     fun real_division_reduction (input as (term, operands, provenance)) =
       case (operands, provenance) of
         ([numerator, denominator], ApplicationProvenance (_, [_, source])) =>
-          (case (Lib.total intrealSyntax.dest_real_of_int denominator, source) of
+          (case (Lib.total intrealSyntax.dest_real_of_int denominator,
+                 source) of
              (_, ApplicationProvenance ("to_real", _)) => real_division input
            | (SOME divisor, _) => integer_divisor
                (term, [numerator, divisor], provenance)
@@ -16156,7 +16164,7 @@ local
                    replay_and_intro premise_steps
                in exact_result provenance theorem end
            | HSkolemize =>
-               replay_skolemize located_args premise_steps
+               replay_skolemize target premise_steps
            | HArithMultNeg => opaque ( replay_arith_mult_neg args)
            | HArithMultPos => opaque ( replay_arith_mult_pos args)
            | HArithMultSign => opaque ( replay_arith_mult_sign args)
@@ -16164,7 +16172,8 @@ local
                opaque (replay_arith_trichotomy prems)
            | HArithReduction =>
                let
-                 val (theorem, provenance) = replay_arith_reduction located_args
+                 val (theorem, provenance) =
+                   replay_arith_reduction located_args
                in exact_result provenance theorem end
            | HArithMaxGeq1 => opaque ( replay_arith_max_geq1 args)
            | HArithMaxGeq2 => opaque ( replay_arith_max_geq2 args)
