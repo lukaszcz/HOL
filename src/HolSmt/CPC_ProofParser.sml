@@ -2728,9 +2728,6 @@ local
         exact_application "<computed-head>"
           (List.map (provenance_of_raw_in environment) entries)
 
-  fun provenance_of_raw raw =
-    provenance_of_raw_in (Redblackmap.mkDict String.compare) raw
-
   (* Stream tokens from the normalized tree's list tails. *)
   fun elaborate_normalized_term dicts_ref raw =
     let
@@ -2818,7 +2815,7 @@ local
     RawList [RawAtom "update", RawList [selector, record], value]
 
   (* The normal form of the list [entries], each of them in normal form. *)
-  fun rewrite_list indexed_head is_zero_width entries =
+  fun rewrite_list indexed_head is_zero_width splice_list entries =
     case entries of
       RawAtom head :: operands =>
         (case (head, operands) of
@@ -2840,6 +2837,11 @@ local
          | ("set.insert",
              [RawList (RawAtom "@list" :: (elements as _ :: _)), set]) =>
              RawList (RawAtom head :: elements @ [set])
+         | ("set.insert", [RawAtom name, set]) =>
+             (case splice_list name of
+                SOME (items as _ :: _) =>
+                  RawList (RawAtom head :: items @ [set])
+              | _ => RawList entries)
          | ("@purify", [payload]) => payload
          | ("@purify", _ :: _ :: _) => RawList (RawAtom "@" :: operands)
          | ("let", [RawList [], body]) => body
@@ -2852,8 +2854,31 @@ local
         datatype_update selector record value
     | _ => RawList entries
 
+  val empty_cpc_list =
+    listSyntax.mk_list ([], Type.mk_vartype "'cpc_list")
+
+  fun with_spliced_operands dicts_ref [] = dicts_ref
+    | with_spliced_operands dicts_ref operands =
+        let
+          val (sorts, terms) = !dicts_ref
+          fun bind ((key, item : located_term), dict) =
+            Library.extend_dict
+              ((key, SmtLib_Theories.K_zero_zero (#term item)), dict)
+        in ref (sorts, List.foldl bind terms operands) end
+
   fun read_normal_term dicts_ref get_token =
     let
+      val spliced = ref (0, [] : (string * located_term) list)
+      (* The list elements already elaborate in their defining scope. Give
+         each a private name in this occurrence, as in a rule instance. *)
+      fun splice item =
+        if Term.aconv (#term item) empty_cpc_list then raw_bv_empty
+        else
+          let
+            val (index, operands) = !spliced
+            val key = "\001CPCListOperand:" ^ Int.toString index
+            val _ = spliced := (index + 1, (key, item) :: operands)
+          in RawAtom key end
       fun raw token =
         read_raw_term (Library.undo_look_ahead [token] get_token)
       fun without_name (name, (empty, locals)) =
@@ -2870,17 +2895,29 @@ local
             HOLset.member (locals, name) orelse
             Redblackmap.inDomain (#2 (!dicts_ref), name)
           fun width term =
-            if HOLset.isEmpty locals then is_zero_width dicts_ref term
-            else
-              let
-                val (sorts, terms) = !dicts_ref
-                fun remove (name, map) =
-                  if Redblackmap.inDomain (map, name) then
-                    #1 (Redblackmap.remove (map, name))
-                  else map
-              in is_zero_width (ref (sorts, HOLset.foldl remove terms locals))
-                term end
-        in rewrite_list (cpc_indexed_identifier declared) width entries end
+            let
+              val dicts = with_spliced_operands dicts_ref (#2 (!spliced))
+            in
+              if HOLset.isEmpty locals then is_zero_width dicts term
+              else
+                let
+                  val (sorts, terms) = !dicts
+                  fun remove (name, map) =
+                    if Redblackmap.inDomain (map, name) then
+                      #1 (Redblackmap.remove (map, name))
+                    else map
+                in
+                  is_zero_width (ref (sorts, HOLset.foldl remove terms locals))
+                    term
+                end
+            end
+          fun splice_list name =
+            if HOLset.member (locals, provenance_key name) then NONE
+            else Option.map (List.map splice) (lookup_located_cpc_list name)
+        in
+          rewrite_list (cpc_indexed_identifier declared) width
+            splice_list entries
+        end
       (* The names that may stand for the empty bit-vector here. *)
       fun term scope "(" = list scope (get_token ())
         | term _ ")" =
@@ -2989,8 +3026,9 @@ local
         case get_token () of
           ")" => []
         | name => rest empty [RawAtom name]
-    in term (!(cpc_empty_vectors ()), HOLset.empty String.compare)
-      (get_token ()) end
+      val raw = term (!(cpc_empty_vectors ()), HOLset.empty String.compare)
+        (get_token ())
+    in (raw, #2 (!spliced)) end
 
   (* The normal form of a term that was read raw. *)
   fun normalize_located_term dicts_ref source =
@@ -2999,11 +3037,15 @@ local
         "internal CPC occurrence token stream exhausted")))
 
   (* The raw occurrence tree retains each conjunction's operand boundaries. *)
-  fun locate_normalized_term dicts_ref raw : located_term =
+  fun locate_normalized_term dicts_ref (raw, operands) : located_term =
     let
-      val term = elaborate_normalized_term dicts_ref raw
+      val term = elaborate_normalized_term
+        (with_spliced_operands dicts_ref operands) raw
+      val provenance = extend_lexical_provenance
+        (List.map (fn (key, item : located_term) => (key, #provenance item))
+          operands) (Redblackmap.mkDict String.compare)
     in
-      {term = term, provenance = provenance_of_raw raw}
+      {term = term, provenance = provenance_of_raw_in provenance raw}
     end
 
   fun elaborate_located_term dicts_ref source =
@@ -3016,9 +3058,6 @@ local
   fun unavailable_term reason term : located_term =
     {term = term, provenance = UnavailableProvenance reason}
 
-  val empty_cpc_list =
-    listSyntax.mk_list ([], Type.mk_vartype "'cpc_list")
-
   (* Where CPC gives an argument or a list element, the empty bit-vector is
      the empty [:list]. *)
   val empty_bv_argument =
@@ -3026,18 +3065,19 @@ local
 
   fun parse_argument dicts_ref get_token =
     let
-      val raw = read_normal_term dicts_ref get_token
+      val normal as (raw, _) = read_normal_term dicts_ref get_token
     in
       if is_raw_bv_empty raw then empty_bv_argument
-      else locate_normalized_term dicts_ref raw
+      else locate_normalized_term dicts_ref normal
     end
 
   fun parse_list_element dicts_ref get_token =
     let
-      val raw = read_normal_term dicts_ref get_token
+      val (raw, operands) = read_normal_term dicts_ref get_token
     in
       if is_raw_bv_empty raw then empty_cpc_list
-      else elaborate_normalized_term dicts_ref raw
+      else elaborate_normalized_term (with_spliced_operands dicts_ref operands)
+        raw
     end
 
   fun skip_sexp get_token =
@@ -3793,7 +3833,8 @@ local
             (fn dicts => normalize_located_term dicts raw))
         else NONE
       val empty = Option.map
-        (fn raw => fn () => is_raw_bv_empty (Susp.force raw)) normalized
+        (fn normal => fn () => is_raw_bv_empty (#1 (Susp.force normal)))
+        normalized
       val located = suspend_term context (fn dicts =>
         let
           val body = case normalized of

@@ -812,6 +812,10 @@ local
     case args of [arg] => arg
     | _ => raise ERR name "expected exactly one CPC :args term"
 
+  fun operand_index name numeral =
+    Arbnum.toInt numeral
+    handle Overflow => raise ERR name "CPC operand index is out of range"
+
   fun expect_one_premise name prems =
     case prems of [prem] => prem
     | _ => raise ERR name "expected exactly one CPC premise"
@@ -1557,9 +1561,9 @@ local
       val premise = step_theorem premise_step
       val conjunction = Thm.concl premise
       val provenance = step_provenance premise_step
-      val index =
-        Arbnum.toInt (numSyntax.dest_numeral (intSyntax.dest_injected
-          (expect_one_arg "and_elim" args)))
+      val index_term = expect_one_arg "and_elim" args
+      val index = operand_index "and_elim"
+        (numSyntax.dest_numeral (intSyntax.dest_injected index_term))
       val _ = boolSyntax.is_conj conjunction orelse raise ERR "and_elim"
         ("CPC and_elim premise is no conjunction: " ^
          Library.term_to_string conjunction)
@@ -7033,9 +7037,6 @@ local
   fun real_div_reordering_conv strong_canon = compose_normal_form_conv
     expand_real_div_conv strong_canon
 
-  fun cnf_index index_tm = Arbnum.toInt
-    (numSyntax.dest_numeral (intSyntax.dest_injected index_tm))
-
   fun clause_from_implication implication =
     let
       val (premise, consequent) =
@@ -7063,7 +7064,9 @@ local
       val connective = if is_conjunction then "conjunction" else "disjunction"
       val (aggregate, index) = case args of
           [aggregate, index_tm : located_term] =>
-            (aggregate, cnf_index (#term index_tm))
+            (aggregate, operand_index name
+              (numSyntax.dest_numeral
+                (intSyntax.dest_injected (#term index_tm))))
         | _ => raise ERR name ("expected " ^ connective ^ " and index")
       val operands = connective_operands aggregate
       val aggregate = #term aggregate
@@ -11488,7 +11491,7 @@ local
         | _ => raise ERR "not_or_elim" "expected exactly one CPC premise"
       val premise = step_theorem premise_step
       val index_term = expect_one_arg "not_or_elim" args
-      val index = Arbnum.toInt
+      val index = operand_index "not_or_elim"
         (numSyntax.dest_numeral index_term
          handle Feedback.HOL_ERR _ =>
            numSyntax.dest_numeral (intSyntax.dest_injected index_term))
@@ -18014,7 +18017,6 @@ in
         index_hypotheses (HOLset.numItems extra > 1)
           (List.filter is_sequence_equation (HOLset.listItems allowed))
           (Conv.CONV_RULE sequence_hyp_canon o Thm.ASSUME))
-      val dependency_memo = ref (Redblackmap.mkDict Term.compare)
       val limited = ref Term.empty_tmset
       fun prove_exact_hyp proof result =
         let
@@ -18037,44 +18039,6 @@ in
                   (Thm.concl proof) hypothesis)
                 proof
         in Thm.MP (Thm.DISCH hypothesis result) proof end
-      fun dependency_proof ancestors target =
-        case Redblackmap.peek (!dependency_memo, target) of
-          SOME proof => proof
-        | NONE =>
-            let
-              val _ = HOLset.member (ancestors, target) andalso
-                raise ERR "discharge_later_checked_steps"
-                  "cyclic deferred proof dependency"
-              fun conclusion_matches cached =
-                Term.aconv (Thm.concl (#thm cached)) target
-              fun raw_self theorem =
-                HOLset.member (Thm.hypset theorem, target)
-              val candidates = List.filter
-                (fn cached => conclusion_matches cached andalso
-                  not (raw_self (#thm cached)))
-                (Net.match target (#thm_cache state))
-              val ancestors = HOLset.add (ancestors, target)
-              fun close theorem =
-                let
-                  val dependencies = HOLset.listItems
-                    (HOLset.difference (Thm.hypset theorem, allowed))
-                in
-                  List.foldl
-                    (fn (dependency, current) =>
-                      prove_exact_hyp
-                        (dependency_proof ancestors dependency)
-                        current)
-                    theorem dependencies
-                end
-              fun attempt [] = raise ERR "discharge_later_checked_steps"
-                    "no independent cached deferred proof"
-                | attempt (cached :: rest) = SmtResource.or_else
-                  (fn () => close (#thm cached))
-                  (fn () => attempt rest)
-              val proof = attempt candidates
-              val _ = dependency_memo :=
-                Redblackmap.insert (!dependency_memo, target, proof)
-            in proof end
       (* A hypothesis that this pass cannot prove is left to the extra
          hypothesis removal, so nothing here runs without its budget. *)
       fun replay_checked word_circuit hypothesis =
@@ -18125,12 +18089,8 @@ in
             in if large then
               from_context_or_replay ()
             else
-              (SmtResource.or_else
-                 (fn () => cached_thm state hypothesis)
-                 (fn () =>
-                   SmtResource.or_else
-                     (fn () => dependency_proof Term.empty_tmset hypothesis)
-                     from_context_or_replay))
+              SmtResource.or_else (fn () => cached_thm state hypothesis)
+                from_context_or_replay
             end
           fun checked_generalization () =
             let
