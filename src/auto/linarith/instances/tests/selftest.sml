@@ -575,6 +575,20 @@ val _ =
 
 val _ =
   check
+    ("an injected bound survives reassociation of the factors in a product",
+     fn () =>
+       let
+         fun transitive bound =
+           valid_closes (linarithLib.SIMPLE_LINARITH_TAC [])
+             ([ileq ii bound, ileq ij ii, rleq rr ij_real],
+              rleq rr (intrealSyntax.mk_real_of_int bound))
+       in
+         transitive ``(&(2 * (a + b)) * &b):int`` andalso
+         transitive ``&((a*b)*(a*b)):int``
+       end)
+
+val _ =
+  check
     ("mixed int-to-real replay uses the registered injection",
      fn () =>
        valid_closes (linarithLib.SIMPLE_LINARITH_TAC [])

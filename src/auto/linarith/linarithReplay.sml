@@ -698,22 +698,43 @@ fun schematic checkpoint assumption sum replay original =
         | NONE =>
             let val v = fresh (Term.type_of tm)
             in names := Termtab.update (tm, v) (!names); v end
-    fun leaf th =
+    (* When collecting factors or reassociating products, decomposition
+       may manufacture an atom that is not a subterm. If no atom can
+       be named, use the actual sides, leaving their injections in place
+       so that a bound and its lift still meet at the same name. *)
+    fun source t =
+      case Lib.total Term.dest_comb t of
+          SOME (f, x) => if isSome (linarithData.injection_by_const f)
+                         then source x else t
+        | NONE => t
+    fun endpoints tm =
+      case Lib.total dest_binary (relation_body tm) of
+          NONE => []
+        | SOME (_, l, r) =>
+            let val a = source l and b = source r
+            in if Term.aconv a b then [a] else [a, b] end
+    fun atoms tm =
+      case linarithDecomp.decomp tm of
+          NONE => []
+        | SOME row => atoms_of_decomps [row]
+    val changed = ref false
+    fun leaf terms th =
       let
         val tm = Thm.concl th
         val _ = charge ()
-        val compounds =
-          case linarithDecomp.decomp tm of
-              NONE => []
-            | SOME row => List.filter (not o Term.is_var)
-                            (atoms_of_decomps [row])
-        val replacements = List.map (fn t => t |-> name t) compounds
+        fun entry t = if Term.is_var t then NONE else SOME (t |-> name t)
+        val replacements = List.mapPartial entry (terms tm)
         val abstract = Term.subst replacements tm
       in
+        if !changed orelse Term.aconv abstract tm then () else changed := true;
         premises := Termtab.update (abstract, th) (!premises);
         Thm.ASSUME abstract
       end
-    val proof = replay leaf
+    val first = replay (leaf atoms)
+    val proof =
+      if refutes first orelse !changed orelse Termtab.is_empty (!names)
+      then first
+      else replay (leaf endpoints)
     (* Discharge only the abstract premises actually used. Specialize
        before applying the original theorems so their own hypotheses
        cannot be discharged in place of another premise. *)
