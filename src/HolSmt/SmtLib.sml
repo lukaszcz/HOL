@@ -9594,12 +9594,10 @@ in
             SOME further => SOME (Thm.TRANS expanded further)
           | NONE => SOME expanded
         end
-      fun node visit tm =
+      fun node _ tm =
         if Term.is_comb tm andalso relevant tm then
           let val (f,x) = Term.dest_comb tm in
-            if is_bag_type tm then expose (f,[x])
-            else if is_bag_type f then Option.map (fn th => apply th x)
-              (visit f)
+            if is_bag_type tm orelse is_bag_type f then expose (f,[x])
             else NONE
           end
         else NONE
@@ -9662,8 +9660,67 @@ in
           (HOLset.find (fn v => HOLset.member (selected,v)) (supplying source))
     in (selected,carries_counts) end
 
-  fun curried_bag_result_conversion selected =
+  (* An observed natural count may be a marked bag application or a
+     complete read of an integer carrier introduced by range transfer. *)
+  fun bag_count_observations projected marked =
     let
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val inject = same_const intSyntax.int_injection
+      val lower_cast = Conv.REWR_CONV integerTheory.Num_EQ_ABS
+      val lower_cond = Conv.REWR_CONV int_arithTheory.INT_NUM_COND
+      val less = Conv.REWR_CONV (Conv.GSYM integerTheory.INT_LT)
+      val leq = Conv.REWR_CONV (Conv.GSYM integerTheory.INT_LE)
+      val compare = [
+        (numSyntax.less_tm, less), (numSyntax.leq_tm, leq),
+        (numSyntax.greater_tm,
+         Conv.THENC (Conv.REWR_CONV arithmeticTheory.GREATER_DEF, less)),
+        (numSyntax.geq_tm,
+         Conv.THENC (Conv.REWR_CONV arithmeticTheory.GREATER_EQ, leq)),
+        (boolSyntax.equality,
+         Conv.REWR_CONV (Conv.GSYM integerTheory.INT_INJ))]
+      fun observed term = SmtPointerTable.memo seen term (fn () =>
+        Term.is_comb term andalso Term.type_of term = numSyntax.num andalso
+        (if boolSyntax.is_cond term then
+           let val (_, left, right) = boolSyntax.dest_cond term
+           in observed left orelse observed right end
+         else
+           let val (bag,index) = Term.dest_comb term in
+             if same_const intSyntax.Num_tm bag then projected index
+             else marked bag
+           end))
+    in
+      fn visit => fn term =>
+        if Term.is_comb term then
+          let val (operator, right) = Term.dest_comb term in
+            if inject operator then
+              if observed right then
+                if boolSyntax.is_cond right then
+                  SOME (continue_normalization visit (lower_cond term))
+                else if intSyntax.is_Num right then SOME (lower_cast term)
+                else NONE
+              else NONE
+            else if Term.is_comb operator then
+              let val (head, left) = Term.dest_comb operator in
+                case List.find (fn (opn,_) => same_const opn head) compare of
+                  SOME (_, convert) =>
+                    if observed left orelse observed right then
+                      SOME (continue_normalization visit (convert term))
+                    else NONE
+                | NONE => NONE
+              end
+            else NONE
+          end
+        else NONE
+    end
+
+  fun curried_bag_result_conversion selected tm =
+    let
+      val carriers = ref Term.empty_tmset
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun carries term = SmtPointerTable.memo seen term (fn () =>
+        if Term.is_comb term then carries (Term.rator term)
+        else HOLset.member (!carriers,term))
+      val observe = bag_count_observations carries (Lib.K false)
       fun lift _ tm =
         if boolSyntax.is_forall tm orelse boolSyntax.is_exists tm then
           let
@@ -9675,6 +9732,7 @@ in
                 val (types, _) = boolSyntax.strip_fun (Term.type_of f)
                 val g = Term.genvar (boolSyntax.list_mk_fun (types,
                   intSyntax.int_ty))
+                val _ = carriers := HOLset.add (!carriers,g)
                 val args = List.map Term.genvar types
                 fun image operator apply = Term.list_mk_abs (args,
                   apply (Term.list_mk_comb (operator,args)))
@@ -9685,14 +9743,30 @@ in
             else NONE
           end
         else NONE
+      fun count_image tm =
+        if Term.is_abs tm then count_image (Term.body tm)
+        else intSyntax.is_Num tm andalso carries (intSyntax.dest_Num tm)
+      fun apply_image (arg, theorem) =
+        let val applied = Thm.MK_COMB (theorem, Thm.REFL arg)
+        in Thm.TRANS applied
+             (admitted_beta_conv (boolSyntax.rhs (Thm.concl applied))) end
       fun beta visit tm =
         if Term.is_comb tm andalso Term.is_abs (Term.rator tm) then
           SOME (continue_normalization visit (admitted_beta_conv tm))
-        else NONE
+        else if Term.is_comb tm andalso Term.type_of tm = numSyntax.num then
+          (* The shared walk visits the head and arguments of each spine.
+             Reduce a complete lifted read before its carrier leaves scope. *)
+          let val (head, args) = boolSyntax.strip_comb tm in
+            if Term.is_abs head andalso count_image head then
+              SOME (continue_normalization visit
+                (List.foldl apply_image (Thm.REFL head) args))
+            else observe visit tm
+          end
+        else observe visit tm
       val convert = new_shared_preprocessor lift
       val reduce = new_shared_preprocessor beta
     in
-      fn tm => case convert tm of
+      case convert tm of
         NONE => Thm.REFL tm
       | SOME theorem => continue_normalization reduce theorem
     end
@@ -9775,46 +9849,20 @@ in
       open Tactic Tactical
 
       val bags = Susp.delay (fn () => query_bag_terms Z3LambdaArray false goal)
-      val lower = simpLib.SIMP_CONV pureSimps.pure_ss num_transfer_rewrites
-      val lower_cast = Conv.REWR_CONV integerTheory.Num_EQ_ABS
       fun marked bag = HOLset.member (Susp.force bags,bag)
-      fun observed_read term =
-        Term.is_comb term andalso Term.type_of term = numSyntax.num andalso
-        (let val (bag,index) = Term.dest_comb term in
-           if same_const bag intSyntax.Num_tm andalso Term.is_comb index then
-             let
-               (* Beta reduction can leave the read of a marked lambda as
-                  Num (counts index). Match its bag before promoting it. *)
-               val (counts,element) = Term.dest_comb index
-               val v = Term.genvar (Term.type_of element)
-               val original = intSyntax.mk_Num (Term.mk_comb (counts,v))
-             in marked (Term.mk_abs (v,original)) end
-           else marked bag
-         end)
-      fun promote _ term =
-        if Term.is_comb term then
-          let val (operator, right) = Term.dest_comb term in
-            if same_const intSyntax.int_injection operator andalso
-               intSyntax.is_Num right andalso observed_read right then
-              SOME (lower_cast term)
-            else if Term.is_comb operator then
-              let val (head, left) = Term.dest_comb operator in
-                if List.exists (same_const head)
-                     [numSyntax.less_tm, numSyntax.leq_tm,
-                      numSyntax.greater_tm, numSyntax.geq_tm,
-                      boolSyntax.equality] andalso
-                   (observed_read left orelse observed_read right)
-                then SOME (lower term)
-                else NONE
-              end
-            else NONE
-          end
-        else NONE
+      (* Beta reduction can leave the read of a marked lambda as
+         Num (counts index). Match its bag before promoting it. *)
+      fun projected index = Term.is_comb index andalso
+        (let val (counts,element) = Term.dest_comb index
+             val v = Term.genvar (Term.type_of element)
+         in marked (Term.mk_abs (v,
+              intSyntax.mk_Num (Term.mk_comb (counts,v)))) end)
+      val observe = bag_count_observations projected marked
     in
       if has_bag_operator (concl :: asms) andalso
          goal_entangles_num_and_word goal then
         let
-          val rewrite = new_shared_preprocessor promote
+          val rewrite = new_shared_preprocessor observe
           fun conv term = Option.getOpt (rewrite term, Thm.REFL term)
         in (RULE_ASSUM_TAC (Conv.CONV_RULE conv) THEN CONV_TAC conv) goal end
       else ALL_TAC goal

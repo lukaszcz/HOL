@@ -605,6 +605,11 @@ in
         0i < &((if p then a else b) x)``, [thm_Z3p]),
     (``BAG_IN (x:bool) (if p then a else b:bool bag) <=>
         0i < &((if p then b else a) x)``, [sat_Z3p]),
+    (``BAG_IN (x:word8) (a T) /\ BAG_IN x (a F) ==>
+        0i < &(a p x)``, [thm_Z3p]),
+    (``(k:bool) = j ==>
+        (BAG_IN (x:bool) ((if p then a else b) k) <=>
+         0i < &((if p then a else b) j x))``, [thm_Z3p]),
     (``!(b:int -> num) x.
         FINITE_BAG b ==> BAG_IN x b ==> 0i < &(b x)``, [thm_CVCp_ho]),
     (``!(p:(int -> int) -> bool) (b:int -> num) x.
