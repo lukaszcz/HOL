@@ -742,10 +742,36 @@ struct
       val close = Drule.LIST_MP premises
       fun when applies name prove =
         if applies then [profile name (SmtResource.budget_rung prove)] else []
+      val bag_premises =
+        not (null premises) andalso List.exists (Lib.equal Bags) theories
+      val unmatched_read = Susp.delay (fn () =>
+        SmtBagProve.unmatched_membership_read premises conclusion)
+      fun count_assumption budget =
+        if budget = SmtResource.Unbudgeted andalso
+           (case Susp.force unmatched_read of
+              SOME isolated => isolated ()
+            | NONE => false)
+        then raise ERR "count-assumption" "no premise for the isolated read"
+        else SmtBagProve.count_assumption_rung premises conclusion budget
+      fun project_count _ =
+        let
+          fun attempt () = Option.join (SmtResource.try_cpu_slice
+            SmtBagProve.count_trial_time
+            (SmtArrayProve.array_rung conclusion) SmtResource.Budgeted)
+            handle Conv.UNCHANGED => NONE
+        in
+          case Option.join (SmtResource.optional_step_metadata attempt ()) of
+            SOME proof => SOME proof
+          | NONE => raise ERR "count-projection" "stronger array proof declined"
+        end
       val early =
-        (if not (null premises) andalso List.exists (Lib.equal Bags) theories
-         then [profile "bags:count-assumption"
-           (SmtBagProve.count_assumption_rung premises conclusion)]
+        (if bag_premises andalso conditional andalso not string_atoms andalso
+            boolSyntax.is_eq conclusion andalso
+            List.exists (Lib.equal ArraysSets) theories andalso
+            Option.isSome (Susp.force unmatched_read)
+         then [profile "arrays/sets:count-projection" project_count]
+         else []) @
+        (if bag_premises then [profile "bags:count-assumption" count_assumption]
          else []) @
         when (finiteness andalso List.exists
             (fn theory => theory = FloatingPoint orelse theory = Strings)

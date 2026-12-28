@@ -231,10 +231,91 @@ struct
         | _ => []
     end
 
-  fun native_count_node tm =
-    let val head = #1 (boolSyntax.strip_comb tm) in
-      is_bag_constant head orelse named "bag" ["FINITE_BAG"] head
+  fun membership_read tm =
+    let val (head, args) = boolSyntax.strip_comb tm in
+      case args of
+        [index, carrier] =>
+          if named "bag" ["BAG_IN"] head
+          then SOME (Term.mk_comb (carrier, index)) else NONE
+      | [index, _, carrier] =>
+          if named "bag" ["BAG_INN"] head
+          then SOME (Term.mk_comb (carrier, index)) else NONE
+      | _ => NONE
     end
+
+  fun is_native_count_constant tm =
+    is_bag_constant tm orelse named "bag" ["FINITE_BAG"] tm
+
+  (* This schedules a proof without premises. Distinct indices here are
+     syntax, so the complete obligation remains available if that fails. *)
+  fun unmatched_membership_read premises target =
+    let
+      exception OtherUse
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun register (proof, indices) =
+        case membership_read (Thm.concl proof) of
+          SOME read =>
+            let val (carrier, index) = Term.dest_comb read in
+              if Term.is_var carrier then
+                Redblackmap.insertWith HOLset.union
+                  (indices, carrier, HOLset.singleton order index)
+              else raise OtherUse
+            end
+        | NONE => raise OtherUse
+      val indices = List.foldl register (Redblackmap.mkDict order) premises
+      val seen = ref NONE
+      fun read tm = if Term.is_comb tm then
+        Redblackmap.peek (indices, Term.rator tm) else NONE
+      fun inspect tm =
+        if Term.is_abs tm orelse is_native_count_constant tm orelse
+           (Term.is_var tm andalso Redblackmap.inDomain (indices, tm))
+        then raise OtherUse
+        else
+          case read tm of
+            SOME provided =>
+              if HOLset.member (provided, Term.rand tm) then raise OtherUse
+              else
+                (case !seen of
+                   SOME first => if order (first, tm) = EQUAL then ()
+                                 else raise OtherUse
+                 | NONE => seen := SOME tm)
+          | NONE => ()
+      fun children depth tm =
+        case read tm of
+          SOME _ => [Term.rand tm]
+        | NONE => SmtResource.term_children_under (depth > 0) tm
+      val limit = SmtResource.max_skeleton_replay_dag_nodes
+      val size = SmtResource.walk_dag children inspect
+        (fn nodes => nodes <= limit) target
+
+      (* A free index used solely by this read cannot be revealed by
+         normalizing a bare membership premise from which it is absent. *)
+      fun isolated_index selected () =
+        let
+          val index = Term.rand selected
+          val remaining = ref limit
+          fun inspect tm =
+            if Term.is_abs tm orelse
+               (Term.is_var tm andalso order (tm, index) = EQUAL)
+            then raise OtherUse else ()
+          fun outside_read depth tm =
+            case read tm of
+              SOME _ => []
+            | NONE => SmtResource.term_children_under (depth > 0) tm
+          fun check children tm =
+            let val nodes = SmtResource.walk_dag children inspect
+                  (fn n => n <= !remaining) tm
+            in remaining := !remaining - nodes; !remaining >= 0 end
+        in
+          Term.is_var index andalso check outside_read target andalso
+          List.all (fn proof => check (fn _ => SmtResource.term_children)
+            (Thm.concl proof)) premises
+        end handle OtherUse => false
+    in if size <= limit then Option.map isolated_index (!seen) else NONE end
+    handle OtherUse => NONE
+
+  fun native_count_node tm =
+    is_native_count_constant (#1 (boolSyntax.strip_comb tm))
 
   val shared_count_rules = Susp.delay (fn () => SmtSharedSimp.rules
     (simpLib.++ (intLib.int_ss,
@@ -568,8 +649,9 @@ struct
           end
         else (List.rev found, term)
       val (binders, body) = quantifiers tm []
-      val (head, args) = boolSyntax.strip_comb
-        (if boolSyntax.is_neg body then boolSyntax.dest_neg body else body)
+      val atom = if boolSyntax.is_neg body then boolSyntax.dest_neg body
+                 else body
+      val (head, args) = boolSyntax.strip_comb atom
       fun close term = boolSyntax.list_mk_abs (List.map #2 binders, term)
       fun comparison term =
         let val selected = Option.getOpt (Lib.total intSyntax.dest_injected term,
@@ -584,18 +666,15 @@ struct
          numSyntax.geq_tm, intSyntax.less_tm, intSyntax.leq_tm,
          intSyntax.greater_tm, intSyntax.geq_tm, boolSyntax.equality]
       val observed =
-        case args of
-          [index, _, carrier] =>
-            if named "bag" ["BAG_INN"] head
-            then Membership (close (Term.mk_comb (carrier, index)))
-            else OtherObservation
-        | [left, right] =>
-            if named "bag" ["BAG_IN"] head then
-              Membership (close (Term.mk_comb (right, left)))
-            else if ordering andalso literal left then comparison right
-            else if ordering andalso literal right then comparison left
-            else OtherObservation
-        | _ => OtherObservation
+        case membership_read atom of
+          SOME read => Membership (close read)
+        | NONE =>
+            case args of
+              [left, right] =>
+                if ordering andalso literal left then comparison right
+                else if ordering andalso literal right then comparison left
+                else OtherObservation
+            | _ => OtherObservation
     in (List.map #1 binders, observed) end
 
   fun prove_count_assumption premises target =
@@ -697,10 +776,12 @@ struct
         "bag count normalization timed out")
       (prove_count_assumption premises) target
 
+  val count_trial_time = Time.fromReal (4.0 * SmtThreadClock.tick)
+
   (* The common step ladder tries the other theories before retrying this
      work. The budget covers role discovery and both endpoint conversions. *)
   fun count_assumption_rung premises target =
-    SmtResource.limited_rung (Time.fromReal (4.0 * SmtThreadClock.tick))
+    SmtResource.limited_rung count_trial_time
       (count_assumption_prove premises) target
 
   (* Preserve the bag portfolio and its constructor/count equations. Only
