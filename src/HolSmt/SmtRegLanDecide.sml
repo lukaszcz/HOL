@@ -20,19 +20,17 @@
    exponentially large; so can the input, which may share subexpressions too.
    So in the proofs a compound normal form is a variable v with a definition
    v = c v1 v2, a constructor applied to the terms of its children, and every
-   law is instantiated on such small terms.  The definitions are the
-   conjuncts of one hypothesis, and the facts that pairs of expressions are
-   related are the conjuncts of another.  An operator of the input is related
-   to its normal form by a theorem that mentions normal forms only,
-   |- reglan_equiv (op v1 v2) v.  GEN and INST traverse the hypotheses, whose
-   size is that of all normal forms together, so they are applied to the
-   theorem of all pairs, never pair by pair, and at the end once to the
-   conjunction of the theorems about the input.  Its variables are replaced
-   by the expressions there and the definitions discharged, and the input is
-   then related to its normal form from its leaves upwards by the congruence
-   laws.  A law has all its variables instantiated at once, which places an
-   expression without traversing it: no inference traverses a normal form or
-   the input written out as a tree. *)
+   law is instantiated on such small terms.  Definitions that depend on the
+   current character and those that do not form separate hypotheses.  In a
+   closure proof only the dependent group is restored and discharged before
+   binding the character.  The relation's pairs are the conjuncts of another
+   hypothesis.  An operator of the input is related to its normal form by a
+   theorem that mentions normal forms only, |- reglan_equiv (op v1 v2) v.
+   The remaining definitions are restored and discharged together for the
+   delayed theorems, and the input is related to its normal form from its
+   leaves upwards by the congruence laws.  A law has all its variables
+   instantiated at once, placing an expression without traversing it.  No
+   inference traverses a normal form or the input written out as a tree. *)
 
 structure SmtRegLanDecide :> SmtRegLanDecide =
 struct

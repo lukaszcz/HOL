@@ -46,6 +46,18 @@ struct
     let val instance = specialize (#1 o boolSyntax.dest_imp) law
     in fn premise => Thm.MP (instance (Thm.concl premise)) premise end
 
+  fun new_operand_equality () =
+    let val order = Susp.delay SmtReplayTermBridge.new_term_order in
+      fn (left, right) => Portable.pointer_eq (left, right) orelse
+        (Susp.force order) (left, right) = EQUAL
+    end
+
+  val from_equality = apply smtstringTheory.reglan_eq_imp_equiv
+
+  fun refl_between (left, right) =
+    if Portable.pointer_eq (left, right) then refl left
+    else from_equality (SmtReplayTermBridge.nodewise_equality left right)
+
   val sym = apply smtstringTheory.reglan_equiv_sym
 
   val trans =
@@ -94,33 +106,61 @@ struct
       (HOLFlags.with_flags [(metisTools.metis_trace, 0)]
         (metisLib.METIS_PROVE facts)) target
 
-  (* The compact boundary supplies the same laws in its injective local
-     namespace, including variables absent from a law's consequence. *)
+  (* Match the constructor shapes without comparing the expanded operands
+     at repeated occurrences. The checked conclusion bridge verifies that
+     those occurrences agree. *)
+  fun match_consequence pattern target =
+    let
+      val seen = ref Term.empty_tmset
+      val copies = ref []
+      fun separate term =
+        if Term.is_var term then
+          if HOLset.member (!seen, term) then
+            let val fresh = Term.genvar (Term.type_of term)
+            in copies := fresh :: !copies; fresh end
+          else (seen := HOLset.add (!seen, term); term)
+        else if Term.is_comb term then
+          let val (operator, argument) = Term.dest_comb term in
+            Term.mk_comb (separate operator, separate argument)
+          end
+        else term
+      val (substitution, types) = Term.match_term (separate pattern) target
+      val copies = List.map (Term.inst types) (!copies)
+      val bindings = List.filter (fn {redex, ...} =>
+        not (List.exists (Term.aconv redex) copies)) substitution
+    in
+      (bindings, types)
+    end
+
   fun instantiate_congruence schemas premises target =
     let
+      val same = new_operand_equality ()
       fun exact proposition =
-        case List.find (Term.aconv proposition o Thm.concl) premises of
-          SOME theorem => theorem
+        case List.find (fn theorem => same (proposition, Thm.concl theorem))
+               premises of
+          SOME theorem => SmtReplayTermBridge.align_conclusion
+            proposition theorem
         | NONE =>
             (case Lib.total boolSyntax.dest_conj proposition of
                SOME (left, right) => Thm.CONJ (exact left) (exact right)
              | NONE =>
                  case Lib.total dest_equiv proposition of
-                   SOME (left, right) =>
-                     if Term.aconv left right then refl left
-                     else raise ERR "congruence" "missing operand relation"
+                   SOME pair => refl_between pair
                  | NONE =>
                      let val (left, right) = boolSyntax.dest_eq proposition in
-                       Thm.ALPHA left right
+                       SmtReplayTermBridge.nodewise_equality left right
                      end)
       fun instantiate schema =
         let
           val generic = Drule.SPEC_ALL schema
           val (_, consequence) = boolSyntax.strip_imp (Thm.concl generic)
           val instance = Drule.INST_TY_TERM
-            (Term.match_term consequence target) generic
-          val (antecedents, _) = boolSyntax.strip_imp (Thm.concl instance)
-        in Drule.LIST_MP (List.map exact antecedents) instance end
+            (match_consequence consequence target) generic
+          val (antecedents, consequence) = boolSyntax.strip_imp
+            (Thm.concl instance)
+          val bridge = SmtReplayTermBridge.nodewise_equality consequence target
+          val theorem = Drule.LIST_MP (List.map exact antecedents) instance
+        in Thm.EQ_MP bridge theorem end
     in
       Lib.tryfind instantiate schemas
     end

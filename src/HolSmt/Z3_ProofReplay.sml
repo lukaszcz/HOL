@@ -5425,10 +5425,7 @@ local
      `=` or `iff`, all represented in HOL4 terms as `boolSyntax.mk_eq`. *)
   fun z3_refl (state, t) =
   if SmtRegLanProve.is_equiv t then
-    let val (left, right) = SmtRegLanProve.dest_equiv t in
-      if Term.aconv left right then (state, SmtRegLanProve.refl left)
-      else raise ERR "z3_refl" "regular-language endpoints differ"
-    end
+    (state, SmtRegLanProve.refl_between (SmtRegLanProve.dest_equiv t))
   else let
     val (lhs, rhs) = boolSyntax.dest_eq t
   in
