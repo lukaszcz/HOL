@@ -745,11 +745,13 @@ struct
       val bag_premises =
         not (null premises) andalso List.exists (Lib.equal Bags) theories
       val unmatched_read = Susp.delay (fn () =>
-        SmtBagProve.unmatched_membership_read premises conclusion)
+        Option.join (SmtResource.optional_step_metadata
+          (SmtBagProve.unmatched_membership_read premises) conclusion))
       fun count_assumption budget =
         if budget = SmtResource.Unbudgeted andalso
            (case Susp.force unmatched_read of
-              SOME isolated => isolated ()
+              SOME isolated => Option.getOpt
+                (SmtResource.optional_step_metadata isolated (), false)
             | NONE => false)
         then raise ERR "count-assumption" "no premise for the isolated read"
         else SmtBagProve.count_assumption_rung premises conclusion budget

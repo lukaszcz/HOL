@@ -4827,14 +4827,14 @@ fun replay_cpc_fixture (assumptions, goal) make_steps =
 
 val _ = block (fn () =>
   let
-    fun check (label, quantifier, rule) =
+    fun check (label, quantifier, rule, (source, target)) =
       let
         val _ = testutils.tprint label
         val steps =
           "(assume-push @p0 (" ^ quantifier ^
-          " ((b (Bag Int))) (bag.member 2 b)))" ^
+          " ((b (Bag Int))) " ^ source ^ "))" ^
           "(step @p1 (" ^ quantifier ^
-          " ((c (Bag Int))) (< 0 (bag.count 2 c))) :rule " ^ rule ^
+          " ((c (Bag Int))) " ^ target ^ ") :rule " ^ rule ^
           " :premises (@p0))(step-pop @p2 :rule scope :premises (@p1))" ^
           "(assume @p3 (not true))" ^
           "(step @p4 false :rule generic :premises (@p2 @p3))"
@@ -4846,12 +4846,18 @@ val _ = block (fn () =>
         if null (Thm.hyp theorem) andalso Thm.concl theorem ~~ T
         then testutils.OK () else die "unexpected quantified count theorem"
       end
+    val single = ("(bag.member 2 b)", "(< 0 (bag.count 2 c))")
+    val compound =
+      ("(and (bag.member 2 b) (bag.member 3 b))",
+       "(and (< 0 (bag.count (+ 1 1) c)) (< 0 (bag.count 3 c)))")
   in
     List.app check
-      [("Scoped CPC existential count", "exists", "generic"),
-       ("Scoped CPC universal count", "forall", "generic"),
-       ("Scoped CPC existential count with trust", "exists", "trust"),
-       ("Scoped CPC universal count with trust", "forall", "trust")]
+      [("Scoped CPC existential count", "exists", "generic", single),
+       ("Scoped CPC universal count", "forall", "generic", single),
+       ("Scoped CPC existential count with trust", "exists", "trust", single),
+       ("Scoped CPC universal count with trust", "forall", "trust", single),
+       ("Scoped CPC compound existential count", "exists", "generic", compound),
+       ("Scoped CPC compound universal count", "forall", "trust", compound)]
   end)
 
 val _ = block (fn () =>

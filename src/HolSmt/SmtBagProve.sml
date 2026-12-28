@@ -632,23 +632,52 @@ struct
             else decline ())
     in visit end
 
-  (* The old checked conversion can relate projections under the carrier
-     binders without exporting their local roles. Admit only matching
-     quantifier prefixes and an observation with a numeric endpoint. *)
+  fun is_quantifier tm = boolSyntax.is_forall tm orelse boolSyntax.is_exists tm
+
+  fun count_quantifiers open_binder tm =
+    let
+      fun prefix term found =
+        if is_quantifier term then
+          case open_binder (Term.rand term) of
+            SOME (v, body) =>
+              prefix body ((boolSyntax.is_forall term, v)::found)
+          | NONE => (List.rev found, term)
+        else (List.rev found, term)
+    in prefix tm [] end
+
+  (* Scope keys select candidates only. Their full checked normal forms
+     still have to agree. Find quantified expressions through enclosing
+     applications without opening unrelated abstractions. *)
+  fun count_scopes open_binder root =
+    let
+      fun kind_order (a, b) = if a = b then EQUAL
+                            else if a then GREATER else LESS
+      val compare = Lib.list_compare (Lib.pair_compare (kind_order, Type.compare))
+      val empty = Redblackmap.mkDict compare
+      val scopes = ref empty
+      fun inspect tm =
+        if is_quantifier tm then
+          let val (binders, body) = count_quantifiers open_binder tm in
+            if null binders orelse is_quantifier body then ()
+            else scopes := Redblackmap.insertWith (op @) (!scopes,
+              List.map (fn (kind, v) => (kind, Term.type_of v)) binders,
+              [body])
+          end
+        else ()
+      fun children _ tm =
+        if is_quantifier tm orelse Term.is_abs tm then []
+        else SmtResource.term_children tm
+      val limit = SmtResource.max_skeleton_replay_dag_nodes
+      val size = SmtResource.walk_dag children inspect
+        (fn nodes => nodes <= limit) root
+    in if size <= limit then !scopes else empty end
+
   datatype count_observation = Membership of Term.term
                             | Comparison of Term.term | OtherObservation
 
   fun count_observation open_binder tm =
     let
-      fun quantifiers term found =
-        if boolSyntax.is_forall term orelse boolSyntax.is_exists term then
-          let val forall = boolSyntax.is_forall term in
-            case open_binder (Term.rand term) of
-              SOME (v, body) => quantifiers body ((forall, v)::found)
-            | NONE => (List.rev found, term)
-          end
-        else (List.rev found, term)
-      val (binders, body) = quantifiers tm []
+      val (binders, body) = count_quantifiers open_binder tm
       val atom = if boolSyntax.is_neg body then boolSyntax.dest_neg body
                  else body
       val (head, args) = boolSyntax.strip_comb atom
@@ -692,6 +721,22 @@ struct
       val matched_goal = Susp.delay (fn () => count_echo_conv target)
       val target_shape = Susp.delay (fn () =>
         count_observation open_binder target)
+      val target_scopes = Susp.delay (fn () => count_scopes open_binder target)
+      val scope_evidence = SmtReplayCanon.new_pointer_table ()
+      fun native body = SmtPointerTable.memo scope_evidence body
+        (fn () => has_native_bag_encoding body)
+      fun scoped_pair source =
+        let
+          val targets = Susp.force target_scopes
+          fun matches (scope, source_bodies) =
+            case Redblackmap.peek (targets, scope) of
+              SOME target_bodies => List.exists native source_bodies orelse
+                                    List.exists native target_bodies
+            | NONE => false
+        in
+          Redblackmap.numItems targets > 0 andalso
+          Redblackmap.existsi matches (count_scopes open_binder source)
+        end
       fun transport bridge equality theorem =
         let val wanted = boolSyntax.rhs (Thm.concl equality)
             val actual = Thm.concl theorem
@@ -725,6 +770,11 @@ struct
            if eligible shape then transport exact (Susp.force matched_goal)
              (Conv.CONV_RULE count_echo_conv source)
            else raise ERR "no matching count observation")
+      fun scoped_attempt source =
+        if scoped_pair (Thm.concl source) then
+          transport exact (Susp.force matched_goal)
+            (Conv.CONV_RULE count_echo_conv source)
+        else raise ERR "no matching typed count scope"
       fun transport_alias source =
         transport alias_match (Susp.force goal) (Conv.CONV_RULE convert source)
         handle Feedback.HOL_ERR _ =>
@@ -742,6 +792,7 @@ struct
           val attempts =
             List.map (fn (source, shape) => fn () => attempt source shape)
               sources @
+            List.map (fn source => fn () => scoped_attempt source) premises @
             List.map (fn (source, _) => fn () => transport_alias source) sources
           val slice = Time.fromReal SmtThreadClock.tick
           fun examine budget work =
