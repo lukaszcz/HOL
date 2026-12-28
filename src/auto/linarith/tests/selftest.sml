@@ -5766,17 +5766,52 @@ val _ =
          cases 1500 ``(x:num) + 1 = 2``
        end)
 
+local
+  val sum = ``MIN (k:num) l + MIN m n + MIN a b + MIN c d + MIN e h +
+              MIN p q + MIN r s + MIN t u + MIN v w``
+  val other = ``(^sum <= (3:num) /\ ^more) \/ 1 <= (x:num)``
+  val given = other :: bounds @ extra @ offsets
+in
 val _ =
   check
     ("the arithmetic choice stays cheap beside many competing MINs",
+     fn () => closes (linarithLib.LINARITH_TAC []) (key :: given) andalso
+              within 10000 (key :: given))
+
+val _ =
+  check
+    ("guarded bounds can refute both arms without the disjunction",
      fn () =>
        let
-         val sum = ``MIN (k:num) l + MIN m n + MIN a b + MIN c d + MIN e h +
-                     MIN p q + MIN r s + MIN t u + MIN v w``
-         val other = ``(^sum <= (3:num) /\ ^more) \/ 1 <= (x:num)``
-         val given = [key, other] @ bounds @ extra @ offsets
-       in closes (linarithLib.LINARITH_TAC []) given andalso
-          within 10000 given end)
+         val tac = Tactical.VALID (linarithLib.LINARITH_TAC [])
+         val tm = boolSyntax.list_mk_imp (given, goal)
+       in
+         case tac (given, goal) (Context.snapshot ()) of
+             ([], proof) =>
+               HOLset.equal (Thm.hypset (proof []),
+                 HOLset.addList (Term.empty_tmset, extra)) andalso
+               within 10000 given andalso
+               Term.aconv (Thm.concl (linarithLib.LINARITH_CONV tm))
+                 (boolSyntax.mk_eq (tm, boolSyntax.T))
+           | _ => false
+       end)
+end
+
+val _ =
+  check
+    ("a local MIN split cannot supply bounds for its sibling",
+     fn () =>
+       let
+         val add_zero = Drule.SPEC_ALL arithmeticTheory.ADD_0
+         val split = Drule.GEN_ALL (Thm.AP_TERM ``P:num->bool`` add_zero)
+         val choice = ``((y:num) <= (f:num->num) i /\ k <= (l:num)) \/
+                        (y <= f (MIN i j) /\ 1 <= (x:num))``
+         val given = [choice, ``(y:num) + x + 0 < 7``] @ bounds @
+                     tl extra @ offsets
+         val b = searchBudget.create
+           {candidates = NONE, applications = SOME 100, normalization = NONE}
+         val tac = linarithLib.LINARITH_TAC_BUDGETED b [markerLib.Split split]
+       in valid_closes tac (given, goal) end)
 
 local
   fun chain relation n =

@@ -564,8 +564,8 @@ fun compute_splitter extra splits =
    occurs in, as split_once_items of Isabelle's Tools/lin_arith.ML does.
    Were only the first of them rewritten, the operator would stand in
    the others and be split there again in every case, although the case
-   has already decided it.  Also answers whether several assumptions were
-   rewritten.
+   has already decided it. Return the assumptions containing the redex
+   when known.
 
    Several assumptions A1, ..., An are split as the one assumption
    (\x. A1 x /\ ... /\ An x) redex.  Outside the abstraction it has no
@@ -600,9 +600,10 @@ fun split_everywhere_with work (split_tac : tactic) redex_of possible
                    (LIST_CONJ (map Thm.ASSUME affected)))
                 (validation theorems)
           in
-            (true, (goals, justify))
+            (affected, (goals, justify))
           end
-      | _ => (false, split_tac goal ctxt)
+      | SOME (_, (_, affected, _)) => (affected, split_tac goal ctxt)
+      | NONE => ([], split_tac goal ctxt)
   end
 
 (* Without caller-supplied rules the rules are a pure function of the
@@ -870,8 +871,13 @@ fun consistent_with (work : work) config decomposed disjunct =
 
 (* A final proof can use either of two sufficient sets of assumptions.
    Not so a proof that may answer another question from the cache or
-   settle both arms of a split: changing its support can lose that use. *)
-datatype purpose = Final | Supporting
+   settle both arms of a split: changing its support can lose that use.
+   Shared records the premises common to both arms while trying the
+   first arm of a final disjunction. *)
+datatype purpose = Final | Supporting | Shared of term list
+
+fun final_call Final = true
+  | final_call _ = false
 
 (* From [x <> y] and [x <= y] the interval from x to y is strict.
    A disjunct [a <= b] across it, with [y <= a] and [b <= x], gives
@@ -931,15 +937,12 @@ fun across_interval work facts =
       | _ => K NONE
   end
 
-(* Prefer a tied pair of comparisons if both already force an
-   excluded equality. Require both proofs before changing course. *)
-fun prove_tie work config ctxt facts pairs =
-  let
+local
     (* The contradiction uses only the order of the endpoints. Keep
        literals as constants to avoid new columns. Replay the rest on
        variables so normalization need not distribute products or expand
        any other opaque expression. *)
-    fun prove premises =
+    fun prove_order work config ctxt premises =
       let
         val variables = ref Termtab.empty
         fun is_literal tm =
@@ -975,6 +978,12 @@ fun prove_tie work config ctxt facts pairs =
         Option.map restore
           (linarithSolve.finish (refutation_with work config goal))
       end
+in
+(* Prefer a tied pair of comparisons if both already force an
+   excluded equality. Require both proofs before changing course. *)
+fun prove_tie work config ctxt facts pairs =
+  let
+    val prove = prove_order work config ctxt
     fun attempt support [] = NONE
       | attempt support ((choice, a, b) :: tail) =
           case (support b, support a) of
@@ -988,6 +997,104 @@ fun prove_tie work config ctxt facts pairs =
   in
     attempt (across_interval work facts) pairs
   end
+
+(* After an operator split, two guarded comparisons may each close a
+   triangle in the common context. For example, a <= b and b < c
+   contradict ~(a < c). Require both paths and complementary guards
+   before replaying anything. No elimination over the context, and no
+   choice of another operator on failure. *)
+fun prove_guarded work config ctxt common source (cases, validate) =
+  let
+    open linarithSolve
+    fun order tm =
+      (normalization work;
+       case linarithDecomp.decomp tm of
+           SOME (Decomp {negated = false, rel, ...}) =>
+             if rel = REL_LE orelse rel = REL_LT then
+               SOME (rel, linarithDecomp.binary_parts tm)
+             else NONE
+         | _ => NONE)
+    fun guarded tm =
+      case (candidate work; Lib.total boolSyntax.dest_imp_only tm) of
+          SOME (guard, row) =>
+            (case (order guard, order row) of
+                 (SOME (rel, (_, x, y)), SOME (_, (_, a, b))) =>
+                   SOME ((rel, x, y), (tm, guard, row, a, b))
+               | _ => NONE)
+        | NONE => NONE
+    fun triangles live (left, g, p, a, b) (right, h, q, d, e) =
+      let
+        fun add (tm, seen) = (candidate work; Termtab.insert_set tm seen)
+        val known = List.foldl add Termtab.empty common
+        fun support neg =
+          case (candidate work; Lib.total boolSyntax.dest_neg neg) of
+              NONE => NONE
+            | SOME atom =>
+                if boolSyntax.is_eq atom then NONE
+                else case order atom of
+                    NONE => NONE
+                  | SOME (_, (rel, x, y)) =>
+                      let
+                        fun bridge u v =
+                          let val tm = Term.list_mk_comb (rel, [u, v])
+                          in candidate work;
+                             if Termtab.defined known tm then SOME tm
+                             else NONE end
+                        fun path (s, t) =
+                          if Term.aconv x s then bridge t y
+                          else if Term.aconv y t then bridge x s
+                          else NONE
+                      in
+                        case (path (a, b), path (d, e)) of
+                            (SOME l, SOME r) => SOME (neg, l, r)
+                          | _ => NONE
+                      end
+        (* A split may have removed a premise, or used a local one.
+           Check the support on both sides of its validation. *)
+        fun restore th =
+          if not (List.all (fn h => boolSyntax.tmem h live) (Thm.hyp th))
+          then NONE
+          else
+            let val _ = normalization work
+                val proof = validate [th]
+            in
+              if List.all (Termtab.defined known) (Thm.hyp proof)
+              then SOME proof else NONE
+            end
+        val prove = prove_order work config ctxt
+        fun exclude imp guard th =
+          let val _ = normalization work
+              val fact = MP (Thm.ASSUME imp) (Thm.ASSUME guard)
+          in Thm.NOT_INTRO (Thm.DISCH guard (PROVE_HYP fact th)) end
+      in
+        case Lib.get_first support common of
+            NONE => NONE
+          | SOME (neg, l, r) =>
+              (case (prove [p, l, neg], prove [q, r, neg],
+                     prove [boolSyntax.mk_neg g, boolSyntax.mk_neg h]) of
+                   (SOME x, SOME y, SOME contradiction) =>
+                     restore (PROVE_HYP (exclude left g x)
+                               (PROVE_HYP (exclude right h y) contradiction))
+                 | _ => NONE)
+      end
+  in
+    case cases of
+        [(live as l :: r :: _, conclusion)] =>
+          (* The redex scan predicts which premise will be rewritten.
+             A split rule may apply only to conclusions, in which case
+             the tactic can actually split a different, local premise. *)
+          if List.exists (fn tm => (candidate work; Term.aconv source tm)) live
+          then NONE
+          else
+            (case (guarded l, guarded r) of
+                 (SOME ((s, x, y), p), SOME ((t, u, v), q)) =>
+                   if s <> t andalso Term.aconv x v andalso Term.aconv y u
+                      andalso Term.aconv conclusion boolSyntax.F
+                   then triangles live p q else NONE
+               | _ => NONE)
+      | _ => NONE
+  end
+end
 
 (* Eliminate the disjunction with the fewest arithmetically consistent
    cases.  Connectedness cannot distinguish whole disjunctions because
@@ -1017,7 +1124,7 @@ fun disj_elim_tac_with caller work config ctxt (assumptions, conclusion) =
           let
             val _ = candidate work
             val arms = boolSyntax.strip_disj disjunction
-            val collect = caller = Final andalso
+            val collect = final_call caller andalso
                           (case arms of [_, _] => true | _ => false)
             fun count [] live rows = (live, rows)
               | count (tm :: rest) live rows =
@@ -1080,8 +1187,10 @@ fun disj_elim_tac_with caller work config ctxt (assumptions, conclusion) =
   in
     (* Certify and replay outside the optional scoring probe: a failure
        of replay is not a request for a different operator. *)
-    fn () =>
-      case tie () of NONE => (goals, justify) | SOME proof => ([], K proof)
+    (if final_call caller andalso boolSyntax.is_conj left then Shared common
+     else Supporting,
+     fn () =>
+       case tie () of NONE => (goals, justify) | SOME proof => ([], K proof))
   end
 
 (* A P-form operator split commonly leaves a complementary pair of
@@ -1272,14 +1381,16 @@ fun split_on_demand_with caller work function config
        case optional
               (complementary_implications_tac_with work config
                 complement_cache ctxt) goal of
-           SOME split => expand node hint spent goal split ctxt
+           SOME split => expand (K node) hint spent goal split ctxt
          | NONE =>
              (normalization work;
               Tactical.THEN (flatten, decide Supporting hint spent) goal ctxt))
     and decide scope hint spent goal ctxt =
       case refutation_with work config goal of
           linarithSolve.Immediate (SOME tactic) => tactic goal ctxt
-        | linarithSolve.Immediate NONE => branch scope hint spent goal ctxt
+        | linarithSolve.Immediate NONE =>
+            branch (case scope of Shared _ => Supporting | _ => scope)
+              hint spent goal ctxt
         | linarithSolve.Deferred split =>
             (* The original system was over the disequality limit. Give
                its operator rules the same chance to settle the goal
@@ -1297,7 +1408,14 @@ fun split_on_demand_with caller work function config
       in
         case optional (disj_elim_tac_with scope work config ctxt)
                ordered_goal of
-            SOME split => expand node hint spent goal (split ()) ctxt
+            SOME (first, split) =>
+              let
+                (* A conjunctive sibling can introduce new exclusions and
+                   operators. Before it runs, a proof from the shared rows
+                   alone can settle both arms. *)
+                fun next [] = node
+                  | next _ = enter first
+              in expand next hint spent goal (split ()) ctxt end
           | NONE =>
               let
                 (* Move only the first direct split ahead of earlier buried
@@ -1330,19 +1448,34 @@ fun split_on_demand_with caller work function config
                           split_everywhere_with work split_tac redex_of
                             possible split_goal ctxt))
                        priority_goal of
-                    SOME (several, split) =>
+                    SOME (affected, split) =>
                       if splits >= limit then limit_exceeded work function limit
                       else
                         let
-                          val continue =
-                            if several orelse has_successor_split ctxt split
-                            then open_node
-                            else node
+                          val several =
+                            case affected of _ :: _ :: _ => true | _ => false
+                          fun shared () =
+                            case (scope, affected) of
+                                (Shared common, [source]) =>
+                                  if List.exists (fn tm =>
+                                       (candidate work; Term.aconv source tm))
+                                       common then
+                                    prove_guarded work config ctxt common
+                                      source split
+                                  else NONE
+                              | _ => NONE
+                          fun descend continue =
+                            expand (K continue) hint
+                              {splits = splits + 1,
+                               augmentations = augmentations,
+                               processed = processed} goal split ctxt
                         in
-                          expand continue hint
-                            {splits = splits + 1,
-                             augmentations = augmentations,
-                             processed = processed} goal split ctxt
+                          if several orelse has_successor_split ctxt split
+                          then descend open_node
+                          else
+                            case shared () of
+                                SOME proof => ([], K proof)
+                              | NONE => descend node
                         end
                   | NONE => augment hint spent goal ctxt
               end
@@ -1380,7 +1513,7 @@ fun split_on_demand_with caller work function config
         fun refute refutations [] = validation refutations
           | refute refutations (case_goal :: rest) =
               let
-                val (_, justify) = continue hint spent case_goal ctxt
+                val (_, justify) = continue rest hint spent case_goal ctxt
                 val refutation = justify []
               in
                 if List.all (fn tm => boolSyntax.tmem tm assumptions)
