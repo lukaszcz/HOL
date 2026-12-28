@@ -1119,6 +1119,33 @@ struct
 
       val ripple_schemas = ref (Redblackmap.mkDict Term.compare)
 
+      fun listed_projection word index width =
+        let
+          val (bits, dimension) = bitstringSyntax.dest_v2w word
+          val length_thm =
+            case Lib.total listLib.LENGTH_CONV (listSyntax.mk_length bits) of
+              SOME theorem => theorem
+            | NONE => raise Conv.UNCHANGED
+          val _ = if numSyntax.dest_numeral
+              (boolSyntax.rhs (Thm.concl length_thm)) = width
+            then () else raise Conv.UNCHANGED
+          val law = Thm.INST_TYPE [Type.alpha |-> dimension]
+            HolSmtTheory.LISTED_WORD_INDEX
+          val instance = Drule.SPECL [index, bits] law
+          val guard = boolSyntax.lhand (Thm.concl instance)
+          val length_conv = Conv.REWR_CONV length_thm
+          val side = Conv.THENC
+            (Conv.LAND_CONV (Conv.LAND_CONV length_conv),
+             computeLib.EVAL_CONV) guard
+          val index_conv = Conv.THENC
+            (Conv.LAND_CONV (Conv.LAND_CONV length_conv),
+             numLib.REDUCE_CONV)
+        in
+          Conv.CONV_RULE (Conv.RAND_CONV (Conv.THENC
+            (Conv.LAND_CONV index_conv, listLib.EL_CONV)))
+            (Thm.MP instance (Drule.EQT_ELIM side))
+        end
+
       fun projection_conversion term word index numeric_index =
           case bounded_word_width (Term.type_of word) of
             UnknownDimension => (Thm.REFL term, false)
@@ -1127,6 +1154,8 @@ struct
           | Within width =>
               if not (Arbnum.< (numeric_index, width)) then
                 (Thm.REFL term, false)
+              else if bitstringSyntax.is_v2w word then
+                (listed_projection word index width, true)
               else
                 let val (head, arguments) = boolSyntax.strip_comb word
                 in
@@ -1609,6 +1638,20 @@ struct
              operator layer exposes a word beneath FCP/word_bit and the
              tuple selectors used by replay's projection callbacks. Equal
              operands retain one typed hole, irrespective of occurrence. *)
+          fun listed node =
+            case G.view graph node of
+              G.Application (partial, tail) =>
+                (case G.view graph partial of
+                   G.Application (cons, bit) =>
+                     let val operator = G.representative graph cons
+                     in
+                       if Term.same_const operator listSyntax.cons_tm then
+                         Term.list_mk_comb (operator, [hole bit, listed tail])
+                       else hole node
+                     end
+                 | _ => hole node)
+            | G.Constant _ => G.representative graph node
+            | _ => hole node
           fun frontier depth node =
             if is_literal node then G.representative graph node
             else if depth < 0 then hole node
@@ -1618,8 +1661,12 @@ struct
                       val operator = case G.view graph head of
                           G.Constant _ => G.representative graph head
                         | _ => hole head
-                  in Term.list_mk_comb
-                    (operator,List.map (frontier (depth-1)) args) end
+                      val operands =
+                        if depth = 0 andalso
+                           Term.same_const operator bitstringSyntax.v2w_tm
+                        then List.map listed args
+                        else List.map (frontier (depth-1)) args
+                  in Term.list_mk_comb (operator, operands) end
               | _ => hole node
           val shallow = frontier 0 node
           val projection = wordsSyntax.is_index shallow

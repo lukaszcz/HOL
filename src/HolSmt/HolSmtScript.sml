@@ -89,6 +89,17 @@ Proof
   Cases >> simp []
 QED
 
+Theorem LISTED_WORD_INDEX:
+  !i bits. (LENGTH bits = dimindex(:'a)) /\ i < dimindex(:'a) ==>
+    ((v2w bits : 'a word) ' i = EL (LENGTH bits - 1 - i) bits)
+Proof
+  rpt strip_tac >>
+  `(v2w bits : 'a word) ' i = word_bit i (v2w bits : 'a word)`
+    by (irule wordsTheory.word_bit >> first_assum ACCEPT_TAC) >>
+  `i < LENGTH bits` by asm_rewrite_tac [] >>
+  asm_simp_tac std_ss [bitstringTheory.bit_v2w, bitstringTheory.testbit_el]
+QED
+
   (* constants used by Z3 *)
 
   (* real division -- in SMT-LIB, division by zero is not defined,
