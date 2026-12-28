@@ -16883,6 +16883,48 @@ local
         end
     end
 
+  (* An isolated equation may introduce a fresh value or function.
+     Specialize with fresh variables so shadowed binders keep their scope. *)
+  fun instantiate_isolated_definition context (hyp, result) =
+    let
+      fun open_parameters parameters theorem =
+        case Lib.total boolSyntax.dest_forall (Thm.concl theorem) of
+          NONE => (List.rev parameters, Thm.concl theorem)
+        | SOME (variable, _) =>
+            let
+              fun fresh_variable () =
+                let val fresh = Term.genvar (Term.type_of variable) in
+                  if Term.free_in fresh (Thm.concl theorem) then fresh_variable ()
+                  else fresh
+                end
+              val fresh = fresh_variable ()
+            in
+              open_parameters (fresh :: parameters) (Thm.SPEC fresh theorem)
+            end
+      val (parameters, equation) = open_parameters [] (Thm.ASSUME hyp)
+      val (left, right) = boolSyntax.dest_eq equation
+      val (variable, arguments) = boolSyntax.strip_comb left
+      val occurs = Term.free_in variable
+      val _ = Term.is_var variable andalso
+        ListPair.allEq (fn (x, y) => Term.aconv x y) (parameters, arguments) andalso
+        not (occurs right orelse List.exists occurs context orelse
+          Option.isSome (HOLset.find
+            (fn other => not (Term.aconv hyp other) andalso occurs other)
+            (Thm.hypset result))) orelse
+        raise ERR "instantiate_isolated_definition" "no isolated definition"
+      val value = boolSyntax.list_mk_abs (parameters, right)
+      fun apply (parameter, theorem) =
+        let val equation = Thm.AP_THM theorem parameter in
+          Thm.TRANS equation
+            (Thm.BETA_CONV (boolSyntax.rhs (Thm.concl equation)))
+        end
+      val instance = List.foldl apply (Thm.REFL value) parameters
+      val definition = Thm.GENL parameters instance
+    in
+      Drule.PROVE_HYP definition
+        (Thm.INST [{redex = variable, residue = value}] result)
+    end
+
   (* cvc5's preprocessing can expose canonical arithmetic spellings, record
      and datatype eliminators, and FP bit representations in a proof
      assumption while the HOL goal retains its surface form.  Discharge only
@@ -17007,12 +17049,7 @@ local
              Tactical.THEN
                (bossLib.FULL_SIMP_TAC (bossLib.srw_ss()) [],
                 intLib.ARITH_TAC)))
-      fun prove_hyp remember hyp =
-        SmtResource.or_else
-          (fn () =>
-            profile "CPC(remove_extra_hyps:canonical_assumption)"
-              prove_canonical_hyp hyp)
-          (fn () =>
+      fun prove_bridge remember hyp =
         SmtResource.or_else
           (fn () =>
             profile "CPC(remove_extra_hyps:finite_image)" prove_finite_image hyp)
@@ -17058,28 +17095,37 @@ local
                 prove_from_context hyp
             else raise ERR "remove_extra_hyps"
               ("extra hypothesis is not a conditional " ^
-               "arithmetic consequence")))))))
+               "arithmetic consequence"))))))
+      val premises = Susp.delay (fn () => List.map Thm.ASSUME context)
       fun remove_hyp (hyp, result) =
         let
           fun discharge remember =
-            let fun defer retry = remember (fn () => Option.map
-                  (fn th => Drule.PROVE_HYP th result) (retry ()))
-            in Drule.PROVE_HYP (prove_hyp defer hyp) result end
+            let
+              fun defer retry = remember (fn () => Option.map
+                (fn th => Drule.PROVE_HYP th result) (retry ()))
+              fun prove () = SmtResource.or_else
+                (fn () => prove_bridge defer hyp)
+                (fn () => SmtStepProve.prove (Susp.force premises) hyp)
+            in
+              SmtResource.or_else
+                (fn () => Drule.PROVE_HYP
+                  (profile "CPC(remove_extra_hyps:canonical_assumption)"
+                    prove_canonical_hyp hyp) result)
+                (fn () => SmtResource.or_else
+                  (fn () => instantiate_isolated_definition context
+                    (hyp, result))
+                  (fn () => Drule.PROVE_HYP (prove ()) result))
+            end
           fun fallback _ =
             case retry hyp result of
               SOME theorem => SOME theorem
-            | NONE => raise ERR "remove_extra_hyps" "no additional bridge"
+            | NONE => raise ERR "remove_extra_hyps" "no deferred proof"
         in
           SmtDatatypeProve.with_metis_retry discharge fallback
           handle Feedback.HOL_ERR holerr =>
             raise ERR "remove_extra_hyps"
-              ("extra hypothesis is not one of the enumerated cvc5 semantic " ^
-               "bridges; hypothesis=" ^ Library.term_to_string hyp ^
-               "; attempted=[canonical assumption, opaque image finiteness, " ^
-               "array echo, " ^
-               "FP special values, " ^
-               "floor/ceiling negation, datatype normalization, conditional " ^
-               "arithmetic]; underlying=" ^ Feedback.message_of holerr)
+              ("cannot discharge extra hypothesis " ^
+               Library.term_to_string hyp ^ ": " ^ Feedback.message_of holerr)
         end
     in
       HOLset.foldl remove_hyp thm bad_hyps
