@@ -17,7 +17,8 @@ sig
 
   type proof_data
   type rewrite = {target : Term.term,
-                  variables : Term.term HOLset.set Susp.susp}
+                  variables : Term.term HOLset.set Susp.susp,
+                  oriented : unit -> Term.term}
 
   (* Share rewrite enumeration, free variables and stated links. *)
   val prepare : Z3_Proof.proof -> proof_data

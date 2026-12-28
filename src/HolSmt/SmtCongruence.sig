@@ -72,6 +72,25 @@ sig
      that its tree is no larger than the graph of [t]. *)
   val name_shared : Term.term -> Term.term * (Thm.thm -> Thm.thm)
 
+  (* Also return each fresh variable and the original subterm it names. *)
+  val name_shared_with_sources : Term.term ->
+    (Term.term * Term.term) list * Term.term * (Thm.thm -> Thm.thm)
+
+  (* Name operands used more than once, keeping the original source terms. *)
+  val name_repeated_with_sources : Term.term ->
+    (Term.term * Term.term) list * Term.term * (Thm.thm -> Thm.thm)
+
+  (* Name operands if a repeated operand contains another repeated operand.
+     The scope function receives each defining variable and its equation,
+     together with the named body. It returns a scoped obligation and
+     checked restoration to the defining implications. An optional
+     checked preparation can share the input before naming. *)
+  val name_nested_with_sources :
+    ((Term.term * Term.term) list -> Term.term ->
+       Term.term * (Thm.thm -> Thm.thm)) ->
+    (Term.term -> Term.term * (Thm.thm -> Thm.thm)) option -> Term.term ->
+    ((Term.term * Term.term) list * Term.term * (Thm.thm -> Thm.thm)) option
+
   (* Keep auxiliary definitions separate from the obligation. The restore
      function instantiates the source and shared names in one compact step. *)
   val instantiate_shared : (Term.term * Term.term) list -> Term.term ->

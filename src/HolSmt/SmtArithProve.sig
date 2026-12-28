@@ -24,6 +24,14 @@ sig
   (* Checked linear normalization of integer casts into real arithmetic. *)
   val prove_cast_linear : Term.term -> Thm.thm
 
+  (* A short ordinary attempt and opaque projection precede branch proofs.
+     The caller schedules the rungs in that order. *)
+  val step_conditional_rungs : Term.term ->
+    {ordinary : SmtResource.step_budget -> Thm.thm option,
+     opaque : SmtResource.step_budget -> Thm.thm option,
+     bounds : SmtResource.step_budget -> Thm.thm option,
+     split : SmtResource.step_budget -> Thm.thm option}
+
   (* Split the guards of numeric conditionals and prove their branches. *)
   val conditional_prove : Term.term -> Thm.thm
 

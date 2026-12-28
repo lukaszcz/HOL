@@ -15,18 +15,24 @@ struct
     | PairwiseCong
     | DistinctTrue
     | DistinctCardConflict
+    | BvPolyNormEq
+    | BvRepeatElim
+    | BvUmuloElim
+    | BvSmuloElim
+    | UbvToIntElim
+    | IntToBvElim
 
   (* One constructor per registered replay handler, named H followed by the
      handler in CamelCase.  [handler_name] is the string view. *)
   datatype replay_handler =
-      HAciNorm | HAlphaEquiv | HAndElim | HAndIntro | HArith | HArithAbsEq
+      HAciNorm | HAlphaEquiv | HAndElim | HAndIntro | HArithAbsEq
       | HArithAbsIntGt | HArithMaxGeq1 | HArithMaxGeq2 | HArithMinLt2
       | HArithMultAbsComparison | HArithMultNeg | HArithMultPos
       | HArithMultSign | HArithReduction | HArithRel | HArithRule
-      | HArithSumUb | HArithTrichotomy | HArray | HArraysExt
-      | HArraysReadOverWrite | HArraysSelectConst | HBetaReduce | HBool
+      | HArithSumUb | HArithTrichotomy | HArraysExt
+      | HArraysReadOverWrite | HArraysSelectConst | HBetaReduce
       | HBvAshrByConst0 | HBvBitwiseSlicing | HBvLshrByConst0 | HBvNotIdemp
-      | HBvPolyNorm | HBvPolyNormEq | HBvShlByConst0 | HBvShlByConst2
+      | HBvPolyNorm | HBvShlByConst0 | HBvShlByConst2
       | HBvWordRewrite | HBvXorDuplicate | HBvZeroExtendEliminate0 | HCnf
       | HCong | HContra | HCoreLaw of law | HDatatype | HDatatypeEq | HDtCycle
       | HDtSplit | HEqRefl
@@ -38,7 +44,7 @@ struct
       | HNotImpliesElim1 | HNotImpliesElim2 | HNotIteElim1 | HNotIteElim2
       | HNotNotElim | HNotOrElim | HProcessScope | HQuantDtSplit
       | HQuantRewrite | HQuantUnusedVars | HRareInventory | HRefl
-      | HReordering | HResolution | HRewrite | HScope | HSeqRewrite | HSets
+      | HReordering | HResolution | HRewrite | HScope | HSeqRewrite
       | HSetsExt | HSetsRewrite | HSkolemize | HSplit | HStepProve | HString
       | HSymm | HTrans
       | HTrueElim | HTrueIntro | HTrust
@@ -49,7 +55,6 @@ struct
     | HAlphaEquiv => "alpha_equiv"
     | HAndElim => "and_elim"
     | HAndIntro => "and_intro"
-    | HArith => "arith"
     | HArithAbsEq => "arith_abs_eq"
     | HArithAbsIntGt => "arith_abs_int_gt"
     | HArithMaxGeq1 => "arith_max_geq1"
@@ -64,18 +69,15 @@ struct
     | HArithRule => "arith_rule"
     | HArithSumUb => "arith_sum_ub"
     | HArithTrichotomy => "arith_trichotomy"
-    | HArray => "array"
     | HArraysExt => "arrays_ext"
     | HArraysReadOverWrite => "arrays_read_over_write"
     | HArraysSelectConst => "arrays_select_const"
     | HBetaReduce => "beta_reduce"
-    | HBool => "bool"
     | HBvAshrByConst0 => "bv_ashr_by_const_0"
     | HBvBitwiseSlicing => "bv_bitwise_slicing"
     | HBvLshrByConst0 => "bv_lshr_by_const_0"
     | HBvNotIdemp => "bv_not_idemp"
     | HBvPolyNorm => "bv_poly_norm"
-    | HBvPolyNormEq => "bv_poly_norm_eq"
     | HBvShlByConst0 => "bv_shl_by_const_0"
     | HBvShlByConst2 => "bv_shl_by_const_2"
     | HBvWordRewrite => "bv_word_rewrite"
@@ -130,7 +132,6 @@ struct
     | HRewrite => "rewrite"
     | HScope => "scope"
     | HSeqRewrite => "seq_rewrite"
-    | HSets => "sets"
     | HSetsExt => "sets_ext"
     | HSetsRewrite => "sets_rewrite"
     | HSkolemize => "skolemize"
@@ -158,17 +159,12 @@ struct
      replays it under the nearest measured dialect. *)
   val supported_cvc_versions = ["1.3.4"]
 
-  (* CPC names each skolem with [@quantifiers_skolemize q i], while its
-     skolemize proof rule exposes all witnesses at once.  Construct both from
-     the same kernel operation so their choice terms cannot drift.  The CPC
-     contract starts specifically from a source [~(forall (x1 ... xn) body)]
-     block, with n > 0.  HOL erases whether adjacent foralls came from that
-     block or a nested source forall, so callers supply the recorded immediate
-     block size.  Push NOT_FORALL and select through exactly that boundary.
-     Neither a direct existential nor a binder inside [body] belongs to it. *)
-  fun cpc_skolem_witnesses immediate_count theorem =
+  (* Push negation through the source block and select its variables.
+     Keep earlier witnesses as variables in each later predicate. The
+     choice equalities justify these placeholders in the resulting proof. *)
+  fun cpc_skolem_selection immediate_count theorem =
     let
-      val ERR = Feedback.mk_HOL_ERR "CPC_Proof" "cpc_skolem_witnesses"
+      val ERR = Feedback.mk_HOL_ERR "CPC_Proof" "cpc_skolem_selection"
       val _ = if immediate_count > 0 then ()
         else raise ERR "expected a positive immediate FORALL binder count"
       val conclusion = Thm.concl theorem
@@ -196,14 +192,20 @@ struct
             else raise ERR "malformed leading ~FORALL binder spine"
       val prenexed = Conv.CONV_RULE
         (push_not_foralls variables) theorem
-      fun select_exact [] thm witnesses =
-            {theorem = thm, witnesses = List.rev witnesses}
-        | select_exact (_ :: rest) thm witnesses =
-            (case Lib.total boolSyntax.dest_exists (Thm.concl thm) of
-               SOME (variable, body) =>
-                 select_exact rest (Drule.SELECT_RULE thm)
-                   (boolSyntax.mk_select (variable, body) :: witnesses)
-             | NONE => raise ERR "malformed generated existential spine")
+      fun select_exact [] thm choices =
+            {theorem = thm, choices = List.rev choices}
+        | select_exact (_ :: rest) thm choices =
+            let
+              val (variable, body) = boolSyntax.dest_exists (Thm.concl thm)
+              val slot = Term.genvar (Term.type_of variable)
+              val choice = boolSyntax.mk_select (variable, body)
+              val equation = Thm.ASSUME (boolSyntax.mk_eq (choice, slot))
+              val template = Term.subst [{redex = variable, residue = slot}]
+                body
+              val next = Thm.SUBST [{redex = slot, residue = equation}]
+                template (Drule.SELECT_RULE thm)
+            in select_exact rest next
+                 ({redex = slot, residue = choice} :: choices) end
     in
       select_exact variables prenexed []
     end
@@ -1733,34 +1735,32 @@ struct
     mk_rule ProofRule ("distinct_values", HDatatype),
     mk_rule ProofRule ("dt_split", HDtSplit),
     mk_rule ProofRule ("dt-cycle", HDtCycle),
-    mk_rule ProofRule ("dt", HDatatype),
     mk_rule ProofRule ("resolution", HResolution),
     mk_rule ProofRule ("chain_resolution", HResolution),
     mk_rule ProofRule ("chain_m_resolution", HResolution),
     mk_rule ProofRule ("reordering", HReordering),
-    mk_rule ProofRule ("arith", HArith),
-    mk_rule ProofRule ("array", HArray),
     mk_rule ProofRule ("arrays_read_over_write_contra",
       HCoreLaw ArraysReadOverWriteContra),
     mk_rule ProofRule ("arrays_ext", HArraysExt),
     mk_rule ProofRule ("arrays-select-const", HArraysSelectConst),
     mk_rule ProofRule ("arrays_read_over_write_1", HArraysReadOverWrite),
     mk_rule ProofRule ("arrays_read_over_write", HArraysReadOverWrite),
-    (* cvc5 has used both this macro and the narrow [sets-*] rewrites. *)
-    mk_rule ProofRule ("sets", HSets),
     mk_rule ProofRule ("sets_singleton_inj", HCoreLaw SetsSingletonInj),
     mk_rule ProofRule ("sets_ext", HSetsExt),
-    mk_rule ProofRule ("bool", HBool),
     mk_rule ProofRule ("trust", HTrust),
-    mk_rule ProofRule ("str", HString),
     mk_rule ProofRule ("string_eager_reduction", HString),
     mk_rule ProofRule ("string_length_pos", HString),
     mk_rule ProofRule ("string_reduction", HString),
     mk_rule ProofRule ("concat_unify", HString),
     mk_rule ProofRule ("re_unfold_pos", HString),
     mk_rule ProofRule ("aci_norm", HAciNorm),
+    mk_rule ProofRule ("bv-repeat-elim", HCoreLaw BvRepeatElim),
+    mk_rule ProofRule ("bv-umulo-elim", HCoreLaw BvUmuloElim),
+    mk_rule ProofRule ("bv-smulo-elim", HCoreLaw BvSmuloElim),
+    mk_rule ProofRule ("ubv-to-int-elim", HCoreLaw UbvToIntElim),
+    mk_rule ProofRule ("int-to-bv-elim", HCoreLaw IntToBvElim),
     mk_rule ProofRule ("bv_poly_norm", HBvPolyNorm),
-    mk_rule ProofRule ("bv_poly_norm_eq", HBvPolyNormEq),
+    mk_rule ProofRule ("bv_poly_norm_eq", HCoreLaw BvPolyNormEq),
     mk_rule ProofRule ("bv_bitblast_step", HBvPolyNorm),
     mk_rule RareRewrite ("bv-extract-whole", HBvWordRewrite),
     mk_rule RareRewrite ("bv-extract-not", HBvWordRewrite),
@@ -2029,6 +2029,13 @@ struct
     | EqResolveConjunction
     | CongruenceConjunction
 
+  datatype reduction_sort = ReductionInt | ReductionReal
+
+  datatype reduction_source =
+      IntegerNumeralDivisor
+    | IntegerExpressionDivisor
+    | RealDivisionOperands of reduction_sort * reduction_sort
+
   datatype term_provenance =
       AtomicProvenance
     | ApplicationProvenance of string * term_provenance list
@@ -2036,6 +2043,7 @@ struct
        index, the selector of a datatype update, or the constructor of a
        tester, as the proof writes it. *)
     | ParameterProvenance of string
+    | ArithmeticReductionProvenance of reduction_source
     | BinderProvenance of string * term_provenance
     | BinderBlockProvenance of string * int * term_provenance
     | EqualityProvenance of term_provenance * term_provenance
