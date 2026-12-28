@@ -9,6 +9,7 @@ struct
 
   datatype law = XorElim1 | XorElim2 | NotXorElim1 | NotXorElim2
     | ArraysReadOverWriteContra
+    | SetsSingletonInj
 
   (* One constructor per registered replay handler, named H followed by the
      handler in CamelCase.  [handler_name] is the string view. *)
@@ -1738,6 +1739,7 @@ struct
     mk_rule ProofRule ("arrays_read_over_write", HArraysReadOverWrite),
     (* cvc5 has used both this macro and the narrow [sets-*] rewrites. *)
     mk_rule ProofRule ("sets", HSets),
+    mk_rule ProofRule ("sets_singleton_inj", HCoreLaw SetsSingletonInj),
     mk_rule ProofRule ("sets_ext", HSetsExt),
     mk_rule ProofRule ("bool", HBool),
     mk_rule ProofRule ("trust", HTrust),

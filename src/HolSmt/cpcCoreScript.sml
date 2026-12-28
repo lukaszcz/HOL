@@ -32,3 +32,9 @@ Theorem arrays_read_over_write_contra:
 Proof
   metis_tac [HolSmtTheory.z3_array_store_select_other]
 QED
+
+Theorem sets_singleton_inj:
+  {a:'a} = {b} ==> a = b
+Proof
+  simp [pred_setTheory.EXTENSION] >> metis_tac []
+QED

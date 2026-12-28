@@ -12,6 +12,8 @@ struct
     | theorems NotXorElim2 = [cpcCoreTheory.not_xor_elim2]
     | theorems ArraysReadOverWriteContra =
         [cpcCoreTheory.arrays_read_over_write_contra]
+    | theorems SetsSingletonInj =
+        [cpcCoreTheory.sets_singleton_inj]
 
   fun argument_equation [tm] =
         if boolSyntax.is_eq tm then SOME tm else NONE
