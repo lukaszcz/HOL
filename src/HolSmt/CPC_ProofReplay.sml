@@ -9557,12 +9557,13 @@ local
       else SmtSkeletonProve.exact_conclusion target (Conv.CONV_RULE codes law)
     end
 
-  fun replay_trust_admitted_mode_using word_circuit general native_bag
+  fun replay_trust_admitted_mode_using word_circuit native_bag
       candidate_validation
-      admit allow_defer force_fp state prems args =
+      admit allow_defer force_fp state prems target =
     SmtSeqProve.with_admission_errors (fn () =>
     let
-      val target = expect_one_arg "trust" args
+      val _ = Term.type_of target = Type.bool orelse
+        raise ERR "trust" "expected a Boolean target"
       fun context_terms () =
         HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
         List.map Thm.concl prems
@@ -9708,10 +9709,6 @@ local
       fun replay_set () =
         SmtResource.budget_ladder replay_set_direct
           [SmtArrayProve.array_rung target]
-      fun unsupported_set () =
-        raise ERR "trust"
-          ("unsupported CPC Set step: rule=trust; theory=set; " ^
-           "conclusion=" ^ Library.term_to_string target)
       fun replay_bag budget =
         SmtBagProve.bag_rung admit arith_prove target budget
       fun prove_scoped_bag budget =
@@ -11046,10 +11043,19 @@ local
         handle Feedback.HOL_ERR _ => false
       val force_fp = force_fp orelse
         (not allow_defer andalso fp_term_dag target)
-    in
-      (* Native Seq, Set, and Bag trusts have no unchecked fallback.  Bag's
-         second rung is the checked contextual simplifier used by its shared
-         D2 prover; failure records a theory-specific CPC obligation. *)
+      fun scoped_bounds () =
+        let
+          val root = Term.prim_mk_const {Thy = "HolSmt", Name = "smt_real_root"}
+          val scope = #scope_hyps state
+          val _ = List.exists (SmtResource.exists_dag (Term.same_const root))
+              (scope @ List.map Thm.concl prems) orelse
+            raise ERR "trust" "no scoped real-root contradiction"
+        in
+          (* An inconsistent interval suffices independently of any
+             additional bounds stated using indexed algebraic roots. *)
+          SmtNonlinearProve.refute_bounded (List.map Thm.ASSUME scope @ prems)
+        end
+      fun specialized () =
       if allow_defer andalso Option.isSome (#private_const_hyps state)
           andalso has_private_const target then
         (Option.app (fn obligations =>
@@ -11163,28 +11169,31 @@ local
           (profile "CPC(rung:trust/bag)" replay_bag)
           [profile "CPC(rung:trust/bag_context)" prove_scoped_bag]
       else if set_context () then
-        SmtResource.or_else
-          (fn () => profile "CPC(rung:trust/set)" replay_set ())
-          unsupported_set
+        profile "CPC(rung:trust/set)" replay_set ()
       else if fp_context () then
         profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
       else
         SmtResource.or_else
           (fn () => profile "CPC(rung:trust/scoped_arithmetic)"
-            prove_scoped_arithmetic ())
-          (fn () => SmtResource.or_else
-             (fn () => profile "CPC(rung:trust/rdiv)" replay_rdiv ())
-             (fn () => profile "CPC(rung:trust/step)"
-                (general prems) target))
+             prove_scoped_arithmetic ())
+          (fn () => profile "CPC(rung:trust/rdiv)" replay_rdiv ())
+      fun attempt () =
+        (if Term.aconv target boolSyntax.F andalso
+            not (null (#scope_hyps state)) then
+           SmtResource.or_else scoped_bounds specialized
+         else specialized ())
+        handle Conv.UNCHANGED => raise ERR "trust" "conversion did not apply"
+    in
+      SmtResource.or_else attempt (fn () =>
+        profile "CPC(rung:trust/step)" (SmtStepProve.prove prems) target)
     end)
 
   val replay_trust_admitted_mode =
-    replay_trust_admitted_mode_using bounded_fp_word_circuit
-      SmtStepProve.prove false
+    replay_trust_admitted_mode_using bounded_fp_word_circuit false
 
-  fun replay_trust_admitted general native_bag admit state prems args =
-    replay_trust_admitted_mode_using bounded_fp_word_circuit general native_bag
-      false admit true false state prems args
+  fun replay_trust_admitted native_bag admit state prems target =
+    replay_trust_admitted_mode_using bounded_fp_word_circuit native_bag
+      false admit true false state prems target
 
   fun replay_ite_eq args =
     let
@@ -16114,13 +16123,14 @@ local
                replay_ite_rewrite (#name rule) prems located_args
            | HTrust =>
                let
-                 fun general premises target =
-                   if Option.isSome printed then
-                     raise ERR "trust" "specialized methods failed"
-                   else SmtStepProve.prove premises target
-               in opaque
-                 (replay_trust_admitted general native_bag datatype_admit
-                   state prems args)
+                 val prove = replay_trust_admitted native_bag datatype_admit
+                   state prems
+               in
+                 case target () of
+                   SOME located =>
+                     located_result (#name rule) (prove (#term located))
+                       located
+                 | NONE => opaque (prove (expect_one_arg "trust" args))
                end
            | HIteEq => opaque ( replay_ite_eq args)
            | HIteElim1 => opaque ( replay_ite_elim1 prems)
@@ -16366,6 +16376,7 @@ local
         case handler of
           HCoreLaw _ => direct ()
         | HStepProve => direct ()
+        | HTrust => direct ()
         | _ =>
             if pop_scope andalso handler <> HScope then direct ()
             else (direct () handle Feedback.HOL_ERR err => recover err)
@@ -17385,7 +17396,7 @@ in
                       (fn () => SmtSkeletonProve.exact_conclusion instance
                         (replay_trust_admitted_mode true
                           (SmtDatatypeProve.default_admission ())
-                          false true state [] [instance]))
+                          false true state [] instance))
                       SmtResource.Budgeted) ()
                   val _ = trace_private (fn () =>
                     "bridge proved at exact source endpoint")
@@ -17780,10 +17791,9 @@ in
         let
           val proof = SmtResource.scoped_rung (fn error => raise error)
             (fn () =>
-              replay_trust_admitted_mode_using word_circuit
-                SmtStepProve.prove false false
+              replay_trust_admitted_mode_using word_circuit false false
                 (SmtDatatypeProve.default_admission ())
-                false false state [] [hypothesis])
+                false false state [] hypothesis)
             SmtResource.Budgeted
           val _ = HOLset.member (Thm.hypset proof, hypothesis) andalso
             raise ERR "discharge_later_checked_steps"
