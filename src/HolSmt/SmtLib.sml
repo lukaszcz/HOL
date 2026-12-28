@@ -7694,7 +7694,7 @@ local
      theorem = smtfloatTheory.native_float_round_transfer},
     {surface = ["real_to_float with nonzero result or matching zero sign"],
      theorem = smtfloatTheory.native_real_to_float_transfer},
-    {surface = ["float_round_to_integral with nonzero result"],
+    {surface = ["float_round_to_integral outside overflow, nonzero result"],
      theorem = smtfloatTheory.native_float_round_to_integral_transfer}
   ]
 
@@ -7707,6 +7707,8 @@ local
      smtfloatTheory.smtfp_unordered_expansion,
      smtfloatTheory.smtfp_is_signalling_expansion,
      smtfloatTheory.smtfp_is_integral_expansion,
+     smtfloatTheory.smt_float_integral_overflow_RTZ,
+     smtfloatTheory.smt_float_integral_overflow_safe,
      smtfloatTheory.smtfp_rounding_of_binary_def,
      binary_ieeeTheory.rounding_case_def]
 
@@ -7724,7 +7726,10 @@ local
     [smtfloatTheory.native_float_to_real_transfer,
      smtfloatTheory.native_float_round_transfer,
      smtfloatTheory.native_real_to_float_transfer,
-     smtfloatTheory.native_float_round_to_integral_transfer]
+     smtfloatTheory.native_float_round_to_integral_transfer,
+     smtfloatTheory.smt_float_integral_overflow_RTZ,
+     smtfloatTheory.smt_float_integral_overflow_safe,
+     smtfloatTheory.smtfp_rounding_of_binary_def]
 
   val native_float_ground_guard_transfers =
     [smtfloatTheory.native_float_round_transfer,
@@ -7732,7 +7737,8 @@ local
 
   fun guarded_context_pattern theorem =
     let
-      val (lhs, _) = boolSyntax.dest_eq (Thm.concl theorem)
+      val (lhs, _) = boolSyntax.dest_eq
+        (Lib.snd (boolSyntax.strip_imp (Thm.concl theorem)))
       val (_, predicate_application) = boolSyntax.dest_imp lhs
       val (predicate, arguments) =
         boolSyntax.strip_comb predicate_application
@@ -7792,6 +7798,34 @@ local
           let
             val (_, consequent) = boolSyntax.dest_imp tm
             val occurrences = Library.subterms consequent
+            fun prove proposition =
+              let val evaluated = bossLib.EVAL proposition in
+                if Term.aconv (boolSyntax.rhs (Thm.concl evaluated))
+                     boolSyntax.T
+                then SOME (Drule.EQT_ELIM evaluated)
+                else NONE
+              end
+            fun prove_integral_guard guard =
+              case Lib.total (Drule.PART_MATCH
+                  (Lib.snd o boolSyntax.dest_imp)
+                  smtfloatTheory.smt_float_integral_overflow_safe) guard of
+                NONE => NONE
+              | SOME sufficient =>
+                  let
+                    val (format, _) = boolSyntax.dest_imp (Thm.concl sufficient)
+                    val x = Term.rand (boolSyntax.dest_neg guard)
+                  in
+                    case prove format of
+                      SOME safe => SOME (Thm.MP sufficient safe)
+                    | NONE =>
+                        if smtfloatLib.is_ground_float x then prove guard
+                        else NONE
+                  end
+            fun discharge theorem =
+              case Lib.total boolSyntax.dest_imp (Thm.concl theorem) of
+                NONE => SOME theorem
+              | SOME (guard, _) =>
+                  Option.map (Thm.MP theorem) (prove_integral_guard guard)
             fun first_instantiation theorem =
               let
                 val (_, raw_pattern) = guarded_context_pattern theorem
@@ -7801,14 +7835,20 @@ local
                       let
                         val instantiated = instantiate_guarded_context
                           theorem raw_pattern consequent occurrence
-                        val (lhs, _) =
-                          boolSyntax.dest_eq (Thm.concl instantiated)
+                        val (lhs, _) = boolSyntax.dest_eq
+                          (Lib.snd (boolSyntax.strip_imp
+                            (Thm.concl instantiated)))
                       in
                         if FCNet.can_match_term lhs tm then
-                          SOME (Drule.INST_TY_TERM
-                            (Term.match_term lhs tm) instantiated)
-                        else
-                          scan rest
+                          let
+                            val matched = Drule.INST_TY_TERM
+                              (Term.match_term lhs tm) instantiated
+                          in
+                            case discharge matched of
+                              SOME theorem => SOME theorem
+                            | NONE => scan rest
+                          end
+                        else scan rest
                       end
                     else scan rest
               in scan occurrences end

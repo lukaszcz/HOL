@@ -973,30 +973,42 @@ fun smt_float_round_to_integral_CONV tm =
     val (mode, x) = dest_smt_float_round_to_integral tm
     val value_thm = binary_ieeeLib.float_value_CONV
       (binary_ieeeSyntax.mk_float_value x)
+    val unfolded =
+      Conv.REWR_CONV smtfloatTheory.smt_float_round_to_integral_def
     val result =
       if binary_ieeeSyntax.is_float (rhsc value_thm) then
         let
           val r = binary_ieeeSyntax.dest_float (rhsc value_thm)
-          val integral = mk_smt_integral_round (mode, r, Term.type_of x)
-          val zero_thm = smt_integral_zero_class integral
-          val result = Drule.MATCH_MP
-            smtfloatTheory.smt_float_round_to_integral_zero_class
-            (Thm.CONJ value_thm zero_thm)
+          val ty = Term.type_of x
+          val test = Term.list_mk_comb
+            (Term.mk_thy_const
+               {Thy = "smtfloat", Name = "smt_float_integral_overflow",
+                Ty = Type.mk_type ("fun", [Term.type_of mode,
+                       Type.mk_type ("fun", [ty, Type.bool])])},
+             [mode, x])
+          val overflow = EVAL test
+          val expose_result =
+            unfolded THENC
+            simpLib.SIMP_CONV pureSimps.pure_ss [value_thm, overflow]
         in
-          normalize_rhs result
+          if Term.aconv (rhsc overflow) boolSyntax.T then
+            (expose_result THENC EVAL) tm
+          else
+            let
+              val integral = mk_smt_integral_round (mode, r, ty)
+              val zero_thm = smt_integral_zero_class integral
+              val result = Drule.MATCH_MP
+                smtfloatTheory.smt_float_round_to_integral_zero_class
+                (Drule.LIST_CONJ
+                  [value_thm, Drule.EQF_ELIM overflow, zero_thm])
+            in
+              normalize_rhs result
+            end
+            handle Conv.UNCHANGED =>
+              (expose_result THENC
+               Conv.ONCE_DEPTH_CONV smt_integral_round_CONV THENC EVAL) tm
         end
-        handle Conv.UNCHANGED =>
-          (Conv.REWR_CONV smtfloatTheory.smt_float_round_to_integral_def
-           THENC Conv.ONCE_DEPTH_CONV
-             (fn t => if binary_ieeeSyntax.is_float_value t then
-                binary_ieeeLib.float_value_CONV t
-              else raise Conv.UNCHANGED)
-           THENC simpLib.SIMP_CONV pureSimps.pure_ss []
-           THENC Conv.ONCE_DEPTH_CONV smt_integral_round_CONV
-           THENC EVAL) tm
-      else
-        (Conv.REWR_CONV smtfloatTheory.smt_float_round_to_integral_def
-         THENC EVAL) tm
+      else (unfolded THENC EVAL) tm
   in
     checked_smt_float_round_to_integral_result tm result
   end
