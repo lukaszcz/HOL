@@ -6259,7 +6259,7 @@ local
                      (definitions @ found)
               end
       val compare = SmtSkeletonProve.new_semantic_order ()
-      fun collect ({target, variables} : Fresh.rewrite,
+      fun collect ({target, variables, oriented} : Fresh.rewrite,
                    (targets, by_target, pending)) =
         let val variables = HOLset.listItems (Susp.force variables)
         in
@@ -6268,9 +6268,7 @@ local
                (wordsSyntax.is_word_type o Term.type_of) target
           then
             let
-              val start = boolSyntax.rhs (Thm.concl
-                (SmtReplayCanon.z3_rewrite_canon_conv target))
-                handle Conv.UNCHANGED => target
+              val start = oriented ()
               val known = reachable variables Term.empty_tmset []
               val normalized =
                 if List.null known then Thm.REFL start
@@ -6586,7 +6584,8 @@ local
      prefix check looks only at claims that gained a name in this block. *)
   fun choose_bits (state : state) data =
     let
-      val (targets, bridges, pending) = fresh_bit_targets state data
+      val (targets, bridges, pending) = profile "fresh-bits(targets)"
+        (fresh_bit_targets state) data
       val hinted = packed_carriers state pending
       val packed = HOLset.addList (Term.empty_tmset,
         Redblackmap.listKeys (#packed_words state) @ hinted)
@@ -6596,8 +6595,8 @@ local
         (HOLset.listItems packed)
       val prove_bits = bit_definition_prove_using
         SmtFpProve.definition_bitblast_uncapped_with owner state
-      val {claims, candidates, owners} = Fresh.proposals
-        {data=data, targets=List.rev targets,
+      val {claims, candidates, owners} = profile "fresh-bits(placements)"
+        Fresh.proposals {data=data, targets=List.rev targets,
          definitions= #definition_hyps state,
          assertions=HOLset.listItems (#allowed_asserted_hyps state),
          packed=HOLset.listItems packed}
@@ -9051,11 +9050,63 @@ local
       val _ = if unfolded left_shape = unfolded right_shape andalso
                  left_gates <> distinct right_shape
               then raise PURE_BOOLEAN_DECLINE else ()
-      val theorem = profile "rewrite(entry)(pure-Boolean)"
-        (SmtResource.with_resource_step_time "Skeleton"
-          "z3-pure-Boolean-rewrite"
-          (SmtSkeletonProve.propositional_prove_in (#frontier_context state)))
-        target
+      val decide = SmtSkeletonProve.propositional_prove_in
+        (#frontier_context state)
+      val full = SmtResource.with_resource_step_time "Skeleton"
+        "z3-pure-Boolean-rewrite" decide
+      val maximum = SmtResource.max_skeleton_replay_dag_nodes
+      (* Name common compound gates only on a large Boolean source. The
+         schematic theorem restores their exact values with one INST. *)
+      fun cut_prove target =
+        let
+          val seen = SmtReplayCanon.new_pointer_table ()
+          val renamed = SmtReplayCanon.new_pointer_table ()
+          val substitutions = ref []
+          fun collect term =
+            if not (SmtPointerTable.mark seen term) then ()
+            else case SmtPointerTable.lookup shapes term of
+              SOME (CircuitGate (id, _, _)) =>
+                if id < left_gates then
+                  let val name = Term.genvar Type.bool
+                  in SmtPointerTable.insert renamed term name;
+                     substitutions := (name |-> term) :: !substitutions end
+                else List.app collect
+                  (valOf (SmtSkeletonProve.skeleton_children term))
+            | _ => ()
+          val _ = collect right
+          val _ = not (null (!substitutions)) orelse
+            raise ERR "z3-rewrite-Boolean" "no common compound gates"
+          val nodes = ref (List.length (!substitutions))
+          fun abstract term = SmtPointerTable.memo renamed term (fn () =>
+            (nodes := !nodes + 1;
+             if !nodes > maximum then
+               raise ERR "z3-rewrite-Boolean" "common gate view is too large"
+             else if Term.is_comb term then
+               let
+                 val (operator, operand) = Term.dest_comb term
+                 val left = abstract operator
+                 val right = abstract operand
+               in
+                 if Portable.pointer_eq (operator, left) andalso
+                    Portable.pointer_eq (operand, right) then term
+                 else Term.mk_comb (left, right)
+               end
+             else term))
+          val schematic = abstract target
+          val _ = SmtWordProve.require_native_tree
+            "z3-rewrite-Boolean" schematic
+          val theorem = Thm.INST (!substitutions) (decide schematic)
+        in SmtSkeletonProve.exact_conclusion target theorem end
+      fun prove target =
+        if !gate_count <= maximum orelse left_gates = 0 then full target
+        else
+          case (SmtResource.try_cpu_slice SmtResource.max_bitblast_step_time
+                  (profile "rewrite(entry)(pure-Boolean:common)" cut_prove)
+                  target
+                handle Feedback.HOL_ERR _ => NONE) of
+            SOME theorem => theorem
+          | NONE => full target
+      val theorem = profile "rewrite(entry)(pure-Boolean)" prove target
     in SOME theorem end
     handle PURE_BOOLEAN_DECLINE => NONE
          | Feedback.HOL_ERR _ => NONE
