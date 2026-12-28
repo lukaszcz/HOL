@@ -14475,6 +14475,8 @@ local
                SmtSeqProve.seq_prove_with_admission admit implication
             else SmtStringProve.string_prove intLib.ARITH_PROVE implication)
         end
+      fun solve_word_equation () =
+        apply_implication (SmtSeqEquations.prove (implication_target ()))
       fun missing_recipe () = raise ERR name
         ("cvc5-1.3.4 RARE rule " ^ name ^
          " has no fixed typed family proof recipe")
@@ -14862,8 +14864,6 @@ local
             simplify
               [integerTheory.int_ge, smt_seq_extract_body_empty_start,
                smt_seq_extract_body_empty_start_neg]
-          fun unify_base () =
-            simplify [listTheory.APPEND_ASSOC, listTheory.APPEND_EQ_SELF]
         in
           case name of
             "str-eq-ctn-false" =>
@@ -14937,8 +14937,6 @@ local
             prove_implication (Tactic.MATCH_ACCEPT_TAC
               list_neq_prepend2_same_int_length)
           | "str-concat-unify" => simplify [listTheory.APPEND_ASSOC]
-          | "str-concat-unify-base" => unify_base ()
-          | "str-concat-unify-base-rev" => unify_base ()
           | "str-suffixof-elim" =>
             simplify
               [integerTheory.INT_SUB, smt_seq_extract_def,
@@ -15194,10 +15192,6 @@ local
                      smtstr_equal_concat_same_suffix_length]
                 | "str-concat-unify" =>
                   simplify [smtstr_concat_assoc, smtstr_concat_left_cancel]
-                | "str-concat-unify-base" =>
-                  metis [smtstr_concat_assoc, smtstr_concat_self_prefix]
-                | "str-concat-unify-base-rev" =>
-                  metis [smtstr_concat_assoc, smtstr_concat_self_suffix]
                 | "str-leq-concat-false" => leq_concat ()
                 | "str-leq-concat-true" => leq_concat ()
                 | "str-leq-concat-base-1" =>
@@ -15487,7 +15481,10 @@ local
                 | _ => missing_recipe ())
           | _ => missing_recipe ()
         end
-      val theorem = family_prove ()
+      val theorem =
+        (if name = "str-concat-unify-base" orelse
+            name = "str-concat-unify-base-rev"
+         then solve_word_equation () else family_prove ())
         handle Feedback.HOL_ERR holerr =>
           raise ERR name
             ("cvc5-1.3.4 RARE rule " ^ name ^
@@ -17744,8 +17741,7 @@ in
                   val value = Term.prim_mk_const {Thy="smtfloat",Name=name}
                   val instance = Term.inst (Type.match_type
                     (Term.type_of value) ty) value
-                  val proof = computeLib.CBV_CONV
-                    SmtFpProve.ground_eval_compset
+                  val proof = SmtFpProve.ground_eval_conv
                     (Term.mk_comb (observe,instance))
                 in SOME (boolSyntax.rhs (Thm.concl proof)) end
                 handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE

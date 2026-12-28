@@ -82,13 +82,18 @@ Definition smtfp_word_round_carry_def:
         (if carry then sum >>> 1 else sum) biased
 End
 
+Definition smtfp_word_round_sum_def:
+  smtfp_word_round_sum mode (sign : word1) (kept : 'd word) =
+    (kept >>> 2) +
+    (if smtfp_word_round_increment mode sign (word_bit 2 kept)
+          (word_bit 1 kept) (word_bit 0 kept) then 1w else 0w)
+End
+
 Definition smtfp_word_round_add_def:
   smtfp_word_round_add mode (sign : word1) ovf1 (exponent : 'c word)
       (kept : 'd word) : 'w word # 't word =
     smtfp_word_round_carry mode sign ovf1 exponent
-      ((kept >>> 2) +
-       (if smtfp_word_round_increment mode sign (word_bit 2 kept)
-             (word_bit 1 kept) (word_bit 0 kept) then 1w else 0w))
+      (smtfp_word_round_sum mode sign kept)
 End
 
 (* [n] is the width of the significand before the extension. *)
@@ -435,14 +440,12 @@ QED
 
 (* rounding *)
 
-Theorem smtfp_word_round_sum[local]:
-  3 <= dimindex (:'d) /\ w2n (kept : 'd word) + 1 < dimword (:'d) ==>
-  w2n ((kept >>> 2) +
-       (if smtfp_word_round_increment mode sign (word_bit 2 kept)
-             (word_bit 1 kept) (word_bit 0 kept) then 1w else 0w)) =
+Theorem smtfp_word_round_sum_exact:
+  3 <= dimindex (:'d) ==>
+  w2n (smtfp_word_round_sum mode sign (kept : 'd word)) =
   smtfp_circuit_round mode sign (w2n kept DIV 4) (w2n kept MOD 4) 4
 Proof
-  strip_tac >>
+  strip_tac >> rewrite_tac [smtfp_word_round_sum_def] >>
   qabbrev_tac `f = w2n kept` >>
   `kept = n2w f` by simp [Abbr `f`] >>
   `word_bit 0 kept = BIT 0 f /\ word_bit 1 kept = BIT 1 f /\
@@ -467,7 +470,11 @@ Proof
   `w2n (kept >>> 2) = f DIV 4` by
     (rewrite_tac [w2n_lsr] >> simp_tac arith_ss [Abbr `f`]) >>
   `f DIV 4 + 1 < dimword (:'d)` by
-    (`f DIV 4 <= f` by simp [DIV_LESS_EQ] >> decide_tac) >>
+    (`f < dimword (:'d)` by simp [Abbr `f`, w2n_lt] >>
+     `1 < dimword (:'d)` by MATCH_ACCEPT_TAC ONE_LT_dimword >>
+     `(f DIV 4) * 4 <= f` by
+       metis_tac [DIVISION, DECIDE ``0 < 4n``, LESS_EQ_ADD] >>
+     decide_tac) >>
   `w2n (kept >>> 2 + 1w) = f DIV 4 + 1` by
     (`w2n (1w : 'd word) = 1` by simp [] >>
      `w2n (kept >>> 2) + w2n (1w : 'd word) < dimword (:'d)` by
@@ -943,7 +950,7 @@ Proof
     assume_tac th >> rewrite_tac [th]) >>
   qpat_x_assum `_ < 0w <=> _` (fn th => rewrite_tac [th]) >>
   qpat_x_assum `(if _ then _ else _) = i2w _` (fn th => rewrite_tac [th]) >>
-  qmatch_goalsub_abbrev_tac `word_bit 0 kept` >>
+  qmatch_goalsub_abbrev_tac `smtfp_word_round_sum _ _ kept` >>
   `w2n (kept : 'd word) = smtfp_jam (n * 2 ** u) (d + 2)` by
     (qunabbrev_tac `kept` >>
      qpat_x_assum `w2n sig = n` (fn th =>
@@ -956,32 +963,16 @@ Proof
      TRY (qpat_assum `w2n sig = n` (fn th => rewrite_tac [th]) >>
           first_assum ACCEPT_TAC) >>
      asm_rewrite_tac []) >>
-  `smtfp_jam (n * 2 ** u) (d + 2) <= n * 2 ** u + 1` by
-    (`n * 2 ** u DIV 2 ** (d + 2) <= n * 2 ** u` by simp [DIV_LESS_EQ] >>
-     simp_tac bool_ss [smtfp_jam_def, LET_THM] >> BETA_TAC >>
-     COND_CASES_TAC >> decide_tac) >>
-  `w2n kept + 1 < dimword (:'d) /\ 3 <= dimindex (:'d)` by
-    (`2 ** 5 <= 2 ** dimindex (:'s)` by simp [EXP_BASE_LE_MONO] >>
-     `dimword (:'d) = 2 ** dimindex (:'s) * 2 ** dimindex (:'s)` by
-       simp [dimword_def, GSYM EXP_ADD] >>
-     `2 ** dimindex (:'s) * 32 <=
-      2 ** dimindex (:'s) * 2 ** dimindex (:'s)` by fs [] >>
-     decide_tac) >>
-  qabbrev_tac `acc : 'd word =
-    (kept >>> 2) +
-    (if smtfp_word_round_increment mode sign (word_bit 2 kept)
-          (word_bit 1 kept) (word_bit 0 kept) then 1w else 0w)` >>
+  `3 <= dimindex (:'d)` by decide_tac >>
+  qabbrev_tac `acc = smtfp_word_round_sum mode sign kept : 'd word` >>
   `?R. smtfp_circuit_round mode sign (n * 2 ** u DIV 2 ** (d + 4))
          (n * 2 ** u MOD 2 ** (d + 4)) (2 ** (d + 4)) = R` by
     metis_tac [] >>
   `w2n acc = R` by
     (qunabbrev_tac `acc` >>
-     `w2n ((kept >>> 2) +
-           (if smtfp_word_round_increment mode sign (word_bit 2 kept)
-                 (word_bit 1 kept) (word_bit 0 kept) then 1w else 0w)) =
+     `w2n (smtfp_word_round_sum mode sign kept) =
       smtfp_circuit_round mode sign (w2n kept DIV 4) (w2n kept MOD 4) 4` by
-       (MATCH_MP_TAC smtfp_word_round_sum >>
-        conj_tac >> first_assum ACCEPT_TAC) >>
+       (MATCH_MP_TAC smtfp_word_round_sum_exact >> first_assum ACCEPT_TAC) >>
      pop_assum (fn th => rewrite_tac [th]) >>
      qpat_x_assum `w2n kept = _` (fn th => rewrite_tac [th]) >>
      mp_tac (Q.INST [`k` |-> `2`, `d` |-> `d + 2`, `n` |-> `n * 2 ** u`]
@@ -1269,6 +1260,7 @@ Proof
   `!k. word_bit k (0w : 'd word) = F` by simp [word_bit_def, word_0] >>
   `word_msb (0w : 's word) = F` by simp [word_msb_def, word_0] >>
   asm_simp_tac (srw_ss())
-    ([smtfp_word_round_def, LET_THM, smtfp_word_lsr_bv_exact,
+    ([smtfp_word_round_def, smtfp_word_round_sum_def, LET_THM,
+      smtfp_word_lsr_bv_exact,
       smtfp_word_lsl_bv_exact] @ round_stages)
 QED

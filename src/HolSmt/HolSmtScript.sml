@@ -2247,6 +2247,49 @@ Proof
   Cases >> simp [smt_seq_replace_all_aux_def]
 QED
 
+Theorem smt_seq_replace_all_nil:
+  smt_seq_replace_all ([] : 'a list) t u = []
+Proof
+  simp [smt_seq_replace_all_def, smt_seq_replace_all_aux_nil]
+QED
+
+Theorem smt_seq_replace_all_aux_fuel[local]:
+  !fuel s (t : 'a list) u other.
+    t <> [] /\ LENGTH s <= fuel /\ LENGTH s <= other ==>
+    (smt_seq_replace_all_aux fuel s t u =
+      smt_seq_replace_all_aux other s t u)
+Proof
+  Induct >> rpt gen_tac >> strip_tac >>
+  Cases_on `s` >> fs [smt_seq_replace_all_aux_nil] >>
+  Cases_on `other` >> fs [smt_seq_replace_all_aux_def] >>
+  rw [] >> first_x_assum irule >> fs [listTheory.LENGTH_DROP] >>
+  Cases_on `t` >> fs [] >> decide_tac
+QED
+
+Theorem smt_seq_replace_all_prefix:
+  (t : 'a list) <> [] ==>
+  (smt_seq_replace_all (t ++ s) t u = u ++ smt_seq_replace_all s t u)
+Proof
+  strip_tac >>
+  Cases_on `t` >> fs [] >>
+  simp [smt_seq_replace_all_def, smt_seq_replace_all_aux_def,
+        rich_listTheory.IS_PREFIX_APPEND,
+        rich_listTheory.DROP_LENGTH_APPEND] >>
+  irule smt_seq_replace_all_aux_fuel >> simp []
+QED
+
+Theorem smt_seq_replace_all_every:
+  EVERY P (s : 'a list) /\ EVERY P u ==>
+  EVERY P (smt_seq_replace_all s t u)
+Proof
+  `!n s. EVERY P s /\ EVERY P u ==>
+     EVERY P (smt_seq_replace_all_aux n s t u)` suffices_by
+    (strip_tac >> rw [smt_seq_replace_all_def] >> metis_tac []) >>
+  Induct >> Cases_on `s` >>
+  rw [smt_seq_replace_all_aux_def, listTheory.EVERY_APPEND,
+      rich_listTheory.EVERY_DROP]
+QED
+
 Theorem smt_seq_replace_all_self:
   (s : 'a list) <> [] ==> (smt_seq_replace_all s s u = u)
 Proof
@@ -5765,6 +5808,220 @@ Proof
   `dimindex(:'a) - (dimindex(:'a) - n MOD dimindex(:'a)) =
    n MOD dimindex(:'a)` by decide_tac >>
   asm_simp_tac bool_ss []
+QED
+
+Theorem smt_list_suffix_nil:
+  !p : 'a list. IS_SUFFIX p [] /\ (IS_SUFFIX [] p <=> (p = []))
+Proof
+  simp [rich_listTheory.IS_SUFFIX_APPEND] >> metis_tac [listTheory.APPEND_NIL]
+QED
+
+Theorem smt_list_suffix_appends:
+  !p x y : 'a list. IS_SUFFIX (y ++ p) (x ++ p) <=> IS_SUFFIX y x
+Proof
+  simp [rich_listTheory.IS_SUFFIX_APPEND, listTheory.APPEND_ASSOC,
+        listTheory.APPEND_11]
+QED
+
+Theorem smt_list_suffix_antisym:
+  !x y : 'a list. IS_SUFFIX y x /\ IS_SUFFIX x y ==> (x = y)
+Proof
+  rpt strip_tac >>
+  `REVERSE x <<= REVERSE y /\ REVERSE y <<= REVERSE x` by
+    asm_simp_tac bool_ss [rich_listTheory.IS_PREFIX_REVERSE] >>
+  `REVERSE x = REVERSE y` by metis_tac [listTheory.isPREFIX_ANTISYM] >>
+  metis_tac [listTheory.REVERSE_REVERSE]
+QED
+
+Theorem smt_list_suffix_take:
+  !short long : 'a list.
+    IS_SUFFIX long short ==>
+    (long = TAKE (LENGTH long - LENGTH short) long ++ short)
+Proof
+  rw [rich_listTheory.IS_SUFFIX_APPEND] >>
+  simp [rich_listTheory.TAKE_LENGTH_APPEND]
+QED
+
+Theorem smt_list_suffix_snoc:
+  !a b (x : 'a list) y.
+    IS_SUFFIX (y ++ [b]) (x ++ [a]) <=> (b = a) /\ IS_SUFFIX y x
+Proof
+  simp [GSYM listTheory.SNOC_APPEND, rich_listTheory.IS_SUFFIX]
+QED
+
+Definition smt_lex_le_def:
+  smt_lex_le r x y <=> LLEX r x y \/ (x = y)
+End
+
+Theorem smt_lex_irrefl[local]:
+  irreflexive r ==> !x. ~LLEX r x x
+Proof
+  simp [relationTheory.irreflexive_def] >> strip_tac >>
+  Induct >> simp []
+QED
+
+Theorem smt_lex_common_prefix:
+  !r. irreflexive r ==>
+    ((!p x y. LLEX r (p ++ x) (p ++ y) <=> LLEX r x y) /\
+     (!p x y. smt_lex_le r (p ++ x) (p ++ y) <=> smt_lex_le r x y))
+Proof
+  gen_tac >> strip_tac >>
+  `!p x y. LLEX r (p ++ x) (p ++ y) <=> LLEX r x y` by
+    (Induct >> simp [] >> fs [relationTheory.irreflexive_def]) >>
+  simp [smt_lex_le_def, listTheory.APPEND_11]
+QED
+
+Theorem smt_lex_order:
+  !r. StrongLinearOrder r ==> StrongLinearOrder (LLEX r)
+Proof
+  simp [relationTheory.StrongLinearOrder, relationTheory.StrongOrder] >>
+  rpt strip_tac
+  >- metis_tac [smt_lex_irrefl, relationTheory.irreflexive_def]
+  >- metis_tac [listTheory.LLEX_transitive] >>
+  fs [relationTheory.trichotomous] >>
+  `total (RC r)` by
+    (simp [relationTheory.total_def, relationTheory.RC_DEF] >> metis_tac []) >>
+  drule listTheory.LLEX_total >>
+  simp [relationTheory.total_def, relationTheory.RC_DEF] >> metis_tac []
+QED
+
+Theorem smt_lex_steps:
+  !r. StrongLinearOrder (LLEX r) ==>
+    ((!x. ~LLEX r x x) /\
+     (!x y. ~LLEX r x y <=> smt_lex_le r y x) /\
+     (!x y. ~smt_lex_le r x y <=> LLEX r y x) /\
+     (!x y. smt_lex_le r x y /\ smt_lex_le r y x ==> (x = y)) /\
+     (!x y z. LLEX r x y /\ LLEX r y z ==> LLEX r x z) /\
+     (!x y z. LLEX r x y /\ smt_lex_le r y z ==> LLEX r x z) /\
+     (!x y z. smt_lex_le r x y /\ LLEX r y z ==> LLEX r x z) /\
+     (!x y z. smt_lex_le r x y /\ smt_lex_le r y z ==> smt_lex_le r x z))
+Proof
+  simp [relationTheory.StrongLinearOrder, relationTheory.StrongOrder,
+        relationTheory.irreflexive_def, relationTheory.transitive_def,
+        relationTheory.trichotomous, smt_lex_le_def] >>
+  metis_tac []
+QED
+
+Theorem smt_lex_num_order:
+  StrongLinearOrder ($< : num -> num -> bool)
+Proof
+  simp [relationTheory.StrongLinearOrder, relationTheory.StrongOrder,
+        relationTheory.irreflexive_def, relationTheory.transitive_def,
+        relationTheory.trichotomous] >>
+  rpt conj_tac >> rpt gen_tac >>
+  decide_tac
+QED
+
+Theorem smt_lex_int_order:
+  StrongLinearOrder ($< : int -> int -> bool)
+Proof
+  simp [relationTheory.StrongLinearOrder, relationTheory.StrongOrder,
+        relationTheory.irreflexive_def, relationTheory.transitive_def,
+        relationTheory.trichotomous] >>
+  rpt conj_tac >> rpt gen_tac >>
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_lex_real_order:
+  StrongLinearOrder ($< : real -> real -> bool)
+Proof
+  simp [relationTheory.StrongLinearOrder, relationTheory.StrongOrder,
+        relationTheory.irreflexive_def, relationTheory.transitive_def,
+        relationTheory.trichotomous] >>
+  rpt conj_tac >> rpt gen_tac >>
+  realLib.REAL_ARITH_TAC
+QED
+
+Theorem smt_lex_char_order:
+  StrongLinearOrder char_lt
+Proof
+  simp [relationTheory.StrongLinearOrder, relationTheory.StrongOrder,
+        relationTheory.irreflexive_def, relationTheory.transitive_def,
+        relationTheory.trichotomous] >>
+  rpt conj_tac >> rpt gen_tac >>
+  simp [stringTheory.char_lt_def, GSYM stringTheory.ORD_11] >>
+  decide_tac
+QED
+
+Theorem smt_lex_word_lo_order:
+  StrongLinearOrder (word_lo : 'a word -> 'a word -> bool)
+Proof
+  simp [relationTheory.StrongLinearOrder, relationTheory.StrongOrder,
+        relationTheory.irreflexive_def, relationTheory.transitive_def,
+        relationTheory.trichotomous] >>
+  rpt conj_tac >> rpt gen_tac >>
+  metis_tac [wordsTheory.WORD_LOWER_TRANS, wordsTheory.WORD_LOWER_CASES,
+             wordsTheory.WORD_LOWER_OR_EQ]
+QED
+
+Theorem smt_lex_word_lt_order:
+  StrongLinearOrder (word_lt : 'a word -> 'a word -> bool)
+Proof
+  simp [relationTheory.StrongLinearOrder, relationTheory.StrongOrder,
+        relationTheory.irreflexive_def, relationTheory.transitive_def,
+        relationTheory.trichotomous] >>
+  rpt conj_tac >> rpt gen_tac >>
+  metis_tac [wordsTheory.WORD_LESS_TRANS, wordsTheory.WORD_LESS_CASES,
+             wordsTheory.WORD_LESS_OR_EQ]
+QED
+
+Theorem smt_lex_nil_right:
+  !r x. ~LLEX r x []
+Proof
+  simp []
+QED
+
+Theorem smt_lex_le_nil_left:
+  !r x. smt_lex_le r [] x <=> T
+Proof
+  Cases_on `x` >> simp [smt_lex_le_def, listTheory.LLEX_def]
+QED
+
+Theorem smt_lex_le_nil_right:
+  !r x. smt_lex_le r x [] <=> (x = [])
+Proof
+  simp [smt_lex_le_def]
+QED
+
+Theorem smt_lex_le_expand:
+  !r x y. smt_lex_le r x y <=> LLEX r x y \/ (x = y)
+Proof
+  simp [smt_lex_le_def]
+QED
+
+Theorem smt_lex_cons_less:
+  !r a b x y. r a b ==> LLEX r (a::x) (b::y)
+Proof
+  simp []
+QED
+
+Theorem smt_lex_cons_greater:
+  !r a b x y. ~r a b /\ a <> b ==> ~LLEX r (a::x) (b::y)
+Proof
+  simp []
+QED
+
+Theorem smt_string_lex_le:
+  !x y. string_le x y <=> smt_lex_le char_lt x y
+Proof
+  simp [stringTheory.string_le_def, stringTheory.string_lt_LLEX,
+        smt_lex_le_def, boolTheory.DISJ_COMM]
+QED
+
+(* A one-bit shift has only a zero and a one count. *)
+Theorem word1_shift_projections:
+  ((x : word1) <<~ y) ' 0 <=> x ' 0 /\ ~(y ' 0)
+Proof
+  wordsLib.Cases_on_word_value `x` >>
+  wordsLib.Cases_on_word_value `y` >> EVAL_TAC
+QED
+
+Theorem word1_right_shift_projections:
+  (((x : word1) >>>~ y) ' 0 <=> x ' 0 /\ ~(y ' 0)) /\
+  (((x : word1) >>~ y) ' 0 <=> x ' 0)
+Proof
+  wordsLib.Cases_on_word_value `x` >>
+  wordsLib.Cases_on_word_value `y` >> EVAL_TAC
 QED
 
 Theorem smt_array_eq_at_choice =

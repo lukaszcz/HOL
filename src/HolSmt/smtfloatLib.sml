@@ -849,7 +849,7 @@ fun unfold_and_eval def tm =
 val float_unordered_CONV =
   unfold_and_eval binary_ieeeTheory.float_unordered_def
 fun smt_float_round_CONV tm =
-  (Conv.REWR_CONV smtfloatTheory.smt_float_round_RNA_zero ORELSEC
+  (Conv.REWR_CONV smtfloatTheory.smt_float_round_zero ORELSEC
    unfold_and_eval smtfloatTheory.smt_float_round_def) tm
 val smt_float_add_CONV =
   unfold_and_eval smtfloatTheory.smt_float_add_def
@@ -1017,8 +1017,45 @@ val smt_float_to_real_CONV =
   unfold_and_eval smtfloatTheory.smt_float_to_real_def
 val smt_float_to_fp_CONV =
   unfold_and_eval smtfloatTheory.smt_float_to_fp_def
-val smt_real_to_fp_CONV =
-  unfold_and_eval smtfloatTheory.smt_real_to_fp_def
+(* These IEEE values have fully determined fields at their type. *)
+fun is_ground_float term =
+  case Lib.total dest_floating_point term of
+    SOME (sign, exp, frac) =>
+      List.all wordsSyntax.is_word_literal [sign, exp, frac]
+  | NONE => List.exists (fn special => special term)
+      [is_float_plus_infinity, is_float_minus_infinity,
+       is_float_plus_zero, is_float_minus_zero,
+       is_float_top, is_float_bottom, is_float_some_qnan]
+
+fun initial_cell_CONV tm =
+  let
+    val mode = Term.rand (Term.rator (Term.rator tm))
+    val x = Term.rand tm
+    val (t, w) = dest_float_type (Term.type_of tm)
+    val format = boolSyntax.mk_arb
+      (Type.mk_thy_type {Thy = "smtfloat", Tyop = "smtfp", Args = [t,w]})
+    val law = Drule.ISPECL [mode, format, x]
+      smtfloatRoundTheory.smt_float_round_initial_cell
+    val (premise, _) = boolSyntax.dest_imp (Thm.concl law)
+    val result = Thm.MP law (prove premise)
+  in
+    Conv.CONV_RULE (Conv.RHS_CONV
+      (simpLib.SIMP_CONV boolSimps.bool_ss
+        [smtfloatTheory.smtfp_circuit_endpoint_def,
+         smtfloatRoundTheory.smtfp_real_round_up_def] THENC EVAL)) result
+  end
+
+fun smt_real_to_fp_CONV tm =
+  let
+    val exposed = Conv.REWR_CONV smtfloatTheory.smt_real_to_fp_def tm
+    val input = rhsc exposed
+    val evaluated = EVAL input
+    (* Only executable reals can discharge the first-cell comparisons. *)
+    val result =
+      if is_ground_float (rhsc evaluated) orelse
+         not (is_ground_real (Term.rand input)) then evaluated
+      else (initial_cell_CONV input handle HOL_ERR _ => evaluated)
+  in Thm.TRANS exposed result end
 val smt_ubv_to_fp_CONV =
   unfold_and_eval smtfloatTheory.smt_ubv_to_fp_def
 val smt_sbv_to_fp_CONV =
