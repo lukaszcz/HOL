@@ -415,8 +415,29 @@ fun opposite_tac (assumptions, conclusion) ctxt =
    left standing for split_on_demand_with to eliminate one at a time: a
    goal the arithmetic closes never pays for the case splits it did not
    need. *)
-val strip_literals =
+fun strip_literals original =
   let
+    (* POP_ASSUM_LIST has hidden the assumptions still to come from
+       CHOOSE_THEN. A witness must be fresh for those too: the proof
+       under it can use any of them before CHOOSE discharges it. *)
+    val names = Portable.HOLSusp.delay (fn () =>
+      HOLset.foldl (fn (v, set) => HOLset.add (set, #1 (Term.dest_var v)))
+        (HOLset.empty String.compare) (Term.FVL original Term.empty_varset))
+    fun choose continuation th =
+      let
+        val (hyps, conclusion) = Thm.dest_thm th
+        val (v, _) = boolSyntax.dest_exists conclusion
+      in
+        fn goal as (asl, w) => fn ctxt =>
+          let
+            val avoid = Term.free_varsl (conclusion :: w :: hyps @ asl)
+            fun taken s = HOLset.member (Portable.HOLSusp.force names, s)
+                          orelse Parse.get_is_constname ctxt s
+            val fresh = Term.gen_variant taken "strip_literals" avoid v
+          in
+            Thm_cont.X_CHOOSE_THEN fresh continuation th goal ctxt
+          end
+      end
     (* PROVE_HYP adds the hypotheses of a theorem no use was made of.
        A proof that does without the theorem is left as it is, so that
        its hypotheses still tell the search what it rests on. *)
@@ -434,7 +455,7 @@ val strip_literals =
       end
   in
     Thm_cont.REPEAT_TCL
-      (Thm_cont.FIRST_TCL [Thm_cont.CONJUNCTS_THEN, Thm_cont.CHOOSE_THEN])
+      (Thm_cont.FIRST_TCL [Thm_cont.CONJUNCTS_THEN, choose])
       assume
   end
 
@@ -444,14 +465,15 @@ val strip_literals =
    carrier rule is a parameter because building it reads the registry
    and builds a rewrite net; the search runs this at every node of a
    tree over one fixed registry. *)
-fun nnf_flatten carrier_rule goal ctxt =
+fun nnf_flatten carrier_rule (goal as (asl, _)) ctxt =
   let
     val nnf_rule = carrier_rule o Conv.CONV_RULE normalForms.NNF_CONV
+    val strip = strip_literals asl
   in
     Tactical.THEN
       (Tactical.POP_ASSUM_LIST
          (fn theorems =>
-           Tactical.MAP_EVERY (strip_literals o nnf_rule) theorems),
+           Tactical.MAP_EVERY (strip o nnf_rule) theorems),
        Tactical.TRY opposite_tac) goal ctxt
   end
 

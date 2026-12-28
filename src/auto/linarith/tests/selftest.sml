@@ -2330,6 +2330,21 @@ val _ =
        valid_closes (linarithLib.LINARITH_TAC [])
          ([iff_premise], public_x_le_y))
 
+val _ =
+  check
+    ("an existential witness avoids variables in later assumptions",
+     fn () =>
+       let
+         val given = [``?x:num. y <= x /\ x <= z``, ``(x:num) < y``,
+                      ``(z:num) <= w``]
+         val goal = ``(y:num) <= w``
+         val tm = boolSyntax.list_mk_imp (given, goal)
+         val th = linarithLib.LINARITH_PROVE tm
+       in
+         null (Thm.hyp th) andalso Term.aconv (Thm.concl th) tm andalso
+         valid_closes (linarithLib.LINARITH_TAC []) (given, goal)
+       end)
+
 val marked_subtraction = ``marker$Abbrev ((a:num) = b-c)``
 val marked_bound = ``(a:num) <= b``
 val marked_goal = ([marked_subtraction], marked_bound)
