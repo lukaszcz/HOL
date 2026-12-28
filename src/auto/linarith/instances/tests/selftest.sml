@@ -249,6 +249,64 @@ val _ =
 
 val _ =
   check
+    ("either absolute value bounds the endpoint without an unrelated split",
+     fn () =>
+       let
+         val bound = ``abs (i:real) <= r \/ abs (j:real) <= r``
+         val other = ``abs (k:real) <= &x + 3 \/ 1 <= (x:num)``
+         val facts = [``(x:num) <> 1``, ``(x:num) <= 1``, ``(x:num) <> x + 1``]
+         val tac = Tactical.VALID (linarithLib.CFG_LINARITH_TAC
+                     {neq_limit = 1, split_limit = 1} [])
+         fun closes choices =
+           case tac (choices @ facts, ``(0:real) <= r``)
+                  (Context.snapshot ()) of
+               ([], proof) =>
+                 HOLset.equal (Thm.hypset (proof []),
+                               HOLset.add (Term.empty_tmset, bound))
+             | _ => false
+       in closes [bound, other] andalso closes [other, bound] end)
+
+val _ =
+  check
+    ("a supplied split and an absolute value can give the same bound",
+     fn () =>
+       let
+         val split =
+           Drule.ISPECL [``P:real->bool``, ``0 <= (i:real)``,
+                         ``a:real``, ``b:real``] boolTheory.COND_RAND
+           |> Rewrite.PURE_REWRITE_RULE
+                [boolTheory.COND_EXPAND_IMP, realTheory.REAL_NOT_LE]
+           |> Drule.GEN_ALL
+         val tac = linarithLib.CFG_LINARITH_TAC
+           {neq_limit = 1, split_limit = 1} [markerLib.Split split]
+       in
+         valid_closes tac
+           ([``(if 0 <= i then i else -i:real) <= r \/ abs (j:real) <= r``,
+             ``abs (k:real) <= &x + 3 \/ 1 <= (x:num)``,
+             ``(x:num) <> 1``, ``(x:num) <= 1``, ``(x:num) <> x + 1``],
+            ``(0:real) <= r``)
+       end)
+
+val _ =
+  check
+    ("a negative decision survives a failed choice of operator bounds",
+     fn () =>
+       let
+         val p = ``(f:num->num) ((a+b)*(c+d)*(e+h))``
+         val bound = ``MIN 0 i <= MIN ^p z \/ MAX (^p+1) y <= MIN ^p z``
+         val nested = List.foldl (fn (t, u) => ``MIN ^t ^u``) ``k:num``
+           [``z1:num``, ``z2:num``, ``z3:num``, ``z4:num``, ``z5:num``,
+            ``z6:num``, ``z7:num``, ``z8:num``, ``z9:num``]
+         val tm = ``~(^bound /\ ~(^p+1 <= MIN ^p z) /\
+                      (0 <= x \/ ^nested <= x))``
+         val th = linarithLib.LINARITH_CONV tm
+       in
+         null (Thm.hyp th) andalso
+         Term.aconv (Thm.concl th) (boolSyntax.mk_eq (tm, boolSyntax.F))
+       end)
+
+val _ =
+  check
     ("a satisfiable ABS sign system still returns failure",
      fn () =>
        tactic_fails (linarithLib.LINARITH_TAC [])

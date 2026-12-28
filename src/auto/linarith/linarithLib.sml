@@ -204,7 +204,8 @@ fun refutation_with final (work : work) config (assumptions, conclusion) =
 
 (* Only the search's own exhaustion may be answered by another attempt.
    A replay or extension error can carry the same public diagnostic. *)
-exception Exhausted of exn
+datatype stop = NoMore | OperatorLimit
+exception Exhausted of stop * exn
 
 (* The diagnostics report the goal as preprocessing left it, so they stay
    on this side of the interface; the failure is reported under the
@@ -497,7 +498,7 @@ fun nnf_flatten carrier_rule shared (goal as (asl, _)) ctxt =
        Tactical.TRY opposite_tac) goal ctxt
   end
 
-fun limit_exceeded (work : work) function limit =
+fun limit_exceeded reason (work : work) function limit =
   let
     val message =
       "linarith_split_limit exceeded (current value is " ^
@@ -505,7 +506,7 @@ fun limit_exceeded (work : work) function limit =
     val _ = traceUtil.trace (#level work) 1 (fn () => message)
     val _ = #limited work := true
   in
-    raise Exhausted (ERR function message)
+    raise Exhausted (reason, ERR function message)
   end
 
 (* One theorem per conclusion, compared by Term.compare (that is, up
@@ -577,6 +578,7 @@ fun compute_splitter extra splits =
          else false)
   in
     {tac = splitLib.SPLIT_RULE_TAC rules, redex_of = redex_of,
+     bounds = source,
      has_direct = has_direct, mentions_split = mentions_split}
   end
 
@@ -842,7 +844,7 @@ fun augmentation_with work function limit processed assumptions =
           augmentation_round_with work processed known terms
       in
         if null facts then (processed', List.rev added)
-        else if rounds >= limit then limit_exceeded work function limit
+        else if rounds >= limit then limit_exceeded NoMore work function limit
         else
           let
             val conclusions = List.map Thm.concl facts
@@ -893,10 +895,13 @@ fun consistent_with (work : work) config decomposed disjunct =
    Not so a proof that may answer another question from the cache or
    settle both arms of a split: changing its support can lose that use.
    Shared records the premises common to both arms while trying the
-   first arm of a final disjunction. *)
-datatype purpose = Final | Supporting | Shared of term list
+   first arm of a final disjunction. Deciding gives the other polarity
+   priority over extra attempts after reaching the operator limit. *)
+datatype purpose = Final | Deciding of unit -> bool
+                 | Supporting | Shared of term list
 
 fun final_call Final = true
+  | final_call (Deciding _) = true
   | final_call _ = false
 
 (* From [x <> y] and [x <= y] the interval from x to y is strict.
@@ -957,12 +962,21 @@ fun across_interval work facts =
       | _ => K NONE
   end
 
+fun order_row work tm =
+  (normalization work;
+   case linarithDecomp.decomp tm of
+       SOME (linarithSolve.Decomp {negated = false, rel, ...}) =>
+         if rel = linarithSolve.REL_LE orelse rel = linarithSolve.REL_LT then
+           SOME (rel, linarithDecomp.binary_parts tm)
+         else NONE
+     | _ => NONE)
+
 local
     (* The contradiction uses only the order of the endpoints. Keep
        literals as constants to avoid new columns. Replay the rest on
        variables so normalization need not distribute products or expand
        any other opaque expression. *)
-    fun prove_order work config ctxt premises =
+    fun prove_order signed work config ctxt premises =
       let
         val variables = ref Termtab.empty
         fun is_literal tm =
@@ -977,13 +991,26 @@ local
               | NONE =>
                   let val v = Term.genvar (Term.type_of tm)
                   in variables := Termtab.update (tm, v) (!variables); v end
+        (* For a sign split also keep a single arithmetic negation.
+           Its argument must share a name with the guard's endpoint. *)
+        fun endpoint tm =
+          if not signed orelse not (Term.is_comb tm) orelse
+             not (Term.is_const (Term.rator tm)) then name tm
+          else
+            case Option.mapPartial (#dest_neg o #dest)
+                   (linarithData.instance_for (Term.type_of tm)) of
+                SOME dest =>
+                  if Lib.can dest tm then
+                    Term.mk_comb (Term.rator tm, name (Term.rand tm))
+                  else name tm
+              | NONE => name tm
         fun literal tm =
           let
             val _ = normalization work
             val neg = boolSyntax.is_neg tm
             val body = if neg then boolSyntax.dest_neg tm else tm
             val (rel, a, b) = linarithDecomp.binary_parts body
-            val atom = Term.list_mk_comb (rel, [name a, name b])
+            val atom = Term.list_mk_comb (rel, [endpoint a, endpoint b])
           in if neg then boolSyntax.mk_neg atom else atom end
         val _ = application work
         val goal = (map literal premises, boolSyntax.F)
@@ -998,12 +1025,21 @@ local
         Option.map restore
           (linarithSolve.finish (refutation_with false work config goal))
       end
+
+    fun join_guards work read left right contradiction =
+      let
+        fun exclude (imp, guard, th) =
+          let val _ = normalization work
+              val fact = MP (read imp) (Thm.ASSUME guard)
+          in Thm.NOT_INTRO (Thm.DISCH guard (PROVE_HYP fact th)) end
+      in PROVE_HYP (exclude left) (PROVE_HYP (exclude right) contradiction)
+      end
 in
 (* Prefer a tied pair of comparisons if both already force an
    excluded equality. Require both proofs before changing course. *)
 fun prove_tie work config ctxt facts pairs =
   let
-    val prove = prove_order work config ctxt
+    val prove = prove_order false work config ctxt
     fun attempt support [] = NONE
       | attempt support ((choice, a, b) :: tail) =
           case (support b, support a) of
@@ -1026,14 +1062,7 @@ fun prove_tie work config ctxt facts pairs =
 fun prove_guarded work config ctxt common source (cases, validate) =
   let
     open linarithSolve
-    fun order tm =
-      (normalization work;
-       case linarithDecomp.decomp tm of
-           SOME (Decomp {negated = false, rel, ...}) =>
-             if rel = REL_LE orelse rel = REL_LT then
-               SOME (rel, linarithDecomp.binary_parts tm)
-             else NONE
-         | _ => NONE)
+    val order = order_row work
     fun guarded tm =
       case (candidate work; Lib.total boolSyntax.dest_imp_only tm) of
           SOME (guard, row) =>
@@ -1081,11 +1110,7 @@ fun prove_guarded work config ctxt common source (cases, validate) =
               if List.all (Termtab.defined known) (Thm.hyp proof)
               then SOME proof else NONE
             end
-        val prove = prove_order work config ctxt
-        fun exclude imp guard th =
-          let val _ = normalization work
-              val fact = MP (Thm.ASSUME imp) (Thm.ASSUME guard)
-          in Thm.NOT_INTRO (Thm.DISCH guard (PROVE_HYP fact th)) end
+        val prove = prove_order false work config ctxt
       in
         case Lib.get_first support common of
             NONE => NONE
@@ -1093,8 +1118,8 @@ fun prove_guarded work config ctxt common source (cases, validate) =
               (case (prove [p, l, neg], prove [q, r, neg],
                      prove [boolSyntax.mk_neg g, boolSyntax.mk_neg h]) of
                    (SOME x, SOME y, SOME contradiction) =>
-                     restore (PROVE_HYP (exclude left g x)
-                               (PROVE_HYP (exclude right h y) contradiction))
+                     restore (join_guards work Thm.ASSUME (left, g, x)
+                                (right, h, y) contradiction)
                  | _ => NONE)
       end
   in
@@ -1113,6 +1138,67 @@ fun prove_guarded work config ctxt common source (cases, validate) =
                    then triangles live p q else NONE
                | _ => NONE)
       | _ => NONE
+  end
+
+(* Use just the two guarded instances of the predicate. A
+   general assumption split could already have branched on
+   other conjuncts; even a general split conversion would beta
+   normalize arbitrary redexes introduced by the rule. *)
+fun split_bound work bounds source miss =
+  let
+    val _ = application work
+    val (rel, argument, y) = linarithDecomp.binary_parts source
+    val hole = Term.variant (Term.free_vars source)
+                 (Term.genvar (Term.type_of argument))
+    val body = Term.list_mk_comb (rel, [hole, y])
+    val predicate = Term.mk_abs (hole, body)
+    val applied = Term.mk_comb (predicate, argument)
+    fun instance rule =
+      (candidate work; normalization work;
+       Lib.total (Drule.PART_MATCH boolSyntax.lhs rule) applied)
+    val equation =
+      case Lib.get_first instance bounds of
+          SOME eq => eq
+        | NONE => raise miss
+    val (l, r) =
+      case Lib.total boolSyntax.dest_conj
+             (boolSyntax.rhs (Thm.concl equation)) of
+          SOME pair => pair
+        | NONE => raise miss
+    fun guard t =
+      (candidate work;
+       boolSyntax.is_imp_only t andalso Term.is_comb (Term.rand t)
+       andalso Term.aconv predicate (Term.rator (Term.rand t)))
+    val _ = if guard l andalso guard r then () else raise miss
+    val _ = normalization work
+    val consequences = EQ_MP equation
+      (EQ_MP (SYM (Thm.BETA_CONV applied)) (Thm.ASSUME source))
+    val step = Conv.CONV_RULE (Conv.RAND_CONV Thm.BETA_CONV)
+    val left = step (Thm.CONJUNCT1 consequences)
+    val right = step (Thm.CONJUNCT2 consequences)
+  in (left, right) end
+
+(* Two guarded bounds together contradict a single negated comparison.
+   Replay only their signed order, not the arithmetic expressions that
+   the original search had no need to expand. *)
+fun prove_bound work config ctxt bounds miss neg source =
+  let
+    val (left, right) = split_bound work bounds source miss
+    val (g, p) = boolSyntax.dest_imp_only (Thm.concl left)
+    val (h, q) = boolSyntax.dest_imp_only (Thm.concl right)
+    fun prove rows =
+      case prove_order true work config ctxt rows of
+          SOME th => th
+        | NONE => raise miss
+  in
+    case (order_row work g, order_row work h) of
+        (SOME (s, (_, x, y)), SOME (t, (_, u, v))) =>
+          if s <> t andalso Term.aconv x v andalso Term.aconv y u then
+            join_guards work Lib.I (left, g, prove [g, p, neg])
+              (right, h, prove [h, q, neg])
+              (prove [boolSyntax.mk_neg g, boolSyntax.mk_neg h])
+          else raise miss
+      | _ => raise miss
   end
 end
 
@@ -1222,6 +1308,51 @@ fun disj_elim_tac_with caller pending work config ctxt
     (if final_call caller andalso boolSyntax.is_conj left then Shared common
      else Supporting,
      fn expand => prefer (fn () => expand (goals, justify)))
+  end
+
+(* Look for two alternative operator bounds on the same endpoint,
+   together with a negated comparison at that endpoint. The pair may
+   suffice without any of the operators in competing disjunctions. *)
+fun operator_bounds work direct assumptions =
+  let
+    val (choices, rows) = List.partition
+      (fn t => (candidate work; boolSyntax.is_disj t)) assumptions
+    val order = order_row work
+    fun add (tm, table) =
+      case (candidate work; Lib.total boolSyntax.dest_neg tm) of
+          NONE => table
+        | SOME body =>
+            case order body of
+                SOME (_, (p, _, y)) =>
+                  Termtab.map_default (p, Termtab.empty)
+                    (Termtab.update (y, tm)) table
+              | NONE => table
+    fun select targets choice =
+      let
+        val (left, right) = boolSyntax.dest_disj choice
+        fun target p y =
+          (candidate work;
+           Option.mapPartial (fn table => Termtab.lookup table y)
+             (Termtab.lookup targets p))
+      in
+        case (order left, order right) of
+            (SOME (_, (p, a, y)), SOME (_, (q, b, z))) =>
+              if Term.aconv p q andalso Term.aconv y z andalso
+                 direct a andalso direct b then
+                Option.map (fn neg => (choice, left, right, neg))
+                  (target p y)
+              else NONE
+          | _ => NONE
+      end
+  in
+    case choices of
+        _ :: _ :: _ =>
+          let val targets = List.foldr add Termtab.empty rows
+          in
+            if Termtab.is_empty targets then NONE
+            else Lib.get_first (select targets) choices
+          end
+      | _ => NONE
   end
 
 (* A P-form operator split commonly leaves a complementary pair of
@@ -1372,7 +1503,7 @@ type search_branch =
   {splits : int, augmentations : int, processed : Termtab.set}
 
 fun split_on_demand_with caller work function config
-                         {tac = split_tac, redex_of, has_direct,
+                         {tac = split_tac, bounds, redex_of, has_direct,
                           mentions_split} =
   let
     val limit = #split_limit config
@@ -1454,7 +1585,14 @@ fun split_on_demand_with caller work function config
                    alone can settle both arms. *)
                 fun next [] = node
                   | next _ = enter first
-              in split (fn step => expand next hint spent goal step ctxt) end
+              in
+                split (fn step => expand next hint spent goal step ctxt)
+                handle err as Exhausted (OperatorLimit, _) =>
+                  if final_call scope andalso not pending andalso
+                     splits < limit andalso Term.aconv conclusion boolSyntax.F
+                  then isolate err assumptions ctxt
+                  else raise err
+              end
           | NONE =>
               let
                 (* Move only the first direct split ahead of earlier buried
@@ -1488,7 +1626,8 @@ fun split_on_demand_with caller work function config
                             possible split_goal ctxt))
                        priority_goal of
                     SOME (affected, split) =>
-                      if splits >= limit then limit_exceeded work function limit
+                      if splits >= limit then
+                        limit_exceeded OperatorLimit work function limit
                       else
                         let
                           val several =
@@ -1519,6 +1658,29 @@ fun split_on_demand_with caller work function config
                   | NONE => augment hint spent goal ctxt
               end
       end
+    (* Only after the original operator path has reached its limit,
+       try to certify a choice from its two bounds alone. Each arm gets
+       a single operator split and one pair of complementary guards.
+       Neither the guards nor their leaves re-enter the operator search. *)
+    and isolate err assumptions ctxt =
+      let
+        (* Give the ordinary negative conversion its turn before any
+           extra work on the positive question, including decomposition. *)
+        val _ = case caller of
+                    Deciding other => if other () then raise err else ()
+                  | _ => ()
+      in
+        case operator_bounds work (has_direct work) assumptions of
+            NONE => raise err
+          | SOME (choice, l, r, neg) =>
+              let
+                val arm = prove_bound work config ctxt bounds err neg
+                val right = arm r
+                val left = arm l
+                val _ = normalization work
+                val proof = Thm.DISJ_CASES (Thm.ASSUME choice) left right
+              in ([], K proof) end
+      end
     and augment hint {splits, augmentations, processed}
                 (goal as (assumptions, _)) ctxt =
       let
@@ -1529,8 +1691,9 @@ fun split_on_demand_with caller work function config
            told NONE, and augmentation has nothing to add, so the leaf
            is exhausted: report it rather than searching it again. *)
         if null facts then
-          raise Exhausted (exhausted work function hint goal)
-        else if augmentations >= limit then limit_exceeded work function limit
+          raise Exhausted (NoMore, exhausted work function hint goal)
+        else if augmentations >= limit then
+          limit_exceeded NoMore work function limit
         else
           Tactical.THEN
             (Tactical.MAP_EVERY Tactic.ASSUME_TAC facts,
@@ -1608,7 +1771,7 @@ fun cfg_linarith_tac_with make_work function config arguments =
             fn inner as (_, conclusion) =>
               full_search work search conclusion inner
           end) goal ctxt
-        handle Exhausted error => raise error
+        handle Exhausted (_, error) => raise error
       end
   end
 
@@ -1678,18 +1841,18 @@ fun forward_prove_with caller work function ctxt premises conclusion =
           else raise ERR function "replay left a subgoal open"
   end
 
-fun forward_prove premises conclusion =
+fun forward_prove caller premises conclusion =
   let
     val ctxt = Context.snapshot ()
     val work = free_work (traceUtil.level_of linarithData.tracer ctxt)
   in
-    case forward_prove_with Final work "forward_prove" ctxt premises
+    case forward_prove_with caller work "forward_prove" ctxt premises
            conclusion of
         SOME theorem => theorem
       | NONE => decline ""
   end
 
-fun linarith_prove tm =
+fun linarith_prove caller tm =
   let
     val (variables, body) = boolSyntax.strip_forall tm
     val (premises, conclusion) = boolSyntax.strip_imp_only body
@@ -1698,14 +1861,14 @@ fun linarith_prove tm =
        hint.  Any other failure, such as a malformed instance, propagates:
        reporting it as a refusal would make a provable goal look
        unprovable. *)
-    val theorem = forward_prove premises conclusion
+    val theorem = forward_prove caller premises conclusion
     val implication = Lib.itlist Thm.DISCH premises theorem
   in
     GENL variables implication
   end
 
 fun LINARITH_PROVE tm =
-  linarith_prove tm
+  linarith_prove Final tm
   handle Declined _ =>
     let
       val (_,body) = boolSyntax.strip_forall tm
@@ -1754,15 +1917,13 @@ fun attempt prove tm =
 (* The ladder a conversion has to climb: a decision procedure must
    answer T or F, so a term it cannot prove is offered negated before
    [failure] reports the failure. *)
-fun ladder negative failure prove tm =
-  case attempt prove tm of
+fun ladder failure tm positive negative =
+  case positive of
       SOME theorem => EQT_INTRO theorem
     | NONE =>
-        if not (negative tm) then failure tm
-        else
-          (case attempt prove (boolSyntax.mk_neg tm) of
-               SOME theorem => EQF_INTRO theorem
-             | NONE => failure tm)
+        case negative () of
+            SOME theorem => EQF_INTRO theorem
+          | NONE => failure tm
 
 (* A conversion's failure names its term's carrier where no instance
    covers it. *)
@@ -1773,9 +1934,16 @@ fun hinted_failure function tm = no_proof function (unregistered_hint tm)
    fails without one. *)
 fun reducer_failure (_ : term) : thm = no_proof "LINARITH_DP" ""
 
-fun decide function = ladder (K true) (hinted_failure function)
-
-fun LINARITH_CONV tm = decide "LINARITH_CONV" linarith_prove tm
+fun LINARITH_CONV tm =
+  let
+    val other = Portable.HOLSusp.delay (fn () =>
+      attempt (linarith_prove Final) (boolSyntax.mk_neg tm))
+    fun negative () = Portable.HOLSusp.force other
+    val caller = Deciding (isSome o negative)
+  in
+    ladder (hinted_failure "LINARITH_CONV") tm
+      (attempt (linarith_prove caller) tm) negative
+  end
 
 (* Callers apply this guard before building the cache context. A doubly
    negated relation is the second query when deciding a negated one:
@@ -2465,7 +2633,11 @@ fun cached_with_source source context tm =
    Neither needs a second question. In particular a term the screen
    rejects needs no negation built for it at all. *)
 fun cached_ladder failure prove tm =
-  if cache_check tm then ladder linarithDecomp.is_relevant failure prove tm
+  if cache_check tm then
+    ladder failure tm (attempt prove tm) (fn () =>
+      if linarithDecomp.is_relevant tm then
+        attempt prove (boolSyntax.mk_neg tm)
+      else NONE)
   else failure tm
 
 fun cached_decide_with failure source context =
