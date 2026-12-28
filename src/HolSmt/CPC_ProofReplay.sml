@@ -449,10 +449,6 @@ local
      replay of a large, already explicit CPC proof DAG.  Actual insert/probe
      work also passes through the one shared fast-path resource boundary
      below. *)
-  val theorem_cache_enabled =
-    OS.Process.getEnv "HOL4_CPC_THEOREM_CACHE" = SOME "1" andalso
-    not (Library.no_fastpath ())
-
   (* The theorem cache is a replay acceleration only: CPC's explicit premise
      graph is the authoritative liveness relation.  Retain just small,
      hypothesis-free results, whose contexts cannot capture a large scope,
@@ -470,18 +466,19 @@ local
     max_cached_theorem_dag_nodes
 
   type cache_stats = {
+    enabled : bool,
     hits : int ref,
     misses : int ref,
-    context_rejections : int ref,
     cardinality : int ref,
     peak_cardinality : int ref,
     step_cardinality : int ref
   }
 
   fun new_cache_stats () : cache_stats = {
+    enabled = OS.Process.getEnv "HOL4_CPC_THEOREM_CACHE" = SOME "1" andalso
+      not (Library.no_fastpath ()),
     hits = ref 0,
     misses = ref 0,
-    context_rejections = ref 0,
     cardinality = ref 0,
     peak_cardinality = ref 0,
     step_cardinality = ref 0
@@ -490,16 +487,6 @@ local
   type cached_theorem = {
     thm : Thm.thm
   }
-
-  datatype cache_probe_outcome =
-      CacheProbeHit of {
-        theorem : Thm.thm,
-        context_rejections : int,
-        hypfree : bool
-      }
-    | CacheProbeMiss of {
-        context_rejections : int
-      }
 
   type replay_result = {
     thm : Thm.thm,
@@ -644,10 +631,7 @@ local
       (SmtReplayImport.FVL_dag [tm] Term.empty_tmset))
 
   fun cache_thm state thm =
-    if not theorem_cache_enabled then
-      (profile_event "CPC(cache:insert_disabled)";
-       state)
-    else if not (cacheable_theorem thm) then
+    if not (cacheable_theorem thm) then
       (profile_event "CPC(cache:insert_not_cacheable)";
        state)
     else
@@ -762,76 +746,27 @@ local
     handle Redblackmap.NotFound =>
       raise ERR what ("CPC premise step '" ^ id ^ "' was not found")
 
+  fun theorem_cache_enabled (state : state) = #enabled (#cache_stats state)
+
   fun cached_thm state tm =
-    if not theorem_cache_enabled then
+    if not (theorem_cache_enabled state) then
       (profile_event "CPC(cache:probe_disabled)";
        raise ERR "cached_thm" "CPC theorem cache is disabled")
-    else let
+    else
+      let
         fun compute () =
-          let
-            val available = HOLset.addList
-              (#asserted_hyps state, #scope_hyps state)
-            fun conclusion_matches cached =
-              Term.aconv (Thm.concl (#thm cached)) tm
-            fun context_available cached =
-              HOLset.isSubset (Thm.hypset (#thm cached), available)
-            fun is_raw_assumption cached =
-              HOLset.member
-                (Thm.hypset (#thm cached), Thm.concl (#thm cached))
-            fun classify (cached, acc as (derived, raw, rejected)) =
-              if not (conclusion_matches cached) then acc
-              else if not (context_available cached) then
-                (derived, raw, rejected + 1)
-              else if Option.isSome derived then acc
-              else if not (is_raw_assumption cached) then
-                (SOME cached, raw, rejected)
-              else if Option.isSome raw then acc
-              else (derived, SOME cached, rejected)
-            val (derived, raw, context_rejections) = List.foldl classify
-              (NONE, NONE, 0) (Net.match tm (#thm_cache state))
-            val selected = case derived of NONE => raw | SOME _ => derived
-          in
-            case selected of
-              SOME cached => CacheProbeHit {
-                theorem = #thm cached,
-                context_rejections = context_rejections,
-                hypfree = HOLset.isEmpty (Thm.hypset (#thm cached))
-              }
-            | NONE => CacheProbeMiss {
-                context_rejections = context_rejections
-              }
-          end
-
-        fun commit_rejections count =
-          let
-            val stats = #cache_stats state
-            val () = #context_rejections stats :=
-              !(#context_rejections stats) + count
-            fun emit 0 = ()
-              | emit remaining =
-                  (profile_event "CPC(cache:context_rejected)";
-                   emit (remaining - 1))
-          in
-            emit count
-          end
-
-        fun commit outcome =
-          case outcome of
-            CacheProbeHit {theorem, context_rejections, hypfree} =>
-              (commit_rejections context_rejections;
-               #hits (#cache_stats state) :=
-                 !(#hits (#cache_stats state)) + 1;
+          List.find (fn {thm} => Term.aconv (Thm.concl thm) tm)
+            (Net.match tm (#thm_cache state))
+        val stats = #cache_stats state
+        fun commit (SOME {thm}) =
+              (#hits stats := !(#hits stats) + 1;
                profile_event "CPC(cache:hit)";
-               if hypfree then profile_event "CPC(cache:hypfree_hit)"
-               else ();
-               theorem)
-          | CacheProbeMiss {context_rejections} =>
-              (commit_rejections context_rejections;
-               #misses (#cache_stats state) :=
-                 !(#misses (#cache_stats state)) + 1;
+               profile_event "CPC(cache:hypfree_hit)";
+               thm)
+          | commit NONE =
+              (#misses stats := !(#misses stats) + 1;
                profile_event "CPC(cache:miss)";
-               raise ERR "cached_thm"
-                 "no alpha-identical cached CPC theorem")
+               raise ERR "cached_thm" "no alpha-identical cached CPC theorem")
       in
         case Library.optional_fastpath "CPC theorem cache" tm compute () of
           NONE =>
@@ -844,7 +779,6 @@ local
     let val stats = #cache_stats state in {
       hits = !(#hits stats),
       misses = !(#misses stats),
-      context_rejections = !(#context_rejections stats),
       cardinality = !(#cardinality stats),
       peak_cardinality = !(#peak_cardinality stats),
       step_cardinality = !(#step_cardinality stats)
@@ -1683,7 +1617,7 @@ local
   (* The Seq RARE names have deliberately narrow, recorded schemas.  Keeping
      them out of the generic RARE ladder means an unrecognised Seq rule stays
      a named CPC obligation rather than becoming an accidental simplifier. *)
-  fun replay_seq_rewrite admit name prems conclusion args =
+  fun replay_seq_rewrite admit name prems args =
     let
       fun prove_string target =
         List.foldl (fn (premise, proof) => Drule.PROVE_HYP premise proof)
@@ -1706,16 +1640,10 @@ local
              Term.list_mk_comb (substr, [prefix, start, length]))
         end
     in
-      case (name, conclusion, args) of
-        ("str-substr-concat1", SOME target, [prefix, suffix, start, length]) =>
-          let val expected = substr_concat_target (prefix, suffix, start, length)
-          in
-            if Term.aconv target expected then prove_string target
-            else raise ERR name "conclusion does not match arguments"
-          end
-      | ("str-substr-concat1", NONE, [prefix, suffix, start, length]) =>
+      case (name, args) of
+        ("str-substr-concat1", [prefix, suffix, start, length]) =>
           prove_string (substr_concat_target (prefix, suffix, start, length))
-      | (_, _, [target]) =>
+      | (_, [target]) =>
           SmtSeqProve.seq_prove_with_admission admit target
       | _ => raise ERR name "expected one Seq rewrite proposition"
     end
@@ -1783,12 +1711,9 @@ local
         end
     | _ => raise ERR name "expected one disequality premise"
 
-  (* Set rewrites are deliberately driven by the certificate conclusion.
-     Their names are closed explicitly in CPC_Proof's frozen inventory; this
-     makes a future sets-* rule a versioned, loud registry error rather than
-     a generic simplifier admission.  The actual proof is shared with the
-     ArrayEx/set ladder because D13 represents a Set as [a -> bool]. *)
-  fun replay_sets state name prems conclusion args =
+  (* Prove the result specified by a set rewrite's arguments. Arrays
+     and sets share the same prover because a set is a HOL predicate. *)
+  fun replay_sets state name prems args =
     let
       fun empty set = pred_setSyntax.mk_empty (pred_setSyntax.eltype set)
       fun singleton element = pred_setSyntax.mk_insert
@@ -1937,7 +1862,7 @@ local
         | _ => raise ERR name
             "omitted conclusion has an unsupported recorded argument shape"
     in
-      prove (case conclusion of SOME target => target | NONE => omitted_target ())
+      prove (omitted_target ())
     end
 
   (* A successful producer knows its SMALL constructor template and the
@@ -11351,33 +11276,21 @@ local
         | SOME recorded => HOLset.filter (fn tm => not (Term.aconv tm hyp))
             (!recorded)
       val allowed = HOLset.union (allowed,obligations)
-    in
-      HOLset.isSubset (Thm.hypset thm, allowed) orelse
+      val _ = HOLset.isSubset (Thm.hypset thm, allowed) orelse
         raise ERR "scope"
           ("CPC scope pop did not close all of its local assumptions; " ^
            "popped=" ^ Library.term_to_string hyp ^ "; residual=" ^
            String.concatWith ", " (List.map Library.term_to_string
              (HOLset.listItems (HOLset.difference (Thm.hypset thm, allowed)))))
-    end
+    in () end
 
-  fun replay_scope state prems =
-    let
-      val premise = expect_one_premise "scope" prems
-      (* Canonical replay can retain [T] as support when a syntactically
-         nontrivial equality reduces to truth inside a TRANS or resolution
-         chain.  It is not a CPC scope assumption: discharge it with the
-         kernel theorem [|- T] before auditing the hypotheses that survive
-         the pop. *)
-      val premise =
-        if HOLset.member (Thm.hypset premise, boolSyntax.T) then
-          Drule.PROVE_HYP boolTheory.TRUTH premise
-        else premise
-      val (hyp, state) = pop_scope_hyp state
-      val thm = Thm.DISCH hyp premise
-      val _ = check_scope_hypotheses hyp state thm
-    in
-      (state, thm)
-    end
+  (* Canonical replay can leave truth as support. Remove it before auditing
+     the hypotheses that survive a scope pop. *)
+  fun discharge_scope hyp premise =
+    Thm.DISCH hyp
+      (if HOLset.member (Thm.hypset premise, boolSyntax.T) then
+         Drule.PROVE_HYP boolTheory.TRUTH premise
+       else premise)
 
   (* One scope decomposition and theorem assembly for both entries.
      `record` is the entries' provenance hook.  It runs once the scope has
@@ -12594,7 +12507,7 @@ local
       SOME target => arith_prove_from_prems prems target
     | NONE => raise ERR "arith" "CPC arithmetic step omitted its conclusion"
 
-  fun replay_string admit state name prems conclusion args =
+  fun replay_string admit state name prems args =
     let
       fun same_const thy name tm =
         case Lib.total Term.dest_thy_const tm of
@@ -13091,9 +13004,7 @@ local
                 "re_unfold_pos expects no explicit arguments"
             else ()
         in
-        case conclusion of
-          SOME target => target
-        | NONE => inferred_target ()
+        inferred_target ()
         end
       (* Only this rung needs the assertion set, and it is reached only after
          the cheaper string rungs have failed, so the flattening stays behind
@@ -13873,7 +13784,7 @@ local
       | _ => bad_shape ()
     end
 
-  fun replay_contains_split_char prems conclusion args =
+  fun replay_contains_split_char prems args =
     case prems of
       [length_one] =>
         let
@@ -13907,12 +13818,7 @@ local
           val _ = Term.aconv (Thm.concl length_one) expected_premise orelse
             raise ERR "str-contains-split-char"
               "length premise does not match the needle argument"
-          val target = case conclusion of
-              NONE => expected
-            | SOME target =>
-                if Term.aconv target expected then target
-                else raise ERR "str-contains-split-char"
-                  "conclusion does not match its exact argument recipe"
+          val target = expected
           val theorem = phase "could not prove the exact conclusion" (fn () =>
             if SmtSeqProve.has_seq_type target then
               Tactical.TAC_PROOF
@@ -13985,7 +13891,7 @@ local
       | _ => bad_shape ()
     end
 
-  fun replay_inventory_string_rule admit name prems conclusion args =
+  fun replay_inventory_string_rule admit name prems args =
     let
       val expected = rare_string_expected_target name args
         handle Feedback.HOL_ERR holerr =>
@@ -13996,13 +13902,7 @@ local
               ("cvc5-1.3.4 RARE rule " ^ name ^
                " received type-incompatible arguments")
           end
-      val target = case conclusion of
-          SOME target =>
-            if Term.aconv target expected then target
-            else raise ERR name
-              ("cvc5-1.3.4 RARE rule " ^ name ^
-               " conclusion does not match its exact argument recipe")
-        | NONE => expected
+      val target = expected
       val expected_premises = rare_string_expected_premises name args
       val actual_premises = List.map Thm.concl prems
       val _ = ListPair.allEq (fn (actual, expected) =>
@@ -14540,27 +14440,20 @@ local
 
   fun validate_rare_source_contract name
       (recipe as {formals, target, ...} : rare_source_recipe)
-      prems conclusion args =
+      prems args =
     let
       val expected_premises =
         validate_rare_source_premises name recipe prems args
       val expected = eval_rare_source_recipe name formals args target
-      val _ = case conclusion of
-          NONE => ()
-        | SOME declared =>
-            if Term.aconv expected declared then ()
-            else raise ERR name
-              ("cvc5-1.3.4 RARE rule " ^ name ^
-               " conclusion does not match its declarative source recipe")
     in
       {expected_premises = expected_premises, expected = expected}
     end
 
   fun replay_rare_source_recipe admit family name
-      (recipe : rare_source_recipe) prems conclusion args =
+      (recipe : rare_source_recipe) prems args =
     let
       val {expected_premises, expected} =
-        validate_rare_source_contract name recipe prems conclusion args
+        validate_rare_source_contract name recipe prems args
       fun implication_target () =
         List.foldr boolSyntax.mk_imp expected expected_premises
       fun apply_implication theorem =
@@ -15619,15 +15512,7 @@ local
       discharge_rare_inventory_contract name prems synthesized
     end
 
-  fun validate_recursive_rare_inventory_contract name prems conclusion
-      synthesized =
-    case conclusion of
-      NONE => discharge_rare_inventory_contract name prems synthesized
-    | SOME _ => raise ERR name
-        ("cvc5-1.3.4 recursive RARE rule " ^ name ^
-         " requires its authoritative omitted conclusion")
-
-  fun replay_rare_inventory admit state name prems conclusion located_args =
+  fun replay_rare_inventory admit name prems located_args from_printed opaque =
     case rare_inventory_lookup name of
       NONE => raise ERR "rare_inventory"
         ("internal cvc5-1.3.4 RARE inventory drift: " ^ name)
@@ -15638,37 +15523,29 @@ local
           fun source_args recipe =
             normalize_rare_source_arguments name (#formals recipe)
               located_args
-          fun source_unsupported reason =
-            raise ERR name
-              ("unsupported cvc5-1.3.4 RARE rule " ^ name ^ ": " ^ reason)
         in
-        case #replay_kind entry of
-           RareArgumentRewrite =>
-             validate_rare_inventory_contract name prems conclusion
-               (replay_rare_rewrite name args)
-         | RareRecursiveArgumentRewrite =>
-             validate_recursive_rare_inventory_contract name prems conclusion
-               (replay_rare_rewrite name args)
-         | RareSourceRecipe recipe =>
-             replay_rare_source_recipe admit (#family entry) name recipe
-               prems conclusion (source_args recipe)
-         | RareSourceUnsupported (_, reason) =>
-             source_unsupported reason
-         | RareStringRecipe _ =>
-             replay_inventory_string_rule admit name prems conclusion args
-         | RareContainsRefl =>
-             (* cvc5 may omit this conclusion. Its sole argument determines
-                the theorem, and neither form permits premises. *)
-             let val theorem = replay_str_contains_refl admit args in
-               case conclusion of
-                 NONE => discharge_rare_inventory_contract name prems theorem
-               | SOME _ =>
-                   validate_rare_inventory_contract name prems conclusion
-                     theorem
-             end
-         | RareContainsSplitChar =>
-             replay_contains_split_char prems conclusion args
-         | RareUnsupported diagnostic => raise ERR name diagnostic
+          case #replay_kind entry of
+            RareArgumentRewrite =>
+              from_printed (fn conclusion =>
+                validate_rare_inventory_contract name prems conclusion
+                  (replay_rare_rewrite name args))
+          | RareRecursiveArgumentRewrite =>
+              opaque (discharge_rare_inventory_contract name prems
+                (replay_rare_rewrite name args))
+          | RareSourceRecipe recipe =>
+              opaque (replay_rare_source_recipe admit (#family entry) name
+                recipe prems (source_args recipe))
+          | RareSourceUnsupported (_, reason) =>
+              raise ERR name
+                ("unsupported cvc5-1.3.4 RARE rule " ^ name ^ ": " ^ reason)
+          | RareStringRecipe _ =>
+              opaque (replay_inventory_string_rule admit name prems args)
+          | RareContainsRefl =>
+              opaque (discharge_rare_inventory_contract name prems
+                (replay_str_contains_refl admit args))
+          | RareContainsSplitChar =>
+              opaque (replay_contains_split_char prems args)
+          | RareUnsupported diagnostic => raise ERR name diagnostic
         end
 
   fun unsupported_step ({id, rule, ...} : step) =
@@ -15683,7 +15560,7 @@ local
        A graph invocation owns the outer scope when this worker is nested. *)
     SmtSeqProve.with_admission_errors (fn () =>
     let
-      val {id, conclusion = printed, instance = _, rule, premises,
+      val {id, pop_scope, conclusion = printed, instance = _, rule, premises,
         args = located_args, args_error} = step
       val args = List.map (fn (located : located_term) => #term located)
         located_args
@@ -16052,47 +15929,56 @@ local
             replay_normalized_reordering strong_canon prems target
         end
       val handler = #replay_handler rule
+      val (state_after, popped_hyp) =
+        if pop_scope then
+          let val (hyp, outer) = pop_scope_hyp state
+          in (outer, SOME hyp) end
+        else (state, NONE)
+      exception TargetError of Feedback.hol_error
+      fun read_target read input =
+        read input handle Feedback.HOL_ERR error => raise TargetError error
       fun from_printed prove =
-        case Option.map Susp.force printed of
+        case read_target (Option.map Susp.force) printed of
           NONE => opaque (prove NONE)
         | SOME located =>
             located_result (#name rule) (prove (SOME (#term located))) located
-      fun general_step premises located =
-        located_result "general CPC step"
-          (profile "CPC(step:general)" (SmtStepProve.prove premises)
-            (#term located)) located
-      fun prove_stated premises =
-        case stated_conclusion step of
-          SOME located => general_step premises located
+      fun audit result =
+        (Option.app (fn hyp =>
+           check_scope_hypotheses hyp state_after (result_theorem result))
+           popped_hyp;
+         result)
+      fun general_step located =
+        let
+          val premises = case popped_hyp of
+              SOME hyp => List.map (discharge_scope hyp) prems
+            | NONE => prems
+        in
+          audit (located_result "general CPC step"
+            (profile "CPC(step:general)" (SmtStepProve.prove premises)
+              (#term located)) located)
+        end
+      fun target () = read_target stated_conclusion step
+      fun prove_stated () =
+        case target () of
+          SOME located => general_step located
         | NONE => unsupported_step step
       fun recover fast_error =
         let
-          fun fallback () =
-            case stated_conclusion step of
-              SOME located =>
-                if handler = HScope then
-                  let
-                    val (hyp, popped) = pop_scope_hyp state
-                    val result = general_step
-                      (List.map (Thm.DISCH hyp) prems) located
-                    val _ = check_scope_hypotheses hyp popped
-                      (result_theorem result)
-                  in (popped, result) end
-                else (state, general_step prems located)
+          val fallback = case target () of
+              SOME located => SOME located
             | NONE =>
                 (case (handler, located_args) of
-                   (HAciNorm, [located]) =>
-                     (state, general_step prems located)
-                 | _ => raise Feedback.HOL_ERR fast_error)
+                   (HAciNorm, [located]) => SOME located
+                 | _ => NONE)
         in
-          if Option.isSome printed orelse Option.isSome (#instance step) orelse
-             (handler = HAciNorm andalso List.length located_args = 1) then
-            (fallback ()
-             handle Feedback.HOL_ERR general_error =>
-               raise ERR "replay_step" (Feedback.message_of fast_error ^
-                 "; general step prover: " ^
-                 Feedback.message_of general_error))
-          else raise Feedback.HOL_ERR fast_error
+          case fallback of
+            NONE => raise Feedback.HOL_ERR fast_error
+          | SOME located =>
+              (general_step located
+               handle Feedback.HOL_ERR general_error =>
+                 raise ERR "replay_step" (Feedback.message_of fast_error ^
+                   "; general step prover: " ^
+                   Feedback.message_of general_error))
         end
       fun fast () =
         case handler of
@@ -16446,27 +16332,19 @@ local
                  | _ => opaque theorem
                end
            | HSeqRewrite => opaque (
-               replay_seq_rewrite datatype_admit (#name rule) prems NONE args)
+               replay_seq_rewrite datatype_admit (#name rule) prems args)
            | HRareInventory =>
-               let
-                 fun prove target =
-                   replay_rare_inventory datatype_admit state (#name rule)
-                     prems target located_args
-               in
-                 case rare_inventory_lookup (#name rule) of
-                   SOME {replay_kind = RareArgumentRewrite, ...} =>
-                     from_printed prove
-                 | _ => opaque (prove NONE)
-               end
+               replay_rare_inventory datatype_admit (#name rule)
+                 prems located_args from_printed opaque
            | HSets =>
-               opaque (replay_sets state (#name rule) prems NONE args)
+               opaque (replay_sets state (#name rule) prems args)
            | HArraysExt =>
                if List.null args then
                  opaque (replay_ext "arrays_ext" prems)
                else raise ERR "arrays_ext" "expected no arguments"
            | HSetsExt => opaque (replay_ext "sets_ext" prems)
            | HSetsRewrite => opaque (
-               replay_sets state (#name rule) prems NONE args)
+               replay_sets state (#name rule) prems args)
            | HRewrite =>
                let
                  val theorem = replay_rare_rewrite (#name rule) args
@@ -16484,35 +16362,44 @@ local
            | HBool => from_printed (replay_bool prems)
            | HArith => from_printed (replay_arith prems)
            | HString => opaque (
-               replay_string datatype_admit state (#name rule) prems NONE args)
+               replay_string datatype_admit state (#name rule) prems args)
            | HArray => unsupported_step step
-           | HStepProve => prove_stated prems
+           | HStepProve => prove_stated ()
            | HScope => unsupported_step step
       fun direct () =
         profile ("CPC(handler:" ^ namespace_name (#namespace rule) ^
           "/" ^ #name rule ^ ")") (fn () =>
-          if handler = HScope then
-            let val (state, theorem) = replay_scope state prems
-            in (state, opaque theorem) end
-          else (state, fast ())) ()
-      val (state, result) =
-        (if handler = HStepProve then direct ()
-         else (direct () handle Feedback.HOL_ERR err => recover err))
+          case popped_hyp of
+            SOME hyp =>
+              if handler = HScope then
+                audit (opaque
+                  (discharge_scope hyp (expect_one_premise "scope" prems)))
+              else prove_stated ()
+          | NONE => fast ()) ()
+      fun dispatch () =
+        if handler = HStepProve orelse (pop_scope andalso handler <> HScope)
+        then direct ()
+        else (direct () handle Feedback.HOL_ERR err => recover err)
+      fun report holerr =
+        raise ERR "replay_step"
+          ("CPC step " ^ id ^ " (rule " ^ #name rule ^
+           ") failed: " ^ Feedback.message_of holerr ^
+           (case args_error of
+              NONE => ""
+            | SOME reason => "; " ^ reason))
+      val (result, theorem) =
+        (let
+           val result = dispatch ()
+         in (result, result_theorem result) end)
         handle Conv.UNCHANGED =>
           raise ERR "replay_step"
             ("CPC step " ^ id ^ " (rule " ^ #name rule ^
              ") failed: proof-producing conversion reported unchanged")
-        | Feedback.HOL_ERR holerr =>
-          raise ERR "replay_step"
-            ("CPC step " ^ id ^ " (rule " ^ #name rule ^
-             ") failed: " ^ Feedback.message_of holerr ^
-             (case args_error of
-                NONE => ""
-              | SOME reason => "; " ^ reason))
-      val theorem = result_theorem result
-      val state = cache_step state id (#name rule) result
+        | TargetError holerr => report holerr
+        | Feedback.HOL_ERR holerr => report holerr
+      val state = cache_step state_after id (#name rule) result
     in
-      (state,
+      (if theorem_cache_enabled state then cache_thm state theorem else state,
        theorem)
     end)) state
 
@@ -16742,26 +16629,26 @@ local
               val thm = Thm.ASSUME term
               val state = cache_step (assert_hyp state term) id "assume"
                 (exact_result provenance thm)
-            in (cache_thm state thm, thm) end
+            in (state, thm) end
         | ASSUME (id, {term, provenance}) :: rest =>
             let
               val thm = Thm.ASSUME term
               val state = cache_step (assert_hyp state term) id "assume"
                 (exact_result provenance thm)
-              val state = discard_unreferenced (cache_thm state thm) id
+              val state = discard_unreferenced state id
             in loop state rest end
         | [ASSUME_PUSH (id, {term, provenance})] =>
             let
               val thm = Thm.ASSUME term
               val state = cache_step (push_scope_hyp state term) id
                 "assume-push" (exact_result provenance thm)
-            in (cache_thm state thm, thm) end
+            in (state, thm) end
         | ASSUME_PUSH (id, {term, provenance}) :: rest =>
             let
               val thm = Thm.ASSUME term
               val state = cache_step (push_scope_hyp state term) id
                 "assume-push" (exact_result provenance thm)
-              val state = discard_unreferenced (cache_thm state thm) id
+              val state = discard_unreferenced state id
             in loop state rest end
         | [STEP step] =>
             let

@@ -2083,6 +2083,7 @@ struct
 
   type step = {
     id : string,
+    pop_scope : bool,
     conclusion : located_term Susp.susp option,
     (* what the rule states, for a step of a rewrite rule that prints no
        conclusion *)
