@@ -432,7 +432,10 @@ struct
         | _ => fallback t
     end
 
-  fun use_word_graph t = SmtResource.term_nodes_up_to 257 t > 256
+  (* Size steers FP normalization to the shared word graph. *)
+  val word_graph_threshold = 256
+  fun use_word_graph t =
+    SmtResource.term_nodes_up_to word_graph_threshold t > word_graph_threshold
 
   fun word_circuit_prove_with word_prover t =
     if Term.aconv t boolSyntax.T then boolTheory.TRUTH
@@ -443,8 +446,8 @@ struct
            at all.  A satisfiable abstraction is only an ordinary decline. *)
         val measure = SmtSkeletonProve.term_measure t
         val propositional =
-          if #dag_nodes measure > SmtResource.max_skeleton_replay_dag_nodes
-          then NONE
+          if SmtResource.exceeds SmtResource.max_skeleton_replay_dag_nodes
+              (#dag_nodes measure) then NONE
           else
             case SmtSkeletonProve.propositional_prove_outcome_in
                 (SmtSkeletonProve.new_sat_context ()) t of
@@ -1494,7 +1497,7 @@ struct
       SmtResource.refuse_limit case_id "packed width is 32 or more"
     val rewrite = simpLib.SIMP_CONV (bossLib.srw_ss ()) rewrites
     val normalized =
-      if SmtResource.term_nodes_up_to 257 t > 256 then
+      if use_word_graph t then
         symbolic_arithmetic_dag_conv has_mul t
       else
         (let val theorem = rewrite t

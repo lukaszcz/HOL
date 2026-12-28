@@ -17,7 +17,11 @@ struct
      exponentially many subgoals on a large Boolean/datatype rewrite whose
      arithmetic sits in a few atoms.  Polynomial normalization splits only
      targets up to this many nodes and normalizes larger ones unsplit. *)
+  (* Initial allowance for native arithmetic case splitting. *)
   val arith_split_max_target_nodes = 1000
+  (* Initial size and premise depth for guarding contextual search. *)
+  val arith_guard_target_nodes = 192
+  val arith_guard_premise_count = 24
 
   val INT_LE_MUL2 = HolSmtTheory.INT_LE_MUL2
 
@@ -605,8 +609,9 @@ struct
       fun arithmetic tm =
         let val ty = Term.type_of tm
         in ty = intSyntax.int_ty orelse ty = realSyntax.real_ty end
-      val nodes = SmtResource.term_nodes_up_to arith_split_max_target_nodes t
-      val small = nodes <= arith_split_max_target_nodes
+      val split_limit = SmtResource.scaled arith_split_max_target_nodes
+      val nodes = SmtResource.term_nodes_up_to split_limit t
+      val small = not (SmtResource.exceeds_effective split_limit nodes)
       val normalize_tac =
         if small andalso SmtResource.contains arithmetic t
         then bossLib.RW_TAC else simpLib.SIMP_TAC
@@ -615,8 +620,11 @@ struct
             boolSyntax.is_imp_only term andalso
             has_prefix (count - 1) (Term.rand term)
       val int_arith =
-        if nodes > 192 andalso has_prefix 24 t then
-          guarded_arithmetic omit_failed_search
+        if nodes > SmtResource.scaled arith_guard_target_nodes andalso
+           has_prefix (SmtResource.scaled arith_guard_premise_count) t
+        then
+          (SmtResource.step_breached ();
+           guarded_arithmetic omit_failed_search)
         else if small then intSimps.INT_ARITH_ss
         else guarded_arithmetic omit_unconditional_failure
     in

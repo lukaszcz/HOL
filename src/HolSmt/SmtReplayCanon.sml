@@ -151,8 +151,8 @@ struct
   local
     val word_add = wordsLib.WORD_ADD_CANON_CONV
 
-    (* Use shared coefficients for at least 1,024 occurrences of one
-       variable when their total fits the concrete word width. *)
+    (* Depth steers repeated additions to the shared-coefficient conversion. *)
+    val shared_add_depth = 10
     fun no_wrap_depth root =
       let
         fun descend depth term =
@@ -162,7 +162,7 @@ struct
               else NONE
             end
           else
-            if depth >= 10 andalso Term.is_var term then
+            if depth >= shared_add_depth andalso Term.is_var term then
               let val width = fcpSyntax.dest_numeric_type
                 (wordsSyntax.dim_of term)
               in
@@ -782,14 +782,13 @@ struct
   fun import_binder_island_with_limit graph scope maximum operation term =
     let
       fun attempt term =
-        let val limit = Int.min (maximum,opaque_binder_intern_limit) in
-          case SmtReplayImport.bounded_raw_size_with_type_check
-              admit_count_type limit term of
-            NONE => NONE
-          | SOME _ =>
-              (admit_native operation term;
-               SOME (G.admit_binder graph scope maximum term))
-        end
+        if maximum > opaque_binder_intern_limit andalso
+           not (Option.isSome (SmtReplayImport.bounded_raw_size_with_type_check
+             admit_count_type opaque_binder_intern_limit term))
+        then NONE
+        else
+          (admit_native operation term;
+           SOME (G.admit_binder graph scope maximum term))
         handle Feedback.HOL_ERR detail =>
           if SmtResource.is_limit detail andalso
               (Feedback.top_function_of detail = operation orelse

@@ -921,13 +921,18 @@ local
   fun state_define (s : state) terms =
     state_define_with_fresh_bits s terms (#fresh_bits s)
 
+  (* Unfolded size steers theorem lookup between Net and exact matching. *)
+  val theorem_net_node_limit = 16384
+
   (* Net indexing walks the unfolded term.  A large shared conclusion is
      cheap as a DAG but can be prohibitively expensive to index.  Keep such
      theorems in an exact-match cache instead. *)
   fun state_cache_thm (s : state) (thm : Thm.thm) : state =
     let
       val conclusion = Thm.concl thm
-      val large = SmtResource.term_nodes_up_to 16384 conclusion > 16384
+      val large =
+        SmtResource.term_nodes_up_to theorem_net_node_limit conclusion >
+        theorem_net_node_limit
     in {
       allowed_asserted_hyps = #allowed_asserted_hyps s,
       assertion_projections = #assertion_projections s,
@@ -993,7 +998,8 @@ local
         Lib.tryfind instantiate (Net.match t (#thm_cache s))
     in
       if not (List.null (#large_thm_cache s)) andalso
-         SmtResource.term_nodes_up_to 16384 t > 16384 then
+         SmtResource.term_nodes_up_to theorem_net_node_limit t >
+           theorem_net_node_limit then
         let
           val order = SmtSkeletonProve.new_semantic_order ()
           fun exact_large (saved, thm) =
@@ -1022,7 +1028,8 @@ local
           (Net.match t (#thm_cache s))
     in
       if not (List.null (#large_thm_cache s)) andalso
-         SmtResource.term_nodes_up_to 16384 t > 16384 then
+         SmtResource.term_nodes_up_to theorem_net_node_limit t >
+           theorem_net_node_limit then
         (case List.find
            (fn (saved, _) =>
              CPC_ProofReplay.sharing_aware_aconv saved t)
@@ -3127,6 +3134,9 @@ local
           "packed reconstruction does not match the target"
     in theorem end
 
+  (* Initial native simplification allowance for packed word atoms. *)
+  val packed_atom_node_budget = 256
+
   fun rewrite_fp_packed_atom_internal field_schema
       (context : fp_context) target =
     let
@@ -3222,12 +3232,14 @@ local
           (SmtFpGraph.convert_word_projection term
            handle Conv.UNCHANGED =>
              if shared_target andalso
-                SmtResource.term_nodes_up_to 256 term <= 256 andalso
                 (wordsSyntax.is_word_extract term orelse
                  (case Lib.total boolSyntax.dest_eq term of
                     SOME (left, _) =>
                       wordsSyntax.is_word_type (Term.type_of left)
-                  | NONE => false)) then
+                  | NONE => false)) andalso
+                (let val limit = SmtResource.scaled packed_atom_node_budget
+                 in not (SmtResource.exceeds_effective limit
+                   (SmtResource.term_nodes_up_to limit term)) end) then
                simpLib.SIMP_CONV
                  (simpLib.++
                    (bossLib.srw_ss(), wordsLib.WORD_EXTRACT_ss)) []
@@ -5931,6 +5943,9 @@ local
                else rest)
     in walk limit [target] end
 
+  (* Size steers the order of native and graph word proof. *)
+  val word_rewrite_order_threshold = 256
+
   fun bv_rewrite_prove_with_word_prover word_prover word_arithmetic
       rewrite_profile direct_bv lowered_bv
       pre_bblast definitions remember_refutation target =
@@ -5984,7 +5999,8 @@ local
                 else circuit target
             | NONE => circuit target
         in
-          (if SmtResource.term_nodes_up_to 257 target <= 256 then
+          (if SmtResource.term_nodes_up_to word_rewrite_order_threshold target
+                <= word_rewrite_order_threshold then
              bv_next_rung legacy word_graph target
            (* SAT observes quantified formulas as opaque atoms.  First
               isolate checked body equalities by binder congruence rather
@@ -7964,7 +7980,9 @@ local
           let
             val count = Vector.length rights
             val used = Array.array (count, false)
-            val short = count <= 16
+            (* Size steers larger permutations to queues for faster lookup. *)
+            val scan_threshold = 16
+            val short = count <= scan_threshold
             val indices = Susp.delay (fn () => List.tabulate (count, Lib.I))
             fun free j = not (Array.sub (used, j))
             fun select result =
@@ -9207,7 +9225,10 @@ local
   fun bv_literal_projection_in (context : fp_context) premises goal =
     let
       fun decline () = raise ERR "bv_literal_projection" "not a literal slice"
-      val _ = List.length premises<=64 orelse (decline (); false)
+      (* Size steers large contexts to the checked word proof ladder. *)
+      val projection_premise_limit = 64
+      val _ = List.length premises <= projection_premise_limit orelse
+        (decline (); false)
       val _ = #refresh context ()
       val admission=SmtWordGraph.new_type_admission ()
       fun small_type ty =
@@ -10402,8 +10423,11 @@ local
           raise ERR "z3_th_lemma_fp"
             "shared circuit proof did not close the exact target"
       in proof end
+    (* Size steers the order of symbolic and circuit FP proof. *)
+    val symbolic_fp_dag_threshold = 256
     fun circuit_or_symbolic target =
-      if SmtResource.dag_nodes_up_to 257 target <= 256 then
+      if SmtResource.dag_nodes_up_to symbolic_fp_dag_threshold target <=
+         symbolic_fp_dag_threshold then
         (symbolic_fp target
          handle (original as Feedback.HOL_ERR _) =>
            (trace_fp "symbolic declined; shared circuit begin";

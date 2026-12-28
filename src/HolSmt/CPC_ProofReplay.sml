@@ -4750,9 +4750,12 @@ local
         end
     end
 
-  (* Keep the parameters stable within a replay so that the bounded
-     theorem cache can reuse a constructor law for different input bits. *)
-  val max_constructor_inputs = 16
+  (* This cache size steers larger laws to fresh, uncached parameters. *)
+  val cached_constructor_inputs = 16
+  (* Initial allowances for the constructor and conditional proof methods. *)
+  val constructor_input_budget = 16
+  val constructor_template_budget = 256
+  val bvite_input_budget = 8
   val constructor_laws = ThreadCell.new (fn () =>
     NONE : (Term.term list * SmtSkeletonProve.sat_context) option)
 
@@ -5063,9 +5066,10 @@ local
             let val identity = structural_id bit in
               if List.exists (fn (saved, _) => saved = identity)
                    (!collected) then ()
-              else if List.length (!collected) = max_constructor_inputs then
-                raise ERR "bv_poly_norm"
-                  "word constructor schema exceeds sixteen Boolean inputs"
+              else if SmtResource.exceeds constructor_input_budget
+                          (List.length (!collected) + 1) then
+                SmtResource.refuse_limit "bv_poly_norm"
+                  "word constructor schema exceeds its Boolean input budget"
               else collected := (identity, bit) :: !collected
             end
           (* A bit is a conditional, so a leaf is neither a bit nor holds
@@ -5091,7 +5095,8 @@ local
             | _ => ()
           val _ = not (List.null bits) orelse raise ERR "bv_poly_norm"
             "word constructor schema found no Boolean constructors"
-          val laws = !(constructor_laws ())
+          val laws = if List.length bits <= cached_constructor_inputs
+            then !(constructor_laws ()) else NONE
           val variables = case laws of
               NONE => List.map (fn _ => Term.genvar Type.bool) bits
             | SOME (parameters,_) => List.take (parameters,List.length bits)
@@ -5115,7 +5120,7 @@ local
                   in template := SOME result; result end
             end
           val template = abstract target
-          val template_limit = SmtResource.scaled 256
+          val template_limit = SmtResource.scaled constructor_template_budget
           val template_nodes = SmtResource.dag_nodes_up_to template_limit
             template
           val _ =
@@ -5411,9 +5416,8 @@ local
              collect_word_bits else_word))
           val _ = null bits andalso
             raise ERR "bv_poly_norm" "missing bvite bit encodings"
-          val _ = List.length bits <= 8 orelse
-            raise ERR "bv_poly_norm"
-              "bvite schema exceeds bounded Boolean case split"
+          val _ = SmtResource.check_limit "bvite Boolean inputs"
+            bvite_input_budget (List.length bits)
           val variables = List.map (fn _ => Term.genvar Type.bool) bits
           fun replacement term pairs =
             case pairs of
@@ -5544,13 +5548,15 @@ local
          the left operand until the operand_bits rung admits the shape. *)
       fun abstract_operand_bits {index_target, operands} =
         let
-          val index = SmtResource.new_bounded_term_index
+          val maximum = SmtResource.scaled
             SmtResource.max_bv_replay_term_nodes
+          val index = SmtResource.new_bounded_term_index maximum
           fun identity term =
             case index term of
               SOME id => id
-            | NONE => raise ERR "bv_poly_norm"
-                "bitblast operand indexing exhausted its source budget"
+            | NONE => (SmtResource.growing_limit_reached maximum;
+                       raise ERR "bv_poly_norm"
+                         "bitblast operand indexing exhausted source budget")
           val _ = if index_target then ignore (identity target) else ()
           val atoms = ref (Redblackmap.mkDict Int.compare :
             (int, Term.term * Term.term) Redblackmap.dict)
@@ -7947,6 +7953,18 @@ local
   val rounding_boolean_case_law =
     smtfloatReplayRoundingTheory.smtfp_rounding_bool_case
 
+  (* Initial admission for native FP leaf reductions and index evaluation. *)
+  val fp_leaf_dag_budget = 32
+  fun exceeds_fp_leaf_budget term =
+    let val limit = SmtResource.scaled fp_leaf_dag_budget
+    in SmtResource.exceeds_effective limit
+      (SmtResource.dag_nodes_up_to limit term) end
+
+  (* Gate count steers larger circuits to the longer bit-vector CPU clock. *)
+  val fp_circuit_time_threshold = 256
+
+  val fp_trust_trace_node_threshold = 256
+
   fun word_circuit_leaf_rewrites () =
     List.map Conv.REWR_CONV
       [HolSmtTheory.xor_def,
@@ -7970,7 +7988,7 @@ local
     let
       val rewrites = word_circuit_leaf_rewrites ()
       fun ground term =
-        if SmtResource.dag_nodes_up_to 33 term>32 orelse
+        if exceeds_fp_leaf_budget term orelse
             not (null (Term.free_vars term)) then raise Conv.UNCHANGED
         else
           let
@@ -8271,7 +8289,7 @@ local
              else Conv.NO_CONV term)]) @
         word_circuit_leaf_rewrites ()
       fun ground_leaf_conversion term =
-        if SmtResource.dag_nodes_up_to 33 term > 32 orelse
+        if exceeds_fp_leaf_budget term orelse
            not (List.null (Term.free_vars term)) then NONE
         else
           SmtResource.or_else
@@ -8292,7 +8310,7 @@ local
       fun projection_index_conversion term =
         let
           val (_, index) = wordsSyntax.dest_index term
-          val _ = SmtResource.dag_nodes_up_to 33 index <= 32 andalso
+          val _ = not (exceeds_fp_leaf_budget index) andalso
                   List.null (Term.free_vars index) orelse
             raise Conv.UNCHANGED
           val sizes = Conv.DEPTH_CONV wordsLib.SIZES_CONV index
@@ -8980,7 +8998,7 @@ local
                           (circuit_monitor "FCP shift" fcp_shift_conversion) of
                         SOME theorem => SOME theorem
                       | NONE =>
-                          if SmtResource.dag_nodes_up_to 33 term <= 32 then
+                          if not (exceeds_fp_leaf_budget term) then
                             (case attempt
                                 (simpLib.SIMP_CONV
                                   (bossLib.srw_ss()) []) of
@@ -9030,7 +9048,7 @@ local
       val template =
         if List.null definitions then root
         else boolSyntax.mk_imp (cnf_body, root)
-      val large_circuit = List.length definitions > 256
+      val large_circuit = List.length definitions > fp_circuit_time_threshold
       val _ =
         if cpc_trace_on () then
           let
@@ -9536,6 +9554,8 @@ local
   val fp_closure_dag_threshold = 2000
   (* Initial DAG allowance for the native FP word and contextual paths. *)
   val fp_native_dag_budget = 256
+  (* Size steers deferred FP proofs to exact, rather than quantified, hyps. *)
+  val fp_deferred_generalization_threshold = 256
 
   fun replay_trust_admitted_mode_using word_circuit general
       bag_sources candidate_validation
@@ -10806,13 +10826,14 @@ local
                      (!variables) then ()
                  else variables := term :: !variables
                else List.app visit (SmtResource.term_children term))
-          val target_dag = SmtResource.dag_nodes_up_to 257 target
-          val _ = if target_dag <= 256 then visit target else ()
+          val limit = fp_deferred_generalization_threshold
+          val large = SmtResource.dag_nodes_up_to limit target > limit
+          val _ = if large then () else visit target
           val variables = List.rev (!variables)
           fun private_marker variable =
             CPC_ProofParser.is_cpc_fp_private_marker variable
         in
-          if target_dag > 256 orelse List.null variables orelse
+          if large orelse List.null variables orelse
              List.exists private_marker variables then
             Thm.ASSUME target
           else
@@ -10899,7 +10920,9 @@ local
                   "Boolean equality is not a direct conditional encoding"
               val trace =
                 cpc_trace_on ()
-                andalso SmtResource.dag_nodes_up_to 257 target > 256
+                andalso SmtResource.dag_nodes_up_to
+                  fp_trust_trace_node_threshold target >
+                  fp_trust_trace_node_threshold
               fun report stage =
                 if trace then
                   (Feedback.HOL_MESG
@@ -17146,7 +17169,7 @@ local
      graph_node_normalizer () := (if Library.no_fastpath () then NONE
        else SOME (Susp.delay new_graph_node_normalizer));
      constructor_laws () := (if Library.no_fastpath () then NONE else
-       SOME (List.tabulate (max_constructor_inputs,
+       SOME (List.tabulate (cached_constructor_inputs,
                             fn _ => Term.genvar Type.bool),
              SmtSkeletonProve.new_sat_context ()));
      SmtWordGraph.clear_shared_schemas ())
