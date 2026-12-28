@@ -7,6 +7,8 @@ struct
 
   val ERR = Feedback.mk_HOL_ERR "SmtBagProve"
 
+  datatype encoding = Direct | LoweredExtremum
+
   fun binder_too_large maximum =
     SmtResource.raise_limit "binder-opening"
       ("binder exceeds " ^ Int.toString maximum ^ " raw term nodes")
@@ -57,38 +59,95 @@ struct
        "BAG_CHOICE", "BAG_IMAGE", "BAG_EVERY", "ITBAG", "SET_OF_BAG",
        "BAG_OF_SET"] tm
 
-  fun extremum_operands t =
+  (* The emitted order tests use Boolean connectives and compare a signed
+     difference with zero. Share their laws with pointwise normalization. *)
+  val count_guard_rewrites =
     let
-      val (guard, yes, no) = boolSyntax.dest_cond t
-      val order = SmtSkeletonProve.new_semantic_order ()
-      fun comparison guard =
-        if intSyntax.is_less guard then intSyntax.dest_less guard
-        else if intSyntax.is_leq guard then intSyntax.dest_leq guard
-        else if numSyntax.is_less guard then numSyntax.dest_less guard
-        else numSyntax.dest_leq guard
-      val (l, r) = comparison
-        (if boolSyntax.is_neg guard then boolSyntax.dest_neg guard else guard)
-      fun same a b = order (a, b) = EQUAL
+      fun commute operator = Conv.CONV_RULE
+        (Conv.RAND_CONV (Conv.REWR_CONV operator)) o Drule.SPEC_ALL
     in
-      if (same l yes andalso same r no) orelse
-         (same r yes andalso same l no)
-      then (l, r) else raise ERR "extremum_operands" "unrelated branches"
+      [boolTheory.NOT_CLAUSES, boolTheory.AND_CLAUSES, boolTheory.OR_CLAUSES,
+       boolTheory.COND_CLAUSES,
+       arithmeticTheory.GREATER_DEF, arithmeticTheory.GREATER_EQ,
+       arithmeticTheory.LESS_EQ_REFL, prim_recTheory.NOT_LESS_0,
+       arithmeticTheory.NOT_LESS, arithmeticTheory.NOT_LESS_EQUAL,
+       HolSmtTheory.smt_int_count_order, HolSmtTheory.smt_nat_count_order,
+       integerTheory.INT_GT, integerTheory.INT_GE,
+       integerTheory.INT_NOT_LE, integerTheory.INT_NOT_LT,
+       Conv.GSYM integerTheory.INT_NEG_MINUS1,
+       Conv.GSYM (commute integerTheory.INT_MUL_SYM
+         integerTheory.INT_NEG_MINUS1),
+       Conv.GSYM integerTheory.int_sub,
+       Conv.GSYM (commute integerTheory.INT_ADD_SYM integerTheory.int_sub),
+       integerTheory.INT_SUB_LE, integerTheory.INT_SUB_LT,
+       integerTheory.INT_POS, HolSmtTheory.smt_int_abs_le,
+       Conv.GSYM integerTheory.INT_ABS]
     end
 
-  fun read_operands (l, r) =
+  val count_guard_step =
+    Rewrite.GEN_REWRITE_CONV Lib.I Rewrite.empty_rewrites count_guard_rewrites
+
+  fun count_guard_view () =
     let
-      val (a, x) = Term.dest_comb l
-      val (b, y) = Term.dest_comb r
-      val order = SmtSkeletonProve.new_semantic_order ()
+      fun node visit t =
+        let
+          val eq = count_guard_step t
+          val rhs = boolSyntax.rhs (Thm.concl eq)
+        in SOME (case visit rhs of NONE => eq | SOME e => Thm.TRANS eq e) end
+        handle Conv.UNCHANGED => NONE | Feedback.HOL_ERR _ => NONE
+      val normalize = SmtReplayCanon.new_shared_rewriter_with_binders
+        (fn _ => Lib.K NONE) SmtReplayTermBridge.exact_left
+        {whole = fn _ => Lib.K NONE, node = node}
     in
-      if order (x, y) = EQUAL then (a, b, x)
-      else raise ERR "read_operands" "distinct observation indices"
+      fn t => case normalize t of
+        NONE => t | SOME eq => boolSyntax.rhs (Thm.concl eq)
+    end
+
+  fun extremum_operands normalize same t =
+    let
+      val (guard, yes, no) = boolSyntax.dest_cond t
+      fun comparison guard =
+        let val t = if boolSyntax.is_neg guard then boolSyntax.dest_neg guard
+                    else guard
+        in
+          if intSyntax.is_less t then intSyntax.dest_less t
+          else if intSyntax.is_leq t then intSyntax.dest_leq t
+          else if numSyntax.is_less t then numSyntax.dest_less t
+          else numSyntax.dest_leq t
+        end
+      fun operands (l, r) yes no =
+        if (same l yes andalso same r no) orelse
+           (same r yes andalso same l no)
+        then (l, r) else raise ERR "extremum_operands" "unrelated branches"
+      fun normalized () =
+        if Term.is_comb yes andalso Term.is_comb no andalso
+           (Term.type_of yes = intSyntax.int_ty orelse
+            Term.type_of yes = numSyntax.num)
+        then (operands (comparison (normalize guard))
+                (normalize yes) (normalize no), LoweredExtremum)
+        else raise ERR "extremum_operands" "no count branches"
+    in SmtResource.or_else
+         (fn () => (operands (comparison guard) yes no, Direct)) normalized
+    end
+
+  fun read_index same (l, r) =
+    let
+      fun index t =
+        let val (operator, argument) = Term.dest_comb t in
+          if Term.is_comb argument andalso
+             List.exists (Term.same_const operator)
+               [intSyntax.absval_tm, intSyntax.Num_tm, intSyntax.int_injection]
+          then index argument else argument
+        end
+      val x = index l
+      val y = index r
+    in
+      if same x y then x
+      else raise ERR "read_index" "distinct observation indices"
     end
 
   (* Z3's count encodings combine two reads at the bound index. *)
-  fun is_int_count_lambda tm =
-    SmtResource.or_else (fn () =>
-    Term.is_abs tm andalso
+  fun count_lambda extremum index tm =
     let
       val check_type = SmtReplayArithmetic.new_type_check (fn () => ())
       val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
@@ -97,19 +156,34 @@ struct
           SOME _ => ()
         | NONE => binder_too_large maximum
       val (x, body) = SmtReplayImport.dest_abs_preserving_names tm
-      val (l, r) =
-        if intSyntax.is_plus body then intSyntax.dest_plus body
-        else extremum_operands body
-      val (_, _, index) = read_operands (l, r)
-      val _ = check_type (Term.type_of index)
-    in Term.aconv index x end) (fn () => false)
+      val (operands, kind) =
+        if intSyntax.is_plus body then (intSyntax.dest_plus body, Direct)
+        else extremum body
+      val at = index operands
+      val _ = check_type (Term.type_of at)
+    in if Term.aconv at x then SOME kind else NONE end
 
-  fun is_bag_encoding_node tm =
-    is_bag_constant tm orelse is_int_count_lambda tm orelse
-    (boolSyntax.is_cond tm andalso
-     Lib.can (read_operands o extremum_operands) tm)
+  fun new_encoding_classifier () =
+    let
+      val order = Susp.delay SmtSkeletonProve.new_semantic_order
+      val view = Susp.delay count_guard_view
+      fun same a b = Susp.force order (a, b) = EQUAL
+      fun normalize t = Susp.force view t
+      val extremum = extremum_operands normalize same
+      val index = read_index same
+      fun count tm =
+        (if is_bag_constant tm then SOME Direct
+        else if Term.is_abs tm then count_lambda extremum index tm
+        else if boolSyntax.is_cond tm then
+          let val (operands, kind) = extremum tm
+              val _ = index operands
+          in SOME kind end
+        else NONE)
+        handle Feedback.HOL_ERR _ => NONE
+    in count end
 
-  fun has_bag_encoding t = mentions is_bag_encoding_node t
+  fun has_bag_encoding t =
+    mentions (Option.isSome o new_encoding_classifier ()) t
 
   fun has_native_bag_encoding t = mentions is_bag_constant t
 
@@ -282,25 +356,17 @@ struct
       Conv.GSYM arithmeticTheory.MIN_DEF, Conv.GSYM arithmeticTheory.MAX_DEF,
       Conv.GSYM integerTheory.INT_MIN, Conv.GSYM integerTheory.INT_MAX,
       arithmeticTheory.MIN_LE, arithmeticTheory.MAX_LE,
-      arithmeticTheory.LESS_EQ_REFL, prim_recTheory.NOT_LESS_0,
-      arithmeticTheory.NOT_LESS, arithmeticTheory.NOT_LESS_EQUAL,
-      HolSmtTheory.smt_int_count_order, HolSmtTheory.smt_nat_count_order,
-      integerTheory.INT_GE, integerTheory.INT_NOT_LE, integerTheory.INT_NOT_LT,
-      Conv.GSYM integerTheory.INT_NEG_MINUS1, Conv.GSYM integerTheory.int_sub,
-      integerTheory.INT_SUB_LE, integerTheory.INT_SUB_LT,
-      integerTheory.INT_POS, HolSmtTheory.smt_int_abs_le,
-      boolTheory.COND_CLAUSES, boolTheory.AND_CLAUSES, boolTheory.OR_CLAUSES,
       HolSmtTheory.smt_bag_member_count, bagTheory.BAG_INN,
-      arithmeticTheory.GREATER_EQ, HolSmtTheory.smt_bag_sub_inter,
+      HolSmtTheory.smt_bag_sub_inter,
       HolSmtTheory.smt_bag_inter_count_left, boolTheory.LET_THM,
       integerTheory.INT_OF_NUM_EQ, integerTheory.INT_OF_NUM_LE,
       integerTheory.INT_OF_NUM_LT, integerTheory.INT_OF_NUM_ADD,
-      Conv.GSYM integerTheory.INT_ABS,
       Conv.GSYM integerTheory.Num_EQ_ABS, integerTheory.NUM_OF_INT,
       Drule.ISPEC intSyntax.Num_tm boolTheory.COND_RAND,
       arithmeticTheory.ADD_CLAUSES,
       integerTheory.INT_ADD_LID, integerTheory.INT_ADD_RID,
-      int_arithTheory.INT_NUM_SUB, Conv.GSYM int_arithTheory.INT_NUM_COND])
+      int_arithTheory.INT_NUM_SUB, Conv.GSYM int_arithTheory.INT_NUM_COND] @
+     count_guard_rewrites)
 
   val commutative_counts = List.map (fn (operator, theorem) =>
     (operator, Library.specialised_law theorem))

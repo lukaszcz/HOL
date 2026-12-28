@@ -5,10 +5,10 @@
 signature SmtBagProve =
 sig
 
-  (* [has_bag_encoding t] means that [is_bag_encoding_node] holds of some
-     subterm of [t]. *)
+  datatype encoding = Direct | LoweredExtremum
+  (* The classifier shares guard normalization across a goal's scan. *)
+  val new_encoding_classifier : unit -> Term.term -> encoding option
   val has_bag_encoding : Term.term -> bool
-  val is_bag_encoding_node : Term.term -> bool
   val has_native_bag_encoding : Term.term -> bool
   val count_array_rewrites : unit -> Thm.thm list
   val count_echo_conv : Conv.conv
