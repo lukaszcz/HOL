@@ -967,9 +967,11 @@ struct
      uses graph names and realization happens once, after closing D.
      Bounded binder bodies use the same compact pass; only their opening
      and final ABS/alpha bridge are native island operations. *)
-  fun compact_conversion_status patterns descend revisit propose root =
+  fun compact_conversion_under_status patterns descend revisit
+      (proposals as {at_scope, trigger, under}) scope_vars root =
+    let val propose = at_scope scope_vars in
     (* A pass whose rules match nowhere in [root] needs no graph. *)
-    if descend andalso not (may_trigger (Option.isSome o propose) root)
+    if descend andalso not (may_trigger (trigger propose) root)
     then (checked_refl root,false,fn _ => NONE)
     else
     let
@@ -988,8 +990,9 @@ struct
             val _ = admit_count_up_to "canon-binder-opening" maximum term
             val (variable,body) =
               SmtReplayImport.dest_abs_preserving_names term
-            val (body_thm,changed,_) = compact_conversion_status patterns
-              true revisit propose body
+            val (body_thm,changed,_) =
+              compact_conversion_under_status patterns true revisit proposals
+                (under variable scope_vars) body
             val result = boolSyntax.rhs (Thm.concl body_thm)
           in
             if not changed then
@@ -1044,6 +1047,12 @@ struct
             theorem
         in Thm.TRANS (#bridge source) realized end
     in (theorem,changed,lookup) end
+    end
+
+  fun compact_conversion_status patterns descend revisit propose =
+    compact_conversion_under_status patterns descend revisit
+      {at_scope = Lib.K propose, trigger = fn visit => Option.isSome o visit,
+       under = Lib.K Lib.I} ()
 
   (* Import bridges may change representation without changing the normal
      form. Keep that distinction explicit, so unchanged binder bodies do
@@ -1124,15 +1133,20 @@ struct
   (* Kept for the arithmetic adapter below, not the selected graph pass. *)
   val real_div_conv = Rewrite.PURE_REWRITE_CONV [realTheory.real_div]
 
-  (* Both disjoint orientations share one invocation-local ordering memo.
-     The order is the public semantic order, not allocation order. *)
+  (* Inside a binder, open its body with the corresponding lexical order.
+     The fast scan delegates that decision to the body conversion. *)
+  fun orient_canon_status propose =
+    compact_conversion_under_status canonical_schema_patterns true false
+      {at_scope = propose o new_term_order_under,
+       trigger = fn visit => fn term =>
+         Term.is_abs term orelse Option.isSome (visit term),
+       under = fn variable => fn bound => variable :: bound} []
+
   fun z3_primary_rewrite_canon_status term =
     let
-      val order = new_term_order ()
-      fun propose current = case equality_orientation order current of
+      fun propose order current = case equality_orientation order current of
           NONE => boolean_orientation order current | some => some
-    in compact_conversion_status canonical_schema_patterns
-      true false propose term end
+    in orient_canon_status propose term end
 
   fun z3_primary_rewrite_canon_conv term =
     #1 (z3_primary_rewrite_canon_status term)
@@ -1488,8 +1502,8 @@ struct
   fun reflexive_canon_conv term = compact_conversion true false
     (reflexive_orientation (new_term_order ())) term
 
-  fun equality_canon_conv term = compact_conversion true false
-    (equality_orientation (new_term_order ())) term
+  fun equality_canon_conv term =
+    #1 (orient_canon_status equality_orientation term)
 
   (* Normalization below propositions: relation aliases, pushed real_of_int,
      ground total computation, and eta.  Symbolic totalized integer
