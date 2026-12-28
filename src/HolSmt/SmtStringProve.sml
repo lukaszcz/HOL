@@ -2097,19 +2097,21 @@ struct
     let
       fun occurs atom =
         is_named_const occurrence_names (#1 (boolSyntax.strip_comb atom))
-      (* The kernel's binder stripper can copy an unquantified goal. *)
-      val body =
-        if boolSyntax.is_forall t then #2 (boolSyntax.strip_forall t) else t
-    in
-      case boolSyntax.strip_imp_only body of
-        (_ :: _, conclusion) => states_occurrence conclusion
-      | ([], conclusion) =>
-          case Lib.total boolSyntax.dest_eq conclusion of
-            SOME (left, right) =>
-              Term.aconv right boolSyntax.T andalso occurs left orelse
-              Term.aconv left boolSyntax.T andalso occurs right
-          | NONE => occurs conclusion
-    end
+      fun descend term =
+        if Term.is_comb term andalso
+           Term.same_const (Term.rator term) boolSyntax.universal andalso
+           Term.is_abs (Term.rand term) then
+          descend (#2 (SmtResource.term_binder_under false (Term.rand term)))
+        else
+          case Lib.total boolSyntax.dest_imp_only term of
+            SOME (_, conclusion) => descend conclusion
+          | NONE =>
+              case Lib.total boolSyntax.dest_eq term of
+                SOME (left, right) =>
+                  boolSyntax.Teq right andalso occurs left orelse
+                  boolSyntax.Teq left andalso occurs right
+              | NONE => occurs term
+    in descend t end
 
   (* The occurrence shortcut and the symbolic search share each canonical
      lemma query.  Breached searches are revisited by the caller's ladder

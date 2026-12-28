@@ -36,6 +36,9 @@ sig
      are then named.  It grows linearly in independent conditionals. *)
   val expose_conditionals : (Term.term -> Thm.thm) -> Term.term -> Thm.thm
 
+  (* Admit the actual input to a native tree conversion. *)
+  val require_native_tree : string -> Term.term -> unit
+
   (* Share repeated word and Boolean subterms in tree-based
      decision methods. *)
   val prove_with_shared_names :
@@ -43,6 +46,10 @@ sig
 
   (* Normalize a word ring equation over its non-ring operands. *)
   val ring_prove : Term.term -> Thm.thm
+
+  (* Share division decisions with the certificate's contextual prover. *)
+  val with_divider_context : SmtWordDivider.cache -> SmtWordGraph.context ->
+                             ('a -> 'b) -> 'a -> 'b
 
   (* Word rewrite laws and arithmetic normalization, followed by checked
      bit-blasting with the shared word abstractions. *)

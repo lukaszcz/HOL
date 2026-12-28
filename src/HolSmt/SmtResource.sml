@@ -593,6 +593,15 @@ struct
       in visit (root, 0) < 0 handle Answer answer => answer end
   end
 
+  (* Native word proof opens the prefix with the kernel. Count binder
+     variables without rebuilding the bodies, and keep the tree bound
+     when a replay round increases its other allowances. *)
+  fun admit_quantified_word_tree function_name term =
+    case SmtReplayImport.bounded_tree_size max_bv_replay_term_nodes term of
+      SOME _ => ()
+    | NONE => refuse_limit function_name
+        "quantified word goal exceeds native tree admission"
+
   fun admit_binder_opening term =
     let val maximum = scaled max_bv_replay_term_nodes in
       if SOME maximum = Int.maxInt orelse Option.isSome

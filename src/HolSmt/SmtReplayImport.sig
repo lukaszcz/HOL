@@ -30,6 +30,9 @@ sig
 
   (* The raw Term.term_size metric excludes the binder variable slot. *)
   val bounded_raw_size : int -> Term.term -> int option
+  (* Count unfolded nodes, including a variable slot for each binder.
+     Uses the count-only view without rebuilding binder bodies. *)
+  val bounded_tree_size : int -> Term.term -> int option
   (* The SAME raw visitor, with a local notification before each count-only
      binder opening. No extra Type getter or semantic/FV opening grant. *)
   val bounded_raw_size_observing_binders :
