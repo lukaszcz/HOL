@@ -1520,15 +1520,46 @@ struct
         boolSyntax.is_eq current andalso
         order (boolSyntax.dest_eq current) = EQUAL
       val reduce = reflexive_reduction order
-      fun binder visit current =
-        let val (variable,body) = open_conversion_binder current
-        in Option.map (close_conversion_binder current variable)
-          (visit body) end
+      val seen = new_pointer_table ()
+      fun equation original NONE = checked_refl original
+        | equation _ (SOME theorem) = theorem
+      fun visit current = SmtPointerTable.memo seen current (fn () =>
+        case reduce current of
+          SOME theorem => SOME theorem
+        | NONE =>
+            if Term.is_comb current then rebuild current
+            else if Term.is_abs current then
+              let val (variable,body) = open_conversion_binder current
+              in Option.map (close_conversion_binder current variable)
+                (visit body) end
+            else NONE)
+      and rebuild current =
+        let
+          (* Retain these occurrences for proof assembly. Decoding the
+             application again can produce fresh views of a lazy binder. *)
+          val (operator,operand) = Term.dest_comb current
+          val left = visit operator
+          val right = visit operand
+        in
+          case (left,right) of
+            (NONE,NONE) => NONE
+          | _ =>
+              let
+                val left = equation operator left
+                val right = equation operand right
+                val _ = admit_type (Term.type_of current)
+                val target = SmtReplayLeafProof.application
+                  (right_side left) (right_side right)
+                val theorem = application_bridge current target left right
+              in
+                case reduce target of
+                  NONE => SOME theorem
+                | SOME reduced => SOME (Thm.TRANS theorem reduced)
+              end
+        end
     in
       if may_trigger possible term then
-        case new_shared_rewriter_with_binders binder exact_left
-            {whole = Lib.K (Option.map SOME o reduce),
-             node = Lib.K reduce} term of
+        case visit term of
           SOME theorem => theorem
         | NONE => checked_refl term
       else checked_refl term

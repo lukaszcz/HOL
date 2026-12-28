@@ -54,7 +54,7 @@ fun prepare_source context target =
  in native end;
 (* Source size steers short programs to their original proof producer. *)
 val program_reuse_threshold = 256;
-(* These cache preparation bounds steer misses to the original proof. *)
+(* Cache preparation cost steers misses to the original proof. *)
 val program_cache_cost_limit = 8192;
 val program_cache_walk_limit = 8192;
 
