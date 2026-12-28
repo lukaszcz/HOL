@@ -1985,6 +1985,13 @@ struct
          | error as Feedback.HOL_ERR detail =>
              if SmtResource.is_limit detail then raise error else false
 
+  (* The arithmetic collector stops at the outer numeric conditional.
+     Inspect its guard and both branches in one shared walk. *)
+  fun nested_conditional atom =
+    Library.exists_shared_subterm (fn term =>
+      not (Portable.pointer_eq (term, atom)) andalso
+      Term.is_comb term andalso boolSyntax.is_cond term) atom
+
   fun decide method t =
     let
       val point_check = Susp.delay (fn () => check_at_points t)
@@ -2039,10 +2046,10 @@ struct
         end
       fun schedule [] = ordinary ()
         | schedule (atoms as atom :: rest) =
-            if List.null rest andalso not (expensive_sharing t) then
-              (* A single conditional can benefit from opaque arithmetic.
-                 Splitting its guard offers no sharing advantage here, so
-                 try ordinary arithmetic before constructing the branches. *)
+            if List.null rest andalso not (expensive_sharing t) andalso
+               not (nested_conditional atom) then
+              (* Opaque and ordinary arithmetic can settle a simple
+                 conditional before constructing its branches. *)
               (check_points ();
                if Library.small_arithmetic_target t andalso false_at_zero t
                then raise Counterexample
