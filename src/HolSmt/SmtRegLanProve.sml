@@ -27,25 +27,46 @@ struct
       mk_equiv (left, right)
     else boolSyntax.mk_eq (left, right)
 
-  fun refl regex =
-    let val generic = Drule.SPEC_ALL smtstringTheory.reglan_equiv_refl in
-      Drule.INST_TY_TERM
-        (Term.match_term (Thm.concl generic) (mk_equiv (regex, regex)))
-        generic
+  fun specialize project law =
+    let
+      val generic = Drule.SPEC_ALL law
+      val pattern = project (Thm.concl generic)
+    in
+      fn target =>
+        Drule.INST_TY_TERM (Term.match_term pattern target) generic
     end
 
-  fun sym premise =
-    Drule.MATCH_MP smtstringTheory.reglan_equiv_sym premise
-
-  fun trans first second =
+  val refl =
     let
-      val (_, middle) = dest_equiv (Thm.concl first)
-      val (middle', _) = dest_equiv (Thm.concl second)
-      val _ = Term.aconv middle middle' orelse
-        raise ERR "trans" "regular-language middle endpoints differ"
+      val theorem = Drule.SPEC_ALL smtstringTheory.reglan_equiv_refl
+      val variable = #1 (dest_equiv (Thm.concl theorem))
+    in fn regex => Thm.INST [{redex = variable, residue = regex}] theorem end
+
+  fun apply law =
+    let val instance = specialize (#1 o boolSyntax.dest_imp) law
+    in fn premise => Thm.MP (instance (Thm.concl premise)) premise end
+
+  val sym = apply smtstringTheory.reglan_equiv_sym
+
+  val trans =
+    let
+      val law = Drule.SPEC_ALL smtstringTheory.reglan_equiv_trans
+      val (first, second) = boolSyntax.dest_conj
+        (#1 (boolSyntax.dest_imp (Thm.concl law)))
+      val (a, b) = dest_equiv first
+      val (_, c) = dest_equiv second
+      fun bind redex residue = {redex = redex, residue = residue}
     in
-      Drule.MATCH_MP smtstringTheory.reglan_equiv_trans
-        (Thm.CONJ first second)
+      fn first => fn second =>
+        let
+          val (left, middle) = dest_equiv (Thm.concl first)
+          val (other, right) = dest_equiv (Thm.concl second)
+          val rule = Thm.INST [bind a left, bind b middle, bind c right] law
+          val premises = Thm.CONJ first second
+        in
+          if Portable.pointer_eq (middle, other) then Thm.MP rule premises
+          else SmtReplayTermBridge.match_mp rule premises
+        end
     end
 
   val congruence_theorems =

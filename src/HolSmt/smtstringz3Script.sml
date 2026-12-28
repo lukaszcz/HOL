@@ -518,9 +518,6 @@ Proof
         smtstringTheory.smtstr_rep_def]
 QED
 
-(* A loop whose two bounds have been driven down to zero accepts exactly the
-   empty word; the derivative lemmas below hand the terminal state back in
-   this shape. *)
 Theorem aut_accept_nonnullable_length:
   aut_accept s k r /\ ~re_nullable r ==>
   SUC k <= LENGTH (smtstr_rep s)

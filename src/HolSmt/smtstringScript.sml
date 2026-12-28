@@ -6119,6 +6119,19 @@ Proof
   metis_tac [listTheory.REVERSE_REVERSE, listTheory.REVERSE_DEF]
 QED
 
+Theorem reglan_reverse_equiv:
+  reglan_equiv r s ==>
+  reglan_equiv (reglan_reverse r) (reglan_reverse s)
+Proof
+  simp [reglan_equiv_def, reglan_reverse_lang]
+QED
+
+Theorem reglan_reverse_involution:
+  reglan_equiv (reglan_reverse (reglan_reverse r)) r
+Proof
+  simp [reglan_equiv_def, reglan_reverse_lang]
+QED
+
 Theorem reglan_reverse_empty_word:
   reglan_reverse (reglan_to_re (SmtStr [])) = reglan_to_re (SmtStr [])
 Proof
@@ -6369,6 +6382,13 @@ Proof
 QED
 
 (* Literal strings and ranges. *)
+
+Theorem reglan_equiv_to_re_concat:
+  reglan_equiv (reglan_to_re (smtstr_concat s t))
+    (reglan_concat (reglan_to_re s) (reglan_to_re t))
+Proof
+  simp [reglan_equiv_def, re_lang_def, reglan_dot_def, smtstr_rep_concat]
+QED
 
 Theorem reglan_equiv_to_re_nil:
   smtstr_rep s = [] ==>

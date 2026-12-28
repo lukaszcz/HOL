@@ -934,8 +934,16 @@ struct
         else raise ERR "dest_membership" "not regular-language membership"
     | _ => raise ERR "dest_membership" "not regular-language membership"
 
-  val membership_equiv = Drule.GEN_ALL smtstringTheory.smt_in_re_equiv
-  val membership_subset = Drule.GEN_ALL smtstringTheory.smt_in_re_subset
+  fun specialize_result law =
+    let
+      val generic = Drule.SPEC_ALL law
+      val (_, result) = boolSyntax.dest_imp (Thm.concl generic)
+    in fn goal =>
+      Drule.INST_TY_TERM (Term.match_term result goal) generic
+    end
+
+  val membership_equiv = specialize_result smtstringTheory.smt_in_re_equiv
+  val membership_subset = specialize_result smtstringTheory.smt_in_re_subset
   val membership_inter = Conv.REWR_CONV smtstringTheory.smt_in_re_inter
   val membership_complement = Conv.REWR_CONV smtstringTheory.smt_in_re_comp
 
@@ -946,8 +954,7 @@ struct
       fun whole_languages () =
         let
           val equiv = SmtRegLanDecide.equiv_prove (r, s)
-          val rule = Drule.PART_MATCH (#2 o boolSyntax.dest_imp)
-            membership_equiv (boolSyntax.mk_eq (left, right))
+          val rule = membership_equiv (boolSyntax.mk_eq (left, right))
         in Thm.MP rule equiv end
       fun shifted () = SmtRegLanDecide.shifted_equiv (left, right)
     in
@@ -972,30 +979,30 @@ struct
 
   fun member_implication facts (word, rhs) =
     let
-      fun matching fact =
-        case Lib.total signed_membership fact of
-          SOME ((other, r), th) =>
-            if Term.aconv word other then SOME (r, th) else NONE
-        | NONE => NONE
+      val signed = List.mapPartial (Lib.total signed_membership) facts
+      fun matching ((other, r), th) =
+        if Term.aconv word other then SOME (r, th) else NONE
       fun intersect ((a, left), (b, right)) =
         let val r = Term.list_mk_comb (regex_inter, [a, b])
         in (r, Thm.EQ_MP (Thm.SYM (membership_inter (membership word r)))
                    (Thm.CONJ left right)) end
-      val (lhs, premise) =
-        case List.mapPartial matching facts of
-          first :: rest => List.foldl intersect first rest
-        | [] => raise ERR "member_implication" "no memberships of this word"
-      val (left, right) = (membership word lhs, membership word rhs)
+      val right = membership word rhs
       fun whole_languages () =
-        let val rule = Drule.PART_MATCH (#2 o boolSyntax.dest_imp)
-          membership_subset (boolSyntax.mk_imp (left, right))
+        let
+          val (lhs, premise) =
+            case List.mapPartial matching signed of
+              first :: rest => List.foldl intersect first rest
+            | [] => raise ERR "member_implication"
+                "no memberships of this word"
+          val left = membership word lhs
+          val rule = membership_subset (boolSyntax.mk_imp (left, right))
         in
-          Thm.MP rule (SmtRegLanDecide.subset_prove (lhs, rhs))
+          Thm.MP (Thm.MP rule (SmtRegLanDecide.subset_prove (lhs, rhs)))
+            premise
         end
-      val implies = SmtResource.or_else whole_languages
-        (fn () => SmtRegLanDecide.shifted_subset (left, right))
     in
-      Thm.MP implies premise
+      SmtResource.or_else whole_languages (fn () =>
+        SmtRegLanDecide.shifted_implication (List.map #2 signed) right)
     end
 
   fun member_target facts target =
@@ -1115,6 +1122,35 @@ struct
         | _ => false
     end
 
+  (* Convert an equality involving the actual bounded character, keeping
+     any negation and the original proof's hypotheses. *)
+  fun character_guard code bound theorem =
+    let
+      open boolSyntax
+      val proposition = Thm.concl theorem
+      val negative = is_neg proposition
+      val atom = if negative then dest_neg proposition else proposition
+      val (left, right) = dest_eq atom
+      val width = fcpLib.index_type (Arbnum.fromInt 18)
+      fun is_packed_code word =
+        case Lib.total wordsSyntax.dest_n2w word of
+          SOME (value, index) =>
+            Type.compare (index, width) = EQUAL andalso
+            Term.aconv (Susp.force code)
+              (rhs (Thm.concl (regex_normalize value)))
+        | NONE => false
+      val _ = if is_packed_code left orelse is_packed_code right then ()
+              else raise ERR "character_guard" "not a guard on this character"
+      val numeric = mk_eq (wordsSyntax.mk_w2n left, wordsSyntax.mk_w2n right)
+      val restore = Conv.REWR_CONV wordsTheory.w2n_11 numeric
+      val restore = if negative then Thm.AP_TERM negation restore else restore
+      val lifted = Thm.EQ_MP (Thm.SYM restore) theorem
+      val unpack = Thm.MP (Drule.PART_MATCH (#1 o dest_imp)
+        smtstringz3Theory.char_word18_w2n_n2w (Thm.concl bound)) bound
+    in
+      simpLib.SIMP_RULE character_interval_simps [unpack] lifted
+    end
+
   fun arithmetic_from arith facts target =
     case List.find (Term.aconv target o Thm.concl) facts of
       SOME th => th
@@ -1145,7 +1181,8 @@ struct
         if is_disj body then
           let val disjuncts = strip_disj body in
             case List.find contains_accept disjuncts of
-              SOME goal => (goal, List.filter (not o Term.aconv goal) disjuncts)
+              SOME goal =>
+                (goal, List.filter (not o Term.aconv goal) disjuncts)
             | NONE => (F, disjuncts)
           end
         else if is_neg body then (F, [body])
@@ -1185,9 +1222,13 @@ struct
           val bound = Drule.PART_MATCH Lib.I smtstringz3Theory.seq_nth_i_bound
             (numSyntax.mk_leq (code,
               numSyntax.term_of_int SmtLib_String_Literal.max_code_point))
+          val normalized_code = Susp.delay (fn () =>
+            rhs (Thm.concl (regex_normalize code)))
+          val guards = List.mapPartial
+            (Lib.total (character_guard normalized_code bound)) facts
           fun finish stepped interval derivative =
             let
-              val facts = interval :: bound :: facts
+              val facts = interval :: bound :: guards @ facts
               val prove_numeric = arithmetic_from arith facts
               fun prove term =
                 if is_conj term then
