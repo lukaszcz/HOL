@@ -1041,7 +1041,8 @@ local
           if CPC_ProofParser.contains_compact (Thm.concl premise) orelse
              List.exists CPC_ProofParser.contains_compact args then
             CPC_ProofParser.specialize_cpc args premise
-          else ordinary earlier
+          else CPC_ProofParser.finish_ordinary_specialization
+            args premise (ordinary earlier)
     end
 
   fun conversion_equal name conv target =
@@ -6804,36 +6805,22 @@ local
             case (prems, endpoints, rights) of
               ([premise], [endpoint], [right]) => (premise, endpoint, right)
             | _ => raise ERR "cong" "binder congruence expects one premise"
-          fun lift current =
+          fun lift surrounding current =
             let
               val {variables, body = rest, ...} =
                 CPC_ProofParser.binder_view current
-              val align = CPC_ProofParser.align_cpc_binders
-              val destination = boolSyntax.rhs (Thm.concl premise)
-              val affected = List.exists CPC_ProofParser.contains_compact
-                [rest, body, destination]
-              fun transported () =
-                if affected then
-                  let
-                    val bridge = align rest body
-                    val compact = CPC_ProofParser.compact_binder_body
-                      variables destination
-                  in Thm.TRANS bridge (Thm.TRANS premise
-                       (align destination compact)) end
-                else SmtSkeletonProve.anchor_left rest premise
+              fun matches () =
+                if Term.aconv rest body then Thm.ALPHA rest body
+                else CPC_ProofParser.align_cpc_binders rest body
               val (theorem, size) =
-                if not affected andalso Term.aconv rest body then
-                  (transported (), 0)
-                else
-                  case if affected then Lib.total transported ()
-                       else NONE of
-                    SOME proof => (proof, 0)
-                  | NONE => lift rest
+                case Lib.total matches () of
+                  SOME bridge => (Thm.TRANS bridge premise, 0)
+                | NONE => lift (variables @ surrounding) rest
             in
-              (CPC_ProofParser.bind_equality current theorem,
+              (CPC_ProofParser.bind_equality surrounding current theorem,
                size + List.length variables)
             end
-          val (theorem, size) = lift term
+          val (theorem, size) = lift [] term
         in
           finish theorem
             (case provenance of
