@@ -1597,10 +1597,12 @@ local
       val cfg : SmtLib_Parser.parser_cfg = {
         mk_let_bindings = z3_mk_let_bindings,
         mk_let = SmtLib_Parser.smtlib_mk_let,
+        mk_let_var = Term.genvar o Lib.snd,
         bind_let = SOME bind_let,
         lambda_body_position = fn _ => SmtLib_Parser.Operand,
-        with_binder_body = Portable.with_flag (under_binder, true),
+        with_binder_body = fn _ => Portable.with_flag (under_binder, true),
         mk_lambda = mk_lambda,
+        build_binder = Lib.K Lib.I,
         mk_bound_var = Term.genvar o Lib.snd,
         record_bound_sort = record_bound_sort,
         lookup_binder_list = fn _ => NONE,

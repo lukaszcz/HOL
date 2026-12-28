@@ -7,6 +7,15 @@ struct
 
   datatype proof_version_support = CVCVersions of string list
 
+  datatype law = XorElim1 | XorElim2 | NotXorElim1 | NotXorElim2
+    | ArraysReadOverWriteContra
+    | SetsSingletonInj
+    | QuantMiniscopeIte
+    | ArithMultTangent
+    | PairwiseCong
+    | DistinctTrue
+    | DistinctCardConflict
+
   (* One constructor per registered replay handler, named H followed by the
      handler in CamelCase.  [handler_name] is the string view. *)
   datatype replay_handler =
@@ -19,7 +28,7 @@ struct
       | HBvAshrByConst0 | HBvBitwiseSlicing | HBvLshrByConst0 | HBvNotIdemp
       | HBvPolyNorm | HBvPolyNormEq | HBvShlByConst0 | HBvShlByConst2
       | HBvWordRewrite | HBvXorDuplicate | HBvZeroExtendEliminate0 | HCnf
-      | HCong | HContra | HDatatype | HDatatypeEq | HDtCycle
+      | HCong | HContra | HCoreLaw of law | HDatatype | HDatatypeEq | HDtCycle
       | HDtSplit | HEqRefl
       | HEqResolve | HEquivElim1 | HEquivElim2 | HEvaluate | HExistsElim
       | HFactoring | HFalseElim | HFalseIntro | HHoCong | HImpliesElim
@@ -75,6 +84,7 @@ struct
     | HCnf => "cnf"
     | HCong => "cong"
     | HContra => "contra"
+    | HCoreLaw _ => "core_law"
     | HDatatype => "datatype"
     | HDatatypeEq => "datatype_eq"
     | HDtCycle => "dt_cycle"
@@ -1705,6 +1715,7 @@ struct
     mk_rule ProofRule ("symm", HSymm),
     mk_rule ProofRule ("trans", HTrans),
     mk_rule ProofRule ("cong", HCong),
+    mk_rule ProofRule ("pairwise_cong", HCoreLaw PairwiseCong),
     mk_rule ProofRule ("nary_cong", HCong),
     mk_rule ProofRule ("ho_cong", HHoCong),
     mk_rule ProofRule ("beta-reduce", HBetaReduce),
@@ -1716,6 +1727,9 @@ struct
     mk_rule ProofRule ("contra", HContra),
     mk_rule ProofRule ("false_intro", HFalseIntro),
     mk_rule ProofRule ("false_elim", HFalseElim),
+    mk_rule ProofRule ("distinct-true", HCoreLaw DistinctTrue),
+    mk_rule ProofRule ("distinct-card-conflict",
+      HCoreLaw DistinctCardConflict),
     mk_rule ProofRule ("distinct_values", HDatatype),
     mk_rule ProofRule ("dt_split", HDtSplit),
     mk_rule ProofRule ("dt-cycle", HDtCycle),
@@ -1726,12 +1740,15 @@ struct
     mk_rule ProofRule ("reordering", HReordering),
     mk_rule ProofRule ("arith", HArith),
     mk_rule ProofRule ("array", HArray),
+    mk_rule ProofRule ("arrays_read_over_write_contra",
+      HCoreLaw ArraysReadOverWriteContra),
     mk_rule ProofRule ("arrays_ext", HArraysExt),
     mk_rule ProofRule ("arrays-select-const", HArraysSelectConst),
     mk_rule ProofRule ("arrays_read_over_write_1", HArraysReadOverWrite),
     mk_rule ProofRule ("arrays_read_over_write", HArraysReadOverWrite),
     (* cvc5 has used both this macro and the narrow [sets-*] rewrites. *)
     mk_rule ProofRule ("sets", HSets),
+    mk_rule ProofRule ("sets_singleton_inj", HCoreLaw SetsSingletonInj),
     mk_rule ProofRule ("sets_ext", HSetsExt),
     mk_rule ProofRule ("bool", HBool),
     mk_rule ProofRule ("trust", HTrust),
@@ -1851,6 +1868,10 @@ struct
     mk_rule ProofRule ("cnf_ite_neg1", HCnf),
     mk_rule ProofRule ("cnf_ite_neg2", HCnf),
     mk_rule ProofRule ("cnf_ite_neg3", HCnf),
+    mk_rule ProofRule ("xor_elim1", HCoreLaw XorElim1),
+    mk_rule ProofRule ("xor_elim2", HCoreLaw XorElim2),
+    mk_rule ProofRule ("not_xor_elim1", HCoreLaw NotXorElim1),
+    mk_rule ProofRule ("not_xor_elim2", HCoreLaw NotXorElim2),
     mk_rule ProofRule ("not_equiv_elim1", HNotEquivElim1),
     mk_rule ProofRule ("not_equiv_elim2", HNotEquivElim2),
     mk_rule ProofRule ("equiv_elim2", HEquivElim2),
@@ -1876,6 +1897,7 @@ struct
     mk_rule ProofRule ("quant_var_reordering", HQuantRewrite),
     mk_rule RareRewrite ("quant-merge-prenex", HQuantRewrite),
     mk_rule ProofRule ("quant-dt-split", HQuantDtSplit),
+    mk_rule ProofRule ("quant-miniscope-ite", HCoreLaw QuantMiniscopeIte),
     mk_rule ProofRule ("quant-miniscope-and", HQuantRewrite),
     mk_rule ProofRule ("quant-miniscope-or", HQuantRewrite),
     mk_rule ProofRule ("quant-var-elim-eq", HQuantRewrite),
@@ -1886,6 +1908,7 @@ struct
     mk_rule ProofRule ("not_or_elim", HNotOrElim),
     mk_rule ProofRule ("not_not_elim", HNotNotElim),
     mk_rule ProofRule ("and_intro", HAndIntro),
+    mk_rule ProofRule ("arith_mult_tangent", HCoreLaw ArithMultTangent),
     mk_rule ProofRule ("arith_mult_neg", HArithMultNeg),
     mk_rule ProofRule ("arith_mult_pos", HArithMultPos),
     mk_rule ProofRule ("arith_mult_sign", HArithMultSign),

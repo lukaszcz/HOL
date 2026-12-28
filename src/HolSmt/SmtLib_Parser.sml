@@ -164,11 +164,15 @@ struct
   type parser_cfg = {
     mk_let_bindings: dicts * bindings -> Term.term dict,
     mk_let: bindings * Term.term -> Term.term,
+    mk_let_var: string * Type.hol_type -> Term.term,
     bind_let: (Term.term dict * (string * Term.term) list ->
       Term.term dict) option,
     lambda_body_position: term_position -> term_position,
-    with_binder_body: (unit -> Term.term) -> unit -> Term.term,
+    with_binder_body: Term.term list -> (unit -> Term.term) ->
+      unit -> Term.term,
     mk_lambda: Term.term list * Term.term -> Term.term,
+    build_binder: string -> (Term.term list * Term.term -> Term.term) ->
+      Term.term list * Term.term -> Term.term,
     mk_bound_var: string * Type.hol_type -> Term.term,
     (* Some dialect sorts share a HOL type. Keep the leading sort token. *)
     record_bound_sort: string -> Term.term -> unit,
@@ -1934,7 +1938,7 @@ local
     | NONE =>
         let
           val bindings = List.map (fn (key, name, term) =>
-            (key, (#mk_bound_var cfg) (name, Term.type_of term), term))
+            (key, (#mk_let_var cfg) (name, Term.type_of term), term))
             definitions
           val dict = (#mk_let_bindings cfg) ((tydict, tmdict), bindings)
         in (#mk_let cfg) (bindings, parse_body dict) end
@@ -2026,10 +2030,11 @@ local
       (#mk_let_bindings cfg) ((tydict, tmdict),
         List.map (fn (name, var) => (name, var, var)) vars)
     fun parse_body () = parse_term_at cfg position get_token (tydict, tmdict)
-    val body = if List.null vars then parse_body ()
-               else (#with_binder_body cfg) parse_body ()
+    val variables = List.map Lib.snd vars
+    val body = if List.null variables then parse_body ()
+               else (#with_binder_body cfg) variables parse_body ()
     val _ = Library.expect_token ")" (get_token ())
-    val term = mk_binder (List.map Lib.snd vars, body)
+    val term = #build_binder cfg name mk_binder (variables, body)
     val _ = (#record_binder_block cfg) (name, List.length vars, term)
   in
     term
@@ -2316,10 +2321,12 @@ local
   val smtlib_cfg = {
     mk_let_bindings = smtlib_mk_let_bindings,
     mk_let = smtlib_mk_let,
+    mk_let_var = Term.mk_var,
     bind_let = NONE,
     lambda_body_position = Lib.I,
-    with_binder_body = Lib.I,
+    with_binder_body = Lib.K Lib.I,
     mk_lambda = Term.list_mk_abs,
+    build_binder = Lib.K Lib.I,
     mk_bound_var = Term.mk_var,
     record_bound_sort = fn _ => fn _ => (),
     lookup_binder_list = fn _ => NONE,
@@ -2357,10 +2364,12 @@ local
       val cfg : parser_cfg = {
         mk_let_bindings = extend,
         mk_let = smtlib_mk_let,
+        mk_let_var = Term.genvar o Lib.snd,
         bind_let = NONE,
         lambda_body_position = Lib.I,
-        with_binder_body = Lib.I,
+        with_binder_body = Lib.K Lib.I,
         mk_lambda = Term.list_mk_abs,
+        build_binder = Lib.K Lib.I,
         mk_bound_var = Term.genvar o Lib.snd,
         record_bound_sort = fn _ => fn _ => (),
         lookup_binder_list = fn _ => NONE,
