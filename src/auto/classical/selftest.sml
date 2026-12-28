@@ -7208,6 +7208,33 @@ end
 
 val _ = Theory.new_theory "classicalFactSelftest"
 
+val _ =
+  test
+    ("substitution and unification distinguish redeclared type operators",
+     fn () =>
+       let
+         val name = "classical_redeclared"
+         fun declared f =
+           Portable.bracket (fn () => Theory.new_type (name, 1))
+             (fn () => Theory.delete_type name) f
+         fun applied ty = Type.mk_thy_type
+           {Thy = Theory.current_theory (), Tyop = name, Args = [ty]}
+         val (a, store) = clasetMeta.new_tymeta clasetMeta.empty
+         val (old, expected) = declared (fn () => (applied a, applied bool_ty))
+         val (b, store') = clasetMeta.new_tymeta store
+         val alias = the_store (clasetMeta.bind_ty (b, old) store')
+         val bound = the_store (clasetMeta.bind_ty (a, bool_ty) alias)
+         val unify = clasetUnify.unify_types store
+           {mode = clasetUnify.Unify, rule_metas = no_rule_metas,
+            imitate = clasetUnify.NoImitation}
+       in
+         clasetMeta.norm_type bound b = expected andalso
+         declared (fn () =>
+           clasetMeta.norm_type bound old = expected andalso
+           Option.isSome (unify (old, expected)) andalso
+           not (Option.isSome (unify (old, applied bool_ty))))
+       end)
+
 val _ = Datatype.Datatype
   `classical_clash_narrow =
    ClassicalClashN0 | ClassicalClashN1 | ClassicalClashN2 |

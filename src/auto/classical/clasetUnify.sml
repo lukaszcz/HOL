@@ -46,7 +46,6 @@ fun unify_types store config pair =
   let
     fun recurse current (raw_left, raw_right) =
       let
-        (* Rebuilding a stale type operator can fail even on shared input. *)
         val left = norm_type current raw_left
         val right =
           if Portable.pointer_eq (raw_left, raw_right) then left
@@ -60,14 +59,12 @@ fun unify_types store config pair =
         else if is_vartype left orelse is_vartype right then NONE
         else
           let
-            val {Thy = left_thy, Tyop = left_op, Args = left_args} =
-              dest_thy_type left
-            val {Thy = right_thy, Tyop = right_op,
-                 Args = right_args} = dest_thy_type right
+            val {Tyop = left_op, Args = left_args, ...} =
+              Type.dest_thy_typeid left
+            val {Tyop = right_op, Args = right_args, ...} =
+              Type.dest_thy_typeid right
           in
-            if left_thy <> right_thy orelse left_op <> right_op orelse
-               length left_args <> length right_args
-            then NONE
+            if left_op <> right_op then NONE
             else fold_pairs recurse current (left_args, right_args)
           end
       end

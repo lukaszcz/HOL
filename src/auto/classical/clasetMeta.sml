@@ -292,42 +292,77 @@ fun new_tymeta (store : store) =
       known = #known store})
   end
 
-(* A normalisation that changes nothing returns what it was given.
-   Rebuilding regardless costs a fresh node for every subterm of every
-   term the engine looks at, and [mk_thy_type] and [mk_comb] each re-check
-   what the original already satisfied.  The engine normalises the same
-   terms repeatedly -- a unification walks a pair node by node, a goal is
-   rendered once per rule query -- so the terms that changed are the rare
-   ones. *)
+fun type_residue (store : store) meta =
+  Option.map (#2 : tymeta * hol_type -> hol_type)
+    (Option.mapPartial (fn name => Redblackmap.peek (#ty_bindings store, name))
+      (tymeta_name meta))
+
+fun binding normalize store ty =
+  Option.map (fn residue => ty |-> normalize residue) (type_residue store ty)
+
+val function_id = #Tyop (Type.dest_thy_typeid (Type.bool --> Type.bool))
+
+(* Rebuild only changed paths. The current declaration of a type name
+   need not be the one in the input: on a retired operator let kernel
+   substitution keep the identity rather than resolving its name. *)
 fun norm_ty (store : store) ty =
   let
-    fun recurse current =
-      case tymeta_name current of
-        SOME name =>
-          (case Redblackmap.peek (#ty_bindings store, name) of
-             SOME (_, residue) => recurse residue
-           | NONE => current)
-      | NONE =>
-          if is_vartype current then current
-          else
-            let
-              val {Thy, Tyop, Args} = dest_thy_type current
-              fun normalize_arg arg =
-                let val normalized = recurse arg
-                in
-                  if Portable.pointer_eq (arg, normalized) then Lib.SAME
-                  else Lib.DIFF normalized
-                end
+    exception Retired
+    fun rebuild id args =
+      case args of
+          [dom, ran] =>
+            if id = function_id then dom --> ran else named id args
+        | _ => named id args
+    and named id args =
+      let
+        val result = Type.mk_thy_type
+          {Thy = KernelSig.seg_of id, Tyop = KernelSig.name_of id,
+           Args = args} handle HOL_ERR _ => raise Retired
+      in
+        if #Tyop (Type.dest_thy_typeid result) = id then result
+        else raise Retired
+      end
+    (* Stay in kernel substitution through the residues too. Otherwise
+       a retired operator at the end of an alias chain makes each link
+       retry the same traversal from there. *)
+    fun recurse retired current =
+      if is_vartype current then
+        case type_residue store current of
+            NONE => current
+          | SOME residue => recurse retired residue
+      else if retired then
+        let
+          fun collect (arg, subst) =
+            if not (is_vartype arg) then
+              List.foldl collect subst (#Args (Type.dest_thy_typeid arg))
+            else if not (is_tymeta arg) orelse
+                    List.exists (fn {redex, ...} => redex = arg) subst
+            then subst
+            else
+              case binding (recurse true) store arg of
+                  NONE => subst
+                | SOME entry => entry :: subst
+        in Type.type_subst (collect (current, [])) current end
+      else
+        let
+          val {Tyop, Args, ...} = Type.dest_thy_typeid current
+          fun normalize arg =
+            let val value = recurse false arg
             in
-              case Lib.delta_map normalize_arg Args of
-                  Lib.SAME => current
-                | Lib.DIFF args =>
-                    mk_thy_type {Thy = Thy, Tyop = Tyop, Args = args}
+              if Portable.pointer_eq (value, arg) then Lib.SAME
+              else Lib.DIFF value
             end
+        in
+          case Lib.delta_map normalize Args of
+              Lib.SAME => current
+            | Lib.DIFF args => rebuild Tyop args
+        end
   in
     if Redblackmap.numItems (#ty_bindings store) = 0 then ty
-    else recurse ty
+    else recurse false ty handle Retired => recurse true ty
   end
+
+fun type_binding store = binding (norm_ty store) store
 
 val norm_type = norm_ty
 
@@ -353,19 +388,9 @@ fun owned_tymeta (store : store) ty =
    walk makes long proofs quadratic in dead bindings.  Instantiate exactly
    the type variables reachable from the term instead. *)
 fun inst_types (store : store) tm =
-  let
-    fun binding ty =
-      case tymeta_name ty of
-          NONE => NONE
-        | SOME name =>
-            (case Redblackmap.peek (#ty_bindings store, name) of
-                 NONE => NONE
-               | SOME (redex, residue) =>
-                   SOME {redex = redex, residue = norm_ty store residue})
-  in
-    if Redblackmap.numItems (#ty_bindings store) = 0 then tm
-    else Term.inst (List.mapPartial binding (type_vars_in_term tm)) tm
-  end
+  if Redblackmap.numItems (#ty_bindings store) = 0 then tm
+  else
+    Term.inst (List.mapPartial (type_binding store) (type_vars_in_term tm)) tm
 
 fun walk_with (store : store) instantiate tm =
   let
@@ -937,11 +962,6 @@ fun term_residue (store : store) meta =
   Option.mapPartial (fn name => Redblackmap.peek (#tm_bindings store, name))
     (meta_name meta)
 
-fun type_residue (store : store) meta =
-  Option.map (#2 : tymeta * hol_type -> hol_type)
-    (Option.mapPartial (fn name => Redblackmap.peek (#ty_bindings store, name))
-      (tymeta_name meta))
-
 fun bindings (store : store) =
   let
     fun term_binding (name, residue) =
@@ -1020,16 +1040,9 @@ fun denies_since selected old new =
 fun instantiate_thm (store : store) theorem =
   let
     val terms = concl theorem :: hyp theorem
-    fun type_binding ty =
-      case tymeta_name ty of
-          NONE => NONE
-        | SOME name =>
-            Option.map
-              (fn (redex, residue) =>
-                {redex = redex, residue = norm_ty store residue})
-              (Redblackmap.peek (#ty_bindings store, name))
     val type_subst =
-      List.mapPartial type_binding
+      if Redblackmap.numItems (#ty_bindings store) = 0 then []
+      else List.mapPartial (type_binding store)
         (Lib.mk_set (List.concat (map type_vars_in_term terms)))
     fun term_binding variable =
       Option.map
