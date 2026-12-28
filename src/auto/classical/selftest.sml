@@ -5209,6 +5209,58 @@ val _ =
          Term.aconv (search_target result) best_small_solution_tm
        end)
 
+(* The first proof needs a hypothesis. A caller seeking an unconditional
+   theorem must still be able to take the longer proof, whether its first
+   step is in the same expansion or already on the frontier. *)
+val _ =
+  test
+    ("a best-first search can continue to a proof without assumptions",
+     fn () =>
+       let
+         val given = ``0n < 1``
+         fun next n = Drule.SPECL [``0n``, n] prim_recTheory.LESS_SUC
+         val step = next ``SUC 1``
+         val first = Thm.MP step (Thm.MP (next ``1n``) (Thm.ASSUME given))
+         val other = Thm.SPEC ``1n`` prim_recTheory.LESS_0
+         fun proofs rule more target search =
+           let
+             val cs = add_intros
+               ([("given", rule), ("step", step), ("positive", other)] @ more)
+               clasetLib.empty_cs
+             val goal = ([given], target)
+             val ctxt = Context.snapshot ()
+             fun seek answers =
+               case seq.cases answers of
+                   SOME (result as ([], _), rest) =>
+                     let
+                       val (_, validate) =
+                         Tactical.VALID (fn _ => fn _ => result) goal ctxt
+                     in null (Thm.hyp (validate [])) orelse seek rest end
+                 | _ => false
+           in
+             seek (search cs goal ctxt)
+           end
+         fun both rule =
+           List.all (proofs rule [] (Thm.concl first))
+             [classicalLib.CS_BEST_TAC, classicalLib.CS_FIRST_BEST_TAC,
+              classicalLib.CS_ASTAR_TAC]
+         (* With many choices for x, the deciding search can solve the
+            last premise first and merge the two paths that remain. *)
+         val goal = Thm.SPEC ``99n`` prim_recTheory.LESS_0
+         val main = Thm.GEN ``x:num``
+           (Thm.DISCH ``(x:num) <= x`` (Thm.DISCH ``(x:num) < SUC x``
+             (Thm.DISCH (Thm.concl first) goal)))
+         fun choice i =
+           (Int.toString i, Thm.SPEC (numSyntax.term_of_int (i + 1))
+                              arithmeticTheory.LESS_EQ_REFL)
+         val rules = ("main", main) ::
+           ("finish", Thm.SPEC ``1n`` prim_recTheory.LESS_SUC_REFL) ::
+           List.tabulate (128, choice)
+       in
+         both first andalso both (Thm.DISCH given first) andalso
+         proofs first rules (Thm.concl goal) classicalLib.CS_BEST_TAC
+       end)
+
 val _ =
   test
     ("BEST_FIRST expands an equal-key node only once",

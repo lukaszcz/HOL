@@ -46,13 +46,17 @@ sig
                           open_steps : node seq.seq}},
      going : {fair : bool} -> bool} ->
     expansion
+  (* Frontier searches offer the solutions of an expansion before
+     continuing with the pending states on demand, so the caller may
+     reject an entire batch, for example on replay failure. *)
   val BEST_FIRST : traceUtil.level -> (node -> bool) -> expansion -> expansion
   (* As BEST_FIRST by [expand], beside which, once it has done some work, a
      second best-first search by [decide] gets a share.  [decide] may take
      the goals in any order and drop a state that has no proof; [whole]
      says that no value of an unknown gives the state a step that [states]
      lacks.  Where that held of every state the second search expanded and
-     it is exhausted, there is no proof, and the first ends too. *)
+     it is exhausted without a solution, there is no proof, and the first
+     ends too. *)
   val CHECKED_BEST_FIRST :
     traceUtil.level -> (node -> bool) ->
     {expand : expansion,

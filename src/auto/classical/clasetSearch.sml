@@ -1175,7 +1175,7 @@ type frontier =
 
 (* A search that goes on by [step], after [work]. *)
 datatype progress =
-    Solved of node list
+    Solved of node list * (unit -> progress)
   | Searching of {work : int, step : unit -> progress}
   | Exhausted
   | Stopped
@@ -1211,13 +1211,16 @@ fun frontier_from (order as {driver, price, remove_minimum, limit, cost, ...}
               seqUtil.list_of
                 (seq.map (note_transition current) (expand current))
             val (solutions, pending) = split_satisfied satisfied news
-          in
-            if List.null solutions then
+            (* Replay can reject every solution. Keep both the siblings
+               just generated and the states already on the frontier,
+               but build the next heap only if the caller asks for it. *)
+            fun next () =
               go_on
                 {heap = add_nodes pending remaining, count = count + 1,
                  work = work + cost current + length news,
                  seen = Redblackmap.insert (seen, form, price current)}
-            else Solved solutions
+          in
+            if List.null solutions then next () else Solved (solutions, next)
           end
       end
     fun step () =
@@ -1237,12 +1240,21 @@ fun frontier_start (order as {compare, ...} : frontier_order) level satisfied
     {heap = searchHeap.add root (searchHeap.empty compare), count = 0,
      work = 0, seen = none_expanded}
 
+(* A batch of solutions interrupts a turn, not the search. Resume the
+   same turn with its work and the other frontier still in scope. *)
+fun following running ended progress =
+  case progress of
+      Solved (nodes, next) =>
+        Solved (nodes, fn () => following running ended (next ()))
+    | Searching search => running search
+    | _ => ended progress
+
 (* What [progress] comes to, with [work] done before. *)
 fun after work progress =
-  case progress of
-      Searching {work = more, step} =>
-        Searching {work = work + more, step = fn () => after work (step ())}
-    | _ => progress
+  following
+    (fn {work = more, step} =>
+       Searching {work = work + more, step = fn () => after work (step ())})
+    Lib.I progress
 
 (* [first], and [second] beside it once [first] has done [from] work and
    [needed ()] holds: it gets its turn each time that work has doubled, up to
@@ -1258,18 +1270,16 @@ fun beside {from, share, needed, first_ended, second_ended} =
           if #work first >= due andalso needed () then
             take_turn {due = due, second_runs = true} first second
           else
-            (case #step first () of
-                 Searching first => go turn first second
-               | Exhausted => after (#work first) (first_ended second)
-               | ending => ending)
+            following (fn first => go turn first second)
+              (fn Exhausted => after (#work first) (first_ended second)
+                | ending => ending)
+              (#step first ())
       | take_turn (turn as {due, second_runs = true}) first second =
           if #work second >= due div share then
             take_turn {due = 2 * due, second_runs = false} first second
           else
-            (case #step second () of
-                 Searching second => go turn first second
-               | Solved solutions => Solved solutions
-               | ending => second_ended ending first)
+            following (go turn first) (fn ending => second_ended ending first)
+              (#step second ())
   in
     go {due = from, second_runs = false}
   end
@@ -1311,10 +1321,7 @@ fun leading_search start root =
           else
             Searching
               {work = work,
-               step = fn () =>
-                 case step () of
-                     Searching search => up_to end_at stops search
-                   | ending => ending}
+               step = fn () => following (up_to end_at stops) Lib.I (step ())}
         fun first_ended whole =
           if may_loosen () then with_loose_steps 1
           else if !left_out then up_to second_from (fn () => true) whole
@@ -1332,7 +1339,9 @@ fun leading_search start root =
 
 (* The solutions a search comes to.  Delayed, so that a search stopped by an
    exception goes on from that state when it is forced again. *)
-fun solutions_of (Solved solutions) = seq.fromList solutions
+fun solutions_of (Solved (solutions, next)) =
+      seq.append (seq.fromList solutions)
+        (seq.delay (fn () => solutions_of (next ())))
   | solutions_of (Searching {step, ...}) =
       seq.delay (fn () => solutions_of (step ()))
   | solutions_of _ = seq.empty
@@ -1379,19 +1388,24 @@ fun CHECKED_BEST_FIRST level satisfied {expand, decide} =
   let
     fun search root =
       let
-        val whole_so_far = ref true
+        (* Exhaustion can rule out a proof only if this search covered
+           every choice and found no solution. Two paths merged here
+           may give different proofs in the first search. *)
+        val can_refute = ref true
         fun deciding node =
           let val {states, whole} = decide node
           in
-            if whole then () else whole_so_far := false;
+            if whole then () else can_refute := false;
             states
           end
+        fun found node =
+          if satisfied node then (can_refute := false; true) else false
         val deciding_search =
           frontier_start
             (best_order "deciding best-first" clasetGoal.goal_count) level
-            satisfied deciding root
+            found deciding root
         fun decided Exhausted first =
-              if !whole_so_far then Exhausted else Searching first
+              if !can_refute then Exhausted else Searching first
           | decided _ first = Searching first
       in
         case leading_search (frontier_start first_order level satisfied expand)
