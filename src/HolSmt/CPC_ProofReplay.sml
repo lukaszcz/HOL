@@ -468,10 +468,8 @@ local
 
   val max_cached_theorem_entries = 1024
 
-  fun cacheable_theorem theorem =
-    HOLset.isEmpty (Thm.hypset theorem) andalso
-    SmtResource.dag_nodes_up_to
-      (max_cached_theorem_dag_nodes + 1) (Thm.concl theorem) <=
+  fun cacheable_conclusion term =
+    SmtResource.dag_nodes_up_to (max_cached_theorem_dag_nodes + 1) term <=
     max_cached_theorem_dag_nodes
 
   type cache_stats = {
@@ -640,7 +638,7 @@ local
       (SmtReplayImport.FVL_dag [tm] Term.empty_tmset))
 
   fun cache_thm state thm =
-    if not (cacheable_theorem thm) then
+    if not (HOLset.isEmpty (Thm.hypset thm)) then
       (profile_event "CPC(cache:insert_not_cacheable)";
        state)
     else
@@ -648,15 +646,22 @@ local
         val stats = #cache_stats state
         val reset = !(#cardinality stats) >= max_cached_theorem_entries
         val thm_cache = if reset then Net.empty else #thm_cache state
-        val () = if reset then profile_event "CPC(cache:reset)" else ()
+        val conclusion = Thm.concl thm
+        (* Admit the native tree before the DAG counter can open a binder. *)
+        fun insert () =
+          if cacheable_conclusion conclusion then
+            SOME (Net.insert (conclusion, {thm = thm}) thm_cache)
+          else NONE
       in
-      case Library.optional_fastpath "CPC theorem cache" (Thm.concl thm)
-          (fn () => Net.insert (Thm.concl thm, {thm = thm})
-            thm_cache) () of
+      case Library.optional_fastpath "CPC theorem cache" conclusion insert () of
         NONE =>
         (profile_event "CPC(cache:insert_budget_refused)";
          state)
-      | SOME thm_cache => let
+      | SOME NONE =>
+        (profile_event "CPC(cache:insert_not_cacheable)";
+         state)
+      | SOME (SOME thm_cache) => let
+          val () = if reset then profile_event "CPC(cache:reset)" else ()
           val cardinality = if reset then 1 else !(#cardinality stats) + 1
           val () = #cardinality stats := cardinality
           val () = #peak_cardinality stats :=
