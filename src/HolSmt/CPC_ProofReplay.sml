@@ -11041,6 +11041,13 @@ local
              additional bounds stated using indexed algebraic roots. *)
           SmtNonlinearProve.refute_bounded (List.map Thm.ASSUME scope @ prems)
         end
+      fun general () =
+        profile "CPC(rung:trust/step)" (SmtStepProve.prove prems) target
+      fun arithmetic () =
+        SmtResource.or_else
+          (fn () => profile "CPC(rung:trust/scoped_arithmetic)"
+             prove_scoped_arithmetic ())
+          (fn () => profile "CPC(rung:trust/rdiv)" replay_rdiv ())
       fun specialized () =
       if allow_defer andalso Option.isSome (#private_const_hyps state)
           andalso has_private_const target then
@@ -11158,11 +11165,8 @@ local
         profile "CPC(rung:trust/set)" replay_set ()
       else if fp_context () then
         profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
-      else
-        SmtResource.or_else
-          (fn () => profile "CPC(rung:trust/scoped_arithmetic)"
-             prove_scoped_arithmetic ())
-          (fn () => profile "CPC(rung:trust/rdiv)" replay_rdiv ())
+      else if allow_defer then arithmetic ()
+      else SmtResource.or_else arithmetic general
       fun attempt () =
         (if Term.aconv target boolSyntax.F andalso
             not (null (#scope_hyps state)) then
@@ -11170,8 +11174,10 @@ local
          else specialized ())
         handle Conv.UNCHANGED => raise ERR "trust" "conversion did not apply"
     in
-      SmtResource.or_else attempt (fn () =>
-        profile "CPC(rung:trust/step)" (SmtStepProve.prove prems) target)
+      (* Closure of a previously deferred step retains its own checked
+         ladder and may leave an assumption for the source-context proof. *)
+      if allow_defer then SmtResource.or_else attempt general
+      else specialized ()
     end)
 
   val replay_trust_admitted_mode =
@@ -18010,7 +18016,7 @@ in
      operator_templates := new_operator_templates ();
      term_dictionary := theory_dictionary)
 
-  fun check_proof dictionary definitions
+  fun check_proof dictionary definitions (_ : bool)
       (args as (_, _, proof)) =
     (term_dictionary := dictionary;
      Portable.finally clear_proof_memos
@@ -18019,13 +18025,13 @@ in
            (check_proof_impl definitions) args)) ())
 
   fun check_proof_with_definitions definitions =
-    check_proof theory_dictionary definitions
+    check_proof theory_dictionary definitions false
 
   (* [dicts] must be the dictionaries that parsed the proof: they hold the
      lambdas of the partial applications that it names. *)
   fun check_proof_for_translation (translation : SmtLib.translation) dicts =
     check_proof (proof_dictionary (fn () => dicts))
-      (SmtLib.translation_definitions translation)
+      (SmtLib.translation_definitions translation) false
 
 end
 

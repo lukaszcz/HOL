@@ -602,7 +602,7 @@ in
     (``!(p:(int -> int) -> bool) (b:int -> num) x.
         p (\k. k + 1) ==> FINITE_BAG b ==> BAG_IN x b ==>
         (if &(b x) <= 0i then 0i else 1i) = 1i``, [thm_CVCp_ho, thm_Z3p]),
-    (Thm.concl combinTheory.UPDATE_def, [thm_Z3p]),
+    (Thm.concl combinTheory.UPDATE_def, [thm_Z3p, thm_CVCp]),
     (``(smt_set_of (a : 'a) = (s : 'b set)) /\ (a = b) ==>
         (s = smt_set_of b)``, [thm_Z3p_v4, thm_CVCp]),
     (* Sets in cvc5's array encoding: a singleton, an applied set and an
@@ -2767,7 +2767,7 @@ in
 
     (``!(x:real). 2 <= x /\ x <= 3 ==>
       0 < x - (x pow 3) / 6 + (x pow 5) / 120 - (x pow 7) / 5040``,
-        [(*thm_AUTO, thm_CVC,*) thm_Z3_v4(*, thm_Z3p_v4*)]),
+        [thm_Z3_v4, thm_CVCp]),
 
     (* Nested CPC applications in congruence sources. *)
     (``(if c then (f:int->int) else g) a = 1 ==> c ==> f a = 1``,
@@ -4824,6 +4824,46 @@ fun replay_cpc_fixture (assumptions, goal) make_steps =
         (SmtLib.translation_definitions translation)
         (assumptions, goal, proof)
     in Thm.CCONTR goal contradiction end) ()
+
+val _ = block (fn () =>
+  let
+    val proposition = ``p:bool``
+    val sources = [proposition, boolSyntax.mk_neg proposition]
+    fun check (label, declaration, definition) =
+      let
+        val _ = testutils.tprint label
+        fun steps translation =
+          let
+            val (_, names) = SmtLib.translation_dicts translation
+            val p = Redblackmap.find (names, (proposition, 0))
+          in
+            declaration ^
+            "(assume @p0 " ^ p ^ ")" ^
+            "(assume @p1 (not " ^ p ^ "))" ^
+            "(assume @p2 " ^ definition ^ ")" ^
+            "(step @p3 (and " ^ p ^ " " ^ definition ^
+              ") :rule and_intro :premises (@p0 @p2))" ^
+            "(step @p4 " ^ p ^
+              " :rule and_elim :premises (@p3) :args (0))" ^
+            "(step @p5 false :rule contra :premises (@p4 @p1))"
+          end
+        val theorem = replay_cpc_fixture (sources, boolSyntax.F) steps
+        val _ = check_oracle_tags label theorem
+      in
+        if Thm.concl theorem ~~ boolSyntax.F andalso
+           HOLset.equal (Thm.hypset theorem,
+             HOLset.addList (Term.empty_tmset, sources))
+        then testutils.OK () else die "unexpected CPC definition sequent"
+      end
+  in
+    List.app check
+      [("CPC isolated value definition",
+        "(declare-const fresh_value Int)", "(= fresh_value 7)"),
+       ("CPC isolated function definition",
+        "(declare-fun fresh_function (Int Int) Int)",
+        "(forall ((x Int)) (forall ((y Int))" ^
+        " (= (fresh_function x y) (+ x y))))")]
+  end)
 
 val _ = block (fn () =>
   let

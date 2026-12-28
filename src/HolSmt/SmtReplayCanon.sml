@@ -1577,7 +1577,12 @@ struct
     Term.is_comb tm andalso
     Library.same_const finite_bag_tm (Term.rator tm)
 
-  fun is_finiteness tm = pred_setSyntax.is_finite tm orelse is_finite_bag tm
+  fun is_finiteness_head tm =
+    Term.same_const pred_setSyntax.finite_tm tm orelse
+    Term.same_const finite_bag_tm tm
+
+  fun is_finiteness tm =
+    Term.is_comb tm andalso is_finiteness_head (Term.rator tm)
 
   (* On finite element types every set is finite. A parsed bag literal's
      support is contained in the singleton of its key. *)
