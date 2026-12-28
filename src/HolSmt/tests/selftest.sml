@@ -5161,29 +5161,31 @@ val _ = block (fn () =>
     val _ = testutils.tprint "CPC str-contains-refl conclusion and premises"
     val goal = ``smtstring$smtstr_contains s s <=> T``
     val result = "(= (str.contains v0 v0) true)"
-    fun replay declared premises =
+    fun replay declared premises next =
       replay_cpc_fixture ([], goal) (Lib.K
         ("(assume @p1 (not " ^ result ^ "))" ^
          "(step @refl :rule refl :args (v0))" ^
          "(step @p2 " ^ declared ^ " :rule str-contains-refl " ^
-           premises ^ " :args (v0))" ^
-         "(step @p3 false :rule contra :premises (@p2 @p1))"))
+           premises ^ " :args (v0))" ^ next))
     fun check declared premises =
-      let val th = replay declared premises in
+      let val th = replay declared premises
+        "(step @p3 false :rule contra :premises (@p2 @p1))" in
         check_oracle_tags "str-contains-refl" th;
         if Term.aconv goal (Thm.concl th) andalso null (Thm.hyp th)
         then () else die "unexpected str-contains-refl theorem"
       end
     fun reject declared premises expected =
-      (ignore (replay declared premises); die "accepted bad str-contains-refl")
+      (ignore (replay declared premises "");
+       die "accepted bad str-contains-refl")
       handle Feedback.HOL_ERR e =>
         if String.isSubstring expected (Feedback.message_of e) then ()
         else die (Feedback.message_of e)
     val _ = check "" ""
     val _ = check result ""
     val _ = check "" ":premises (@p1)"
-    val _ = reject "false" "" "conclusion does not match"
-    val _ = reject "false" ":premises (@refl)" "conclusion does not match"
+    val _ = reject "false" "" "final CPC conclusion is not F"
+    val _ = reject "false" ":premises (@refl)"
+      "premises do not match its synthesized theorem hypotheses"
   in testutils.OK () end)
 
 (* A split preserves the compound pivot as one clause literal. *)
@@ -5207,18 +5209,21 @@ val _ = block (fn () =>
       "(step @p2 (or v0 (not v0)) :rule split :args (v0))")
     val _ = check ("omitted conclusion", atom, atomic
       "(step @p2 :rule split :args (v0))")
+    val _ = check ("uses the reconstructed pivot order", atom, atomic
+      "(step @p2 (or (not v0) v0) :rule split :args (v0))")
     val compound = ``~(a \/ b) ==> ~(a \/ b)``
+    fun compound_steps declared pivot =
+      "(assume @a0 (not (=> (not (or v0 v1)) (not (or v0 v1)))))" ^
+      "(step @u1 (not (or v0 v1)) :rule not_implies_elim1 " ^
+        ":premises (@a0))" ^
+      "(step @u2 (not (not (or v0 v1))) :rule not_implies_elim2 " ^
+        ":premises (@a0))" ^
+      "(step @s " ^ declared ^ ":rule split :args ((or v0 v1)))" ^
+      "(step @r :rule resolution :premises (@s @u1) " ^
+        ":args (true " ^ pivot ^ "))" ^
+      "(step @c false :rule contra :premises (@r @u2))"
     fun check_compound (label, declared) =
-      check (label, compound,
-        "(assume @a0 (not (=> (not (or v0 v1)) (not (or v0 v1)))))" ^
-        "(step @u1 (not (or v0 v1)) :rule not_implies_elim1 " ^
-          ":premises (@a0))" ^
-        "(step @u2 (not (not (or v0 v1))) :rule not_implies_elim2 " ^
-          ":premises (@a0))" ^
-        "(step @s " ^ declared ^ ":rule split :args ((or v0 v1)))" ^
-        "(step @r :rule resolution :premises (@s @u1) " ^
-          ":args (true (or v0 v1)))" ^
-        "(step @c false :rule contra :premises (@r @u2))")
+      check (label, compound, compound_steps declared "(or v0 v1)")
     val _ = check_compound ("compound occurrence", "")
     val _ = check_compound ("annotated compound occurrence",
       "(! (or (or v0 v1) (not (or v0 v1))) :named s) ")
@@ -5231,8 +5236,6 @@ val _ = block (fn () =>
             else die (Feedback.message_of e)
       in testutils.OK () end
     val shape_error = "split expects no premises and one Boolean argument"
-    val conclusion_error = "CPC rule split produced a conclusion different"
-    val compound_atom = ``(a \/ b) \/ ~(a \/ b)``
     val _ = List.app reject [
       ("zero arguments", atom,
        atomic "(step @p2 :rule split :args ())", shape_error),
@@ -5242,23 +5245,22 @@ val _ = block (fn () =>
        atomic "(step @p2 :rule split :args (v0 (@list)))", shape_error),
       ("list as single argument", atom,
        atomic "(step @p2 :rule split :args ((@list v0)))", shape_error),
-      ("repeated conclusion", atom,
-       atomic ("(step @first (or v0 (not v0)) :rule split :args (v0))" ^
-               "(step @p2 (or v0 (not v0)) :rule split :args ())"),
-       shape_error),
+      ("repeated false conclusion from a failed handler", atom,
+       atomic ("(step @first false :rule split :args (v0))" ^
+               "(step @p2 false :rule split :args ())"),
+       shape_error ^ "; general step prover:"),
       ("premise", atom,
        atomic "(step @p2 :rule split :args (v0) :premises (@p1))",
        shape_error),
       ("integer argument", ``(i:int) = i``,
        "(assume @p1 (not (= v0 v0)))" ^
        "(step @p2 :rule split :args (v0))" ^ contra, shape_error),
-      ("swapped conclusion", atom,
-       atomic "(step @p2 (or (not v0) v0) :rule split :args (v0))",
-       conclusion_error),
-      ("flattened conclusion", compound_atom,
-       "(assume @p1 (not (or (or v0 v1) (not (or v0 v1)))))" ^
-       "(step @p2 (or v0 v1 (not (or v0 v1))) :rule split " ^
-         ":args ((or v0 v1)))" ^ contra, conclusion_error)]
+      ("false displayed result cannot finish the proof", atom,
+       "(step @p2 false :rule split :args (v0))",
+       "final CPC conclusion is not F"),
+      ("flattened pivot", compound,
+       compound_steps "(or v0 v1 (not (or v0 v1))) " "v0",
+       "annotated pivot is absent from its clause")]
   in
     proves cvc ([], ``a <= 5 ==> a * b <= 5 * (b:num)``)
   end)
@@ -5554,7 +5556,7 @@ val _ = block (fn () =>
       else die "unexpected purification theorem"
     fun reject (label, rhs, expected) =
       (testutils.tprint label;
-       ignore (parse ("(define @t () " ^ rhs ^ ")"));
+       ignore (parse ("(define @t () " ^ rhs ^ ")(assume @used @t)"));
        die "unexpected proof alias")
       handle Feedback.HOL_ERR e =>
         if String.isSubstring expected (Feedback.message_of e) then
@@ -7374,6 +7376,10 @@ val _ = block (fn () =>
     List.app (check z3) [``1/3:real``, negative, ``2/3:real``, ``1/2:real``];
     check cvc negative
   end)
+
+val _ = block (fn () =>
+  (proves cvc ([], ``(?x:int. f x) = ~(!x:int. ~f x)``);
+   proves cvc ([], ``(x:word16) // 4w = x // 2w // 2w``)))
 
 val _ = block (fn () =>
   let

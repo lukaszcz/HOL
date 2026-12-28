@@ -19,7 +19,8 @@ sig
   val derivative_cases :
     term * term -> (thm -> (term -> thm) -> thm) -> thm
 
-  (* smt_in_re s r = T or F, for a literal string s *)
+  (* smt_in_re s r = T or F. Literal ends can settle membership of a
+     string with an unknown middle. *)
   val member_conv : conv
   (* Compare two memberships after consuming their literal ends. *)
   val shifted_equiv : term * term -> thm

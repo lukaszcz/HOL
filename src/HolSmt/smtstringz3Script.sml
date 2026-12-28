@@ -518,17 +518,6 @@ Proof
         smtstringTheory.smtstr_rep_def]
 QED
 
-Theorem aut_accept_plus_allchar:
-  aut_accept s k (reglan_plus reglan_allchar) <=>
-  DROP k (smtstr_rep s) <> []
-Proof
-  `EVERY (\c. c <= 196607) (DROP k (smtstr_rep s))` by
-    (irule rich_listTheory.EVERY_DROP >> simp []) >>
-  simp [aut_accept_compute, smtstringTheory.smt_in_re_plus_allchar,
-        GSYM smtstringTheory.smtstr_rep_eq_nil,
-        smtstringTheory.smtstr_rep_def]
-QED
-
 (* A loop whose two bounds have been driven down to zero accepts exactly the
    empty word; the derivative lemmas below hand the terminal state back in
    this shape. *)
@@ -680,14 +669,6 @@ Proof
   metis_tac [aut_accept_transition]
 QED
 
-(* The derivative of a regex the Z3 automaton walks over, computed once for
-   arbitrary range endpoints, arbitrary loop bounds and an arbitrary state.
-   The named instances further down are corollaries; nothing here is tied to
-   the endpoints or bounds a particular benchmark happens to use. *)
-
-(* The transition steps Z3's 'aut.accept' proofs emit, again for arbitrary
-   endpoints, bounds and states. *)
-
 Theorem aut_accept_loop_range_length_int:
   lo <= 196607 /\ hi <= 196607 /\ (&k : int) <= smtstr_len s /\
   aut_accept s k
@@ -760,13 +741,6 @@ Proof
   simp [aut_accept_empty, smtstringTheory.smtstr_len_def,
         integerTheory.INT_OF_NUM_LE]
 QED
-
-(* The complement and intersection steps read the transition character out of
-   the string itself, so its code-point bound comes for free; only the
-   endpoints written into the regex need one. *)
-
-(* TASK_02 draft_substr and draft_re_comp record the length, at/nth_i,
-   and head/tail decomposition clauses below. *)
 
 (* 'seq_unit c' is a one-character string only for a real code point: out of
    range 'SmtStr [c]' is an unconstrained element of ':smtstr'. *)
