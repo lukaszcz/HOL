@@ -16807,40 +16807,25 @@ local
       val premises = Susp.delay (fn () => List.map Thm.ASSUME context)
       fun remove_hyp (hyp, result) =
         let
-          fun discharge remember =
-            let
-              fun defer retry = remember (fn () => Option.map
-                (fn th => Drule.PROVE_HYP th result) (retry ()))
-              fun general () = SmtResource.or_else
-                (fn () => SmtStepProve.prove (Susp.force premises) hyp)
-                (fn () => profile "CPC(remove_extra_hyps:datatype)"
-                  (SmtDatatypeProve.datatype_consequence_with_retry defer)
-                  (context, hyp))
-              fun prove () =
-                if SmtFpProve.has_fp_theory_term hyp orelse
-                   Susp.force fp_context then
-                  SmtResource.or_else (fn () => prove_fp_hyp hyp) general
-                else general ()
-            in
-              SmtResource.or_else
-                (fn () => Drule.PROVE_HYP
-                  (profile "CPC(remove_extra_hyps:canonical_assumption)"
-                    prove_canonical_hyp hyp) result)
-                (fn () => SmtResource.or_else
-                  (fn () => instantiate_isolated_definition context
-                    (hyp, result))
-                  (fn () => Drule.PROVE_HYP (prove ()) result))
-            end
-          fun fallback _ =
-            case retry hyp result of
-              SOME theorem => SOME theorem
-            | NONE => raise ERR "remove_extra_hyps" "no deferred proof"
+          fun general () = SmtStepProve.prove (Susp.force premises) hyp
+          fun prove () =
+            if SmtFpProve.has_fp_theory_term hyp orelse Susp.force fp_context
+            then SmtResource.or_else (fn () => prove_fp_hyp hyp) general
+            else general ()
         in
-          SmtDatatypeProve.with_metis_retry discharge fallback
+          SmtResource.or_else
+            (fn () => Drule.PROVE_HYP
+              (profile "CPC(remove_extra_hyps:canonical_assumption)"
+                prove_canonical_hyp hyp) result)
+            (fn () => SmtResource.or_else
+              (fn () => instantiate_isolated_definition context (hyp, result))
+              (fn () => Drule.PROVE_HYP (prove ()) result))
           handle Feedback.HOL_ERR holerr =>
-            raise ERR "remove_extra_hyps"
-              ("cannot discharge extra hypothesis " ^
-               Library.term_to_string hyp ^ ": " ^ Feedback.message_of holerr)
+            case Option.join (Lib.total (retry hyp) result) of
+              SOME theorem => theorem
+            | NONE => raise ERR "remove_extra_hyps"
+                ("cannot discharge extra hypothesis " ^
+                 Library.term_to_string hyp ^ ": " ^ Feedback.message_of holerr)
         end
     in
       HOLset.foldl remove_hyp thm bad_hyps
