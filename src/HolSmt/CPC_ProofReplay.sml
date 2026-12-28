@@ -812,20 +812,6 @@ local
       profile_event ("CPC(steps:cardinality=" ^ Int.toString steps ^ ")")
     end
 
-  (* Tactics receive the original theorems as lemmas, but their goal context
-     must be exactly the union of the original hypotheses.  Replacing theorem
-     premises with fresh assumptions loses provenance (and lets METIS
-     instantiate problem variables), which is unsound for CPC replay. *)
-  fun metis_prove thms target =
-    let
-      val hyps = List.foldl
-        (fn (thm, acc) => HOLset.union (acc, Thm.hypset thm))
-        Term.empty_tmset thms
-    in
-      profile "CPC(rung:resolution/METIS)" Tactical.TAC_PROOF
-        ((HOLset.listItems hyps, target), metisLib.METIS_TAC thms)
-    end
-
   fun expect_one_arg name args =
     case args of [arg] => arg
     | _ => raise ERR name "expected exactly one CPC :args term"
@@ -9558,12 +9544,18 @@ local
   (* Size steers deferred FP proofs to exact, rather than quantified, hyps. *)
   val fp_deferred_generalization_threshold = 256
 
-  fun replay_trust_admitted_mode_using word_circuit general
-      bag_sources candidate_validation
-      admit allow_defer force_fp state prems args =
+  fun replay_trust_admitted_mode_using word_circuit bag_sources
+      candidate_validation
+      admit allow_defer force_fp state prems target =
     SmtSeqProve.with_admission_errors (fn () =>
     let
-      val target = expect_one_arg "trust" args
+      val _ = Term.type_of target = Type.bool orelse
+        raise ERR "trust" "expected a Boolean target"
+      val exact = SmtSkeletonProve.exact_conclusion target
+      fun checked prover () = exact (prover ())
+      fun checked_next_fp prover continuation =
+        next_fp (checked prover) continuation
+      fun checked_rung rung budget = Option.map exact (rung budget)
       fun context_terms () =
         HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
         List.map Thm.concl prems
@@ -9707,12 +9699,8 @@ local
               thm prems) proof
         end
       fun replay_set () =
-        SmtResource.budget_ladder replay_set_direct
-          [SmtArrayProve.array_rung target]
-      fun unsupported_set () =
-        raise ERR "trust"
-          ("unsupported CPC Set step: rule=trust; theory=set; " ^
-           "conclusion=" ^ Library.term_to_string target)
+        SmtResource.budget_ladder (checked_rung replay_set_direct)
+          [checked_rung (SmtArrayProve.array_rung target)]
       fun replay_bag budget =
         SmtBagProve.bag_rung SmtStepProve.prove_multiplicities target budget
       fun prove_scoped_bag budget =
@@ -11042,10 +11030,26 @@ local
         handle Feedback.HOL_ERR _ => false
       val force_fp = force_fp orelse
         (not allow_defer andalso fp_term_dag target)
-    in
-      (* Native Seq, Set, and Bag trusts have no unchecked fallback.  Bag's
-         second rung is the checked contextual simplifier used by its shared
-         D2 prover; failure records a theory-specific CPC obligation. *)
+      fun scoped_bounds () =
+        let
+          val root = Term.prim_mk_const {Thy = "HolSmt", Name = "smt_real_root"}
+          val scope = #scope_hyps state
+          val _ = List.exists (SmtResource.exists_dag (Term.same_const root))
+              (scope @ List.map Thm.concl prems) orelse
+            raise ERR "trust" "no scoped real-root contradiction"
+        in
+          (* An inconsistent interval suffices independently of any
+             additional bounds stated using indexed algebraic roots. *)
+          SmtNonlinearProve.refute_bounded (List.map Thm.ASSUME scope @ prems)
+        end
+      fun general () =
+        exact (profile "CPC(rung:trust/step)" (SmtStepProve.prove prems) target)
+      fun arithmetic () =
+        SmtResource.or_else
+          (checked (profile "CPC(rung:trust/scoped_arithmetic)"
+             prove_scoped_arithmetic))
+          (checked (profile "CPC(rung:trust/rdiv)" replay_rdiv))
+      fun specialized () =
       if allow_defer andalso Option.isSome (#private_const_hyps state)
           andalso has_private_const target then
         (Option.app (fn obligations =>
@@ -11055,7 +11059,7 @@ local
       else if allow_defer andalso has_private_fp_marker target then
         profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
       else if force_fp andalso word_equality_target () then
-        next_fp
+        checked_next_fp
           (fn () => profile "CPC(rung:trust/fp-word-circuit)"
             word_circuit replay_fp_word_circuit)
           (fn () => profile "CPC(rung:trust/fp_deferred)"
@@ -11065,16 +11069,16 @@ local
            SOME proof => proof
          | NONE =>
         if direct_fp_equality_target () then
-          next_fp
+          checked_next_fp
             (fn () => profile "CPC(rung:trust/fp)" replay_fp ())
-            (fn () => next_fp
+            (fn () => checked_next_fp
               (fn () => profile "CPC(rung:trust/fp-atom-bridge)"
                 replay_fp_atom_bridge ())
               (fn () => profile "CPC(rung:trust/fp_deferred)"
                 deferred_fp_trust ()))
         else if fp_word_bridge_target () then
           if not allow_defer then
-            next_fp
+            checked_next_fp
               (fn () => profile "CPC(rung:trust/fp-atom-bridge)"
                 replay_fp_atom_bridge ())
               (fn () => profile "CPC(rung:trust/fp_deferred)"
@@ -11087,10 +11091,10 @@ local
                 fp_closure_dag_threshold) then
             profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
           else
-            next_fp
+            checked_next_fp
               (fn () => profile "CPC(rung:trust/boolean-case-rewrite)"
                 replay_boolean_case_rewrite ())
-              (fn () => next_fp
+              (fn () => checked_next_fp
                 (fn () => profile "CPC(rung:trust/fp-eq-components)"
                   replay_fp_eq_components ())
                 (fn () =>
@@ -11110,30 +11114,30 @@ local
                     (* A large FP operand is schematic in the checked atom
                        bridge.  Try that bounded route before asking the
                        native prover to expand its full bit circuit. *)
-                    if large then next_fp bridge
-                      (fn () => next_fp native defer)
-                    else next_fp native
-                      (fn () => next_fp bridge defer)
+                    if large then checked_next_fp bridge
+                      (fn () => checked_next_fp native defer)
+                    else checked_next_fp native
+                      (fn () => checked_next_fp bridge defer)
                   end))
         else if (let val maximum = SmtResource.scaled fp_native_dag_budget
                  in SmtResource.exceeds fp_native_dag_budget
                    (SmtResource.dag_nodes_up_to maximum target) end) then
           if not allow_defer then
-            next_fp
+            checked_next_fp
               (fn () => profile "CPC(rung:trust/fp-atom-bridge)"
                 replay_fp_atom_bridge ())
               (fn () => profile "CPC(rung:trust/fp_deferred)"
                 deferred_fp_trust ())
           else profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
         else
-          next_fp
+          checked_next_fp
             (fn () => profile "CPC(rung:trust/fp-word-bridge)"
               (SmtResource.with_resource_step_time "Skeleton"
                 "cpc-fp-word-bridge" replay_fp_word_bridge) ())
-            (fn () => next_fp
+            (fn () => checked_next_fp
               (fn () => profile "CPC(rung:trust/fp_contextual)"
                 replay_fp_contextual ())
-              (fn () => next_fp
+              (fn () => checked_next_fp
                 (fn () => profile "CPC(rung:trust/fp)" replay_fp ())
                 (fn () => profile "CPC(rung:trust/fp_deferred)"
                   deferred_fp_trust ()))))
@@ -11159,31 +11163,33 @@ local
         profile "CPC(rung:trust/string)" replay_string ()
       else if bag_context () then
         SmtResource.budget_ladder
-          (profile "CPC(rung:trust/bag)" replay_bag)
-          [profile "CPC(rung:trust/bag_context)" prove_scoped_bag]
+          (profile "CPC(rung:trust/bag)" (checked_rung replay_bag))
+          [profile "CPC(rung:trust/bag_context)" (checked_rung prove_scoped_bag)]
       else if set_context () then
-        SmtResource.or_else
-          (fn () => profile "CPC(rung:trust/set)" replay_set ())
-          unsupported_set
+        profile "CPC(rung:trust/set)" replay_set ()
       else if fp_context () then
         profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
-      else
-        SmtResource.or_else
-          (fn () => profile "CPC(rung:trust/scoped_arithmetic)"
-            prove_scoped_arithmetic ())
-          (fn () => SmtResource.or_else
-             (fn () => profile "CPC(rung:trust/rdiv)" replay_rdiv ())
-             (fn () => profile "CPC(rung:trust/step)"
-                (general prems) target))
+      else if allow_defer then arithmetic ()
+      else SmtResource.or_else arithmetic general
+      fun attempt () =
+        (if Term.aconv target boolSyntax.F andalso
+            not (null (#scope_hyps state)) then
+           SmtResource.or_else (checked scoped_bounds) (checked specialized)
+         else checked specialized ())
+        handle Conv.UNCHANGED => raise ERR "trust" "conversion did not apply"
+    in
+      (* Closure of a previously deferred step retains its own checked
+         ladder and may leave an assumption for the source-context proof. *)
+      if allow_defer then SmtResource.or_else attempt general
+      else checked specialized ()
     end)
 
   val replay_trust_admitted_mode =
-    replay_trust_admitted_mode_using bounded_fp_word_circuit
-      SmtStepProve.prove NONE
+    replay_trust_admitted_mode_using bounded_fp_word_circuit NONE
 
-  fun replay_trust_admitted general admit state prems args =
-    replay_trust_admitted_mode_using bounded_fp_word_circuit general
-      NONE false admit true false state prems args
+  fun replay_trust_admitted admit state prems target =
+    replay_trust_admitted_mode_using bounded_fp_word_circuit NONE
+      false admit true false state prems target
 
   fun replay_ite_eq args =
     let
@@ -12474,16 +12480,6 @@ local
           (hd (HOLset.listItems (HOLset.difference
             (Thm.hypset result, allowed ())))))
     end
-
-  fun replay_bool prems conclusion =
-    case conclusion of
-      SOME target => metis_prove prems target
-    | NONE => raise ERR "bool" "CPC boolean step omitted its conclusion"
-
-  fun replay_arith prems conclusion =
-    case conclusion of
-      SOME target => arith_prove_from_prems prems target
-    | NONE => raise ERR "arith" "CPC arithmetic step omitted its conclusion"
 
   fun replay_string admit state name prems args =
     let
@@ -16146,13 +16142,14 @@ local
                replay_ite_rewrite (#name rule) prems located_args
            | HTrust =>
                let
-                 fun general premises target =
-                   if Option.isSome printed then
-                     raise ERR "trust" "specialized methods failed"
-                   else SmtStepProve.prove premises target
-               in opaque
-                 (replay_trust_admitted general datatype_admit
-                   state prems args)
+                 val prove = replay_trust_admitted datatype_admit
+                   state prems
+               in
+                 case target () of
+                   SOME located =>
+                     located_result (#name rule) (prove (#term located))
+                       located
+                 | NONE => opaque (prove (expect_one_arg "trust" args))
                end
            | HIteEq => opaque ( replay_ite_eq args)
            | HIteElim1 => opaque ( replay_ite_elim1 prems)
@@ -16311,8 +16308,6 @@ local
            | HRareInventory =>
                replay_rare_inventory datatype_admit (#name rule)
                  prems located_args from_printed opaque
-           | HSets =>
-               opaque (replay_sets state (#name rule) prems args)
            | HArraysExt =>
                if List.null args then
                  opaque (replay_ext "arrays_ext" prems)
@@ -16334,11 +16329,8 @@ local
            | HDtCycle => datatype_result replay_dt_cycle
            | HDatatypeEq => datatype_result replay_datatype_eq
            | HResolution => checked_resolution ()
-           | HBool => from_printed (replay_bool prems)
-           | HArith => from_printed (replay_arith prems)
            | HString => opaque (
                replay_string datatype_admit state (#name rule) prems args)
-           | HArray => unsupported_step step
            | HCoreLaw law =>
                let
                  val located_target = ref NONE
@@ -16392,6 +16384,7 @@ local
         case handler of
           HCoreLaw _ => direct ()
         | HStepProve => direct ()
+        | HTrust => direct ()
         | _ =>
             if pop_scope andalso handler <> HScope then direct ()
             else (direct () handle Feedback.HOL_ERR err => recover err)
@@ -16684,176 +16677,6 @@ local
             in loop state rest end
     in loop initial commands end
 
-  (* Replay heaps load without a current theory; derive these rules on use. *)
-  val array_set_echo_conv = Susp.delay (fn () =>
-    let
-      val element = Type.alpha
-      val x = Term.mk_var ("x", element)
-      val s = Term.mk_var ("s", Type.--> (element, Type.bool))
-      val applied = List.map
-        (Rewrite.PURE_REWRITE_RULE [pred_setTheory.SPECIFICATION])
-        [pred_setTheory.IN_INSERT, pred_setTheory.IN_DELETE]
-      fun prove (left, right) = Drule.GEN_ALL
-        (Tactical.TAC_PROOF (([], boolSyntax.mk_eq (left, right)),
-          Tactical.THEN
-            (Tactic.CONV_TAC (Conv.REWR_CONV boolTheory.FUN_EQ_THM),
-             Tactical.THEN (Tactic.GEN_TAC,
-               Tactical.THEN
-                 (Rewrite.PURE_REWRITE_TAC
-                    (applied @ [combinTheory.APPLY_UPDATE_THM,
-                      pred_setTheory.EMPTY_DEF, pred_setTheory.UNIV_DEF,
-                      combinTheory.K_THM]),
-                  Tactical.THEN
-                    (Tactic.CONV_TAC (Conv.DEPTH_CONV Thm.BETA_CONV),
-                     Tactical.THEN
-                       (Tactical.REPEAT boolLib.COND_CASES_TAC,
-                        bossLib.ASM_SIMP_TAC boolSimps.bool_ss
-                          [boolTheory.EQ_SYM_EQ])))))))
-      fun update value = Term.mk_comb (combinSyntax.mk_update (x, value), s)
-      val equations = List.map prove
-        [(pred_setSyntax.mk_insert (x, s), update boolSyntax.T),
-         (pred_setSyntax.mk_delete (s, x), update boolSyntax.F),
-         (pred_setSyntax.mk_empty element,
-          combinSyntax.mk_K_1 (boolSyntax.F, element)),
-         (pred_setSyntax.mk_univ element,
-          combinSyntax.mk_K_1 (boolSyntax.T, element))]
-      val diff_applied = Rewrite.PURE_REWRITE_RULE
-        [pred_setTheory.SPECIFICATION] pred_setTheory.IN_DIFF
-    in
-      Conv.QCONV (Conv.THENC
-        (Rewrite.PURE_REWRITE_CONV
-           (pred_setTheory.SPECIFICATION :: pred_setTheory.SUBSET_applied ::
-            diff_applied :: equations),
-         Conv.DEPTH_CONV Thm.BETA_CONV))
-    end)
-
-  fun contains_array_set_echo term =
-    Lib.can (HolKernel.find_term (fn tm =>
-      combinSyntax.is_update_comb tm orelse combinSyntax.is_K_1 tm orelse
-      pred_setSyntax.is_in tm orelse pred_setSyntax.is_insert tm orelse
-      pred_setSyntax.is_delete tm orelse pred_setSyntax.is_empty tm orelse
-      pred_setSyntax.is_univ tm orelse pred_setSyntax.is_subset tm orelse
-      pred_setSyntax.is_diff tm)) term
-
-  val finite_bag_tm = Term.prim_mk_const {Thy = "bag", Name = "FINITE_BAG"}
-  val fp_intro_tm = Term.prim_mk_const {Thy = "smtfloat", Name = "smtfp_intro"}
-  val str_inj_tm = Term.prim_mk_const {Thy = "smtstring", Name = "str_inj"}
-
-  fun is_finite_bag tm =
-    Term.is_comb tm andalso
-    Library.same_const finite_bag_tm (Term.rator tm)
-
-  fun is_finiteness tm = pred_setSyntax.is_finite tm orelse is_finite_bag tm
-
-  fun has_finite_image tm =
-    SmtResource.exists_dag (fn image =>
-      Term.is_comb image andalso
-      (Library.same_const fp_intro_tm (Term.rator image) orelse
-       Library.same_const str_inj_tm (Term.rator image)) andalso
-      SmtResource.exists_dag is_finiteness (Term.rand image)) tm
-
-  (* On finite element types every set is finite. A parsed bag literal's
-     support is contained in the singleton of its key. *)
-  fun finite_collection_leaf tm =
-    let
-      fun finite_subset bound subset included =
-        Thm.MP (Drule.ISPECL [pred_setSyntax.dest_finite (Thm.concl bound),
-          subset] pred_setTheory.SUBSET_FINITE_I) (Thm.CONJ bound included)
-      fun finite_univ set =
-        let val ty = pred_setSyntax.dest_set_type (Term.type_of set)
-        in
-          if Type.compare (ty, Type.bool) = EQUAL then
-            finite_subset cardinalityCoreTheory.FINITE_BOOL set
-              (Drule.ISPEC set pred_setTheory.SUBSET_UNIV)
-          else if Library.finite_element_type ty then
-            Drule.ISPEC set wordsTheory.WORD_FINITE
-          else raise Conv.UNCHANGED
-        end
-      fun bag_support bag set =
-        if Library.finite_element_type (bagSyntax.base_type bag) then
-          finite_univ set
-        else
-          let
-            val (variable, body) = Term.dest_abs bag
-            val (test, _, _) = boolSyntax.dest_cond body
-            val (left, key) = boolSyntax.dest_eq test
-            val _ = Term.aconv variable left andalso
-              not (Term.free_in variable key) orelse raise Conv.UNCHANGED
-            val singleton = pred_setSyntax.mk_set [key]
-            val rule = finite_subset
-              (Drule.ISPEC key pred_setTheory.FINITE_SING) set
-            val subset = pred_setSyntax.mk_subset (set, singleton)
-            val checked = simpLib.SIMP_PROVE
-              (simpLib.++ (boolSimps.bool_ss, numSimps.ARITH_ss))
-              [pred_setTheory.SUBSET_DEF, pred_setTheory.IN_SING,
-               bagTheory.IN_SET_OF_BAG, bagTheory.BAG_IN, bagTheory.BAG_INN,
-               boolTheory.COND_RAND, boolTheory.COND_RATOR,
-               boolTheory.COND_EXPAND] subset
-          in rule checked end
-    in
-      if is_finite_bag tm then
-        let
-          val conversion = Conv.REWR_CONV
-            (Conv.GSYM bagTheory.FINITE_SET_OF_BAG) tm
-          val set = pred_setSyntax.dest_finite
-            (boolSyntax.rhs (Thm.concl conversion))
-        in
-          Thm.EQ_MP (Thm.SYM conversion) (bag_support (Term.rand tm) set)
-        end
-      else finite_univ (pred_setSyntax.dest_finite tm)
-    end
-
-  (* Each rule asks only about immediate collection operands. Instantiating
-     the rule directly avoids the simplifier's conditional rewrite depth. *)
-  val finite_collection_rules = Susp.delay (fn () =>
-    let
-      val facts = [pred_setTheory.FINITE_EMPTY, bagTheory.FINITE_EMPTY_BAG]
-      val implications =
-        [pred_setTheory.FINITE_INTER, pred_setTheory.FINITE_DIFF,
-         bagTheory.FINITE_BAG_INSERT, bagTheory.FINITE_BAG_DIFF,
-         bagTheory.BAG_INTER_FINITE]
-      val equivalences =
-        [pred_setTheory.FINITE_INSERT, pred_setTheory.FINITE_DELETE,
-         pred_setTheory.FINITE_UNION, bagTheory.FINITE_BAG_UNION,
-         bagTheory.FINITE_BAG_MERGE]
-      val from_operands = #2 o Thm.EQ_IMP_RULE o Drule.SPEC_ALL
-    in
-      List.map (Drule.PART_MATCH (Lib.snd o boolSyntax.strip_imp))
-        (List.concat (List.map Drule.IMP_CANON
-          (facts @ implications @ List.map from_operands equivalences)))
-    end)
-
-  fun finite_image_canon asms =
-    let
-      val facts = HOLset.addList (Term.empty_tmset,
-        List.filter is_finiteness asms)
-      val rules = Susp.force finite_collection_rules
-      fun prove_finite tm =
-        if HOLset.member (facts, tm) then Thm.ASSUME tm
-        else
-          case Lib.total finite_collection_leaf tm of
-            SOME theorem => theorem
-          | NONE => Lib.tryfind (apply_rule tm) rules
-      and apply_rule tm select =
-        let
-          val instance = select tm
-          val (premises, _) = boolSyntax.strip_imp (Thm.concl instance)
-        in Drule.LIST_MP (List.map prove_finite premises) instance end
-      fun proved_atom accepts tm =
-        if accepts tm then
-          Drule.EQT_INTRO (prove_finite tm)
-          handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
-        else raise Conv.UNCHANGED
-      (* Try the original atom first, as the emitter does. Rewriting an
-         operand first can hide the exact context fact that proves it. *)
-    in
-      fn accepts => fn after_atoms => fn tm =>
-        (SmtResource.check_nodes "finite_image_canon"
-           SmtResource.term_nodes_up_to SmtResource.max_bv_replay_term_nodes tm;
-         Conv.EVERY_CONV [Conv.TOP_SWEEP_CONV (proved_atom accepts),
-           after_atoms, SmtReplayCanon.cpc_canon_conv] tm)
-    end
-
   fun index_hypotheses reuse_context context prove =
     let
       fun transport hyp_conv assumption =
@@ -16909,9 +16732,86 @@ local
         end
     end
 
-  (* An array bag echo has the same pointwise count meaning as a
-     source hypothesis. Share the checked lookups across both
-     closure passes. *)
+  (* Recognize the definition spine before opening any native binders.
+     The count-only bodies are used solely for testing the syntax. *)
+  fun instantiate_isolated_definition free_vars context_vars (hyp, result) =
+    let
+      val operation = "instantiate_isolated_definition"
+      fun decline () = raise ERR operation "no isolated definition"
+      fun forall_body term =
+        if Term.is_comb term andalso
+           Term.same_const boolSyntax.universal (Term.rator term) andalso
+           Term.is_abs (Term.rand term) then SOME (Term.rand term)
+        else NONE
+      fun candidate arity term =
+        case forall_body term of
+          SOME binder => candidate (arity + 1)
+            (SmtReplayTermBridge.count_body binder)
+        | NONE =>
+            case Lib.total boolSyntax.dest_eq term of
+              SOME (left, _) =>
+                let val (head, args) = boolSyntax.strip_comb left in
+                  if Term.is_var head andalso List.length args = arity andalso
+                     List.all Term.is_var args then head
+                  else decline ()
+                end
+            | NONE => decline ()
+      val variable = candidate 0 hyp
+      fun has_variable vars = HOLset.member (vars, variable)
+      val others = HOLset.delete (Thm.hypset result, hyp)
+      val _ = if has_variable (Susp.force context_vars) orelse
+        Option.isSome (HOLset.find (has_variable o free_vars) others)
+        then decline () else ()
+      (* Kernel INST visits the whole sequent even when its substitution
+         changes only the definition. Charge the unfolded occurrences. *)
+      val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
+      fun admit (term, remaining) =
+        if SOME maximum = Int.maxInt then remaining
+        else
+          let val size = SmtResource.term_nodes_up_to remaining term in
+            if size > remaining then SmtResource.node_limit operation maximum
+            else remaining - size
+          end
+      val remaining = admit (hyp, maximum)
+      val original_vars = free_vars hyp
+      fun open_parameters parameters theorem =
+        case forall_body (Thm.concl theorem) of
+          NONE => (List.rev parameters, Thm.concl theorem)
+        | SOME binder =>
+            let
+              val (domain, _) = Type.dom_rng (Term.type_of binder)
+              fun fresh_variable () =
+                let val fresh = Term.genvar domain in
+                  if HOLset.member (original_vars, fresh)
+                  then fresh_variable () else fresh
+                end
+              val fresh = fresh_variable ()
+            in
+              open_parameters (fresh :: parameters) (Thm.SPEC fresh theorem)
+            end
+      val (parameters, equation) = open_parameters [] (Thm.ASSUME hyp)
+      val (left, right) = boolSyntax.dest_eq equation
+      val (head, arguments) = boolSyntax.strip_comb left
+      val _ = if Term.aconv variable head andalso
+        ListPair.allEq (fn (x, y) => Term.aconv x y) (parameters, arguments)
+        andalso not (has_variable (free_vars right)) then () else decline ()
+      val _ = HOLset.foldl admit
+        (admit (Thm.concl result, remaining)) others
+      val value = boolSyntax.list_mk_abs (parameters, right)
+      fun apply (parameter, theorem) =
+        let val equation = Thm.AP_THM theorem parameter in
+          Thm.TRANS equation
+            (Thm.BETA_CONV (boolSyntax.rhs (Thm.concl equation)))
+        end
+      val instance = List.foldl apply (Thm.REFL value) parameters
+      val definition = Thm.GENL parameters instance
+    in
+      Drule.PROVE_HYP definition
+        (Thm.INST [{redex = variable, residue = value}] result)
+    end
+
+  (* Match a deferred array bag echo to a source hypothesis with the same
+     pointwise count meaning. Cache the checked result for closure. *)
   fun array_bag_echoes reuse context =
     let
       val conv = SmtBagProve.count_echo_conv
@@ -16940,7 +16840,7 @@ local
      assumption while the HOL goal retains its surface form.  Discharge only
      hypotheses that follow from the original replay context; this is a
      checked normalization bridge, never an assumption drop. *)
-  fun remove_extra_hyps bag_echo retry (asl, g, thm) =
+  fun remove_extra_hyps retry (asl, g, thm) =
     let
       val context = boolSyntax.mk_neg g :: asl
       val expected = HOLset.addList (Term.empty_tmset, context)
@@ -16971,155 +16871,49 @@ local
           profile_event "CPC(canon:assumption-interface)";
           theorem
         end
-      (* cvc5 chooses native set and bag encodings independently. Try each
-         possible choice that can replace a finiteness atom. *)
-      val finite_image_matches = Susp.delay (fn () =>
-        let
-          val canon = finite_image_canon asl
-          fun array_sets tm = (Susp.force array_set_echo_conv) tm
-          fun match accepts after_atoms =
-            let
-              val conv = canon accepts after_atoms
-              val lookup = index_context (fn assumption =>
-                if has_finite_image assumption then
-                  Conv.CONV_RULE conv (Thm.ASSUME assumption)
-                else raise ERR "remove_extra_hyps"
-                  "no finiteness in an opaque image")
-            in fn hyp => lookup (conv hyp) end
-        in
-          (match is_finiteness Conv.ALL_CONV,
-           match pred_setSyntax.is_finite Conv.ALL_CONV,
-           match is_finite_bag array_sets)
-        end)
-      val context_has_finite_image = Susp.delay (fn () =>
-        List.exists has_finite_image context)
-      fun prove_finite_image hyp =
-        SmtResource.with_cpu_time SmtResource.max_hypothesis_entailment_time
-          (fn _ => SmtResource.raise_limit "prove_finite_image"
-            "opaque image hypothesis entailment timeout")
-          (fn () =>
-            if Susp.force context_has_finite_image then
-              let val (both, sets, bags) = Susp.force finite_image_matches
-              in
-                SmtResource.or_else (fn () => both hyp)
-                  (fn () => SmtResource.or_else
-                    (fn () => sets hyp) (fn () => bags hyp))
-              end
-            else raise ERR "remove_extra_hyps" "no finiteness in an opaque image")
-          ()
-      val array_set_context = index_context (fn assumption =>
-        Thm.EQ_MP ((Susp.force array_set_echo_conv) assumption)
-          (Thm.ASSUME assumption))
-      val context_contains_array_set_echo = Susp.delay (fn () =>
-        List.exists contains_array_set_echo context)
-      fun prove_array_set_hyp hyp =
-        let
-          val _ = contains_array_set_echo hyp orelse
-            Susp.force context_contains_array_set_echo orelse
-            raise ERR "remove_extra_hyps" "no array-set echo form"
-          val conv = Susp.force array_set_echo_conv
-          val hyp_eq = conv hyp
-          (* The translation's definition of a fresh set constant, mapped
-             back to the set it names, is an identity once both sides are
-             in array form. *)
-          fun identity () =
-            Drule.EQT_ELIM (Conv.QCONV (Conv.EVERY_CONV
-              [Conv.DEPTH_CONV Thm.BETA_CONV, conv,
-               Rewrite.REWRITE_CONV []]) hyp)
-        in
-          identity () handle Feedback.HOL_ERR _ =>
-            array_set_context hyp_eq
-        end
-      fun prove_array_hyp hyp =
-        let
-          fun prove_set () =
-            profile "CPC(remove_extra_hyps:array_set)" prove_array_set_hyp hyp
-        in
-          case bag_echo of
-            NONE => prove_set ()
-          | SOME prove_bag =>
-              SmtResource.or_else (fn () => prove_bag hyp) prove_set
-        end
-      fun prove_from_context hyp =
-        Tactical.TAC_PROOF ((context, hyp),
-          Tactical.THEN
-            (Tactical.REPEAT Tactic.COND_CASES_TAC,
-             Tactical.THEN
-               (bossLib.FULL_SIMP_TAC (bossLib.srw_ss()) [],
-                intLib.ARITH_TAC)))
-      fun prove_hyp remember hyp =
-        SmtResource.or_else
-          (fn () =>
-            profile "CPC(remove_extra_hyps:canonical_assumption)"
-              prove_canonical_hyp hyp)
-          (fn () =>
-        SmtResource.or_else
-          (fn () =>
-            profile "CPC(remove_extra_hyps:finite_image)" prove_finite_image hyp)
-          (fn () =>
-        SmtResource.or_else
-          (fn () => prove_array_hyp hyp)
-          (fn () =>
-        SmtResource.or_else
-          (fn () =>
-            profile "CPC(remove_extra_hyps:fp_special_values)"
-            Tactical.TAC_PROOF
-            ((boolSyntax.mk_neg g :: asl, hyp),
-             bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-               [(* The encoded bit triple determines the special value. *)
-                smtfloatTheory.smtfp_bits_nan,
-                smtfloatTheory.smtfp_bits_pzero,
-                smtfloatTheory.smtfp_bits_nzero,
-                smtfloatTheory.smtfp_bits_pinf,
-                smtfloatTheory.smtfp_bits_ninf,
-                smtfloatTheory.smtfp_is_finite_expansion]))
-          (fn () =>
-        SmtResource.or_else
-          (fn () =>
-            profile "CPC(remove_extra_hyps:floor_ceiling_neg)"
-            Tactical.TAC_PROOF
-            ((boolSyntax.mk_neg g :: asl, hyp),
-             bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-               [(* cvc5 pushes real negation through to_int floor and
-                   exposes the equivalent negated ceiling. *)
-                intrealTheory.INT_FLOOR_NEG,
-                (* cvc5 pushes real negation through encoded ceiling and
-                   exposes the equivalent negated floor. *)
-                intrealTheory.INT_CEILING_NEG]))
-          (fn () =>
-        SmtResource.or_else
-          (fn () =>
-            profile "CPC(remove_extra_hyps:datatype)"
-            (SmtDatatypeProve.datatype_consequence_with_retry remember)
-            (boolSyntax.mk_neg g :: asl, hyp))
-          (fn () =>
-            if Library.contains_conditional hyp then
-              profile "CPC(remove_extra_hyps:conditional_arith)"
-                prove_from_context hyp
-            else raise ERR "remove_extra_hyps"
-              ("extra hypothesis is not a conditional " ^
-               "arithmetic consequence")))))))
+      val fp_context = Susp.delay (fn () =>
+        List.exists SmtFpProve.has_fp_theory_term context)
+      fun prove_fp_hyp hyp =
+        profile "CPC(remove_extra_hyps:fp_special_values)"
+          Tactical.TAC_PROOF
+          ((context, hyp),
+           bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
+             [smtfloatTheory.smtfp_bits_nan,
+              smtfloatTheory.smtfp_bits_pzero,
+              smtfloatTheory.smtfp_bits_nzero,
+              smtfloatTheory.smtfp_bits_pinf,
+              smtfloatTheory.smtfp_bits_ninf,
+              smtfloatTheory.smtfp_is_finite_expansion])
+      val vars = SmtReplayCanon.new_pointer_table ()
+      fun free_vars term = SmtPointerTable.memo vars term (fn () =>
+        SmtReplayImport.free_variables_dag_using
+          SmtResource.admit_binder_opening term)
+      val context_vars = Susp.delay (fn () => List.foldl
+        (fn (term, names) => HOLset.union (names, free_vars term))
+        Term.empty_tmset context)
+      val premises = Susp.delay (fn () => List.map Thm.ASSUME context)
       fun remove_hyp (hyp, result) =
         let
-          fun discharge remember =
-            let fun defer retry = remember (fn () => Option.map
-                  (fn th => Drule.PROVE_HYP th result) (retry ()))
-            in Drule.PROVE_HYP (prove_hyp defer hyp) result end
-          fun fallback _ =
-            case retry hyp result of
-              SOME theorem => SOME theorem
-            | NONE => raise ERR "remove_extra_hyps" "no additional bridge"
+          fun general () = SmtStepProve.prove (Susp.force premises) hyp
+          fun prove () =
+            if SmtFpProve.has_fp_theory_term hyp orelse Susp.force fp_context
+            then SmtResource.or_else (fn () => prove_fp_hyp hyp) general
+            else general ()
         in
-          SmtDatatypeProve.with_metis_retry discharge fallback
+          SmtResource.or_else
+            (fn () => Drule.PROVE_HYP
+              (profile "CPC(remove_extra_hyps:canonical_assumption)"
+                prove_canonical_hyp hyp) result)
+            (fn () => SmtResource.or_else
+              (fn () => instantiate_isolated_definition free_vars context_vars
+                (hyp, result))
+              (fn () => Drule.PROVE_HYP (prove ()) result))
           handle Feedback.HOL_ERR holerr =>
-            raise ERR "remove_extra_hyps"
-              ("extra hypothesis is not one of the enumerated cvc5 semantic " ^
-               "bridges; hypothesis=" ^ Library.term_to_string hyp ^
-               "; attempted=[canonical assumption, opaque image finiteness, " ^
-               "array echo, " ^
-               "FP special values, " ^
-               "floor/ceiling negation, datatype normalization, conditional " ^
-               "arithmetic]; underlying=" ^ Feedback.message_of holerr)
+            case Option.join (Lib.total (retry hyp) result) of
+              SOME theorem => theorem
+            | NONE => raise ERR "remove_extra_hyps"
+                ("cannot discharge extra hypothesis " ^
+                 Library.term_to_string hyp ^ ": " ^ Feedback.message_of holerr)
         end
     in
       HOLset.foldl remove_hyp thm bad_hyps
@@ -17679,7 +17473,7 @@ in
                       (fn () => SmtSkeletonProve.exact_conclusion instance
                         (replay_trust_admitted_mode true
                           (SmtDatatypeProve.default_admission ())
-                          false true state [] [instance]))
+                          false true state [] instance))
                       SmtResource.Budgeted) ()
                   val _ = trace_private (fn () =>
                     "bridge proved at exact source endpoint")
@@ -18089,10 +17883,9 @@ in
           val proof = SmtResource.scoped_rung (fn error => raise error)
             (fn () =>
               replay_trust_admitted_mode_using word_circuit
-                SmtStepProve.prove
-                  (SOME (allowed, defer_combination hypothesis)) false
+                (SOME (allowed, defer_combination hypothesis)) false
                 (SmtDatatypeProve.default_admission ())
-                false false state [] [hypothesis])
+                false false state [] hypothesis)
             SmtResource.Budgeted
           val _ = HOLset.member (Thm.hypset proof, hypothesis) andalso
             raise ERR "discharge_later_checked_steps"
@@ -18247,7 +18040,8 @@ in
          TextIO.flushOut TextIO.stdOut)
       else ()
 
-    fun finish_checked_proof bag_arrays trace (asl, g, allowed, state : state, thm) =
+    fun finish_checked_proof bag_arrays trace
+        (asl, g, allowed, state : state, thm) =
     let
       fun trace_check message = trace_proof_closure trace message
       (* Command replay has finished. Its optional normalization hints must
@@ -18308,7 +18102,7 @@ in
           val _ = trace_check "checked hypotheses discharged"
         in
           profile "CPC(check:remove_extra_hyps)"
-            (remove_extra_hyps bag_echo retry) (asl, g, thm)
+            (remove_extra_hyps retry) (asl, g, thm)
         end
       val thm = SmtResource.replay_step "CPC remove_extra_hyps" discharge thm
       val _ = trace_check "extra hypotheses removed"

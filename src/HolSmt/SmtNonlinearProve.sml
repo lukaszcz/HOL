@@ -1436,6 +1436,54 @@ struct
       NONE => theorem
     | SOME equation => Thm.EQ_MP equation theorem
 
+  (* A conjunction can provide a bounded polynomial contradiction even
+     when other premises mention additional real values. Group the facts
+     that constrain one real atom and certify any inconsistent group. *)
+  fun refute_bounded premises =
+    let
+      val atoms = new_atoms false
+      val aliases = Conv.TRY_CONV
+        (at_top [realTheory.real_ge, realTheory.real_gt])
+      fun read theorem =
+        let val normalize =
+          if boolSyntax.is_neg (Thm.concl theorem)
+          then Conv.RAND_CONV aliases else aliases
+        in literal_facts atoms (Conv.CONV_RULE normalize theorem) end
+      fun insert (fact : fact, groups) =
+        case List.find (not o null o #1) (Redblackmap.listItems (#poly fact)) of
+          SOME (variable :: _, _) =>
+            if intrealSyntax.is_real_of_int (atom_term atoms variable) orelse
+               not (Redblackmap.foldl (fn (powers, _, valid) =>
+                 valid andalso List.all (fn atom => atom = variable) powers)
+                 true (#poly fact))
+            then groups
+            else Redblackmap.insertWith
+              (fn (previous, added) => List.revAppend (added, previous))
+              (groups, variable, [fact])
+        | _ => groups
+      val groups = List.foldl insert (Redblackmap.mkDict Int.compare)
+        (List.concat (List.mapPartial read premises))
+      fun refute (_, facts) =
+        Option.mapPartial (univariate_prove atoms)
+          (bounded_polynomials atoms facts)
+      (* A consistent group with no rational witness can keep subdividing.
+         Try the other groups before replay can increase the allowance. *)
+      fun trial group =
+        SmtResource.try_within_cpu_time SmtResource.max_split_query_time
+          refute group
+        handle Feedback.HOL_ERR error =>
+          if SmtResource.is_limit error then NONE else SOME NONE
+      fun search [] limited =
+            if limited then SmtResource.raise_limit "refute_bounded"
+              "bounded polynomial group exceeded its trial"
+            else raise ERR "refute_bounded" "no bounded contradiction"
+        | search (group :: rest) limited =
+            case trial group of
+              SOME (SOME proof) => proof
+            | SOME NONE => search rest limited
+            | NONE => search rest true
+    in search (Redblackmap.listItems groups) false end
+
   (* ---------------------------------------------------------------------- *)
   (* The refutation                                                         *)
   (* ---------------------------------------------------------------------- *)

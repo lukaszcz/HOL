@@ -2280,6 +2280,30 @@ struct
 
   val conditional_prove = conditional_cases prove
 
+  fun on_conditional_atoms method = with_prepared reject_quantifiers
+    (fn target =>
+      case Library.arith_conditional_atoms target of
+        [] => raise ERR "on_conditional_atoms" "no numeric conditional"
+      | atoms => method atoms target)
+
+  (* Give ordinary arithmetic a brief chance to use the conditionals as
+     opaque values. Bound its trial so it cannot starve branch reasoning.
+     Bounds handle independent guards; splitting uses shared cases. *)
+  fun step_conditional_rungs target =
+    let
+      val brief = Time.fromReal SmtThreadClock.tick
+      val trial = SmtResource.max_split_query_time
+    in
+      {ordinary = SmtResource.limited_rung brief prove target,
+       opaque = SmtResource.limited_rung trial
+         (on_conditional_atoms (Library.prove_abstracting_atoms prove)) target,
+       bounds = SmtResource.limited_rung trial
+         (on_conditional_atoms
+           (Library.arith_prove_conditional_bounds nonlinear_cases)) target,
+       split = SmtResource.limited_rung trial
+         (with_prepared reject_quantifiers conditional_prove) target}
+    end
+
   (* Collect remainders and conditional magnitudes in the conclusion.
      The operands of Euclidean operations are opaque: their subterms
      do not contribute additional bounds to the surrounding clause. *)

@@ -12,6 +12,14 @@ sig
   val has_native_bag_encoding : Term.term -> bool
   val count_array_rewrites : unit -> Thm.thm list
   val count_echo_conv : Conv.conv
+  (* An unmatched read permits a stronger array trial. The returned check
+     asks whether its index is isolated from other uses and premises. *)
+  val unmatched_membership_read : Thm.thm list -> Term.term ->
+    (unit -> bool) option
+  val count_assumption_prove : Thm.thm list -> Term.term -> Thm.thm
+  val count_trial_time : Time.time
+  val count_assumption_rung : Thm.thm list -> Term.term ->
+    SmtResource.step_budget -> Thm.thm option
 
   (* [reduce goal] returns a pointwise obligation and a checked way back. *)
   val reduce : Term.term -> Term.term * (Thm.thm -> Thm.thm)
