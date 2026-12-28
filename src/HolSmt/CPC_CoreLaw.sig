@@ -11,5 +11,6 @@ sig
   (* Replay can infer a conclusion before reading the printed one. *)
   val prove_lazy : CPC_Proof.law ->
     {premises : Thm.thm list, args : Term.term list,
-     stated : unit -> Term.term option} -> Thm.thm
+     stated : unit -> Term.term option,
+     congruence : unit -> Thm.thm, distinct_value : Term.term -> Thm.thm} -> Thm.thm
 end

@@ -355,7 +355,11 @@ local
         end)
     else if Term.is_abs term then
       SmtPointerTable.memo (!term_shapes) term (fn () =>
-        unshared_shape term)
+        case CPC_ProofParser.open_binder term of
+          SOME (_, body) =>
+            join_shapes {conjunction = false, regroups = false, binder = true}
+              (term_shape body)
+        | NONE => unshared_shape term)
     else plain_shape
 
   val term_contains_conjunction = #conjunction o term_shape
@@ -12316,12 +12320,15 @@ local
         ("CPC(arith_rel:premises=" ^ Int.toString (List.length prems) ^ ")")
     in profile "CPC(rung:arith_rel/general)" general () end
 
+  fun prove_distinct_value admit =
+    profile "CPC(rung:datatype/prove)"
+      (SmtDatatypeProve.datatype_prove_with_admission admit)
+
   fun replay_datatype admit args =
     case args of
       [left, right] =>
-        profile "CPC(rung:datatype/prove)"
-          (SmtDatatypeProve.datatype_prove_with_admission admit)
-          (boolSyntax.mk_neg (boolSyntax.mk_eq (left, right)))
+        prove_distinct_value admit (boolSyntax.mk_neg (boolSyntax.mk_eq
+          (left, right)))
     | _ => raise ERR "datatype" "expected two constructor values"
 
   fun replay_dt_split_with_admission admit args =
@@ -16306,17 +16313,32 @@ local
            | HCoreLaw law =>
                let
                  val located_target = ref NONE
+                 val positional_result = ref NONE
+                 fun congruence () =
+                   case located_args of
+                     [source] =>
+                       let val result =
+                         replay_positional_cong source premise_steps
+                       in
+                         positional_result := SOME result;
+                         result_theorem result
+                       end
+                   | _ => raise ERR "cong" "expected one application argument"
                  fun stated () =
                    let val located = target () in
                      located_target := located;
                      Option.map (fn (tm : located_term) => #term tm) located
                    end
                  val theorem = CPC_CoreLaw.prove_lazy law
-                   {premises = prems, args = args, stated = stated}
+                   {premises = prems, args = args, stated = stated,
+                    congruence = congruence,
+                    distinct_value = prove_distinct_value datatype_admit}
                in
-                 case !located_target of
-                   SOME located => located_result (#name rule) theorem located
-                 | NONE =>
+                 case (!positional_result, !located_target) of
+                   (SOME result, _) => result
+                 | (_, SOME located) =>
+                     located_result (#name rule) theorem located
+                 | _ =>
                      (case located_args of
                         [located] =>
                           if Library.same_term (#term located)

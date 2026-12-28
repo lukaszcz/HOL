@@ -1593,6 +1593,7 @@ local
         lambda_body_position = fn _ => SmtLib_Parser.Operand,
         with_binder_body = Portable.with_flag (under_binder, true),
         mk_lambda = mk_lambda,
+        build_binder = Lib.K Lib.I,
         mk_bound_var = Term.genvar o Lib.snd,
         record_bound_sort = record_bound_sort,
         lookup_binder_list = fn _ => NONE,

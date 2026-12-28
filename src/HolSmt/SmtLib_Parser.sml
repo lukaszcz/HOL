@@ -169,6 +169,8 @@ struct
     lambda_body_position: term_position -> term_position,
     with_binder_body: (unit -> Term.term) -> unit -> Term.term,
     mk_lambda: Term.term list * Term.term -> Term.term,
+    build_binder: string -> (Term.term list * Term.term -> Term.term) ->
+      Term.term list * Term.term -> Term.term,
     mk_bound_var: string * Type.hol_type -> Term.term,
     (* Some dialect sorts share a HOL type. Keep the leading sort token. *)
     record_bound_sort: string -> Term.term -> unit,
@@ -2029,7 +2031,7 @@ local
     val body = if List.null vars then parse_body ()
                else (#with_binder_body cfg) parse_body ()
     val _ = Library.expect_token ")" (get_token ())
-    val term = mk_binder (List.map Lib.snd vars, body)
+    val term = #build_binder cfg name mk_binder (List.map Lib.snd vars, body)
     val _ = (#record_binder_block cfg) (name, List.length vars, term)
   in
     term
@@ -2320,6 +2322,7 @@ local
     lambda_body_position = Lib.I,
     with_binder_body = Lib.I,
     mk_lambda = Term.list_mk_abs,
+    build_binder = Lib.K Lib.I,
     mk_bound_var = Term.mk_var,
     record_bound_sort = fn _ => fn _ => (),
     lookup_binder_list = fn _ => NONE,
@@ -2361,6 +2364,7 @@ local
         lambda_body_position = Lib.I,
         with_binder_body = Lib.I,
         mk_lambda = Term.list_mk_abs,
+        build_binder = Lib.K Lib.I,
         mk_bound_var = Term.genvar o Lib.snd,
         record_bound_sort = fn _ => fn _ => (),
         lookup_binder_list = fn _ => NONE,

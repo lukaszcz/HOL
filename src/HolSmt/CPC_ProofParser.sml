@@ -396,6 +396,76 @@ local
   fun record_cpc_binder_block (name, size, term) =
     if name = "forall" then record_forall_block (term, size) else ()
 
+  (* Keep the parser's open body. Reopening its closed image with the
+     kernel's abstraction destructor would copy shared operands. *)
+  val cpc_open_binders = parse_table (fn () =>
+    SmtPointerTable.new {hint = SmtReplayImport.pointer_code 4,
+      initial = 1, plateau = 4093} :
+      (Term.term list * Term.term) SmtPointerTable.table)
+
+  fun open_binder abstraction =
+    SmtPointerTable.lookup (!(cpc_open_binders ())) abstraction
+
+  (* Replace maximal pieces independent of the surrounding binders by
+     fresh variables. Restore the pieces once, after constructing the
+     binder or checking a theorem about its compact form. *)
+  fun abstract_binder_parts variables roots =
+    let
+      val free = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 4, initial = 7, plateau = 4093}
+      val substitutions = ref []
+      fun free_vars tm = SmtPointerTable.memo free tm (fn () =>
+        if Term.is_var tm then HOLset.add (Term.empty_varset, tm)
+        else if Term.is_comb tm then
+          let val (f, x) = Term.dest_comb tm
+          in HOLset.union (free_vars f, free_vars x) end
+        else if Term.is_abs tm then
+          (case open_binder tm of
+             SOME (locals, body) =>
+               HOLset.difference (free_vars body,
+                 HOLset.fromList Term.var_compare locals)
+           | NONE => Term.FVL [tm] Term.empty_varset)
+        else Term.empty_varset)
+      fun project bound roots =
+        let
+          val seen = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4, initial = 7, plateau = 4093}
+          fun abstract tm =
+            if Term.is_var tm orelse Term.is_const tm then tm
+            else SmtPointerTable.memo seen tm (fn () =>
+              if HOLset.isEmpty (HOLset.intersection (bound, free_vars tm)) then
+                let val variable = Term.genvar (Term.type_of tm) in
+                  substitutions := {redex = variable, residue = tm} ::
+                    !substitutions;
+                  variable
+                end
+              else if Term.is_comb tm then
+                let val (f, x) = Term.dest_comb tm
+                in Term.mk_comb (abstract f, abstract x) end
+              else
+                case open_binder tm of
+                  NONE => tm
+                | SOME (locals, body) =>
+                    let val opened = project (HOLset.addList (bound, locals))
+                      [body]
+                    in Term.list_mk_abs (locals, List.hd opened) end)
+        in List.map abstract roots end
+      val compact = project (HOLset.fromList Term.var_compare variables) roots
+    in (compact, !substitutions) end
+
+  fun build_cpc_binder name close (variables, body) =
+    let
+      val term =
+        if Option.isSome (SmtReplayImport.bounded_raw_size 128 body)
+        then close (variables, body)
+        else
+          let val (parts, restore) = abstract_binder_parts variables [body]
+          in Term.subst restore (close (variables, List.hd parts)) end
+      val _ = if List.null variables then () else
+        SmtPointerTable.insert (!(cpc_open_binders ()))
+          (if name = "lambda" then term else Term.rand term) (variables, body)
+    in term end
+
   (* Quoting is lexical for ordinary user symbols, but quoted spellings of
      syntax and baseline theory names denote separate user symbols.  Keep the
      baseline, source/query, and proof-declaration provenances separate.
@@ -651,6 +721,7 @@ local
     lambda_body_position = Lib.I,
     with_binder_body = Lib.I,
     mk_lambda = Term.list_mk_abs,
+    build_binder = build_cpc_binder,
     mk_bound_var = fn spec =>
       cpc_source_variable (cpc_lexical_variables ()) spec,
     record_bound_sort = fn _ => fn _ => (),
@@ -2108,12 +2179,11 @@ local
                   val _ = if List.null vars then
                     raise ERR "parse_term" "CPC binder list must be nonempty"
                     else ()
-                  val term =
-                    if head = "forall" then
-                      boolSyntax.list_mk_forall (vars, body)
-                    else if head = "exists" then
-                      boolSyntax.list_mk_exists (vars, body)
-                    else Term.list_mk_abs (vars, body)
+                  val close =
+                    if head = "forall" then boolSyntax.list_mk_forall
+                    else if head = "exists" then boolSyntax.list_mk_exists
+                    else Term.list_mk_abs
+                  val term = build_cpc_binder head close (vars, body)
                   val _ = record_cpc_binder_block
                     (head, List.length vars, term)
                 in
@@ -4697,6 +4767,9 @@ local
     end
 
 in
+  val open_binder = open_binder
+  val abstract_binder_parts = abstract_binder_parts
+
   fun with_cpc_checked_post_scope action =
     with_cpc_intern_state (fn _ => action)
 

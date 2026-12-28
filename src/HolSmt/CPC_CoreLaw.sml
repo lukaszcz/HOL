@@ -83,7 +83,8 @@ struct
             in Thm.MP schema (Thm.CONJ injective domain_size) end
       fun add (left, right) =
         let
-          val goal = pred_setSyntax.mk_disjoint (sized_set left, sized_set right)
+          val goal = pred_setSyntax.mk_disjoint
+            (sized_set left, sized_set right)
           val disjoint = Tactical.TAC_PROOF (([], goal),
             simplify (pred_setTheory.IN_DISJOINT ::
               constructor_laws @ tuple_laws @ membership_laws))
@@ -151,6 +152,44 @@ struct
             end
     in size [] root end
 
+  (* The side condition only needs a numeral below the length of the
+     list. Saturate all arithmetic at that length before asking HOL to
+     compute the exact comparison. Bounded squaring never multiplies two
+     operands larger than the length. *)
+  fun size_below limit expression =
+    let
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun cap n = if Arbnum.< (n, limit) then n else limit
+      fun add (left, right) = cap (Arbnum.+ (left, right))
+      fun multiply (left, right) = cap (Arbnum.* (left, right))
+      fun power base exponent =
+        if exponent = Arbnum.zero then cap Arbnum.one
+        else if base = Arbnum.zero orelse base = Arbnum.one then base
+        else
+          let
+            fun square base exponent result =
+              if exponent = Arbnum.zero orelse result = limit then result
+              else
+                let
+                  val (next, bit) = Arbnum.divmod (exponent, Arbnum.two)
+                  val result = if bit = Arbnum.zero then result
+                    else multiply (base, result)
+                in square (multiply (base, base)) next result end
+          in square base exponent Arbnum.one end
+      fun count tm = SmtPointerTable.memo seen tm (fn () =>
+        if numSyntax.is_numeral tm then cap (numSyntax.dest_numeral tm)
+        else if numSyntax.is_plus tm then binary add numSyntax.dest_plus tm
+        else if numSyntax.is_mult tm then binary multiply numSyntax.dest_mult tm
+        else binary (Lib.uncurry power) numSyntax.dest_exp tm)
+      and binary operation dest tm =
+        let val (left, right) = dest tm
+        in operation (count left, count right) end
+    in
+      Arbnum.< (Arbnum.one, limit) andalso Arbnum.< (count expression, limit)
+    end
+
+  exception ImpossibleCardinality
+
   fun cardinality_condition premises condition =
     let
       val (finite, short) = boolSyntax.dest_conj condition
@@ -163,11 +202,17 @@ struct
       val ty = pred_setSyntax.dest_set_type (Term.type_of universe)
       val facts = Rewrite.PURE_REWRITE_RULE [pred_setTheory.HAS_SIZE]
         (finite_type_size ty)
+      val card = Thm.CONJUNCT2 facts
+      val length = listLib.LENGTH_CONV len
+      val limit = numSyntax.dest_numeral (boolSyntax.rhs (Thm.concl length))
+      val _ = size_below limit (boolSyntax.rhs (Thm.concl card)) orelse
+        raise ImpossibleCardinality
       val comparison = Thm.MK_COMB
-        (Thm.AP_TERM numSyntax.less_tm (Thm.CONJUNCT2 facts),
-         listLib.LENGTH_CONV len)
-      val reduced = Conv.CONV_RULE (Conv.RAND_CONV reduceLib.REDUCE_CONV)
-        comparison
+        (Thm.AP_TERM numSyntax.less_tm card, length)
+      val reduced = Conv.CONV_RULE (Conv.RAND_CONV (Conv.THENC
+        (Rewrite.PURE_REWRITE_CONV
+           [arithmeticTheory.EXP_0, arithmeticTheory.EXP_1],
+         reduceLib.REDUCE_CONV))) comparison
       val proved = SmtStepProve.prove premises
         (boolSyntax.rhs (Thm.concl reduced))
     in Thm.CONJ (Thm.CONJUNCT1 facts)
@@ -175,9 +220,11 @@ struct
     end
 
   fun side_condition premises condition =
-    case attempt (fn () => cardinality_condition premises condition) of
-      SOME proof => proof
-    | NONE => SmtStepProve.prove premises condition
+    (case attempt (fn () => cardinality_condition premises condition) of
+       SOME proof => proof
+     | NONE => SmtStepProve.prove premises condition)
+    handle ImpossibleCardinality =>
+      raise ERR "cardinality" "the list cannot exceed the universe"
 
   (* Match the supplied premises and any target together so that shared
      schematic variables get a consistent instantiation. The remaining
@@ -208,21 +255,43 @@ struct
         else exact target theorem
     in discharge (Drule.LIST_MP premises matched) end
 
-  (* An equation that moves one binder can move a whole block by
-     rewriting its innermost binder first and lifting the equality. *)
+  (* Move the innermost binder first. Only the small branch templates
+     reach higher-order matching and the kernel's binder conversions. *)
   fun binder_instance schema target =
     let
       val source = boolSyntax.lhs target
+      fun open_block tm =
+        if boolSyntax.is_forall tm then
+          let
+            val (variables, body) =
+              case CPC_ProofParser.open_binder (Term.rand tm) of
+                SOME opened => opened
+              | NONE => Lib.apfst (fn variable => [variable])
+                  (boolSyntax.dest_forall tm)
+            val (inner, leaf) = open_block body
+          in (variables @ inner, leaf) end
+        else ([], tm)
+      val (variables, body) = open_block source
+      val (guard, yes, no) = boolSyntax.dest_cond body
+      val (parts, restore) =
+        CPC_ProofParser.abstract_binder_parts variables [guard, yes, no]
+      val compact = boolSyntax.mk_cond (Lib.triple_of_list parts)
+      val named = List.map (Term.genvar o Term.type_of) variables
+      (* The last binder of one name owns its occurrences in the body. *)
+      val renames = ListPair.foldlEq (fn (old, fresh, map) =>
+        Redblackmap.insert (map, old, fresh))
+        (Redblackmap.mkDict Term.var_compare) (variables, named)
+      val sigma = List.map (fn (old, fresh) => {redex = old, residue = fresh})
+        (Redblackmap.listItems renames)
+      val template = boolSyntax.list_mk_forall (named, Term.subst sigma compact)
       val rewrite = Conv.HO_REWR_CONV schema
-      fun lift [variable] = rewrite
+      fun lift [_] = rewrite
         | lift (_ :: rest) = Conv.THENC (Conv.BINDER_CONV (lift rest), rewrite)
         | lift [] = raise ERR "instance" "expected a binder block"
-      fun binders tm acc =
-        if boolSyntax.is_forall tm then
-          let val abstraction = Term.rand tm
-          in binders (Term.body abstraction) (() :: acc) end
-        else acc
-    in exact (SOME target) (lift (binders source []) source) end
+      val theorem = Thm.INST restore (lift named template)
+    in
+      Thm.EQ_MP (Thm.ALPHA (Thm.concl theorem) target) theorem
+    end
 
   val choose_branch = Conv.FIRST_CONV
     (List.map Conv.REWR_CONV
@@ -241,44 +310,44 @@ struct
       exact target (instance premises NONE theorem)
     end
 
-  (* The parser can represent the argument list as a list value or as
-     nested applications. Match each equality at the next operand in
-     application order, stopping at that operand's root. *)
+  (* For term-only callers the operand positions are explicit in a curried
+     application, or in the literal list to which ALL_DISTINCT applies. *)
   fun pairwise_cong premises [source] =
         let
-          val (head, operands) = boolSyntax.strip_comb source
-          val skipped = SmtReplayCanon.new_pointer_table ()
-          val equations = List.map
-            (fn th => (boolSyntax.lhs (Thm.concl th), th)) premises
-          fun lift (tm, [], index) = (Thm.REFL tm, [], index)
-            | lift (tm, pending as (left, theorem) :: rest, index) =
-                if Library.same_term tm left then
-                  (theorem, rest, index + 1)
-                else if not (Term.is_comb tm) orelse
-                    SmtPointerTable.lookup skipped tm = SOME index then
-                  (Thm.REFL tm, pending, index)
-                else
-                  let
-                    val (f, x) = Term.dest_comb tm
-                    val (f_eq, pending, next) = lift (f, pending, index)
-                    val (x_eq, pending, final) = lift (x, pending, next)
-                    val result =
-                      if final = index then
-                        (SmtPointerTable.insert skipped tm index; Thm.REFL tm)
-                      else Thm.MK_COMB (f_eq, x_eq)
-                  in (result, pending, final) end
-          fun apply (x, (theorem, pending, index)) =
-            let val (eq, pending, index) = lift (x, pending, index)
-            in (Thm.MK_COMB (theorem, eq), pending, index) end
+          fun rewrite operand theorem =
+            SmtSkeletonProve.anchor_left operand theorem
+          fun paired operands =
+            ListPair.mapEq (Lib.uncurry rewrite) (operands, premises)
+            handle ListPair.UnequalLengths =>
+              raise ERR "pairwise_cong" "one premise is required per operand"
         in
-          case List.foldl apply (Thm.REFL head, equations, 0) operands of
-            (theorem, [], _) => SmtSkeletonProve.anchor_left source theorem
-          | _ => raise ERR "pairwise_cong" "premises do not match the operands"
+          if listSyntax.is_all_distinct source then
+            let
+              val list = listSyntax.dest_all_distinct source
+              val (elements, _) = listSyntax.dest_list list
+              fun build [] tail = Thm.REFL tail
+                | build (theorem :: rest) term =
+                    let
+                      val (_, tail) = listSyntax.dest_cons term
+                      val cons = Term.rator (Term.rator term)
+                    in
+                      Thm.MK_COMB (Thm.AP_TERM cons theorem,
+                        build rest tail)
+                    end
+            in Thm.AP_TERM (Term.rator source)
+                 (build (paired elements) list)
+            end
+          else
+            let val (operator, operands) = boolSyntax.strip_comb source in
+              List.foldl (fn (argument, theorem) =>
+                Thm.MK_COMB (theorem, argument)) (Thm.REFL operator)
+                (paired operands)
+            end
         end
     | pairwise_cong _ _ =
         raise ERR "pairwise_cong" "expected an application argument"
 
-  fun distinct_true premises target =
+  fun distinct_true distinct_value premises target =
     let
       val (distinct, truth) = boolSyntax.dest_eq target
       val _ = Library.same_term truth boolSyntax.T orelse
@@ -293,7 +362,10 @@ struct
           case attempt (fn () =>
               Drule.EQT_ELIM (SmtReplayCanon.ground_reduce_conv tm)) of
             SOME theorem => theorem
-          | NONE => SmtStepProve.prove premises tm
+          | NONE =>
+              (case attempt (fn () => distinct_value tm) of
+                 SOME theorem => theorem
+               | NONE => SmtStepProve.prove premises tm)
       val proved = Thm.EQ_MP (Thm.SYM expansion)
         (prove_pairs (boolSyntax.rhs (Thm.concl expansion)))
     in Drule.MATCH_MP cpcCoreTheory.distinct_true proved end
@@ -304,13 +376,14 @@ struct
     | method DistinctTrue = Distinct
     | method law = Schematic (theorems law)
 
-  fun specialized Congruence premises args target =
-        exact target (pairwise_cong premises args)
-    | specialized Distinct premises _ (SOME target) =
-        exact (SOME target) (distinct_true premises target)
-    | specialized Distinct _ _ NONE =
-        raise ERR "instance" "expected a distinctness equation"
-    | specialized (Schematic laws) premises args target =
+  fun specialized {congruence, distinct_value} method premises args target =
+    case method of
+      Congruence => exact target (congruence ())
+    | Distinct =>
+        (case target of
+           SOME tm => exact target (distinct_true distinct_value premises tm)
+         | NONE => raise ERR "instance" "expected a distinctness equation")
+    | Schematic laws =>
     let
       fun apply schema =
         if boolSyntax.is_forall (Thm.concl schema) then
@@ -318,15 +391,13 @@ struct
         else if List.null premises andalso not (Option.isSome target) then
           raise ERR "instance" "no inputs to instantiate the law"
         else
-          case attempt (fn () => instance premises target schema) of
-            SOME theorem => theorem
-          | NONE =>
-              (case (premises, target) of
-                 ([], SOME tm) =>
-                   if boolSyntax.is_forall (boolSyntax.lhs (Thm.concl schema))
-                   then binder_instance schema tm
-                   else raise ERR "instance" "no matching instance"
-               | _ => raise ERR "instance" "no matching instance")
+          case (premises, target,
+                Lib.total (boolSyntax.lhs o Thm.concl) schema) of
+            ([], SOME tm, SOME lhs) =>
+              if Lib.can (boolSyntax.dest_cond o #2 o boolSyntax.dest_forall)
+                   lhs then binder_instance schema tm
+              else instance premises target schema
+          | _ => instance premises target schema
     in first apply laws end
 
   fun argument_equation Congruence _ = NONE
@@ -340,8 +411,8 @@ struct
         Profile.profile_with_exn_name "CPC(step:general)"
           (SmtStepProve.prove premises) target
 
-  fun prove_target method premises args target =
-    case attempt (fn () => specialized method premises args target) of
+  fun prove_target services method premises args target =
+    case attempt (fn () => specialized services method premises args target) of
       SOME theorem => theorem
     | NONE => fallback premises target
 
@@ -351,14 +422,19 @@ struct
       val target = case stated of
           SOME _ => stated
         | NONE => argument_equation method args
-    in prove_target method premises args target end
+      val services =
+        {congruence = fn () => pairwise_cong premises args,
+         distinct_value = SmtDatatypeProve.datatype_prove_with_admission
+           (SmtDatatypeProve.default_admission ())}
+    in prove_target services method premises args target end
 
-  fun prove_lazy law {premises, args, stated} =
+  fun prove_lazy law {premises, args, stated, congruence, distinct_value} =
     let
+      val services = {congruence = congruence, distinct_value = distinct_value}
       val method = method law
       val target = argument_equation method args
     in
-      case attempt (fn () => specialized method premises args target) of
+      case attempt (fn () => specialized services method premises args target) of
         SOME theorem => theorem
       | NONE =>
           case stated () of
@@ -367,6 +443,6 @@ struct
               (case (method, target) of
                  (Congruence, _) => fallback premises printed
                | (_, SOME _) => fallback premises printed
-               | _ => prove_target method premises args printed)
+               | _ => prove_target services method premises args printed)
     end
 end
