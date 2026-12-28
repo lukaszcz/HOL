@@ -1458,7 +1458,7 @@ type front = {orders_differ : bool, open_branches : int, only_safe : bool}
 
 (* [step] is called before each step of the search. *)
 fun runGoal {trace_level, keep_history, resumable, order, step}
-    rule_cache cleanup_policy instrumentation claset depth goal cont =
+    rule_cache cleanup_policy instrumentation claset depth translate cont =
   let
     exception INTERRUPTED
     exception STOP_EXCEPTION of exn
@@ -1565,7 +1565,7 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
          mayUndoAt=fn _ => mayUndo,
          normAt=fn _ => norm,
          mergeUnsafe=appendPlain,
-         initialFormulasOf=blastRule.initialBranch rule_cache,
+         initialFormulas=fn () => translate listUtil.no_checkpoint rule_cache,
          initialBranchOf=initSearchBranch freshToken own_last_first,
          cleanupRun=fn _ => ()}
       end
@@ -1833,10 +1833,9 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                      (fn () => checkpointRollbackWith normalize mark),
                  mergeUnsafe=appendMeasured checkpoint,
                  (* The search polls once per formula it takes in. *)
-                 initialFormulasOf=fn goal =>
+                 initialFormulas=fn () =>
                    mapMeasured checkpoint Lib.I
-                     (blastRule.initialBranchMeasured checkpoint rule_cache
-                        goal),
+                     (translate checkpoint rule_cache),
                  initialBranchOf=initSearchBranchMeasured
                    checkpoint freshToken own_last_first,
                  cleanupRun=fn exn => cleanupException exn state 0}
@@ -1853,7 +1852,7 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
          appendUnsafeAt,safeRulesFor,unsafeRulesFor,hasUnsafeRulesFor,
          noteUnsafeRuleAttempt,
          mapPairAt,requeueGammaAt,recursivePremiseAt,mayUndoAt,normAt,
-         mergeUnsafe,initialFormulasOf,initialBranchOf,
+         mergeUnsafe,initialFormulas,initialBranchOf,
          cleanupRun} = searchWorkers
 
     val measured = case instrumentation of Stats => false | On _ => true
@@ -2056,7 +2055,7 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
         | _ => compute
 
     val prepared =
-      SOME (initialFormulasOf goal)
+      SOME (initialFormulas ())
       handle INTERRUPTED => NONE
            | STOP_EXCEPTION exn => (cleanupRun exn; raise exn)
            | exn => (cleanupRun exn; raise exn)
@@ -3143,11 +3142,15 @@ fun searchInTurns ctxt resumable allowance claset depth goal accept =
                pause, replay)
             end
 
+    (* Depths share the crossing of the goal. The orders at this depth
+       also share the translation of its variables via rule_cache. *)
+    fun translate check cache =
+      blastRule.initialBranchMeasured check cache goal
     fun run instrumentation {resumable, order, step} =
       runGoal
         {trace_level = trace_level, keep_history = false,
          resumable = resumable, order = order, step = step}
-        rule_cache Restore instrumentation claset depth goal cont
+        rule_cache Restore instrumentation claset depth translate cont
 
     (* [until n] goes on until the search has made [n] steps, and [last_turn]
        until a branch is too far away; both give a proof if there is one. *)
@@ -3238,14 +3241,17 @@ fun searchInTurns ctxt resumable allowance claset depth goal accept =
 (* Every entry point runs at the blast.trace level of the context
    given. *)
 fun searchGoalMeasured ctxt {debug, stop} claset depth goal cont =
-  let val trace_level = traceUtil.level_of blastRule.tracer ctxt
+  let
+    val trace_level = traceUtil.level_of blastRule.tracer ctxt
+    fun translate check cache =
+      blastRule.initialGoalMeasured check cache goal
   in
     case runGoal
            {trace_level = trace_level, keep_history = true,
             resumable = false, order = Usual, step = fn _ => ()}
            (blastRule.newCache trace_level) AbandonOwned
            (On {debug = debug, checks = Poll stop})
-           claset depth (blastRule.crossed_goal goal) cont of
+           claset depth translate cont of
         RunDone report => report
       | RunYielded _ => raise Fail "unbudgeted tableau yielded"
   end

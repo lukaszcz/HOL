@@ -79,6 +79,9 @@ sig
   val initialBranch : cache -> crossed_goal -> pterm list
   val initialBranchMeasured :
     (unit -> unit) -> cache -> crossed_goal -> pterm list
+  (* For a single search with a stop predicate, cross each formula
+     after the checkpoint that admits it. *)
+  val initialGoalMeasured : (unit -> unit) -> cache -> goal -> pterm list
 
   (* Conversion hooks are public for focused tests and diagnostics.  Normal
      clients acquire clauses through safeRules and unsafeRules. *)

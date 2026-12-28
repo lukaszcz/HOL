@@ -2075,21 +2075,26 @@ val _ =
      fn () =>
        let
          val p = mk_var ("instrument_initial_stop_p", bool)
-         val goal = ([], p)
+         val goal = ([``(\x:bool. x) ^p``], p)
 
          fun goal_run debug =
            let
              val polls = ref 0
              val reconstructions = ref 0
              fun stop () = (polls := !polls + 1; true)
-             val report =
-               blastSearch.searchGoalMeasured (Context.snapshot ())
+             val ctxt = Context.snapshot ()
+             fun search () =
+               blastSearch.searchGoalMeasured ctxt
                  {debug = debug, stop = stop}
                  clasetLib.empty_cs 3 goal
                  (fn proof =>
                     (reconstructions := !reconstructions + 1; proof))
+             val _ = Count.counting_thms true
+             val _ = Count.reset_thm_count ()
+             val report = Portable.finally
+               (fn () => Count.counting_thms false) search ()
            in
-             !polls > 0 andalso
+             #total (Count.thm_count ()) = 0 andalso !polls = 1 andalso
              #cooperative_checkpoints
                (#phase (#statistics report)) = !polls andalso
              !reconstructions = 0 andalso

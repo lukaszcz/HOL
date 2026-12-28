@@ -585,11 +585,10 @@ val fixed_translator =
 fun fromGoalTerm tm =
   goal_translator (fn () => ()) (ref (Redblackmap.mkDict Term.compare)) tm
 
-fun initialBranchMeasured checkpoint
-      (Cache {goal_terms, ...})
+fun initialBranchWith read checkpoint (Cache {goal_terms, ...})
       (assumptions, conclusion) =
   let
-    val from = goal_translator checkpoint goal_terms
+    val from = goal_translator checkpoint goal_terms o read
     val _ = checkpoint ()
     val conclusion' = from conclusion
     (* Isabelle's blast queues a subgoal's premises in order, the oldest
@@ -603,7 +602,9 @@ fun initialBranchMeasured checkpoint
     formulas
   end
 
-fun initialBranch cache goal = initialBranchMeasured (fn () => ()) cache goal
+val initialBranchMeasured = initialBranchWith Lib.I
+val initialGoalMeasured = initialBranchWith crossed
+val initialBranch = initialBranchMeasured listUtil.no_checkpoint
 
 fun proto_imp ((Const ({Thy = "min", Name = "==>"}, _) $ left) $ right) =
       SOME (left, right)
