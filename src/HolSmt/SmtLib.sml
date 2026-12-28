@@ -7416,17 +7416,18 @@ local
       | scan_args bound (arg :: rest) = scan_args (scan bound arg) rest
   in scan limit tm end
 
+  fun num_transfer_round_trip (g, lift, unlift) =
+    Conv.EVERY_CONV [Conv.DEPTH_CONV Thm.BETA_CONV,
+      Rewrite.PURE_REWRITE_CONV [integerTheory.NUM_OF_INT],
+      Conv.DEPTH_CONV Drule.ETA_CONV]
+    (Term.subst [{redex = g, residue = unlift}] lift)
+
   (* An encoding is onto when lifting its inverse returns the source
      function. Transport the quantified body using that checked equation. *)
-  fun quantified_num_transfer tm (f, body) (g, lift, unlift) =
+  fun quantified_num_transfer tm (f, body) (encoding as (g, lift, unlift)) =
   let
     val universal = boolSyntax.is_forall tm
-    (* |- lift[unlift/g] = f *)
-    val round_trip =
-      Conv.EVERY_CONV [Conv.DEPTH_CONV Thm.BETA_CONV,
-        Rewrite.PURE_REWRITE_CONV [integerTheory.NUM_OF_INT],
-        Conv.DEPTH_CONV Drule.ETA_CONV]
-      (Term.subst [{redex = g, residue = unlift}] lift)
+    val round_trip = num_transfer_round_trip encoding
     val _ = Term.term_eq (boolSyntax.rhs (Thm.concl round_trip)) f orelse
       raise ERR "quantified_num_transfer" "round trip"
     val v = Term.genvar (Term.type_of f)
@@ -9603,7 +9604,7 @@ in
         else NONE
     in new_shared_preprocessor node end
 
-  fun curried_bag_result_heads needs_range goal =
+  fun indexed_z3_bag_terms roots =
     let
       val inventory = ref []
       fun note term = inventory := term :: !inventory
@@ -9611,13 +9612,20 @@ in
         case collection_let_children term of
           SOME terms => terms
         | NONE => SmtResource.term_children_under (depth > 0) term
-      val _ = SmtResource.walk_dag children note (Lib.K true) goal
+      val _ = List.app
+        (ignore o SmtResource.walk_dag children note (Lib.K true)) roots
       val terms = List.rev (!inventory)
       val operations = bag_marker_operations Z3LambdaArray (Lib.K false)
       val seeds = SmtLib_CollectionMarkers.indexed_seeds operations terms
-      val (bags, _) = if null seeds then ([],[]) else
-        SmtLib_CollectionMarkers.close_indexed operations collection_symbol
-          terms seeds
+    in
+      if null seeds then [] else
+        #1 (SmtLib_CollectionMarkers.close_indexed operations collection_symbol
+          terms seeds)
+    end
+
+  fun curried_bag_result_heads needs_range goal =
+    let
+      val bags = indexed_z3_bag_terms [goal]
       val seen = SmtReplayCanon.new_pointer_table ()
       fun remove v heads =
         if HOLset.member (heads,v) then HOLset.delete (heads,v) else heads
@@ -9688,23 +9696,33 @@ in
              if same_const intSyntax.Num_tm bag then projected index
              else marked bag
            end))
+      (* Cache the image of the natural operand, since distributing its
+         cast creates fresh applications even when the branches are shared. *)
+      val images = SmtReplayCanon.new_pointer_table ()
+      fun cast operand = SmtPointerTable.memo images operand (fn () =>
+        let val injected = intSyntax.mk_injected operand in
+          if not (observed operand) then Thm.REFL injected
+          else if boolSyntax.is_cond operand then
+            lower_arguments (lower_cond injected)
+          else if intSyntax.is_Num operand then lower_cast injected
+          else Thm.REFL injected
+        end)
+      and lower_arguments theorem =
+        Conv.RIGHT_CONV_RULE (Conv.BINOP_CONV (cast o Term.rand)) theorem
     in
-      fn visit => fn term =>
+      fn _ => fn term =>
         if Term.is_comb term then
           let val (operator, right) = Term.dest_comb term in
             if inject operator then
-              if observed right then
-                if boolSyntax.is_cond right then
-                  SOME (continue_normalization visit (lower_cond term))
-                else if intSyntax.is_Num right then SOME (lower_cast term)
-                else NONE
+              if (boolSyntax.is_cond right orelse intSyntax.is_Num right)
+                 andalso observed right then SOME (cast right)
               else NONE
             else if Term.is_comb operator then
               let val (head, left) = Term.dest_comb operator in
                 case List.find (fn (opn,_) => same_const opn head) compare of
                   SOME (_, convert) =>
                     if observed left orelse observed right then
-                      SOME (continue_normalization visit (convert term))
+                      SOME (lower_arguments (convert term))
                     else NONE
                 | NONE => NONE
               end
@@ -9713,9 +9731,18 @@ in
         else NONE
     end
 
-  fun curried_bag_result_conversion selected tm =
+  fun bag_count_range f =
     let
-      val carriers = ref Term.empty_tmset
+      val (types, _) = boolSyntax.strip_fun (Term.type_of f)
+      val g = Term.genvar (boolSyntax.list_mk_fun (types,intSyntax.int_ty))
+      val args = List.map Term.genvar types
+      fun image operator apply = Term.list_mk_abs (args,
+        apply (Term.list_mk_comb (operator,args)))
+    in (g, image g intSyntax.mk_Num, image f intSyntax.mk_injected) end
+
+  fun bag_result_conversion selected initial tm =
+    let
+      val carriers = ref initial
       val seen = SmtReplayCanon.new_pointer_table ()
       fun carries term = SmtPointerTable.memo seen term (fn () =>
         if Term.is_comb term then carries (Term.rator term)
@@ -9729,17 +9756,9 @@ in
           in
             if HOLset.member (selected,f) then
               let
-                val (types, _) = boolSyntax.strip_fun (Term.type_of f)
-                val g = Term.genvar (boolSyntax.list_mk_fun (types,
-                  intSyntax.int_ty))
+                val encoding as (g,_,_) = bag_count_range f
                 val _ = carriers := HOLset.add (!carriers,g)
-                val args = List.map Term.genvar types
-                fun image operator apply = Term.list_mk_abs (args,
-                  apply (Term.list_mk_comb (operator,args)))
-              in
-                SOME (quantified_num_transfer tm (f,body) (g,
-                  image g intSyntax.mk_Num, image f intSyntax.mk_injected))
-              end
+              in SOME (quantified_num_transfer tm (f,body) encoding) end
             else NONE
           end
         else NONE
@@ -9767,9 +9786,31 @@ in
       val reduce = new_shared_preprocessor beta
     in
       case convert tm of
-        NONE => Thm.REFL tm
+        NONE => if HOLset.isEmpty initial then Thm.REFL tm
+                else Option.getOpt (reduce tm, Thm.REFL tm)
       | SOME theorem => continue_normalization reduce theorem
     end
+
+  fun curried_bag_result_conversion selected =
+    bag_result_conversion selected Term.empty_tmset
+
+  (* Free carriers are absent from the held hypotheses. Substitute all
+     their images together, and restore the counts by checked round trips. *)
+  fun free_bag_count_ranges free (held,current) =
+    let
+      val ranges = List.map (fn f => (f,bag_count_range f)) free
+      val initial = HOLset.addList (Term.empty_tmset,
+        List.map (fn (_, (g,_,_)) => g) ranges)
+      val lifted = Term.subst (List.map (fn (f,(_,image,_)) =>
+        {redex = f, residue = image}) ranges) current
+      fun restore proof =
+        let
+          val inverse = List.map (fn (_,(g,_,unlift)) =>
+            {redex = g, residue = unlift}) ranges
+          val equations = List.map (fn (f,encoding) =>
+            {redex = f, residue = num_transfer_round_trip encoding}) ranges
+        in Thm.SUBST equations current (Thm.INST inverse proof) end
+    in (initial,(held,lifted),restore) end
 
   (* New Int ranges are selected independently of the ordinary num transfer.
      In particular, word and natural arguments keep their original types. *)
@@ -9782,19 +9823,6 @@ in
 
       fun transport (selected,carries_counts) (held, current) context =
         let
-          (* Kernel binding and substitution visit the term as a tree.
-             Name shared subterms before entering those rules, and
-             restore the compact theorem with the definition equations. *)
-          val (names, compact, restore) =
-            SmtCongruence.name_shared_with_sources current
-          fun add_name ((v,source),heads) =
-            if has_count_result 1 v andalso carries_counts source
-            then HOLset.add (heads,v) else heads
-          val selected = List.foldl add_name selected names
-          val vars = SmtReplayImport.free_variables_dag compact
-          val held_vars = SmtReplayImport.FVL_dag held Term.empty_tmset
-          val free = HOLset.listItems (HOLset.difference
-            (HOLset.intersection (selected,vars),held_vars))
           val uses = SmtReplayCanon.new_pointer_table ()
           fun relevant term = SmtPointerTable.memo uses term (fn () =>
             if boolSyntax.is_cond term then
@@ -9808,13 +9836,48 @@ in
                 (SmtReplayImport.free_variables_dag term))
             else Term.is_var term andalso HOLset.member (selected,term))
           val expand = curried_bag_applications relevant
-          fun expose tm = Option.getOpt (expand tm, Thm.REFL tm)
-          val (subgoals, validate) =
-            (CONV_TAC expose THEN
-             MAP_EVERY (fn v => SPEC_TAC (v,v)) free THEN
-             CONV_TAC (curried_bag_result_conversion selected) THEN
-             EVERY (List.map (Lib.K GEN_TAC) free)) (held,compact) context
-        in (subgoals, restore o validate) end
+          val (exposed, unexpose) =
+            case expand current of
+              NONE => (current, Lib.I)
+            | SOME equation =>
+                let
+                  val share = new_application_sharer
+                    {share_abstractions = false, memoize = true}
+                  val (shared, restore) = share
+                    (boolSyntax.rhs (Thm.concl equation))
+                  fun back theorem =
+                    let val exposed = Thm.TRANS equation
+                          (restore (Thm.REFL shared))
+                    in SmtReplayTermBridge.match_eq_mp (Thm.SYM exposed)
+                         theorem end
+                in (shared, back) end
+          (* Expose the bag applications before naming repeated operands,
+             so definitions use the same range as the observed reads.
+             Compact before binding and substitution in the kernel. *)
+          val (names, compact, restore) =
+            SmtCongruence.name_repeated_with_sources exposed
+          fun add_name ((v,source),heads) =
+            if (has_count_result 1 v orelse Term.type_of v = numSyntax.num)
+               andalso carries_counts source
+            then HOLset.add (heads,v) else heads
+          val selected = List.foldl add_name selected names
+          val vars = SmtReplayImport.free_variables_dag compact
+          val held_vars = SmtReplayImport.FVL_dag held Term.empty_tmset
+          val free = HOLset.listItems (HOLset.difference
+            (HOLset.intersection (selected,vars),held_vars))
+          val (subgoals, restore_counts) =
+            if null free then
+              CONV_TAC (curried_bag_result_conversion selected)
+                (held,compact) context
+            else
+              let
+                val (initial, lifted, restore_free) =
+                  free_bag_count_ranges free (held,compact)
+                val (subgoals, validate) =
+                  CONV_TAC (bag_result_conversion selected initial)
+                    lifted context
+              in (subgoals, restore_free o validate) end
+        in (subgoals, unexpose o restore o restore_counts) end
 
       fun prepare (goal as (_, current)) =
         let
@@ -9844,28 +9907,34 @@ in
 
   (* Lower comparisons and casts of marked bag reads before theorem
      discovery adds the opaque natural arithmetic bridge. *)
-  fun Z3_WORD_BAG_COMPARE_TAC (goal as (asms,concl)) =
+  fun Z3_WORD_BAG_COMPARE_TAC (goal as (asms,concl)) context =
     let
       open Tactic Tactical
 
-      val bags = Susp.delay (fn () => query_bag_terms Z3LambdaArray false goal)
-      fun marked bag = HOLset.member (Susp.force bags,bag)
-      (* Beta reduction can leave the read of a marked lambda as
-         Num (counts index). Match its bag before promoting it. *)
-      fun projected index = Term.is_comb index andalso
-        (let val (counts,element) = Term.dest_comb index
-             val v = Term.genvar (Term.type_of element)
-         in marked (Term.mk_abs (v,
-              intSyntax.mk_Num (Term.mk_comb (counts,v)))) end)
-      val observe = bag_count_observations projected marked
-    in
-      if has_bag_operator (concl :: asms) andalso
-         goal_entangles_num_and_word goal then
+      val roots = concl :: asms
+      fun lower context =
         let
-          val rewrite = new_shared_preprocessor observe
+          val bags = Susp.delay (fn () => HOLset.addList
+            (Term.empty_tmset,indexed_z3_bag_terms roots))
+          fun marked bag = HOLset.member (Susp.force bags,bag)
+          (* Beta reduction can leave the read of a marked lambda as
+             Num (counts index). Match its bag before promoting it. *)
+          fun projected index = Term.is_comb index andalso
+            (let val (counts,element) = Term.dest_comb index
+                 val v = Term.genvar (Term.type_of element)
+             in marked (Term.mk_abs (v,
+                  intSyntax.mk_Num (Term.mk_comb (counts,v)))) end)
+          val rewrite = new_shared_preprocessor
+            (bag_count_observations projected marked)
           fun conv term = Option.getOpt (rewrite term, Thm.REFL term)
-        in (RULE_ASSUM_TAC (Conv.CONV_RULE conv) THEN CONV_TAC conv) goal end
-      else ALL_TAC goal
+        in
+          (RULE_ASSUM_TAC (Conv.CONV_RULE conv) THEN CONV_TAC conv)
+            goal context
+        end
+    in
+      if has_bag_operator roots andalso goal_entangles_num_and_word goal then
+        SmtResource.replay_step "bag count observations" lower context
+      else ALL_TAC goal context
     end
 
   fun is_hol_string tm =

@@ -76,6 +76,10 @@ sig
   val name_shared_with_sources : Term.term ->
     (Term.term * Term.term) list * Term.term * (Thm.thm -> Thm.thm)
 
+  (* Name operands used more than once, keeping the original source terms. *)
+  val name_repeated_with_sources : Term.term ->
+    (Term.term * Term.term) list * Term.term * (Thm.thm -> Thm.thm)
+
   (* Keep auxiliary definitions separate from the obligation. The restore
      function instantiates the source and shared names in one compact step. *)
   val instantiate_shared : (Term.term * Term.term) list -> Term.term ->
