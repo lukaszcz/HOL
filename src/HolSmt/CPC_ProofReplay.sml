@@ -7238,31 +7238,7 @@ local
     replay_equiv_elim ClausalPlan.EquivElim1
       equiv_elim1_contradiction prems
 
-  fun arith_prove target =
-    profile "CPC(rung:arith/cases)" SmtArithProve.prove_with_cases target
-    handle Feedback.HOL_ERR _ =>
-      profile "CPC(rung:arith/full_simp)" Tactical.TAC_PROOF
-        (([], target), bossLib.FULL_SIMP_TAC bossLib.arith_ss [])
-    handle Feedback.HOL_ERR _ =>
-      profile "CPC(rung:arith/int_arith)" Tactical.TAC_PROOF
-        (([], target), intLib.ARITH_TAC)
-    handle error as Feedback.HOL_ERR _ =>
-      (* The rungs above treat totalized div/mod as opaque atoms, but
-         cvc5 steps can rely on their definitions, e.g. that
-         smt_emod_total a 0 = a. *)
-      let
-        val unfolding = Rewrite.PURE_REWRITE_CONV
-          [HolSmtTheory.smt_ediv_total_def,
-           HolSmtTheory.smt_emod_total_def] target
-          handle Conv.UNCHANGED => raise error
-        val unfolded = boolSyntax.rhs (Thm.concl unfolding)
-      in
-        Thm.EQ_MP (Thm.SYM unfolding)
-          (profile "CPC(rung:arith/total_div_mod)" Tactical.TAC_PROOF
-            (([], unfolded), intLib.ARITH_TAC))
-      end
-
-  val arith_prove_from_prems = prove_from_prems arith_prove
+  val arith_prove_from_prems = prove_from_prems SmtArithProve.prove
 
   fun replay_arith_abs_eq args =
     case args of
@@ -7295,8 +7271,8 @@ local
             (* Equal sides, or a closed one, go whole: the prover evaluates
                them faster than it decides the law over variables *)
             if Term.aconv left right orelse closed left orelse closed right
-            then arith_prove target
-            else schematic arith_prove [left, right] target
+            then SmtArithProve.prove target
+            else schematic SmtArithProve.prove [left, right] target
           end
     | _ => raise ERR "arith-abs-eq" "expected two arithmetic arguments"
 
@@ -7653,7 +7629,7 @@ local
           val target = boolSyntax.mk_eq
             (arith_geq (maximum, left), boolSyntax.T)
         in
-          schematic arith_prove [left, right] target
+          schematic SmtArithProve.prove [left, right] target
         end
     | _ => raise ERR "arith-max-geq1" "expected two arithmetic arguments"
 
@@ -7666,7 +7642,7 @@ local
           val target = boolSyntax.mk_eq
             (arith_geq (maximum, right), boolSyntax.T)
         in
-          schematic arith_prove [left, right] target
+          schematic SmtArithProve.prove [left, right] target
         end
     | _ => raise ERR "arith-max-geq2" "expected two arithmetic arguments"
 
@@ -7679,7 +7655,7 @@ local
           val target = boolSyntax.mk_eq
             (arith_leq (minimum, right), boolSyntax.T)
         in
-          schematic arith_prove [left, right] target
+          schematic SmtArithProve.prove [left, right] target
         end
     | _ => raise ERR "arith-min-lt2" "expected two arithmetic arguments"
 
@@ -7816,7 +7792,7 @@ local
             (Conv.RAND_CONV (Conv.REWR_CONV integerTheory.int_ge),
              Conv.REWR_CONV integerTheory.INT_NOT_LE) right
         in Thm.TRANS le_lt (Thm.SYM not_ge) end
-      else arith_prove target
+      else SmtArithProve.prove target
     end
 
   fun replay_arith_rule name args =
@@ -9756,14 +9732,15 @@ local
           ("unsupported CPC Set step: rule=trust; theory=set; " ^
            "conclusion=" ^ Library.term_to_string target)
       fun replay_bag budget =
-        SmtBagProve.bag_rung admit arith_prove target budget
+        SmtBagProve.bag_rung admit SmtArithProve.prove target budget
       fun prove_scoped_bag budget =
         let
           val context =
               HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
               List.map Thm.concl prems
           val rung = if native_bag then
-              SmtBagProve.bag_contextual_rung_with_source_retry arith_prove
+              SmtBagProve.bag_contextual_rung_with_source_retry
+                SmtArithProve.prove
             else SmtBagProve.bag_contextual_rung
           val theorem = rung admit context target budget
         in
@@ -9779,7 +9756,7 @@ local
       fun replay_fp () =
         SmtFpProve.fp_prove_with_atom_lowering
           (SmtFpGraph.lower_atom_in (Portable.HOLSusp.force fp_lowering))
-          arith_prove [] target
+          SmtArithProve.prove [] target
       fun replay_fp_word_bridge () =
         let
           val sources = fp_bridge_sources target
@@ -10830,7 +10807,7 @@ local
         end
       fun replay_fp_contextual () =
         let
-          val context = SmtSkeletonDispatch.new_context arith_prove
+          val context = SmtSkeletonDispatch.new_context SmtArithProve.prove
           fun without_hypotheses () =
             #theorem (SmtSkeletonDispatch.prove context target)
           fun with_hypotheses () =
@@ -10916,7 +10893,7 @@ local
           val thm =
             SmtStringProve.string_rewrite_prove target
             handle Feedback.HOL_ERR _ =>
-              SmtStringProve.string_prove arith_prove target
+              SmtStringProve.string_prove SmtArithProve.prove target
             handle Feedback.HOL_ERR _ =>
               SmtStringProve.string_contextual_prove context target
         in
@@ -11359,7 +11336,7 @@ local
                   val normalized_tm = boolSyntax.rhs (Thm.concl tm_norm)
                   val normalized_result =
                     boolSyntax.rhs (Thm.concl result_norm)
-                  val middle = arith_prove
+                  val middle = SmtArithProve.prove
                     (boolSyntax.mk_eq (normalized_tm, normalized_result))
                 in
                   Thm.TRANS tm_norm
@@ -11726,7 +11703,7 @@ local
              result)
         in
           derive_arith_mult_monotone true target
-          handle Feedback.HOL_ERR _ => arith_prove target
+          handle Feedback.HOL_ERR _ => SmtArithProve.prove target
         end
     | _ => raise ERR "arith_mult_neg"
       "expected a coefficient and an arithmetic relation"
@@ -11766,7 +11743,7 @@ local
              result)
         in
           derive_arith_mult_monotone false target
-          handle Feedback.HOL_ERR _ => arith_prove target
+          handle Feedback.HOL_ERR _ => SmtArithProve.prove target
         end
     | _ => raise ERR "arith_mult_pos"
       "expected a coefficient and a non-negative arithmetic literal"
@@ -13631,7 +13608,7 @@ local
           SmtStringProve.string_rewrite_prove target
         handle Feedback.HOL_ERR _ =>
         profile "CPC(rung:string/theory)"
-          (SmtStringProve.string_prove arith_prove) target
+          (SmtStringProve.string_prove SmtArithProve.prove) target
         handle Feedback.HOL_ERR _ =>
         profile "CPC(rung:string/contextual)" contextual_prove ()
         handle Feedback.HOL_ERR _ =>
