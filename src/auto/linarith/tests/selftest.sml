@@ -5778,19 +5778,23 @@ val _ =
        in closes (linarithLib.LINARITH_TAC []) given andalso
           within 10000 given end)
 
+local
+  fun chain relation n =
+    let
+      val other = ``((y:num) <= 0 /\ x <> 2) \/ (y + 1 <= 1 /\ x <= 2)``
+      val qs = List.tabulate (n, fn i =>
+        Term.mk_var ("q" ^ Int.toString i, numSyntax.num))
+      val links = ListPair.map relation (``x:num`` :: qs, qs @ [``1:num``])
+    in [key, other, hd bounds] @ offsets @ links end
+in
 val _ =
   check
     ("a chain of inequalities need not be searched for a bound",
      fn () =>
        let
-         val other = ``((y:num) <= 0 /\ x <> 2) \/ (y + 1 <= 1 /\ x <= 2)``
          fun run n =
            let
-             val chain = List.tabulate (n, fn i =>
-               Term.mk_var ("q" ^ Int.toString i, numSyntax.num))
-             val links = ListPair.map numSyntax.mk_leq
-               (``x:num`` :: chain, chain @ [``1:num``])
-             val given = [key, other, hd bounds] @ offsets @ links
+             val given = chain numSyntax.mk_leq n
              val bound = List.last bounds
            in
              within 100000 given andalso
@@ -5800,6 +5804,12 @@ val _ =
        in
          run 13 andalso run 16
        end)
+
+val _ =
+  check
+    ("a chain of equalities reaches the excluded endpoint within budget",
+     fn () => within 100000 (chain boolSyntax.mk_eq 30))
+end
 
 val _ =
   check

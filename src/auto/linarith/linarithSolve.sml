@@ -312,24 +312,32 @@ fun compare_key ((ty1, k1, cs1), (ty2, k2, cs2)) =
 
 datatype elimination_result = Rows of lineq list | Contradiction of injust
 
-(* Independent rows are already nontrivial. Derived rows are examined in
-   their original order, so a constant contradiction can stop the scan. *)
+(* Only fresh rows can be constant. Examine them in order, preserving
+   the first contradiction. A metered pass constructs every row before
+   testing any, so even an early contradiction pays all applications. *)
+fun new_rows (work : work) derive rows known =
+  let
+    fun collect build kept [] = Rows (List.revAppend (kept, known ()))
+      | collect build kept (row :: rest) =
+          let val derived as Lineq (_, _, _, just) = build row
+          in
+            if (candidate work; is_trivial_with work derived) then
+              if (candidate work; is_contradictory derived) then
+                Contradiction just
+              else collect build kept rest
+            else collect build (derived :: kept) rest
+          end
+  in
+    if #metered work then collect Lib.I [] (List.map derive rows)
+    else collect derive [] rows
+  end
+
 fun eliminate_equation work drop_column pivot independent dependent =
   let
     fun derive row =
       (application work; elim_var_with work drop_column pivot row)
-    fun collect kept [] = Rows (List.revAppend (kept, independent))
-      | collect kept (row :: rest) =
-          let val derived as Lineq (_, _, _, just) = derive row
-          in
-            if is_trivial_with work derived then
-              if is_contradictory derived then Contradiction just
-              else collect kept rest
-            else collect (derived :: kept) rest
-          end
   in
-    if #metered work then Rows (List.map derive dependent @ independent)
-    else collect [] dependent
+    new_rows work derive dependent (fn () => independent)
   end
 
 fun eliminate_pairs (work : work) drop_column independent pos neg =
@@ -503,13 +511,8 @@ fun trace (work : work) message = traceUtil.trace (#level work) 2 message
 (* SOME just is a refutation of the rows; NONE is elimination run to a
    system with no eliminable column left, which is the rows failing to
    refute rather than the search giving up early. *)
-fun elim_rows_with (work : work) column nontrivial ineqs =
+fun elim_rows_with (work : work) column nontriv =
   let
-    val (triv, nontriv) =
-      if nontrivial then ([], ineqs)
-      else
-        List.partition
-          (fn row => (candidate work; is_trivial_with work row)) ineqs
     fun report_pivot kind v =
       trace work (fn () => kind ^ " pivot " ^ Int.toString (column v))
     (* Unmetered elimination can drop the pivot column from the rows.
@@ -543,7 +546,7 @@ fun elim_rows_with (work : work) column nontrivial ineqs =
               in
                 report_pivot "equation" v;
                 case result of
-                    Rows rows => next drop_column (not (#metered work)) rows
+                    Rows rows => next drop_column rows
                   | Contradiction just => SOME just
               end
           | NONE =>
@@ -575,22 +578,13 @@ fun elim_rows_with (work : work) column nontrivial ineqs =
                        else
                          case eliminate_pairs work drop_column
                                 independent pos neg of
-                             Rows rows => next drop_column true rows
+                             Rows rows => next drop_column rows
                            | Contradiction just => SOME just
                      end)
       end
   in
-    case List.find (fn row => (candidate work; is_contradictory row)) triv of
-        SOME (Lineq (_, _, _, just)) => SOME just
-      | NONE =>
-        (* Metered search charges a second classification pass. *)
-        if #metered work andalso not (List.null triv) then
-          elim_rows_with work column false nontriv
-        else if List.null nontriv then NONE
-        else pivot ()
+    if List.null nontriv then NONE else pivot ()
   end
-
-fun elim_with work rows = elim_rows_with work Lib.I false rows
 
 fun scale m rat =
   let
@@ -755,11 +749,6 @@ fun mklineq_with work index
 
 (* Nonneg is the registry-extensible replacement for upstream mknat
    (fast_lin_arith.ML:549-553). *)
-fun mknonneg width (index, atom) =
-  Lineq (zero, Le,
-         List.tabulate (width, fn i => if i = index then one else zero),
-         Nonneg atom)
-
 fun nonnegative_rows width atoms =
   let
     fun zeros 0 tail = tail
@@ -888,44 +877,16 @@ fun refute_system_with (work : work) is_nonnegative items justs =
         end
       else indexed_atoms items
     val numbered_atoms = Lib.enumerate 0 atoms
-    val nonneg_row = mknonneg (#width index)
+    (* Check eligibility in atom order even if an assumption refutes
+       the system before any unit row is needed. Unit rows are known
+       nontrivial. *)
     fun eligible (_, atom) = (candidate work; is_nonnegative atom)
+    val eligible_atoms = List.filter eligible numbered_atoms
+    fun units () = nonnegative_rows (#width index) eligible_atoms
     val contradiction =
-      if #metered work then
-        let
-          val nonnegative =
-            List.mapPartial
-              (fn atom => if eligible atom then SOME (nonneg_row atom)
-                          else NONE)
-              numbered_atoms
-        in
-          elim_with work
-            (List.map (mklineq_with work index) items @ nonnegative)
-        end
-      else
-        let
-          (* Check eligibility in atom order even if an assumption
-             refutes the system before any unit row is needed. *)
-          val eligible_atoms = List.filter eligible numbered_atoms
-          (* Keep the assumption order and stop at the first
-             contradiction. Unit rows are already nontrivial. *)
-          fun collect kept [] =
-                elim_rows_with work Lib.I true
-                  (List.revAppend
-                    (kept, nonnegative_rows (#width index) eligible_atoms))
-            | collect kept (item :: rest) =
-                let
-                  val row as Lineq (_, _, _, just) =
-                    mklineq_with work index item
-                in
-                  if is_trivial_with work row then
-                    if is_contradictory row then SOME just
-                    else collect kept rest
-                  else collect (row :: kept) rest
-                end
-        in
-          collect [] items
-        end
+      case new_rows work (mklineq_with work index) items units of
+          Contradiction just => SOME just
+        | Rows rows => elim_rows_with work Lib.I rows
   in
     Option.map (fn just => just :: justs) contradiction
   end
