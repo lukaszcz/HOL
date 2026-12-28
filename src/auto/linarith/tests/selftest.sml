@@ -1447,6 +1447,35 @@ val _ =
     ("replay golden: Asm",
      fn () => replay_is_false [num_leq num_one num_zero] (Asm 0))
 
+(* The first occurrence of p is normalized at both additions, the
+   second only at the root. They must still cancel, even under f. *)
+val _ =
+  check
+    ("transitivity cancels products along unequal replay paths",
+     fn () =>
+       let
+         val product = ``(a + b) * ((c + d) * (e + h)):num``
+         val opaque = ``(f:num -> num) (a * (b + (c + (d + e))))``
+         fun closes p =
+           valid_closes (linarithLib.LINARITH_TAC [])
+             ([``(y:num) <= ^p``, ``(z:num) <= y``], ``(z:num) <= ^p``)
+       in closes opaque andalso closes product end)
+
+val _ =
+  check
+    ("nonnegativity cancels an opaque bound using only the given premise",
+     fn () =>
+       let
+         val p = ``(f:num -> num) (a * (b + (c + (d + e))))``
+         val bounds = ``^p <= y /\ (y:num) < 0``
+         val proof = linarithReplay.mkthm traceUtil.silent
+           (Drule.CONJUNCTS (Thm.ASSUME bounds))
+           (Added (Added (Asm 0, LessD (Asm 1)), Nonneg p))
+       in
+         Term.aconv (Thm.concl proof) boolSyntax.F andalso
+         HOLset.equal (Thm.hypset proof, HOLset.add (Term.empty_tmset, bounds))
+       end)
+
 val _ =
   check
     ("replay a shared certificate with the same hypotheses as traced replay",

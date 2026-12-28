@@ -561,6 +561,20 @@ val _ =
 
 val _ =
   check
+    ("an outer injection does not hide a sum inside a function argument",
+     fn () =>
+       let
+         fun transitive arg =
+           let val bound = ``(f:int->num) (&(^arg))``
+           in
+             valid_closes (linarithLib.SIMPLE_LINARITH_TAC [])
+               ([numSyntax.mk_leq (m, bound), numSyntax.mk_leq (n, m),
+                 ileq ii n_int], ileq ii (intSyntax.mk_injected bound))
+           end
+       in transitive ``(a:num) + a`` andalso transitive ``(a:num) * 2`` end)
+
+val _ =
+  check
     ("mixed int-to-real replay uses the registered injection",
      fn () =>
        valid_closes (linarithLib.SIMPLE_LINARITH_TAC [])

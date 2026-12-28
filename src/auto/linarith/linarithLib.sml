@@ -196,9 +196,11 @@ fun full_arguments function arguments =
    splits it and asks again.  So refute answers NONE rather than
    failing, and only a caller that has run out of splits pays for the
    diagnostics below. *)
-fun refutation_with (work : work) config (assumptions, conclusion) =
-  linarithReplay.refutation_noting (fn () => #limited work := true)
-    (#level work) (#budget work) config assumptions conclusion
+fun refutation_with final (work : work) config (assumptions, conclusion) =
+  (if final then linarithReplay.refutation_noting
+   else linarithReplay.supporting_refutation)
+    (fn () => #limited work := true) (#level work) (#budget work)
+    config assumptions conclusion
 
 (* Only the search's own exhaustion may be answered by another attempt.
    A replay or extension error can carry the same public diagnostic. *)
@@ -218,7 +220,7 @@ fun exhausted (work : work) function hint (assumptions, conclusion) =
    failure function hint)
 
 fun core_with work function hint config goal ctxt =
-  case linarithSolve.finish (refutation_with work config goal) of
+  case linarithSolve.finish (refutation_with true work config goal) of
       SOME tactic => tactic goal ctxt
     | NONE => raise exhausted work function hint goal
 
@@ -976,7 +978,7 @@ local
           in normalization work; Thm.INST subst th end
       in
         Option.map restore
-          (linarithSolve.finish (refutation_with work config goal))
+          (linarithSolve.finish (refutation_with false work config goal))
       end
 in
 (* Prefer a tied pair of comparisons if both already force an
@@ -1386,7 +1388,10 @@ fun split_on_demand_with caller work function config
              (normalization work;
               Tactical.THEN (flatten, decide Supporting hint spent) goal ctxt))
     and decide scope hint spent goal ctxt =
-      case refutation_with work config goal of
+      (* Only retry a final proof on schematic atoms. A new conditional
+         rewrite in the simplifier can change the goal but leave the
+         original atom in the premises that bound it. *)
+      case refutation_with (final_call caller) work config goal of
           linarithSolve.Immediate (SOME tactic) => tactic goal ctxt
         | linarithSolve.Immediate NONE =>
             branch (case scope of Shared _ => Supporting | _ => scope)

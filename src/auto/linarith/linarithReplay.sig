@@ -23,6 +23,14 @@ sig
     config -> Term.term list -> Term.term ->
     Abbrev.tactic option linarithSolve.attempt
 
+  (* For auxiliary proofs that determine how a larger problem is
+     rewritten or split. As above, without retrying a certificate on
+     schematic atoms. The forward helpers also use this path. *)
+  val supporting_refutation :
+    (unit -> unit) -> traceUtil.level -> searchBudget.budget option ->
+    config -> Term.term list -> Term.term ->
+    Abbrev.tactic option linarithSolve.attempt
+
   (* refute config assumptions conclusion searches for a certificate
      refuting those terms and returns the tactic that replays it, so
      the tactic must be applied to the goal they were taken from.  The
