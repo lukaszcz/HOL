@@ -2914,6 +2914,21 @@ Proof
   rpt gen_tac >> Cases_on `b = 0` >> simp [smt_rdiv_eq_div]
 QED
 
+Theorem smt_rdiv_integer_divisor_reduction:
+  !a b. smt_rdiv a (real_of_int b) =
+    if b = 0 then smt_rdiv a 0 else a / real_of_int b
+Proof
+  rpt gen_tac >>
+  qspecl_then [`a`, `real_of_int b`] mp_tac smt_rdiv_reduction >> simp []
+QED
+
+Theorem smt_real_abs_reduction:
+  !a:real. abs a = if a < 0 then -a else a
+Proof
+  PURE_REWRITE_TAC [realaxTheory.real_abs, GSYM realTheory.REAL_NOT_LT,
+                    COND_NEG] >> simp []
+QED
+
 Theorem smt_ediv_total_compute[compute]:
   smt_ediv_total a b =
     if b = 0 then 0 else if 0 < b then a / b else -(a / -b)
@@ -3009,6 +3024,25 @@ Theorem smt_int_log2_pow2:
   !n. smt_int_log2 (2 ** n) = &n
 Proof
   simp [smt_int_log2_def, int_two_exp, bitTheory.LOG2_TWOEXP]
+QED
+
+Theorem smt_int_log2_bounds:
+  !u. let k = smt_int_log2 u in
+    (0 < u ==>
+      (if k < 0 then 0 else 2 ** Num k) <= u /\
+      u < (if k + 1 < 0 then 0 else 2 ** Num (k + 1))) /\
+    (~(0 < u) ==> (k = 0))
+Proof
+  gen_tac >> PURE_REWRITE_TAC [LET_THM] >> BETA_TAC >> conj_tac
+  >- (strip_tac >>
+      `0 <= u` by intLib.ARITH_TAC >>
+      drule integerTheory.NUM_POSINT_EXISTS >>
+      disch_then (Q.X_CHOOSE_THEN `n` SUBST_ALL_TAC) >>
+      fs [smt_int_log2_def, integerTheory.INT_LE, integerTheory.INT_ADD,
+          int_two_exp, bitTheory.LOG2_def] >>
+      mp_tac (Q.SPECL [`2`, `n`] logrootTheory.LOG) >>
+      simp [arithmeticTheory.ADD1]) >>
+  simp [smt_int_log2_def, integerTheory.INT_NOT_LT]
 QED
 
 Theorem smt_int_ispow2_iff:
@@ -3478,6 +3512,14 @@ Proof
       R ``!r f:real.
           (r - 1r < f /\ f <= r) ==>
           (0r <= r - f /\ r - f < 1r)``]
+QED
+
+Theorem smt_is_int_reduction:
+  !r. (intreal$is_int r <=> (r = real_of_int (intreal$INT_FLOOR r))) /\
+      (0r <= r - real_of_int (intreal$INT_FLOOR r) /\
+       r - real_of_int (intreal$INT_FLOOR r) < 1r)
+Proof
+  simp [intrealTheory.is_int_def, int_floor_remainder_bounds]
 QED
 
 Theorem real_of_int_eq_floor:

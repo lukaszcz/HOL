@@ -820,23 +820,46 @@ local
 
   fun proof_alpha () = Susp.force (!(cpc_proof_alpha ()))
 
-  (* HOL identifies flat and nested FORALL shapes. Record the first
-     immediate block size and keep a conflicting source shape ambiguous. *)
+  (* An alpha-equivalent formula can have several source block sizes.
+     Record them from largest to smallest. *)
   val cpc_forall_blocks = parse_table (fn () =>
-    (Redblackmap.mkDict Int.compare :
-      (int, Term.term * int option) Redblackmap.dict))
+    (Redblackmap.mkDict Int.compare : (int, int list) Redblackmap.dict))
+
+  fun forall_block_key term = #term (proof_alpha ()) term
+
+  fun cpc_forall_block_size term = Option.getOpt
+    (Redblackmap.peek (!(cpc_forall_blocks ()), forall_block_key term), [])
 
   fun record_forall_block (term, size) =
-    let val key = #term (proof_alpha ()) term in
-      case Redblackmap.peek (!(cpc_forall_blocks ()), key) of
-        NONE => cpc_forall_blocks () := Redblackmap.insert
-          (!(cpc_forall_blocks ()), key, (term, SOME size))
-      | SOME (_, NONE) => ()
-      | SOME (candidate, SOME previous) =>
-          if size = previous then () else
-            cpc_forall_blocks () := Redblackmap.insert
-              (!(cpc_forall_blocks ()), key, (candidate, NONE))
+    let
+      val blocks = cpc_forall_blocks ()
+      val key = forall_block_key term
+      val sizes = Option.getOpt (Redblackmap.peek (!blocks, key), [])
+    in
+      if List.exists (fn seen => seen = size) sizes then ()
+      else blocks := Redblackmap.insert (!blocks, key,
+        Portable.sort (fn a => fn b => a > b) (size :: sizes))
     end
+
+  fun cpc_forall_depth term =
+    let
+      fun count depth tm =
+        if boolSyntax.is_forall tm then
+          let val {variables, body, ...} = binder_view tm
+          in count (depth + List.length variables) body end
+        else depth
+    in count 0 term end
+
+  fun cpc_skolem_block_sizes (SOME size) _ = [size]
+    | cpc_skolem_block_sizes NONE quantified =
+        case cpc_forall_block_size quantified of
+          [] => [cpc_forall_depth quantified]
+        | sizes => sizes
+
+  fun same_cpc_term left right =
+    Portable.pointer_eq (left, right) orelse
+    let val identify = #term (proof_alpha ())
+    in identify left = identify right end
 
   fun record_cpc_binder_block (name, size, term) =
     if name = "forall" then record_forall_block (term, size) else ()
@@ -1617,7 +1640,7 @@ local
 
   (* Open applications that leave their scope. Within remaining binders,
      transport independent operands and keep dependent ones compact. *)
-  fun open_cpc_applications term =
+  fun open_cpc_applications_except keep term =
     if not (contains_compact term) then Thm.REFL term
     else
       let
@@ -1631,7 +1654,8 @@ local
           let
             val memo = cpc_term_table ()
             fun walk tm = SmtPointerTable.memo memo tm (fn () =>
-              case cpc_closure_application tm of
+              if keep tm then NONE
+              else case cpc_closure_application tm of
                 SOME open_term =>
                   let
                     val proof = open_term ()
@@ -1677,6 +1701,96 @@ local
           NONE => Thm.REFL term
         | SOME proof => canonical proof
       end
+
+  val open_cpc_applications = open_cpc_applications_except (Lib.K false)
+
+  (* Cut the native universal spine at the CPC block boundary. Construct
+     the selection proof on a small predicate and restore independent DAGs
+     only after the kernel has finished with the binders. *)
+  fun build_skolemization count quantified =
+    let
+      fun split 0 tm = ([], tm)
+        | split remaining tm =
+            let
+              val {variables, body, ...} = binder_view tm
+              val size = List.length variables
+            in
+              if remaining < size then
+                let val (outer, inner) = Lib.split_after remaining variables
+                in (outer, reclose
+                  {kind = Forall, variables = inner, body = body}) end
+              else
+                let val (rest, leaf) = split (remaining - size) body
+                in (variables @ rest, leaf) end
+            end
+      val (variables, body) = split count quantified
+      val (parts, restore) = abstract_binder_parts variables [body]
+      val source = boolSyntax.mk_neg (bind Forall (variables, List.hd parts))
+      val {theorem, choices} =
+        CPC_Proof.cpc_skolem_selection count (Thm.ASSUME source)
+      fun restore_choice ({redex, residue}, (values, witnesses)) =
+        let
+          val (variable, predicate) = boolSyntax.dest_select residue
+          val _ = remember_binder (Term.rand residue)
+            {kind = Lambda, variables = [variable], body = predicate}
+          val witness = if List.null values then residue
+            else substitute_view values residue
+        in ({redex = redex, residue = witness} :: values,
+            witness :: witnesses) end
+      val (substitutions, reversed) =
+        List.foldl restore_choice (restore, []) choices
+      val witnesses = List.rev reversed
+      fun prove () =
+        let
+          val selected = Thm.INST substitutions (Thm.DISCH source theorem)
+          val derived = List.foldl (fn (witness, thm) =>
+            Drule.PROVE_HYP (Thm.REFL witness) thm) selected witnesses
+          val antecedent = #1 (boolSyntax.dest_imp (Thm.concl derived))
+          val checked = Thm.MP derived (Thm.ASSUME antecedent)
+          val values = ListPair.mapEq (fn (redex, residue) =>
+            {redex = redex, residue = residue}) (variables, witnesses)
+          val target = boolSyntax.mk_neg (substitute_view values body)
+          val anchored = Thm.EQ_MP
+            (align_cpc_binders (Thm.concl checked) target) checked
+          (* Open packed applications in the specialized body while
+             preserving the choice terms named by the proof. *)
+          fun keep tm = List.exists (fn witness =>
+            Portable.pointer_eq (witness, tm)) witnesses
+        in Thm.DISCH antecedent
+             (Conv.CONV_RULE (open_cpc_applications_except keep) anchored) end
+    in {witnesses = witnesses, rule = Susp.delay prove} end
+
+  type skolem_recipe = {witnesses : Term.term list, rule : Thm.thm Susp.susp}
+
+  (* These proof-local entries own only a discharged rule. Each use
+     supplies its own checked premise and retains its hypotheses. *)
+  val cpc_skolemizations = parse_table (fn () => cpc_term_table () :
+    (int * open_block option * skolem_recipe) list SmtPointerTable.table)
+
+  fun cpc_skolemization count quantified =
+    let
+      val table = !(cpc_skolemizations ())
+      val view = open_binder quantified
+      fun same_view (NONE, NONE) = true
+        | same_view (SOME left, SOME right) = Portable.pointer_eq (left, right)
+        | same_view _ = false
+      val entries = Option.getOpt (SmtPointerTable.lookup table quantified, [])
+      val {witnesses, rule} =
+        case List.find (fn (size, saved, _) =>
+               count = size andalso same_view (view, saved)) entries of
+          SOME (_, _, result) => result
+        | NONE =>
+            let val result = build_skolemization count quantified
+            in SmtPointerTable.insert table quantified
+                 ((count, view, result) :: entries);
+               result end
+      fun prove premise =
+        let
+          val derived = Susp.force rule
+          val antecedent = #1 (boolSyntax.dest_imp (Thm.concl derived))
+        in Thm.MP derived (Thm.EQ_MP
+             (align_cpc_binders (Thm.concl premise) antecedent) premise) end
+    in {witnesses = witnesses, prove = prove} end
 
   fun specialization_arguments args
       ({kind, variables, body} : open_block) =
@@ -2950,14 +3064,11 @@ local
     | _ => cpc_skolem_error "cpc_array_deq_diff_parsefn"
         "malformed @array_deq_diff application"
 
-  fun immediate_forall_block where_ quantified =
-    case Redblackmap.peek (!(cpc_forall_blocks ()),
-        #term (proof_alpha ()) quantified) of
-      SOME (candidate, SOME size) => (candidate, size)
-    | SOME (_, NONE) => cpc_skolem_error where_
-        "source FORALL binder-block metadata is ambiguous"
-    | NONE => cpc_skolem_error where_
-        "source FORALL binder-block metadata is unavailable"
+  fun immediate_forall_block quantified =
+    let
+      val exact =
+        Option.map (List.length o #variables) (open_binder quantified)
+    in List.hd (cpc_skolem_block_sizes exact quantified) end
 
   fun cpc_quantifiers_skolemize_parsefn token indices args =
     case (token, indices, args) of
@@ -2975,11 +3086,8 @@ local
           val _ = if boolSyntax.is_forall quantified then ()
             else cpc_skolem_error where_
               "expected a FORALL Boolean formula"
-          val (canonical_quantified, immediate_count) =
-            immediate_forall_block where_ quantified
-          val {witnesses, ...} = CPC_Proof.cpc_skolem_witnesses
-            immediate_count
-            (Thm.ASSUME (boolSyntax.mk_neg canonical_quantified))
+          val immediate_count = immediate_forall_block quantified
+          val {witnesses, ...} = cpc_skolemization immediate_count quantified
           fun witness_at _ [] = cpc_skolem_error where_
                 "binder index is outside the quantified formula"
             | witness_at current (witness :: rest) =
@@ -4523,6 +4631,103 @@ local
       else locate_normalized_term dicts_ref normal
     end
 
+  (* Keep the lexical scope of a source operand so its original type can
+     be recovered even when elaboration inserted a real coercion. *)
+  datatype arithmetic_source = ArithmeticSource of
+    arithmetic_form * (unit -> Type.hol_type)
+  and arithmetic_form = SourceAtom of string
+    | SourceCall of string * (unit -> arithmetic_source) list
+    | OtherSource
+
+  fun arithmetic_source context raw =
+    let
+      val empty = Redblackmap.mkDict String.compare
+      fun inspect (context : term_context) locals enclose raw =
+        let
+          fun source form = ArithmeticSource (form, fn () =>
+            Susp.force (suspend_term context (fn dicts =>
+              let
+                val (body, operands) =
+                  normalize_located_term dicts (enclose raw)
+              in Term.type_of (elaborate_normalized_term
+                (with_spliced_operands dicts operands) body) end)))
+        in
+          case raw of
+            RawAtom token =>
+              (case Redblackmap.peek (locals, provenance_key token) of
+                 SOME binding => binding ()
+               | NONE =>
+                   (case Redblackmap.peek (#definitions context,
+                         provenance_key token) of
+                    SOME (Definition {raw = rhs, context = origin,
+                        value = TermAlias {located, ...}}) =>
+                      let
+                        val ArithmeticSource (form, _) =
+                          inspect origin empty Lib.I rhs
+                      in ArithmeticSource (form, fn () =>
+                        Term.type_of (#term (Susp.force located))) end
+                  | _ => source (SourceAtom token)))
+          | RawList (RawAtom "!" :: body :: _) =>
+              inspect context locals enclose body
+          | RawList [RawAtom "let", binder as RawList declarations, body] =>
+              let
+                fun bind (RawList [RawAtom name, rhs], environment) =
+                      Redblackmap.insert (environment, provenance_key name,
+                        fn () => inspect context locals enclose rhs)
+                  | bind (_, environment) = environment
+                fun close operand = enclose
+                  (RawList [RawAtom "let", binder, operand])
+              in inspect context (List.foldr bind locals declarations)
+                   close body end
+          | RawList (RawAtom operator :: operands) =>
+              source (SourceCall (operator, List.map (fn operand => fn () =>
+                inspect context locals enclose operand) operands))
+          | _ => source OtherSource
+        end
+    in inspect context empty Lib.I raw end
+
+  fun parse_reduction_argument dicts_ref get_token =
+    let
+      val raw = read_raw_term get_token
+      val {term, provenance} = elaborate_located_term dicts_ref raw
+      val (_, operands) = boolSyntax.strip_comb term
+      fun is_numeral token =
+        let val digits = if String.isPrefix "-" token then
+                String.extract (token, 1, NONE) else token
+        in digits <> "" andalso CharVector.all Char.isDigit digits end
+      fun integer_divisor (ArithmeticSource (form, _)) =
+        ArithmeticReductionProvenance
+          (case form of
+             SourceAtom token => if is_numeral token then IntegerNumeralDivisor
+                                 else IntegerExpressionDivisor
+           | _ => IntegerExpressionDivisor)
+      fun source_sort tm (ArithmeticSource (_, sort)) =
+        if intrealSyntax.is_real_of_int tm andalso
+           Type.compare (sort (), intSyntax.int_ty) = EQUAL then ReductionInt
+        else ReductionReal
+      (* A variadic spelling has the same outer pair as the explicit
+         left-associated form. The prefix of a real division is Real. *)
+      fun division head args =
+        case (head, List.rev args, operands) of
+          ("/", denominator :: prefix :: rest, [left, right]) =>
+            ArithmeticReductionProvenance (RealDivisionOperands
+              ((if List.null rest then source_sort left (prefix ())
+                else ReductionReal), source_sort right (denominator ())))
+        | ("div_total", denominator :: _ :: _, _) =>
+            integer_divisor (denominator ())
+        | ("mod_total", [denominator, _], _) =>
+            integer_divisor (denominator ())
+        | _ => provenance
+      fun observe (ArithmeticSource (SourceCall (head, [operand]), _)) =
+            if head = "@purify" orelse is_nary head then observe (operand ())
+            else provenance
+        | observe (ArithmeticSource (SourceCall (head, args), _)) =
+            division head args
+        | observe _ = provenance
+    in {term = term,
+        provenance = observe (arithmetic_source (term_context dicts_ref) raw)}
+    end
+
   fun parse_list_element dicts_ref get_token =
     let
       val (raw, operands) = read_normal_term dicts_ref get_token
@@ -5679,7 +5884,8 @@ local
                  " (rule " ^ rule_name ^ "): " ^
                  Feedback.message_of holerr)
           fun term_argument tokens =
-            parse_argument dicts_ref
+            (if #replay_handler rule = HArithReduction then
+               parse_reduction_argument else parse_argument) dicts_ref
               (Library.undo_look_ahead tokens get_token)
             handle Feedback.HOL_ERR holerr =>
               raise ERR "parse_step"
@@ -6158,6 +6364,11 @@ in
         (SmtPointerTable.lookup (!(cpc_closed_functions ())) term)
     else NONE
 
+  val cpc_forall_block_size = cpc_forall_block_size
+  val cpc_skolem_block_sizes = cpc_skolem_block_sizes
+  val cpc_forall_depth = cpc_forall_depth
+  val cpc_skolemization = cpc_skolemization
+  val same_cpc_term = same_cpc_term
   val open_binder = open_binder
   val is_binder = is_binder
   val bind_equality = bind_equality
