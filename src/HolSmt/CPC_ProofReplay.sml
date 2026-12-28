@@ -16877,7 +16877,8 @@ local
     end
 
   (* An array bag echo has the same pointwise count meaning as a
-     source hypothesis. Share the checked lookups across both closure passes. *)
+     source hypothesis. Share the checked lookups across both
+     closure passes. *)
   fun array_bag_echoes reuse context =
     let
       val conv = SmtBagProve.count_echo_conv
@@ -16891,11 +16892,13 @@ local
       fun checked hyp = Exn.Res
         (profile "CPC(closure:array_bag_echo)"
           (SmtResource.step_clock Timeout.apply
-            (SmtResource.scaled_time SmtResource.max_hypothesis_entailment_time)
+            (SmtResource.scaled_time
+              SmtResource.max_hypothesis_entailment_time)
             (fn _ => SmtResource.raise_limit "array_bag_echoes"
               "bag echo timeout") prove) hyp)
         handle failure as Feedback.HOL_ERR detail =>
-          if SmtResource.is_limit detail then raise failure else Exn.Exn failure
+          if SmtResource.is_limit detail then raise failure
+          else Exn.Exn failure
     in
       fn hyp => Exn.release
         (SmtPointerTable.memo cache hyp (fn () => checked hyp))

@@ -6091,6 +6091,20 @@ Proof
   Cases >> simp []
 QED
 
+(* Read an additive update at the query index, as with bag insertion. *)
+Theorem smt_bag_additive_update_read:
+  !a i j (n:int). ((i =+ (a i + n)) a) j =
+    a j + (if j = i then n else 0)
+Proof
+  rw [combinTheory.APPLY_UPDATE_THM]
+QED
+
+Theorem smt_bag_count_sum_not_less:
+  !n m:num. ~(n + m < m)
+Proof
+  decide_tac
+QED
+
 Theorem smt_bag_insert_count:
   !e b x. BAG_INSERT (e:'a) b x = b x + (if x = e then 1 else 0)
 Proof

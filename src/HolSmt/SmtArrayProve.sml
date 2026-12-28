@@ -1135,8 +1135,8 @@ struct
     in
       if Option.isSome normal orelse not (List.null facts) then
         let
-          val (goal, restore) = SmtCongruence.instantiate_shared (!names)
-            (boolSyntax.list_mk_imp (List.map #1 facts, view))
+          val (defs, goal, restore) = SmtCongruence.instantiate_shared (!names)
+              (boolSyntax.list_mk_imp (List.map #1 facts, view))
           fun back theorem =
             let val restored = List.foldl
                   (fn ((_, fact), th) => SmtReplayTermBridge.match_mp th fact)
@@ -1145,19 +1145,23 @@ struct
                | SOME eq =>
                    SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) restored
             end
-        in (goal, back) end
+        in (defs, goal, back) end
       else raise Conv.UNCHANGED
     end
 
-  fun reduce_pointwise rules congruences target =
+  fun pointwise_obligations rules congruences target =
     let
       val (variables, body) =
         if boolSyntax.is_forall target then boolSyntax.strip_forall target
         else ([], target)
-      val (reduced, back) = reduce_body rules (congruences body) body
+      val (defs, goal, back) = reduce_body rules (congruences body) body
     in
-      (reduced, fn theorem => Thm.GENL variables (back theorem))
+      (defs, goal, fn theorem => Thm.GENL variables (back theorem))
     end
+
+  fun reduce_pointwise rules congruences target =
+    let val (defs, goal, back) = pointwise_obligations rules congruences target
+    in (boolSyntax.list_mk_imp (defs, goal), back) end
 
   val reduce_with = reduce_pointwise no_extra_rules
   val reduce = reduce_with (fn _ => [])

@@ -247,7 +247,11 @@ struct
 
   val pointwise = Rewrite.GEN_REWRITE_CONV Lib.I Rewrite.empty_rewrites
     (List.map (#theorem o #2) counts @
-     [HolSmtTheory.smt_bag_member_count, bagTheory.BAG_INN,
+     [HolSmtTheory.smt_bag_additive_update_read,
+      HolSmtTheory.smt_bag_count_sum_not_less,
+      arithmeticTheory.ADD_SUB, arithmeticTheory.ADD_SUB2,
+      boolTheory.COND_CLAUSES,
+      HolSmtTheory.smt_bag_member_count, bagTheory.BAG_INN,
       arithmeticTheory.GREATER_EQ, HolSmtTheory.smt_bag_sub_inter,
       HolSmtTheory.smt_bag_inter_count_left, boolTheory.LET_THM,
       integerTheory.INT_OF_NUM_EQ, integerTheory.INT_OF_NUM_LE,
@@ -257,13 +261,15 @@ struct
       Drule.ISPEC intSyntax.Num_tm boolTheory.COND_RAND,
       arithmeticTheory.ADD_CLAUSES,
       integerTheory.INT_ADD_LID, integerTheory.INT_ADD_RID,
-      int_arithTheory.INT_NUM_SUB, int_arithTheory.INT_NUM_COND])
+      int_arithTheory.INT_NUM_SUB, Conv.GSYM int_arithTheory.INT_NUM_COND])
 
-  val reduce = SmtArrayProve.reduce_pointwise
+  val count_rules =
     {rewrite = SOME (fn t => pointwise t
        handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED),
      parts = count_parts,
-     constructor = Option.isSome o count_operator} (fn _ => [])
+     constructor = Option.isSome o count_operator}
+
+  val reduce = SmtArrayProve.reduce_pointwise count_rules (fn _ => [])
 
   val finite_bag = bag_const "FINITE_BAG"
   val finite_rules = SmtSharedSimp.rules (simpLib.++
@@ -273,28 +279,146 @@ struct
        bagTheory.BAG_INTER_FINITE, bagTheory.FINITE_BAG_FILTER,
        bagTheory.FINITE_BAG_OF_SET, pred_setTheory.FINITE_EMPTY]))
 
-  fun prove_counts arith target =
+  (* Introduction proceeds from the actual constructor to its finite
+     operands. A shared subtree gets one proof in the given context. *)
+  val finite_introductions =
     let
-      val finite =
-        if SmtResource.exists_dag (Term.same_const finite_bag) target
-        then SmtSharedSimp.normal_form finite_rules [] target else NONE
-      fun prove target =
+      fun intro eq = #2 (Thm.EQ_IMP_RULE (Drule.SPEC_ALL eq))
+      val diff = Drule.DISCH_ALL (Drule.SPEC_ALL
+        (Drule.UNDISCH (Drule.SPEC_ALL bagTheory.FINITE_BAG_DIFF)))
+      fun rule th =
         let
-          val (scalar, back) = reduce target
-            handle Conv.UNCHANGED => raise ERR "reduce" "no pointwise observations"
-        in back (SmtResource.or_else
-          (fn () => SmtSkeletonProve.propositional_prove scalar)
-          (fn () => arith scalar)) end
+          val final = #2 (boolSyntax.strip_imp_only (Thm.concl th))
+          val head = #1 (boolSyntax.strip_comb (Term.rand final))
+        in (head, Drule.PART_MATCH (#2 o boolSyntax.strip_imp_only) th) end
     in
-      case finite of
-        NONE => prove target
-      | SOME theorem =>
-          let
-            val reduced = boolSyntax.rhs (Thm.concl theorem)
-            val proof = if Term.same_const reduced boolSyntax.T
-              then boolTheory.TRUTH else prove reduced
-          in Thm.EQ_MP (Thm.SYM theorem) proof end
+      List.map (rule o Drule.SPEC_ALL)
+        [bagTheory.FINITE_EMPTY_BAG,
+         intro (Thm.CONJUNCT2 bagTheory.FINITE_BAG_THM),
+         intro bagTheory.FINITE_BAG_UNION, intro bagTheory.FINITE_BAG_MERGE,
+         diff, bagTheory.BAG_INTER_FINITE, bagTheory.FINITE_BAG_FILTER,
+         intro bagTheory.FINITE_BAG_OF_SET, bagTheory.BAG_IMAGE_FINITE]
     end
+
+  fun prove_finite target =
+    let
+      val (vars, body) =
+        if boolSyntax.is_forall target then boolSyntax.strip_forall target
+        else ([], target)
+      val (_, conclusion) = boolSyntax.strip_imp_only body
+      val (premises, close) = SmtNonlinearProve.implication_premises body
+      val order = SmtSkeletonProve.new_semantic_order ()
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun record th facts =
+        let val t = Thm.concl th in
+          if not (SmtPointerTable.mark seen t) then facts
+          else if boolSyntax.is_conj t then
+            let val (a, b) = Drule.CONJ_PAIR th
+            in record a (record b facts) end
+          else Redblackmap.insert (facts, t, th)
+        end
+      val facts = List.foldl (fn (th, fs) => record th fs)
+        (Redblackmap.mkDict order) premises
+      val memo = SmtReplayCanon.new_pointer_table ()
+      fun is_finite_bag t =
+        Term.is_comb t andalso Term.same_const (Term.rator t) finite_bag
+      fun prove t =
+        case Redblackmap.peek (facts, t) of
+          SOME th => SOME th
+        | NONE => (SOME (intro t) handle Feedback.HOL_ERR _ => NONE)
+      and derive t =
+        if is_finite_bag t then
+          SmtPointerTable.memo memo (Term.rand t) (fn () => prove t)
+        else prove t
+      and required t =
+        case derive t of SOME th => th
+        | NONE => raise ERR "finite" "no finite-bag introduction"
+      and intro t =
+        if boolSyntax.is_conj t then
+          let val (l, r) = boolSyntax.dest_conj t
+          in Thm.CONJ (required l) (required r) end
+        else if boolSyntax.is_disj t then
+          let val (l, r) = boolSyntax.dest_disj t
+          in case derive l of SOME th => Thm.DISJ1 th r
+             | NONE => Thm.DISJ2 l (required r) end
+        else if pred_setSyntax.is_finite t then
+          Drule.PART_MATCH Lib.I pred_setTheory.FINITE_EMPTY t
+        else if is_finite_bag t then
+          let
+            val (head, _) = boolSyntax.strip_comb (Term.rand t)
+            val (_, instance) = Lib.first (fn (opn, _) =>
+              Term.same_const opn head) finite_introductions
+            val th = instance t
+            val (asms, _) = boolSyntax.strip_imp_only (Thm.concl th)
+          in List.foldl (fn (p, theorem) =>
+               SmtReplayTermBridge.match_mp theorem (required p)) th asms
+          end
+        else raise ERR "finite" "no finiteness goal"
+    in Thm.GENL vars (close (required conclusion)) end
+
+  (* Read each shared definition once and normalize the arithmetic after
+     its operands. The equations remain hypotheses of the checked conversion,
+     so the final instantiation still starts from a compact theorem. *)
+  fun normalize_definitions definitions =
+    let
+      fun bind (d, table) =
+        Redblackmap.insert (table, boolSyntax.lhs d, Thm.ASSUME d)
+      val bindings = List.foldl bind (Redblackmap.mkDict Term.compare)
+        definitions
+      fun whole visit t =
+        if Term.is_var t then
+          SOME (Option.map (fn definition =>
+            case visit (boolSyntax.rhs (Thm.concl definition)) of
+              NONE => definition
+            | SOME next => Thm.TRANS definition next)
+            (Redblackmap.peek (bindings, t)))
+        else if Term.is_abs t then SOME NONE
+        else NONE
+      fun node _ t =
+        (if numSyntax.is_plus t orelse numSyntax.is_mult t then
+           SOME (Normalizer.NUM_NORMALIZE_CONV t)
+         else if SmtReplayCanon.polynomial t then
+           SOME (SmtReplayCanon.polynomial_conv (Term.type_of t) t)
+         else NONE)
+        handle Conv.UNCHANGED => NONE
+    in SmtReplayCanon.shared_rewriter_using SmtReplayTermBridge.exact_left
+         {whole = whole, node = node} end
+
+  fun prove_projection arith target =
+    let
+      val (defs, goal, back) =
+        SmtArrayProve.pointwise_obligations count_rules (fn _ => []) target
+        handle Conv.UNCHANGED =>
+          raise ERR "reduce" "no pointwise observations"
+      fun scalar goal = SmtResource.or_else
+        (fn () => SmtSkeletonProve.propositional_prove goal)
+        (fn () => arith goal)
+      fun close theorem =
+        back (List.foldr (fn (d, th) => Thm.DISCH d th) theorem defs)
+      fun dependent () =
+        case normalize_definitions defs goal of
+          NONE => back (scalar (boolSyntax.list_mk_imp (defs, goal)))
+        | SOME eq =>
+            close (SmtReplayTermBridge.match_eq_mp (Thm.SYM eq)
+              (scalar (boolSyntax.rhs (Thm.concl eq))))
+    in
+      if List.null defs then back (scalar goal)
+      else SmtResource.or_else (fn () => close (scalar goal)) dependent
+    end
+
+  fun prove_counts arith target =
+    if not (SmtResource.exists_dag (Term.same_const finite_bag) target) then
+      prove_projection arith target
+    else
+      SmtResource.or_else (fn () => prove_finite target) (fn () =>
+        case SmtSharedSimp.normal_form finite_rules [] target of
+          NONE => prove_projection arith target
+        | SOME theorem =>
+            let
+              val reduced = boolSyntax.rhs (Thm.concl theorem)
+              val proof = if Term.same_const reduced boolSyntax.T
+                then boolTheory.TRUTH else prove_projection arith reduced
+            in Thm.EQ_MP (Thm.SYM theorem) proof end)
 
   (* Cardinality and the remaining bag operators keep their theorem
      rewrites; pointwise projection treats their values as opaque. *)
@@ -330,7 +454,6 @@ struct
     SmtResource.budget_rung (fn () =>
       let
         val goal = boolSyntax.list_mk_imp (context, t)
-        val theorem = SmtResource.or_else (fn () => prove_counts arith goal)
-                                          (fn () => prove_other arith goal)
+        val theorem = prove arith goal
       in Drule.LIST_MP (List.map Thm.ASSUME context) theorem end)
 end

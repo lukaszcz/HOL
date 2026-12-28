@@ -594,9 +594,8 @@ in
     (``!(a:'a) b. CARD {a; b} = 2 <=> a <> b``, [thm_CVCp]),
     (``!(a:'a) b c. CARD {a; b; c} = 3 <=>
         a <> b /\ a <> c /\ b <> c``, [thm_CVCp]),
-    (* Z3 proves this through an array lemma outside its checked Bag replay
-       ladder; cvc5 supplies the native checked Bag certificate. *)
-    (``BAG_IN (x : bool) (BAG_INSERT y EMPTY_BAG) <=> x = y``, [thm_CVCp]),
+    (``BAG_IN (x : bool) (BAG_INSERT y EMPTY_BAG) <=> x = y``,
+      [thm_Z3p, thm_CVCp]),
     (``BAG_UNION (BAG_UNION (a:int bag) b) (BAG_UNION c d) =
         BAG_UNION (BAG_UNION a c) (BAG_UNION d b)``, [thm_Z3p, thm_CVCp]),
     (``BAG_INTER (a:int bag) b = BAG_INTER b a``, [thm_Z3p, thm_CVCp]),

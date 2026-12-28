@@ -255,8 +255,8 @@ struct
     end
 
   fun is_opaque_application t =
-    Term.is_comb t andalso not (Option.isSome (theory_of_application t)) andalso
-    takes_part [] t
+    Term.is_comb t andalso
+    not (Option.isSome (theory_of_application t)) andalso takes_part [] t
 
   (* A variable stands for an application if no prover reads its head.  A
      constructor is always kept: it is distinct from the other constructors
@@ -265,9 +265,6 @@ struct
     reading theories t = SmtArithProve.Unread andalso
     not (TypeBase.is_constructor (#1 (boolSyntax.strip_comb t)))
 
-  (* [t] with its equations of uninterpreted types closed, by the
-     propositional methods and the provers of its theories that [wanted]
-     selects. *)
   fun closed_type ty = uninterpreted ty orelse is_string_value_type ty
 
   (* [leaf] proves the arithmetic atoms of the skeleton. *)
@@ -328,6 +325,9 @@ struct
       [] => raise ERR "theory_prove" "the atom belongs to no theory"
     | first :: rest => SmtResource.budget_ladder first rest
 
+  (* [t] with its equations of uninterpreted types closed, by the
+     propositional methods and the provers of its theories that [wanted]
+     selects. *)
   and closed_prove leaf wanted t =
     let
       val (closed, reopen) =
@@ -346,7 +346,8 @@ struct
        abstract = abstracted theories,
        values = SmtCongruence.distinct_literals closed_type,
        equation = fn ty =>
-         closed_prove leaf (fn theory => wanted theory andalso carries theory ty),
+         closed_prove leaf (fn theory =>
+           wanted theory andalso carries theory ty),
        goal = closed_prove leaf wanted,
        counterexample = SmtArithProve.ordered_counterexample}
 

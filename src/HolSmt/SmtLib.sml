@@ -5748,7 +5748,8 @@ local
                    sexpr "+" [sexpr "select" [bag, element], atom "Int" "1"]]))
            | _ => raise ERR "native_bag_builtin" "wrong insert arity")
         else if same_const rator bagSyntax.BAG_UNION_tm then
-          binary "bag.union_disjoint" map_sum (fn l => fn r => sexpr "+" [l, r])
+          binary "bag.union_disjoint" map_sum (fn l => fn r =>
+            sexpr "+" [l, r])
         else if same_const rator bagSyntax.BAG_DIFF_tm then
           binary "bag.difference_subtract" pointwise (fn l => fn r =>
             counted_if l r (atom "Int" "0") (sexpr "-" [l, r]))
@@ -5831,7 +5832,8 @@ local
         val (v, body) = dest_abs tm
         fun lambda () =
           let val (vars, body) = collect [v] body
-          in emit_binder {head = "lambda", nest_errors = true} acc vars body end
+          in emit_binder {head = "lambda", nest_errors = true} acc vars body
+          end
         (* Keep an Int array's natural-count image pointwise in Z3's
            array theory so it can compose with other mapped operators. *)
         fun abs_operand body =
