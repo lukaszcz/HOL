@@ -370,8 +370,10 @@ fun rule_tac_with function_name make_children
        already holds the goal's own spelling everywhere else.  The goal as
        it stands is tried first, so an ordinary replay is untouched;
        [restore_target] carries the result back to [w] either way. *)
-    val (rule0, normalized_target, term_substitution, type_substitution) =
+    val (rule0, restore, term_substitution, type_substitution) =
       let
+        fun matched rule target (terms, types) =
+          (rule, restore_target function_name w target, terms, types)
         (* The search read a pair that the rule or the goal has written out:
            read on both sides. *)
         fun paired () =
@@ -384,17 +386,24 @@ fun rule_tac_with function_name make_children
               rhs (concl (clasetNorm.paired_reduce_conv reduced_target))
           in
             case total (Term.match_term conclusion) target of
-                SOME (terms, types) => (rule', target, terms, types)
+                SOME subst => matched rule' target subst
               | NONE =>
-                  raise mk_HOL_ERR "clasetReplay" function_name
-                    "the rule's conclusion matches no spelling of the goal"
+                  (* A fully instantiated conclusion may meet the goal
+                     only after gathering offsets. There is then no
+                     substitution to recover from the match. *)
+                  (case clasetNorm.restatement w initial_conclusion of
+                       SOME restore => (rule0, restore, [], [])
+                     | NONE =>
+                         raise mk_HOL_ERR "clasetReplay" function_name
+                           "the rule's conclusion matches no spelling of \
+                           \the goal")
           end
         fun spelt [] = paired ()
           | spelt (spelling :: rest) =
               let val target = spelling ()
               in
                 case total (Term.match_term initial_conclusion) target of
-                    SOME (terms, types) => (rule0, target, terms, types)
+                    SOME subst => matched rule0 target subst
                   | NONE => spelt rest
               end
         fun converted conversion () =
@@ -459,7 +468,7 @@ fun rule_tac_with function_name make_children
               (rebuild_data, child_thms)
           val result0 = Drule.LIST_MP (supplied @ premise_thms) rule
         in
-          restore_target function_name w normalized_target result0
+          restore result0
         end
   in
     (child_goals, validation)

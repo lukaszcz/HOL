@@ -538,7 +538,13 @@ fun restating (target : readings) (conclusion : readings) =
       end
     fun reads_pair (side : readings) =
       Portable.HOLSusp.force (#reads_pair side)
-    fun has test (side : readings) = Lib.can (find_term test) (#term side)
+    (* A pair supplied by unification can complete an application:
+       [UNCURRY $+ (a,b)] is a sum only in the paired reading. *)
+    fun has test (side : readings) =
+      Lib.can (find_term test) (#term side) orelse
+      (reads_pair side andalso
+       Lib.can (find_term test)
+         (rhs (concl (Portable.HOLSusp.force (#paired side)))))
     fun sum_meets_offset (sum, offset) =
       (has numSyntax.is_suc offset orelse has numeral_sum offset) andalso
       has numSyntax.is_plus sum
@@ -582,8 +588,11 @@ fun restating (target : readings) (conclusion : readings) =
                    end)
   end
 
+fun restatement target conclusion =
+  restating (readings target) (readings conclusion)
+
 fun align_conclusion target theorem =
-  case restating (readings target) (readings (concl theorem)) of
+  case restatement target (concl theorem) of
       SOME rule => rule theorem
     | NONE =>
         error ("clasetNorm", "align_conclusion")

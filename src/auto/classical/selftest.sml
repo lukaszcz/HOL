@@ -10027,6 +10027,20 @@ val _ =
                classicalLib.DEEPEN_TAC]))
     guessed_goals
 
+val _ =
+  test
+    ("a pair chosen to match a successor replays as a sum",
+     fn () =>
+       let
+         val positive = Thm.SPEC ``1n`` prim_recTheory.LESS_0
+         val goal = ``?p. 0n < UNCURRY $+ p``
+         fun closes rules asl =
+           closes_in_time (classicalLib.BEST_TAC rules) (asl, goal)
+       in
+         closes [] [Thm.concl positive] andalso
+         closes [clasetLib.Intro positive] []
+       end)
+
 (* The safe step that reduces a pair, [UNCURRY f (a, b)] to [f a b], may
    leave a redex of another kind, and its validation takes the theorems of
    the goals it returns as they stand. *)

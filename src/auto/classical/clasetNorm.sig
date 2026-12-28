@@ -63,7 +63,10 @@ sig
   (* The rule with its conclusion, behind the given number of premises, so
      reduced. *)
   val paired_conclusion_rule : int -> thm -> thm
-  (* Carry a proof of a target's normal form back to the target. *)
+  (* Carry a proof of a target's normal form back to the target.
+     [restatement target conclusion] prepares that rule, if the two
+     statements agree, before there is a proof of the conclusion. *)
+  val restatement : term -> term -> (thm -> thm) option
   val align_conclusion : term -> thm -> thm
   (* The same for a whole goal: the engine renders a goal reduced, so a
      step's child is proved in that spelling while the step's validation
