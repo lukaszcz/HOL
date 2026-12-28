@@ -800,16 +800,11 @@ struct
 
   fun divider_prove target =
     let
-      val (eliminate, prove) =
-        case Option.join (ThreadLocal.get divider_context) of
-          NONE => (SmtWordDivider.eliminate [],
-                   SmtWordDivider.prove SmtWordGraph.prove)
-        | SOME (cache, words) =>
-            (SmtWordDivider.eliminate_cached cache [],
-             SmtWordDivider.prove_cached cache
-               (SmtWordGraph.prove_outcome_in words) false)
-      val elimination = eliminate target
-      val theorem = prove elimination
+      val (cache,words) = case Option.join (ThreadLocal.get divider_context) of
+          NONE => (SmtWordDivider.new_cache (),SmtWordGraph.new_context ())
+        | SOME context => context
+      val (elimination,theorem) =
+        SmtWordDivider.prove_division cache words false target
     in SmtWordDivider.discharge (#dividers elimination) theorem end
 
   (* This route takes an already admitted goal. Its failure returns to

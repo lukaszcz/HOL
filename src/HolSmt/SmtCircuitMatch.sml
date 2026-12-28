@@ -115,7 +115,18 @@ struct
                   candidates : G.node list,
                   operation : G.node -> gate, width : Type.hol_type -> int}
 
-  fun setup {definitions,goal} : circuit =
+  type bridge = {hypotheses : Term.term list, theorem : Thm.thm}
+  type context =
+    {projections : (Term.term, Thm.thm list) Redblackmap.dict ref,
+     equalities : (Term.term * Term.term, bridge list) Redblackmap.dict ref}
+
+  fun new_context () =
+    let val compare = SmtSkeletonProve.new_semantic_order () in
+      {projections=ref (Redblackmap.mkDict compare),
+       equalities=ref (Redblackmap.mkDict (Lib.pair_compare (compare,compare)))}
+    end
+
+  fun build ({projections=cache,...} : context) {definitions,goal} : circuit =
     let
       val graph = G.new ()
       val scope = G.root_scope graph
@@ -134,9 +145,17 @@ struct
           val proof = Thm.TRANS (Thm.SYM (#bridge from))
             (Thm.TRANS theorem (#bridge to))
         in (#node from,#node to,proof) end
+      fun project equation =
+        case Redblackmap.peek (!cache,equation) of
+          SOME result => result
+        | NONE =>
+            let val result = projections width equation in
+              cache := Redblackmap.insert (!cache,equation,result);
+              result
+            end
       fun stage equation =
         {fact=Thm.ASSUME equation,owner=lhs equation,
-         bits=List.map import_bit (projections width equation)}
+         bits=List.map import_bit (project equation)}
       val stages = List.map stage definitions
       val owners = HOLset.addList (Term.empty_tmset,List.map #owner stages)
       val aliases = List.foldl (fn ((a,b,_),table) =>
@@ -161,6 +180,9 @@ struct
     in {graph=graph,stages=stages,root=root,
         conclusion=conclusion,candidates=candidates,
         operation=operation,width=width} end
+
+  fun setup memory = Profile.profile_with_exn_name "circuit-match/setup"
+    (SmtWordGraph.with_shared_schemas (build memory))
 
   (* Word bits of the same input share the leading-zero distribution. *)
   fun native_input term =
@@ -309,12 +331,20 @@ struct
     in {candidates=candidates,observe=observe,
         generation=fn () => !generation} end
 
-  fun unmatched input =
-    let val circuit = setup input
+  fun unmatched_selected_in memory select input =
+    let val circuit = setup memory input
         val {candidates,...} = sampler circuit
-    in List.foldl (fn ({bits,...},count) =>
-         List.foldl (fn ((_,rhs,_),n) => if null (candidates rhs) then n + 1
-           else n) count bits) 0 (#stages circuit) end
+        fun count ({owner,bits,...} : stage,total) =
+          let fun missing index ((_,rhs,_) :: bits) result =
+                if select (owner,index) andalso null (candidates rhs) then
+                  missing (index + 1) bits (result + 1)
+                else missing (index + 1) bits result
+                | missing _ [] result = result
+          in missing 0 bits total end
+    in List.foldl count 0 (#stages circuit) end
+
+  fun unmatched input =
+    unmatched_selected_in (new_context ()) (fn _ => true) input
 
   fun cut graph lookup =
     let
@@ -337,10 +367,15 @@ struct
             | _ => NONE)
     in fn node => extract (node,visit node) end
 
-  fun prove_in context input =
+  fun prove_with_context (memory as {equalities,...} : context) words input =
     let
-      val circuit as {graph,stages,root,conclusion,...} = setup input
-      val sample = sampler circuit
+      val circuit as {graph,stages,root,conclusion,...} = setup memory input
+      val admission = HOLset.addList (Term.empty_tmset,#definitions input)
+      fun available ({hypotheses,...} : bridge) =
+        List.all (fn h => HOLset.member (admission,h)) hypotheses
+      val projected = node_table ()
+      val sample = Profile.profile_with_exn_name "circuit-match/simulation"
+        sampler circuit
       val all_facts = List.map #fact stages
       val matched = ref (Redblackmap.mkDict Int.compare)
       val aliases = ref (Redblackmap.mkDict Int.compare)
@@ -349,17 +384,26 @@ struct
       fun checked_alias node = case lookup node of
           SOME equation => SOME equation
         | NONE => Redblackmap.peek (!aliases,G.node_id node)
-      fun closure observe facts proposition =
+      fun closure_using allow_retained observe facts proposition =
         let
           val goal = if null facts then proposition else
             mk_imp (SmtCircuitSat.balanced_conjunction_term
               (List.map Thm.concl facts),proposition)
-          val prove = SmtWordGraph.prove_outcome_with_model_in context observe
+          val prove = SmtWordGraph.prove_outcome_with_model_in words observe
         in
-          case prove goal of
+          case (prove goal handle Feedback.HOL_ERR error =>
+            if allow_retained andalso SmtResource.is_limit error then
+              SmtWordGraph.Proved
+                (SmtWordGraph.prove_with_retained_in words goal)
+            else raise Feedback.HOL_ERR error) of
             SmtWordGraph.Proved theorem => SOME (if null facts then theorem
               else Thm.MP theorem (SmtCircuitSat.balanced_conjunction facts))
           | SmtWordGraph.Refuted => NONE
+        end
+      fun closure observe facts proposition =
+        let val (a,b) = dest_eq proposition in
+          if Portable.pointer_eq (a,b) then SOME (Thm.REFL a)
+          else closure_using false observe facts proposition
         end
       val not_not = Thm.CONJUNCT1 boolTheory.NOT_CLAUSES
       fun negate theorem = Thm.AP_TERM negation theorem
@@ -438,58 +482,96 @@ struct
                         let
                           val _ = tried := Redblackset.add (!tried,key)
                           val version = #generation sample ()
-                          val bridge = rewrite node
-                          val bridge =
-                            if negative then negate bridge else bridge
-                          val local_view = rewrite rhs
-                          val target = mk_eq (right local_view,right bridge)
-                          fun adjacent () =
-                            let val facts = support false target in
-                              case if null facts then NONE
-                                   else closure NONE facts target of
-                                SOME proof => SOME proof
-                              | NONE => if null earlier then NONE else
-                                  let val required = support true target
-                                      val projected =
-                                        if length required > length facts then
-                                          closure NONE required target
-                                        else NONE
-                                  in case projected of SOME proof => SOME proof
-                                    | NONE => closure (SOME (#observe sample))
-                                        (List.map #fact earlier) target
-                                  end
-                            end
-                          val observe = if null earlier
-                            then SOME (#observe sample) else NONE
+                          val candidate = if negative then mk_neg (item node)
+                            else item node
+                          val exact = (item bit,candidate)
+                          fun prove_new () =
+                            let
+                              val bridge = rewrite node
+                              val bridge =
+                                if negative then negate bridge else bridge
+                              val local_view = rewrite rhs
+                              val target = mk_eq (right local_view,right bridge)
+                              fun restore proof =
+                                Thm.TRANS (Thm.TRANS origin local_view)
+                                  (Thm.TRANS proof (Thm.SYM bridge))
+                              fun adjacent () =
+                                let val facts = support false target in
+                                  case if null facts then NONE
+                                       else closure NONE facts target of
+                                    SOME proof => SOME proof
+                                  | NONE => if null earlier then NONE else
+                                      let
+                                        val required = support true target
+                                        val projected =
+                                          if length required > length facts then
+                                            closure NONE required target
+                                          else NONE
+                                      in case projected of SOME proof => SOME proof
+                                        | NONE => closure (SOME (#observe sample))
+                                            (List.map #fact earlier) target
+                                      end
+                                end
+                              val observe = if null earlier
+                                then SOME (#observe sample) else NONE
+                            in Option.map restore
+                              (case closure observe [] target of
+                                 proof as SOME _ => proof
+                               | NONE => adjacent ()) end
+                          val saved = Option.getOpt
+                            (Redblackmap.peek (!equalities,exact),[])
+                          fun save proof =
+                            let val scoped = {hypotheses=Thm.hyp proof,
+                                              theorem=proof}
+                            in equalities := Redblackmap.insert
+                               (!equalities,exact,scoped :: saved); proof end
                           val result =
-                            (case closure observe [] target of
-                               SOME proof => SOME proof
-                             | NONE => adjacent ())
+                            (case List.find available saved of
+                               SOME {theorem,...} => SOME
+                                 (SmtSkeletonProve.exact_equality
+                                    (item bit) candidate theorem)
+                             | NONE => Option.map save (prove_new ()))
                             handle Feedback.HOL_ERR error =>
                               if SmtResource.is_limit error then
                                 raise Feedback.HOL_ERR error else NONE
                         in case result of
-                             SOME proof => SOME (bit,node,negative,
-                               Thm.TRANS (Thm.TRANS origin local_view)
-                                 (Thm.TRANS proof (Thm.SYM bridge)))
+                             SOME proof => SOME (bit,node,negative,proof)
                            | NONE => seek (if #generation sample () = version
                                then rest else #candidates sample rhs)
                         end
                     end
             in seek (#candidates sample rhs) end
+          fun recover (bit as (owner,rhs,origin)) =
+            case SmtPointerTable.probe_with (op =) projected rhs of
+              SmtPointerTable.Bound (previous,proof) =>
+                let val alias = Thm.TRANS origin (Thm.SYM proof)
+                    val alias = case checked_alias previous of
+                      SOME equality => Thm.TRANS alias equality | NONE => alias
+                in aliases := Redblackmap.insert
+                     (!aliases,G.node_id owner,alias) end
+            | SmtPointerTable.Unbound place =>
+                Option.app (fn proof =>
+                  (remember proof;
+                   SmtPointerTable.settle projected place rhs (owner,origin)))
+                  (prove_bit bit)
         in
-          List.app (Option.app remember o prove_bit) bits;
           definitions := Redblackmap.insert (!definitions,owner,entry);
+          List.app recover bits;
           entry :: earlier
         end
-      val _ = List.foldl stage [] stages
-      val reduced = cut graph checked_alias root
-      fun close facts = case closure NONE facts (right reduced) of
-          SOME theorem => theorem
-        | NONE => raise ERR "prove" "circuit closure refuted"
-      val proof = SmtResource.or_else (fn () => close [])
-        (fn () => close all_facts)
-    in Thm.EQ_MP (Thm.SYM (Thm.TRANS conclusion reduced)) proof end
+      val _ = Profile.profile_with_exn_name "circuit-match/levels"
+        (List.foldl stage []) stages
+      fun finish () =
+        let
+          val reduced = cut graph checked_alias root
+          fun close facts = case closure_using true NONE facts (right reduced) of
+              SOME theorem => theorem
+            | NONE => raise ERR "prove" "circuit closure refuted"
+          val proof = SmtResource.or_else (fn () => close [])
+            (fn () => close all_facts)
+        in Thm.EQ_MP (Thm.SYM (Thm.TRANS conclusion reduced)) proof end
+    in Profile.profile_with_exn_name "circuit-match/closure" finish () end
 
+  fun prove_in words input = prove_with_context (new_context ()) words input
   fun prove input = prove_in (SmtWordGraph.new_context ()) input
 end

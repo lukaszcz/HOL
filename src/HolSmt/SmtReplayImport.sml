@@ -239,6 +239,63 @@ struct
   fun free_variables_dag root = free_variables
     (CollectShared (new_binder_union ())) [root] Term.empty_tmset
 
+  (* Repeated queries share the exact support of application nodes. Count
+     retained mask words as well as the entries, so a proof with many
+     unrelated variables can fall back to the ordinary DAG traversal. *)
+  fun new_free_variable_cache budget =
+    let
+      exception Full
+      fun new_inventory () =
+        let
+          val nodes = SmtPointerTable.new
+            {hint=pointer_code 16,initial=31,plateau=Array.maxLen}
+          val variables = ref (Redblackmap.mkDict Term.compare)
+          val unspent = ref budget
+          fun record bits =
+            let
+              val words = if bits = 0 then 1
+                          else 1 + IntInf.log2 bits div Word.wordSize
+            in
+              if words > !unspent then raise Full
+              else (unspent := !unspent - words; bits)
+            end
+          fun atom variable =
+            case Redblackmap.peek (!variables,variable) of
+              SOME bit => bit
+            | NONE =>
+                let
+                  val index = Redblackmap.numItems (!variables)
+                  val bit = record (IntInf.<< (1,Word.fromInt index))
+                in
+                  variables := Redblackmap.insert (!variables,variable,bit);
+                  bit
+                end
+          fun add (variable,set) = IntInf.orb (atom variable,set)
+          (* Whole abstractions retain the kernel's lexical binding. *)
+          val binder = binder_cache (HOLset.foldl add 0)
+          fun join left right =
+            if left = right orelse right = 0 then left
+            else if left = 0 then right
+            else IntInf.orb (left,right)
+          fun collect term = SmtPointerTable.memo nodes term (fn () =>
+            record (if Term.is_var term then atom term
+              else if Term.is_comb term then
+                let val (operator,operand) = Term.dest_comb term in
+                  join (collect operator) (collect operand) end
+              else if Term.is_abs term then binder term
+              else 0))
+          fun free term =
+            let val bits = collect term in
+              Redblackmap.foldl (fn (variable,bit,set) =>
+                if IntInf.andb (bits,bit) <> 0 then HOLset.add (set,variable)
+                else set) Term.empty_tmset (!variables)
+            end
+        in free end
+      val inventory = ref (new_inventory ())
+      fun free term = (!inventory) term handle Full =>
+        (inventory := new_inventory (); free_variables_dag term)
+    in free end
+
   (* An exposed variable is already a witness. Defer the kernel's binder
      walk until the application traversal finds no such variable. *)
   fun has_free_variables_dag root =

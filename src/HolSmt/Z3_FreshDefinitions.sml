@@ -607,11 +607,14 @@ struct
     let
       val vars = Z3_Proof.proof_vars proof
       val steps = Susp.delay (fn () => collect_rewrites proof)
+      val free_variables = Susp.delay (fn () =>
+        SmtReplayImport.new_free_variable_cache
+          SmtResource.max_bv_replay_term_nodes)
       val rewrites = Susp.delay (fn () =>
         List.map (fn (target, _) =>
           {target=target, oriented=orient_rewrite target,
            variables=Susp.delay (fn () =>
-             SmtReplayImport.free_variables_dag target)}) (Susp.force steps))
+             Susp.force free_variables target)}) (Susp.force steps))
       val stated = Susp.delay (fn () =>
         let
           val word1 = wordsSyntax.mk_int_word_type 1

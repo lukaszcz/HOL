@@ -18,6 +18,7 @@ sig
 
   (* Singleton queries reuse the kernel result for shared binders. *)
   val free_variables_dag : Term.term -> Term.term HOLset.set
+  val new_free_variable_cache : int -> Term.term -> Term.term HOLset.set
   val has_free_variables_dag : Term.term -> bool
 
   (* Count-only view: marker names may collide with free variables. Never
