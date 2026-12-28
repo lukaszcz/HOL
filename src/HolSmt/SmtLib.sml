@@ -7856,7 +7856,7 @@ local
               val context = abstract_guarded_result "guarded_float_result"
                 consequent occurrence
             in
-              Conv.BETA_RULE
+              Conv.CONV_RULE (Conv.BINOP_CONV (Conv.RAND_CONV Thm.BETA_CONV))
                 (Thm.INST [{redex = hole, residue = context}] matched)
             end
 
@@ -7922,7 +7922,7 @@ local
                       val context = abstract_guarded_result
                         "ground_guarded_float_result" tm occurrence
                     in
-                      Conv.BETA_RULE
+                      Conv.CONV_RULE (Conv.BINOP_CONV Thm.BETA_CONV)
                         (Thm.AP_TERM context (Thm.MP instantiated safe))
                     end) (prove guard)
                 else NONE
@@ -7966,10 +7966,6 @@ local
       result
     end
 
-  fun native_float_guarded_context_match_conv tm =
-    native_float_guarded_context_match_conv_with
-      (fn theorem => Conv.HO_REWR_CONV theorem) tm
-
   fun rewrite_preprocessing_binder visit tm =
     let val (variable, body) = Term.dest_abs tm
     in Option.map (Thm.ABS variable) (visit body) end
@@ -7977,6 +7973,10 @@ local
   fun anchor_preprocessing tm theorem =
     if Portable.pointer_eq (tm, boolSyntax.lhs (Thm.concl theorem))
     then theorem else Thm.TRANS (Thm.REFL tm) theorem
+
+  fun native_float_guarded_context_match_conv tm =
+    anchor_preprocessing tm
+      (native_float_guarded_context_match_conv_with Lib.K tm)
 
   (* Intern application spines by child ID and construct checked transport
      to the chosen representative only when a conversion uses it. *)
