@@ -184,26 +184,22 @@ struct
       Alias of Term.term
     | Conditional of Term.term * Term.term * Term.term
 
-  fun native_word_tree target =
-    let val limit = SmtResource.max_bv_replay_term_nodes
-    in SmtResource.term_nodes_up_to limit target <= limit end
+  (* Unfolded size steers larger goals to checked sharing and word graphs
+     before an admitted retry of the native decision procedure. *)
+  val native_word_order_limit = SmtResource.max_bv_replay_term_nodes
+  val native_word_tree = SmtResource.word_tree_within native_word_order_limit
 
-  fun require_native_tree caller target =
-    if native_word_tree target then ()
-    else raise ERR caller "unfolded term exceeds native word admission"
+  fun with_native_tree caller =
+    SmtResource.with_word_tree_limit SmtResource.word_tree_within caller
+      "unfolded term exceeds native word admission"
 
   exception NoWordNames
 
   (* Keep theory arguments opaque to the name inventory. A repeated
      long Boolean guard has one definition, even when both branches of
      a named word conditional refer to it. *)
-  fun name_word_circuit name_conditionals tm =
+  fun name_word_body name_conditionals tm (binders,body) =
     let
-      val (binders, body) =
-        if boolSyntax.is_forall tm then
-          (SmtResource.admit_quantified_word_tree "name_word_circuit" tm;
-           boolSyntax.strip_forall tm)
-        else ([], tm)
       val source_seen = SmtReplayCanon.new_pointer_table ()
       val eligibility = SmtReplayCanon.new_pointer_table ()
       val has_alias = ref false
@@ -334,6 +330,13 @@ struct
     end
     handle NoWordNames => NONE
 
+  fun name_word_circuit name_conditionals tm =
+    if boolSyntax.is_forall tm then
+      SmtResource.with_quantified_word_tree "name_word_circuit"
+        (fn target => name_word_body name_conditionals target
+          (boolSyntax.strip_forall target)) tm
+    else name_word_body name_conditionals tm ([],tm)
+
   fun prove_with_shared_names prove target =
     case name_word_circuit false target of
       NONE => prove target
@@ -368,9 +371,8 @@ struct
       (profile "th_lemma[bv](3)(COND_BBLAST:BIT_TAUT_CONV)"))
     (* BBLAST_CONV looks for no counterexample, so declining is cheap and
        silent. *)
-    fun prove t =
-      (require_native_tree "bv-th-lemma" t;
-       Drule.EQT_ELIM (Conv.QCONV converter t))
+    val prove = with_native_tree "bv-th-lemma"
+      (Drule.EQT_ELIM o Conv.QCONV converter)
   in
     profile "th_lemma[bv](3)(COND_BBLAST)" (expose_conditionals prove)
   end
@@ -412,11 +414,14 @@ struct
             (normalize target handle Conv.UNCHANGED => unchanged ())
           else unchanged ()
         val residue = boolSyntax.rhs (Thm.concl theorem)
-        fun admitted named =
-          (require_native_tree "normalized_blast" named; base named)
+        val admitted = with_native_tree "normalized_blast" base
         val proof =
           if native_word_tree residue then base residue
-          else prove_with_shared_names admitted residue
+          else case name_word_circuit false residue of
+            NONE => admitted residue
+          | SOME (named,justify) =>
+              SmtResource.or_else (fn () => justify (admitted named))
+                (fn () => admitted residue)
       in Thm.EQ_MP (Thm.SYM theorem) proof
       end
   end
@@ -449,9 +454,8 @@ struct
           "no concatenation payload to abstract"
     in
       let
-        fun blast named =
-          (require_native_tree "bv_concat_schema_prove" named;
-           Library.replay_BBLAST_PROVE named)
+        val blast = with_native_tree "bv_concat_schema_prove"
+          Library.replay_BBLAST_PROVE
       in prove_abstractly (prove_with_shared_names blast) (!atoms) target end
     end
 
@@ -642,6 +646,9 @@ struct
         end
       exception DeclineFrontier
       exception ExpensiveView
+      (* Unfolded size steers local native retries to factored views and
+         the caller's checked word proof ladder. *)
+      val ring_retry_tree_limit = SmtResource.max_bv_replay_term_nodes
       fun prove_view atoms goal =
         let
           fun prove schematic =
@@ -650,7 +657,7 @@ struct
                 raise ExpensiveView
               val _ = if SmtResource.current_budget () = SmtResource.Unbudgeted
                 andalso not (Option.isSome (SmtReplayImport.bounded_raw_size
-                  SmtResource.max_bv_replay_term_nodes schematic)) then
+                  ring_retry_tree_limit schematic)) then
                   raise ExpensiveView
                 else ()
               val result = Conv.QCONV wordsLib.WORD_ARITH_CONV schematic
@@ -814,7 +821,7 @@ struct
 
   (* This route takes an already admitted goal. Its failure returns to
      the caller without restarting the shared naming pass. *)
-  fun prove_native target =
+  fun prove_after_rewrite target =
     let
       val blast = SmtNonlinearAbstract.prove bv_th_lemma_prove_raw
       fun bitblast target = SmtResource.or_else
@@ -822,37 +829,43 @@ struct
         (fn () => normalized_blast blast target)
     in
       SmtResource.or_else
-        (fn () => SmtWordRewrite.prove target)
+        (fn () => bv_resource_prove_after_admission
+          "bv-th-lemma" bv_concat_schema_prove target)
         (fn () => SmtResource.or_else
           (fn () => bv_resource_prove_after_admission
-            "bv-th-lemma" bv_concat_schema_prove target)
-          (fn () => SmtResource.or_else
-            (fn () => bv_resource_prove_after_admission
-              "bv-th-lemma" bitblast target)
-            (fn () => divider_prove target)))
+            "bv-th-lemma" bitblast target)
+          (fn () => divider_prove target))
     end
 
+  fun prove_native target =
+    SmtResource.or_else (fn () => SmtWordRewrite.prove target)
+      (fn () => prove_after_rewrite target)
+
   fun prove target =
-    let
-      val quantified = boolSyntax.is_forall target
-      val _ = if quantified then
-        SmtResource.admit_quantified_word_tree "bv-th-lemma" target
-        else ()
-      val _ = require_bv_family "bv-th-lemma" target
-    in
-      if quantified orelse native_word_tree target then prove_native target
-      else
-        SmtResource.or_else
-          (fn () => SmtWordGraph.prove_with_retained target)
-          (fn () => SmtResource.or_else
-            (fn () => SmtWordRewrite.prove target)
-            (fn () =>
-               case name_word_circuit false target of
-                 SOME (named, justify) =>
-                   (require_native_tree "bv-th-lemma" named;
-                    justify (prove_native named))
-               | NONE => raise ERR "bv-th-lemma"
-                   "no shared names reduce the unfolded term"))
-    end
+    if boolSyntax.is_forall target then
+      SmtResource.with_quantified_word_tree "bv-th-lemma"
+        (fn target =>
+          (require_bv_family "bv-th-lemma" target; prove_native target)) target
+    else
+      (require_bv_family "bv-th-lemma" target;
+       if native_word_tree target then prove_native target
+       else
+         let
+           fun native () =
+             with_native_tree "bv-th-lemma" prove_after_rewrite target
+           fun names () =
+             case name_word_circuit false target of
+               NONE => native ()
+             | SOME (named,justify) =>
+                 SmtResource.or_else
+                   (fn () => justify
+                     (with_native_tree "bv-th-lemma" prove_native named))
+                   native
+         in
+           SmtResource.or_else
+             (fn () => SmtWordGraph.prove_with_retained target)
+             (fn () => SmtResource.or_else
+               (fn () => SmtWordRewrite.prove target) names)
+         end)
 
 end

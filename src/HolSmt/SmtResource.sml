@@ -587,15 +587,6 @@ struct
       in visit (root, 0) < 0 handle Answer answer => answer end
   end
 
-  (* Native word proof opens the prefix with the kernel. Count binder
-     variables without rebuilding the bodies, and keep the tree bound
-     when a replay round increases its other allowances. *)
-  fun admit_quantified_word_tree function_name term =
-    case SmtReplayImport.bounded_tree_size max_bv_replay_term_nodes term of
-      SOME _ => ()
-    | NONE => refuse_limit function_name
-        "quantified word goal exceeds native tree admission"
-
   fun admit_binder_opening term =
     let val maximum = scaled max_bv_replay_term_nodes in
       if SOME maximum = Int.maxInt orelse Option.isSome
@@ -988,6 +979,30 @@ struct
       step_clock SmtThreadClock.apply_within_budget budget
         (fn _ => raise_step_time_limit category case_id budget) f x
     end
+
+  (* Once a larger round admits native tree work, keep that work under
+     the word CPU clock, including construction on an opened binder body. *)
+  fun with_word_tree_limit fits case_id message work input =
+    if fits max_bv_replay_term_nodes input then work input
+    else
+      let
+        val maximum = scaled max_bv_replay_term_nodes
+        fun refuse () =
+          (growing_limit_reached maximum; refuse_limit case_id message)
+      in
+        if maximum = max_bv_replay_term_nodes then refuse ()
+        else with_resource_step_time "BitVector" case_id
+          (fn input => if fits maximum input then work input else refuse ())
+          input
+      end
+
+  fun word_tree_within maximum term =
+    SOME maximum = Int.maxInt orelse term_nodes_up_to maximum term <= maximum
+
+  fun with_quantified_word_tree case_id =
+    with_word_tree_limit
+      (fn maximum => Option.isSome o SmtReplayImport.bounded_tree_size maximum)
+      case_id "quantified word goal exceeds native tree admission"
 
   fun with_bitblast_step_time case_id f x =
     with_resource_step_time "FloatingPoint" case_id f x

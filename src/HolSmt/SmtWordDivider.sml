@@ -414,13 +414,8 @@ struct
   fun prove_cached ({decide, ...} : cache) word_prove retained =
     prove (decide word_prove retained)
 
-  fun discharge dividers theorem =
+  fun discharge_native dividers theorem =
     let
-      val limit = SmtResource.max_bv_replay_term_nodes
-      fun admit term =
-        if SmtResource.term_nodes_up_to limit term <= limit then ()
-        else raise ERR "discharge" "unfolded term exceeds instantiation limit"
-      val _ = List.app admit (concl theorem :: hyp theorem)
       val active = hypset theorem
       fun prepare ((eq, witness), (substitution, facts)) =
         if HOLset.member (active, eq) then
@@ -433,4 +428,13 @@ struct
       List.foldl (fn (proof, th) => Drule.PROVE_HYP proof th)
         (Thm.INST substitution theorem) facts
     end
+
+  fun discharge [] theorem = theorem
+    | discharge dividers theorem =
+        SmtResource.with_word_tree_limit
+          (fn limit => fn proof =>
+            List.all (SmtResource.word_tree_within limit)
+              (concl proof :: hyp proof))
+          "word-divider-discharge" "unfolded term exceeds instantiation limit"
+          (discharge_native dividers) theorem
 end

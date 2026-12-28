@@ -5514,9 +5514,8 @@ local
 
   fun word_decide_raw target =
     let
-      fun decide named =
-        (SmtWordProve.require_native_tree "word_decide_raw" named;
-         Library.replay_bblast_prove named)
+      val decide = SmtWordProve.with_native_tree "word_decide_raw"
+        Library.replay_bblast_prove
     in
       profile "word-decide(1)(BBLAST)"
         (HOLFlags.with_bflags [(blastLib.print_counterexamples, false)]
@@ -5573,24 +5572,25 @@ local
       val _ = not (List.null definitions) orelse
         raise ERR "rewrite17_under_budget"
           "translation emitted no definitional symbols"
-      val _ = SmtWordProve.require_native_tree "rewrite(17)" target
-      val normalization = normalize theorems target
-      val (normalization_lhs, normalized) =
-        boolSyntax.dest_eq (Thm.concl normalization)
-      val _ = normalization_lhs ~~ target orelse
-        raise ERR "rewrite17_under_budget"
-          "normalization theorem has the wrong left-hand side"
-      val _ = not (Term.aconv target normalized) orelse
-        raise ERR "rewrite17_under_budget"
-          "translation definitions did not occur in rewrite"
-      val _ = SmtWordProve.require_bv_family "rewrite17_under_budget" normalized
-      val _ = SmtResource.check_nodes "rewrite17_under_budget"
-        SmtResource.term_nodes_up_to
-        SmtResource.max_bv_replay_term_nodes normalized
-      val decision = decide normalized
-    in
-      Thm.EQ_MP (Thm.SYM normalization) decision
-    end
+      fun work target =
+        let
+          val normalization = normalize theorems target
+          val (normalization_lhs, normalized) =
+            boolSyntax.dest_eq (Thm.concl normalization)
+          val _ = normalization_lhs ~~ target orelse
+            raise ERR "rewrite17_under_budget"
+              "normalization theorem has the wrong left-hand side"
+          val _ = not (Term.aconv target normalized) orelse
+            raise ERR "rewrite17_under_budget"
+              "translation definitions did not occur in rewrite"
+          val _ = SmtWordProve.require_bv_family "rewrite17_under_budget"
+            normalized
+          val _ = SmtResource.check_nodes "rewrite17_under_budget"
+            SmtResource.term_nodes_up_to
+            SmtResource.max_bv_replay_term_nodes normalized
+          val decision = decide normalized
+        in Thm.EQ_MP (Thm.SYM normalization) decision end
+    in SmtWordProve.with_native_tree "rewrite(17)" work target end
     handle Conv.UNCHANGED =>
       raise ERR "rewrite17_under_budget"
         "translation definitions did not occur in rewrite"
@@ -5973,16 +5973,14 @@ local
           (rewrite_profile rule arithmetic)) target
     end
 
-  (* Native rewrite retries still need a tractable unfolded term. Shared
-     circuits are handled by the graph rungs. *)
+  (* Unfolded size steers an oversized optional proforma retry to the
+     checked rewrite ladder. *)
+  val proforma_retry_tree_limit = SmtResource.max_bv_replay_term_nodes
   fun native_rewrite_retry component target run input =
-    let val limit = SmtResource.max_bv_replay_term_nodes
-    in
-      if SmtResource.current_budget () = SmtResource.Unbudgeted andalso
-         SmtResource.term_nodes_up_to limit target > limit then
-        raise ERR component "unfolded term exceeds native rewrite admission"
-      else run input
-    end
+    if SmtResource.current_budget () = SmtResource.Unbudgeted andalso
+       not (SmtResource.word_tree_within proforma_retry_tree_limit target) then
+      raise ERR component "unfolded term exceeds native rewrite admission"
+    else run input
 
   fun budgeted_rewrite pending run =
     case pending of
@@ -6029,9 +6027,8 @@ local
       exception Refuted
       fun bblast original target =
         let
-          fun run named =
-            (SmtWordProve.require_native_tree "bv_rewrite_prove" named;
-             case Library.replay_bblast_prove_outcome named of
+          val run = SmtWordProve.with_native_tree "bv_rewrite_prove"
+            (fn named => case Library.replay_bblast_prove_outcome named of
               Library.Sat_proved theorem => theorem
             | Library.Sat_counterexample (SOME evaluation) =>
                 if Portable.pointer_eq (named, original) andalso
@@ -9095,7 +9092,10 @@ local
         (#frontier_context state)
       val full = SmtResource.with_resource_step_time "Skeleton"
         "z3-pure-Boolean-rewrite" decide
-      val maximum = SmtResource.max_skeleton_replay_dag_nodes
+      (* Size steers larger Boolean sources to a preliminary common-gate
+         cut. An oversized or unsuccessful cut falls through to full SAT. *)
+      val common_gate_cut_limit = SmtResource.max_skeleton_replay_dag_nodes
+      val common_gate_tree_limit = SmtResource.max_bv_replay_term_nodes
       (* Name common compound gates only on a large Boolean source. The
          schematic theorem restores their exact values with one INST. *)
       fun cut_prove target =
@@ -9120,7 +9120,7 @@ local
           val nodes = ref (List.length (!substitutions))
           fun abstract term = SmtPointerTable.memo renamed term (fn () =>
             (nodes := !nodes + 1;
-             if !nodes > maximum then
+             if !nodes > common_gate_cut_limit then
                raise ERR "z3-rewrite-Boolean" "common gate view is too large"
              else if Term.is_comb term then
                let
@@ -9134,12 +9134,14 @@ local
                end
              else term))
           val schematic = abstract target
-          val _ = SmtWordProve.require_native_tree
-            "z3-rewrite-Boolean" schematic
+          val _ = if SmtResource.word_tree_within common_gate_tree_limit
+              schematic then ()
+            else raise ERR "z3-rewrite-Boolean" "common gate tree is too large"
           val theorem = Thm.INST (!substitutions) (decide schematic)
         in SmtSkeletonProve.exact_conclusion target theorem end
       fun prove target =
-        if !gate_count <= maximum orelse left_gates = 0 then full target
+        if !gate_count <= common_gate_cut_limit orelse left_gates = 0
+        then full target
         else
           case (SmtResource.try_cpu_slice SmtResource.max_bitblast_step_time
                   (profile "rewrite(entry)(pure-Boolean:common)" cut_prove)
@@ -9910,7 +9912,7 @@ local
                   if binder_limit error then
                     (accept (recover_binders ())
                      handle Feedback.HOL_ERR _ => raise Feedback.HOL_ERR error)
-                  else raise Feedback.HOL_ERR error)
+                  else retry error)
             | Unknown => general ()
           end
       end
