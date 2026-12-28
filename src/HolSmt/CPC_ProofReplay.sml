@@ -9616,7 +9616,7 @@ local
       else SmtSkeletonProve.exact_conclusion target (Conv.CONV_RULE codes law)
     end
 
-  fun replay_trust_admitted_mode_using word_circuit general native_bag
+  fun replay_trust_admitted_mode_using word_circuit general
       bag_sources candidate_validation
       admit allow_defer force_fp state prems args =
     SmtSeqProve.with_admission_errors (fn () =>
@@ -9772,28 +9772,18 @@ local
           ("unsupported CPC Set step: rule=trust; theory=set; " ^
            "conclusion=" ^ Library.term_to_string target)
       fun replay_bag budget =
-        SmtBagProve.bag_rung admit SmtStepProve.prove_multiplicities
-          target budget
+        SmtBagProve.bag_rung SmtStepProve.prove_multiplicities target budget
       fun prove_scoped_bag budget =
         let
+          (* Source hypotheses are the premises of the final closure. *)
           val context = case bag_sources of
             SOME sources => HOLset.listItems sources
           | NONE => context_terms ()
-          val rung = if native_bag then
-              SmtBagProve.bag_contextual_rung_with_source_retry
-                SmtStepProve.prove_multiplicities
-            else SmtBagProve.bag_contextual_rung
-                SmtStepProve.prove_multiplicities
-          val theorem = rung admit context target budget
         in
-          Option.map (fn thm => List.foldl
-            (fn (premise, proved) => Drule.PROVE_HYP premise proved) thm prems)
-            theorem
+          Option.map discharge_prems
+            (SmtBagProve.bag_contextual_rung SmtStepProve.prove_multiplicities
+               context target budget)
         end
-        handle Feedback.HOL_ERR _ =>
-          raise ERR "trust"
-            ("unsupported CPC Bag step: rule=trust; theory=bag; " ^
-             "conclusion=" ^ Library.term_to_string target)
       val fp_lowering = Portable.HOLSusp.delay SmtFpGraph.new_lowering
       fun replay_fp () =
         SmtFpProve.fp_prove_with_atom_lowering
@@ -11242,10 +11232,10 @@ local
 
   val replay_trust_admitted_mode =
     replay_trust_admitted_mode_using bounded_fp_word_circuit
-      SmtStepProve.prove false NONE
+      SmtStepProve.prove NONE
 
-  fun replay_trust_admitted general native_bag admit state prems args =
-    replay_trust_admitted_mode_using bounded_fp_word_circuit general native_bag
+  fun replay_trust_admitted general admit state prems args =
+    replay_trust_admitted_mode_using bounded_fp_word_circuit general
       NONE false admit true false state prems args
 
   fun replay_ite_eq args =
@@ -15556,7 +15546,7 @@ local
       ("unsupported CPC step: rule=" ^ #name rule ^ "; namespace=" ^
        namespace_name (#namespace rule) ^ "; step=" ^ id)
 
-  fun replay_step_admitted native_bag datatype_admit record_scope
+  fun replay_step_admitted datatype_admit record_scope
       strong_canon state (step : step) =
     SmtResource.replay_step (#name (#rule step)) (fn state =>
     (* Keep Seq admission failures opaque to every enclosing HOL_ERR rung.
@@ -16178,7 +16168,7 @@ local
                      raise ERR "trust" "specialized methods failed"
                    else SmtStepProve.prove premises target
                in opaque
-                 (replay_trust_admitted general native_bag datatype_admit
+                 (replay_trust_admitted general datatype_admit
                    state prems args)
                end
            | HIteEq => opaque ( replay_ite_eq args)
@@ -16408,7 +16398,7 @@ local
 
   (* All legacy/default entries retain the original opaque scope result. *)
   fun replay_step_with_scope_boundary record_scope strong_canon state step =
-    replay_step_admitted true (SmtDatatypeProve.default_admission ())
+    replay_step_admitted (SmtDatatypeProve.default_admission ())
       record_scope strong_canon state step
 
   fun replay_step strong_canon state step =
@@ -18049,7 +18039,7 @@ in
           val proof = SmtResource.scoped_rung (fn error => raise error)
             (fn () =>
               replay_trust_admitted_mode_using word_circuit
-                SmtStepProve.prove false (SOME allowed) false
+                SmtStepProve.prove (SOME allowed) false
                 (SmtDatatypeProve.default_admission ())
                 false false state [] [hypothesis])
             SmtResource.Budgeted

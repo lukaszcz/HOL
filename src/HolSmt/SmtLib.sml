@@ -4599,6 +4599,9 @@ local
           typed (apply_sort (sort_of function) arguments)
             (output_concat [output_text "(", document function, output_text " ",
               output_join " " (List.map document arguments), output_text ")"])
+    fun array_map operator arrays =
+      output_concat [output_text ("((_ map " ^ operator ^ ") "),
+        output_join " " (List.map document arrays), output_text ")"]
     fun array_parts name value =
       case sort_of value of
         Sort ("Array",[domain,range]) => (domain,range)
@@ -5704,9 +5707,7 @@ local
                | CVC5ArrayBag => fallback (fn x => fn _ =>
                    operation (count_at x left) (count_at x right)))
           | _ => raise ERR "native_bag_builtin" "wrong binary bag arity"
-        fun map_sum _ left right =
-          output_concat [output_text "((_ map (+ (Int Int) Int)) ",
-            document left, output_text " ", document right, output_text ")"]
+        fun map_sum _ left right = array_map "(+ (Int Int) Int)" [left, right]
         fun pointwise operation left right =
           let
             val (domain, _) = array_parts "bag operation" left
@@ -5828,9 +5829,30 @@ local
             in collect (v :: vars) inner end
           else (List.rev vars, body)
         val (v, body) = dest_abs tm
-        val (vars, body) = collect [v] body
+        fun lambda () =
+          let val (vars, body) = collect [v] body
+          in emit_binder {head = "lambda", nest_errors = true} acc vars body end
+        (* Keep an Int array's natural-count image pointwise in Z3's
+           array theory so it can compose with other mapped operators. *)
+        fun abs_operand body =
+          if intSyntax.is_Num body andalso not (is_marked_raw_number body)
+          then intSyntax.dest_Num body else intSyntax.dest_absval body
+        fun pointwise_abs () =
+          case Lib.total (Term.dest_comb o abs_operand) body of
+            SOME (source, index) =>
+              if Term.term_eq v index andalso not (Term.free_in v source) then
+                (let
+                   val (acc, (decls, name)) = translate (acc, (bounds, source))
+                 in SOME (acc, (decls, typed (sort_of name)
+                       (array_map "(abs (Int) Int)" [name]))) end
+                 handle DispatchFailure _ => NONE)
+              else NONE
+          | NONE => NONE
       in
-        emit_binder {head = "lambda", nest_errors = true} acc vars body
+        case if regime = HigherOrder Z3LambdaArray then pointwise_abs ()
+             else NONE of
+          SOME mapped => mapped
+        | NONE => lambda ()
       end
     fun partial_array_collection () =
       let val (rator, rands) = boolSyntax.strip_comb tm in
@@ -10865,9 +10887,8 @@ end
   let
     open Tactical simpLib
     fun num_to_int query =
-      if preserve_native_bags then
-        if cvc_native_bag_goal query then NUM_TO_INT_TAC_EXCEPT is_bag_type query
-        else NUM_TO_INT_TAC query
+      if preserve_native_bags andalso cvc_native_bag_goal query
+      then NUM_TO_INT_TAC_EXCEPT is_bag_type query
       else NUM_TO_INT_TAC query
     fun residual_ranges g =
       let

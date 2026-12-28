@@ -410,13 +410,12 @@ struct
     end
 
   type pointwise_rules =
-    {rewrite : Conv.conv,
+    {rewrite : Conv.conv option,
      constructor : Term.term -> bool,
      parts : Term.term -> (Term.term option * Term.term list) option}
 
   val no_extra_rules : pointwise_rules =
-    {rewrite = fn _ => raise Conv.UNCHANGED,
-     constructor = fn _ => false, parts = fn _ => NONE}
+    {rewrite = NONE, constructor = fn _ => false, parts = fn _ => NONE}
 
   (* Lower each observed read through its store, set constructor, or
      abstraction. Memoize the conversion at both the source node and the
@@ -465,7 +464,8 @@ struct
         else if boolSyntax.is_conj t then
           idempotent boolSyntax.dest_conj and_idem t
         else select_read order t
-      fun law t = rewrite t handle Conv.UNCHANGED => array_law t
+      val law = case rewrite of NONE => array_law
+        | SOME reduce => fn t => reduce t handle Conv.UNCHANGED => array_law t
       val seen = SmtReplayCanon.new_pointer_table ()
       fun visit t = SmtPointerTable.memo seen t (fn () =>
         if boolSyntax.is_select t then NONE

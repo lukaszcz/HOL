@@ -299,7 +299,7 @@ struct
              (fn budget => SmtSeqProve.seq_rung (admission ()) budget t)]
       | Bags =>
           [named "bags"
-             (SmtBagProve.bag_rung (admission ()) prove_multiplicities t)]
+             (SmtBagProve.bag_rung prove_multiplicities t)]
       | ArraysSets => [named "arrays/sets" (SmtArrayProve.array_rung t)]
       | Datatypes =>
           [rung "datatypes"

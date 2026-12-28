@@ -1026,13 +1026,12 @@ local
       in
         wordsSyntax.mk_word_mod (t, zero)
       end)),
-    (* In [(_ map f) ...], Z3 treats the lifted function as an index rather
-       than as an applied term.  The recorded Set slice uses Boolean [and],
-       [or], and [not]; the Bag slice uses Int addition.  Preserve precisely
-       those observed typed operators for the checked pointwise lowering. *)
+    (* In [(_ map f) ...], Z3 writes the lifted operator as an index,
+       including the integer operators used for bag counts. *)
     ("+", SmtLib_Theories.zero_zero (fn token =>
       if token = "+" then intSyntax.plus_tm
       else SmtLib_Theories.decline "<z3_builtin_dict.+>" "not an Int addition")),
+    ("abs", SmtLib_Theories.K_zero_zero intSyntax.absval_tm),
     (* Z3 proofs write the empty conjunction and disjunction as a bare [and]
        and [or], e.g. when rewriting an equation between equal constants of a
        datatype.  The same atoms name the functions of an array map, below. *)
