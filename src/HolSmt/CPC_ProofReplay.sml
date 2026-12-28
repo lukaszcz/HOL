@@ -9617,7 +9617,7 @@ local
     end
 
   fun replay_trust_admitted_mode_using word_circuit general native_bag
-      candidate_validation
+      bag_sources candidate_validation
       admit allow_defer force_fp state prems args =
     SmtSeqProve.with_admission_errors (fn () =>
     let
@@ -9772,15 +9772,18 @@ local
           ("unsupported CPC Set step: rule=trust; theory=set; " ^
            "conclusion=" ^ Library.term_to_string target)
       fun replay_bag budget =
-        SmtBagProve.bag_rung admit arith_prove target budget
+        SmtBagProve.bag_rung admit SmtStepProve.prove_multiplicities
+          target budget
       fun prove_scoped_bag budget =
         let
-          val context =
-              HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
-              List.map Thm.concl prems
+          val context = case bag_sources of
+            SOME sources => HOLset.listItems sources
+          | NONE => context_terms ()
           val rung = if native_bag then
-              SmtBagProve.bag_contextual_rung_with_source_retry arith_prove
+              SmtBagProve.bag_contextual_rung_with_source_retry
+                SmtStepProve.prove_multiplicities
             else SmtBagProve.bag_contextual_rung
+                SmtStepProve.prove_multiplicities
           val theorem = rung admit context target budget
         in
           Option.map (fn thm => List.foldl
@@ -11239,11 +11242,11 @@ local
 
   val replay_trust_admitted_mode =
     replay_trust_admitted_mode_using bounded_fp_word_circuit
-      SmtStepProve.prove false
+      SmtStepProve.prove false NONE
 
   fun replay_trust_admitted general native_bag admit state prems args =
     replay_trust_admitted_mode_using bounded_fp_word_circuit general native_bag
-      false admit true false state prems args
+      NONE false admit true false state prems args
 
   fun replay_ite_eq args =
     let
@@ -18046,7 +18049,7 @@ in
           val proof = SmtResource.scoped_rung (fn error => raise error)
             (fn () =>
               replay_trust_admitted_mode_using word_circuit
-                SmtStepProve.prove false false
+                SmtStepProve.prove false (SOME allowed) false
                 (SmtDatatypeProve.default_admission ())
                 false false state [] [hypothesis])
             SmtResource.Budgeted

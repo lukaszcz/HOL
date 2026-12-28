@@ -53,7 +53,8 @@ struct
 
   fun is_bag_constant tm =
     named "bag"
-      ["BAG_IN", "BAG_INN", "BAG_INSERT", "BAG_UNION", "BAG_DIFF", "BAG_MERGE",
+      ["FINITE_BAG", "BAG_IN", "BAG_INN", "BAG_INSERT",
+       "BAG_UNION", "BAG_DIFF", "BAG_MERGE",
        "BAG_INTER", "SUB_BAG", "EMPTY_BAG", "BAG_CARD", "BAG_FILTER",
        "BAG_CHOICE", "BAG_IMAGE", "BAG_EVERY", "ITBAG", "SET_OF_BAG",
        "BAG_OF_SET"] tm
@@ -202,6 +203,99 @@ struct
       Conv.QCONV (Conv.EVERY_CONV
         [simpLib.SIMP_CONV intLib.int_ss (Susp.force count_echo_rewrites),
          Conv.DEPTH_CONV Drule.ETA_CONV]) tm
+    end
+
+  (* Read each constructor at the supplied index, keeping its operand bags
+     as shared terms. The projection uses the same constructors to find
+     which reads and insertion keys belong to a bag equation. *)
+  fun count_law definition =
+    let
+      val theorem = Drule.SPEC_ALL definition
+      val bag = boolSyntax.lhs (Thm.concl theorem)
+      val index = Term.genvar (bagSyntax.base_type bag)
+    in Thm.Beta (Thm.AP_THM theorem index) end
+
+  val counts =
+    let
+      fun operation theorem key operands =
+        let
+          val applied = boolSyntax.lhs (Thm.concl (Drule.SPEC_ALL theorem))
+          val (head, args) = boolSyntax.strip_comb (Term.rator applied)
+        in (head, {arity = List.length args, key = key, operands = operands,
+                   theorem = theorem}) end
+      fun binary definition = operation (count_law definition) NONE [0, 1]
+    in
+      [binary bagTheory.BAG_UNION, binary bagTheory.BAG_DIFF,
+       binary bagTheory.BAG_MERGE, binary bagTheory.BAG_INTER,
+       operation HolSmtTheory.smt_bag_insert_count (SOME 0) [1],
+       operation (count_law bagTheory.EMPTY_BAG_alt) NONE [],
+       operation (count_law bagTheory.BAG_FILTER_DEF) NONE [0, 1],
+       operation (count_law bagTheory.BAG_OF_SET) NONE [0]]
+    end
+
+  fun count_operator head = Option.map #2
+    (List.find (fn (operator, _) => Term.same_const head operator) counts)
+
+  fun count_parts bag =
+    let val (head, args) = boolSyntax.strip_comb bag in
+      case count_operator head of
+        SOME {arity, key, operands, ...} =>
+          if List.length args = arity then
+            SOME (Option.map (fn i => List.nth (args, i)) key,
+                  List.map (fn i => List.nth (args, i)) operands)
+          else NONE
+      | NONE => NONE
+    end
+
+  val pointwise = Rewrite.GEN_REWRITE_CONV Lib.I Rewrite.empty_rewrites
+    (List.map (#theorem o #2) counts @
+     [HolSmtTheory.smt_bag_member_count, bagTheory.BAG_INN,
+      arithmeticTheory.GREATER_EQ, HolSmtTheory.smt_bag_sub_inter,
+      HolSmtTheory.smt_bag_inter_count_left, boolTheory.LET_THM,
+      integerTheory.INT_OF_NUM_EQ, integerTheory.INT_OF_NUM_LE,
+      integerTheory.INT_OF_NUM_LT, integerTheory.INT_OF_NUM_ADD,
+      Conv.GSYM integerTheory.INT_ABS,
+      Conv.GSYM integerTheory.Num_EQ_ABS, integerTheory.NUM_OF_INT,
+      Drule.ISPEC intSyntax.Num_tm boolTheory.COND_RAND,
+      arithmeticTheory.ADD_CLAUSES,
+      integerTheory.INT_ADD_LID, integerTheory.INT_ADD_RID,
+      int_arithTheory.INT_NUM_SUB, int_arithTheory.INT_NUM_COND])
+
+  val reduce = SmtArrayProve.reduce_pointwise
+    {rewrite = fn t => pointwise t
+       handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED,
+     parts = count_parts,
+     constructor = Option.isSome o count_operator} (fn _ => [])
+
+  val finite_bag = bag_const "FINITE_BAG"
+  val finite_rules = SmtSharedSimp.rules (simpLib.++
+    (boolSimps.bool_ss, simpLib.rewrites
+      [bagTheory.FINITE_BAG_THM, bagTheory.FINITE_BAG_UNION,
+       bagTheory.FINITE_BAG_DIFF, bagTheory.FINITE_BAG_MERGE,
+       bagTheory.BAG_INTER_FINITE, bagTheory.FINITE_BAG_FILTER,
+       bagTheory.FINITE_BAG_OF_SET, pred_setTheory.FINITE_EMPTY]))
+
+  fun prove_counts arith target =
+    let
+      val finite =
+        if SmtResource.exists_dag (Term.same_const finite_bag) target
+        then SmtSharedSimp.normal_form finite_rules [] target else NONE
+      fun prove target =
+        let
+          val (scalar, back) = reduce target
+            handle Conv.UNCHANGED => raise ERR "reduce" "no pointwise observations"
+        in back (SmtResource.or_else
+          (fn () => SmtSkeletonProve.propositional_prove scalar)
+          (fn () => arith scalar)) end
+    in
+      case finite of
+        NONE => prove target
+      | SOME theorem =>
+          let
+            val reduced = boolSyntax.rhs (Thm.concl theorem)
+            val proof = if Term.same_const reduced boolSyntax.T
+              then boolTheory.TRUTH else prove reduced
+          in Thm.EQ_MP (Thm.SYM theorem) proof end
     end
 
   (* Preserve the bag portfolio and its constructor/count equations. Only
@@ -1532,21 +1626,31 @@ struct
      encoded=fn arith => protect (encoded_bag_prove arith),
      contextual=protect contextual}
   end
-  fun encoded_bag_prove_with_admission admit arith =
-    #encoded (checked_procedures admit) arith
+  fun encoded_bag_prove_with_admission admit arith t =
+    SmtResource.or_else (fn () => prove_counts arith t)
+      (fn () => #encoded (checked_procedures admit) arith t)
 
   fun bag_rung admit arith t budget =
-    SOME (#routed (checked_procedures admit) budget arith t)
+    SmtResource.budget_rung (fn () =>
+      SmtResource.or_else (fn () => prove_counts arith t)
+        (fn () => #routed (checked_procedures admit) budget arith t)) budget
     handle OwnLimit _ => NONE
 
   fun bag_steered admit arith t =
-    #routed (checked_procedures admit) SmtResource.Budgeted arith t
-    handle OwnLimit error =>
-      (#routed (checked_procedures admit) SmtResource.Unbudgeted arith t
-       handle Feedback.HOL_ERR _ => raise error)
+    SmtResource.or_else (fn () => prove_counts arith t)
+      (fn () => #routed (checked_procedures admit) SmtResource.Budgeted arith t
+        handle OwnLimit error =>
+          (#routed (checked_procedures admit) SmtResource.Unbudgeted arith t
+           handle Feedback.HOL_ERR _ => raise error))
 
-  fun bag_contextual_rung admit context t budget =
-    SOME (#contextual_routed (checked_procedures admit) budget context t)
+  fun bag_contextual_rung arith admit context t budget =
+    let
+      fun reduced () =
+        Drule.LIST_MP (List.map Thm.ASSUME context)
+          (prove_counts arith (boolSyntax.list_mk_imp (context, t)))
+    in SOME (SmtResource.or_else reduced
+      (fn () => #contextual_routed (checked_procedures admit) budget context t))
+    end
     handle OwnLimit _ => NONE
 
   (* Direct union laws are the owned proposals on an oversized source.
@@ -1632,12 +1736,12 @@ struct
      contextual owner retries its original source-size refusal. *)
   fun bag_contextual_rung_with_source_retry arith admit context t budget =
     case budget of
-      SmtResource.Unbudgeted => bag_contextual_rung admit context t budget
+      SmtResource.Unbudgeted => bag_contextual_rung arith admit context t budget
     | SmtResource.Budgeted =>
         let
           fun compact context t =
             SmtResource.budget_ladder (bag_rung admit arith t)
-              [bag_contextual_rung admit context t]
+              [bag_contextual_rung arith admit context t]
           fun retry () =
             if union_source_shape context t then
               Option.map SOME (Option.join
@@ -1648,7 +1752,7 @@ struct
             else NONE
         in
           SmtReplayArithmetic.with_native_source_limit admit (t :: context)
-            (fn check => bag_contextual_rung check context t budget) retry
+            (fn check => bag_contextual_rung arith check context t budget) retry
         end
 
 end

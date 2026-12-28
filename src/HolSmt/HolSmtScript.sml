@@ -6090,3 +6090,27 @@ Theorem smt_cond_eq_right:
 Proof
   Cases >> simp []
 QED
+
+Theorem smt_bag_insert_count:
+  !e b x. BAG_INSERT (e:'a) b x = b x + (if x = e then 1 else 0)
+Proof
+  rw [bagTheory.BAG_INSERT]
+QED
+
+Theorem smt_bag_member_count:
+  !x b. BAG_IN (x:'a) b <=> 0 < b x
+Proof
+  simp [bagTheory.BAG_IN, bagTheory.BAG_INN] >> decide_tac
+QED
+
+Theorem smt_bag_inter_count_left:
+  !b c x. (BAG_INTER b c (x:'a) = b x) <=> b x <= c x
+Proof
+  rw [bagTheory.BAG_INTER] >> decide_tac
+QED
+
+Theorem smt_bag_sub_inter:
+  !b c:'a bag. SUB_BAG b c <=> (BAG_INTER b c = b)
+Proof
+  simp [bagTheory.SUB_BAG_LEQ, boolTheory.FUN_EQ_THM, smt_bag_inter_count_left]
+QED

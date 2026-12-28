@@ -409,10 +409,19 @@ struct
         end
     end
 
+  type pointwise_rules =
+    {rewrite : Conv.conv,
+     constructor : Term.term -> bool,
+     parts : Term.term -> (Term.term option * Term.term list) option}
+
+  val no_extra_rules : pointwise_rules =
+    {rewrite = fn _ => raise Conv.UNCHANGED,
+     constructor = fn _ => false, parts = fn _ => NONE}
+
   (* Lower each observed read through its store, set constructor, or
      abstraction. Memoize the conversion at both the source node and the
      read, including the observations introduced by a law. *)
-  fun read_normalizer () =
+  fun read_normalizer rewrite =
     let
       val order = SmtSkeletonProve.new_semantic_order ()
       val reads = SmtPointerTable.new
@@ -430,7 +439,7 @@ struct
           if order (l, r) = EQUAL then instance theorem [l]
           else raise Conv.UNCHANGED
         end
-      fun law t =
+      fun array_law t =
         if pred_setSyntax.is_in t then
           let val (j, f) = pred_setSyntax.dest_in t
           in instance membership [f, j] end
@@ -456,6 +465,7 @@ struct
         else if boolSyntax.is_conj t then
           idempotent boolSyntax.dest_conj and_idem t
         else select_read order t
+      fun law t = rewrite t handle Conv.UNCHANGED => array_law t
       val seen = SmtReplayCanon.new_pointer_table ()
       fun visit t = SmtPointerTable.memo seen t (fn () =>
         if boolSyntax.is_select t then NONE
@@ -618,9 +628,10 @@ struct
      Names are local to the reduced goal. The inverse substitutes their
      source terms and applies the observation theorems. Observe a
      function-valued read in turn at its smaller range type. *)
-  fun reduce_body congruences target =
+  fun reduce_body (rules : pointwise_rules) congruences target =
     let
-      val (normalize, exposed) = read_normalizer ()
+      val (normalize, exposed) = read_normalizer (#rewrite rules)
+      fun owned head = constructor head orelse #constructor rules head
       val normal = normalize target
       val term = case normal of NONE => target
                 | SOME th => boolSyntax.rhs (Thm.concl th)
@@ -738,7 +749,7 @@ struct
             SOME (NONE, [pred_setSyntax.dest_compl t])
           else if boolSyntax.is_cond t then
             let val (_, a, b) = boolSyntax.dest_cond t in both (a, b) end
-          else NONE
+          else #parts rules t
         end
 
       (* A read reads through a store or an ordinary set constructor at
@@ -810,7 +821,7 @@ struct
                 formula = formula, left = l, right = r} end
           fun record t =
             let val (head, _) = boolSyntax.strip_comb t in
-              if Term.is_const head andalso not (constructor head) andalso
+              if Term.is_const head andalso not (owned head) andalso
                  not (boolSyntax.is_cond t) then
                 array_heads := HOLset.add (!array_heads, head)
               else ()
@@ -895,9 +906,9 @@ struct
                 end
               else if Term.is_abs t orelse boolSyntax.is_select t then name t
               else if Term.is_comb t andalso
-                      constructor (#1 (boolSyntax.strip_comb t)) then name t
+                      owned (#1 (boolSyntax.strip_comb t)) then name t
               else if Term.is_comb t then combination t
-              else if constructor t orelse is_set_syntax t then name t
+              else if owned t orelse is_set_syntax t then name t
               else t)
       and combination t =
         let
@@ -1138,16 +1149,17 @@ struct
       else raise Conv.UNCHANGED
     end
 
-  fun reduce_with congruences target =
+  fun reduce_pointwise rules congruences target =
     let
       val (variables, body) =
         if boolSyntax.is_forall target then boolSyntax.strip_forall target
         else ([], target)
-      val (reduced, back) = reduce_body (congruences body) body
+      val (reduced, back) = reduce_body rules (congruences body) body
     in
       (reduced, fn theorem => Thm.GENL variables (back theorem))
     end
 
+  val reduce_with = reduce_pointwise no_extra_rules
   val reduce = reduce_with (fn _ => [])
 
   fun has_update_comb t =

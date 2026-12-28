@@ -10539,26 +10539,6 @@ end
       val (goal, scoped) = scope_bag_variables dialect input
     in (goal, Susp.delay (fn () => query_bag_terms dialect scoped goal)) end
 
-  (* An array used only by bag operators can retain its native Int counts.
-     A count appearing as ordinary HOL data needs the explicit numeric
-     transfer shared by its datatype and arithmetic consumers. Inspect the
-     original goal before function equality is expanded into pointwise use. *)
-  fun z3_bags_without_numeric_reads input =
-    if not (has_theory_constant "bag" input) then Term.empty_tmset
-    else
-      let
-        val ((asms, concl), bag_terms) = scoped_bag_terms Z3LambdaArray input
-        val bags = Susp.force bag_terms
-        val reads = ref Term.empty_tmset
-        fun visit tm =
-          if Term.is_comb tm andalso
-             same_type (Term.type_of tm, numSyntax.num) andalso
-             HOLset.member (bags, Term.rator tm)
-          then reads := Term.FVL [Term.rator tm] (!reads)
-          else ()
-        val _ = List.app (SmtResource.app_dag visit) (concl :: asms)
-      in HOLset.difference (bags, !reads) end
-
   local
     val indexed_or_coercion_heads =
       [Term.prim_mk_const {Thy="realax", Name="real_of_num"},
@@ -10884,14 +10864,11 @@ end
   fun SIMP_TAC_WITH {preserve_native_bags, preserve_bound_arith} simp_let g =
   let
     open Tactical simpLib
-    val z3_array_bags = Susp.delay (fn () => z3_bags_without_numeric_reads g)
-    fun preserve_z3_bag var = is_bag_type var andalso
-      HOLset.member (Susp.force z3_array_bags, var)
     fun num_to_int query =
       if preserve_native_bags then
         if cvc_native_bag_goal query then NUM_TO_INT_TAC_EXCEPT is_bag_type query
         else NUM_TO_INT_TAC query
-      else NUM_TO_INT_TAC_EXCEPT preserve_z3_bag query
+      else NUM_TO_INT_TAC query
     fun residual_ranges g =
       let
         val arithmetic = residual_num_thms preserve_bound_arith
