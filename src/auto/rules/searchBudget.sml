@@ -167,16 +167,23 @@ fun charge_many budget kind units =
           val count' =
             case cap of
                 NONE => count
-              | SOME maximum => Int.min (count, maximum - !used)
-          val counters' = used :: counters
+              | SOME maximum =>
+                  (* A temporary allocation may have been extended and
+                     spent before the original limit was restored. *)
+                  if !used >= maximum then 0
+                  else Int.min (count, maximum - !used)
         in
           case parent of
-              NONE => (count', counters')
-            | SOME ancestor => admit ancestor count' counters'
+              NONE =>
+                (* The whole chain admits this many units. A root
+                   charge needs no list of counters. *)
+                (used := !used + count';
+                 List.app (fn c => c := !c + count') counters;
+                 count')
+            | SOME ancestor => admit ancestor count' (used :: counters)
         end
-      val (admitted, counters) = admit budget units []
+      val admitted = admit budget units []
     in
-      List.app (fn used => used := !used + admitted) counters;
       (* The next unit's charge fails as the first refused consecutive
          charge would: LimitReached from the same exhausted budget, or
          Overflow, after the same counter updates. *)

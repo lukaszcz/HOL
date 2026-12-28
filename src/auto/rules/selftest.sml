@@ -5224,6 +5224,27 @@ val _ =
 
 val _ =
   test
+    ("a restored limit refuses a batch without refunding earlier work",
+     fn () =>
+       let
+         val kind = searchBudget.Candidate
+         fun limits n =
+           {candidates = SOME n, applications = NONE, normalization = NONE}
+         val root = searchBudget.create (limits 1)
+         val leaf = searchBudget.child root (limits 3)
+         fun more () =
+           (searchBudget.extend root kind 2;
+            searchBudget.charge_many root kind 2)
+         val _ = searchBudget.with_at_most root kind 0 more ()
+       in
+         (searchBudget.charge_many leaf kind 1; false)
+         handle searchBudget.LimitReached (searchBudget.Candidate, used) =>
+           #candidates used = 2 andalso used = searchBudget.usage root andalso
+           #candidates (searchBudget.usage leaf) = 0
+       end)
+
+val _ =
+  test
     ("bulk charges preserve counter overflow",
      fn () =>
        case Int.maxInt of
