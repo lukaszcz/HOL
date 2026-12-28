@@ -3036,7 +3036,8 @@ local
         Library.law_specl update_commutes_law
           [array, right_index, left_index, right_value, left_value]
     | ("absorb", [target]) =>
-        let
+        if is_reglan_equiv target then SmtRegLanProve.rewrite target
+        else let
           fun schematic_absorb () =
             let
               val (left, right) = boolSyntax.dest_eq target
@@ -3484,7 +3485,8 @@ local
 
   fun replay_aci_norm_admitted admit args =
     let val target = expect_one_arg "aci_norm" args in
-      SmtResource.or_else
+      if is_reglan_equiv target then SmtRegLanProve.rewrite target
+      else SmtResource.or_else
         (fn () => arithmetic_endpoint_equality target)
         (fn () => replay_aci_norm_fallback admit target)
     end
@@ -16580,18 +16582,23 @@ local
                     let
                       val theorem =
                         replay_aci_norm_admitted datatype_admit args
-                      val (target_left, target_right) =
-                        boolSyntax.dest_eq (#term target)
                       val theorem =
-                        if Portable.pointer_eq
-                             (boolSyntax.lhs (Thm.concl theorem),
-                              target_left) then theorem
-                        else Thm.TRANS (Thm.REFL target_left) theorem
-                      val theorem =
-                        if Portable.pointer_eq
-                             (boolSyntax.rhs (Thm.concl theorem),
-                              target_right) then theorem
-                        else Thm.TRANS theorem (Thm.REFL target_right)
+                        if is_reglan_equiv (#term target) then theorem
+                        else
+                          let
+                            val (target_left, target_right) =
+                              boolSyntax.dest_eq (#term target)
+                            val theorem =
+                              if Portable.pointer_eq
+                                   (boolSyntax.lhs (Thm.concl theorem),
+                                    target_left) then theorem
+                              else Thm.TRANS (Thm.REFL target_left) theorem
+                          in
+                            if Portable.pointer_eq
+                                 (boolSyntax.rhs (Thm.concl theorem),
+                                  target_right) then theorem
+                            else Thm.TRANS theorem (Thm.REFL target_right)
+                          end
                     in
                       located_result "aci_norm result" theorem target
                     end

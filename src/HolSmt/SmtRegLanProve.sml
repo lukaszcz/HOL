@@ -65,7 +65,8 @@ struct
      smtstringTheory.reglan_power_equiv,
      smtstringTheory.reglan_loop_equiv,
      smtstringTheory.reglan_cond_equiv,
-     smtstringTheory.smt_in_re_equiv_eq]
+     smtstringTheory.smt_in_re_equiv_eq,
+     smtstringTheory.smt_in_re_cong]
 
   fun metis facts target =
     SmtResource.with_metis_limit
@@ -74,7 +75,7 @@ struct
 
   (* The compact boundary supplies the same laws in its injective local
      namespace, including variables absent from a law's consequence. *)
-  fun congruence_with_theorems schemas premises target =
+  fun instantiate_congruence schemas premises target =
     let
       fun exact proposition =
         case List.find (Term.aconv proposition o Thm.concl) premises of
@@ -101,54 +102,21 @@ struct
         in Drule.LIST_MP (List.map exact antecedents) instance end
     in
       Lib.tryfind instantiate schemas
-      handle Feedback.HOL_ERR _ =>
-        metis (premises @ schemas) target
     end
+
+  fun congruence_with_theorems schemas premises target =
+    SmtResource.or_else
+      (fn () => instantiate_congruence schemas premises target)
+      (fn () => metis (premises @ schemas) target)
 
   fun congruence premises target =
     congruence_with_theorems congruence_theorems premises target
 
-  val rewrite_theorems =
-    [smtstringTheory.reglan_equiv_refl,
-     smtstringTheory.reglan_equiv_concat_literals,
-     smtstringTheory.reglan_equiv_all,
-     smtstringTheory.reglan_equiv_diff,
-     smtstringTheory.reglan_equiv_opt,
-     smtstringTheory.reglan_equiv_plus,
-     smtstringTheory.reglan_equiv_power_loop,
-     smtstringTheory.reglan_equiv_power_zero,
-     smtstringTheory.reglan_equiv_power_one,
-     smtstringTheory.reglan_equiv_star_none,
-     smtstringTheory.reglan_equiv_star_epsilon,
-     smtstringTheory.reglan_equiv_star_star,
-     smtstringTheory.reglan_equiv_union_comm,
-     smtstringTheory.reglan_equiv_union_assoc,
-     smtstringTheory.reglan_equiv_inter_comm,
-     smtstringTheory.reglan_equiv_inter_assoc]
-
   fun rewrite target =
-    (dest_equiv target;
-     let
-       fun instantiate schema =
-         let val generic = Drule.SPEC_ALL schema in
-           Drule.INST_TY_TERM
-             (Term.match_term (Thm.concl generic) target) generic
-         end
-     in
-       Lib.tryfind instantiate rewrite_theorems
-       handle Feedback.HOL_ERR _ =>
-         let
-           (* Exact syntax equality supplies a checked special case of
-              language equivalence. Keep bounded METIS before any retry. *)
-           val equality = SmtStringProve.string_rewrite_rung
-             (boolSyntax.mk_eq (dest_equiv target))
-           fun from_equality budget = Option.map
-             (Drule.MATCH_MP smtstringTheory.reglan_eq_imp_equiv)
-             (equality budget)
-         in
-           SmtResource.budget_ladder from_equality
-             [fn _ => SOME (metis (rewrite_theorems @ congruence_theorems)
-               target)]
-         end
-     end)
+    let val (left, right) = dest_equiv target in
+      if Portable.pointer_eq (left, right) then refl left
+      else SmtResource.or_else
+        (fn () => SmtRegLanDecide.equiv_prove (left, right))
+        (fn () => instantiate_congruence congruence_theorems [] target)
+    end
 end

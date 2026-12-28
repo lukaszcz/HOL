@@ -7141,12 +7141,12 @@ local
             NONE
         end
         handle Feedback.HOL_ERR _ => NONE
-      val rewrite_theorems = List.mapPartial oriented definitions
-      val _ = not (List.null rewrite_theorems) orelse
+      val definition_rewrites = List.mapPartial oriented definitions
+      val _ = not (List.null definition_rewrites) orelse
         raise ERR "definition_normalization_prove"
           "no checked proof-local equality definition"
       val normalization =
-        Library.checked_definition_rewrite_conv rewrite_theorems target
+        Library.checked_definition_rewrite_conv definition_rewrites target
       val normalized = boolSyntax.rhs (Thm.concl normalization)
       val _ = not (Term.aconv target normalized) orelse
         raise ERR "definition_normalization_prove"
@@ -9023,6 +9023,9 @@ local
   case Lib.total rewrite_boolean_constant_schema target of
     SOME theorem => (state, theorem)
   | NONE =>
+  (case Lib.total SmtStringProve.member_rewrite target of
+     SOME theorem => (state, theorem)
+   | NONE =>
   (case SOME (rewrite_fp_packed_atom target)
       handle Feedback.HOL_ERR _ => NONE
            | SmtFpGraph.Declined _ => NONE of
@@ -9078,7 +9081,7 @@ local
     val _ = if trace then
       (Feedback.HOL_MESG "Z3 rewrite: proved";
        TextIO.flushOut TextIO.stdOut) else ()
-  in result end)))
+  in result end))))
 
   (* |- ~(!x. P x y) <=> ~(P (sk y) y)
      |- (?x. P x y) <=> P (sk y) y *)

@@ -718,6 +718,14 @@ in
     (``~(smtstring$smt_in_re (smtstring$SmtStr [97]) r /\
          ~smtstring$smt_in_re (smtstring$SmtStr [97]) r)``,
       [thm_Z3p_v4, thm_CVCp]),
+    (``smtstring$smt_in_re s (smtstring$reglan_union r r) <=>
+        smtstring$smt_in_re s r``, [thm_Z3p_v4, thm_CVCp]),
+    (``smtstring$smt_in_re s
+          (smtstring$reglan_concat r smtstring$reglan_none) <=>
+        smtstring$smt_in_re s smtstring$reglan_none``, [thm_Z3p_v4, thm_CVCp]),
+    (``smtstring$smt_in_re s (smtstring$reglan_star (smtstring$reglan_star r))
+        <=> smtstring$smt_in_re s (smtstring$reglan_star r)``,
+      [thm_Z3p_v4, thm_CVCp]),
     (``smtstring$smtstr_to_int (smtstring$SmtStr [49; 50]) = 12``,
       [thm_Z3p_v4, thm_CVCp]),
     (``smtstring$smtstr_lt

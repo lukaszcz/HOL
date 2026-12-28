@@ -842,11 +842,43 @@ Proof
   simp [reglan_equiv_def]
 QED
 
+Theorem smt_in_re_subset:
+  (!u. re_lang r u ==> re_lang s u) ==>
+  smt_in_re t r ==> smt_in_re t s
+Proof
+  simp [smt_in_re_rep]
+QED
+
+Theorem smt_in_re_inter:
+  smt_in_re t (reglan_inter r s) <=> smt_in_re t r /\ smt_in_re t s
+Proof
+  simp [smt_in_re_rep, re_lang_def]
+QED
+
+Theorem smt_in_re_comp:
+  smt_in_re t (reglan_comp r) <=> ~smt_in_re t r
+Proof
+  simp [smt_in_re_rep, re_lang_def]
+QED
+
+Theorem smt_in_re_none:
+  ~smt_in_re t reglan_none
+Proof
+  simp [smt_in_re_rep, re_lang_def]
+QED
+
 Theorem smt_in_re_equiv:
   reglan_equiv r s ==>
   (smt_in_re t r <=> smt_in_re t s)
 Proof
   simp [smt_in_re_rep, reglan_equiv_def]
+QED
+
+Theorem smt_in_re_cong:
+  t = u /\ reglan_equiv r s ==>
+  (smt_in_re t r <=> smt_in_re u s)
+Proof
+  simp [smt_in_re_equiv]
 QED
 
 Theorem smt_in_re_equiv_eq:
@@ -2195,15 +2227,6 @@ Theorem reglan_equiv_inter_comm:
   reglan_equiv (reglan_inter r s) (reglan_inter s r)
 Proof
   simp [reglan_equiv_def, re_lang_def] >> metis_tac []
-QED
-
-Theorem reglan_equiv_concat_literals:
-  reglan_equiv
-    (reglan_concat (reglan_to_re s) (reglan_to_re t))
-    (reglan_to_re (smtstr_concat s t))
-Proof
-  simp [reglan_equiv_def, re_lang_def, reglan_dot_def,
-        smtstr_concat_def, smtstr_rep_def]
 QED
 
 Theorem reglan_equiv_loop_empty:
@@ -6020,6 +6043,108 @@ QED
    'SmtRegLanDecide' finds such a relation; the remaining theorems of this
    section are the laws by which it keeps derivatives in normal form. *)
 
+(* Reversing the expression lets the same left derivative read a suffix. *)
+Definition reglan_reverse_def:
+  (reglan_reverse reglan_none = reglan_none) /\
+  (reglan_reverse reglan_all = reglan_all) /\
+  (reglan_reverse reglan_allchar = reglan_allchar) /\
+  (reglan_reverse (reglan_to_re t) = reglan_to_re (smtstr_rev t)) /\
+  (reglan_reverse (reglan_range lo hi) = reglan_range lo hi) /\
+  (reglan_reverse (reglan_concat r s) =
+     reglan_concat (reglan_reverse s) (reglan_reverse r)) /\
+  (reglan_reverse (reglan_union r s) =
+     reglan_union (reglan_reverse r) (reglan_reverse s)) /\
+  (reglan_reverse (reglan_inter r s) =
+     reglan_inter (reglan_reverse r) (reglan_reverse s)) /\
+  (reglan_reverse (reglan_diff r s) =
+     reglan_diff (reglan_reverse r) (reglan_reverse s)) /\
+  (reglan_reverse (reglan_comp r) = reglan_comp (reglan_reverse r)) /\
+  (reglan_reverse (reglan_star r) = reglan_star (reglan_reverse r)) /\
+  (reglan_reverse (reglan_plus r) = reglan_plus (reglan_reverse r)) /\
+  (reglan_reverse (reglan_opt r) = reglan_opt (reglan_reverse r)) /\
+  (reglan_reverse (reglan_power r n) = reglan_power (reglan_reverse r) n) /\
+  (reglan_reverse (reglan_loop r i n) = reglan_loop (reglan_reverse r) i n)
+End
+
+Triviality reglan_dot_reverse:
+  reglan_dot (\s. p (REVERSE s)) (\s. q (REVERSE s)) u <=>
+  reglan_dot q p (REVERSE u)
+Proof
+  rw [reglan_dot_def, EQ_IMP_THM] >>
+  metis_tac [listTheory.REVERSE_APPEND, listTheory.REVERSE_REVERSE]
+QED
+
+Triviality reglan_pieces_reverse:
+  (?ss. C (LENGTH ss) /\ EVERY (\w. p (REVERSE w)) ss /\ u = FLAT ss) <=>
+  ?ss. C (LENGTH ss) /\ EVERY p ss /\ REVERSE u = FLAT ss
+Proof
+  rw [EQ_IMP_THM] >>
+  qexists_tac `REVERSE (MAP REVERSE ss)` >>
+  fs [listTheory.EVERY_MAP] >>
+  metis_tac [listTheory.REVERSE_REVERSE, rich_listTheory.REVERSE_FLAT]
+QED
+
+Triviality reglan_repeat_reverse:
+  reglan_repeat (\s. p (REVERSE s)) n u <=> reglan_repeat p n (REVERSE u)
+Proof
+  simp [reglan_repeat_def, reglan_pieces_reverse]
+QED
+
+Triviality reglan_star_reverse:
+  reglan_kstar (\s. p (REVERSE s)) u <=> reglan_kstar p (REVERSE u)
+Proof
+  PURE_REWRITE_TAC [reglan_kstar_relaxed] >>
+  MATCH_ACCEPT_TAC (SIMP_RULE bool_ss [] (BETA_RULE
+    (Q.INST [`C` |-> `\_:num. T`] reglan_pieces_reverse)))
+QED
+
+Triviality reglan_plus_reverse:
+  reglan_dot (\s. p (REVERSE s))
+    (reglan_kstar (\s. p (REVERSE s))) u <=>
+  reglan_dot p (reglan_kstar p) (REVERSE u)
+Proof
+  `reglan_kstar (\s. p (REVERSE s)) = \s. reglan_kstar p (REVERSE s)` by
+    simp [FUN_EQ_THM, reglan_star_reverse] >>
+  simp [reglan_dot_reverse] >>
+  CONV_TAC (DEPTH_CONV ETA_CONV) >>
+  simp [reglan_kstar_dot_comm]
+QED
+
+Theorem reglan_reverse_lang:
+  !r u. re_lang (reglan_reverse r) u <=> re_lang r (REVERSE u)
+Proof
+  Induct >> simp [reglan_reverse_def, re_lang_def, smtstr_rev_def,
+    smtstr_rep_def, reglan_dot_reverse, reglan_repeat_reverse,
+    reglan_star_reverse, reglan_plus_reverse, reglan_loop_lang_bounds] >>
+  metis_tac [listTheory.REVERSE_REVERSE, listTheory.REVERSE_DEF]
+QED
+
+Theorem reglan_reverse_empty_word:
+  reglan_reverse (reglan_to_re (SmtStr [])) = reglan_to_re (SmtStr [])
+Proof
+  simp [reglan_reverse_def, smtstr_rev_def]
+QED
+
+Theorem reglan_lang_reverse_step:
+  reglan_equiv (reglan_reverse r) s ==>
+  (re_lang r u <=> re_lang s (REVERSE u))
+Proof
+  rw [reglan_equiv_def] >>
+  metis_tac [reglan_reverse_lang, listTheory.REVERSE_REVERSE]
+QED
+
+Theorem smtstr_rep_rev:
+  smtstr_rep (smtstr_rev s) = REVERSE (smtstr_rep s)
+Proof
+  simp [smtstr_rev_def, smtstr_rep_def]
+QED
+
+Theorem reglan_equiv_deriv:
+  reglan_equiv r s ==> reglan_equiv (re_deriv c r) (re_deriv c s)
+Proof
+  simp [reglan_equiv_def, GSYM re_deriv_lang]
+QED
+
 Theorem reglan_lang_step:
   reglan_equiv (re_deriv c r) s ==>
   (re_lang r (c::u) <=> re_lang s u)
@@ -6084,24 +6209,97 @@ Proof
   simp [reglan_closed_def, reglan_rel_union_def] >> metis_tac []
 QED
 
-(* What closure under derivatives asks of one pair, for one character.  Equal
-   expressions need not be in the relation, so a search can stop at them. *)
+(* Congruence on all words up to a bound suffices at the tails of a
+   derivative.  A common concatenation head can consume any prefix. *)
+Inductive reglan_context:
+  (!R x y. R x y ==> reglan_context R x y) /\
+  (!R h x y. reglan_context R x y ==>
+     reglan_context R (reglan_concat h x) (reglan_concat h y)) /\
+  (!R a b x y. reglan_context R a b /\ reglan_context R x y ==>
+     reglan_context R (reglan_union a x) (reglan_union b y))
+End
+
+Theorem reglan_context_lang:
+  !R a b. reglan_context R a b ==>
+    !n P.
+      (P = ($=) \/ P = ($==>)) /\
+      (!x y. R x y ==> !u. LENGTH u <= n ==> P (re_lang x u) (re_lang y u))
+      ==> !u. LENGTH u <= n ==> P (re_lang a u) (re_lang b u)
+Proof
+  ho_match_mp_tac reglan_context_ind >>
+  rpt conj_tac
+  >- metis_tac []
+  >- (rpt gen_tac >> strip_tac >> rpt gen_tac >>
+      disch_then (fn assumptions =>
+        assume_tac assumptions >>
+        first_x_assum (fn ih =>
+          assume_tac (MP (Q.SPECL [`n`, `P`] ih) assumptions))) >>
+      Cases_on `P = ($<=>)` >> gvs [re_lang_def, reglan_dot_def] >>
+      rpt (strip_tac ORELSE eq_tac) >>
+      qpat_x_assum `u = x ++ y` SUBST_ALL_TAC >>
+      `LENGTH y <= n` by (fs [] >> numLib.ARITH_TAC) >>
+      qexistsl_tac [`x`, `y`] >> metis_tac [])
+  >> rpt gen_tac >> strip_tac >> rpt gen_tac >>
+  disch_then (fn assumptions =>
+    assume_tac assumptions >>
+    every_assum (fn ih =>
+      TRY (assume_tac (MP (Q.SPECL [`n`, `P`] ih) assumptions))
+      handle HOL_ERR _ => ALL_TAC)) >>
+  Cases_on `P = ($<=>)` >> gvs [re_lang_def] >> metis_tac []
+
+QED
+
+(* Closure under derivatives for equivalence and inclusion.  The second
+   relation contains the pairs that hold without a derivative step. *)
+Triviality reglan_context_derivatives:
+  (P = ($=) \/ P = ($==>)) /\
+  (!a b. B a b ==> !w. P (re_lang a w) (re_lang b w)) /\
+  (!a b. R a b ==> P (re_nullable a) (re_nullable b) /\
+    !c. ?x y. reglan_context (\a b. B a b \/ R a b) x y /\
+              reglan_equiv (re_deriv c a) x /\
+              reglan_equiv (re_deriv c b) y) ==>
+  !a b. B a b \/ R a b ==> !w. P (re_lang a w) (re_lang b w)
+Proof
+  let
+    val step = qpat_x_assum
+      `!a b. R a b ==> P (re_nullable a) (re_nullable b) /\ _`
+      (qspecl_then [`a`, `b`] mp_tac)
+    val empty = step >> simp [re_nullable_lang]
+  in
+    disch_then (map_every assume_tac o CONJUNCTS) >>
+    `!n w a b. LENGTH w <= n ==> B a b \/ R a b ==>
+        P (re_lang a w) (re_lang b w)` suffices_by
+      metis_tac [arithmeticTheory.LESS_EQ_REFL] >>
+    Induct_on `n`
+    >- (rpt strip_tac >- metis_tac [] >>
+        `w = []` by (Cases_on `w` >> fs []) >> gvs [] >> empty)
+    >> rpt strip_tac >- metis_tac []
+    >> Cases_on `w` >- empty
+    >> step >> simp []
+    >> disch_then (qspec_then `h` strip_assume_tac o CONJUNCT2)
+    >> `LENGTH t <= n` by fs []
+    >> `P (re_lang x t) (re_lang y t)` by
+      (qpat_assum `reglan_context _ x y` (fn th =>
+         mp_tac (Q.SPECL [`n`, `P`] (MATCH_MP reglan_context_lang th))) >>
+       impl_tac >- (simp [] >> metis_tac []) >> simp [])
+    >> imp_res_tac reglan_lang_step >> gvs []
+  end
+QED
 
 Definition reglan_bisim_step_def:
   reglan_bisim_step R c a b <=>
     (re_nullable a <=> re_nullable b) /\
-    ?a' b'. (a' = b' \/ R a' b') /\
+    ?a' b'. reglan_context (\x y. x = y \/ R x y) a' b' /\
             reglan_equiv (re_deriv c a) a' /\
             reglan_equiv (re_deriv c b) b'
 End
 
-(* For inclusion, a pair also needs no successor when its left side is empty
-   or its right side is universal. *)
-
 Definition reglan_sim_step_def:
   reglan_sim_step R c a b <=>
     (re_nullable a ==> re_nullable b) /\
-    ?a' b'. (a' = b' \/ a' = reglan_none \/ b' = reglan_all \/ R a' b') /\
+    ?a' b'. reglan_context
+              (\x y. x = y \/ x = reglan_none \/ y = reglan_all \/ R x y)
+              a' b' /\
             reglan_equiv (re_deriv c a) a' /\
             reglan_equiv (re_deriv c b) b'
 End
@@ -6110,15 +6308,12 @@ Theorem reglan_bisim:
   !R. (!c. reglan_closed (reglan_bisim_step R c) R) ==>
       !a b. a = b \/ R a b ==> reglan_equiv a b
 Proof
-  simp [reglan_closed_def, reglan_bisim_step_def] >> rpt gen_tac >>
-  strip_tac >>
-  `!u a b. a = b \/ R a b ==> (re_lang a u <=> re_lang b u)` suffices_by
-    (simp [reglan_equiv_def] >> metis_tac []) >>
-  Induct >> rpt gen_tac >> strip_tac >> gvs []
-  >- (first_x_assum (qspecl_then [`0`, `a`, `b`] mp_tac) >>
-      simp [re_nullable_lang]) >>
-  first_x_assum (qspecl_then [`h`, `a`, `b`] mp_tac) >> simp [] >>
-  strip_tac >> imp_res_tac reglan_lang_step >> res_tac >> gvs []
+  gen_tac >> strip_tac >> PURE_REWRITE_TAC [reglan_equiv_def] >>
+  MATCH_MP_TAC (BETA_RULE (Q.INST [`P` |-> `($<=>)`,
+    `B` |-> `($=):reglan -> reglan -> bool`,
+    `R` |-> `R:reglan -> reglan -> bool`] reglan_context_derivatives)) >>
+  fs [reglan_closed_def, reglan_bisim_step_def] >>
+  metis_tac []
 QED
 
 Theorem reglan_sim:
@@ -6126,15 +6321,15 @@ Theorem reglan_sim:
       !a b. a = b \/ a = reglan_none \/ b = reglan_all \/ R a b ==>
             !u. re_lang a u ==> re_lang b u
 Proof
-  simp [reglan_closed_def, reglan_sim_step_def] >> gen_tac >> strip_tac >>
-  `!u a b. a = b \/ a = reglan_none \/ b = reglan_all \/ R a b ==>
-           re_lang a u ==> re_lang b u` suffices_by metis_tac [] >>
-  Induct >> rpt gen_tac >> strip_tac >> strip_tac >> gvs [re_lang_def] >>
-  TRY (imp_res_tac re_lang_wf >> fs [] >> NO_TAC)
-  >- (first_x_assum (qspecl_then [`0`, `a`, `b`] mp_tac) >>
-      fs [re_nullable_lang]) >>
-  first_x_assum (qspecl_then [`h`, `a`, `b`] mp_tac) >> simp [] >>
-  strip_tac >> imp_res_tac reglan_lang_step >> res_tac >> gvs [re_lang_def]
+  gen_tac >> strip_tac >>
+  let val rule = BETA_RULE (Q.INST [`P` |-> `($==>)`,
+      `B` |-> `\x y. x = y \/ x = reglan_none \/ y = reglan_all`,
+      `R` |-> `R:reglan -> reglan -> bool`] reglan_context_derivatives)
+  in
+    MATCH_MP_TAC (PURE_REWRITE_RULE [GSYM DISJ_ASSOC] rule)
+  end >>
+  fs [reglan_closed_def, reglan_sim_step_def] >>
+  metis_tac [re_lang_def, re_lang_wf]
 QED
 
 (* Character classes. *)
@@ -6356,6 +6551,13 @@ QED
 Theorem reglan_equiv_concat_union:
   reglan_equiv (reglan_concat (reglan_union r s) t)
     (reglan_union (reglan_concat r t) (reglan_concat s t))
+Proof
+  simp [reglan_equiv_def, re_lang_def, reglan_dot_def] >> metis_tac []
+QED
+
+Theorem reglan_equiv_union_concat:
+  reglan_equiv (reglan_union (reglan_concat h x) (reglan_concat h y))
+    (reglan_concat h (reglan_union x y))
 Proof
   simp [reglan_equiv_def, re_lang_def, reglan_dot_def] >> metis_tac []
 QED
