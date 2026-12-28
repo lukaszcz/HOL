@@ -204,13 +204,33 @@ struct
          Conv.DEPTH_CONV Drule.ETA_CONV]) tm
     end
 
+  (* Native bag heads and numeric selections from count arrays can change
+     under the echo conversion. Plain arithmetic does not trigger it. *)
+  fun has_count_projection target =
+    let
+      fun count_selection tm =
+        Term.is_comb tm andalso
+        let val ty = Term.type_of tm in
+          (ty = numSyntax.num orelse ty = intSyntax.int_ty) andalso
+          let val head = #1 (boolSyntax.strip_comb tm) in
+            not (Term.is_const head) orelse
+            named "combin" ["UPDATE"] head
+          end
+        end
+    in mentions (fn tm =>
+         is_bag_encoding_node tm orelse count_selection tm) target end
+
   fun count_assumption_prove premises target =
-    SmtResource.step_clock Timeout.apply
-      (SmtResource.scaled_time SmtResource.max_hypothesis_entailment_time)
-      (fn _ => SmtResource.raise_limit "count_assumption_prove"
-        "bag count normalization timed out")
-      (SmtReplayCanon.prove_normalized_assumption count_echo_conv premises)
-      target
+    let
+      fun convert tm =
+        if has_count_projection tm then count_echo_conv tm else Thm.REFL tm
+    in
+      SmtResource.step_clock Timeout.apply
+        (SmtResource.scaled_time SmtResource.max_hypothesis_entailment_time)
+        (fn _ => SmtResource.raise_limit "count_assumption_prove"
+          "bag count normalization timed out")
+        (SmtReplayCanon.prove_normalized_assumption convert premises) target
+    end
 
   (* Preserve the bag portfolio and its constructor/count equations. Only
      free graph variables may be named by the caller: counts, elements and

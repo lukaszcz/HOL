@@ -166,6 +166,15 @@ struct
   fun mentions_arithmetic t =
     List.exists (fn theory => theory = Arithmetic) (#1 (theories_of t))
 
+  fun conditional_arithmetic_rungs t =
+    let val {ordinary, opaque, bounds, split} =
+      SmtArithProve.step_conditional_rungs t
+    in
+      (profile "arithmetic" ordinary,
+       [profile "arithmetic:opaque" opaque, profile "arithmetic:bounds" bounds,
+        profile "arithmetic:cases" split])
+    end
+
   (* The methods of one theory for [t], as rungs of a budget ladder.  The
      string searches are not among them (see [prove_closed]).  String
      evaluation is left out if not [evaluate]. *)
@@ -203,12 +212,8 @@ struct
       | Words => [rung "words" SmtWordProve.prove]
       | Arithmetic =>
           if cases then
-            let val {ordinary, bounds, split} =
-              SmtArithProve.step_conditional_rungs t
-            in
-              [named "arithmetic" ordinary, named "arithmetic:bounds" bounds,
-               named "arithmetic:cases" split]
-            end
+            let val (ordinary, branches) = conditional_arithmetic_rungs t
+            in ordinary :: branches end
           else [rung "arithmetic" SmtArithProve.prove]
     end
 
@@ -320,19 +325,34 @@ struct
     reading theories t = SmtArithProve.Unread andalso
     not (TypeBase.is_constructor (#1 (boolSyntax.strip_comb t)))
 
+  (* A guarded arithmetic atom can use the same checked methods as the
+     whole goal. The ordinary trial then cannot block the guarded proof. *)
+  fun prove_arithmetic_atom t =
+    if SmtResource.exists_dag numeric_conditional t then
+      let val (ordinary, branches) = conditional_arithmetic_rungs t
+      in SmtResource.budget_ladder ordinary branches end
+    else SmtArithProve.prove t
+
   (* [leaf] proves the arithmetic atoms of the skeleton. *)
   fun skeleton leaf t =
     #theorem (SmtSkeletonDispatch.prove
       (SmtSkeletonDispatch.new_context leaf) t)
 
-  fun ladder cases leaf evaluate theories t =
-    SmtResource.budget_ladder
-      (profile "propositional"
-         (SmtResource.budget_rung (fn () =>
-           SmtSkeletonProve.propositional_prove t)))
-      (profile "skeleton" (SmtResource.budget_rung (fn () => skeleton leaf t))
-       :: List.concat
-         (List.map (theory_rungs_with_cases cases evaluate t) theories))
+  fun ladder cases close early leaf evaluate theories t =
+    let
+      fun lift rung budget = Option.map close (rung budget)
+    in
+      SmtResource.budget_ladder
+        (lift (profile "propositional"
+          (SmtResource.budget_rung (fn () =>
+            SmtSkeletonProve.propositional_prove t))))
+        (early @
+         List.map lift
+           (profile "skeleton"
+              (SmtResource.budget_rung (fn () => skeleton leaf t))
+            :: List.concat
+              (List.map (theory_rungs_with_cases cases evaluate t) theories)))
+    end
 
   (* The theory methods on an atom. *)
   fun theory_prove atom =
@@ -351,7 +371,7 @@ struct
       val (closed, reopen) =
         SmtCongruence.close_equalities closed_type t
     in
-      reopen (ladder false theory_prove true
+      reopen (ladder false Lib.I [] theory_prove true
         (List.filter wanted (#1 (theories_of closed))) closed)
     end
 
@@ -673,18 +693,10 @@ struct
     in
       if not changed then final ()
       else
-        back (ladder false SmtArithProve.prove (evaluate ()) theories normalised)
+        back (ladder false Lib.I [] SmtArithProve.prove (evaluate ()) theories
+          normalised)
         handle Feedback.HOL_ERR _ => final ()
     end
-
-  (* A step whose conclusion states that one string occurs in another is
-     most often a lemma about strings that the search's lemmas prove at once,
-     so they are tried before every other method. *)
-  fun occurrence_lemmas lemmas target =
-    if SmtStringProve.states_occurrence target then
-      SOME (profile "strings:lemmas" lemmas (target, Lib.I))
-      handle Feedback.HOL_ERR _ => NONE
-    else NONE
 
   (* The finite-collection conversion can use proved premises even below
      an opaque operation, where the skeleton sees only the outer atom. *)
@@ -724,30 +736,27 @@ struct
       val (deferred, first) =
         List.partition
           (fn theory => string_atoms andalso theory = Arithmetic) theories
-      fun prove_closed () =
-        (case occurrence_lemmas lemmas target of
-           SOME theorem => theorem
-         | NONE =>
-             ladder conditional SmtArithProve.prove true first target
-             handle Feedback.HOL_ERR _ =>
-               after_normalisation (search, retry) first deferred target)
-      fun general () = Drule.LIST_MP premises (prove_closed ())
-      fun normalized_finiteness () =
-        if finiteness andalso
-           List.exists (fn theory => theory = FloatingPoint orelse
-             theory = Strings) theories then
-          SmtResource.or_else
-            (fn () => profile "finite-collection"
-              (finite_collection_assumption premises) conclusion) general
-        else general ()
+      val arithmetic_leaf =
+        if conditional andalso not string_atoms then prove_arithmetic_atom
+        else SmtArithProve.prove
+      val close = Drule.LIST_MP premises
+      fun when applies name prove =
+        if applies then [profile name (SmtResource.budget_rung prove)] else []
+      val early =
+        when (not (null premises) andalso List.exists (Lib.equal Bags) theories)
+          "bags:count-assumption"
+          (fn () => SmtBagProve.count_assumption_prove premises conclusion) @
+        when (finiteness andalso List.exists
+            (fn theory => theory = FloatingPoint orelse theory = Strings)
+            theories)
+          "finite-collection"
+          (fn () => finite_collection_assumption premises conclusion) @
+        when (SmtStringProve.states_occurrence target)
+          "strings:lemmas" (fn () => close (lemmas (target, Lib.I)))
     in
-      (if not (null premises) andalso
-          List.exists (fn theory => theory = Bags) theories then
-         SmtResource.or_else
-           (fn () => profile "bags:count-assumption"
-             (SmtBagProve.count_assumption_prove premises) conclusion)
-           normalized_finiteness
-       else normalized_finiteness ())
+      (ladder conditional close early arithmetic_leaf true first target
+       handle Feedback.HOL_ERR _ =>
+         close (after_normalisation (search, retry) first deferred target))
       handle Feedback.HOL_ERR failure =>
         raise ERR "prove"
           ("no method proved the step; theories: " ^
