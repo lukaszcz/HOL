@@ -92,10 +92,8 @@ struct
       val (branch, _) = Type.dom_rng branches
     in Library.is_number_type branch end
 
-  (* The theories that occur in [t], in the order their provers are tried,
-     and whether a string atom occurs, from one walk that visits each shared
-     subterm once. A word literal is not opened, and an index numeral is
-     passed over. *)
+  (* Discover the theories and ordering hints in one walk over shared
+     subterms. A word literal stays closed, and an index numeral is skipped. *)
   fun theories_of t =
     let
       val floating_point = ref false
@@ -103,6 +101,7 @@ struct
       val string_atoms = ref false
       val sequences = ref false
       val bags = ref false
+      val lowered_bags = ref false
       val arrays = ref (SmtArrayProve.has_function_equality_disjunct t)
       val datatypes = ref false
       val words = ref false
@@ -110,6 +109,14 @@ struct
       val finiteness = ref false
       val conditional = ref false
       val fp_term = SmtFpProve.new_is_fp_theory_term ()
+      val bag_encoding = SmtBagProve.new_encoding_classifier ()
+      fun note_bags subterm =
+        if !lowered_bags then ()
+        else case bag_encoding subterm of
+          NONE => ()
+        | SOME SmtBagProve.Direct => bags := true
+        | SOME SmtBagProve.LoweredExtremum =>
+            (lowered_bags := true; bags := true)
       fun test found predicate subterm =
         if !found orelse not (predicate subterm) then () else found := true
       fun note in_value subterm =
@@ -119,7 +126,7 @@ struct
           test string_atoms is_string_atom subterm;
           if in_value then ()
           else test sequences SmtSeqProve.is_sequence_head subterm;
-          test bags SmtBagProve.is_bag_encoding_node subterm;
+          note_bags subterm;
           test arrays SmtArrayProve.is_array_family_node subterm;
           test finiteness SmtReplayCanon.is_finiteness_head subterm;
           test conditional numeric_conditional subterm;
@@ -160,7 +167,7 @@ struct
          [(FloatingPoint, floating_point), (Strings, strings),
           (Sequences, sequences), (Bags, bags), (ArraysSets, arrays),
           (Datatypes, datatypes), (Words, words), (Arithmetic, arithmetic)],
-       !string_atoms, !finiteness, !conditional)
+       !string_atoms, !finiteness, !conditional, !lowered_bags)
     end
 
   fun mentions_arithmetic t =
@@ -174,50 +181,6 @@ struct
        [profile "arithmetic:opaque" opaque, profile "arithmetic:bounds" bounds,
         profile "arithmetic:cases" split])
     end
-
-  (* The methods of one theory for [t], as rungs of a budget ladder.  The
-     string searches are not among them (see [prove_closed]).  String
-     evaluation is left out if not [evaluate]. *)
-  fun theory_rungs_with_cases cases evaluate t theory =
-    let
-      fun named name rung budget = profile name rung budget
-      fun rung name prove =
-        named name (SmtResource.budget_rung (fn () => prove t))
-      val admission = SmtDatatypeProve.default_admission
-    in
-      case theory of
-        FloatingPoint =>
-          [rung "floating-point"
-             (SmtFpProve.fp_prove_with_decompositions_and_arith
-                SmtArithProve.prove [])]
-      | Strings =>
-          named "strings:rewrite" (SmtStringProve.string_step_rewrite_rung t)
-          :: rung "strings:order" SmtSeqEquations.order_prove
-          :: (if evaluate then
-                [named "strings:evaluation"
-                   (SmtStringProve.string_step_evaluation_rung
-                      SmtArithProve.prove t)]
-              else [])
-      | Sequences =>
-          [named "sequences"
-             (fn budget => SmtSeqProve.seq_rung (admission ()) budget t)]
-      | Bags =>
-          [named "bags"
-             (SmtBagProve.bag_rung (admission ()) SmtArithProve.prove t)]
-      | ArraysSets => [named "arrays/sets" (SmtArrayProve.array_rung t)]
-      | Datatypes =>
-          [rung "datatypes"
-             (SmtDatatypeProve.datatype_prove_without_metis_with_admission
-                (admission ()))]
-      | Words => [rung "words" SmtWordProve.prove]
-      | Arithmetic =>
-          if cases then
-            let val (ordinary, branches) = conditional_arithmetic_rungs t
-            in ordinary :: branches end
-          else [rung "arithmetic" SmtArithProve.prove]
-    end
-
-  val theory_rungs = theory_rungs_with_cases false
 
   fun uninterpreted ty =
     ty <> Type.bool andalso
@@ -318,6 +281,10 @@ struct
        undecided (valOf theory))
     end
 
+  fun is_opaque_application t =
+    Term.is_comb t andalso
+    not (Option.isSome (theory_of_application t)) andalso takes_part [] t
+
   (* A variable stands for an application if no prover reads its head.  A
      constructor is always kept: it is distinct from the other constructors
      of its type. *)
@@ -333,60 +300,129 @@ struct
       in SmtResource.budget_ladder ordinary branches end
     else SmtArithProve.prove t
 
+  fun closed_type ty = uninterpreted ty orelse is_string_value_type ty
+
   (* [leaf] proves the arithmetic atoms of the skeleton. *)
   fun skeleton leaf t =
     #theorem (SmtSkeletonDispatch.prove
       (SmtSkeletonDispatch.new_context leaf) t)
 
-  fun ladder cases close early leaf evaluate theories t =
+  (* The methods of one theory for [t], as rungs of a budget ladder.  The
+     string searches are not among them (see [prove_closed]).  String
+     evaluation is left out if not [evaluate]. *)
+  fun theory_rungs cases evaluate t theory =
     let
-      fun lift rung budget = Option.map close (rung budget)
+      fun named name rung budget = profile name rung budget
+      fun rung name prove =
+        named name (SmtResource.budget_rung (fn () => prove t))
+      val admission = SmtDatatypeProve.default_admission
     in
+      case theory of
+        FloatingPoint =>
+          [rung "floating-point"
+             (SmtFpProve.fp_prove_with_decompositions_and_arith
+                SmtArithProve.prove [])]
+      | Strings =>
+          named "strings:rewrite" (SmtStringProve.string_step_rewrite_rung t)
+          :: rung "strings:order" SmtSeqEquations.order_prove
+          :: (if evaluate then
+                [named "strings:evaluation"
+                   (SmtStringProve.string_step_evaluation_rung
+                      SmtArithProve.prove t)]
+              else [])
+      | Sequences =>
+          [named "sequences"
+             (fn budget => SmtSeqProve.seq_rung (admission ()) budget t)]
+      | Bags =>
+          [named "bags"
+             (SmtBagProve.bag_rung prove_multiplicities t)]
+      | ArraysSets => [named "arrays/sets" (SmtArrayProve.array_rung t)]
+      | Datatypes =>
+          [rung "datatypes"
+             (SmtDatatypeProve.datatype_prove_without_metis_with_admission
+                (admission ()))]
+      | Words => [rung "words" SmtWordProve.prove]
+      | Arithmetic =>
+          if cases then
+            let val (ordinary, branches) = conditional_arithmetic_rungs t
+            in ordinary :: branches end
+          else [rung "arithmetic" SmtArithProve.prove]
+    end
+
+  and ladder cases close early leaf evaluate lowered_bags theories t =
+    let
+      val (first, others) =
+        if lowered_bags then
+          List.partition (fn theory => theory = Bags) theories
+        else ([], theories)
+      val rungs = List.concat o List.map (theory_rungs cases evaluate t)
+      fun lift rung budget = Option.map close (rung budget)
+      val skeleton_rung = profile "skeleton"
+        (SmtResource.budget_rung (fn () => skeleton leaf t))
+    in
+      (* Lowered bag guards can trigger integer case splits in the skeleton.
+         Read their checked multiplicities first. *)
       SmtResource.budget_ladder
         (lift (profile "propositional"
-          (SmtResource.budget_rung (fn () =>
-            SmtSkeletonProve.propositional_prove t))))
-        (early @
-         List.map lift
-           (profile "skeleton"
-              (SmtResource.budget_rung (fn () => skeleton leaf t))
-            :: List.concat
-              (List.map (theory_rungs_with_cases cases evaluate t) theories)))
+           (SmtResource.budget_rung (fn () =>
+             SmtSkeletonProve.propositional_prove t))))
+        (early @ List.map lift (rungs first @ skeleton_rung :: rungs others))
     end
 
   (* The theory methods on an atom. *)
-  fun theory_prove atom =
-    case List.concat (List.map (theory_rungs true atom)
-                        (#1 (theories_of atom))) of
+  and theory_prove_with wanted atom =
+    case List.concat (List.map (theory_rungs false true atom)
+                        (List.filter wanted (#1 (theories_of atom)))) of
       [] => raise ERR "theory_prove" "the atom belongs to no theory"
     | first :: rest => SmtResource.budget_ladder first rest
 
   (* [t] with its equations of uninterpreted types closed, by the
      propositional methods and the provers of its theories that [wanted]
      selects. *)
-  fun closed_type ty = uninterpreted ty orelse is_string_value_type ty
-
-  fun closed_prove wanted t =
+  and closed_prove leaf wanted t =
     let
       val (closed, reopen) =
         SmtCongruence.close_equalities closed_type t
+      val (theories, _, _, _, lowered_bags) = theories_of closed
     in
-      reopen (ladder false Lib.I [] theory_prove true
-        (List.filter wanted (#1 (theories_of closed))) closed)
+      reopen (ladder false Lib.I [] leaf true lowered_bags
+        (List.filter wanted theories) closed)
     end
 
   (* Theories are combined by congruence: each proves the equations of its
      own sort between the arguments of the applications that take part, and
      the equations of those applications follow. *)
-  fun combination wanted theories =
+  and combination_with leaf wanted theories =
     SmtCongruence.congruence
       {takes_part = takes_part theories,
        abstract = abstracted theories,
        values = SmtCongruence.distinct_literals closed_type,
        equation = fn ty =>
-         closed_prove (fn theory => wanted theory andalso carries theory ty),
-       goal = closed_prove wanted,
+         closed_prove leaf (fn theory =>
+           wanted theory andalso carries theory ty),
+       goal = closed_prove leaf wanted,
        counterexample = SmtArithProve.ordered_counterexample}
+
+  and prove_multiplicities t =
+    SmtResource.or_else (fn () => SmtArithProve.prove t)
+      (fn () =>
+        let
+          fun wanted theory = theory <> Bags andalso theory <> ArraysSets
+          val theories = List.filter wanted (#1 (theories_of t))
+          val combined = Susp.delay (fn () =>
+            combination_with (theory_prove_with wanted) wanted theories t)
+          fun other theory = wanted theory andalso theory <> Arithmetic
+          fun rounds () = #rounds (Susp.force combined) ()
+          fun split budget = #split (Susp.force combined) budget
+        in
+          SmtResource.budget_ladder
+            (SmtResource.budget_rung (fn () =>
+               closed_prove (theory_prove_with other) other t))
+            [SmtResource.budget_rung rounds, split]
+        end)
+
+  fun theory_prove t = theory_prove_with (fn _ => true) t
+  fun combination wanted = combination_with theory_prove wanted
 
   (* Separate the cheap checked rewrite from congruence, which can
      enumerate pairs of scalar applications. If some order constraints
@@ -463,7 +499,7 @@ struct
     List.concat (List.map (fn theory =>
         List.concat (List.map (fn (target, back) =>
             List.map (fn rung => fn budget => Option.map back (rung budget))
-              (theory_rungs true target theory))
+              (theory_rungs false true target theory))
           forms))
       theories)
 
@@ -489,8 +525,7 @@ struct
      so it is not repeated if evaluation is all that the two forms differ
      in.  The ladder raises the error of its last rung. *)
   fun after_normalisation (string_search, string_retry)
-                          theories deferred
-                          target =
+                          theories deferred lowered_bags target =
     let
       val evaluate =
         SmtFpGraph.ground_eval_with SmtStringProve.ground_eval_conv
@@ -538,8 +573,7 @@ struct
                Lib.I)))
           (* An opaque application can depend on its entire function
              argument. Supply those congruence laws before projection. *)
-          fun opaque t = not (Option.isSome (theory_of_application t))
-                         andalso takes_part theories t
+          val opaque = is_opaque_application
           fun function_operand t =
             Term.is_comb t andalso
             Lib.can Type.dom_rng (Term.type_of (Term.rand t)) andalso opaque t
@@ -629,7 +663,7 @@ struct
                     val theories =
                       List.filter nonarray (#1 (theories_of closed))
                     val rungs = List.concat
-                      (List.map (theory_rungs true closed) theories)
+                      (List.map (theory_rungs false true closed) theories)
                     val theorem = SmtResource.budget_ladder
                       (SmtResource.budget_rung (fn () =>
                         skeleton theory_prove closed)) rungs
@@ -693,8 +727,8 @@ struct
     in
       if not changed then final ()
       else
-        back (ladder false Lib.I [] SmtArithProve.prove (evaluate ()) theories
-          normalised)
+        back (ladder false Lib.I [] SmtArithProve.prove (evaluate ())
+          lowered_bags theories normalised)
         handle Feedback.HOL_ERR _ => final ()
     end
 
@@ -727,7 +761,7 @@ struct
     let
       val target = boolSyntax.list_mk_imp (List.map Thm.concl premises,
         conclusion)
-      val (theories, string_atoms, finiteness, conditional) =
+      val (theories, string_atoms, finiteness, conditional, lowered_bags) =
         theories_of target
       val string_steps = Susp.delay SmtStringProve.step_searches
       fun lemmas t = #lemmas (Susp.force string_steps) t
@@ -783,9 +817,10 @@ struct
         when (SmtStringProve.states_occurrence target)
           "strings:lemmas" (fn () => close (lemmas (target, Lib.I)))
     in
-      (ladder conditional close early arithmetic_leaf true first target
-       handle Feedback.HOL_ERR _ =>
-         close (after_normalisation (search, retry) first deferred target))
+      (ladder conditional close early arithmetic_leaf true lowered_bags
+         first target
+       handle Feedback.HOL_ERR _ => close (after_normalisation (search, retry)
+         first deferred lowered_bags target))
       handle Feedback.HOL_ERR failure =>
         raise ERR "prove"
           ("no method proved the step; theories: " ^

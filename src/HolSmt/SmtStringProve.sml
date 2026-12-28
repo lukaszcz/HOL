@@ -2097,7 +2097,9 @@ struct
     let
       fun occurs atom =
         is_named_const occurrence_names (#1 (boolSyntax.strip_comb atom))
-      val (_, body) = boolSyntax.strip_forall t
+      (* The kernel's binder stripper can copy an unquantified goal. *)
+      val body =
+        if boolSyntax.is_forall t then #2 (boolSyntax.strip_forall t) else t
     in
       case boolSyntax.strip_imp_only body of
         (_ :: _, conclusion) => states_occurrence conclusion

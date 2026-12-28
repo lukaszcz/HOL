@@ -2914,6 +2914,21 @@ Proof
   rpt gen_tac >> Cases_on `b = 0` >> simp [smt_rdiv_eq_div]
 QED
 
+Theorem smt_rdiv_integer_divisor_reduction:
+  !a b. smt_rdiv a (real_of_int b) =
+    if b = 0 then smt_rdiv a 0 else a / real_of_int b
+Proof
+  rpt gen_tac >>
+  qspecl_then [`a`, `real_of_int b`] mp_tac smt_rdiv_reduction >> simp []
+QED
+
+Theorem smt_real_abs_reduction:
+  !a:real. abs a = if a < 0 then -a else a
+Proof
+  PURE_REWRITE_TAC [realaxTheory.real_abs, GSYM realTheory.REAL_NOT_LT,
+                    COND_NEG] >> simp []
+QED
+
 Theorem smt_ediv_total_compute[compute]:
   smt_ediv_total a b =
     if b = 0 then 0 else if 0 < b then a / b else -(a / -b)
@@ -3009,6 +3024,25 @@ Theorem smt_int_log2_pow2:
   !n. smt_int_log2 (2 ** n) = &n
 Proof
   simp [smt_int_log2_def, int_two_exp, bitTheory.LOG2_TWOEXP]
+QED
+
+Theorem smt_int_log2_bounds:
+  !u. let k = smt_int_log2 u in
+    (0 < u ==>
+      (if k < 0 then 0 else 2 ** Num k) <= u /\
+      u < (if k + 1 < 0 then 0 else 2 ** Num (k + 1))) /\
+    (~(0 < u) ==> (k = 0))
+Proof
+  gen_tac >> PURE_REWRITE_TAC [LET_THM] >> BETA_TAC >> conj_tac
+  >- (strip_tac >>
+      `0 <= u` by intLib.ARITH_TAC >>
+      drule integerTheory.NUM_POSINT_EXISTS >>
+      disch_then (Q.X_CHOOSE_THEN `n` SUBST_ALL_TAC) >>
+      fs [smt_int_log2_def, integerTheory.INT_LE, integerTheory.INT_ADD,
+          int_two_exp, bitTheory.LOG2_def] >>
+      mp_tac (Q.SPECL [`2`, `n`] logrootTheory.LOG) >>
+      simp [arithmeticTheory.ADD1]) >>
+  simp [smt_int_log2_def, integerTheory.INT_NOT_LT]
 QED
 
 Theorem smt_int_ispow2_iff:
@@ -3478,6 +3512,14 @@ Proof
       R ``!r f:real.
           (r - 1r < f /\ f <= r) ==>
           (0r <= r - f /\ r - f < 1r)``]
+QED
+
+Theorem smt_is_int_reduction:
+  !r. (intreal$is_int r <=> (r = real_of_int (intreal$INT_FLOOR r))) /\
+      (0r <= r - real_of_int (intreal$INT_FLOOR r) /\
+       r - real_of_int (intreal$INT_FLOOR r) < 1r)
+Proof
+  simp [intrealTheory.is_int_def, int_floor_remainder_bounds]
 QED
 
 Theorem real_of_int_eq_floor:
@@ -6089,4 +6131,140 @@ Theorem smt_cond_eq_right:
     (z = (if p then x else y)) <=> ((p /\ (z = x)) \/ (~p /\ (z = y)))
 Proof
   Cases >> simp []
+QED
+
+(* Read an additive update at the query index, as with bag insertion. *)
+Theorem smt_bag_additive_update_read:
+  !a i j (n:int). ((i =+ (a i + n)) a) j =
+    a j + (if j = i then n else 0)
+Proof
+  rw [combinTheory.APPLY_UPDATE_THM]
+QED
+
+Theorem smt_bag_count_sum_not_less:
+  !n m:num. ~(n + m < m)
+Proof
+  decide_tac
+QED
+
+Theorem smt_bag_insert_count:
+  !e b x. BAG_INSERT (e:'a) b x = b x + (if x = e then 1 else 0)
+Proof
+  rw [bagTheory.BAG_INSERT]
+QED
+
+Theorem smt_bag_member_count:
+  !x b. BAG_IN (x:'a) b <=> 0 < b x
+Proof
+  simp [bagTheory.BAG_IN, bagTheory.BAG_INN] >> decide_tac
+QED
+
+Theorem smt_bag_inter_count:
+  !b c x. BAG_INTER b c (x:'a) = MIN (b x) (c x)
+Proof
+  simp [bagTheory.BAG_INTER, arithmeticTheory.MIN_DEF]
+QED
+
+Theorem smt_bag_merge_count:
+  !b c x. BAG_MERGE b c (x:'a) = MAX (b x) (c x)
+Proof
+  simp [bagTheory.BAG_MERGE, arithmeticTheory.MAX_DEF]
+QED
+
+Theorem smt_min_repeat:
+  !x y. (MIN (MIN x y) x = MIN x y) /\
+        (MIN (MIN x y) y = MIN x y) /\
+        (MIN x (MIN x y) = MIN x y) /\
+        (MIN y (MIN x y) = MIN x y)
+Proof
+  rw [arithmeticTheory.MIN_DEF] >> decide_tac
+QED
+
+Theorem smt_max_repeat:
+  !x y. (MAX (MAX x y) x = MAX x y) /\
+        (MAX (MAX x y) y = MAX x y) /\
+        (MAX x (MAX x y) = MAX x y) /\
+        (MAX y (MAX x y) = MAX x y)
+Proof
+  rw [arithmeticTheory.MAX_DEF] >> decide_tac
+QED
+
+Theorem smt_int_count_order:
+  !x y:int. (x - y <= 0 <=> x <= y) /\
+            (x - y < 0 <=> x < y) /\
+            (x < y \/ x <= y <=> x <= y) /\
+            (x <= y \/ x < y <=> x <= y)
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem smt_nat_count_order:
+  !x y:num. (x < y \/ x <= y <=> x <= y) /\
+            (x <= y \/ x < y <=> x <= y)
+Proof
+  decide_tac
+QED
+
+Theorem smt_int_abs_le:
+  !x:int. (if 0 <= x then x else -x) = ABS x
+Proof
+  rw [integerTheory.INT_ABS] >> intLib.ARITH_TAC
+QED
+
+Theorem smt_nat_extrema_le:
+  !x y:num. ((if x <= y then x else y) = MIN x y) /\
+            ((if x <= y then y else x) = MAX x y)
+Proof
+  rw [arithmeticTheory.MIN_DEF, arithmeticTheory.MAX_DEF] >> decide_tac
+QED
+
+Theorem smt_int_extrema_le:
+  !x y:int. ((if x <= y then x else y) = int_min x y) /\
+            ((if x <= y then y else x) = int_max x y)
+Proof
+  rw [integerTheory.INT_MIN, integerTheory.INT_MAX] >> intLib.ARITH_TAC
+QED
+
+Theorem smt_int_min_comm:
+  !x y:int. int_min x y = int_min y x
+Proof
+  rw [integerTheory.INT_MIN] >> intLib.ARITH_TAC
+QED
+
+Theorem smt_int_max_comm:
+  !x y:int. int_max x y = int_max y x
+Proof
+  rw [integerTheory.INT_MAX] >> intLib.ARITH_TAC
+QED
+
+Theorem smt_int_min_repeat:
+  !x y:int. (int_min x x = x) /\
+            (int_min (int_min x y) x = int_min x y) /\
+            (int_min (int_min x y) y = int_min x y) /\
+            (int_min x (int_min x y) = int_min x y) /\
+            (int_min y (int_min x y) = int_min x y)
+Proof
+  rw [integerTheory.INT_MIN] >> intLib.ARITH_TAC
+QED
+
+Theorem smt_int_max_repeat:
+  !x y:int. (int_max x x = x) /\
+            (int_max (int_max x y) x = int_max x y) /\
+            (int_max (int_max x y) y = int_max x y) /\
+            (int_max x (int_max x y) = int_max x y) /\
+            (int_max y (int_max x y) = int_max x y)
+Proof
+  rw [integerTheory.INT_MAX] >> intLib.ARITH_TAC
+QED
+
+Theorem smt_bag_inter_count_left:
+  !b c x. (BAG_INTER b c (x:'a) = b x) <=> b x <= c x
+Proof
+  rw [bagTheory.BAG_INTER] >> decide_tac
+QED
+
+Theorem smt_bag_sub_inter:
+  !b c:'a bag. SUB_BAG b c <=> (BAG_INTER b c = b)
+Proof
+  simp [bagTheory.SUB_BAG_LEQ, boolTheory.FUN_EQ_THM, smt_bag_inter_count_left]
 QED

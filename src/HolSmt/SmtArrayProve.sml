@@ -452,18 +452,28 @@ struct
         end
     end
 
+  type pointwise_rules =
+    {rewrite : Conv.conv option,
+     constructor : Term.term -> bool,
+     parts : Term.term -> (Term.term option * Term.term list) option}
+
+  val no_extra_rules : pointwise_rules =
+    {rewrite = NONE, constructor = fn _ => false, parts = fn _ => NONE}
+
   (* Lower each observed read through its store, set constructor, or
      abstraction. Memoize the conversion at both the source node and the
      read, including the observations introduced by a law. *)
-  fun read_normalizer () =
+  fun read_normalizer rewrite =
     let
       val order = SmtSkeletonProve.new_semantic_order ()
-      val reads = SmtPointerTable.new
+      fun new_pairs () = SmtPointerTable.new
         {hint = fn (f, x) => Word.+ (SmtResource.pointer_code f,
                                      SmtResource.pointer_code x),
          initial = 31, plateau = 4093}
-      fun same_read ((f, x), (g, y)) =
+      fun same_pair ((f, x), (g, y)) =
         Portable.pointer_eq (f, g) andalso Portable.pointer_eq (x, y)
+      val reads = new_pairs ()
+      val comparisons = new_pairs ()
       val steps = SmtReplayCanon.new_pointer_table ()
       val rebuilt = SmtReplayCanon.new_pointer_table ()
       fun exposed t = List.mapPartial Lib.I
@@ -473,7 +483,7 @@ struct
           if order (l, r) = EQUAL then instance theorem [l]
           else raise Conv.UNCHANGED
         end
-      fun law t =
+      fun array_law t =
         if pred_setSyntax.is_in t then
           let val (j, f) = pred_setSyntax.dest_in t
           in instance membership [f, j] end
@@ -499,6 +509,8 @@ struct
         else if boolSyntax.is_conj t then
           idempotent boolSyntax.dest_conj and_idem t
         else select_read order t
+      val law = case rewrite of NONE => array_law
+        | SOME reduce => fn t => reduce t handle Conv.UNCHANGED => array_law t
       val seen = SmtReplayCanon.new_pointer_table ()
       fun visit t = SmtPointerTable.memo seen t (fn () =>
         if boolSyntax.is_select t then NONE
@@ -530,8 +542,12 @@ struct
         else NONE)
       and read t =
         let
-          val conversion = SmtPointerTable.memo_with same_read reads
-            (Term.dest_comb t) (fn () =>
+          (* A split builds new equality spines over existing operands. *)
+          val (table, operands) =
+            if boolSyntax.is_eq t then (comparisons, boolSyntax.dest_eq t)
+            else (reads, Term.dest_comb t)
+          val conversion = SmtPointerTable.memo_with same_pair table
+            operands (fn () =>
               (let
                  val equation = law t
                  val raw = thm_rhs equation
@@ -541,7 +557,8 @@ struct
                     | Feedback.HOL_ERR _ => NONE))
         in
           Option.map (fn (raw, theorem) =>
-            (SmtPointerTable.insert steps t raw; theorem)) conversion
+            (SmtPointerTable.insert steps t raw;
+             SmtReplayTermBridge.exact_left t theorem)) conversion
         end
 
     in (visit, exposed) end
@@ -661,9 +678,10 @@ struct
      Names are local to the reduced goal. The inverse substitutes their
      source terms and applies the observation theorems. Observe a
      function-valued read in turn at its smaller range type. *)
-  fun reduce_body congruences target =
+  fun reduce_body (rules : pointwise_rules) congruences target =
     let
-      val (normalize, exposed) = read_normalizer ()
+      val (normalize, exposed) = read_normalizer (#rewrite rules)
+      fun owned head = constructor head orelse #constructor rules head
       val normal = normalize target
       val term = case normal of NONE => target
                 | SOME th => boolSyntax.rhs (Thm.concl th)
@@ -781,7 +799,7 @@ struct
             SOME (NONE, [pred_setSyntax.dest_compl t])
           else if boolSyntax.is_cond t then
             let val (_, a, b) = boolSyntax.dest_cond t in both (a, b) end
-          else NONE
+          else #parts rules t
         end
 
       (* A read reads through a store or an ordinary set constructor at
@@ -853,7 +871,7 @@ struct
                 formula = formula, left = l, right = r} end
           fun record t =
             let val (head, _) = boolSyntax.strip_comb t in
-              if Term.is_const head andalso not (constructor head) andalso
+              if Term.is_const head andalso not (owned head) andalso
                  not (boolSyntax.is_cond t) then
                 array_heads := HOLset.add (!array_heads, head)
               else ()
@@ -938,9 +956,9 @@ struct
                 end
               else if Term.is_abs t orelse boolSyntax.is_select t then name t
               else if Term.is_comb t andalso
-                      constructor (#1 (boolSyntax.strip_comb t)) then name t
+                      owned (#1 (boolSyntax.strip_comb t)) then name t
               else if Term.is_comb t then combination t
-              else if constructor t orelse is_set_syntax t then name t
+              else if owned t orelse is_set_syntax t then name t
               else t)
       and combination t =
         let
@@ -1167,30 +1185,92 @@ struct
     in
       if Option.isSome normal orelse not (List.null facts) then
         let
-          val (goal, restore) = SmtCongruence.instantiate_shared (!names)
-            (boolSyntax.list_mk_imp (List.map #1 facts, view))
-          fun back theorem =
-            let val restored = List.foldl
-                  (fn ((_, fact), th) => SmtReplayTermBridge.match_mp th fact)
-                  (restore theorem) facts
-            in case normal of NONE => restored
-               | SOME eq =>
-                   SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) restored
-            end
-        in (goal, back) end
+          val observations = List.map #1 facts
+          val (defs, goal, restore) = SmtCongruence.instantiate_shared (!names)
+            (boolSyntax.list_mk_imp (observations, view))
+          fun back theorem = List.foldl
+            (fn ((_, fact), th) => SmtReplayTermBridge.match_mp th fact)
+            (restore theorem) facts
+          fun original theorem =
+            case normal of NONE => theorem
+            | SOME eq =>
+                SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) theorem
+        in {defs = defs, observations = observations, goal = goal,
+            back = back, original = original, normalize = normalize} end
       else raise Conv.UNCHANGED
     end
 
-  fun reduce_with congruences target =
+  fun pointwise_obligations rules congruences target =
     let
       val (variables, body) =
         if boolSyntax.is_forall target then boolSyntax.strip_forall target
         else ([], target)
-      val (reduced, back) = reduce_body (congruences body) body
+      val {defs, goal, back, original, ...} =
+        reduce_body rules (congruences body) body
     in
-      (reduced, fn theorem => Thm.GENL variables (back theorem))
+      (defs, goal, fn theorem => Thm.GENL variables (original (back theorem)))
     end
 
+  fun reduce_pointwise rules congruences target =
+    let val (defs, goal, back) = pointwise_obligations rules congruences target
+    in (boolSyntax.list_mk_imp (defs, goal), back) end
+
+  (* Transport only the dependencies of the checked contextual theorem.
+     PROVE_HYP itself introduces its argument's hypotheses even if the
+     corresponding hypothesis has already been discharged. *)
+  fun restore_context_facts facts theorem =
+    let
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun restore (hyp, th) =
+        if HOLset.member (Thm.hypset th, hyp) then
+          let val fact = Lib.first (fn fact =>
+                order (Thm.concl fact, hyp) = EQUAL) facts
+          in Drule.PROVE_HYP fact th end
+        else th
+    in HOLset.foldl restore theorem (Thm.hypset theorem) end
+
+  (* Supply read observations as local facts for the scalar proof. Close
+     just these and the auxiliary definitions before instantiating the
+     scalar names. The remaining hypotheses are projected source facts. *)
+  fun contextual_pointwise rules (simplify, combine, use_combination)
+                            context target =
+    let
+      val input = boolSyntax.list_mk_imp (context, target)
+      val {defs, observations, goal, back, normalize, ...} =
+        reduce_body rules [] input
+      fun peel [] term = ([], term)
+        | peel (_ :: pending) term =
+            let val (premise, rest) = boolSyntax.dest_imp_only term
+                val (premises, conclusion) = peel pending rest
+            in (premise :: premises, conclusion) end
+      fun source p =
+        let val assumption = Thm.ASSUME p in
+          case normalize p of NONE => assumption
+          | SOME eq => SmtReplayTermBridge.match_eq_mp eq assumption
+        end
+      val sources = Susp.delay (fn () => List.map source context)
+      fun simple () =
+        if List.null observations then
+          raise ERR "contextual_pointwise" "no additional observations"
+        else
+          let
+            val (observed, body) = peel observations goal
+            val (premises, conclusion) = peel context body
+            val auxiliary = defs @ observed
+            val proof = simplify (auxiliary @ premises, conclusion)
+            val projected = back (List.foldr (fn (p, th) => Thm.DISCH p th)
+              proof auxiliary)
+          in restore_context_facts (Susp.force sources) projected end
+      fun combined () =
+        List.foldl (fn (fact, th) => SmtReplayTermBridge.match_mp th fact)
+          (back (combine defs goal)) (Susp.force sources)
+      fun original theorem =
+        case normalize target of NONE => theorem
+        | SOME eq => SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) theorem
+    in SmtResource.or_else (original o simple)
+         (fn () => use_combination (original o combined)) end
+
+  val reduce_with = reduce_pointwise no_extra_rules
   val reduce = reduce_with (fn _ => [])
 
   fun has_update_comb t =

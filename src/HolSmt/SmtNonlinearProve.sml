@@ -1464,13 +1464,25 @@ struct
       val groups = List.foldl insert (Redblackmap.mkDict Int.compare)
         (List.concat (List.mapPartial read premises))
       fun refute (_, facts) =
-        case bounded_polynomials atoms facts of
-          SOME data =>
-            (case univariate_prove atoms data of
-               SOME proof => proof
-             | NONE => raise ERR "refute_bounded" "consistent bounds")
-        | NONE => raise ERR "refute_bounded" "no bounded polynomial"
-    in Lib.tryfind refute (Redblackmap.listItems groups) end
+        Option.mapPartial (univariate_prove atoms)
+          (bounded_polynomials atoms facts)
+      (* A consistent group with no rational witness can keep subdividing.
+         Try the other groups before replay can increase the allowance. *)
+      fun trial group =
+        SmtResource.try_within_cpu_time SmtResource.max_split_query_time
+          refute group
+        handle Feedback.HOL_ERR error =>
+          if SmtResource.is_limit error then NONE else SOME NONE
+      fun search [] limited =
+            if limited then SmtResource.raise_limit "refute_bounded"
+              "bounded polynomial group exceeded its trial"
+            else raise ERR "refute_bounded" "no bounded contradiction"
+        | search (group :: rest) limited =
+            case trial group of
+              SOME (SOME proof) => proof
+            | SOME NONE => search rest limited
+            | NONE => search rest true
+    in search (Redblackmap.listItems groups) false end
 
   (* ---------------------------------------------------------------------- *)
   (* The refutation                                                         *)
