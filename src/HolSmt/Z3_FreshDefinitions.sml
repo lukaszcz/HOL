@@ -951,7 +951,7 @@ struct
   (* Grow one contiguous owner block at a time. At each position, the
      unassigned names must fit in the unoccupied space before the last name.
      Missing a numbered bit cannot be repaired by any later block. *)
-  fun blocks fixed names (words : owner list) active viable =
+  fun blocks fixed names (words : owner list) active {viable,checkpoint} =
     let
       val (smallest, _) = List.hd names
       val (largest, _) = List.last names
@@ -994,8 +994,13 @@ struct
           if Redblackset.member (!visited, key) then true
           else (visited := Redblackset.add (!visited, key); false)
         end
+      (* A cooperative pause precedes expansion. Neither duplicate table
+         is updated across a checkpoint before its lazy result is published. *)
+      fun expand work = case checkpoint of
+          NONE => work ()
+        | SOME check => seq.delay (fn () => (check (); work ()))
       fun place preferred (i, capacity, owners, pending, hits, empty_block) =
-        case pending of
+        expand (fn () => case pending of
           [] => seq.result hits
         | (next, _) :: _ =>
             if i > next orelse room i > capacity orelse List.null owners
@@ -1013,7 +1018,7 @@ struct
                 val (first, rest) =
                   if preferred then ([List.hd owners], [])
                   else List.partition rank owners
-                fun step owner =
+                fun step owner = expand (fn () =>
                   let
                     val width = #width owner
                     val start = first_free i width fixed
@@ -1035,8 +1040,8 @@ struct
                           remaining, hits, empty_block orelse List.null new)
                         else seq.empty
                       end
-                  end
-              in seq.bind (seq.fromList (first @ rest)) step end
+                  end)
+              in seq.bind (seq.fromList (first @ rest)) step end)
       fun start preferred i =
         seq.delay (fn () =>
           place preferred (i, word_width, words, names,

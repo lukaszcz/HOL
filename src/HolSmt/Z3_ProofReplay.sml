@@ -4890,9 +4890,10 @@ local
            | SOME (left,right) =>
                let
                  val connective = Term.rator (Term.rator residue)
-                 val proved = Thm.MK_COMB (Thm.AP_TERM connective (clause left),
-                   clause right)
-                 val aligned = SmtSkeletonProve.nodewise_exact_left residue proved
+                 val applied = Thm.AP_TERM connective (clause left)
+                 val proved = Thm.MK_COMB (applied,clause right)
+                 val aligned =
+                   SmtSkeletonProve.nodewise_exact_left residue proved
                in Thm.TRANS bridge aligned end
         end)
     in clause term end
@@ -4923,7 +4924,8 @@ local
             case Lib.total boolSyntax.dest_neg literal of
               SOME atom => (true,atom)
             | NONE => (false,boolSyntax.mk_neg literal)
-          val implication = normalized_unit_resolution ([Thm.ASSUME atom],residue)
+          val implication =
+            normalized_unit_resolution ([Thm.ASSUME atom],residue)
           val falsehood = Thm.MP denial implication
           val consequence = if negative then
               Thm.NOT_INTRO (Thm.DISCH atom falsehood)
@@ -4972,7 +4974,8 @@ local
               let
                 val conversion = normalized_literal hypothesis
                 val normalized = boolSyntax.rhs (Thm.concl conversion)
-                val aligned = SmtSkeletonProve.exact_conclusion normalized proven
+                val aligned =
+                  SmtSkeletonProve.exact_conclusion normalized proven
                 val supplied = Thm.EQ_MP (Thm.SYM conversion) aligned
               in (proven,Drule.PROVE_HYP supplied result) end
           in
@@ -6748,24 +6751,68 @@ local
             in SmtResource.saturated_add total
               (SmtWordDivider.unmatched (#word_dividers state) residue) end
         in List.foldl score 0 division_claims end
-      (* Zero is a lower bound. Yield those proposals immediately and keep
-         proof order for ties among the positive scores. *)
-      fun rank_division choices =
+      exception PausePlacement
+      val layout_preview : (unit -> unit) option ref = ref NONE
+      fun checkpoint_layout () =
+        Option.app (fn check => check ()) (!layout_preview)
+      (* Ranking is speculative. Look at most one position per available
+         owner within a split-query CPU slice. A zero score can be tried
+         immediately, and unscored placements keep the original sequence. *)
+      fun rank_division choices = seq.delay (fn () =>
         let
+          val clock = SmtThreadClock.start ()
+          val budget = SmtResource.max_split_query_time
+          val lookahead = length owners
+          fun remaining () =
+            let val elapsed = Time.fromReal (SmtThreadClock.seconds clock)
+            in
+              if Time.< (elapsed,budget) then Time.- (budget,elapsed)
+              else Time.zeroTime
+            end
           fun compare ((score1,index1,_),(score2,index2,_)) =
             Lib.pair_compare (Int.compare,Int.compare)
               ((score1,index1),(score2,index2))
-          fun rank index ranked choices = seq.delay (fn () =>
-            case seq.cases choices of
-              NONE => seq.fromList (List.map #3 (Listsort.sort compare ranked))
-            | SOME (candidate,rest) =>
-                let val score = Option.getOpt (SmtResource.optional_step_metadata
-                      division_score candidate,SmtResource.max_metric)
-                in if score = 0 then
-                    seq.cons candidate (rank (index + 1) ranked rest)
-                   else rank (index + 1) ((score,index,candidate) :: ranked)
-                     rest end)
-        in rank 0 [] choices end
+          fun finish ranked rest =
+            seq.append (seq.fromList (List.map #3
+              (Listsort.sort compare ranked))) rest
+          fun score candidate =
+            profile "fresh-bits(division-score)"
+              (SmtResource.optional_step_metadata division_score) candidate
+            handle Conv.UNCHANGED => NONE
+          fun preview rest =
+            let
+              fun check () =
+                if Time.<= (remaining (),Time.zeroTime)
+                then raise PausePlacement else ()
+              fun enter () =
+                let val previous = !layout_preview
+                in layout_preview := SOME check; previous end
+              fun leave previous = layout_preview := previous
+            in Portable.bracket enter leave (fn _ => SOME (seq.cases rest)) end
+            handle PausePlacement => NONE
+          fun rank index ranked rest =
+            if index = lookahead orelse Time.<= (remaining (),Time.zeroTime)
+            then finish ranked rest
+            else
+              case if null ranked then SOME (seq.cases rest)
+                   else preview rest of
+                NONE => finish ranked rest
+              | SOME NONE => finish ranked seq.empty
+              | SOME (SOME (candidate,other)) =>
+                  let
+                    val allowance = remaining ()
+                    val scored = if Time.<= (allowance,Time.zeroTime) then NONE
+                      else Option.join
+                        (SmtResource.try_cpu_slice allowance score candidate)
+                  in
+                    case scored of
+                      SOME 0 => seq.cons candidate (finish ranked other)
+                    | SOME value =>
+                        rank (index + 1) ((value,index,candidate) :: ranked)
+                          other
+                    | NONE => finish ranked (seq.cons candidate other)
+                  end
+        in rank 0 [] choices end)
       (* The support test needs at least one witness per indispensable bit.
          When there are fewer block orders, just check the placements. *)
       fun enough_orders owners needed =
@@ -6877,6 +6924,7 @@ local
                if List.length used < List.length (#names claim) orelse
                   Vector.sub (divides,id)
                then true
+               else if Option.isSome (!layout_preview) then raise PausePlacement
                else if !sampled orelse not (Susp.force worth_sampling)
                        orelse not (swappable used) then
                  viable_result (check_initial initial_bit_slice)
@@ -6936,9 +6984,11 @@ local
             (Susp.force o #definition o #2) (Redblackmap.listItems proposal)
         in {definitions=definitions, theorems=theorems} end
     in
-      let val choices = candidates viable
-          val choices = if null division_claims then choices
-            else rank_division choices
+      let
+        val rank = not (null division_claims)
+        val choices = candidates {viable=viable,
+          checkpoint=if rank then SOME checkpoint_layout else NONE}
+        val choices = if rank then rank_division choices else choices
       in Option.map chosen (SmtResource.search_candidates
         (Time.+ (initial_bit_slice, initial_bit_slice)) judge choices) end
       handle ImpossibleSupport => NONE

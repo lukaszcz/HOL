@@ -172,7 +172,8 @@ struct
               val compiled = compile operands
               val definitions = List.map #1 (#definitions (#divider compiled))
               val _ = equations := HOLset.addList (!equations, definitions)
-              val _ = equations_rev := List.revAppend (definitions, !equations_rev)
+              val _ =
+                equations_rev := List.revAppend (definitions,!equations_rev)
               val _ = level_outputs := List.foldl (fn ((owner,index),table) =>
                 Redblackmap.insert (table,owner,index)) (!level_outputs)
                 (#outputs compiled)
@@ -230,7 +231,8 @@ struct
         Lib.pair_compare (compare,List.collate compare)
           ((left,left_eqs),(right,right_eqs))
       val matcher = Susp.delay SmtCircuitMatch.new_context
-      val matches = Susp.delay (fn () => ref (Redblackmap.mkDict circuit_order))
+      val matches =
+        Susp.delay (fn () => ref (Redblackmap.mkDict circuit_order))
       val scores = Susp.delay (fn () => ref (Redblackmap.mkDict circuit_order))
       fun circuit_key ({definitions,goal} : circuit_goal) = (goal,definitions)
       fun remember entries calculate input =
@@ -243,13 +245,17 @@ struct
                in entries := Redblackmap.insert (!entries,key,answer);
                   answer end
         end
-      fun match prove input = remember matches (prove (Susp.force matcher)) input
-      fun select (owner,index) = case Redblackmap.peek (!level_outputs,owner) of
+      fun match prove input =
+        remember matches (prove (Susp.force matcher)) input
+      fun select (owner,index) =
+        case Redblackmap.peek (!level_outputs,owner) of
           SOME NONE => true
         | SOME (SOME output) => index = output
         | NONE => false
-      fun score input = remember scores
-        (SmtCircuitMatch.unmatched_selected_in (Susp.force matcher) select) input
+      fun score input =
+        remember scores
+          (SmtCircuitMatch.unmatched_selected_in (Susp.force matcher) select)
+          input
     in {lookup=lookup,equations=equations,equations_rev=equations_rev,
         decide=decide,
         match=match,score=score} end
@@ -468,8 +474,9 @@ struct
 
   fun prove_matched ({match,...} : cache) words
       (elimination as {bridge,...} : elimination) =
-    EQ_MP (SYM bridge) (match (fn memory => SmtCircuitMatch.prove_with_context memory words)
-      (matching_goal elimination))
+    EQ_MP (SYM bridge)
+      (match (fn memory => SmtCircuitMatch.prove_with_context memory words)
+        (matching_goal elimination))
 
   fun prove word_prove ({goal, dividers, bridge} : elimination) =
     let
@@ -505,7 +512,8 @@ struct
                let
                  val changed = ref false
                  fun reflexive term =
-                   let val equality = SmtReplayCanon.reflexive_equality_conv term
+                   let val equality =
+                     SmtReplayCanon.reflexive_equality_conv term
                    in changed := true; equality end
                  val conversion = SmtReplayCanon.dag_orientation_conv
                    reflexive goal
@@ -562,7 +570,8 @@ struct
   fun discharge dividers theorem =
     discharge_in_order
       (List.foldl (fn (divider : divider, equations) =>
-        List.revAppend (List.map #1 (#definitions divider),equations)) [] dividers)
+        List.revAppend (List.map #1 (#definitions divider),equations))
+        [] dividers)
       theorem
 
   fun discharge_registered ({equations_rev,...} : cache) theorem =

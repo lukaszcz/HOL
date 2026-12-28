@@ -123,7 +123,8 @@ struct
   fun new_context () =
     let val compare = SmtSkeletonProve.new_semantic_order () in
       {projections=ref (Redblackmap.mkDict compare),
-       equalities=ref (Redblackmap.mkDict (Lib.pair_compare (compare,compare)))}
+       equalities=ref
+         (Redblackmap.mkDict (Lib.pair_compare (compare,compare)))}
     end
 
   fun build ({projections=cache,...} : context) {definitions,goal} : circuit =
@@ -389,17 +390,15 @@ struct
           val goal = if null facts then proposition else
             mk_imp (SmtCircuitSat.balanced_conjunction_term
               (List.map Thm.concl facts),proposition)
-          val prove = SmtWordGraph.prove_outcome_with_model_in words observe
-        in
-          case (prove goal handle Feedback.HOL_ERR error =>
-            if allow_retained andalso SmtResource.is_limit error then
-              SmtWordGraph.Proved
-                (SmtWordGraph.prove_with_retained_in words goal)
-            else raise Feedback.HOL_ERR error) of
-            SmtWordGraph.Proved theorem => SOME (if null facts then theorem
-              else Thm.MP theorem (SmtCircuitSat.balanced_conjunction facts))
-          | SmtWordGraph.Refuted => NONE
-        end
+          val candidate =
+            SmtWordGraph.prove_candidate_in words observe goal
+            handle Feedback.HOL_ERR error =>
+              if allow_retained andalso SmtResource.is_limit error then
+                SOME (SmtWordGraph.prove_with_retained_in words goal)
+              else raise Feedback.HOL_ERR error
+          fun apply theorem = if null facts then theorem
+            else Thm.MP theorem (SmtCircuitSat.balanced_conjunction facts)
+        in Option.map apply candidate end
       fun closure observe facts proposition =
         let val (a,b) = dest_eq proposition in
           if Portable.pointer_eq (a,b) then SOME (Thm.REFL a)
@@ -426,10 +425,12 @@ struct
                 let val earlier = if negative then negate earlier else earlier
                     val bridge = Thm.TRANS theorem earlier
                     val result = right bridge
-                in alias (if is_neg result andalso is_neg (dest_neg result) then
-                      Thm.TRANS bridge (Thm.SPEC (dest_neg (dest_neg result))
-                        not_not)
-                    else bridge) end
+                in
+                  alias (if is_neg result andalso is_neg (dest_neg result)
+                         then Thm.TRANS bridge
+                           (Thm.SPEC (dest_neg (dest_neg result)) not_not)
+                         else bridge)
+                end
             | NONE => matched := Redblackmap.insert (!matched,key,anchored ())
         end
       val definitions = ref (Redblackmap.mkDict Term.compare)
@@ -491,7 +492,8 @@ struct
                               val bridge =
                                 if negative then negate bridge else bridge
                               val local_view = rewrite rhs
-                              val target = mk_eq (right local_view,right bridge)
+                              val target =
+                                mk_eq (right local_view,right bridge)
                               fun restore proof =
                                 Thm.TRANS (Thm.TRANS origin local_view)
                                   (Thm.TRANS proof (Thm.SYM bridge))
@@ -504,12 +506,15 @@ struct
                                       let
                                         val required = support true target
                                         val projected =
-                                          if length required > length facts then
-                                            closure NONE required target
+                                          if length required > length facts
+                                          then closure NONE required target
                                           else NONE
-                                      in case projected of SOME proof => SOME proof
-                                        | NONE => closure (SOME (#observe sample))
-                                            (List.map #fact earlier) target
+                                      in
+                                        case projected of
+                                          SOME proof => SOME proof
+                                        | NONE =>
+                                            closure (SOME (#observe sample))
+                                              (List.map #fact earlier) target
                                       end
                                 end
                               val observe = if null earlier
@@ -564,7 +569,8 @@ struct
       fun finish () =
         let
           val reduced = cut graph checked_alias root
-          fun close facts = case closure_using true NONE facts (right reduced) of
+          fun close facts =
+            case closure_using true NONE facts (right reduced) of
               SOME theorem => theorem
             | NONE => raise ERR "prove" "circuit closure refuted"
           val proof = SmtResource.or_else (fn () => close [])

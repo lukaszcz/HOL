@@ -14,6 +14,7 @@ struct
 
   datatype outcome = Proved of thm | Refuted
   exception CheckedRefutation
+  exception CandidateSatMiss
 
   type proof_cache = (term, thm) Redblackmap.dict ref
   type indexed_proof_cache = (int, thm) Redblackmap.dict ref
@@ -2285,8 +2286,8 @@ struct
      operands, their definitions and any realized Hyp never enter a matcher,
      simplifier or SAT-template substitution. Close SAT and word proofs
      together, THEN realize the original statement once. *)
-  fun prove_discovered_with_freeze freeze retained_retry refute use_status model
-      on_model (context : context) graph scope plan =
+  fun prove_discovered_with_freeze freeze retained_retry refute use_status
+      model on_model (context : context) graph scope plan =
     let
       fun phase name action = Profile.profile_with_exn_name
         ("word-graph/prove/" ^ name) action
@@ -2360,12 +2361,18 @@ struct
                       (Redblackmap.peek (values,P.name block node))
                   else NONE
                 end
-            in observe (List.mapPartial source (G.reachable graph [result])) end
+            in
+              observe (List.mapPartial source (G.reachable graph [result]))
+            end
           fun counterexample (witness,assignments) =
             if refute andalso (use_status orelse Option.isSome witness)
                andalso exact_boolean_frontier graph gate result then
-              (Option.app (fn observe => report observe assignments) model;
-               raise CheckedRefutation)
+              (case witness of
+                 SOME _ =>
+                   (Option.app (fn observe => report observe assignments)
+                      model;
+                    raise CheckedRefutation)
+               | NONE => raise CandidateSatMiss)
             else on_model witness
           fun replay () =
             (case model of
@@ -2407,7 +2414,8 @@ struct
           context graph scope plan)
     else
       prove_discovered_with_freeze P.freeze_with_conversions
-        retained_retry refute use_status model on_model context graph scope plan
+        retained_retry refute use_status model on_model
+        context graph scope plan
 
   fun prove_discovered_using_in retained_retry refute =
     prove_discovered_model_in retained_retry refute false NONE
@@ -2752,11 +2760,12 @@ struct
       context target)
     handle CheckedRefutation => Refuted
 
-  fun prove_outcome_with_model_in context observe target =
+  fun prove_candidate_in context observe target =
     let val prove = prove_discovered_model_in false true
           (not (Option.isSome observe)) observe Library.sat_counterexample
-    in Proved (prove_using_context false prove context target) end
-    handle CheckedRefutation => Refuted
+    in SOME (prove_using_context false prove context target) end
+    handle CheckedRefutation => NONE
+         | CandidateSatMiss => NONE
 
   fun prove_outcome target =
     prove_outcome_in (schema_sharing_context (new_context ())) target
