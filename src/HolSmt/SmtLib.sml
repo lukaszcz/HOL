@@ -1402,7 +1402,6 @@ local
 
   val current_bag_backend = ThreadCell.new (fn () => Z3ArrayBag)
   val current_bag_terms = ThreadCell.new (fn () => empty_marked_terms)
-  val current_bag_helpers = ThreadCell.new (fn () => ([] : string list))
 
   fun bag_const name = Term.prim_mk_const {Thy = "bag", Name = name}
 
@@ -4600,6 +4599,9 @@ local
           typed (apply_sort (sort_of function) arguments)
             (output_concat [output_text "(", document function, output_text " ",
               output_join " " (List.map document arguments), output_text ")"])
+    fun array_map operator arrays =
+      output_concat [output_text ("((_ map " ^ operator ^ ") "),
+        output_join " " (List.map document arrays), output_text ")"]
     fun array_parts name value =
       case sort_of value of
         Sort ("Array",[domain,range]) => (domain,range)
@@ -5592,21 +5594,25 @@ local
     fun fallback_bag_definition acc bag args body =
       fallback_array_definition "bag" "Int" (bag_element_type bag)
         acc bag (SOME (fn binder => body binder args))
-    fun z3_bag_helper name body () =
-      let val helpers = current_bag_helpers () in
-        if List.exists (fn saved => saved = name) (!helpers) then ([], name)
-        else
-          (helpers := name :: !helpers;
-           ([output_text ("(define-fun " ^ name ^
-              " ((x Int) (y Int)) Int " ^ body ^ ")\n")], name))
-      end
     val native_bag_count_application = fn head => fn args =>
       expected (fn () => native_bag_count_application head args)
+    fun z3_bag_domain bag =
+      case sort_of bag of
+        Sort ("Array",[domain,range]) =>
+          if range = int_sort then domain
+          else sort_error "Z3 bag requires an Int count range"
+      | _ => sort_error "Z3 bag requires an Array sort"
+    fun check_z3_bag_index bag index =
+      if z3_numbers andalso z3_bag_domain bag <> sort_of index then
+        sort_error "incompatible Z3 bag index sort"
+      else ()
     fun bag_count_expression bag element =
       let
         val count = case !(current_bag_backend ()) of
             CVC5NativeBag => sexpr "bag.count" [element,bag]
-          | _ => sexpr "select" [bag,element]
+          | Z3ArrayBag =>
+              (check_z3_bag_index bag element; sexpr "select" [bag,element])
+          | CVC5ArrayBag => sexpr "select" [bag,element]
         val _ = require "incompatible bag count sort" int_sort (sort_of count)
       in count end
     fun emit_bag_count (bag,element) =
@@ -5700,29 +5706,56 @@ local
             val (acc, (defs, name)) =
               fallback_bag_definition acc tm names body
           in (acc, (decls @ defs, name)) end
-        fun binary native z3 fallback_body =
-          case names of [left, right] =>
-            (case !(current_bag_backend ()) of
-               CVC5NativeBag => (acc, (decls, sexpr native [left, right]))
-             | Z3ArrayBag =>
-                 let val (map_decls,map_name) = z3 () in
-                   (acc, (decls @ map_decls,
-                     typed (if z3_numbers then bag_operand_sort left
-                            else sort_of left)
-                       (output_concat
-                       [output_text ("((_ map " ^ map_name ^ ") "), document left,
-                        output_text " ", document right, output_text ")"])))
-                 end
-             | CVC5ArrayBag => fallback fallback_body)
+        fun count_at x bag =
+          if z3_numbers then bag_count_expression bag x
+          else sexpr "select" [bag,x]
+        fun binary native z3 operation =
+          case names of
+            [left, right] =>
+              (case !(current_bag_backend ()) of
+                 CVC5NativeBag => (acc, (decls, sexpr native [left, right]))
+               | Z3ArrayBag =>
+                   let
+                     val _ = if z3_numbers andalso
+                       z3_bag_domain left <> z3_bag_domain right then
+                         sort_error "incompatible Z3 bag operand domains"
+                       else ()
+                   in
+                     (acc, (decls, typed (sort_of left)
+                       (z3 operation left right)))
+                   end
+               | CVC5ArrayBag => fallback (fn x => fn _ =>
+                   operation (count_at x left) (count_at x right)))
           | _ => raise ERR "native_bag_builtin" "wrong binary bag arity"
+        fun map_sum _ left right = array_map "(+ (Int Int) Int)" [left, right]
+        fun pointwise operation left right =
+          let
+            val (domain, _) = array_parts "bag operation" left
+            val binder = bv_prefix ^ Int.toString (Redblackmap.numItems bounds)
+            val index = atom (emitted_sort_text domain) binder
+            fun count_binding name source =
+              output_concat [output_text ("(" ^ name ^ " "),
+                             document (count_at index source), output_text ")"]
+            val left_name = "bag_left"
+            val right_name = "bag_right"
+            val body = operation (atom "Int" left_name) (atom "Int" right_name)
+          in
+            output_concat
+              [output_text ("(lambda ((" ^ binder ^ " " ^
+                           emitted_sort_text domain ^ ")) (let ("),
+               count_binding left_name left, output_text " ",
+               count_binding right_name right, output_text ") ",
+               document body, output_text "))"]
+          end
+        fun counted_if left right yes no =
+          sexpr "ite" [sexpr "<" [left, right], yes, no]
       in
         if same_const rator bag_in_tm then
           (case names of [element, bag] =>
              (acc, (decls,
                case !(current_bag_backend ()) of
                  CVC5NativeBag => sexpr "bag.member" [element, bag]
-               | _ => sexpr "<" [atom "Int" "0", sexpr "select" [bag,
-                 element]]))
+               | _ => sexpr "<" [atom "Int" "0", count_at element bag]))
            | _ => raise ERR "native_bag_builtin" "wrong membership arity")
         else if same_const rator bagSyntax.BAG_INSERT_tm then
           (case names of [element, bag] =>
@@ -5731,40 +5764,18 @@ local
                  CVC5NativeBag => sexpr "bag.union_disjoint"
                    [sexpr "bag" [element, atom "Int" "1"], bag]
                | _ => sexpr "store" [bag, element,
-                   sexpr "+" [sexpr "select" [bag, element], atom "Int" "1"]]))
+                   sexpr "+" [count_at element bag, atom "Int" "1"]]))
            | _ => raise ERR "native_bag_builtin" "wrong insert arity")
         else if same_const rator bagSyntax.BAG_UNION_tm then
-          binary "bag.union_disjoint"
-            (fn () => ([], "(+ (Int Int) Int)"))
-            (fn x => fn [left, right] =>
-              sexpr "+" [sexpr "select" [left, x],
-                sexpr "select" [right, x]]
-              | _ => raise ERR "native_bag_builtin" "wrong fallback arity")
+          binary "bag.union_disjoint" map_sum (fn l => fn r =>
+            sexpr "+" [l, r])
         else if same_const rator bagSyntax.BAG_DIFF_tm then
-          binary "bag.difference_subtract"
-            (z3_bag_helper "holsmt_bag_nat_sub" "(ite (< x y) 0 (- x y))")
-            (fn x => fn [left, right] =>
-              sexpr "ite" [sexpr "<" [sexpr "select" [left, x],
-                sexpr "select" [right, x]], atom "Int" "0",
-                sexpr "-" [sexpr "select" [left, x],
-                  sexpr "select" [right, x]]]
-              | _ => raise ERR "native_bag_builtin" "wrong fallback arity")
+          binary "bag.difference_subtract" pointwise (fn l => fn r =>
+            counted_if l r (atom "Int" "0") (sexpr "-" [l, r]))
         else if same_const rator bag_merge_tm then
-          binary "bag.union_max"
-            (z3_bag_helper "holsmt_bag_max" "(ite (< x y) y x)")
-            (fn x => fn [left, right] =>
-              sexpr "ite" [sexpr "<" [sexpr "select" [left, x],
-                sexpr "select" [right, x]], sexpr "select" [right, x],
-                sexpr "select" [left, x]]
-              | _ => raise ERR "native_bag_builtin" "wrong fallback arity")
+          binary "bag.union_max" pointwise (fn l => fn r => counted_if l r r l)
         else if same_const rator bag_inter_tm then
-          binary "bag.inter_min"
-            (z3_bag_helper "holsmt_bag_min" "(ite (< x y) x y)")
-            (fn x => fn [left, right] =>
-              sexpr "ite" [sexpr "<" [sexpr "select" [left, x],
-                sexpr "select" [right, x]], sexpr "select" [left, x],
-                sexpr "select" [right, x]]
-              | _ => raise ERR "native_bag_builtin" "wrong fallback arity")
+          binary "bag.inter_min" pointwise (fn l => fn r => counted_if l r l r)
         else if same_const rator bagSyntax.SUB_BAG_tm then
           (case names of [left, right] =>
              (case !(current_bag_backend ()) of
@@ -5782,8 +5793,8 @@ local
                       let val x = atom element_sort binder
                       in typed bool_sort (output_generated_forall
                         ["(" ^ binder ^ " " ^ element_sort ^ ")"]
-                        (document (sexpr "<=" [sexpr "select" [left,x],
-                          sexpr "select" [right,x]]))) end))
+                        (document (sexpr "<=" [count_at x left,
+                          count_at x right]))) end))
                   end)
            | _ => raise ERR "native_bag_builtin" "wrong subbag arity")
         else if bagSyntax.is_empty tm then
@@ -5838,9 +5849,31 @@ local
             in collect (v :: vars) inner end
           else (List.rev vars, body)
         val (v, body) = dest_abs tm
-        val (vars, body) = collect [v] body
+        fun lambda () =
+          let val (vars, body) = collect [v] body
+          in emit_binder {head = "lambda", nest_errors = true} acc vars body
+          end
+        (* Keep an Int array's natural-count image pointwise in Z3's
+           array theory so it can compose with other mapped operators. *)
+        fun abs_operand body =
+          if intSyntax.is_Num body andalso not (is_marked_raw_number body)
+          then intSyntax.dest_Num body else intSyntax.dest_absval body
+        fun pointwise_abs () =
+          case Lib.total (Term.dest_comb o abs_operand) body of
+            SOME (source, index) =>
+              if Term.term_eq v index andalso not (Term.free_in v source) then
+                (let
+                   val (acc, (decls, name)) = translate (acc, (bounds, source))
+                 in SOME (acc, (decls, typed (sort_of name)
+                       (array_map "(abs (Int) Int)" [name]))) end
+                 handle DispatchFailure _ => NONE)
+              else NONE
+          | NONE => NONE
       in
-        emit_binder {head = "lambda", nest_errors = true} acc vars body
+        case if regime = HigherOrder Z3LambdaArray then pointwise_abs ()
+             else NONE of
+          SOME mapped => mapped
+        | NONE => lambda ()
       end
     fun partial_array_collection () =
       let val (rator, rands) = boolSyntax.strip_comb tm in
@@ -7024,7 +7057,6 @@ local
     val _ = current_raw_num_terms () := raw_numbers
     val _ = current_bag_backend () := bag_backend
     val _ = current_bag_terms () := marked_bags
-    val _ = current_bag_helpers () := []
     (* Finiteness is a semantic fact of cvc5's native finite collection
        models, including beneath Boolean connectives. Fold it at emission
        without changing the source terms used as collection keys. *)
@@ -7199,7 +7231,6 @@ local
           save_cell (emitted_term_sorts ()),
           save_cell (generated_array_definitions ()),
           save_cell (emitted_datatypes ()),
-          save_cell (current_bag_helpers ()),
           save_cell (current_eta_expansions ()),
           save_cell (current_translation_failures ())
         ]
@@ -7307,7 +7338,6 @@ local
       save_cell (current_raw_num_terms ()),
       save_cell (current_bag_backend ()),
       save_cell (current_bag_terms ()),
-      save_cell (current_bag_helpers ()),
       save_cell (current_collection_function_arguments ()),
       save_cell (current_contextual_signatures ()),
       save_cell (current_translation_failures ()),
@@ -7382,6 +7412,42 @@ local
       | scan_args bound (arg :: rest) = scan_args (scan bound arg) rest
   in scan limit tm end
 
+  (* An encoding is onto when lifting its inverse returns the source
+     function. Transport the quantified body using that checked equation. *)
+  fun quantified_num_transfer tm (f, body) (g, lift, unlift) =
+  let
+    val universal = boolSyntax.is_forall tm
+    (* |- lift[unlift/g] = f *)
+    val round_trip =
+      Conv.EVERY_CONV [Conv.DEPTH_CONV Thm.BETA_CONV,
+        Rewrite.PURE_REWRITE_CONV [integerTheory.NUM_OF_INT],
+        Conv.DEPTH_CONV Drule.ETA_CONV]
+      (Term.subst [{redex = g, residue = unlift}] lift)
+    val _ = Term.term_eq (boolSyntax.rhs (Thm.concl round_trip)) f orelse
+      raise ERR "quantified_num_transfer" "round trip"
+    val v = Term.genvar (Term.type_of f)
+    val template = Term.subst [{redex = f, residue = v}] body
+    val lifted_body = Term.subst [{redex = f, residue = lift}] body
+    val tm' = (if universal then boolSyntax.mk_forall
+      else boolSyntax.mk_exists) (g, lifted_body)
+    (* body[lift[unlift/g]/f] |- body and back *)
+    fun unlift_rule th =
+      Thm.SUBST [{redex = v, residue = round_trip}] template th
+    fun lift_rule th =
+      Thm.SUBST [{redex = v, residue = Thm.SYM round_trip}] template th
+    val (forward, backward) =
+      if universal then
+        (Thm.GEN g (Thm.SPEC lift (Thm.ASSUME tm)),
+         Thm.GEN f (unlift_rule (Thm.SPEC unlift (Thm.ASSUME tm'))))
+      else
+        (Thm.CHOOSE (f, Thm.ASSUME tm)
+           (Thm.EXISTS (tm', unlift) (lift_rule (Thm.ASSUME body))),
+         Thm.CHOOSE (g, Thm.ASSUME tm')
+           (Thm.EXISTS (tm, lift) (Thm.ASSUME lifted_body)))
+  in
+    Drule.IMP_ANTISYM_RULE (Thm.DISCH tm forward) (Thm.DISCH tm' backward)
+  end
+
   (* Relativizes the num arguments of a bound function variable f: of its
      first k argument types, k the fewest arguments any occurrence of f
      takes, those that are num become int.  So
@@ -7417,36 +7483,7 @@ local
     val unlift = boolSyntax.list_mk_abs (zs, Term.list_mk_comb (f,
       ListPair.map (fn (z, ty) =>
         if is_num ty then intSyntax.mk_Num z else z) (zs, lifted)))
-    (* |- lift[unlift/g] = f *)
-    val round_trip =
-      Conv.EVERY_CONV [Conv.DEPTH_CONV Thm.BETA_CONV,
-        Rewrite.PURE_REWRITE_CONV [integerTheory.NUM_OF_INT],
-        Conv.DEPTH_CONV Drule.ETA_CONV]
-      (Term.subst [{redex = g, residue = unlift}] lift)
-    val _ = Term.term_eq (boolSyntax.rhs (Thm.concl round_trip)) f orelse
-      raise ERR "num_args_to_int_once_conv" "round trip"
-    val v = Term.genvar (Term.type_of f)
-    val template = Term.subst [{redex = f, residue = v}] body
-    val lifted_body = Term.subst [{redex = f, residue = lift}] body
-    val tm' = (if universal then boolSyntax.mk_forall
-      else boolSyntax.mk_exists) (g, lifted_body)
-    (* body[lift[unlift/g]/f] |- body and back *)
-    fun unlift_rule th =
-      Thm.SUBST [{redex = v, residue = round_trip}] template th
-    fun lift_rule th =
-      Thm.SUBST [{redex = v, residue = Thm.SYM round_trip}] template th
-    val (forward, backward) =
-      if universal then
-        (Thm.GEN g (Thm.SPEC lift (Thm.ASSUME tm)),
-         Thm.GEN f (unlift_rule (Thm.SPEC unlift (Thm.ASSUME tm'))))
-      else
-        (Thm.CHOOSE (f, Thm.ASSUME tm)
-           (Thm.EXISTS (tm', unlift) (lift_rule (Thm.ASSUME body))),
-         Thm.CHOOSE (g, Thm.ASSUME tm')
-           (Thm.EXISTS (tm, lift) (Thm.ASSUME lifted_body)))
-  in
-    Drule.IMP_ANTISYM_RULE (Thm.DISCH tm forward) (Thm.DISCH tm' backward)
-  end
+  in quantified_num_transfer tm (f,body) (g,lift,unlift) end
 
   fun NUM_ARGS_TO_INT_CONV tm =
     Conv.THENC
@@ -9410,6 +9447,187 @@ in
 
   val NUM_TO_INT_TAC = NUM_TO_INT_TAC_EXCEPT (fn _ => false)
 
+  fun has_count_result min_arity variable =
+    Term.is_var variable andalso
+    (let val (args, result) = boolSyntax.strip_fun (Term.type_of variable)
+     in result = numSyntax.num andalso List.length args >= min_arity end)
+
+  val is_curried_count_function = has_count_result 2
+
+  fun has_curried_bag_results (asms, concl) =
+    let
+      val roots = concl :: asms
+      fun any predicate = List.exists
+        (Library.exists_shared_atom intSyntax.is_int_literal predicate) roots
+      fun bag_operator head =
+        is_native_bag_head head orelse same_const head finite_bag_tm
+    in any is_curried_count_function andalso any bag_operator end
+
+  (* Open applications of a conditional at their bag-valued result. The
+     ordinary LET simplifier already exposes lexical aliases in checked Z3. *)
+  fun curried_bag_applications () =
+    let
+      val cond_rator = Conv.REWR_CONV boolTheory.COND_RATOR
+      val let_conv = Conv.REWR_CONV boolTheory.LET_THM
+      fun expose tm =
+        if boolSyntax.is_let tm then
+          Conv.THENC (let_conv, Conv.THENC (admitted_beta_conv,
+            Conv.TRY_CONV expose)) tm
+        else if Term.is_comb tm then
+          let val head = Term.rator tm in
+            if boolSyntax.is_cond head then cond_rator tm
+            else if Term.is_abs head then
+              Conv.THENC (admitted_beta_conv, Conv.TRY_CONV expose) tm
+            else Conv.THENC (Conv.RATOR_CONV expose,
+                   Conv.TRY_CONV cond_rator) tm
+          end
+        else raise Conv.UNCHANGED
+      fun node visit tm =
+        if Term.is_comb tm andalso is_bag_type tm then
+          (SOME (continue_normalization visit (expose tm))
+           handle Conv.UNCHANGED => NONE)
+        else NONE
+    in new_shared_preprocessor node end
+
+  fun curried_bag_result_heads goal =
+    let
+      val inventory = ref []
+      val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
+      fun note term = inventory := term :: !inventory
+      fun children depth term =
+        case collection_let_children term of
+          SOME terms => terms
+        | NONE => if Term.is_abs term then
+            [#2 (SmtResource.term_binder_under (depth > 0) term)]
+          else SmtResource.term_children term
+      val summary = SmtResource.bounded_structure_with_children_at
+        children note maximum goal
+      val _ = if #complete summary then () else
+        SmtResource.raise_limit "curried-bag-results"
+          ("collection inventory exceeds " ^ Int.toString maximum ^ " nodes")
+      val terms = List.rev (!inventory)
+      val operations = bag_marker_operations Z3LambdaArray (Lib.K false)
+      val seeds = SmtLib_CollectionMarkers.indexed_seeds operations terms
+      val (bags, _) = if null seeds then ([],[]) else
+        SmtLib_CollectionMarkers.close_indexed operations collection_symbol
+          terms seeds
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun remove v heads =
+        if HOLset.member (heads,v) then HOLset.delete (heads,v) else heads
+      fun supplying term = SmtPointerTable.memo seen term (fn () =>
+        if Term.is_var term then
+          if has_count_result 1 term then
+            HOLset.singleton Term.compare term else Term.empty_tmset
+        else if boolSyntax.is_cond term then
+          let val (_, yes, no) = boolSyntax.dest_cond term
+          in HOLset.union (supplying yes, supplying no) end
+        else if boolSyntax.is_let term then
+          let val (bindings,body) = dest_carrier_let term
+          in instantiate (supplying body) bindings end
+        else if Term.is_comb term then
+          let val (operator, argument) = Term.dest_comb term in
+            if Term.is_abs operator then
+              let
+                val (v, body) = SmtResource.term_binder_under false operator
+              in instantiate (supplying body) [(v,argument)] end
+            else supplying operator
+          end
+        else if Term.is_abs term then
+          let val (v, body) = SmtResource.term_binder_under false term
+          in remove v (supplying body) end
+        else Term.empty_tmset)
+      and instantiate required bindings =
+        List.foldl (fn ((v, value), heads) =>
+          if HOLset.member (required,v) then
+            HOLset.union (remove v heads, supplying value) else heads)
+          required bindings
+      val selected = List.foldl (fn (bag, heads) =>
+        HOLset.union (supplying bag,heads)) Term.empty_tmset bags
+    in
+      (* Word contexts can leave a plain num-valued bag beside a curried
+         one. Transport both so the SMT sort and its replay type agree. *)
+      case HOLset.find is_curried_count_function selected of
+        SOME _ => selected
+      | NONE => Term.empty_tmset
+    end
+
+  fun curried_bag_result_conversion selected =
+    let
+      fun lift _ tm =
+        if boolSyntax.is_forall tm orelse boolSyntax.is_exists tm then
+          let
+            val (f, body) = if boolSyntax.is_forall tm then
+                boolSyntax.dest_forall tm else boolSyntax.dest_exists tm
+          in
+            if HOLset.member (selected,f) then
+              let
+                val (types, _) = boolSyntax.strip_fun (Term.type_of f)
+                val g = Term.genvar (boolSyntax.list_mk_fun (types,
+                  intSyntax.int_ty))
+                val args = List.map Term.genvar types
+                fun image operator apply = Term.list_mk_abs (args,
+                  apply (Term.list_mk_comb (operator,args)))
+              in
+                SOME (quantified_num_transfer tm (f,body) (g,
+                  image g intSyntax.mk_Num, image f intSyntax.mk_injected))
+              end
+            else NONE
+          end
+        else NONE
+      fun beta visit tm =
+        if Term.is_comb tm andalso Term.is_abs (Term.rator tm) then
+          SOME (continue_normalization visit (admitted_beta_conv tm))
+        else NONE
+      val convert = new_shared_preprocessor lift
+      val reduce = new_shared_preprocessor beta
+    in
+      fn tm => case convert tm of
+        NONE => Thm.REFL tm
+      | SOME theorem => continue_normalization reduce theorem
+    end
+
+  (* New Int ranges are selected independently of the ordinary num transfer.
+     In particular, word and natural arguments keep their original types. *)
+  fun Z3_CURRIED_BAG_RESULTS_TAC (input as (asms, concl)) =
+    let
+      open Tactic Tactical
+      fun prepare (goal as (held, current)) =
+        let
+          val ((_, named), _) = scope_bag_variables Z3LambdaArray ([],current)
+          val selected = curried_bag_result_heads named
+        in
+          if HOLset.isEmpty selected then raise Conv.UNCHANGED
+          else
+            let
+              val name = if Portable.pointer_eq (named,current) then
+                  Thm.REFL current else Thm.ALPHA current named
+              val expand = curried_bag_applications ()
+              val view = continue_normalization expand name
+              val normalized = boolSyntax.rhs (Thm.concl view)
+              val held_vars = SmtReplayImport.FVL_dag held Term.empty_tmset
+              val free = HOLset.listItems (HOLset.intersection
+                (selected, SmtReplayImport.free_variables_dag normalized))
+              val free = List.filter (fn v =>
+                not (HOLset.member (held_vars,v))) free
+            in
+              (CONV_TAC (fn _ => view) THEN
+               MAP_EVERY (fn v => SPEC_TAC (v,v)) free THEN
+               CONV_TAC (curried_bag_result_conversion selected) THEN
+               EVERY (List.map (Lib.K GEN_TAC) free)) goal
+            end
+        end
+    in
+      if has_curried_bag_results input then
+        let val numeric = Lib.op_mk_set Term.term_eq
+          (List.filter (fn a => goal_mentions_num ([],a)) asms)
+        in
+          (MAP_EVERY UNDISCH_TAC numeric THEN prepare THEN
+           EVERY (List.map (Lib.K DISCH_TAC) numeric)) input
+        end
+      else ALL_TAC input
+    end
+    handle Conv.UNCHANGED => Tactical.ALL_TAC input
+
   fun is_hol_string tm =
     same_type (Term.type_of tm, stringSyntax.string_ty)
 
@@ -10552,26 +10770,6 @@ end
       val (goal, scoped) = scope_bag_variables dialect input
     in (goal, Susp.delay (fn () => query_bag_terms dialect scoped goal)) end
 
-  (* An array used only by bag operators can retain its native Int counts.
-     A count appearing as ordinary HOL data needs the explicit numeric
-     transfer shared by its datatype and arithmetic consumers. Inspect the
-     original goal before function equality is expanded into pointwise use. *)
-  fun z3_bags_without_numeric_reads input =
-    if not (has_theory_constant "bag" input) then Term.empty_tmset
-    else
-      let
-        val ((asms, concl), bag_terms) = scoped_bag_terms Z3LambdaArray input
-        val bags = Susp.force bag_terms
-        val reads = ref Term.empty_tmset
-        fun visit tm =
-          if Term.is_comb tm andalso
-             same_type (Term.type_of tm, numSyntax.num) andalso
-             HOLset.member (bags, Term.rator tm)
-          then reads := Term.FVL [Term.rator tm] (!reads)
-          else ()
-        val _ = List.app (SmtResource.app_dag visit) (concl :: asms)
-      in HOLset.difference (bags, !reads) end
-
   local
     val indexed_or_coercion_heads =
       [Term.prim_mk_const {Thy="realax", Name="real_of_num"},
@@ -10897,14 +11095,10 @@ end
   fun SIMP_TAC_WITH {preserve_native_bags, preserve_bound_arith} simp_let g =
   let
     open Tactical simpLib
-    val z3_array_bags = Susp.delay (fn () => z3_bags_without_numeric_reads g)
-    fun preserve_z3_bag var = is_bag_type var andalso
-      HOLset.member (Susp.force z3_array_bags, var)
     fun num_to_int query =
-      if preserve_native_bags then
-        if cvc_native_bag_goal query then NUM_TO_INT_TAC_EXCEPT is_bag_type query
-        else NUM_TO_INT_TAC query
-      else NUM_TO_INT_TAC_EXCEPT preserve_z3_bag query
+      if preserve_native_bags andalso cvc_native_bag_goal query
+      then NUM_TO_INT_TAC_EXCEPT is_bag_type query
+      else NUM_TO_INT_TAC query
     fun residual_ranges g =
       let
         val arithmetic = residual_num_thms preserve_bound_arith
@@ -10931,6 +11125,7 @@ end
     num_to_int THEN
     HOL_STRING_TO_SMT_TAC THEN
     (if simp_let then Library.LET_SIMP_TAC else ALL_TAC) THEN
+    (if preserve_native_bags then ALL_TAC else Z3_CURRIED_BAG_RESULTS_TAC) THEN
     Tactic.CONV_TAC (Conv.DEPTH_CONV REAL_POW_NUMERAL_CONV) THEN
     (SIMP_TAC pureSimps.pure_ss [
       (* FIXME: polymorphic functions seem to be highly problematic at the

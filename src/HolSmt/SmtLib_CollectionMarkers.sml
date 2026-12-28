@@ -11,8 +11,27 @@ struct
      is_collection_type : Term.term -> bool,
      classify : Term.term * Term.term -> role}
 
-  fun collect ({special_children,dest_let,is_collection_type,classify}
-               : operations) {propagate_bindings, visit_prefix} =
+  fun mark_application ({classify,is_collection_type,...}:operations)
+      mark add term rator rands terms =
+    case (classify (term, rator), rands) of
+      (Membership, [_, collection]) => mark collection terms
+    | (UnaryObservation, [collection]) => mark collection terms
+    | (Insert, [_, collection]) => mark term (mark collection terms)
+    | (Delete, [collection, _]) => mark term (mark collection terms)
+    | (BinaryConstruction, [left, right]) =>
+        mark term (mark left (mark right terms))
+    | (UnaryConstruction, [collection]) =>
+        mark term (mark collection terms)
+    | (Inclusion, [left, right]) => mark left (mark right terms)
+    | (Literal, _) => add term terms
+    | (Equality {seed = true}, [left, right]) =>
+        if is_collection_type left andalso is_collection_type right then
+          mark left (mark right terms)
+        else terms
+    | _ => terms
+
+  fun collect (operations as {special_children,dest_let,is_collection_type,...}
+                : operations) {propagate_bindings, visit_prefix} =
     let
       fun member tm = List.exists (Term.aconv tm)
       fun add tm terms =
@@ -22,23 +41,7 @@ struct
         case Lib.total boolSyntax.dest_cond term of
           SOME (_, left, right) => mark right (mark left (add term terms))
         | NONE => add term terms
-      fun mark_application term rator rands terms =
-        case (classify (term, rator), rands) of
-          (Membership, [_, collection]) => mark collection terms
-        | (UnaryObservation, [collection]) => mark collection terms
-        | (Insert, [_, collection]) => mark term (mark collection terms)
-        | (Delete, [collection, _]) => mark term (mark collection terms)
-        | (BinaryConstruction, [left, right]) =>
-            mark term (mark left (mark right terms))
-        | (UnaryConstruction, [collection]) =>
-            mark term (mark collection terms)
-        | (Inclusion, [left, right]) => mark left (mark right terms)
-        | (Literal, _) => add term terms
-        | (Equality {seed = true}, [left, right]) =>
-            if is_collection_type left andalso is_collection_type right then
-              mark left (mark right terms)
-            else terms
-        | _ => terms
+      val mark_application = mark_application operations mark add
       fun prefixes term acc =
         if Term.is_comb term then
           let val head = Term.rator term in prefixes head (head :: acc) end
@@ -83,6 +86,22 @@ struct
           mark_application term rator rands terms
         end
     in walk end
+
+  (* An indexed inventory already visits each application prefix. The
+     closure propagates a seed through the branches of a conditional. *)
+  fun indexed_seeds (operations:operations) inventory =
+    let
+      fun add tm (terms,seen) =
+        if #is_collection_type operations tm andalso
+           not (Redblackset.member (seen,tm)) then
+          (tm :: terms, Redblackset.add (seen,tm))
+        else (terms,seen)
+      val mark = mark_application operations add add
+      fun visit (tm, terms) =
+        let val (operator,args) = boolSyntax.strip_comb tm in
+          mark tm operator args terms
+        end
+    in #1 (List.foldl visit ([],Redblackset.empty Term.compare) inventory) end
 
   fun closure_groups share_symbol inventory =
     let

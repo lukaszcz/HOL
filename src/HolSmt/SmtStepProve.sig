@@ -20,6 +20,12 @@ sig
      called under [SmtResource.scoped_rung] with [Budgeted]. *)
   val prove : Thm.thm list -> Term.term -> Thm.thm
 
+  (* Arithmetic on projected counts, with congruence in the element theory. *)
+  val prove_multiplicities : Term.term -> Thm.thm
+
+  (* An application of a symbol that has no owning theory or logical rule. *)
+  val is_opaque_application : Term.term -> bool
+
   (* some subterm has type num, int or real, the numbers inside word
      literals not counted; each shared subterm is visited once *)
   val mentions_arithmetic : Term.term -> bool
