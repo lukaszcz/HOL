@@ -743,9 +743,10 @@ struct
       fun when applies name prove =
         if applies then [profile name (SmtResource.budget_rung prove)] else []
       val early =
-        when (not (null premises) andalso List.exists (Lib.equal Bags) theories)
-          "bags:count-assumption"
-          (fn () => SmtBagProve.count_assumption_prove premises conclusion) @
+        (if not (null premises) andalso List.exists (Lib.equal Bags) theories
+         then [profile "bags:count-assumption"
+           (SmtBagProve.count_assumption_rung premises conclusion)]
+         else []) @
         when (finiteness andalso List.exists
             (fn theory => theory = FloatingPoint orelse theory = Strings)
             theories)

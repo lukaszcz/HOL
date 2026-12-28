@@ -4827,6 +4827,35 @@ fun replay_cpc_fixture (assumptions, goal) make_steps =
 
 val _ = block (fn () =>
   let
+    fun check (label, quantifier, rule) =
+      let
+        val _ = testutils.tprint label
+        val steps =
+          "(assume-push @p0 (" ^ quantifier ^
+          " ((b (Bag Int))) (bag.member 2 b)))" ^
+          "(step @p1 (" ^ quantifier ^
+          " ((c (Bag Int))) (< 0 (bag.count 2 c))) :rule " ^ rule ^
+          " :premises (@p0))(step-pop @p2 :rule scope :premises (@p1))" ^
+          "(assume @p3 (not true))" ^
+          "(step @p4 false :rule generic :premises (@p2 @p3))"
+        val premises =
+          [``FINITE_BAG (bb:int -> num)``, ``BAG_IN (2:int) (bb:int -> num)``]
+        val theorem = replay_cpc_fixture (premises, boolSyntax.T) (Lib.K steps)
+        val _ = check_oracle_tags label theorem
+      in
+        if null (Thm.hyp theorem) andalso Thm.concl theorem ~~ T
+        then testutils.OK () else die "unexpected quantified count theorem"
+      end
+  in
+    List.app check
+      [("Scoped CPC existential count", "exists", "generic"),
+       ("Scoped CPC universal count", "forall", "generic"),
+       ("Scoped CPC existential count with trust", "exists", "trust"),
+       ("Scoped CPC universal count with trust", "forall", "trust")]
+  end)
+
+val _ = block (fn () =>
+  let
     val equality = "(= (@div_by_zero x) (/_total x 0.0))"
     fun proof argument_only valid =
       let
