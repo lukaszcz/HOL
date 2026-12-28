@@ -1765,7 +1765,7 @@ in
     (``y:word8 <> 0w ==> (x = x // y * y + word_mod x y)``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``y:word8 <> 0w ==> word_mod x y <+ y``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3, thm_CVCp, thm_Z3p]),
 
     (``y:word8 <> 0w ==> (x = x / y * y + word_rem x y)``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
@@ -1775,7 +1775,7 @@ in
     (``x:word8 < 0w /\ y >= 0w ==> (word_rem x y = -word_mod (-x) y)``,
       [thm_CVC, thm_CVCp (*thm_AUTO, thm_YO, thm_Z3, thm_Z3p*)]),
     (``x:word8 >= 0w /\ y < 0w ==> (word_rem x y = word_mod x (-y))``,
-      [(*thm_AUTO, thm_YO,*)thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
     (``x:word8 >= 0w /\ y >= 0w ==> (word_rem x y = word_mod x y)``,
       [thm_CVC, thm_CVCp, (*thm_AUTO, thm_YO,*) thm_Z3_v4(*, thm_Z3p_v4*)]),
 
