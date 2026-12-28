@@ -667,10 +667,8 @@ struct
       fun children _ tm =
         if is_quantifier tm orelse Term.is_abs tm then []
         else SmtResource.term_children tm
-      val limit = SmtResource.max_skeleton_replay_dag_nodes
-      val size = SmtResource.walk_dag children inspect
-        (fn nodes => nodes <= limit) root
-    in if size <= limit then !scopes else empty end
+      val _ = SmtResource.walk_dag children inspect (Lib.K true) root
+    in !scopes end
 
   datatype count_observation = Membership of Term.term
                             | Comparison of Term.term | OtherObservation
