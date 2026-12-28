@@ -265,11 +265,7 @@ struct
       fun open_block tm =
         if boolSyntax.is_forall tm then
           let
-            val (variables, body) =
-              case CPC_ProofParser.open_binder (Term.rand tm) of
-                SOME {variables, body, ...} => (variables, body)
-              | NONE => Lib.apfst (fn variable => [variable])
-                  (boolSyntax.dest_forall tm)
+            val {variables, body, ...} = CPC_ProofParser.binder_view tm
             val (inner, leaf) = open_block body
           in (variables @ inner, leaf) end
         else ([], tm)
