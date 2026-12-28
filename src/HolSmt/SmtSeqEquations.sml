@@ -1698,7 +1698,10 @@ struct
       add_conjuncts st theorem
     else
     let
-      val th = Thm.EQ_MP (tidy (#known st) (Thm.concl theorem)) theorem
+      val conclusion = Thm.concl theorem
+      val conversion =
+        SmtReplayTermBridge.exact_left conclusion (tidy (#known st) conclusion)
+      val th = Thm.EQ_MP conversion theorem
       val c = Thm.concl th
       val () = check_complement st th
 
