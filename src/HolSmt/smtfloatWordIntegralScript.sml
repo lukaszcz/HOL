@@ -331,7 +331,8 @@ Proof
      `smtfp_word_lsl_bv (1w : 'm word) (n2w d : 'c word) = n2w D`,
      `smtfp_word_lsl_bv (1w : 'm word) (n2w (d-1) : 'c word) = n2w h`,
      `((n2w m : 'm word) && (n2w D - 1w)) = n2w r`,
-     `smtfp_word_round_increment mode s (word_lsb (n2w q : 'm word)) _ _ <=> _`,
+     `smtfp_word_round_increment mode s
+        (word_lsb (n2w q : 'm word)) _ _ <=> _`,
      `(if smtfp_circuit_round_up mode s q r D then n2w q + 1w
        else n2w q : 'm word) = n2w n`,
      `((n2w u : 'c word) + 1w) = n2w (u+1)`,
@@ -622,7 +623,8 @@ QED
 
 Theorem round_nonfinite_bits[local]:
   smtfp_round_to_integral mode
-    (smtfp_bits s (UINT_MAXw : 'w word) (f : 't word)) = smtfp_bits s UINT_MAXw f
+    (smtfp_bits s (UINT_MAXw : 'w word) (f : 't word)) =
+  smtfp_bits s UINT_MAXw f
 Proof
   `float_value (smtfp_rep (smtfp_bits s (UINT_MAXw : 'w word) (f : 't word))) =
     if f = 0w then Infinity else NaN` by
@@ -1117,7 +1119,8 @@ Proof
      asm_simp_tac std_ss [Abbr `y`, zero_bits_value, REAL_NEG_0, COND_ID]) >>
   `x.Sign = y.Sign` by simp[Abbr `x`, Abbr `y`] >>
   `m DIV D = 0 /\ m MOD D = m` by simp[LESS_DIV_EQ_ZERO, LESS_MOD] >>
-  `(if up then 1n else 0) = smtfp_circuit_round mode s (m DIV D) (m MOD D) D` by
+  `(if up then 1n else 0) =
+    smtfp_circuit_round mode s (m DIV D) (m MOD D) D` by
     asm_simp_tac std_ss [Abbr `up`, smtfp_circuit_round_def, ADD_CLAUSES] >>
   `smt_float_round_to_integral mode x = y` by
     (mp_tac (Q.INST [`x` |-> `x:('t,'w) float`, `y` |-> `y:('t,'w) float`,
@@ -1146,7 +1149,8 @@ Proof
       match_mp_tac (Q.INST [`mode` |-> `mode`, `d` |-> `D:num`,
                             `m` |-> `m:num`, `n` |-> `n:num`,
                             `s` |-> `s:word1`] signed_quotient_candidate) >>
-      rpt conj_tac >> (first_assum ACCEPT_TAC ORELSE simp_tac std_ss [Abbr `n`])
+      rpt conj_tac >>
+      (first_assum ACCEPT_TAC ORELSE simp_tac std_ss [Abbr `n`])
   in
   simp_tac std_ss [LET_THM] >> strip_tac >>
   qabbrev_tac `x = <|Sign := s; Exponent := e; Significand := f|> :

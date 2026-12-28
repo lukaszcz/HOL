@@ -1432,8 +1432,9 @@ Proof
     metis_tac[integral_quotient_value] >>
   wordsLib.Cases_on_word_value `s` >>
   asm_simp_tac std_ss
-    [LET_THM, smt_real_to_int_quotient_positive, smt_real_to_int_quotient_negative,
-    wordsLib.WORD_DECIDE ``(1w : word1) <> 0w``]
+    [LET_THM, smt_real_to_int_quotient_positive,
+     smt_real_to_int_quotient_negative,
+     wordsLib.WORD_DECIDE ``(1w : word1) <> 0w``]
 QED
 
 (* The local rounding intervals distinguish the adjacent integers.
@@ -1553,7 +1554,8 @@ Proof
      x < float_to_real y + 1) \/
     (float_to_real y < 0 /\ float_to_real y - 1 < x /\
      x <= float_to_real y)` by
-     (irule integral_choice_RTZ_bracket >> fs [binary_ieeeTheory.float_is_zero_to_real]) >>
+     (irule integral_choice_RTZ_bracket >>
+      fs [binary_ieeeTheory.float_is_zero_to_real]) >>
    `integral_round roundTowardZero x = y` by
      metis_tac [integral_round_RTZ_positive, integral_round_RTZ_negative] >>
    simp [])
@@ -1564,11 +1566,13 @@ Theorem integral_restore_value[local]:
   smt_float_restore_zero_sign (x : ('t,'w) float) z = y
 Proof
   strip_tac >> Cases_on `float_is_zero y`
-  >- (`float_is_zero z` by metis_tac [binary_ieeeTheory.float_is_zero_to_real] >>
+  >- (`float_is_zero z` by
+        metis_tac [binary_ieeeTheory.float_is_zero_to_real] >>
       `y = float_plus_zero (:'t # 'w) \/ y = float_minus_zero (:'t # 'w)` by
         metis_tac [binary_ieeeTheory.float_is_zero_to_real,
                    binary_ieeePropsTheory.float_to_real_EQ0_cases] >>
-      fs [smt_float_restore_zero_sign_def, binary_ieeeTheory.float_plus_zero_def,
+      fs [smt_float_restore_zero_sign_def,
+          binary_ieeeTheory.float_plus_zero_def,
           binary_ieeeTheory.float_minus_zero_def,
           binary_ieeeTheory.float_negate_def]) >>
   `z = y` by metis_tac [binary_ieeeTheory.float_to_real_eq] >>
