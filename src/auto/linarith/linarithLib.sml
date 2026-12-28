@@ -417,7 +417,7 @@ fun opposite_tac (assumptions, conclusion) ctxt =
    left standing for split_on_demand_with to eliminate one at a time: a
    goal the arithmetic closes never pays for the case splits it did not
    need. *)
-fun strip_literals original =
+fun strip_literals shared original =
   let
     (* POP_ASSUM_LIST has hidden the assumptions still to come from
        CHOOSE_THEN. A witness must be fresh for those too: the proof
@@ -428,7 +428,7 @@ fun strip_literals original =
     fun choose continuation th =
       let
         val (hyps, conclusion) = Thm.dest_thm th
-        val (v, _) = boolSyntax.dest_exists conclusion
+        val (v, body) = boolSyntax.dest_exists conclusion
       in
         fn goal as (asl, w) => fn ctxt =>
           let
@@ -437,7 +437,25 @@ fun strip_literals original =
                           orelse Parse.get_is_constname ctxt s
             val fresh = Term.gen_variant taken "strip_literals" avoid v
           in
-            Thm_cont.X_CHOOSE_THEN fresh continuation th goal ctxt
+            if not shared then
+              Thm_cont.X_CHOOSE_THEN fresh continuation th goal ctxt
+            else
+              (* CHOOSE would import the arm even when its witness premise
+                 went unused. Keep a common proof available to expand. *)
+              let
+                val premise = Term.subst [{redex = v, residue = fresh}] body
+                (* As in X_CHOOSE_THEN, retain the enclosing hypotheses
+                   for freshness checks when opening nested witnesses. *)
+                val witness = Thm.MP
+                  (Thm.DISCH conclusion (Thm.ASSUME premise)) th
+                val (goals, validate) = continuation witness goal ctxt
+                fun justify proof =
+                  if HOLset.member (Thm.hypset proof, premise)
+                  then Thm.CHOOSE (fresh, th) proof
+                  else proof
+              in
+                (goals, justify o validate)
+              end
           end
       end
     (* PROVE_HYP adds the hypotheses of a theorem no use was made of.
@@ -467,10 +485,10 @@ fun strip_literals original =
    carrier rule is a parameter because building it reads the registry
    and builds a rewrite net; the search runs this at every node of a
    tree over one fixed registry. *)
-fun nnf_flatten carrier_rule (goal as (asl, _)) ctxt =
+fun nnf_flatten carrier_rule shared (goal as (asl, _)) ctxt =
   let
     val nnf_rule = carrier_rule o Conv.CONV_RULE normalForms.NNF_CONV
-    val strip = strip_literals asl
+    val strip = strip_literals shared asl
   in
     Tactical.THEN
       (Tactical.POP_ASSUM_LIST
@@ -1349,7 +1367,11 @@ fun split_on_demand_with caller work function config
     val limit = #split_limit config
     val _ = normalization work
     val carrier_rule = carrier_nnf_rule ()
-    val flatten = nnf_flatten carrier_rule
+    val flatten = nnf_flatten carrier_rule false
+    (* Shortening support deeper in the tree can skip a sibling whose
+       proof would also serve an enclosing split. *)
+    fun prepare (Shared _) = nnf_flatten carrier_rule true
+      | prepare _ = flatten
     val complement_cache =
       ref (Termtab.empty : thm option Termtab.table)
     val start : search_branch =
@@ -1375,7 +1397,7 @@ fun split_on_demand_with caller work function config
     fun enter scope hint spent goal ctxt =
       (application work;
        normalization work;
-       Tactical.THEN (flatten, decide scope hint spent) goal ctxt)
+       Tactical.THEN (prepare scope, decide scope hint spent) goal ctxt)
     and node hint spent = enter Supporting hint spent
     and open_node hint spent goal ctxt =
       (application work;

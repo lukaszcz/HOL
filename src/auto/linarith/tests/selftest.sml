@@ -5800,6 +5800,15 @@ local
               MIN p q + MIN r s + MIN t u + MIN v w``
   val other = ``(^sum <= (3:num) /\ ^more) \/ 1 <= (x:num)``
   val given = other :: bounds @ extra @ offsets
+  fun shared assumptions =
+    let val tac = Tactical.VALID (linarithLib.LINARITH_TAC []) in
+      case tac (assumptions, goal) (Context.snapshot ()) of
+          ([], proof) =>
+            HOLset.equal (Thm.hypset (proof []),
+              HOLset.addList (Term.empty_tmset, extra)) andalso
+            within 10000 assumptions
+        | _ => false
+    end
 in
 val _ =
   check
@@ -5812,19 +5821,54 @@ val _ =
     ("guarded bounds can refute both arms without the disjunction",
      fn () =>
        let
-         val tac = Tactical.VALID (linarithLib.LINARITH_TAC [])
          val tm = boolSyntax.list_mk_imp (given, goal)
        in
-         case tac (given, goal) (Context.snapshot ()) of
+         shared given andalso
+         Term.aconv (Thm.concl (linarithLib.LINARITH_CONV tm))
+           (boolSyntax.mk_eq (tm, boolSyntax.T))
+       end)
+
+val _ =
+  check
+    ("an unused existential does not hide a proof shared by both arms",
+     fn () =>
+       let
+         val right = ``?u:num. 1 <= (x:num) /\ u <= z``
+         val choice = ``(^sum <= (3:num) /\ ^more) \/ ^right``
+       in shared (choice :: bounds @ extra @ offsets) end)
+end
+
+val _ =
+  check
+    ("a bound from nested witnesses keeps the choice it used",
+     fn () =>
+       let
+         val choice = ``((y:num) <= 0 /\ (k:num) <= l) \/
+                        (?u:num. y <= u /\ ?v:num. u <= v /\ v < 1)``
+         val tac = Tactical.VALID (linarithLib.LINARITH_TAC [])
+       in
+         case tac ([choice], goal) (Context.snapshot ()) of
              ([], proof) =>
                HOLset.equal (Thm.hypset (proof []),
-                 HOLset.addList (Term.empty_tmset, extra)) andalso
-               within 10000 given andalso
-               Term.aconv (Thm.concl (linarithLib.LINARITH_CONV tm))
-                 (boolSyntax.mk_eq (tm, boolSyntax.T))
+                             HOLset.add (Term.empty_tmset, choice))
            | _ => false
        end)
-end
+
+val _ =
+  check
+    ("an inner case keeps the sibling that can settle the outer choice",
+     fn () =>
+       let
+         val hard = ``(y:num) <= (h:num->num) (MIN p q) /\
+                      h (MIN p q) <= v /\ h (MIN p q) <= w``
+         val choice = ``^hard \/ (y + t <= (g:num->num) (MIN k l) /\
+                         (((x:num) <= z /\ x <= n) \/ (?u:num. t <= u)))``
+         val given = [choice, ``(y:num) + x <= (f:num->num) (MIN i j)``,
+                      ``(f:num->num) i < 1``, ``(f:num->num) j < 1``,
+                      ``(g:num->num) k < 1``, ``(g:num->num) l < 1``]
+         val tac = linarithLib.CFG_LINARITH_TAC
+           {neq_limit = 5, split_limit = 1} []
+       in valid_closes tac (given, goal) end)
 
 val _ =
   check
