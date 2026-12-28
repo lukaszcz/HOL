@@ -5711,6 +5711,8 @@ val _ =
          (constructor_safe (clasetLib.the_claset ()))
          constructor_intro_goal)
 
+val double_negation = #1 (directions (CONJUNCT1 boolTheory.NOT_CLAUSES))
+
 val marker_rule_cases :
     (string * thm * clasetRules.rulespec) list =
   [("SIntro", clasetLib.SIntro boolTheory.AND_INTRO_THM,
@@ -5721,9 +5723,9 @@ val marker_rule_cases :
     {kind = clasetRules.Elim, safe = true, prio = NONE}),
    ("Elim", clasetLib.Elim boolTheory.OR_ELIM_THM,
     {kind = clasetRules.Elim, safe = false, prio = NONE}),
-   ("SDest", clasetLib.SDest boolTheory.OR_ELIM_THM,
+   ("SDest", clasetLib.SDest double_negation,
     {kind = clasetRules.Dest, safe = true, prio = NONE}),
-   ("Dest", clasetLib.Dest boolTheory.OR_ELIM_THM,
+   ("Dest", clasetLib.Dest double_negation,
     {kind = clasetRules.Dest, safe = false, prio = NONE})]
 
 fun claset_marker_routed (_, marker, expected_spec) =

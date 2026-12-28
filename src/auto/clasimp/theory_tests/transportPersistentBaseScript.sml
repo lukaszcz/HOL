@@ -22,6 +22,12 @@ Proof
   simp[transport_persistent_p_def, transport_persistent_q_def]
 QED
 
+Theorem transport_persistent_back[intro]:
+  !n. transport_persistent_r n ==> transport_persistent_p n
+Proof
+  simp[transport_persistent_p_def, transport_persistent_r_def]
+QED
+
 Theorem transport_persistent_dest[sdest]:
   !n. transport_persistent_p n ==> transport_persistent_r n
 Proof

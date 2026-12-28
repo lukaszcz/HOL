@@ -5216,18 +5216,12 @@ val _ =
 
 val _ = Context.restore split_scope_before
 
-val aesop_skip_R_def =
-  new_definition
-    ("aesop_skip_R_def", ``aesop_skip_R (x:'a) (y:'a) <=> (x = y)``)
-val aesop_skip_R_trans =
+val _ = new_constant ("aesop_skip_R", ``:'a -> 'a -> bool``)
+(* Reversible at every y, but matching the conclusion cannot fix y. *)
+val aesop_skip_extra =
   Tactical.prove
-    (``!x:'a y z. aesop_skip_R x y /\ aesop_skip_R y z ==>
-                  aesop_skip_R x z``,
-     Tactical.THEN
-       (Tactical.THEN
-         (Rewrite.REWRITE_TAC [aesop_skip_R_def],
-          Tactical.REPEAT Tactic.STRIP_TAC),
-        Rewrite.ASM_REWRITE_TAC []))
+    (``!x:'a y z. (y = y) /\ aesop_skip_R x z ==> aesop_skip_R x z``,
+     Rewrite.REWRITE_TAC [])
 
 (* The messages emitted while forcing a supplied Match rule on
    aesop_skip_R a c, and the number of results it yielded, at an
@@ -5252,14 +5246,14 @@ fun skip_trace_of rule level =
     (rev (!notices), length results)
   end
 
-val skip_trans_rule =
+val skip_extra_rule =
   aesopRule.apply_rule
-    {name = "skip-trans", phase = aesopRule.RSafe,
-     theorem = aesop_skip_R_trans, mode = clasetUnify.Match}
+    {name = "skip-extra", phase = aesopRule.RSafe,
+     theorem = aesop_skip_extra, mode = clasetUnify.Match}
 
-val skip_trans_multi_rule =
+val skip_extra_multi_rule =
   aesopRule.constructors_rule
-    {name = "skip-trans-multi", theorems = [aesop_skip_R_trans],
+    {name = "skip-extra-multi", theorems = [aesop_skip_extra],
      percent = NONE, mode = clasetUnify.Match}
 
 val skip_message =
@@ -5281,22 +5275,22 @@ fun skip_check (name, rule, level, expected) =
 val _ =
   skip_check
     ("aesop supplied Match rules trace a refusal at aesop.trace 1",
-     skip_trans_rule, 1, [skip_message])
+     skip_extra_rule, 1, [skip_message])
 
 val _ =
   skip_check
     ("aesop supplied Match rules refuse silently at aesop.trace 0",
-     skip_trans_rule, 0, [])
+     skip_extra_rule, 0, [])
 
 val _ =
   skip_check
     ("aesop constructors rules trace a refusal at aesop.trace 1",
-     skip_trans_multi_rule, 1, [skip_message])
+     skip_extra_multi_rule, 1, [skip_message])
 
 val _ =
   skip_check
     ("aesop constructors rules refuse silently at aesop.trace 0",
-     skip_trans_multi_rule, 0, [])
+     skip_extra_multi_rule, 0, [])
 
 (* A rule about a membership in an abstraction is indexed as written as
    well as unfolded, so a set unknown meets it as a membership: [?S] is
@@ -5944,7 +5938,10 @@ val _ =
              (``!p q. p ==> q ==> long_simp_two p q``,
               Tactical.THEN
                 (Rewrite.REWRITE_TAC [long_simp_two_def], tautLib.TAUT_TAC))
-         val search = aesopLib.AESOP_TAC (clasetLib.SIntro two :: simps)
+         val unpack = #1 (Thm.EQ_IMP_RULE (Drule.SPEC_ALL long_simp_two_def))
+         val search = aesopLib.AESOP_TAC
+           (clasetLib.SIntro two :: clasetLib.Dest (Drule.GEN_ALL unpack) ::
+            simps)
          val assumptions =
            [``long_simp_Q (a:num)``,
             boolSyntax.mk_imp

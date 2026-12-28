@@ -8510,10 +8510,16 @@ local
     ``!n r. gd_K (SUC n) ==> (!m. gd_S n m ==> gd_K n ==> r) ==> r``
   val choose = rule clasetLib.Intro
     ``!n m. gd_S n m ==> gd_K n ==> gd_K (SUC n)``
+  (* Exposing a witness alone gives neither the diagonal case of gd_S
+     nor the next instance of gd_K. Give each introduction its converse. *)
+  val diagonal = rule clasetLib.Dest
+    ``!n. gd_K (SUC n) ==> gd_S n n``
   val split = rule clasetLib.SIntro
     ``!n. gd_K n ==> gd_S n n ==> gd_K (SUC n)``
   val back = rule clasetLib.SIntro
     ``!n. gd_K (SUC n) ==> ?m. gd_S n m /\ gd_K n``
+  val advance = rule clasetLib.Dest
+    ``!n. gd_K (SUC n) ==> gd_K (SUC (SUC n))``
   val grow = rule clasetLib.SIntro
     ``!n. gd_K (SUC (SUC n)) ==> ?m. gd_S n m /\ gd_K n``
   fun run tac rules goal =
@@ -8524,7 +8530,7 @@ in
 val _ = test
   ("SAFE keeps the split when exposing a witness leads back to the goal",
    fn () => boolSyntax.goals_eq
-     (run classicalLib.SAFE_TAC [split,back] ([],target))
+     (run classicalLib.SAFE_TAC [split,back,diagonal] ([],target))
      [([],``gd_K n``), ([],``gd_S n n``)])
 
 val _ = test
@@ -8532,8 +8538,9 @@ val _ = test
    fn () =>
      List.all (fn tac =>
        boolSyntax.goals_eq
-         (autoTestTimeout.apply (Time.fromSeconds 10) (run tac [grow])
-           ([],``gd_P n ==> ^target``)) [([``gd_P n``],target)])
+         (autoTestTimeout.apply (Time.fromSeconds 10)
+           (run tac [grow,advance]) ([],``gd_P n ==> ^target``))
+         [([``gd_P n``],target)])
        [classicalLib.SAFE_TAC,classicalLib.CLARIFY_TAC])
 end
 

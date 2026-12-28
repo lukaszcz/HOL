@@ -22,6 +22,22 @@ fun prove (proposition, tactic) =
     (print ("failed local rule: " ^ Parse.term_to_string proposition ^ "\n");
      raise error)
 
+(* Exercise a safe destruction without losing the major premise. The
+   converse is available for search, but not itself a safe step. *)
+fun directions iff =
+  let
+    val (xs, _) = boolSyntax.strip_forall (concl iff)
+    val (out, back) = Thm.EQ_IMP_RULE (Drule.SPECL xs iff)
+  in (Thm.GENL xs out, Thm.GENL xs back) end
+
+fun reversible_dest iff =
+  let val (out, back) = directions iff
+  in [clasetLib.SDest out, clasetLib.Intro back] end
+
+fun reversible_intro iff =
+  let val (out, back) = directions iff
+  in [clasetLib.SIntro out, clasetLib.Dest back] end
+
 val REWRITE_TAC = Rewrite.REWRITE_TAC
 val PROVE_TAC = BasicProvers.PROVE_TAC
 
@@ -5262,33 +5278,33 @@ val _ =
        holds ("order_tree_def", ``order_tree (n:num) (x:num) = T``),
        holds ("order_ready_def", ``order_ready (x:num) = T``),
        holds ("order_end_def", ``order_end (x:num) = T``)]
-    fun dests safe terms =
+    fun fact tm = prove (tm, REWRITE_TAC definitions)
+    fun named th = (Parse.term_to_string (concl th), th)
+    fun add safe =
       clasetLib.add_rules {kind = clasetRules.Dest, safe = safe, prio = NONE}
-        (map
-           (fn tm =>
-              (Parse.term_to_string tm,
-               prove (tm, REWRITE_TAC definitions)))
-           terms)
+    fun dests terms = add false (map (named o fact) terms)
+    fun splits terms =
+      let val (out, back) = ListPair.unzip (map (directions o fact) terms)
+      in add true (map named out) o add_intros (map named back) end
     fun split n =
       let val [this, next] = map numSyntax.term_of_int [n, n + 1]
       in
-        ``!x. order_tree ^this x ==>
+        ``!x. order_tree ^this x <=>
               order_tree ^next (2 * x) /\ order_tree ^next (2 * x + 1)``
       end
     val depth_goal =
       ("that the depth allows in one order", 3,
-       dests false [``!x. order_need x ==> ?y. order_rel x y``],
+       dests [``!x. order_need x ==> ?y. order_rel x y``],
        [``order_need 0``, ``order_need 1``,
         ``!y. order_rel 1 y ==> order_end y``])
     val long_goal =
       ("that one order proves only after a long search", 4,
-       dests false
-         [``!x. order_need x ==> order_tree 0 x``,
-          ``!x. order_ready x ==> order_end x``] o
-       dests true (List.tabulate (9, split)),
+       dests [``!x. order_need x ==> order_tree 0 x``,
+              ``!x. order_ready x ==> order_end x``] o
+       splits (List.tabulate (9, split)),
        [``order_ready 0``, ``order_need 1``])
     val endless_rule =
-      dests true [``!y. order_rel 1 y ==> ?z. order_rel 1 z``]
+      splits [``!y. order_rel 1 y <=> ?z. order_rel 1 z``]
     fun both_orders assumptions =
       [("as given", assumptions), ("reversed", List.rev assumptions)]
     val (_, depth, depth_rules, needs) = depth_goal
@@ -5302,8 +5318,8 @@ val _ =
     val endless_part =
       ("it closes branches for ever", depth,
        depth_rules o
-       dests true
-         [``!y. order_rel 2 y ==>
+       splits
+         [``!y. order_rel 2 y <=>
                 (?z. order_rel 2 z) \/ (^wanted ==> order_ready 0)``],
        needs, ``^wanted /\ (order_rel 2 0 ==> order_ready 0)``)
     fun proves claset depth (goal : Abbrev.goal) () =
@@ -5803,12 +5819,12 @@ val _ =
        in
          blast_fails
            (tableauLib.BLAST_DEPTH_TAC 5
-             [clasetLib.SIntro blast_late_bridge_fact]) goal andalso
+             [clasetLib.Intro blast_late_bridge_fact]) goal andalso
          blast_fails
            (tableauLib.BLAST_DEPTH_TAC 5 [blast_late_p_fact]) goal andalso
          blast_solves
            (tableauLib.BLAST_DEPTH_TAC 5
-             [clasetLib.SIntro blast_late_bridge_fact,
+             [clasetLib.Intro blast_late_bridge_fact,
               clasetLib.SIntro blast_late_p_fact]) goal
        end)
 
@@ -5821,7 +5837,7 @@ val _ =
        in
          blast_solves
            (tableauLib.BLAST_DEPTH_TAC 5
-             [clasetLib.SIntro blast_late_bridge_fact,
+             [clasetLib.Intro blast_late_bridge_fact,
               blast_late_p_fact]) goal
        end)
 
@@ -5833,7 +5849,7 @@ val _ =
          val guard = ``blast_late_guard:bool``
          val guarded = Drule.ADD_ASSUM guard blast_late_p_fact
          val facts =
-           [clasetLib.SIntro blast_late_bridge_fact, guarded]
+           [clasetLib.Intro blast_late_bridge_fact, guarded]
          val target = ``blast_late_bridge 0``
        in
          blast_fails (tableauLib.BLAST_DEPTH_TAC 5 facts)
@@ -5848,7 +5864,7 @@ val _ =
          val guard = ``blast_late_guard:bool``
          val guarded = Drule.ADD_ASSUM guard blast_late_p_fact
          val facts =
-           [clasetLib.SIntro blast_late_bridge_fact, guarded]
+           [clasetLib.Intro blast_late_bridge_fact, guarded]
          val target = ``blast_late_bridge 0``
        in
          blast_solves (tableauLib.BLAST_DEPTH_TAC 5 facts)
@@ -6098,24 +6114,21 @@ val whole_rel_def =
 
 val _ =
   let
-    fun rule statement =
-      clasetLib.SIntro
-        (Tactical.prove
-           (statement,
-            Rewrite.REWRITE_TAC [whole_rel_def] THEN
-            Tactical.REPEAT Tactic.STRIP_TAC THEN
-            Tactical.FIRST_ASSUM Tactic.ACCEPT_TAC))
+    fun rules statement =
+      reversible_intro (Tactical.prove
+        (statement, Rewrite.REWRITE_TAC [whole_o_def, whole_rel_def] THEN
+                    PROVE_TAC []))
     val universal =
-      rule “!z:'a. whole_p z ==> !w:'b. whole_rel w z”
+      rules “!z:'a. whole_p z <=> !w:'b. whole_rel w z”
     val guarded =
-      rule “!z:'a. whole_p z ==> !w:'b. whole_o ==> whole_rel w z”
+      rules “!z:'a. whole_p z <=> !w:'b. whole_o ==> whole_rel w z”
   in
     List.app
-      (fn (name, rule, goal) =>
+      (fn (name, rules, goal) =>
          test
            ("BLAST_TAC applies a safe rule to " ^ name,
             fn () =>
-              blast_solves (tableauLib.BLAST_TAC [rule])
+              blast_solves (tableauLib.BLAST_TAC rules)
                 ([“whole_p (a:'a)”], goal)))
       [("a leading universal", universal, “!w:'b. whole_rel w (a:'a)”),
        ("a universal under leading ones", universal,
@@ -6133,12 +6146,7 @@ val _ =
         ("whole_all_def", “whole_all (p:'a -> bool) <=> !w. p w”)
     val whole_t_def =
       Definition.new_definition ("whole_t_def", “whole_t (x:'a) <=> T”)
-    fun prove statement =
-      Tactical.prove
-        (statement, Rewrite.REWRITE_TAC [whole_all_def, whole_t_def])
-    val asks_for_all =
-      clasetLib.SIntro
-        (prove “whole_all (whole_p:'a -> bool) ==> !w:'a. whole_p w”)
+    fun asks_for_all p = reversible_intro (Thm.SPEC p whole_all_def)
   in
     List.app
       (fn (name, rules, goal) =>
@@ -6146,13 +6154,13 @@ val _ =
            ("BLAST_TAC takes a universal apart where a safe rule fails: " ^
             name,
             fn () => blast_solves (tableauLib.BLAST_TAC rules) goal))
-      [("assumptions", [asks_for_all],
+      [("assumptions", asks_for_all “whole_p:'a -> bool”,
         ([“!x:'a. whole_o ==> whole_p x”, “whole_o”],
          “!w:'a. whole_p w”)),
        ("a rule",
-        [clasetLib.SIntro
-           (prove “whole_all (whole_t:'a -> bool) ==> !w:'a. whole_t w”),
-         clasetLib.Intro (prove “!x:'a. whole_t x”)],
+        asks_for_all “whole_t:'a -> bool” @
+        [clasetLib.Intro
+           (prove (“!x:'a. whole_t x”, REWRITE_TAC [whole_t_def]))],
         ([], “!w:'a. whole_t w”))]
   end
 
@@ -6166,21 +6174,19 @@ val _ =
         ("whole_every_def",
          “whole_every (x:'c) <=>
             (whole_o ==> !v:'c w:'c. whole_rel v w)”)
-    fun rule premise =
-      clasetLib.SIntro
-        (Tactical.prove
-           (boolSyntax.mk_forall
-              (“x:'c”, boolSyntax.mk_imp (premise, “whole_every (x:'c)”)),
-            Rewrite.REWRITE_TAC [whole_every_def, whole_rel_def] THEN
-            Tactical.REPEAT Tactic.STRIP_TAC THEN Tactic.RES_TAC THEN
-            Tactical.FIRST_ASSUM Tactic.MATCH_ACCEPT_TAC))
+    fun rules premise =
+      reversible_intro (Tactical.prove
+        (boolSyntax.mk_forall
+           (“x:'c”, boolSyntax.mk_eq (premise, “whole_every (x:'c)”)),
+         Rewrite.REWRITE_TAC [whole_every_def, whole_rel_def, whole_o_def]
+         THEN PROVE_TAC []))
   in
     List.app
       (fn (name, premise) =>
          test
            ("BLAST_TAC replays a safe rule whose premise binds " ^ name,
             fn () =>
-              blast_solves (tableauLib.BLAST_TAC [rule premise])
+              blast_solves (tableauLib.BLAST_TAC (rules premise))
                 ([boolSyntax.mk_forall (“x:'c”, premise)],
                  “!w:'c. whole_every w”)))
       [("a constant's argument", “!w:'c. whole_p w”),
@@ -6524,10 +6530,9 @@ val _ = Theory.new_constant ("split_r", “:'a -> bool”)
 
 val _ =
   let
-    fun halves definition =
-      Thm.EQ_IMP_RULE (Drule.SPEC_ALL definition)
-    val guard = Drule.GEN_ALL (#2 (halves split_guard_def))
-    val app = Drule.GEN_ALL (#1 (halves split_app_def))
+    val (unfold, guard) = directions split_guard_def
+    val guarded = [clasetLib.SIntro guard, clasetLib.Dest unfold]
+    val app = reversible_dest split_app_def
     val goal_split = “r (d:'a) ==> ?x. split_guard r c x /\ x = d”
     (* The rule leads back to the split, now with a hypothesis that gives
        [?x] its value. *)
@@ -6550,15 +6555,15 @@ val _ =
                 ([], goal) andalso
               solves_soon (tableauLib.BLAST_TAC rules) ([], goal)))
       [("an unsafe rule's premise", 3, [clasetLib.Intro guard], goal_split),
-       ("a safe rule's premise", 3, [clasetLib.SIntro guard], goal_split),
+       ("a safe rule's premise", 3, guarded, goal_split),
        ("a definition", 5, [split_guard_def], goal_split),
        ("an elimination's premise", 3, [clasetLib.Intro guard],
         elimination_split),
        ("a split with a hypothesis more", 4, [clasetLib.Intro again],
         “split_r (e:'a) ==> ?x. (x = c ==> split_r c) /\ split_at e x”),
-       ("a closing", 2, [clasetLib.SDest app],
+       ("a closing", 2, app,
         “?x:'a. (split_app P x ==> x IN P) /\ z = x”),
-       ("a closing after an elimination", 2, [clasetLib.SDest app],
+       ("a closing after an elimination", 2, app,
         “(!x:'a. (split_app P x ==> x IN P) ==> z = x ==> q x) ==> q z”)]
   end
 
@@ -6954,10 +6959,10 @@ val _ =
          val p = mk_var ("blast_selim_conflict", Type.bool)
          (* The wrong kind is deliberate: this tests the conflict warning,
             not an introduction step.  The goal closes by assumption. *)
-         val cs = add_sintros
-           [("blast_not_imp", boolTheory.TRUTH),
-            ("already_intro", clasetSeedTheory.NOT_FORALL_CELIM_THM)]
-           clasetLib.empty_cs
+         val cs = clasetLib.empty_cs
+           |> add_sintros [("blast_not_imp", boolTheory.TRUTH)]
+           |> add_intros
+                [("already_intro", clasetSeedTheory.NOT_FORALL_CELIM_THM)]
          val warnings = ref []
          fun collect warning = warnings := warning :: !warnings
          val solved =
@@ -6972,7 +6977,7 @@ val _ =
                 String.isSubstring "Ignoring duplicate safe elimination rule"
                   duplicate andalso
                 String.isSubstring
-                  "Rule already declared as a different safe introduction"
+                  "Rule already declared as a different unsafe introduction"
                   cross_kind
             | _ => false)
        end)
@@ -8218,9 +8223,8 @@ val _ =
         [clasetLib.Dest
            (fact ``!x. once_fork x ==> ?y. once_side y \/ once_good y``)]),
        ("by another safe rule",
-        [clasetLib.Dest (fact ``!x. once_fork x ==> once_either x``),
-         clasetLib.SDest
-           (fact ``!x. once_either x ==> once_side x \/ once_good x``)])];
+        clasetLib.Dest (fact ``!x. once_fork x ==> once_either x``) ::
+        reversible_dest either)];
     (* Each step gives three formulas for one, which must not all be opened
        before the chain that is needed. *)
     List.app
@@ -8294,10 +8298,10 @@ val _ =
                   val next = Term.mk_comb
                     (``once_link``, numSyntax.term_of_int (n + 1))
                 in
-                  map (clasetLib.SDest o fact)
-                    [``!x. ^linked x ==> ^next x``,
-                     ``!x. ^linked x ==> ^next (once_tag x)``,
-                     ``!x. ^linked x ==> ^next (x + 1)``]
+                  List.concat (map (reversible_dest o fact)
+                    [``!x. ^linked x <=> ^next x``,
+                     ``!x. ^linked x <=> ^next (once_tag x)``,
+                     ``!x. ^linked x <=> ^next (x + 1)``])
                 end)),
         [``once_first 0``])];
     List.app
@@ -8421,23 +8425,24 @@ val _ =
   end
 
 (* A safe rule takes the assumption it opens from the branch, so [a = b] is
-   used before [first_p a] is opened, wherever the two stand.  Its new
-   spelling is equivalent, but the reverse rule is not in the claset. *)
+   used before [first_p a] is opened, wherever the two stand. Give the
+   converse by contraposition: a direct introduction for the fact that
+   the safe step took would hide losing it from the branch. *)
 val _ = Theory.new_constant ("first_p", ``:num -> bool``)
 val first_q_def = new_definition ("first_q_def", ``first_q x <=> first_p x``)
+fun contra th = Drule.GEN_ALL (Drule.CONTRAPOS (Drule.SPEC_ALL th))
+val first_rules =
+  let val (pq, qp) = directions (Conv.GSYM first_q_def)
+  in [clasetLib.SDest pq, clasetLib.Intro (contra qp)] end
 
 val _ =
   test
     ("BLAST_TAC substitutes with an equation before a safe rule takes a fact",
      fn () =>
        let
-         val rule =
-           Tactical.prove
-             (``!x. first_p x ==> first_q x``,
-              Rewrite.REWRITE_TAC [first_q_def])
          val asms = [``first_p a``, ``(a:num) = b``, ``~first_p b``]
          fun solves asms =
-           blast_solves (tableauLib.BLAST_TAC [clasetLib.SDest rule])
+           blast_solves (tableauLib.BLAST_TAC first_rules)
              (asms, ``F``)
        in
          solves asms andalso solves (List.rev asms)
@@ -8491,13 +8496,7 @@ val _ =
           name,
           fn () =>
             let
-              fun safe (goal, definition) =
-                clasetLib.SDest
-                  (Tactical.prove (goal, Rewrite.REWRITE_TAC [definition]))
-              val rules =
-                map safe
-                  [(``!x. first_p x ==> first_q x``, first_q_def),
-                   (``!x y. first_u x y ==> (x = y)``, first_u_def)]
+              val rules = first_rules @ reversible_dest first_u_def
               fun solves asms =
                 blast_solves (tableauLib.BLAST_TAC rules)
                   (asms, ``first_p b``)
@@ -8526,9 +8525,10 @@ val again_back =
   Tactical.prove
     (``!x y. again_s x y ==> again_s x y \/ again_r y y``,
      Tactical.REPEAT Tactic.STRIP_TAC THEN Rewrite.ASM_REWRITE_TAC [])
-val again_on =
-  Tactical.prove
-    (``!x y. again_s x y ==> again_t x``, Rewrite.REWRITE_TAC [again_s_def])
+val (again_on, again_from_t) = directions again_s_def
+val again_from_r = clasetLib.Intro (Tactical.prove
+  (``!x y z. again_r z z ==> again_s x y``,
+   Rewrite.REWRITE_TAC [again_r_def, again_s_def] THEN PROVE_TAC []))
 
 val _ =
   List.app
@@ -8538,7 +8538,8 @@ val _ =
           fn () =>
             let
               val rules =
-                [clasetLib.SDest again_back, clasetLib.Dest again_on]
+                [clasetLib.SDest again_back, clasetLib.Dest again_on,
+                 again_from_r]
             in
               autoTestTimeout.apply (Time.fromSeconds 10)
                 (blast_solves (tableauLib.BLAST_TAC rules)) (asms, conclusion)
@@ -8565,7 +8566,9 @@ val _ =
            (fn rules =>
               autoTestTimeout.apply (Time.fromSeconds 10)
                 (blast_solves
-                   (tableauLib.BLAST_TAC (List.map clasetLib.SDest rules)))
+                   (tableauLib.BLAST_TAC
+                      (again_from_r :: clasetLib.Intro again_from_t ::
+                       List.map clasetLib.SDest rules)))
                 ([``~again_r c c``, ``again_s c c``], ``again_t c``)
               handle autoTestTimeout.TIMEOUT _ => false)
            [[again_back, again_on], [again_on, again_back],
@@ -8593,14 +8596,16 @@ val _ =
              (``!x. twice_p x ==> twice_s x x``,
               Rewrite.REWRITE_TAC [twice_s_def, twice_q_def] THEN
               PROVE_TAC [])
-         val safe =
-           Tactical.prove
-             (``!x y z. twice_s x y ==> twice_s y z ==> twice_q z``,
-              Rewrite.REWRITE_TAC [twice_s_def, twice_q_def])
+         fun rule tm = Tactical.prove
+           (tm, Rewrite.REWRITE_TAC [twice_s_def, twice_q_def])
+         val safe = rule ``!x y z. twice_s x y ==> twice_s y z ==> twice_q z``
+         val side = rule ``!x y z. twice_s x y ==> twice_s y z``
+         val back = rule ``!x y z. twice_q z ==> twice_s x y``
        in
          blast_solves
            (tableauLib.BLAST_TAC
-              [clasetLib.Dest unsafe, clasetLib.SDest safe])
+              [clasetLib.Dest unsafe, clasetLib.SDest safe,
+               clasetLib.Intro side, clasetLib.Intro back])
            ([``twice_p a``], ``twice_q a``)
        end)
 
@@ -8622,8 +8627,12 @@ val _ =
                   (``!x. beside_h x ==> beside_g x ==> beside_g x``,
                    Tactical.REPEAT Tactic.STRIP_TAC THEN
                    Rewrite.ASM_REWRITE_TAC [])
+              val (hg, gh) = directions beside_h_def
             in
-              blast_solves (tableauLib.BLAST_TAC [clasetLib.SDest rule])
+              blast_solves
+                (tableauLib.BLAST_TAC
+                   [clasetLib.SDest rule, clasetLib.Intro (contra gh),
+                    clasetLib.Dest hg])
                 (asms, ``F``)
             end))
     [("for what the rule asks",
