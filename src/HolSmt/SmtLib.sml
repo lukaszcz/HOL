@@ -9853,7 +9853,8 @@ in
 
   (* Restore the original premises and retire dead definitions before
      ordinary num transfer creates range facts for the named operands. *)
-  fun simplify_bag_auxiliaries simplify (origins,boundary) =
+  fun simplify_bag_auxiliaries simplify (origins,boundary) census
+      (checkpoint as (original_held,original_target)) context =
     let
       open Tactical Tactic
       fun split_label tm =
@@ -9887,46 +9888,62 @@ in
                     (facts,body,Thm.TRANS (strip_bag_label tm) under))
                     (unlabel_defs rest inside)
             | NONE => NONE
-      (* If a simplification changes the labelled structure, erase only
-         these invocation-local labels and leave the premises in place. *)
-      fun erase_labels tm =
+      (* A contextual rewrite can copy a tag into an antecedent or under
+         a binder even when the expected outer labels are intact. *)
+      fun no_scope_tags (premises,body,_) =
         let
-          val owned = HOLset.addList
+          exception Owned
+          val tags = HOLset.addList
             (HOLset.singleton Term.compare boundary,List.map #2 origins)
-          fun erase visit t =
-            case split_label t of
-              SOME (tag,_) =>
-                if HOLset.member (owned,tag)
-                then SOME (continue_normalization visit (strip_bag_label t))
-                else NONE
-            | NONE => NONE
-          fun binder visit t =
-            let val (v,body) = SmtResource.term_binder_under false t
-            in Option.map (Thm.ABS v) (visit body) end
-          val rewrite = SmtReplayCanon.new_shared_rewriter_with_binders
-            binder anchor_preprocessing {whole = fn _ => fn _ => NONE,
-                                          node = erase}
-        in Option.getOpt (rewrite tm, Thm.REFL tm) end
-      fun prune held (premises,body,unlabel) _ =
+          val seen = SmtReplayCanon.new_pointer_table ()
+          fun visit under tm = SmtPointerTable.memo seen tm (fn () =>
+            if Term.is_var tm then
+              if HOLset.member (tags,tm) then raise Owned else ()
+            else if Term.is_comb tm then
+              let val (f,x) = Term.dest_comb tm
+              in visit under f; visit under x end
+            else if Term.is_abs tm then
+              visit true (#2 (SmtResource.term_binder_under under tm))
+            else ())
+        in
+          (List.app (visit false) (body :: List.map #2 premises); true)
+          handle Owned => false
+               | ex as Feedback.HOL_ERR detail =>
+                   if SmtResource.is_limit detail then false else raise ex
+        end
+      fun restore_scope prune held (premises,body,unlabel) _ =
         let
           val defs = List.mapPartial (fn (owner,fact) =>
             Option.map (fn v => (v,fact)) owner) premises
           val source_facts = List.mapPartial (fn (owner,fact) =>
             if Option.isSome owner then NONE else SOME fact) premises
-          val edges = List.foldl (fn ((v,fact),table) =>
-            Redblackmap.insert (table,v,fact))
-            (Redblackmap.mkDict Term.compare) defs
-          val vars = SmtReplayImport.FVL_dag
-          fun visit (v, live) =
-            if HOLset.member (live,v) then live
-            else
-              case Redblackmap.peek (edges,v) of
-                NONE => live
-              | SOME fact => HOLset.foldl visit (HOLset.add (live,v))
-                  (vars [fact] Term.empty_tmset)
-          val live = HOLset.foldl visit Term.empty_tmset
-            (vars (body :: source_facts @ held) Term.empty_tmset)
-          fun keep (v,_) = HOLset.member (live,v)
+          fun live_names () =
+            let
+              val edges = List.foldl (fn ((v,fact),table) =>
+                Redblackmap.insert (table,v,fact))
+                (Redblackmap.mkDict Term.compare) defs
+              val vars = SmtReplayImport.FVL_dag
+              val held_vars =
+                case census of
+                  SOME (previous,known) =>
+                    if ListPair.allEq Portable.pointer_eq (previous,held)
+                    then known else vars held Term.empty_tmset
+                | NONE => vars held Term.empty_tmset
+              fun visit (v, live) =
+                if HOLset.member (live,v) then live
+                else
+                  case Redblackmap.peek (edges,v) of
+                    NONE => live
+                  | SOME fact => HOLset.foldl visit (HOLset.add (live,v))
+                      (vars [fact] Term.empty_tmset)
+            in HOLset.foldl visit Term.empty_tmset
+                 (vars (body :: source_facts) held_vars)
+            end
+          val keep =
+            if prune andalso not (null defs) then
+              let val live = live_names ()
+              in fn (v,_) => HOLset.member (live,v) end
+            else Lib.K true
           val reduced = boolSyntax.list_mk_imp
             (List.map #2 (List.filter keep defs),body)
           fun strengthen proof =
@@ -9939,11 +9956,38 @@ in
             in Thm.EQ_MP (Thm.SYM unlabel) expanded end
         in ([(List.revAppend (source_facts,held),reduced)], strengthen o hd)
         end
-      fun finish (labelled as (held,target)) =
-        case unlabel_defs origins target of
-          SOME owned => prune held owned
-        | NONE => CONV_TAC erase_labels labelled
-    in simplify THEN finish end
+      fun from_checkpoint prune _ =
+        case unlabel_defs origins original_target of
+          SOME decoded => restore_scope prune original_held decoded
+        | NONE => raise ERR "simplify_bag_auxiliaries"
+                    "lost the original premise scope"
+      fun finish (held,target) =
+        if ListPair.allEq Portable.pointer_eq (original_held,held) then
+          case unlabel_defs origins target of
+            SOME decoded =>
+              if Portable.pointer_eq (original_target,target) orelse
+                 no_scope_tags decoded
+              then SOME (fn _ => restore_scope true held decoded)
+              else NONE
+          | NONE => NONE
+        else NONE
+    in
+      case simplify of
+        NONE => from_checkpoint true checkpoint context
+      | SOME next =>
+          let
+            val result as (goals,_) = next checkpoint context
+            val finishes = List.map finish goals
+          in
+            if List.all Option.isSome finishes then
+              ((fn _ => fn _ => result) THENL List.map valOf finishes)
+                checkpoint context
+            else
+              (* Discard the speculative proof and simplify the unlabelled
+                 checkpoint with all its definitions and source premises. *)
+              (from_checkpoint false THEN next) checkpoint context
+          end
+    end
 
   (* New Int ranges are selected independently of the ordinary num transfer.
      In particular, word and natural arguments keep their original types. *)
@@ -9954,7 +9998,7 @@ in
       val entangled = Susp.delay (fn () => goal_entangles_num_and_word input)
       val needs_range = needs_bag_count_range entangled
 
-      fun transport (protect,protect_carriers)
+      fun transport (protect,record_transport)
           (selected,carries_counts) (held, current) context =
         let
           val uses = SmtReplayCanon.new_pointer_table ()
@@ -10023,9 +10067,9 @@ in
                     lifted context
               in (ranges,subgoals,restore_free o validate) end
           val () = if null names then () else
-            protect_carriers (List.foldl (fn ((v,(g,_,_)),table) =>
+            record_transport (List.foldl (fn ((v,(g,_,_)),table) =>
               Redblackmap.insert (table,v,g))
-              (Redblackmap.mkDict Term.compare) ranges)
+              (Redblackmap.mkDict Term.compare) ranges, (held,held_vars))
         in (subgoals, restore o restore_counts) end
 
       fun prepare scope (goal as (_, current)) =
@@ -10052,6 +10096,9 @@ in
           val source = List.map (fn a => (a,fresh_label ())) numeric
           val definitions = ref []
           val carriers = ref (Redblackmap.mkDict Term.compare)
+          val census = ref NONE
+          fun record_transport (vars,inventory) =
+            (carriers := vars; census := SOME inventory)
           fun enclose tag = CONV_TAC (label_bag_scope tag)
           (* The labelled consequent distinguishes each constructed
              implication from a matching source subterm during naming. *)
@@ -10083,7 +10130,7 @@ in
                   Thm.EQ_MP (Thm.SYM eq))
               end
           val prepared = (move_source THEN
-            prepare (protect,fn vars => carriers := vars)) input context
+            prepare (protect,record_transport)) input context
           val origins = List.map (fn (v,tag) =>
             (SOME (Option.getOpt (Redblackmap.peek (!carriers,v),v)),tag))
             (!definitions) @ List.map (fn (_,tag) => (NONE,tag))
@@ -10093,8 +10140,8 @@ in
             else
               let val scope = (origins,Susp.force boundary) in
                 if null (!definitions)
-                then simplify_bag_auxiliaries ALL_TAC scope THEN next
-                else simplify_bag_auxiliaries next scope
+                then simplify_bag_auxiliaries NONE scope NONE THEN next
+                else simplify_bag_auxiliaries simplify scope (!census)
               end
         in (prepared,finish) end
       val outcome =
