@@ -1702,9 +1702,10 @@ struct
          projection of a growing shared region at every exposure. *)
       fun collapse dest law t =
         let val (left, right) = dest t in
-          if Portable.pointer_eq (left, right) then SOME (Thm.INST
-            [{redex = SmtSkeletonProve.idempotent_variable, residue = left}]
-            law)
+          if Susp.force order (left, right) = EQUAL then
+            SOME (Thm.INST
+              [{redex = SmtSkeletonProve.idempotent_variable, residue = left}]
+              law)
           else NONE
         end
       fun idempotent_node t =
