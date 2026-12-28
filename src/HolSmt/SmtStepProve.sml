@@ -172,6 +172,7 @@ struct
                 SmtArithProve.prove [])]
       | Strings =>
           named "strings:rewrite" (SmtStringProve.string_step_rewrite_rung t)
+          :: rung "strings:order" SmtSeqEquations.order_prove
           :: (if evaluate then
                 [named "strings:evaluation"
                    (SmtStringProve.string_step_evaluation_rung
@@ -692,7 +693,9 @@ struct
     end
 
   fun prove premises target =
-    Drule.LIST_MP premises (prove_closed
-      (boolSyntax.list_mk_imp (List.map Thm.concl premises, target)))
+    let val goal = boolSyntax.list_mk_imp (List.map Thm.concl premises, target)
+    in Drule.LIST_MP premises
+      (SmtSeqEquations.with_cancellation_cache prove_closed goal)
+    end
 
 end

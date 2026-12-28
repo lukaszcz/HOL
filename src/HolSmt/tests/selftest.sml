@@ -2966,6 +2966,30 @@ fun prove_with prove (name, configured, tac) (goal as (asms, concl)) =
 
 val proves = prove_with Tactical.TAC_PROOF
 
+val _ = block (fn () =>
+  List.app (fn goal => proves z3 ([], goal))
+    [``(x:int list) <<= y /\ y <<= z ==> x <<= z``,
+     ``IS_SUFFIX (x:int list) y /\ IS_SUFFIX y z ==> IS_SUFFIX x z``,
+     ``(x:int list) <<= y /\ y <<= x ==> x = y``])
+
+val _ = block (fn () =>
+  List.app (fn goal => proves z3 ([], goal))
+    [``string_lt x y /\ string_lt y z ==> string_lt x z``,
+     ``string_le x y /\ string_le y x ==> x = y``])
+
+val _ = block (fn () =>
+  (proves z3 ([], ``smtstr_replace_all s (SmtStr []) u = s``);
+   proves z3 ([], ``smtstr_replace_all s t t = s``);
+   proves cvc ([], ``smtstr_replace_all s t t = s``)))
+
+val _ = block (fn () =>
+  proves z3 ([], ``(s:string) <<= t ==> STRLEN s <= STRLEN t``))
+
+val _ = block (fn () =>
+  List.app (fn goal => proves cvc ([], goal))
+    [``(s = STRCAT s t) <=> (t = "")``,
+     ``(s = STRCAT t s) <=> (t = "")``])
+
 val _ = new_constant ("eq_num_f", ``:num -> num``)
 val _ = new_constant ("eq_num_g", ``:num -> num``)
 val _ = new_constant ("eq_int_f", ``:int -> num``)
