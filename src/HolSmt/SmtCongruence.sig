@@ -80,6 +80,12 @@ sig
   val name_repeated_with_sources : Term.term ->
     (Term.term * Term.term) list * Term.term * (Thm.thm -> Thm.thm)
 
+  (* Name operands if a repeated operand contains another repeated operand.
+     An optional checked preparation can share the input before naming. *)
+  val name_nested_with_sources :
+    (Term.term -> Term.term * (Thm.thm -> Thm.thm)) option -> Term.term ->
+    ((Term.term * Term.term) list * Term.term * (Thm.thm -> Thm.thm)) option
+
   (* Keep auxiliary definitions separate from the obligation. The restore
      function instantiates the source and shared names in one compact step. *)
   val instantiate_shared : (Term.term * Term.term) list -> Term.term ->

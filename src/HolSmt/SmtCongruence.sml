@@ -639,7 +639,8 @@ struct
           | SmtPointerTable.Unbound place =>
               SmtPointerTable.settle uses place argument false
       val () = app_nodes (fn _ => List.app use) t
-    in !shared end
+      fun repeated term = SmtPointerTable.lookup uses term = SOME true
+    in (!shared,repeated) end
 
   fun indexed_names terms =
     let
@@ -652,8 +653,8 @@ struct
       val names = List.map name terms
     in (names, SmtPointerTable.lookup table) end
 
-  fun repeated_names index keep t =
-    case repeated_operands keep t of
+  fun operand_names index terms t =
+    case terms of
       [] => ([], [], t)
     | terms =>
         let
@@ -666,6 +667,9 @@ struct
            whole t)
         end
 
+  fun repeated_names index keep t =
+    operand_names index (#1 (repeated_operands keep t)) t
+
   fun shared_names keep t =
     if SmtPointerTable.shared_enough 128 arguments
         {hint = SmtResource.pointer_code, same = Portable.pointer_eq} [t]
@@ -675,9 +679,8 @@ struct
       in repeated_names ordered keep t end
     else ([], [], t)
 
-  fun name_with_sources select t =
+  fun name_with_sources (names, facts, goal) =
     let
-      val (names, facts, goal) = select (Lib.K true) t
       val (named, restore) = assuming names
         (List.map (fn (equation, term) => (equation, Thm.REFL term)) facts)
         goal
@@ -685,9 +688,31 @@ struct
       (names,named,restore)
     end
 
-  val name_shared_with_sources = name_with_sources shared_names
+  val name_shared_with_sources = name_with_sources o shared_names (Lib.K true)
   val name_repeated_with_sources =
-    name_with_sources (repeated_names indexed_names)
+    name_with_sources o repeated_names indexed_names (Lib.K true)
+
+  (* Repeated operands multiply the unfolding work when one contains
+     another. Follow these dependencies in the original application DAG. *)
+  fun name_nested_with_sources prepare t =
+    let
+      val (terms,repeated) = repeated_operands (Lib.K true) t
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun depends term = SmtPointerTable.memo seen term (fn () =>
+        List.exists (fn operand => repeated operand orelse depends operand)
+          (arguments term))
+    in
+      if not (List.exists depends terms) then NONE
+      else
+        case prepare of
+          NONE =>
+            SOME (name_with_sources (operand_names indexed_names terms t))
+        | SOME share =>
+            let val (shared, back) = share t
+                val (names, compact, restore) =
+                  name_repeated_with_sources shared
+            in SOME (names, compact, back o restore) end
+    end
 
   fun name_shared t =
     let val (_,named,restore) = name_shared_with_sources t

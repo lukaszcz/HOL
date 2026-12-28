@@ -9836,26 +9836,35 @@ in
                 (SmtReplayImport.free_variables_dag term))
             else Term.is_var term andalso HOLset.member (selected,term))
           val expand = curried_bag_applications relevant
-          val (exposed, unexpose) =
+          (* Expose the bag applications before compacting nested sharing,
+             so definitions use the same range as the observed reads. *)
+          val (names, compact, restore) =
             case expand current of
-              NONE => (current, Lib.I)
+              NONE => Option.getOpt
+                (SmtCongruence.name_nested_with_sources NONE current,
+                 ([],current,Lib.I))
             | SOME equation =>
                 let
-                  val share = new_application_sharer
-                    {share_abstractions = false, memoize = true}
-                  val (shared, restore) = share
-                    (boolSyntax.rhs (Thm.concl equation))
-                  fun back theorem =
-                    let val exposed = Thm.TRANS equation
-                          (restore (Thm.REFL shared))
-                    in SmtReplayTermBridge.match_eq_mp (Thm.SYM exposed)
-                         theorem end
-                in (shared, back) end
-          (* Expose the bag applications before naming repeated operands,
-             so definitions use the same range as the observed reads.
-             Compact before binding and substitution in the kernel. *)
-          val (names, compact, restore) =
-            SmtCongruence.name_repeated_with_sources exposed
+                  val exposed = boolSyntax.rhs (Thm.concl equation)
+                  fun share tm =
+                    let
+                      val canonicalize = new_application_sharer
+                        {share_abstractions = false, memoize = true}
+                      val (shared, restore) = canonicalize tm
+                      fun back theorem =
+                        let val equality = Thm.TRANS equation
+                              (restore (Thm.REFL shared))
+                        in SmtReplayTermBridge.match_eq_mp (Thm.SYM equality)
+                             theorem end
+                    in (shared, back) end
+                  fun unexpose theorem =
+                    SmtReplayTermBridge.match_eq_mp (Thm.SYM equation) theorem
+                in
+                  Option.getOpt
+                    (SmtCongruence.name_nested_with_sources
+                       (SOME share) exposed,
+                     ([],exposed,unexpose))
+                end
           fun add_name ((v,source),heads) =
             if (has_count_result 1 v orelse Term.type_of v = numSyntax.num)
                andalso carries_counts source
@@ -9877,7 +9886,7 @@ in
                   CONV_TAC (bag_result_conversion selected initial)
                     lifted context
               in (subgoals, restore_free o validate) end
-        in (subgoals, unexpose o restore o restore_counts) end
+        in (subgoals, restore o restore_counts) end
 
       fun prepare (goal as (_, current)) =
         let
