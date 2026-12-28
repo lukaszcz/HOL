@@ -599,6 +599,17 @@ in
     (``BAG_UNION (BAG_UNION (a:int bag) b) (BAG_UNION c d) =
         BAG_UNION (BAG_UNION a c) (BAG_UNION d b)``, [thm_Z3p, thm_CVCp]),
     (``BAG_INTER (a:int bag) b = BAG_INTER b a``, [thm_Z3p, thm_CVCp]),
+    (``BAG_UNION (a (k:bool):bool bag) b = BAG_UNION b (a k)``, [thm_Z3p]),
+    (``BAG_UNION (a T:bool bag) b = BAG_UNION b (a F)``, [sat_Z3p]),
+    (``BAG_IN (x:bool) (if p then a else b:bool bag) <=>
+        0i < &((if p then a else b) x)``, [thm_Z3p]),
+    (``BAG_IN (x:bool) (if p then a else b:bool bag) <=>
+        0i < &((if p then b else a) x)``, [sat_Z3p]),
+    (``BAG_IN (x:word8) (a T) /\ BAG_IN x (a F) ==>
+        0i < &(a p x)``, [thm_Z3p]),
+    (``(k:bool) = j ==>
+        (BAG_IN (x:bool) ((if p then a else b) k) <=>
+         0i < &((if p then a else b) j x))``, [thm_Z3p]),
     (``!(b:int -> num) x.
         FINITE_BAG b ==> BAG_IN x b ==> 0i < &(b x)``, [thm_CVCp_ho]),
     (``!(p:(int -> int) -> bool) (b:int -> num) x.
@@ -1398,6 +1409,10 @@ in
        0 <= i / a + j / b + k / c /\
        i / a + j / b + k / c <= i + j + k``,
       [z3_checked_division, thm_CVCp]),
+    (* Exercise the direct Euclidean-division certificate too. *)
+    (``0 < (a:int) /\ 0 < b /\ 0 < c /\ 0 <= i /\ 0 <= j /\ 0 <= k ==>
+       0 <= ediv i a + ediv j b + ediv k c /\
+       ediv i a + ediv j b + ediv k c <= i + j + k``, [thm_Z3p_v4]),
 
     (* arithmetic inequalities: <, <=, >, >= *)
 
@@ -1611,7 +1626,7 @@ in
        non-empty sorts) can prove it *)
     (``?x. x = x``, thm_no_yices_v4),
     (``(?y. !x. P x y) ==> (!x. ?y. P x y)``,
-      [thm_AUTO, (*thm_CVC,*) thm_YO, thm_Z3, thm_Z3p_v4 (*, thm_CVCp *)]),
+      [thm_AUTO, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVCp]),
     (* CVC5 1.0.8 and Yices 1.0.28 report `unknown' for the next goal *)
     (``(!x. ?y. P x y) ==> (?y. !x. P x y)``,
       [(* sat_Z3, sat_Z3p: Z3 4.11 returns unknown on this polymorphic
@@ -2542,6 +2557,11 @@ in
          (smtfp_bits 0w 5w 4w : (4,3) smtfp)
          (smtfp_bits 0w 4w 0w : (4,3) smtfp) =
        smtfp_bits 0w 3w 0w``, [thm_Z3p_v4, thm_CVCp]),
+    (``smtfp_round_to_integral RTZ
+         (smtfp_round_to_integral RNE (x : (4,3) smtfp)) =
+       smtfp_round_to_integral RNE x``, [thm_Z3p_v4]),
+    (``smtfp_is_zero (x : (4,3) smtfp) ==>
+       smtfp_round_to_integral RTP x = x``, [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_round_to_integral RNA
          (smtfp_bits 1w 4w 4w : (4,3) smtfp) =
        smtfp_bits 1w 4w 8w``, [thm_Z3p_v4, thm_CVCp]),
@@ -3312,6 +3332,12 @@ val proved_goals = [
   ([z3], ([``(\i:int. Num (h i)) =
       (if p then (\i. if i = k then (1:num) else 0)
        else (\i. if i = j then 1 else 0))``], ``(x:int) < x + 1``)),
+  (* Natural casts of LET variables and record projections. *)
+  ([z3, cvc], ([``(r:num option) =
+        (let n = Num i in if &n <= (k:int) then NONE else SOME n)``,
+      ``r = (NONE:num option)``, ``(i:int) < 0``], ``-i <= (k:int)``)),
+  ([z3, cvc], ([``(p:person) = q with age := (if b then Num i else n)``,
+      ``b:bool``, ``(i:int) < 0``], ``-(i:int) = &((p:person).age)``)),
   (* Datatypes in function domains, nested and recursive datatypes. *)
   ([z3, cvc], ([``(f:smt_keyed_store -> int) x < f y``],
      ``(x:smt_keyed_store) <> y``)),
@@ -6098,6 +6124,48 @@ val _ = block (fn () =>
   in () end)
 
 val _ = block (fn () =>
+  if not (Z3.is_configured ()) then () else
+  let
+    val selected = ``(if p then a else b) T:word8 bag``
+    val shared = Term.subst [``b:word8 bag`` |-> selected]
+      ``BAG_MERGE (b:word8 bag) b``
+    val instantiate = Term.subst [``m:word8 bag`` |-> shared]
+    val premise = instantiate ``BAG_IN (x:word8) m``
+    val same = instantiate ``BAG_IN (x:word8) (BAG_MERGE m m)``
+    val other = instantiate ``BAG_IN (y:word8) (BAG_MERGE m m)``
+    val bridge = boolSyntax.mk_imp (premise,other)
+    fun check (label,asms,goal,required) = run_test (fn () =>
+      let
+        val _ = testutils.tprint label
+        val theorem = Tactical.TAC_PROOF ((asms,goal),HolSmtLib.Z3_TAC)
+        val hyps = Thm.hyp theorem
+      in
+        if Thm.concl theorem ~~ goal
+           andalso List.all (fn h => List.exists (Term.aconv h) hyps) required
+           andalso List.all (fn h => List.exists (Term.aconv h) asms) hyps then
+          (check_oracle_tags label theorem; testutils.OK ())
+        else die (Hol_pp.thm_to_string theorem)
+      end)
+  in
+    List.app check
+      [("Z3 keeps membership of a shared conditional bag",
+        [premise,``q:bool``],same,[premise]),
+       ("Z3 shares bag terms across a premise and an implication",
+        [premise,bridge],other,[premise,bridge]),
+       ("Z3 shares bag terms across an implication and a premise",
+        [bridge,premise],other,[premise,bridge])];
+    run_test (fn () =>
+      let
+        val _ = testutils.tprint "Z3 leaves a shared conditional bag open"
+        val leaf = ``(if p then a else b) T:bool bag``
+        val shared = Term.subst [``c:bool bag`` |-> leaf]
+          ``BAG_MERGE (c:bool bag) c``
+        val goal = Term.subst [``m:bool bag`` |-> shared]
+          ``BAG_MERGE (m:bool bag) m = EMPTY_BAG``
+      in expect_sat "Z3 (proofs)" HolSmtLib.Z3_TAC goal; testutils.OK () end)
+  end)
+
+val _ = block (fn () =>
   if not (CVC.is_configured ()) then () else
   let
     val shadow = ``!h:int -> int -> num. test_count_property (&(h j x))``
@@ -7448,6 +7516,13 @@ val _ = block (fn () =>
        ("Z3 replays a renamed rule inside a let",
         ("unit-resolution", "new-rule"))]
   end)
+
+val _ = block (fn () =>
+  List.app (fn goal => proves cvc ([], goal))
+    [``intreal$is_int x <=> (x = real_of_int (intreal$INT_FLOOR x))``,
+     ``abs (x:real) = if x < 0 then -x else x``,
+     ``(?x:'a. P x /\ Q x) ==> (?x. P x) /\ ?x. Q x``,
+     ``s SUBSET t /\ t SUBSET u ==> s SUBSET (u:'a set)``])
 
 val () =
   case List.rev (!failures) of

@@ -23,6 +23,8 @@ sig
     {propagate_bindings : bool, visit_prefix : bool} ->
     Term.term -> Term.term list -> Term.term list
 
+  val indexed_seeds : operations -> Term.term list -> Term.term list
+
   (* Propagate seeds through the inventory and shared symbol positions. *)
   val close_indexed : operations -> (Term.term -> bool) ->
     Term.term list -> Term.term list ->

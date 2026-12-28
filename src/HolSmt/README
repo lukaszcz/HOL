@@ -454,8 +454,12 @@ then uses the general word decision procedures.
 CPC word replay supports whole-word extraction (`bv-extract-whole`),
 extraction from the lower word of a concatenation (`bv-extract-concat-1`),
 literal logical shifts (`bv-shl-by-const-1`, `bv-lshr-by-const-1`) and
-`bv-bitwise-slicing`. It also eliminates quantified word variables in
-conditions of the form `!x. word_1comp x <> a \/ P x`, when `a` does not
+`bv-bitwise-slicing`. It checks individual CPC steps for word repeat,
+unsigned word-to-integer and integer-to-word conversion, and signed and
+unsigned multiplication overflow. The `bv_poly_norm_eq` step derives an
+equivalence of word equalities from a premise equating the differences
+scaled by odd coefficients. Replay also eliminates quantified word variables
+in conditions of the form `!x. word_1comp x <> a \/ P x`, when `a` does not
 contain `x`.
 
 Use ordinary HOL strings for equality, ordering, `STRCAT`, `STRLEN`,
@@ -483,13 +487,21 @@ min/max/rem, round-to-integral, real and IEEE-bit conversions, and
 signed and unsigned bit-vector conversions.  Classifications include finite,
 signalling and integral values; guarded raw-result transfers preserve source
 zero signs rather than choosing an arbitrary structural zero.
+Transfer of native round-to-integral requires proof that the finite input
+cannot round to an integer outside the format, in addition to the nonzero
+result guard. Rounding toward zero (RTZ), or a fraction width at most the
+maximum unbiased exponent, suffices for the overflow condition. Replay can
+also discharge the condition on closed operands by checked evaluation.
 It does not claim that raw `float` record equality is SMT FloatingPoint
 equality: any residual raw-float term is emitted with an uninterpreted sort,
 never an FP sort.  Checked Z3 and cvc5 replay covers the corpus-demonstrated
 part of this surface; unsupported symbolic shapes are named D2 gates.
 
-Checked replay lowers square root, format conversion, and signed and
-unsigned word conversion through proved word circuits. Symbolic
+Checked replay lowers square root, rounding to an integral value, format
+conversion, and signed and unsigned word conversion through proved word
+circuits. The integral-rounding circuit handles symbolic operands.
+Checked Z3 covers the nested integral-rounding selftest, and both checked
+Z3 and cvc5 cover its signed-zero companion. Symbolic
 square-root lowering requires a packed width below 32 bits. Replay
 evaluates real conversions whose arguments are closed. Open real
 conversions enter the graph as opaque floating-point inputs.

@@ -125,13 +125,15 @@ struct
   (* The goal that states [facts], each given in the form it takes in the
      goal with its theorem, before [target].  [names] pairs each variable of
      the goal with the term it stands for. *)
+  fun restore_assumptions names facts theorem =
+    List.foldl (fn ((_, fact), theorem) => Thm.MP theorem fact)
+      (Thm.INST (List.map (fn (variable, named) =>
+         {redex = variable, residue = named}) names) theorem)
+      facts
+
   fun assuming names facts target =
     (boolSyntax.list_mk_imp (List.map #1 facts, target),
-     fn theorem =>
-       List.foldl (fn ((_, fact), theorem) => Thm.MP theorem fact)
-         (Thm.INST (List.map (fn (variable, named) =>
-            {redex = variable, residue = named}) names) theorem)
-         facts)
+     restore_assumptions names facts)
 
   (* A variable for each of [terms], the lookup that replaces them, and the
      pairs [assuming] takes. *)
@@ -624,38 +626,106 @@ struct
       {rounds = rounds, split = split}
     end
 
-  fun shared_names keep t =
-    if not (SmtPointerTable.shared_enough 128 arguments
-              {hint = SmtResource.pointer_code, same = Portable.pointer_eq}
-              [t]) then ([], [], t)
-    else
-      let
-        val uses = SmtReplayCanon.new_pointer_table ()
-        val shared = ref (HOLset.empty Term.compare)
-        fun use argument =
-          if not (keep argument) orelse List.null (arguments argument) then ()
-          else
-            case SmtPointerTable.probe uses argument of
-              SmtPointerTable.Bound () =>
-                shared := HOLset.add (!shared, argument)
-            | SmtPointerTable.Unbound place =>
-                SmtPointerTable.settle uses place argument ()
-        val () = app_nodes (fn _ => List.app use) t
-        val (names, replace) = name_terms (HOLset.listItems (!shared))
-        val {whole, below} = rebuild replace
-      in
-        (names,
-         List.map (fn (variable, named) =>
-           (boolSyntax.mk_eq (variable, below named), named)) names,
-         whole t)
-      end
+  fun repeated_operands keep t =
+    let
+      val uses = SmtReplayCanon.new_pointer_table ()
+      val shared = ref []
+      fun use argument =
+        if not (keep argument) orelse List.null (arguments argument) then ()
+        else
+          case SmtPointerTable.probe uses argument of
+            SmtPointerTable.Bound false =>
+              (shared := argument :: !shared;
+               SmtPointerTable.insert uses argument true)
+          | SmtPointerTable.Bound true => ()
+          | SmtPointerTable.Unbound place =>
+              SmtPointerTable.settle uses place argument false
+      val () = app_nodes (fn _ => List.app use) t
+      fun repeated term = SmtPointerTable.lookup uses term = SOME true
+    in (!shared,repeated) end
 
-  fun name_shared t =
-    let val (names, facts, goal) = shared_names (fn _ => true) t in
-      assuming names
+  fun indexed_names terms =
+    let
+      val table = SmtReplayCanon.new_pointer_table ()
+      fun name term =
+        let val variable = Term.genvar (Term.type_of term) in
+          SmtPointerTable.insert table term variable;
+          (variable, term)
+        end
+      val names = List.map name terms
+    in (names, SmtPointerTable.lookup table) end
+
+  fun operand_names index terms t =
+    case terms of
+      [] => ([], [], t)
+    | terms =>
+        let
+          val (names, replace) = index terms
+          val {whole, below} = rebuild replace
+        in
+          (names,
+           List.map (fn (variable, named) =>
+             (boolSyntax.mk_eq (variable, below named), named)) names,
+           whole t)
+        end
+
+  fun repeated_names index keep t =
+    operand_names index (#1 (repeated_operands keep t)) t
+
+  fun shared_names keep t =
+    if SmtPointerTable.shared_enough 128 arguments
+        {hint = SmtResource.pointer_code, same = Portable.pointer_eq} [t]
+    then
+      let val ordered = name_terms o HOLset.listItems o
+            HOLset.fromList Term.compare
+      in repeated_names ordered keep t end
+    else ([], [], t)
+
+  fun name_with_sources (names, facts, goal) =
+    let
+      val (named, restore) = assuming names
         (List.map (fn (equation, term) => (equation, Thm.REFL term)) facts)
         goal
+    in
+      (names,named,restore)
     end
+
+  val name_shared_with_sources = name_with_sources o shared_names (Lib.K true)
+  val name_repeated_with_sources =
+    name_with_sources o repeated_names indexed_names (Lib.K true)
+
+  (* Repeated operands multiply the unfolding work when one contains
+     another. Follow these dependencies in the original application DAG. *)
+  fun name_nested_with_sources scope prepare t =
+    let
+      val (terms,repeated) = repeated_operands (Lib.K true) t
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun depends term = SmtPointerTable.memo seen term (fn () =>
+        List.exists (fn operand => repeated operand orelse depends operand)
+          (arguments term))
+      fun finish (names,facts,goal) =
+        let
+          val premises = ListPair.mapEq (fn ((v,_),(fact,_)) => (v,fact))
+            (names,facts)
+          val (query,unfold) = scope premises goal
+          val restore = restore_assumptions names
+            (List.map (fn (eq, t) => (eq,Thm.REFL t)) facts)
+        in (names,query,restore o unfold) end
+    in
+      if not (List.exists depends terms) then NONE
+      else
+        case prepare of
+          NONE => SOME (finish (operand_names indexed_names terms t))
+        | SOME share =>
+            let val (shared, back) = share t
+                val (names, compact, restore) = finish
+                  (repeated_names indexed_names (Lib.K true) shared)
+            in SOME (names, compact, back o restore) end
+    end
+
+  fun name_shared t =
+    let val (_,named,restore) = name_shared_with_sources t
+    in (named,restore) end
 
   (* Restore array names and shared scalar operands in one instantiation
      of the compact obligation. Restore each source operand once, without
