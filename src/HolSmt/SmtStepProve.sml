@@ -169,7 +169,7 @@ struct
   (* The methods of one theory for [t], as rungs of a budget ladder.  The
      string searches are not among them (see [prove_closed]).  String
      evaluation is left out if not [evaluate]. *)
-  fun theory_rungs evaluate t theory =
+  fun theory_rungs_with_cases cases evaluate t theory =
     let
       fun named name rung budget = profile name rung budget
       fun rung name prove =
@@ -201,8 +201,14 @@ struct
              (SmtDatatypeProve.datatype_prove_without_metis_with_admission
                 (admission ()))]
       | Words => [rung "words" SmtWordProve.prove]
-      | Arithmetic => [rung "arithmetic" SmtArithProve.prove]
+      | Arithmetic =>
+          (if cases then [named "arithmetic:cases"
+             (SmtResource.limited_rung SmtResource.max_split_query_time
+               SmtArithProve.prove_step_conditionals t)]
+           else []) @ [rung "arithmetic" SmtArithProve.prove]
     end
+
+  val theory_rungs = theory_rungs_with_cases false
 
   fun uninterpreted ty =
     ty <> Type.bool andalso
@@ -315,13 +321,14 @@ struct
     #theorem (SmtSkeletonDispatch.prove
       (SmtSkeletonDispatch.new_context leaf) t)
 
-  fun ladder leaf evaluate theories t =
+  fun ladder cases leaf evaluate theories t =
     SmtResource.budget_ladder
       (profile "propositional"
          (SmtResource.budget_rung (fn () =>
            SmtSkeletonProve.propositional_prove t)))
       (profile "skeleton" (SmtResource.budget_rung (fn () => skeleton leaf t))
-       :: List.concat (List.map (theory_rungs evaluate t) theories))
+       :: List.concat
+         (List.map (theory_rungs_with_cases cases evaluate t) theories))
 
   (* The theory methods on an atom. *)
   fun theory_prove atom =
@@ -340,7 +347,7 @@ struct
       val (closed, reopen) =
         SmtCongruence.close_equalities closed_type t
     in
-      reopen (ladder theory_prove true
+      reopen (ladder false theory_prove true
         (List.filter wanted (#1 (theories_of closed))) closed)
     end
 
@@ -662,7 +669,7 @@ struct
     in
       if not changed then final ()
       else
-        back (ladder SmtArithProve.prove (evaluate ()) theories normalised)
+        back (ladder false SmtArithProve.prove (evaluate ()) theories normalised)
         handle Feedback.HOL_ERR _ => final ()
     end
 
@@ -717,20 +724,10 @@ struct
         (case occurrence_lemmas lemmas target of
            SOME theorem => theorem
          | NONE =>
-             ladder SmtArithProve.prove true first target
+             ladder conditional SmtArithProve.prove true first target
              handle Feedback.HOL_ERR _ =>
                after_normalisation (search, retry) first deferred target)
-      fun general () =
-        let
-          val theorem =
-            if conditional andalso not string_atoms andalso
-               List.exists (fn theory => theory = Arithmetic) theories then
-              SmtResource.or_else
-                (fn () => profile "arithmetic:cases"
-                  SmtArithProve.prove_with_cases target)
-                prove_closed
-            else prove_closed ()
-        in Drule.LIST_MP premises theorem end
+      fun general () = Drule.LIST_MP premises (prove_closed ())
       fun normalized_finiteness () =
         if finiteness andalso
            List.exists (fn theory => theory = FloatingPoint orelse

@@ -1739,7 +1739,6 @@ struct
     mk_rule ProofRule ("arrays-select-const", HArraysSelectConst),
     mk_rule ProofRule ("arrays_read_over_write_1", HArraysReadOverWrite),
     mk_rule ProofRule ("arrays_read_over_write", HArraysReadOverWrite),
-    (* cvc5 has used both this macro and the narrow [sets-*] rewrites. *)
     mk_rule ProofRule ("sets_singleton_inj", HCoreLaw SetsSingletonInj),
     mk_rule ProofRule ("sets_ext", HSetsExt),
     mk_rule ProofRule ("trust", HTrust),

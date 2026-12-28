@@ -4827,6 +4827,47 @@ fun replay_cpc_fixture (assumptions, goal) make_steps =
 
 val _ = block (fn () =>
   let
+    val equality = "(= (@div_by_zero x) (/_total x 0.0))"
+    fun proof argument_only valid =
+      let
+        val assumptions = "(assume-push @p0 (or " ^ equality ^ " q))" ^
+          (if valid then "(assume-push @p1 (or " ^ equality ^ " (not q)))"
+           else "(assume-push @p1 q)")
+        val trust =
+          if argument_only then " :rule trust :args (" ^ equality ^ ")"
+          else " " ^ equality ^ " :rule trust"
+      in
+        "(declare-const x Real)(declare-const q Bool)" ^ assumptions ^
+        "(step @p2" ^ trust ^ " :premises (@p0 @p1))" ^
+        "(step-pop @p3 :rule scope :premises (@p2))" ^
+        "(step-pop @p4 :rule scope :premises (@p3))" ^
+        "(assume @p5 (not true))" ^
+        "(step @p6 false :rule generic :premises (@p4 @p5))"
+      end
+    fun replay argument_only valid =
+      replay_cpc_fixture ([], boolSyntax.T)
+        (Lib.K (proof argument_only valid))
+    fun check (label, argument_only) =
+      let
+        val _ = testutils.tprint label
+        val theorem = replay argument_only true
+        val _ = check_oracle_tags label theorem
+        val _ = if null (Thm.hyp theorem) andalso Thm.concl theorem ~~ T
+          then () else die "unexpected trust theorem"
+        val _ = (ignore (replay argument_only false);
+                 die "proved an unsupported division equality")
+          handle Feedback.HOL_ERR error =>
+            if String.isSubstring "CPC step @p2" (message_of error) then ()
+            else raise Feedback.HOL_ERR error
+      in testutils.OK () end
+  in
+    List.app check
+      [("Scoped CPC trust with printed target", false),
+       ("Scoped CPC trust with argument target", true)]
+  end)
+
+val _ = block (fn () =>
+  let
     val proposition = ``p:bool``
     val sources = [proposition, boolSyntax.mk_neg proposition]
     fun check (label, declaration, definition) =

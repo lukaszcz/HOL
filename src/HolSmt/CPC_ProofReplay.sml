@@ -11168,10 +11168,12 @@ local
       else if allow_defer then arithmetic ()
       else SmtResource.or_else arithmetic general
       fun attempt () =
-        (if Term.aconv target boolSyntax.F andalso
-            not (null (#scope_hyps state)) then
-           SmtResource.or_else scoped_bounds specialized
-         else specialized ())
+        let val proof =
+          if Term.aconv target boolSyntax.F andalso
+             not (null (#scope_hyps state)) then
+            SmtResource.or_else scoped_bounds specialized
+          else specialized ()
+        in SmtSkeletonProve.exact_conclusion target proof end
         handle Conv.UNCHANGED => raise ERR "trust" "conversion did not apply"
     in
       (* Closure of a previously deferred step retains its own checked
@@ -16701,19 +16703,58 @@ local
         end
     end
 
-  (* An isolated equation may introduce a fresh value or function.
-     Specialize with fresh variables so shadowed binders keep their scope. *)
-  fun instantiate_isolated_definition context (hyp, result) =
+  (* Recognize the definition spine before opening any native binders.
+     The count-only bodies are used solely for testing the syntax. *)
+  fun instantiate_isolated_definition free_vars context_vars (hyp, result) =
     let
+      val operation = "instantiate_isolated_definition"
+      fun decline () = raise ERR operation "no isolated definition"
+      fun forall_body term =
+        if Term.is_comb term andalso
+           Term.same_const boolSyntax.universal (Term.rator term) andalso
+           Term.is_abs (Term.rand term) then SOME (Term.rand term)
+        else NONE
+      fun candidate arity term =
+        case forall_body term of
+          SOME binder => candidate (arity + 1)
+            (SmtReplayTermBridge.count_body binder)
+        | NONE =>
+            case Lib.total boolSyntax.dest_eq term of
+              SOME (left, _) =>
+                let val (head, args) = boolSyntax.strip_comb left in
+                  if Term.is_var head andalso List.length args = arity andalso
+                     List.all Term.is_var args then head
+                  else decline ()
+                end
+            | NONE => decline ()
+      val variable = candidate 0 hyp
+      fun has_variable vars = HOLset.member (vars, variable)
+      val others = HOLset.delete (Thm.hypset result, hyp)
+      val _ = if has_variable (Susp.force context_vars) orelse
+        Option.isSome (HOLset.find (has_variable o free_vars) others)
+        then decline () else ()
+      (* Kernel INST visits the whole sequent even when its substitution
+         changes only the definition. Charge the unfolded occurrences. *)
+      val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
+      fun admit (term, remaining) =
+        if SOME maximum = Int.maxInt then remaining
+        else
+          let val size = SmtResource.term_nodes_up_to remaining term in
+            if size > remaining then SmtResource.node_limit operation maximum
+            else remaining - size
+          end
+      val remaining = admit (hyp, maximum)
+      val original_vars = free_vars hyp
       fun open_parameters parameters theorem =
-        case Lib.total boolSyntax.dest_forall (Thm.concl theorem) of
+        case forall_body (Thm.concl theorem) of
           NONE => (List.rev parameters, Thm.concl theorem)
-        | SOME (variable, _) =>
+        | SOME binder =>
             let
+              val (domain, _) = Type.dom_rng (Term.type_of binder)
               fun fresh_variable () =
-                let val fresh = Term.genvar (Term.type_of variable) in
-                  if Term.free_in fresh (Thm.concl theorem) then fresh_variable ()
-                  else fresh
+                let val fresh = Term.genvar domain in
+                  if HOLset.member (original_vars, fresh)
+                  then fresh_variable () else fresh
                 end
               val fresh = fresh_variable ()
             in
@@ -16721,15 +16762,12 @@ local
             end
       val (parameters, equation) = open_parameters [] (Thm.ASSUME hyp)
       val (left, right) = boolSyntax.dest_eq equation
-      val (variable, arguments) = boolSyntax.strip_comb left
-      val occurs = Term.free_in variable
-      val _ = Term.is_var variable andalso
-        ListPair.allEq (fn (x, y) => Term.aconv x y) (parameters, arguments) andalso
-        not (occurs right orelse List.exists occurs context orelse
-          Option.isSome (HOLset.find
-            (fn other => not (Term.aconv hyp other) andalso occurs other)
-            (Thm.hypset result))) orelse
-        raise ERR "instantiate_isolated_definition" "no isolated definition"
+      val (head, arguments) = boolSyntax.strip_comb left
+      val _ = if Term.aconv variable head andalso
+        ListPair.allEq (fn (x, y) => Term.aconv x y) (parameters, arguments)
+        andalso not (has_variable (free_vars right)) then () else decline ()
+      val _ = HOLset.foldl admit
+        (admit (Thm.concl result, remaining)) others
       val value = boolSyntax.list_mk_abs (parameters, right)
       fun apply (parameter, theorem) =
         let val equation = Thm.AP_THM theorem parameter in
@@ -16792,6 +16830,13 @@ local
               smtfloatTheory.smtfp_bits_pinf,
               smtfloatTheory.smtfp_bits_ninf,
               smtfloatTheory.smtfp_is_finite_expansion])
+      val vars = SmtReplayCanon.new_pointer_table ()
+      fun free_vars term = SmtPointerTable.memo vars term (fn () =>
+        SmtReplayImport.free_variables_dag_using
+          SmtResource.admit_binder_opening term)
+      val context_vars = Susp.delay (fn () => List.foldl
+        (fn (term, names) => HOLset.union (names, free_vars term))
+        Term.empty_tmset context)
       val premises = Susp.delay (fn () => List.map Thm.ASSUME context)
       fun remove_hyp (hyp, result) =
         let
@@ -16806,7 +16851,8 @@ local
               (profile "CPC(remove_extra_hyps:canonical_assumption)"
                 prove_canonical_hyp hyp) result)
             (fn () => SmtResource.or_else
-              (fn () => instantiate_isolated_definition context (hyp, result))
+              (fn () => instantiate_isolated_definition free_vars context_vars
+                (hyp, result))
               (fn () => Drule.PROVE_HYP (prove ()) result))
           handle Feedback.HOL_ERR holerr =>
             case Option.join (Lib.total (retry hyp) result) of

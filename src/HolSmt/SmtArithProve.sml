@@ -2273,6 +2273,21 @@ struct
 
   val conditional_prove = conditional_cases prove
 
+  (* Order bounds handle independent guards. Splitting can use the
+     correlation between guards that describe the same case. *)
+  val prove_step_conditionals = with_prepared reject_quantifiers
+    (fn target =>
+      let
+        val atoms = Library.arith_conditional_atoms target
+        val _ = if null atoms then raise ERR "prove_step_conditionals"
+          "no numeric conditional" else ()
+      in
+        SmtResource.or_else
+          (fn () => Library.arith_prove_conditional_bounds nonlinear_cases
+            atoms target)
+          (fn () => conditional_prove target)
+      end)
+
   (* Collect remainders and conditional magnitudes in the conclusion.
      The operands of Euclidean operations are opaque: their subterms
      do not contribute additional bounds to the surrounding clause. *)
