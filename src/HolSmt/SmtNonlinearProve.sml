@@ -1554,6 +1554,54 @@ struct
         end
     end
 
+  (* Reduce repeated leaves of shared conjunctions and disjunctions,
+     including beneath negation or in a conclusion. The child spines have
+     already been reduced. Prove associativity and idempotence over fresh
+     Boolean variables so that the inference does not traverse the leaves. *)
+  fun project_junctions target =
+    let
+      val order = Susp.delay SmtSkeletonProve.new_semantic_order
+      fun junction dest make join prove tm =
+        let
+          val leaves = ref (Redblackmap.mkDict (Susp.force order))
+          val substitution = ref []
+          val repeated = ref false
+          fun pattern node =
+            case Lib.total dest node of
+              SOME (left, right) => make (pattern left, pattern right)
+            | NONE =>
+                case Redblackmap.peek (!leaves, node) of
+                  SOME variable => (repeated := true; variable)
+                | NONE =>
+                    let val variable = Term.genvar Type.bool in
+                      leaves := Redblackmap.insert (!leaves, node, variable);
+                      substitution := {redex = variable, residue = node} ::
+                        !substitution;
+                      variable
+                    end
+          val original = pattern tm
+        in
+          if !repeated then
+            let
+              val distinct = join (List.rev (List.map #redex (!substitution)))
+            in SOME (Thm.INST (!substitution) (prove (original, distinct))) end
+          else NONE
+        end
+      fun node tm =
+        if boolSyntax.is_conj tm then
+          junction boolSyntax.dest_conj boolSyntax.mk_conj
+            boolSyntax.list_mk_conj Drule.CONJUNCTS_AC tm
+        else if boolSyntax.is_disj tm then
+          junction boolSyntax.dest_disj boolSyntax.mk_disj
+            boolSyntax.list_mk_disj Drule.DISJUNCTS_AC tm
+        else NONE
+    in
+      Option.map (fn equation => (boolSyntax.rhs (Thm.concl equation),
+        Thm.EQ_MP (Thm.SYM equation)))
+        (SmtReplayCanon.new_shared_rewriter SmtReplayTermBridge.exact_left
+          {whole = Lib.K NONE, node = node} target)
+    end
+
   fun add atoms branch theorem =
     let
       val seen = Susp.delay SmtReplayCanon.new_pointer_table
@@ -2225,8 +2273,15 @@ struct
       else (List.app check antecedents; ring tm)
     end
 
-  fun refutation observe mixed tm =
+  fun refutation observe mixed target =
     let
+      (* Boolean branching also needs compact spines on a retry. *)
+      val (tm, restore) =
+        if mixed andalso SmtReplayCanon.shared_skeleton
+             (fn t => SmtReplayCanon.proposition t orelse boolSyntax.is_cond t)
+             target then
+          Option.getOpt (project_junctions target, (target, Lib.I))
+        else (target, Lib.I)
       val atoms = new_atoms mixed
       val prepared =
         case normalise atoms [] tm of
@@ -2257,7 +2312,7 @@ struct
            in refute_branch observe context branch end
            handle Closed contradiction => contradiction))
     in
-      Thm.EQ_MP (Thm.SYM prepared) theorem
+      restore (Thm.EQ_MP (Thm.SYM prepared) theorem)
     end
 
   (* Schedule the compact proof when either operand contains a division.
@@ -2366,14 +2421,27 @@ struct
                   [] => (tm, Lib.I)
                 | leaves => Library.prepare_arithmetic_abstraction leaves tm
             in
-              case if shared then Lib.total
-                     (SmtReplayCanon.shared_polynomial_form_under Term.is_comb) goal
-                   else if SmtReplayCanon.shared goal andalso
-                           not (Portable.pointer_eq (goal, tm)) then
-                     Lib.total SmtReplayCanon.shared_polynomial_form goal
-                   else NONE of
-                SOME (small, transport) => (small, restore o transport)
-              | NONE => (goal, restore)
+              let
+                fun compose transform (target, restore) =
+                  case transform target of
+                    SOME (small, transport) => (small, restore o transport)
+                  | NONE => (target, restore)
+                val abstracted = (goal, restore)
+                val polynomial = if shared then
+                    compose (Lib.total
+                      (SmtReplayCanon.shared_polynomial_form_under
+                        Term.is_comb)) abstracted
+                  else if SmtReplayCanon.shared goal andalso
+                          not (Portable.pointer_eq (goal, tm)) then
+                    compose (Lib.total SmtReplayCanon.shared_polynomial_form)
+                      abstracted
+                  else abstracted
+              in
+                if shared then
+                  compose project_junctions
+                    (compose project_implications polynomial)
+                else polynomial
+              end
             end
         end)
       fun project () = Susp.force native_goal

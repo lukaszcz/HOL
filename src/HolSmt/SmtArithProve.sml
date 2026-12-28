@@ -1336,28 +1336,15 @@ struct
     in {refuter = refuter, sos = sos}
     end
 
-  (* The integer ring can combine polynomial equalities over opaque
-     integer values, including floors, once the native goal is compact. *)
-  fun integer_equation_chain target =
-    let
-      fun equation tm =
-        boolSyntax.is_eq tm andalso
-        Term.type_of (boolSyntax.lhs tm) = intSyntax.int_ty
-      val (premises, conclusion) = boolSyntax.strip_imp_only target
-      val seen = SmtReplayCanon.new_pointer_table ()
-      fun premise tm =
-        if boolSyntax.is_conj tm then
-          not (SmtPointerTable.mark seen tm) orelse
-          let val (a, b) = boolSyntax.dest_conj tm
-          in premise a andalso premise b end
-        else equation tm
-    in
-      equation conclusion andalso List.all premise premises
-    end
+  (* Integer equalities can contribute to the ring certificate in any
+     Boolean position. The ring tactic decides which forms it can prove. *)
+  val has_integer_equation = SmtResource.exists_dag (fn tm =>
+    boolSyntax.is_eq tm andalso
+    Term.type_of (boolSyntax.lhs tm) = intSyntax.int_ty)
 
   fun mixed_integer_ring target =
-    if integer_equation_chain target then Library.int_ring_prove target
-    else raise ERR "mixed_integer_ring" "no integer equation chain"
+    if has_integer_equation target then Library.int_ring_prove target
+    else raise ERR "mixed_integer_ring" "no integer equality"
 
   (* The shape determines the order of the applicable methods. A timed
      search resumes only if the other methods decline. *)
@@ -1382,15 +1369,18 @@ struct
             if SmtReplayCanon.shared t then
               Lib.total SmtReplayCanon.shared_polynomial_form t
             else NONE)
-      fun native method () =
+      val native_goal = Susp.delay (fn () =>
         let val (target, restore) = project () in
-          restore (case if Portable.pointer_eq (t, target) then
-                          Susp.force compact
-                        else NONE of
-              NONE => method target
-            | SOME (goal, transport) =>
-                exact_conclusion target (transport (method goal)))
-        end
+          case if not (mixed ()) andalso Portable.pointer_eq (t, target) then
+                 Susp.force compact
+               else NONE of
+            NONE => (target, restore)
+          | SOME (goal, transport) =>
+              (goal, restore o exact_conclusion target o transport)
+        end)
+      fun native method () =
+        let val (goal, restore) = Susp.force native_goal
+        in restore (method goal) end
       val {refuter, sos} = nonlinear_rungs t plan native
       val simplify_first = nonlinear andalso not (euclidean ()) andalso
         not (Susp.force conditions)
@@ -2173,7 +2163,7 @@ struct
               fun derived_ring input =
                 if (Portable.pointer_eq (goal, input) orelse
                     Susp.force order (goal, input) = EQUAL) andalso
-                   integer_equation_chain goal then
+                   has_integer_equation goal then
                   raise ERR "prove_with_cases" "integer ring already scheduled"
                 else Library.int_ring_prove input
             in

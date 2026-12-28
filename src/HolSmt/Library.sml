@@ -2526,19 +2526,17 @@ struct
         else
           is_nonpolynomial_head head orelse
           is_symbolic_power_application head arguments
+      val seen = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 4, initial = 31, plateau = 4093}
       fun search term =
-        case Lib.total Term.dest_abs term of
-          SOME (_, body) => search body
-        | NONE =>
-            let val (head, arguments) = boolSyntax.strip_comb term in
-              is_nonpolynomial_application head arguments orelse
-              (case arguments of
-                 [left, right] =>
-                   search left orelse
-                   (not (Portable.pointer_eq (left, right)) andalso
-                    search right)
-               | _ => List.exists search arguments)
-            end
+        SmtPointerTable.mark seen term andalso
+        (case Lib.total Term.dest_abs term of
+           SOME (_, body) => search body
+         | NONE =>
+             let val (head, arguments) = boolSyntax.strip_comb term in
+               is_nonpolynomial_application head arguments orelse
+               List.exists search arguments
+             end)
     in search tm end
 
   (* Import a closed arithmetic proof through flat constructor names. Native
@@ -2968,12 +2966,6 @@ struct
       arith_profile "nonlinear" nonlinear tm
     else raise Feedback.mk_HOL_ERR "Library" "arith_prove_with_cases"
       ("failed: " ^ term_to_string tm)
-
-  fun arith_prove_raw nonlinear tm =
-    arith_prove_raw_using int_ring_prove nonlinear tm
-
-  fun arith_prove_conditional nonlinear tm =
-    arith_prove_conditional_using int_ring_prove nonlinear tm
 
   fun arith_prove_with_cases nonlinear tm =
     arith_prove_with_cases_using int_ring_prove nonlinear tm
