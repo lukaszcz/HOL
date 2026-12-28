@@ -667,10 +667,15 @@ local
   | Searched of chosen_bits option
   | Bounded_miss of IntInf.int * Z3_FreshDefinitions.proof_data
 
-  datatype bit_check = Proven of Thm.thm | Failed | Stopped of Time.time
+  datatype bit_check =
+      Proven of Thm.thm
+    | Refuted_bit
+    | Failed
+    | Stopped of Time.time
 
   datatype cached_bit_check =
       Checked_bit of Thm.thm
+    | Checked_bit_refutation
     | Declined_bit_at of (IntInf.int * bool) list
 
   type bit_checks = ((Term.term * Term.term list * Term.term list),
@@ -6166,6 +6171,8 @@ local
         else SmtWordGraph.prove_outcome_in context target
     in SmtWordDivider.prove_cached cache prove retained elimination end
 
+  exception Refuted_bit_claim
+
   (* Proves [equation] from the definitions of the fresh bits in it. *)
   fun bit_definition_prove_using blast packed_owner state =
     let
@@ -6178,7 +6185,9 @@ local
       fun word_prover context target =
         if has_packed_carrier target then
           SmtWordGraph.prove_with_retained_in context target
-        else SmtWordGraph.prove_in context target
+        else case SmtWordGraph.prove_outcome_in context target of
+          SmtWordGraph.Proved theorem => theorem
+        | SmtWordGraph.Refuted => raise Refuted_bit_claim
     in
       fn definitions => fn equation =>
         blast (fn target => SmtResource.or_else
@@ -6192,8 +6201,12 @@ local
       val words = #packed_words state
       val owner = if Redblackmap.numItems words = 0 then NONE else
         SOME (fn term => Option.isSome (Redblackmap.peek (words,term)))
-    in bit_definition_prove_using SmtFpProve.definition_bitblast_prove_with
-         owner state end
+      val prove = bit_definition_prove_using
+        SmtFpProve.definition_bitblast_prove_with owner state
+    in fn definitions => fn equation =>
+      prove definitions equation
+      handle Refuted_bit_claim => Library.sat_counterexample ()
+    end
 
   (* [state] with [definitions] of fresh bits and the theorems that they
      prove. *)
@@ -6322,33 +6335,38 @@ local
                SmtResource.Initial => bounded initial_slice
              | SmtResource.Slice slice => bounded slice
              | SmtResource.Unlimited => Proven (valOf (prove ())))
-            handle Feedback.HOL_ERR _ => Failed
+            handle Refuted_bit_claim => Refuted_bit
+                 | Feedback.HOL_ERR _ => Failed
           val allowance = (SmtResource.step_factor (),
             case budget of SmtResource.Initial => true | _ => false)
           fun save result =
             checks := Redblackmap.insert (!checks, obligation, result)
-          fun fresh declined =
+          fun fresh declined = profile "fresh-bits(claim-check)" (fn () =>
             let
               val ((result, exceeded_step), exceeded_local) =
                 SmtResource.track_local_limits
                   (SmtResource.track_step_breach attempt) ()
               val _ = case result of
                 Proven theorem => save (Checked_bit theorem)
+              | Refuted_bit => save Checked_bit_refutation
               | Failed =>
                   if exceeded_step orelse exceeded_local then ()
                   else save (Declined_bit_at (allowance :: declined))
               | Stopped _ => ()
-            in result end
+            in result end) ()
+          fun reuse result = profile "fresh-bits(claim-reuse)" result ()
           val result =
             case Redblackmap.peek (!checks, obligation) of
-              SOME (Checked_bit theorem) =>
-                Proven (SmtSkeletonProve.exact_conclusion target theorem)
+              SOME (Checked_bit theorem) => reuse (fn () =>
+                Proven (SmtSkeletonProve.exact_conclusion target theorem))
+            | SOME Checked_bit_refutation => reuse (fn () => Refuted_bit)
             | SOME (Declined_bit_at declined) =>
                 if List.exists (fn saved => saved = allowance) declined
-                then Failed else fresh declined
+                then reuse (fn () => Failed) else fresh declined
             | NONE => fresh []
           val () = checked := Redblackmap.insert (!checked, key, result)
-          val () = case result of Failed => on_failure () | _ => ()
+          val () = case result of
+            Failed => on_failure () | Refuted_bit => on_failure () | _ => ()
         in result end
     in
       case Redblackmap.peek (!checked, key) of
@@ -6701,6 +6719,7 @@ local
                  check prove_bits slice SmtResource.Initial failed
                    claim used
                fun viable_result Failed = false
+                 | viable_result Refuted_bit = false
                  | viable_result _ = true
              in
                if List.length used < List.length (#names claim) then true
@@ -6711,6 +6730,7 @@ local
                  case check_initial brief_bit_slice of
                    Proven _ => true
                  | Failed => false
+                 | Refuted_bit => false
                  | Stopped _ =>
                      (Susp.force sample;
                       viable_result (check_initial initial_bit_slice))
@@ -6744,6 +6764,7 @@ local
                              (fn () => ()) claim used of
                         Proven thm => each (claims, thm :: answers)
                       | Failed => SmtResource.Declined
+                      | Refuted_bit => SmtResource.Declined
                       | Stopped _ => SmtResource.Deferred
                     end
         in each (claims, []) end

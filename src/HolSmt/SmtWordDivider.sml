@@ -136,15 +136,18 @@ struct
                 decide : (term -> SmtWordGraph.outcome) -> bool ->
                          term -> thm}
 
+  datatype miss = Timed_out | Declined of exn
+
   fun new_cache () =
     let
       val compare = SmtSkeletonProve.new_semantic_order ()
       val cache = ref (Redblackmap.mkDict (Lib.pair_compare (compare, compare)))
       val equations = ref Term.empty_tmset
       val known = ref (Redblackmap.mkDict compare)
-      val stopped = ref (Redblackmap.mkDict
-        (Lib.pair_compare (Lib.pair_compare (Lib.bool_compare, IntInf.compare),
-                           compare)))
+      val misses = ref (Redblackmap.mkDict (Lib.pair_compare
+        (Lib.pair_compare (Lib.pair_compare (Lib.bool_compare,
+                                            Lib.bool_compare), IntInf.compare),
+         compare)))
       fun lookup operands =
         case Redblackmap.peek (!cache, operands) of
           SOME compiled => compiled
@@ -156,41 +159,47 @@ struct
             in cache := Redblackmap.insert (!cache, operands, compiled);
                compiled
             end
-      (* The implication contains every equation used by the proof. Only
-         a checked counterexample is conclusive across replay budgets. *)
+      (* The implication contains every equation used by the proof. A
+         checked result applies at any allowance. Record an inconclusive
+         attempt only in the mode and replay round that ran it. *)
       fun decide prove retained target =
         let
+          val scoped = SmtResource.current_budget () = SmtResource.Budgeted
+          val key = (((retained, scoped), SmtResource.step_factor ()), target)
           fun finish (SmtWordGraph.Proved theorem) =
                 SmtSkeletonProve.exact_conclusion target theorem
             | finish SmtWordGraph.Refuted = Library.sat_counterexample ()
           fun save result =
             (known := Redblackmap.insert (!known, target, result);
              finish result)
-          fun budgeted () =
-            let
-              val key = ((retained, SmtResource.step_factor ()), target)
-              fun exhausted () =
-                (SmtResource.budget_breached ();
-                 SmtResource.refuse_limit "word-divider"
-                   "whole-divider SAT budget")
-            in
-              case Redblackmap.peek (!stopped, key) of
-                SOME () => exhausted ()
-              | NONE =>
-                  case SmtResource.try_resource_step_time "Skeleton"
-                         "word-divider" prove target of
-                    SOME result => save result
-                  | NONE =>
-                      (stopped := Redblackmap.insert (!stopped, key, ());
-                       exhausted ())
-            end
+          fun record outcome =
+            misses := Redblackmap.insert (!misses, key, outcome)
+          fun exhausted () =
+            (SmtResource.budget_breached ();
+             SmtResource.raise_limit "word-divider" "whole-divider SAT budget")
+          fun attempt target = Exn.Res (prove target)
+            handle error as Feedback.HOL_ERR _ => Exn.Exn error
+          fun work target = SmtResource.track_local_limits
+            (SmtResource.track_step_breach attempt) target
+          fun run () =
+            case if scoped then
+                   SmtResource.try_resource_step_time "Skeleton"
+                     "word-divider" work target
+                 else SOME (work target) of
+              SOME ((Exn.Res result, _), _) => save result
+            | SOME ((Exn.Exn error, step_limit), local_limit) =>
+                (if step_limit orelse local_limit then ()
+                 else record (Declined error);
+                 raise error)
+            | NONE => (record Timed_out; exhausted ())
         in
           case Redblackmap.peek (!known, target) of
             SOME result => finish result
           | NONE =>
-              case SmtResource.current_budget () of
-                SmtResource.Budgeted => budgeted ()
-              | SmtResource.Unbudgeted => save (prove target)
+              case Redblackmap.peek (!misses, key) of
+                SOME Timed_out => exhausted ()
+              | SOME (Declined error) => raise error
+              | NONE => run ()
         end
     in {lookup=lookup, equations=equations, decide=decide} end
 
