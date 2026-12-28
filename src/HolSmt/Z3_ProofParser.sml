@@ -694,6 +694,15 @@ local
                  SmtLib_Theories.decline "<z3_string_dict._>" detail)
           | NONE => SmtLib_Theories.decline "<z3_string_dict._>"
               "not a proof string literal")),
+        ("re.reverse", SmtLib_Theories.K_zero_one (fn r =>
+          Term.mk_comb (Term.prim_mk_const
+            {Thy = "smtstring", Name = "reglan_reverse"}, r))),
+        ("re.derivative", SmtLib_Theories.K_zero_two (fn (c, r) =>
+          if is_z3_char c then
+            Term.list_mk_comb (Term.prim_mk_const
+              {Thy = "smtstring", Name = "re_deriv"}, [z3_char_to_num c, r])
+          else SmtLib_Theories.decline "<z3_string_dict.re.derivative>"
+            "expected a Char argument")),
         ("re.diff", SmtLib_Theories.K_zero_two (fn (x, y) =>
           if Library.same_const
               (Term.prim_mk_const

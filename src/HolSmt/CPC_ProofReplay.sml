@@ -844,6 +844,7 @@ local
   fun replay_reglan_cong_from_source source prems =
     let
       val (left, right) = dest_reglan_equiv source
+      val same = SmtRegLanProve.new_operand_equality ()
       val (left_premise, right_premise) =
         case prems of
           [left_premise, right_premise] =>
@@ -851,19 +852,19 @@ local
         | _ => raise ERR "cong"
             "RegLan relation congruence expects two operand premises"
       fun orient operand premise =
-        let val (source, destination) =
-          dest_reglan_equiv (Thm.concl premise)
-        in
-          if Term.aconv source operand then premise
-          else if Term.aconv destination operand then replay_reglan_sym premise
+        let val (first, last) = dest_reglan_equiv (Thm.concl premise) in
+          if same (first, operand) then (premise, last)
+          else if same (last, operand) then
+            (replay_reglan_sym premise, first)
           else raise ERR "cong"
             "RegLan congruence premise does not start at its source operand"
         end
-      val left_premise = orient left left_premise
-      val right_premise = orient right right_premise
+      val (left_premise, left') = orient left left_premise
+      val (right_premise, right') = orient right right_premise
+      val target = boolSyntax.mk_eq
+        (source, SmtRegLanProve.mk_equiv (left', right'))
     in
-      Drule.MATCH_MP smtstringTheory.reglan_equiv_equiv_eq
-        (Thm.CONJ left_premise right_premise)
+      replay_reglan_cong target [left_premise, right_premise]
     end
 
   (* Omitted-conclusion CONG/NARY_CONG steps name the source application in
@@ -874,6 +875,7 @@ local
   fun replay_reglan_producer_cong_from_source source prems =
     let
       val remaining = ref prems
+      val same = SmtRegLanProve.new_operand_equality ()
       fun take orient operand fallback =
         let
           fun search skipped [] = (fallback operand, operand)
@@ -889,8 +891,8 @@ local
         let
           val (left, right) = dest_reglan_equiv (Thm.concl premise)
         in
-          if Term.aconv left operand then (premise, right)
-          else if Term.aconv right operand then
+          if same (left, operand) then (premise, right)
+          else if same (right, operand) then
             (replay_reglan_sym premise, left)
           else raise ERR "cong"
             "RegLan premise does not rewrite this constructor operand"
@@ -899,8 +901,8 @@ local
         let
           val (left, right) = boolSyntax.dest_eq (Thm.concl premise)
         in
-          if Term.aconv left operand then (premise, right)
-          else if Term.aconv right operand then (Thm.SYM premise, left)
+          if same (left, operand) then (premise, right)
+          else if same (right, operand) then (Thm.SYM premise, left)
           else raise ERR "cong"
             "equality premise does not rewrite this constructor operand"
         end
@@ -916,40 +918,41 @@ local
         case Lib.total Term.dest_thy_const head of
           SOME {Thy, Name, ...} => Thy = thy andalso Name = name
         | NONE => false
-      fun semantic_target destination =
+      fun semantic_target destination oriented =
         let
           val _ = require_consumed ()
           val target = Term.list_mk_comb
             (reglan_equiv_tm, [source, destination])
         in
-          replay_reglan_cong target prems
+          replay_reglan_cong target oriented
         end
       val (head, operands) = boolSyntax.strip_comb source
       fun unary make =
         case operands of
           [regex] =>
-            let val (_, regex') = reglan_operand regex
-            in semantic_target (make regex') end
+            let val (premise, regex') = reglan_operand regex
+            in semantic_target (make regex') [premise] end
         | _ => raise ERR "cong" "RegLan unary constructor has wrong arity"
       fun binary make =
         case operands of
           [left, right] =>
             let
-              val (_, left') = reglan_operand left
-              val (_, right') = reglan_operand right
+              val (left_premise, left') = reglan_operand left
+              val (right_premise, right') = reglan_operand right
             in
-              semantic_target (make left' right')
+              semantic_target (make left' right') [left_premise, right_premise]
             end
         | _ => raise ERR "cong" "RegLan binary constructor has wrong arity"
       fun rebuild operator arguments = Term.list_mk_comb (operator, arguments)
       fun conditional () =
         let
           val (test, yes, no) = boolSyntax.dest_cond source
-          val (_, test') = equality_operand test
-          val (_, yes') = reglan_operand yes
-          val (_, no') = reglan_operand no
+          val (guard, test') = equality_operand test
+          val (yes_premise, yes') = reglan_operand yes
+          val (no_premise, no') = reglan_operand no
         in
           semantic_target (boolSyntax.mk_cond (test', yes', no'))
+            [guard, yes_premise, no_premise]
         end
     in
       if boolSyntax.is_cond source then conditional ()
@@ -986,44 +989,23 @@ local
             (string_premise, regex_premise)
         | _ => raise ERR "cong"
             "smt_in_re congruence expects two operand premises"
-      val (string_source, string_destination) =
-        boolSyntax.dest_eq (Thm.concl string_premise)
+      val same = SmtRegLanProve.new_operand_equality ()
+      fun orient operand dest symmetric premise =
+        let val (first, last) = dest (Thm.concl premise) in
+          if same (first, operand) then (premise, last)
+          else if same (last, operand) then (symmetric premise, first)
+          else raise ERR "cong"
+            "membership congruence premise has a different source operand"
+        end
       val (string_premise, string_destination) =
-        if Term.aconv string_source string then
-          (string_premise, string_destination)
-        else if Term.aconv string_destination string then
-          (Thm.SYM string_premise, string_source)
-        else raise ERR "cong"
-          "string congruence premise does not start at its source operand"
-      val (regex_source, regex_destination) =
-        dest_reglan_equiv (Thm.concl regex_premise)
+        orient string boolSyntax.dest_eq Thm.SYM string_premise
       val (regex_premise, regex_destination) =
-        if Term.aconv regex_source regex then
-          (regex_premise, regex_destination)
-        else if Term.aconv regex_destination regex then
-          (replay_reglan_sym regex_premise, regex_source)
-        else raise ERR "cong"
-          "RegLan congruence premise does not start at its source operand"
-      fun membership string regex = Term.list_mk_comb
-        (Term.prim_mk_const {Thy = "smtstring", Name = "smt_in_re"},
-         [string, regex])
-      val binder = Term.variant
-        (Term.free_vars source @ Term.free_vars (Thm.concl string_premise))
-        (Term.mk_var ("cpc_string", Term.type_of string))
-      val string_lift = Conv.BETA_RULE (Thm.AP_TERM
-        (Term.mk_abs (binder, membership binder regex)) string_premise)
-      val regex_target = boolSyntax.mk_imp
-        (Thm.concl regex_premise,
-         boolSyntax.mk_eq
-           (membership string_destination regex,
-            membership string_destination regex_destination))
-      val generic = Drule.SPEC_ALL
-        smtstringTheory.smt_in_re_equiv_eq
-      val specialized = Drule.INST_TY_TERM
-        (Term.match_term (Thm.concl generic) regex_target) generic
-      val regex_lift = Thm.MP specialized regex_premise
+        orient regex dest_reglan_equiv replay_reglan_sym regex_premise
+      val target = boolSyntax.mk_eq
+        (source, Term.list_mk_comb
+          (head, [string_destination, regex_destination]))
     in
-      Thm.TRANS string_lift regex_lift
+      replay_reglan_cong target [string_premise, regex_premise]
     end
 
   fun replay_refl args =
@@ -2904,7 +2886,8 @@ local
         Library.law_specl update_commutes_law
           [array, right_index, left_index, right_value, left_value]
     | ("absorb", [target]) =>
-        let
+        if is_reglan_equiv target then SmtRegLanProve.rewrite target
+        else let
           fun schematic_absorb () =
             let
               val (left, right) = boolSyntax.dest_eq target
@@ -3352,7 +3335,8 @@ local
 
   fun replay_aci_norm_admitted admit args =
     let val target = expect_one_arg "aci_norm" args in
-      SmtResource.or_else
+      if is_reglan_equiv target then SmtRegLanProve.rewrite target
+      else SmtResource.or_else
         (fn () => arithmetic_endpoint_equality target)
         (fn () => replay_aci_norm_fallback admit target)
     end
@@ -16271,18 +16255,23 @@ local
                     let
                       val theorem =
                         replay_aci_norm_admitted datatype_admit args
-                      val (target_left, target_right) =
-                        boolSyntax.dest_eq (#term target)
                       val theorem =
-                        if Portable.pointer_eq
-                             (boolSyntax.lhs (Thm.concl theorem),
-                              target_left) then theorem
-                        else Thm.TRANS (Thm.REFL target_left) theorem
-                      val theorem =
-                        if Portable.pointer_eq
-                             (boolSyntax.rhs (Thm.concl theorem),
-                              target_right) then theorem
-                        else Thm.TRANS theorem (Thm.REFL target_right)
+                        if is_reglan_equiv (#term target) then theorem
+                        else
+                          let
+                            val (target_left, target_right) =
+                              boolSyntax.dest_eq (#term target)
+                            val theorem =
+                              if Portable.pointer_eq
+                                   (boolSyntax.lhs (Thm.concl theorem),
+                                    target_left) then theorem
+                              else Thm.TRANS (Thm.REFL target_left) theorem
+                          in
+                            if Portable.pointer_eq
+                                 (boolSyntax.rhs (Thm.concl theorem),
+                                  target_right) then theorem
+                            else Thm.TRANS theorem (Thm.REFL target_right)
+                          end
                     in
                       located_result "aci_norm result" theorem target
                     end
