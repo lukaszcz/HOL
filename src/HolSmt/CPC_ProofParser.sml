@@ -820,23 +820,32 @@ local
 
   fun proof_alpha () = Susp.force (!(cpc_proof_alpha ()))
 
-  (* HOL identifies flat and nested FORALL shapes. Record the first
-     immediate block size and keep a conflicting source shape ambiguous. *)
+  (* An alpha-equivalent formula can have several source block sizes.
+     Record them from largest to smallest. *)
   val cpc_forall_blocks = parse_table (fn () =>
-    (Redblackmap.mkDict Int.compare :
-      (int, Term.term * int option) Redblackmap.dict))
+    (Redblackmap.mkDict Int.compare : (int, int list) Redblackmap.dict))
+
+  fun forall_block_key term = #term (proof_alpha ()) term
+
+  fun cpc_forall_block_size term = Option.getOpt
+    (Redblackmap.peek (!(cpc_forall_blocks ()), forall_block_key term), [])
 
   fun record_forall_block (term, size) =
-    let val key = #term (proof_alpha ()) term in
-      case Redblackmap.peek (!(cpc_forall_blocks ()), key) of
-        NONE => cpc_forall_blocks () := Redblackmap.insert
-          (!(cpc_forall_blocks ()), key, (term, SOME size))
-      | SOME (_, NONE) => ()
-      | SOME (candidate, SOME previous) =>
-          if size = previous then () else
-            cpc_forall_blocks () := Redblackmap.insert
-              (!(cpc_forall_blocks ()), key, (candidate, NONE))
+    let
+      val blocks = cpc_forall_blocks ()
+      val key = forall_block_key term
+      val sizes = Option.getOpt (Redblackmap.peek (!blocks, key), [])
+    in
+      if List.exists (fn seen => seen = size) sizes then ()
+      else blocks := Redblackmap.insert (!blocks, key,
+        Portable.sort (fn a => fn b => a > b) (size :: sizes))
     end
+
+  fun cpc_skolem_block_sizes (SOME size) _ = [size]
+    | cpc_skolem_block_sizes NONE quantified =
+        case cpc_forall_block_size quantified of
+          [] => [List.length (#1 (boolSyntax.strip_forall quantified))]
+        | sizes => sizes
 
   fun record_cpc_binder_block (name, size, term) =
     if name = "forall" then record_forall_block (term, size) else ()
@@ -2950,14 +2959,10 @@ local
     | _ => cpc_skolem_error "cpc_array_deq_diff_parsefn"
         "malformed @array_deq_diff application"
 
-  fun immediate_forall_block where_ quantified =
-    case Redblackmap.peek (!(cpc_forall_blocks ()),
-        #term (proof_alpha ()) quantified) of
-      SOME (candidate, SOME size) => (candidate, size)
-    | SOME (_, NONE) => cpc_skolem_error where_
-        "source FORALL binder-block metadata is ambiguous"
-    | NONE => cpc_skolem_error where_
-        "source FORALL binder-block metadata is unavailable"
+  fun immediate_forall_block quantified =
+    let
+      val exact = Option.map (List.length o #variables) (open_binder quantified)
+    in List.hd (cpc_skolem_block_sizes exact quantified) end
 
   fun cpc_quantifiers_skolemize_parsefn token indices args =
     case (token, indices, args) of
@@ -2975,11 +2980,10 @@ local
           val _ = if boolSyntax.is_forall quantified then ()
             else cpc_skolem_error where_
               "expected a FORALL Boolean formula"
-          val (canonical_quantified, immediate_count) =
-            immediate_forall_block where_ quantified
+          val immediate_count = immediate_forall_block quantified
           val {witnesses, ...} = CPC_Proof.cpc_skolem_witnesses
             immediate_count
-            (Thm.ASSUME (boolSyntax.mk_neg canonical_quantified))
+            (Thm.ASSUME (boolSyntax.mk_neg quantified))
           fun witness_at _ [] = cpc_skolem_error where_
                 "binder index is outside the quantified formula"
             | witness_at current (witness :: rest) =
@@ -6158,6 +6162,8 @@ in
         (SmtPointerTable.lookup (!(cpc_closed_functions ())) term)
     else NONE
 
+  val cpc_forall_block_size = cpc_forall_block_size
+  val cpc_skolem_block_sizes = cpc_skolem_block_sizes
   val open_binder = open_binder
   val is_binder = is_binder
   val bind_equality = bind_equality
