@@ -10093,6 +10093,26 @@ val _ =
          closes [clasetLib.Intro positive] []
        end)
 
+val _ =
+  test
+    ("a membership can expose a pair chosen to match a rule or assumption",
+     fn () =>
+       let
+         val positive = Thm.SPEC ``1n`` prim_recTheory.LESS_0
+         val goal = ``?p. p IN UNCURRY (\a b. 0n < a + b)``
+         val best = classicalLib.BEST_TAC
+         fun from_fact fact target = closes_in_time (best []) ([fact], target)
+       in
+         closes_in_time (best [clasetLib.Intro positive]) ([], goal) andalso
+         from_fact (Thm.concl positive) goal andalso
+         from_fact ``R (x:num) (y:num):bool``
+           ``?p. p IN UNCURRY (R:num->num->bool)`` andalso
+         from_fact ``R 42n 42n T:bool``
+           ``?p. p IN UNCURRY (\a b. (R:num->num->bool->bool) a a b)`` andalso
+         from_fact ``R T 15n 15n:bool``
+           ``?p. p IN UNCURRY (\a b. (R:bool->num->num->bool) b a a)``
+       end)
+
 (* The safe step that reduces a pair, [UNCURRY f (a, b)] to [f a b], may
    leave a redex of another kind, and its validation takes the theorems of
    the goals it returns as they stand. *)

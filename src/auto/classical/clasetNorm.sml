@@ -491,6 +491,52 @@ in
     end
 end
 
+(* Unfolding [IN] can expose a pair reader, and reading a pair can
+   complete an application of [IN]. Reduce the two together, without
+   crossing back to membership. A tupled abstraction can duplicate its
+   argument at every level. Look only for copies that fit in the other
+   spelling. Do not recover room from later contractions: even when the
+   result is small, duplicating a function can double the work at each
+   application. *)
+local
+  exception Growing
+  val uncurry = Conv.REWR_CONV pairTheory.UNCURRY_DEF
+  fun beta room tm =
+    let
+      val (f, x) = dest_comb tm
+      val (v, body) = dest_abs f
+      val size = Term.term_size x
+      (* The first occurrence uses the argument already present. Pay
+         for each further occurrence before performing the substitution. *)
+      fun copies t seen =
+        if is_comb t then copies (rand t) (copies (rator t) seen)
+        else if is_abs t then
+          let val (w, b) = dest_abs t
+          in if aconv w v then seen else copies b seen end
+        else if not (aconv v t) then seen
+        else if not seen then true
+        else if !room < size then raise Growing
+        else (room := !room - size; true)
+    in
+      ignore (copies body false);
+      BETA_CONV tm
+    end
+in
+  fun mixed_conv other tm =
+    let
+      val room = ref (Term.term_size other)
+      fun step t =
+        if is_membership t then unfold_membership t
+        else if is_comb t andalso is_comb (rator t) andalso
+                same_const (rator (rator t)) pairSyntax.uncurry_tm then
+          uncurry t
+        else if is_comb t andalso is_abs (rator t) then beta room t
+        else reduction_step true t
+    in
+      Conv.REDEPTH_CONV step tm handle Growing => raise Conv.UNCHANGED
+    end
+end
+
 (* A term with what it reads as in each spelling a comparison comes to,
    worked out once and only where a comparison asks for it. *)
 type readings =
@@ -524,11 +570,8 @@ fun readings term : readings =
    where they are one formula in some spelling. *)
 fun restating (target : readings) (conclusion : readings) =
   let
-    fun carry reading =
-      let
-        val target_equality = Portable.HOLSusp.force (reading target)
-        val target' = rhs (concl target_equality)
-        val conclusion_equality = Portable.HOLSusp.force (reading conclusion)
+    fun bridge target_equality conclusion_equality =
+      let val target' = rhs (concl target_equality)
       in
         if aconv (rhs (concl conclusion_equality)) target' then
           SOME
@@ -536,6 +579,9 @@ fun restating (target : readings) (conclusion : readings) =
              EQ_MP conclusion_equality)
         else NONE
       end
+    fun carry reading =
+      bridge (Portable.HOLSusp.force (reading target))
+             (Portable.HOLSusp.force (reading conclusion))
     fun reads_pair (side : readings) =
       Portable.HOLSusp.force (#reads_pair side)
     (* A pair supplied by unification can complete an application:
@@ -545,9 +591,40 @@ fun restating (target : readings) (conclusion : readings) =
       (reads_pair side andalso
        Lib.can (find_term test)
          (rhs (concl (Portable.HOLSusp.force (#paired side)))))
-    fun sum_meets_offset (sum, offset) =
-      (has numSyntax.is_suc offset orelse has numeral_sum offset) andalso
-      has numSyntax.is_plus sum
+    fun sum_meets_offset contains (target, conclusion) =
+      let
+        fun meets (sum, offset) =
+          (contains numSyntax.is_suc offset orelse
+           contains numeral_sum offset) andalso
+          contains numSyntax.is_plus sum
+      in
+        meets (target, conclusion) orelse meets (conclusion, target)
+      end
+    fun mixed () =
+      let
+        fun mentions_in (side : readings) =
+          Lib.can (find_term (same_const IN_tm)) (#term side)
+        fun term eq = rhs (concl eq)
+        fun contains test eq = Lib.can (find_term test) (term eq)
+        fun extend conv = Conv.CONV_RULE (Conv.RAND_CONV conv)
+      in
+        if (reads_pair target orelse reads_pair conclusion) andalso
+           (mentions_in target orelse mentions_in conclusion) then
+          let
+            val x = Portable.HOLSusp.force (#applied target)
+            val y = Portable.HOLSusp.force (#applied conclusion)
+            val a = extend (mixed_conv (term y)) x
+            val b = extend (mixed_conv (term x)) y
+          in
+            case bridge a b of
+                SOME rule => SOME rule
+              | NONE =>
+                  if sum_meets_offset contains (a, b) then
+                    bridge (extend gather_conv a) (extend gather_conv b)
+                  else NONE
+          end
+        else NONE
+      end
   in
     if aconv (#term conclusion) (#term target) then
       SOME (restate_as (#term target))
@@ -581,10 +658,11 @@ fun restating (target : readings) (conclusion : readings) =
                        | NONE =>
                            (* A sum and a pair may occur together: gather
                               after normalizing the pair and memberships. *)
-                           if sum_meets_offset (target, conclusion) orelse
-                              sum_meets_offset (conclusion, target) then
-                             carry (fn side : readings => #gathered side)
-                           else NONE
+                           if sum_meets_offset has (target, conclusion) then
+                             (case carry #gathered of
+                                  SOME rule => SOME rule
+                                | NONE => mixed ())
+                           else mixed ()
                    end)
   end
 
