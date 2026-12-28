@@ -17042,13 +17042,6 @@ local
           if bag_arrays then SmtResource.or_else prove_bag prove_set
           else prove_set ()
         end
-      fun prove_from_context hyp =
-        Tactical.TAC_PROOF ((context, hyp),
-          Tactical.THEN
-            (Tactical.REPEAT Tactic.COND_CASES_TAC,
-             Tactical.THEN
-               (bossLib.FULL_SIMP_TAC (bossLib.srw_ss()) [],
-                intLib.ARITH_TAC)))
       fun prove_bridge remember hyp =
         SmtResource.or_else
           (fn () =>
@@ -17084,18 +17077,9 @@ local
                    exposes the equivalent negated floor. *)
                 intrealTheory.INT_CEILING_NEG]))
           (fn () =>
-        SmtResource.or_else
-          (fn () =>
             profile "CPC(remove_extra_hyps:datatype)"
-            (SmtDatatypeProve.datatype_consequence_with_retry remember)
-            (boolSyntax.mk_neg g :: asl, hyp))
-          (fn () =>
-            if Library.contains_conditional hyp then
-              profile "CPC(remove_extra_hyps:conditional_arith)"
-                prove_from_context hyp
-            else raise ERR "remove_extra_hyps"
-              ("extra hypothesis is not a conditional " ^
-               "arithmetic consequence"))))))
+              (SmtDatatypeProve.datatype_consequence_with_retry remember)
+              (context, hyp)))))
       val premises = Susp.delay (fn () => List.map Thm.ASSUME context)
       fun remove_hyp (hyp, result) =
         let
