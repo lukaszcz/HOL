@@ -352,6 +352,49 @@ struct
     (if Library.term_contains_real_ty t then RealField.REAL_ARITH t
      else intLib.ARITH_PROVE t)
 
+  local
+    val definitions = [integerTheory.EDIV_DEF, integerTheory.EMOD_DEF]
+    val unfold = Rewrite.PURE_REWRITE_CONV definitions
+    val unfold_at_root = Rewrite.GEN_REWRITE_CONV Lib.I
+      Rewrite.empty_rewrites definitions
+    val reduce = simpLib.SIMP_CONV
+      (boolSimps.bool_ss ++ intSimps.INT_REDUCE_ss) definitions
+    val operand = Term.genvar intSyntax.int_ty
+
+    fun nonzero_literal divisor = intSyntax.is_int_literal divisor andalso
+      not (Term.aconv divisor intSyntax.zero_tm)
+
+    fun literal_application term =
+      case SmtReplayCanon.dest_raw_euclidean term of
+        SOME (_, _, divisor) => nonzero_literal divisor
+      | NONE => false
+
+    (* Resolve literal sign guards and absolute divisors before Omega
+       introduces witnesses. Work on a small application so this only
+       simplifies the divisor and does not traverse the shared dividend. *)
+    fun node term =
+      case SmtReplayCanon.dest_raw_euclidean term of
+        SOME (_, dividend, divisor) =>
+          if nonzero_literal divisor then
+            let
+              val head = Term.rator (Term.rator term)
+              val pattern = Term.list_mk_comb (head, [operand, divisor])
+            in SOME (Thm.INST [{redex = operand, residue = dividend}]
+              (reduce pattern)) end
+          else SOME (unfold_at_root term)
+      | NONE => NONE
+  in
+  fun unfold_div_mod target =
+    if Library.exists_shared_subterm literal_application target then
+      case (SmtReplayCanon.new_shared_rewriter
+              SmtReplayTermBridge.exact_left {whole = Lib.K NONE, node = node}
+              target handle Feedback.HOL_ERR _ => NONE
+                          | Conv.UNCHANGED => NONE) of
+        SOME equation => equation
+      | _ => unfold target
+    else unfold target
+  end
+
   fun arith_prove_linear t =
     let
       fun profile_tactic name tac goal ctxt =
@@ -582,11 +625,8 @@ struct
         else guarded_arithmetic omit_unconditional_failure
     in
       exact_conclusion t (Tactical.TAC_PROOF (([], t),
-        (* Proved unfolding normalizes the integer div/mod syntax. *)
-        (* rewrite the `ediv` and `emod` symbols so that the arithmetic
-           decision procedures can solve terms containing these functions *)
         profile_tactic "arith-linear(1)(unfold-div-mod)"
-          (PURE_REWRITE_TAC[integerTheory.EDIV_DEF, integerTheory.EMOD_DEF])
+          (Tactic.CONV_TAC unfold_div_mod)
         (* the next rewrites are a workaround for this issue:
            https://github.com/HOL-Theorem-Prover/HOL/issues/1207 *)
         (* Proved alias rewriting preserves the linear fragment. *)
