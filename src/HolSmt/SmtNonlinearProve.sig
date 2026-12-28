@@ -21,6 +21,9 @@ sig
   val project_implications : Term.term ->
     (Term.term * (Thm.thm -> Thm.thm)) option
 
+  (* Closed facts about a fully applied arithmetic operator. *)
+  val operator_facts : (Term.term * (Term.term -> Thm.thm list)) list
+
   val prove : Term.term -> Thm.thm
 
 end

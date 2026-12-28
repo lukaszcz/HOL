@@ -112,18 +112,16 @@ struct
       visit
     end
 
-  fun shared_rewriter finish {whole, node} =
+  (* [term_children] declines a binder too large to open. *)
+  fun shared_binder visit tm =
     let
-      (* [term_children] declines a binder too large to open. *)
-      fun binder visit tm =
-        let
-          val _ = SmtResource.term_children tm
-          val (variable, body) = Term.dest_abs tm
-        in Option.map (Thm.ABS variable) (visit body) end
-    in
-      new_shared_rewriter_with_binders binder finish
-        {whole = whole, node = fn _ => node}
-    end
+      val _ = SmtResource.term_children tm
+      val (variable, body) = Term.dest_abs tm
+    in Option.map (Thm.ABS variable) (visit body) end
+
+  fun shared_rewriter finish {whole, node} =
+    new_shared_rewriter_with_binders shared_binder finish
+      {whole = whole, node = fn _ => node}
 
   fun new_shared_rewriter finish {whole, node} =
     shared_rewriter finish {whole = Lib.K whole, node = node}
