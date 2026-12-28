@@ -1360,12 +1360,14 @@ struct
               Lib.total SmtReplayCanon.shared_polynomial_form t
             else NONE)
       fun native method () =
-        project (fn target =>
-          case if Portable.pointer_eq (t, target) then Susp.force compact
-               else NONE of
-            NONE => method target
-          | SOME (goal, restore) =>
-              exact_conclusion target (restore (method goal)))
+        let val (target, restore) = project () in
+          restore (case if Portable.pointer_eq (t, target) then
+                          Susp.force compact
+                        else NONE of
+              NONE => method target
+            | SOME (goal, transport) =>
+                exact_conclusion target (transport (method goal)))
+        end
       val {refuter, sos} = nonlinear_rungs t plan native
       val simplify_first = nonlinear andalso not (euclidean ()) andalso
         not (Susp.force conditions)
@@ -1796,8 +1798,7 @@ struct
         (if Portable.pointer_eq (target, t) then plan
          else SmtNonlinearProve.plan target) target
     in
-      if #mixed plan () then search_target t
-      else search_using search_target t
+      search_using search_target t
     end
 
   fun decide method t =
@@ -2117,8 +2118,9 @@ struct
   fun nonlinear_cases target =
     let
       val plan = SmtNonlinearProve.plan target
-      val {refuter, sos} = nonlinear_rungs target plan
-        (fn method => fn () => #project plan method)
+      fun project method () =
+        let val (goal, restore) = #project plan () in restore (method goal) end
+      val {refuter, sos} = nonlinear_rungs target plan project
     in SmtResource.budget_ladder refuter [sos] end
 
   (* Large shared polynomials go to refutation before the native methods.
@@ -2127,25 +2129,41 @@ struct
   fun case_search target =
     let
       val plan = SmtNonlinearProve.plan target
-      fun project method () = #project plan method
+      fun project method () =
+        let val (goal, restore) = #project plan () in restore (method goal) end
       val {refuter, sos} = nonlinear_rungs target plan project
+      val mixed = #mixed plan ()
+      val nonlinear = Susp.delay (fn () => Library.is_nonlinear target)
     in
-      if #mixed plan () orelse
-         (expensive_sharing target andalso Library.is_nonlinear target) then
+      if mixed orelse
+         (expensive_sharing target andalso Susp.force nonlinear) then
         let
           val order = Susp.delay SmtSkeletonProve.new_semantic_order
-          fun derived goal =
-            if Portable.pointer_eq (target, goal) orelse
-               Susp.force order (target, goal) = EQUAL
-            then raise ERR "prove_with_cases" "refutation already scheduled"
-            else nonlinear_cases goal
+          fun cases goal =
+            let
+              fun derived input =
+                if Susp.force order (goal, input) = EQUAL orelse
+                   Susp.force order (target, input) = EQUAL
+                then raise ERR "prove_with_cases" "refutation already scheduled"
+                else nonlinear_cases input
+              fun with_cases () = Library.arith_prove_with_cases derived goal
+            in
+              if mixed then
+                linear_rungs goal handle err as Feedback.HOL_ERR _ =>
+                  if Library.contains_conditional goal then with_cases ()
+                  else raise err
+              else with_cases ()
+            end
           val native = SmtResource.limited_rung SmtResource.max_split_query_time
-            (project (Library.arith_prove_with_cases derived)) ()
-        in SmtResource.budget_ladder refuter [native, sos] end
+            (project cases) ()
+          val alternatives = native ::
+            (if Susp.force nonlinear then [sos] else [])
+        in SmtResource.budget_ladder refuter alternatives end
       else Library.arith_prove_with_cases nonlinear_cases target
     end
 
-  val prove_with_cases = with_prepared reject_quantifiers case_search
+  val prove_with_cases = with_prepared reject_quantifiers
+    (search_using case_search)
 
   fun conditional_cases arithmetic target =
     let

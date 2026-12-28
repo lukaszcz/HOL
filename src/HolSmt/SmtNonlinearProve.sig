@@ -11,7 +11,7 @@ sig
      identifies a bounded univariate root obligation seen by that attempt. *)
   type plan =
     {euclidean : unit -> bool, nested : unit -> bool, mixed : unit -> bool,
-     bounded : unit -> bool, project : (Term.term -> Thm.thm) -> Thm.thm,
+     bounded : unit -> bool, project : unit -> Term.term * (Thm.thm -> Thm.thm),
      prove : unit -> Thm.thm}
 
   val plan : Term.term -> plan

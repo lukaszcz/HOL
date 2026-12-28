@@ -2277,7 +2277,7 @@ struct
 
   type plan =
     {euclidean : unit -> bool, nested : unit -> bool, mixed : unit -> bool,
-     bounded : unit -> bool, project : (Term.term -> Thm.thm) -> Thm.thm,
+     bounded : unit -> bool, project : unit -> Term.term * (Thm.thm -> Thm.thm),
      prove : unit -> Thm.thm}
 
   fun plan tm : plan =
@@ -2332,14 +2332,51 @@ struct
              else NONE of
           SOME (goal, restore) => restore (method goal)
         | NONE => method target
-      (* Native arithmetic can reason about each zero-divisor application
-         as one value without opening its operands. *)
-      fun project method =
-        case #opaque (Susp.force sites) of
-          [] => method tm
-        | opaque =>
-            Library.prove_abstracting_atoms_with {native_fallback = false}
-              (compact method) opaque tm
+      (* Share the compact residual and its restoration across native rungs.
+         Preserve casts and floor boundaries while compacting their operands. *)
+      val native_goal = Susp.delay (fn () =>
+        let
+          val shared = mixed () andalso
+            SmtReplayCanon.shared_skeleton Term.is_comb tm
+          val zero_divisions = #opaque (Susp.force sites)
+        in
+          if not shared andalso List.null zero_divisions then (tm, Lib.I)
+          else
+            let
+              val order = SmtSkeletonProve.new_semantic_order ()
+              val opaque = ref (HOLset.fromList order zero_divisions)
+              fun interpreted t =
+                SmtReplayCanon.proposition t orelse SmtReplayCanon.real_polynomial t
+                orelse boolSyntax.is_cond t
+                orelse floor_application t orelse intrealSyntax.is_real_of_int t
+                orelse intSyntax.is_absval t orelse intSyntax.is_exp t
+                orelse SmtReplayCanon.is_euclidean_application t
+                orelse SmtReplayCanon.is_smt_rdiv t
+              val seen = SmtReplayCanon.new_pointer_table ()
+              fun visit t =
+                if Term.is_comb t andalso SmtPointerTable.mark seen t then
+                  if not (interpreted t) andalso
+                     SmtReplayCanon.shared_skeleton Term.is_comb t then
+                    opaque := HOLset.add (!opaque, t)
+                  else List.app visit (#2 (boolSyntax.strip_comb t))
+                else ()
+              val () = if shared then visit tm else ()
+              val (goal, restore) =
+                case HOLset.listItems (!opaque) of
+                  [] => (tm, Lib.I)
+                | leaves => Library.prepare_arithmetic_abstraction leaves tm
+            in
+              case if shared then Lib.total
+                     (SmtReplayCanon.shared_polynomial_form_under Term.is_comb) goal
+                   else if SmtReplayCanon.shared goal andalso
+                           not (Portable.pointer_eq (goal, tm)) then
+                     Lib.total SmtReplayCanon.shared_polynomial_form goal
+                   else NONE of
+                SOME (small, transport) => (small, restore o transport)
+              | NONE => (goal, restore)
+            end
+        end)
+      fun project () = Susp.force native_goal
       val euclidean = Susp.delay (fn () => List.filter
         SmtReplayCanon.is_euclidean_application
           (#divisions (Susp.force sites)))

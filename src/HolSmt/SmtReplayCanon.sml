@@ -1739,17 +1739,19 @@ struct
         else normal term
     end
 
-  fun shared_polynomial_form target =
+  fun shared_polynomial_form_under descend target =
     let
       fun conv term = polynomial_conv (Term.type_of term) term
       fun other normal term =
-        if proposition term then operand_congruence normal term else NONE
+        if descend term then operand_congruence normal term else NONE
     in
       case shared_polynomial_conv polynomial conv other target of
         NONE => raise ERR "shared_polynomial_form" "no polynomial to normalize"
       | SOME theorem =>
           (boolSyntax.rhs (Thm.concl theorem), Thm.EQ_MP (Thm.SYM theorem))
     end
+
+  val shared_polynomial_form = shared_polynomial_form_under proposition
 
   (* CPC and Z3 use "polynomial normalization" for both expression
      equalities and equivalent arithmetic atoms (including negated order
