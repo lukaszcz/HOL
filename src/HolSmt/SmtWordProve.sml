@@ -771,11 +771,31 @@ struct
         raise ERR "ring_prove" "the distributed ring view is too large"
     end
 
+  val divider_context :
+    (SmtWordDivider.cache * SmtWordGraph.context) option ThreadLocal.t =
+    ThreadLocal.new ()
+
+  fun with_divider_context cache words proof target =
+    let
+      fun enter () =
+        let val previous = Option.join (ThreadLocal.get divider_context)
+        in ThreadLocal.set (divider_context, SOME (cache, words)); previous end
+      fun leave previous = ThreadLocal.set (divider_context, previous)
+    in Portable.bracket enter leave (fn _ => proof target) end
+
   fun divider_prove target =
     let
       val _ = require_native_tree "divider_prove" target
-      val elimination = SmtWordDivider.eliminate [] target
-      val theorem = SmtWordDivider.prove SmtWordGraph.prove elimination
+      val (eliminate, prove) =
+        case Option.join (ThreadLocal.get divider_context) of
+          NONE => (SmtWordDivider.eliminate [],
+                   SmtWordDivider.prove SmtWordGraph.prove)
+        | SOME (cache, words) =>
+            (SmtWordDivider.eliminate_cached cache [],
+             SmtWordDivider.prove_cached cache
+               (SmtWordGraph.prove_outcome_in words) false)
+      val elimination = eliminate target
+      val theorem = prove elimination
     in SmtWordDivider.discharge (#dividers elimination) theorem end
 
   fun prove target =

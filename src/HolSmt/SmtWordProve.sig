@@ -47,6 +47,10 @@ sig
   (* Normalize a word ring equation over its non-ring operands. *)
   val ring_prove : Term.term -> Thm.thm
 
+  (* Share division decisions with the certificate's contextual prover. *)
+  val with_divider_context : SmtWordDivider.cache -> SmtWordGraph.context ->
+                             ('a -> 'b) -> 'a -> 'b
+
   (* Word rewrite laws and arithmetic normalization, followed by checked
      bit-blasting with the shared word abstractions. *)
   val prove : Term.term -> Thm.thm

@@ -669,8 +669,12 @@ local
 
   datatype bit_check = Proven of Thm.thm | Failed | Stopped of Time.time
 
+  datatype cached_bit_check =
+      Checked_bit of Thm.thm
+    | Declined_bit_at of (IntInf.int * bool) list
+
   type bit_checks = ((Term.term * Term.term list * Term.term list),
-                     bit_check) Redblackmap.dict ref
+                     cached_bit_check) Redblackmap.dict ref
 
   fun new_bit_checks () : bit_checks =
     let
@@ -6319,25 +6323,30 @@ local
              | SmtResource.Slice slice => bounded slice
              | SmtResource.Unlimited => Proven (valOf (prove ())))
             handle Feedback.HOL_ERR _ => Failed
-          fun fresh () =
+          val allowance = (SmtResource.step_factor (),
+            case budget of SmtResource.Initial => true | _ => false)
+          fun save result =
+            checks := Redblackmap.insert (!checks, obligation, result)
+          fun fresh declined =
             let
               val ((result, exceeded_step), exceeded_local) =
                 SmtResource.track_local_limits
                   (SmtResource.track_step_breach attempt) ()
-              val reusable = case result of
-                Proven _ => true
-              | Failed => not (exceeded_step orelse exceeded_local)
-              | Stopped _ => false
-              val _ = if reusable then
-                checks := Redblackmap.insert (!checks, obligation, result)
-                else ()
+              val _ = case result of
+                Proven theorem => save (Checked_bit theorem)
+              | Failed =>
+                  if exceeded_step orelse exceeded_local then ()
+                  else save (Declined_bit_at (allowance :: declined))
+              | Stopped _ => ()
             in result end
           val result =
             case Redblackmap.peek (!checks, obligation) of
-              SOME (Proven theorem) =>
+              SOME (Checked_bit theorem) =>
                 Proven (SmtSkeletonProve.exact_conclusion target theorem)
-            | SOME Failed => Failed
-            | _ => fresh ()
+            | SOME (Declined_bit_at declined) =>
+                if List.exists (fn saved => saved = allowance) declined
+                then Failed else fresh declined
+            | NONE => fresh []
           val () = checked := Redblackmap.insert (!checked, key, result)
           val () = case result of Failed => on_failure () | _ => ()
         in result end
@@ -12202,7 +12211,9 @@ in
       initial_replay_state allowed_asserted_hyps definitions proof)
 
     (* ID 0 denotes the proof's root node *)
-    val ((state, _), thm) = thm_of_proofterm ((state, proof), ID 0) Lib.I
+    val ((state, _), thm) = SmtWordProve.with_divider_context
+      (#word_dividers state) (#word_context state)
+      (fn state => thm_of_proofterm ((state, proof), ID 0) Lib.I) state
 
     val _ = Feq (Thm.concl thm) orelse
       raise ERR "check_proof" "final conclusion is not 'F'"
