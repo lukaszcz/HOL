@@ -803,20 +803,6 @@ local
       profile_event ("CPC(steps:cardinality=" ^ Int.toString steps ^ ")")
     end
 
-  (* Tactics receive the original theorems as lemmas, but their goal context
-     must be exactly the union of the original hypotheses.  Replacing theorem
-     premises with fresh assumptions loses provenance (and lets METIS
-     instantiate problem variables), which is unsound for CPC replay. *)
-  fun metis_prove thms target =
-    let
-      val hyps = List.foldl
-        (fn (thm, acc) => HOLset.union (acc, Thm.hypset thm))
-        Term.empty_tmset thms
-    in
-      profile "CPC(rung:resolution/METIS)" Tactical.TAC_PROOF
-        ((HOLset.listItems hyps, target), metisLib.METIS_TAC thms)
-    end
-
   fun expect_one_arg name args =
     case args of [arg] => arg
     | _ => raise ERR name "expected exactly one CPC :args term"
@@ -12453,16 +12439,6 @@ local
             (Thm.hypset result, allowed ())))))
     end
 
-  fun replay_bool prems conclusion =
-    case conclusion of
-      SOME target => metis_prove prems target
-    | NONE => raise ERR "bool" "CPC boolean step omitted its conclusion"
-
-  fun replay_arith prems conclusion =
-    case conclusion of
-      SOME target => arith_prove_from_prems prems target
-    | NONE => raise ERR "arith" "CPC arithmetic step omitted its conclusion"
-
   fun replay_string admit state name prems args =
     let
       fun same_const thy name tm =
@@ -16295,8 +16271,6 @@ local
            | HRareInventory =>
                replay_rare_inventory datatype_admit (#name rule)
                  prems located_args from_printed opaque
-           | HSets =>
-               opaque (replay_sets state (#name rule) prems args)
            | HArraysExt =>
                if List.null args then
                  opaque (replay_ext "arrays_ext" prems)
@@ -16318,11 +16292,8 @@ local
            | HDtCycle => datatype_result replay_dt_cycle
            | HDatatypeEq => datatype_result replay_datatype_eq
            | HResolution => checked_resolution ()
-           | HBool => from_printed (replay_bool prems)
-           | HArith => from_printed (replay_arith prems)
            | HString => opaque (
                replay_string datatype_admit state (#name rule) prems args)
-           | HArray => unsupported_step step
            | HCoreLaw law =>
                let
                  val located_target = ref NONE

@@ -5124,7 +5124,7 @@ val _ = block (fn () =>
             val text = expression (fn v => Redblackmap.find (names, (v,0)))
           in
             "(assume @p1 (not " ^ text ^ "))" ^
-            "(step @p2 " ^ text ^ " :rule arith)" ^
+            "(step @p2 " ^ text ^ " :rule generic_arithmetic)" ^
             "(step @p3 false :rule contra :premises (@p2 @p1))"
           end
         val theorem = replay_cpc_fixture ([], goal) steps

@@ -19,12 +19,12 @@ struct
   (* One constructor per registered replay handler, named H followed by the
      handler in CamelCase.  [handler_name] is the string view. *)
   datatype replay_handler =
-      HAciNorm | HAlphaEquiv | HAndElim | HAndIntro | HArith | HArithAbsEq
+      HAciNorm | HAlphaEquiv | HAndElim | HAndIntro | HArithAbsEq
       | HArithAbsIntGt | HArithMaxGeq1 | HArithMaxGeq2 | HArithMinLt2
       | HArithMultAbsComparison | HArithMultNeg | HArithMultPos
       | HArithMultSign | HArithReduction | HArithRel | HArithRule
-      | HArithSumUb | HArithTrichotomy | HArray | HArraysExt
-      | HArraysReadOverWrite | HArraysSelectConst | HBetaReduce | HBool
+      | HArithSumUb | HArithTrichotomy | HArraysExt
+      | HArraysReadOverWrite | HArraysSelectConst | HBetaReduce
       | HBvAshrByConst0 | HBvBitwiseSlicing | HBvLshrByConst0 | HBvNotIdemp
       | HBvPolyNorm | HBvPolyNormEq | HBvShlByConst0 | HBvShlByConst2
       | HBvWordRewrite | HBvXorDuplicate | HBvZeroExtendEliminate0 | HCnf
@@ -38,7 +38,7 @@ struct
       | HNotImpliesElim1 | HNotImpliesElim2 | HNotIteElim1 | HNotIteElim2
       | HNotNotElim | HNotOrElim | HProcessScope | HQuantDtSplit
       | HQuantRewrite | HQuantUnusedVars | HRareInventory | HRefl
-      | HReordering | HResolution | HRewrite | HScope | HSeqRewrite | HSets
+      | HReordering | HResolution | HRewrite | HScope | HSeqRewrite
       | HSetsExt | HSetsRewrite | HSkolemize | HSplit | HStepProve | HString
       | HSymm | HTrans
       | HTrueElim | HTrueIntro | HTrust
@@ -49,7 +49,6 @@ struct
     | HAlphaEquiv => "alpha_equiv"
     | HAndElim => "and_elim"
     | HAndIntro => "and_intro"
-    | HArith => "arith"
     | HArithAbsEq => "arith_abs_eq"
     | HArithAbsIntGt => "arith_abs_int_gt"
     | HArithMaxGeq1 => "arith_max_geq1"
@@ -64,12 +63,10 @@ struct
     | HArithRule => "arith_rule"
     | HArithSumUb => "arith_sum_ub"
     | HArithTrichotomy => "arith_trichotomy"
-    | HArray => "array"
     | HArraysExt => "arrays_ext"
     | HArraysReadOverWrite => "arrays_read_over_write"
     | HArraysSelectConst => "arrays_select_const"
     | HBetaReduce => "beta_reduce"
-    | HBool => "bool"
     | HBvAshrByConst0 => "bv_ashr_by_const_0"
     | HBvBitwiseSlicing => "bv_bitwise_slicing"
     | HBvLshrByConst0 => "bv_lshr_by_const_0"
@@ -130,7 +127,6 @@ struct
     | HRewrite => "rewrite"
     | HScope => "scope"
     | HSeqRewrite => "seq_rewrite"
-    | HSets => "sets"
     | HSetsExt => "sets_ext"
     | HSetsRewrite => "sets_rewrite"
     | HSkolemize => "skolemize"
@@ -1733,13 +1729,10 @@ struct
     mk_rule ProofRule ("distinct_values", HDatatype),
     mk_rule ProofRule ("dt_split", HDtSplit),
     mk_rule ProofRule ("dt-cycle", HDtCycle),
-    mk_rule ProofRule ("dt", HDatatype),
     mk_rule ProofRule ("resolution", HResolution),
     mk_rule ProofRule ("chain_resolution", HResolution),
     mk_rule ProofRule ("chain_m_resolution", HResolution),
     mk_rule ProofRule ("reordering", HReordering),
-    mk_rule ProofRule ("arith", HArith),
-    mk_rule ProofRule ("array", HArray),
     mk_rule ProofRule ("arrays_read_over_write_contra",
       HCoreLaw ArraysReadOverWriteContra),
     mk_rule ProofRule ("arrays_ext", HArraysExt),
@@ -1747,12 +1740,9 @@ struct
     mk_rule ProofRule ("arrays_read_over_write_1", HArraysReadOverWrite),
     mk_rule ProofRule ("arrays_read_over_write", HArraysReadOverWrite),
     (* cvc5 has used both this macro and the narrow [sets-*] rewrites. *)
-    mk_rule ProofRule ("sets", HSets),
     mk_rule ProofRule ("sets_singleton_inj", HCoreLaw SetsSingletonInj),
     mk_rule ProofRule ("sets_ext", HSetsExt),
-    mk_rule ProofRule ("bool", HBool),
     mk_rule ProofRule ("trust", HTrust),
-    mk_rule ProofRule ("str", HString),
     mk_rule ProofRule ("string_eager_reduction", HString),
     mk_rule ProofRule ("string_length_pos", HString),
     mk_rule ProofRule ("string_reduction", HString),
