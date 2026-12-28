@@ -92,6 +92,13 @@ struct
       val (branch, _) = Type.dom_rng branches
     in Library.is_number_type branch end
 
+  fun is_collection_image_type ty =
+    case Lib.total Type.dest_thy_type ty of
+      SOME {Thy = "smtstring", Tyop = "smtstr", ...} => true
+    | SOME {Thy = "smtfloat", Tyop = "smtfp", ...} => true
+    | SOME {Thy = "binary_ieee", Tyop = "float", ...} => true
+    | _ => false
+
   (* Discover the theories and ordering hints in one walk over shared
      subterms. A word literal stays closed, and an index numeral is skipped. *)
   fun theories_of t =
@@ -107,6 +114,7 @@ struct
       val words = ref false
       val arithmetic = ref false
       val finiteness = ref false
+      val finite_image = ref false
       val conditional = ref false
       val fp_term = SmtFpProve.new_is_fp_theory_term ()
       val bag_encoding = SmtBagProve.new_encoding_classifier ()
@@ -128,7 +136,6 @@ struct
           else test sequences SmtSeqProve.is_sequence_head subterm;
           note_bags subterm;
           test arrays SmtArrayProve.is_array_family_node subterm;
-          test finiteness SmtReplayCanon.is_finiteness_head subterm;
           test conditional numeric_conditional subterm;
           if carries Words ty then words := true
           else if carries Arithmetic ty then arithmetic := true
@@ -143,31 +150,46 @@ struct
       (* String values are opened last: the lists inside them are not
          sequence terms, unless they also occur outside. *)
       val values = ref []
-      (* A node enters the table when it is left (see [SmtResource.scan]). *)
+      fun note_image term finite =
+        if finite andalso not (!finite_image) andalso Term.is_comb term
+           andalso is_collection_image_type (Term.type_of term)
+        then finite_image := true else ()
+      (* A node enters the table when it is left (see [SmtResource.scan]).
+         Its cached flag records finiteness below that shared node. *)
       fun walk in_value under subterm =
         case SmtPointerTable.probe seen subterm of
-          SmtPointerTable.Bound () => ()
+          SmtPointerTable.Bound finite => finite
         | SmtPointerTable.Unbound place =>
-           (note in_value subterm;
-            if wordsSyntax.is_word_literal subterm then ()
-            else if not in_value andalso
-                    SmtSeqProve.is_smtstr_value subterm then
-              values := subterm :: !values
-            else
-              List.app (walk in_value (under orelse Term.is_abs subterm))
-                (if index_numeral subterm then [Term.rator subterm]
-                 else SmtResource.term_children_under under subterm);
-            SmtPointerTable.settle seen place subterm ())
-      val () = walk false false t
-      val () = List.app (fn value =>
-        List.app (walk true false) (SmtResource.term_children value)) (!values)
+            let
+              val _ = note in_value subterm
+              val here = SmtReplayCanon.is_finiteness_head subterm
+              val _ = if here then finiteness := true else ()
+              val below =
+                if wordsSyntax.is_word_literal subterm then false
+                else if not in_value andalso
+                        SmtSeqProve.is_smtstr_value subterm then
+                  (values := subterm :: !values; false)
+                else
+                  walk_children in_value (under orelse Term.is_abs subterm)
+                    (if index_numeral subterm then [Term.rator subterm]
+                     else SmtResource.term_children_under under subterm)
+              val finite = here orelse below
+              val _ = note_image subterm below
+              val _ = SmtPointerTable.settle seen place subterm finite
+            in finite end
+      and walk_children in_value under children =
+        List.foldl (fn (child, finite) => walk in_value under child orelse finite)
+          false children
+      val _ = walk false false t
+      val () = List.app (fn value => note_image value
+        (walk_children true false (SmtResource.term_children value))) (!values)
     in
       (List.mapPartial (fn (theory, found) =>
            if !found then SOME theory else NONE)
          [(FloatingPoint, floating_point), (Strings, strings),
           (Sequences, sequences), (Bags, bags), (ArraysSets, arrays),
           (Datatypes, datatypes), (Words, words), (Arithmetic, arithmetic)],
-       !string_atoms, !finiteness, !conditional, !lowered_bags)
+       !string_atoms, !finiteness, !conditional, !lowered_bags, !finite_image)
     end
 
   fun mentions_arithmetic t =
@@ -383,7 +405,7 @@ struct
     let
       val (closed, reopen) =
         SmtCongruence.close_equalities closed_type t
-      val (theories, _, _, _, lowered_bags) = theories_of closed
+      val (theories, _, _, _, lowered_bags, _) = theories_of closed
     in
       reopen (ladder false Lib.I [] leaf true lowered_bags
         (List.filter wanted theories) closed)
@@ -761,8 +783,8 @@ struct
     let
       val target = boolSyntax.list_mk_imp (List.map Thm.concl premises,
         conclusion)
-      val (theories, string_atoms, finiteness, conditional, lowered_bags) =
-        theories_of target
+      val (theories, string_atoms, finiteness, conditional, lowered_bags,
+           finite_image) = theories_of target
       val string_steps = Susp.delay SmtStringProve.step_searches
       fun lemmas t = #lemmas (Susp.force string_steps) t
       fun search t = #search (Susp.force string_steps) t
@@ -800,6 +822,18 @@ struct
             SOME proof => SOME proof
           | NONE => raise ERR "count-projection" "stronger array proof declined"
         end
+      fun prove_finite_collection () =
+        finite_collection_assumption premises conclusion
+      val finite_rungs =
+        if finiteness andalso List.exists
+             (fn theory => theory = FloatingPoint orelse theory = Strings)
+             theories then
+          [profile "finite-collection"
+             (SmtResource.budget_rung prove_finite_collection)]
+        else if finite_image then
+          [profile "finite-collection" (SmtResource.limited_rung
+             SmtResource.max_split_query_time prove_finite_collection ())]
+        else []
       val early =
         (if bag_premises andalso conditional andalso not string_atoms andalso
             boolSyntax.is_eq conclusion andalso
@@ -809,11 +843,7 @@ struct
          else []) @
         (if bag_premises then [profile "bags:count-assumption" count_assumption]
          else []) @
-        when (finiteness andalso List.exists
-            (fn theory => theory = FloatingPoint orelse theory = Strings)
-            theories)
-          "finite-collection"
-          (fn () => finite_collection_assumption premises conclusion) @
+        finite_rungs @
         when (SmtStringProve.states_occurrence target)
           "strings:lemmas" (fn () => close (lemmas (target, Lib.I)))
     in
