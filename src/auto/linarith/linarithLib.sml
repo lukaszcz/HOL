@@ -1355,6 +1355,72 @@ fun operator_bounds work direct assumptions =
       | _ => NONE
   end
 
+(* Splitting an operator common to x <= y, x <> y and the denial of
+   x < y would duplicate all three comparisons. The two branches of
+   the exclusion already contradict the denied goal and the bound.
+   Match the registered rules rather than expanding either endpoint. *)
+fun strict_bound work target affected =
+  let
+    val denial = boolSyntax.mk_neg target
+    fun given tm = List.exists (fn row =>
+      (candidate work; Term.aconv tm row)) affected
+    fun excluded (x, y) = boolSyntax.mk_neg (boolSyntax.mk_eq (x, y))
+    fun replay assumption bound turn split =
+      let
+        val _ = application work
+        val _ = normalization work
+        val left = Thm.NOT_ELIM (Thm.ASSUME denial)
+        val _ = application work
+        val _ = normalization work
+        val right = EQ_MP (SYM turn) (Thm.ASSUME bound)
+      in
+        MP (MP (MP split (assumption ())) left) (Thm.NOT_ELIM right)
+      end
+    fun match part th tm =
+      SOME (Drule.PART_MATCH part th tm) handle HOL_ERR _ => NONE
+    fun prove rel x y (instance : linarithData.linarith_instance) =
+      let
+        val {not_less, neqE, ...} = #kit instance
+        val neq = excluded (x, y)
+        val reverse = excluded (y, x)
+        val other = Term.list_mk_comb (rel, [y, x])
+        fun branch tm = boolSyntax.mk_imp (tm, boolSyntax.F)
+        fun cases assumption turn =
+          let val bound = boolSyntax.rhs (Thm.concl turn)
+          in
+            if not (given bound) then NONE
+            else
+              let
+                val _ = normalization work
+                val rule = boolSyntax.list_mk_imp
+                  ([neq, branch target, branch other], boolSyntax.F)
+              in
+                Option.map (replay assumption bound turn)
+                  (match Lib.I neqE rule)
+              end
+          end
+        fun refute assumption =
+          (normalization work;
+           Option.mapPartial (cases assumption)
+             (match boolSyntax.lhs not_less (boolSyntax.mk_neg other)))
+      in
+        if not (null (Thm.hyp neqE) andalso null (Thm.hyp not_less))
+        then NONE
+        else if given neq then refute (fn () => Thm.ASSUME neq)
+        else if given reverse then
+          refute (fn () => Drule.NOT_EQ_SYM (Thm.ASSUME reverse))
+        else NONE
+      end
+  in
+    case Lib.total linarithDecomp.binary_parts target of
+        NONE => NONE
+      | SOME (rel, x, y) =>
+          if Term.type_of x = Term.type_of y andalso given denial then
+            Option.mapPartial (prove rel x y)
+              (linarithData.instance_for (Term.type_of x))
+          else NONE
+  end
+
 (* A P-form operator split commonly leaves a complementary pair of
    implications.  Flattening them independently turns one binary sign
    choice into as many as four propositional cases.  When arithmetic can
@@ -1504,7 +1570,7 @@ type search_branch =
 
 fun split_on_demand_with caller work function config
                          {tac = split_tac, bounds, redex_of, has_direct,
-                          mentions_split} =
+                          mentions_split} target =
   let
     val limit = #split_limit config
     val _ = normalization work
@@ -1630,8 +1696,11 @@ fun split_on_demand_with caller work function config
                         limit_exceeded OperatorLimit work function limit
                       else
                         let
-                          val several =
-                            case affected of _ :: _ :: _ => true | _ => false
+                          fun strict () =
+                            if pending andalso final_call scope andalso
+                               Term.aconv conclusion boolSyntax.F
+                            then strict_bound work target affected
+                            else NONE
                           fun shared () =
                             case (scope, affected) of
                                 (Shared common, [source]) =>
@@ -1648,12 +1717,19 @@ fun split_on_demand_with caller work function config
                                augmentations = augmentations,
                                processed = processed} goal split ctxt
                         in
-                          if several orelse has_successor_split ctxt split
-                          then descend open_node
-                          else
-                            case shared () of
-                                SOME proof => ([], K proof)
-                              | NONE => descend node
+                          case affected of
+                              _ :: _ :: _ :: _ =>
+                                (case strict () of
+                                     SOME proof => ([], K proof)
+                                   | NONE => descend open_node)
+                            | [_, _] => descend open_node
+                            | _ =>
+                                if has_successor_split ctxt split then
+                                  descend open_node
+                                else
+                                  case shared () of
+                                      SOME proof => ([], K proof)
+                                    | NONE => descend node
                         end
                   | NONE => augment hint spent goal ctxt
               end
@@ -1749,7 +1825,7 @@ fun unabbrev_assumptions work (goal as (assumptions, _)) ctxt =
 fun full_search work search conclusion =
   Tactical.EVERY
     [Tactic.CCONTR_TAC, Tactical.TRY opposite_tac, unabbrev_assumptions work,
-     filter_relevant, search (unregistered_hint conclusion)]
+     filter_relevant, search conclusion (unregistered_hint conclusion)]
 
 fun cfg_linarith_tac_with make_work function config arguments =
   let

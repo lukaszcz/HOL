@@ -5720,7 +5720,7 @@ local
                HOLset.addList (Term.empty_tmset, choice :: bounds)) end
       | _ => false
   val closes = uses key
-  fun within candidates assumptions =
+  fun proves_within goal candidates assumptions =
     let
       val b = searchBudget.create
         {candidates = SOME candidates, applications = NONE,
@@ -5733,7 +5733,26 @@ local
             null (Thm.hyp th) andalso Term.aconv (Thm.concl th) tm
         | _ => false
     end
+  val within = proves_within goal
 in
+val _ =
+  check
+    ("a shared strict bound does not require splitting every minimum",
+     fn () =>
+       let
+         val t = ``MIN (x:num) y + MIN a b + MIN c d + MIN e f + MIN k l``
+         val bounds = [``^t <= 1``, ``^t <> 1``]
+         val given = bounds @ offsets
+         val goal = ``^t < 1``
+         val tac = Tactical.VALID (linarithLib.LINARITH_TAC [])
+       in
+         proves_within goal 100000 given andalso
+         case tac (given, goal) (Context.snapshot ()) of
+             ([], proof) => HOLset.equal (Thm.hypset (proof []),
+                               HOLset.addList (Term.empty_tmset, bounds))
+           | _ => false
+       end)
+
 val _ =
   check
     ("a bound on a witness cannot settle a case about a free variable",
