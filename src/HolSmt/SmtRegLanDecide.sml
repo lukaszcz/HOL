@@ -296,7 +296,9 @@ struct
     | Comp of re
     | Star of re
     | Loop of re * Arbnum.num * Arbnum.num
-    | Opaque of int * term
+    (* Original syntax for guards, and the operand of a computed reversal
+       when the leaf is created inside the session. *)
+    | Opaque of int * term * re option
     | OpaqueDerivative of re * term
 
   fun id_of (Re {id, ...}) = id
@@ -364,7 +366,7 @@ struct
     | Comp r => ([7, id_of r], [])
     | Star r => ([8, id_of r], [])
     | Loop (r, i, n) => ([9, id_of r], [i, n])
-    | Opaque (id, _) => ([10, id], [])
+    | Opaque (id, _, _) => ([10, id], [])
     | OpaqueDerivative (r, c) =>
         ([11, id_of r], if is_var c then [] else [numSyntax.dest_numeral c])
 
@@ -372,7 +374,7 @@ struct
   type session =
     {nodes : (key, re) Redblackmap.dict ref,
      opaque : (term, int) Redblackmap.dict ref,
-     assignments : (term * bool) list,
+     assignments : (term, term * bool) Redblackmap.dict,
      character : term,
      reversals : (int, normal) Redblackmap.dict ref,
      (* concatenations, unions and intersections of two normal forms, keyed
@@ -396,8 +398,8 @@ struct
      (* the theorems about normal forms that the input needs, newest first,
         each with the place for its instance at the expressions *)
      links : (thm option ref * thm Susp.susp) list ref,
-     (* Residual words share the same final instantiation as regex nodes. *)
-     words : (term, term) Lib.subst ref}
+     (* Residual words and opaque inputs are placed in one instantiation. *)
+     parameters : (term, term) Lib.subst ref}
 
   fun session_for character assignments : session =
     {nodes = ref (Redblackmap.mkDict key_compare),
@@ -413,7 +415,7 @@ struct
      converted = SmtReplayCanon.new_pointer_table (),
      leaves = ref (Redblackmap.mkDict Term.compare),
      links = ref [],
-     words = ref []}
+     parameters = ref []}
 
   fun new_session assignments = session_for (genvar numSyntax.num) assignments
 
@@ -498,14 +500,17 @@ struct
   fun unsupported_derivative () =
     raise ERR "derivative" "unpaired derivative of an opaque regexp"
 
-  fun assume_nullable (s : session) tm =
-    let val test = mk_comb (nullable_tm, tm)
-    in
-      case List.find (fn (r, _) => aconv r tm) (#assignments s) of
-        SOME (_, true) => (true, fn () => EQT_INTRO (ASSUME test))
-      | SOME (_, false) => (false, fn () => EQF_INTRO (ASSUME (mk_neg test)))
-      | NONE => raise Split_nullable tm
+  fun assume_nullable (s : session) original =
+    case Redblackmap.peek (#assignments s, original) of
+      SOME (_, value) => value
+    | NONE => raise Split_nullable original
+
+  fun nullable_guard (s : session) original term =
+    let val test = mk_comb (nullable_tm, term) in
+      if assume_nullable s original then EQT_INTRO (ASSUME test)
+      else EQF_INTRO (ASSUME (mk_neg test))
     end
+
 
   fun node (s : session) shape =
     memo (#nodes s) (key_of shape) (fn () =>
@@ -535,7 +540,12 @@ struct
               (list_mk_comb (loop_tm,
                  [term_of r, numSyntax.mk_numeral i, numSyntax.mk_numeral n]),
                (fn () => is_number Arbnum.zero i orelse nullable r), [r])
-          | Opaque (_, tm) => (tm, fn () => #1 (assume_nullable s tm), [])
+          | Opaque (_, original, operand) =>
+              let
+                val (body, children) = case operand of
+                  NONE => (original, [])
+                | SOME r => (app1 reverse_tm r, [r])
+              in (body, fn () => assume_nullable s original, children) end
           | OpaqueDerivative (r, c) =>
               (list_mk_comb (deriv_tm, [c, term_of r]),
                unsupported_derivative, [r])
@@ -562,13 +572,23 @@ struct
           (case shape of OpaqueDerivative (_, c) => is_var c | _ => false)
           orelse List.exists character_dependent children
         val (term, definition) =
-          if List.null children then (tm, NONE)
-          else
+          if not (List.null children) then
             let val v = genvar reglan_ty
             in
               #compounds s := (id, dependent, (v, tm)) :: !(#compounds s);
               (v, SOME tm)
             end
+          else
+            case shape of
+              Opaque _ =>
+                if is_comb tm then
+                  let val name = genvar reglan_ty
+                  in
+                    #parameters s := (name |-> tm) :: !(#parameters s);
+                    (name, NONE)
+                  end
+                else (tm, NONE)
+            | _ => (tm, NONE)
       in
         Re {id = id, shape = shape, term = term, definition = definition,
             nullable = Susp.delay empty_word, chars = chars,
@@ -579,7 +599,8 @@ struct
                | _ => List.exists has_opaque_derivative children),
             nullable_thm = Susp.delay
               (case shape of
-                 Opaque (_, tm) => (fn () => #2 (assume_nullable s tm) ())
+                 Opaque (_, original, _) =>
+                   (fn () => nullable_guard s original term)
                | OpaqueDerivative _ => unsupported_derivative
                | _ => nullability s (id, term, definition) children)}
       end)
@@ -631,7 +652,7 @@ struct
         | Comp y => (8, [], [y], [])
         | Star y => (9, [], [y], [])
         | Loop (y, i, n) => (10, [], [y], [i, n])
-        | Opaque (id, _) => (11, [], [], [Arbnum.fromInt id])
+        | Opaque (id, _, _) => (11, [], [], [Arbnum.fromInt id])
         | OpaqueDerivative (r, c) =>
             (12, [], [r], if is_var c then [] else [numSyntax.dest_numeral c])
 
@@ -1103,13 +1124,16 @@ struct
 
   (* Restore a group of shared definitions from children to parents.
      Variables from the other group remain named. *)
-  fun restore_compounds words compounds th =
+  fun restore_compounds inputs compounds th =
     let
       fun written full tm =
         if is_comb tm then
           mk_comb (written full (rator tm), written full (rand tm))
         else
           case Redblackmap.peek (full, tm) of SOME e => e | NONE => tm
+      val originals = List.foldl (fn ({redex, residue}, full) =>
+        Redblackmap.insert (full, redex, residue))
+        (Redblackmap.mkDict Term.compare) inputs
       val (_, theta, dependent, independent) =
         List.foldr (fn ((_, depends, (v, tm)), (full, theta, yes, no)) =>
           let
@@ -1118,11 +1142,11 @@ struct
           in
             (Redblackmap.insert (full, v, e), (v |-> e) :: theta, yes, no)
           end)
-          (Redblackmap.mkDict Term.compare, [], [], []) compounds
+          (originals, [], [], []) compounds
       fun remove [] th = th
         | remove expressions th = discharge (List.map REFL expressions) th
     in
-      remove independent (remove dependent (INST (words @ theta) th))
+      remove independent (remove dependent (INST (inputs @ theta) th))
     end
 
   (* Restore all remaining definitions for the delayed theorems together. *)
@@ -1132,7 +1156,7 @@ struct
     | links =>
         let
           val proofs = List.map (Susp.force o #2) links
-          val th = restore_compounds (!(#words s)) (!(#compounds s))
+          val th = restore_compounds (!(#parameters s)) (!(#compounds s))
             (conjoined proofs)
         in
           List.app (fn (instance, th) => instance := SOME th)
@@ -1223,14 +1247,41 @@ struct
   (* The normal form of an expression of the input, with the proof that the
      expression, as it is given, is equivalent to it.  The proofs are forced
      after the session is concluded. *)
-  fun opaque (s : session) tm =
+  fun opaque_node (s : session) original operand =
     let
-      val key = memo (#opaque s) tm
+      val canonical = case Redblackmap.peek (#assignments s, original) of
+          SOME (term, _) => term
+        | NONE => original
+      val key = memo (#opaque s) canonical
         (fn () => Redblackmap.numItems (!(#opaque s)))
-      val r = node s (Opaque (key, tm))
     in
-      proved (r, fn () => refl tm)
+      node s (Opaque (key, canonical, operand))
     end
+
+  fun opaque s tm =
+    let
+      val r = opaque_node s tm NONE
+      val name = term_of r
+      val proof =
+        if is_comb tm then later s (Susp.delay (fn () => refl name))
+        else fn () => refl name
+      fun prove () =
+        if Portable.pointer_eq (tm, name) then refl tm
+        else
+          let
+            val theorem = proof ()
+            val target = list_mk_comb (equiv_tm, [tm, rand (concl theorem)])
+          in SmtReplayTermBridge.align_conclusion target theorem end
+    in
+      proved (r, prove)
+    end
+
+  fun opaque_original r =
+    case shape_of r of
+      Opaque (_, original, _) => original
+    | OpaqueDerivative (operand, code) =>
+        list_mk_comb (deriv_tm, [code, opaque_original operand])
+    | _ => raise ERR "opaque_original" "not an opaque state"
 
   (* -------------------------------------------------------------------- *)
   (* Derivatives                                                          *)
@@ -1444,6 +1495,10 @@ struct
           val raw = mk_comb (reverse_tm, term_of r)
           fun atom () = by_law s
             (r, law laws (fst (strip_comb (term_of r))), raw)
+          fun opaque_reverse () =
+            let val original = mk_comb (reverse_tm, opaque_original r) in
+              unchanged s (opaque_node s original (SOME r))
+            end
           fun through operator (result, proof) =
             proved (result, fn () =>
               trans (apply (law named operator) raw [definition s r])
@@ -1484,15 +1539,14 @@ struct
                   trans (apply reglan_loop_equiv reversed [proof_of child])
                     (proof_of output))
               end
-          | Opaque _ =>
-              (case strip_comb (term_of r) of
-                 (head, [body]) =>
-                   if same_const head reverse_tm then
-                     proved (#1 (opaque s body), fn () =>
-                       rewr reglan_reverse_involution raw)
-                   else opaque s raw
-               | _ => opaque s raw)
-          | OpaqueDerivative _ => opaque s raw
+          | Opaque (_, _, SOME operand) =>
+              proved (operand, fn () =>
+                let val unfolding = AP_TERM reverse_tm (definition s r) in
+                  trans (equal_equiv unfolding)
+                    (rewr reglan_reverse_involution (rhs (concl unfolding)))
+                end)
+          | Opaque (_, _, NONE) => opaque_reverse ()
+          | OpaqueDerivative _ => opaque_reverse ()
         end)
   end
 
@@ -1857,9 +1911,9 @@ struct
             fold pair (mp context_join (CONJ (close left) (close right)))
     in close end
 
-  fun discharge_class (s : session) ranges ((lo, hi), member, th) =
+  fun discharge_class (s : session) code ranges ((lo, hi), member, th) =
     let
-      val char_in = char_in_at (#character s)
+      val char_in = char_in_at code
       fun char_set intervals = list_mk_disj (List.map char_in intervals)
       val inside = char_in (lo, hi)
       fun fact (tag, bounds) prove =
@@ -1992,8 +2046,9 @@ struct
     in
       split_intervals char_var
         (List.map (fn (interval, member, th) =>
-           (interval, discharge_class s ranges (interval, member, th))) cases)
-        beyond
+           let val proof = discharge_class s char_var ranges
+             (interval, member, th)
+           in (interval, proof) end) cases) beyond
     end
 
   (* |- the step property of the pair, at the character char_var *)
@@ -2145,25 +2200,30 @@ struct
 
   (* Query the empty word only when a derivative needs to distinguish it.
      The same assignment is used throughout one exploration. *)
-  fun with_nullability run input =
+  fun with_nullability_align align run input =
     let
       fun prove assumptions =
         run (new_session assumptions) input
         handle Split_nullable r =>
           let
-            val positive = prove ((r, true) :: assumptions)
-            val negative = prove ((r, false) :: assumptions)
+            val positive = prove (Redblackmap.insert
+              (assumptions, r, (r,true)))
+            val negative = prove (Redblackmap.insert
+              (assumptions, r, (r,false)))
             val test = mk_comb (nullable_tm, r)
+            val negative =
+              align (concl positive) negative
+              handle HOL_ERR _ => raise ERR "with_nullability"
+                "membership depends on nullability"
           in
-            if aconv (concl positive) (concl negative) then
-              DISJ_CASES (SPEC test boolTheory.EXCLUDED_MIDDLE)
-                positive negative
-            else raise ERR "with_nullability"
-              "membership depends on nullability"
+            DISJ_CASES (SPEC test boolTheory.EXCLUDED_MIDDLE) positive negative
           end
     in
-      prove []
+      prove (Redblackmap.mkDict (SmtReplayTermBridge.new_term_order ()))
     end
+
+  fun with_nullability run =
+    with_nullability_align SmtReplayTermBridge.align_conclusion run
 
   fun derivative_equiv s (r, t) =
     let
@@ -2196,6 +2256,17 @@ struct
       val () = conclude s
     in
       transport_subset (r, t) (proof_of x, proof_of y) (related ())
+    end
+
+  (* Both inclusion branches specialize the same quantified law with the
+     original endpoint objects. Alpha conversion checks the binder and
+     reaches those shared objects without opening them. *)
+  fun derivative_subset_with_guards pair =
+    let
+      fun align target theorem =
+        EQ_MP (ALPHA (concl theorem) target) theorem
+    in
+      with_nullability_align align derivative_subset pair
     end
 
   (* Each Boolean node has one name.  The SAT goal contains only equations
@@ -2328,8 +2399,8 @@ struct
     fun subset_prove (pair as (r, t)) =
       if applicable r orelse applicable t then
         (prove Inclusion pair
-         handle HOL_ERR _ => with_nullability derivative_subset pair)
-      else with_nullability derivative_subset pair
+         handle HOL_ERR _ => derivative_subset_with_guards pair)
+      else derivative_subset_with_guards pair
   end
 
   (* One proof of a class derivative serves all intervals of the class. *)
@@ -2355,9 +2426,13 @@ struct
                   val related = relate session Equivalence
                     (#1 dx, #1 output)
                   val derivative = later session (#2 dx)
+                  (* Introduce the actual character with the opaque inputs,
+                     while the derivative theorem is still named. *)
+                  val () = #parameters session :=
+                    (char_var |-> code) :: !(#parameters session)
                   val () = conclude session
                   val c = mk_var ("c", numSyntax.num)
-                  val lift = mp (INST [c |-> char_var] derivative_congruence)
+                  val lift = mp (INST [c |-> code] derivative_congruence)
                     (proof_of source)
                 in
                   trans lift (trans (derivative ())
@@ -2368,9 +2443,8 @@ struct
                 let
                   val inside = ASSUME (char_in_at code interval)
                   fun derivative target =
-                    INST [char_var |-> code]
-                      (discharge_class outer ranges
-                        (interval, member, compare target))
+                    discharge_class outer code ranges
+                      (interval, member, compare target)
                 in (interval, consume inside derivative) end
             in
               List.map finish intervals
@@ -2610,7 +2684,7 @@ struct
         if listSyntax.is_nil rest then rest
         else
           let val name = genvar (type_of rest)
-          in #words s := (name |-> rest) :: !(#words s); name end
+          in #parameters s := (name |-> rest) :: !(#parameters s); name end
       val word =
         List.foldr (fn (code, tail) => listSyntax.mk_cons (code_tm code, tail))
           tail codes
