@@ -57,6 +57,8 @@ local
       fun visit AtomicProvenance = emit "atom"
         | visit (ParameterProvenance name) =
             (emit "parameter("; emit name; emit ")")
+        | visit (ArithmeticReductionProvenance _) =
+            emit "arithmetic reduction operand syntax"
         | visit (ApplicationProvenance (head, operands)) =
             (emit "application("; emit head; emit ",";
              visit_operands operands; emit ")")
@@ -110,6 +112,7 @@ local
       val code = case item of
           AtomicProvenance => 0
         | ParameterProvenance name => 59 * string_hash name
+        | ArithmeticReductionProvenance _ => 61
         | ApplicationProvenance (head, operands) =>
             17 * string_hash head + arity 8 operands
         | BinderProvenance (head, _) => 31 * string_hash head + 1
@@ -226,6 +229,7 @@ local
                   case item of
                     AtomicProvenance => (AtomicProvenance, true, false)
                   | ParameterProvenance _ => (item, true, false)
+                  | ArithmeticReductionProvenance _ => (item, true, false)
                   | UnavailableProvenance _ => (item, false, false)
                   | AmbiguousProvenance _ => (item, false, false)
                   | EqualityProvenance (left, right) =>
@@ -11542,6 +11546,7 @@ local
                 AtomicProvenance => UnavailableProvenance
                   "atomic occurrence may contain a skolem substitution"
               | ParameterProvenance _ => provenance
+              | ArithmeticReductionProvenance _ => provenance
               | ApplicationProvenance (head, operands) =>
                   ApplicationProvenance (head, List.map substituted operands)
               | BinderProvenance (head, body) =>
@@ -12140,13 +12145,8 @@ local
           | NONE => false
       in
         case provenance of
-          ApplicationProvenance (_, [_, ParameterProvenance "numeral"]) => true
-        | ApplicationProvenance (_, [_, AtomicProvenance]) => stated_literal ()
-        | ApplicationProvenance (_, [_, UnavailableProvenance _]) =>
-            stated_literal ()
-        | ApplicationProvenance (_, [_, AmbiguousProvenance _]) =>
-            stated_literal ()
-        | ApplicationProvenance (_, [_, _]) => false
+          ArithmeticReductionProvenance IntegerNumeralDivisor => true
+        | ArithmeticReductionProvenance IntegerExpressionDivisor => false
         | _ => stated_literal ()
       end
 
@@ -12177,18 +12177,17 @@ local
     val integer_divisor = specialise
       HolSmtTheory.smt_rdiv_integer_divisor_reduction
 
-    (* CPC inserts a real coercion on each integer operand of division.
+    (* The by-zero witness always takes the elaborated real numerator.
        The denominator's zero test uses its original sort. *)
     fun real_division_reduction
         (input as (term, operands, provenance, target)) =
       case (operands, provenance) of
-        ([numerator, denominator], ApplicationProvenance (_, [_, source])) =>
-          (case (Lib.total intrealSyntax.dest_real_of_int denominator,
-                 source) of
-             (_, ApplicationProvenance ("to_real", _)) => real_division input
-           | (SOME divisor, _) => integer_divisor
-               (term, [numerator, divisor], provenance, target)
-           | _ => real_division input)
+        ([numerator, denominator],
+         ArithmeticReductionProvenance
+           (RealDivisionOperands (_, ReductionInt))) =>
+          integer_divisor (term,
+            [numerator, intrealSyntax.dest_real_of_int denominator],
+            provenance, target)
       | _ => real_division input
 
     val log2_bounds = specialise (Conv.CONV_RULE

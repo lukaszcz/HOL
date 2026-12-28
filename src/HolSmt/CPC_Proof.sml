@@ -2030,6 +2030,13 @@ struct
     | EqResolveConjunction
     | CongruenceConjunction
 
+  datatype reduction_sort = ReductionInt | ReductionReal
+
+  datatype reduction_source =
+      IntegerNumeralDivisor
+    | IntegerExpressionDivisor
+    | RealDivisionOperands of reduction_sort * reduction_sort
+
   datatype term_provenance =
       AtomicProvenance
     | ApplicationProvenance of string * term_provenance list
@@ -2037,6 +2044,7 @@ struct
        index, the selector of a datatype update, or the constructor of a
        tester, as the proof writes it. *)
     | ParameterProvenance of string
+    | ArithmeticReductionProvenance of reduction_source
     | BinderProvenance of string * term_provenance
     | BinderBlockProvenance of string * int * term_provenance
     | EqualityProvenance of term_provenance * term_provenance
