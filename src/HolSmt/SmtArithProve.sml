@@ -1336,6 +1336,29 @@ struct
     in {refuter = refuter, sos = sos}
     end
 
+  (* The integer ring can combine polynomial equalities over opaque
+     integer values, including floors, once the native goal is compact. *)
+  fun integer_equation_chain target =
+    let
+      fun equation tm =
+        boolSyntax.is_eq tm andalso
+        Term.type_of (boolSyntax.lhs tm) = intSyntax.int_ty
+      val (premises, conclusion) = boolSyntax.strip_imp_only target
+      val seen = SmtReplayCanon.new_pointer_table ()
+      fun premise tm =
+        if boolSyntax.is_conj tm then
+          not (SmtPointerTable.mark seen tm) orelse
+          let val (a, b) = boolSyntax.dest_conj tm
+          in premise a andalso premise b end
+        else equation tm
+    in
+      equation conclusion andalso List.all premise premises
+    end
+
+  fun mixed_integer_ring target =
+    if integer_equation_chain target then Library.int_ring_prove target
+    else raise ERR "mixed_integer_ring" "no integer equation chain"
+
   (* The shape determines the order of the applicable methods. A timed
      search resumes only if the other methods decline. *)
   fun arithmetic_search normalized (plan : SmtNonlinearProve.plan) t =
@@ -1413,7 +1436,8 @@ struct
     in
       if mixed () then
         SmtResource.budget_ladder refuter
-          (limited trial "arith(total-and-casts)" normalized ::
+          (SmtResource.limited_rung trial (native mixed_integer_ring) () ::
+           limited trial "arith(total-and-casts)" normalized ::
            first :: (early @ later))
       else if ((nonlinear orelse euclidean ()) andalso Susp.force shared)
          orelse nested () then
@@ -2146,18 +2170,27 @@ struct
                    Susp.force order (target, input) = EQUAL
                 then raise ERR "prove_with_cases" "refutation already scheduled"
                 else nonlinear_cases input
-              fun with_cases () = Library.arith_prove_with_cases derived goal
+              fun derived_ring input =
+                if (Portable.pointer_eq (goal, input) orelse
+                    Susp.force order (goal, input) = EQUAL) andalso
+                   integer_equation_chain goal then
+                  raise ERR "prove_with_cases" "integer ring already scheduled"
+                else Library.int_ring_prove input
             in
               if mixed then
                 linear_rungs goal handle err as Feedback.HOL_ERR _ =>
-                  if Library.contains_conditional goal then with_cases ()
+                  if Library.contains_conditional goal then
+                    Library.arith_prove_with_cases_using derived_ring
+                      derived goal
                   else raise err
-              else with_cases ()
+              else Library.arith_prove_with_cases derived goal
             end
           val native = SmtResource.limited_rung SmtResource.max_split_query_time
             (project cases) ()
-          val alternatives = native ::
-            (if Susp.force nonlinear then [sos] else [])
+          val alternatives =
+            (if mixed then [SmtResource.limited_rung
+               SmtResource.max_split_query_time (project mixed_integer_ring) ()]
+             else []) @ (native :: (if Susp.force nonlinear then [sos] else []))
         in SmtResource.budget_ladder refuter alternatives end
       else Library.arith_prove_with_cases nonlinear_cases target
     end

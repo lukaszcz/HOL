@@ -2894,13 +2894,16 @@ struct
         "unexpected sequent"
     end
 
+  fun int_ring_prove target =
+    arith_profile "int-ring" Tactical.TAC_PROOF
+      (([], target), intLib.INT_RING_TAC)
+
   (* Polynomial arithmetic should treat conditional branches as opaque atoms;
      splitting them first is both unnecessary and potentially exponential. *)
-  fun arith_prove_raw nonlinear tm =
+  fun arith_prove_raw_using ring nonlinear tm =
     let
       fun raw target =
-        arith_profile "int-ring" Tactical.TAC_PROOF
-          (([], target), intLib.INT_RING_TAC)
+        ring target
         handle Feedback.HOL_ERR _ =>
           arith_profile "int-arith" intLib.ARITH_PROVE target
         handle Feedback.HOL_ERR _ =>
@@ -2930,7 +2933,7 @@ struct
   (* cvc5 and Z3 may lower MIN/MAX or natural subtraction to conditionals.
      Normalize just that shape before arithmetic, rather than broadening the
      ordinary arithmetic path to case-split every goal. *)
-  fun arith_prove_conditional nonlinear tm =
+  fun arith_prove_conditional_using ring nonlinear tm =
     if not (contains_conditional tm) then
       raise Feedback.mk_HOL_ERR "Library" "arith_prove_conditional"
         "no conditional arithmetic subterm"
@@ -2951,20 +2954,29 @@ struct
           raise Feedback.mk_HOL_ERR "Library" "arith_prove_conditional"
             "conditional normalization made no progress"
         else
-          Thm.EQ_MP (Thm.SYM tm_eq_tm') (arith_prove_raw nonlinear tm')
+          Thm.EQ_MP (Thm.SYM tm_eq_tm') (arith_prove_raw_using ring nonlinear tm')
       end
 
   (* The caller prepares the goal and supplies the same nonlinear search
      for the original target and for goals derived by conditional bounds. *)
-  fun arith_prove_with_cases nonlinear tm =
-    arith_prove_raw nonlinear tm
+  fun arith_prove_with_cases_using ring nonlinear tm =
+    arith_prove_raw_using ring nonlinear tm
     handle Feedback.HOL_ERR _ =>
-    arith_prove_conditional nonlinear tm
+    arith_prove_conditional_using ring nonlinear tm
     handle Feedback.HOL_ERR _ =>
     if is_nonlinear tm andalso not (contains_nonpolynomial_arithmetic tm) then
       arith_profile "nonlinear" nonlinear tm
     else raise Feedback.mk_HOL_ERR "Library" "arith_prove_with_cases"
       ("failed: " ^ term_to_string tm)
+
+  fun arith_prove_raw nonlinear tm =
+    arith_prove_raw_using int_ring_prove nonlinear tm
+
+  fun arith_prove_conditional nonlinear tm =
+    arith_prove_conditional_using int_ring_prove nonlinear tm
+
+  fun arith_prove_with_cases nonlinear tm =
+    arith_prove_with_cases_using int_ring_prove nonlinear tm
 
   fun NLA_TAC (goal as (_, term)) ctxt =
     if term_contains_real_ty term then
