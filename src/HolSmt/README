@@ -34,9 +34,9 @@ SmtCongruence.{sig,sml} Equality reasoning written into a goal for provers:
                         congruence, symmetry and transitivity.
 SmtDatatypeProve.sml    Checked proofs for SMT-LIB datatype operations.
 SmtFpProve.sml          Checked proofs for SMT-LIB floating-point operations.
-SmtNonlinearProve.{sig,sml} Checked proofs about products and integer
-                        division: case splits, linear arithmetic over
-                        monomials and products of pairs of facts.
+SmtNonlinearProve.{sig,sml} Checked nonlinear arithmetic by case splits,
+                        linear arithmetic over monomials, and products of
+                        facts, including univariate polynomial certificates.
 SmtListedBits.{sig,sml} Proofs about a word given as a list of its bits.
 SmtSeqEquations.{sig,sml}
                         Concatenation, prefix, suffix, order and replacement
@@ -431,8 +431,15 @@ Arithmetic replay can reject a goal using a sampled counterexample. Early
 linear trials can simplify plain polynomials or treat products and symbolic
 divisors as opaque. Direct product bounds can be tried before refutation.
 SmtNonlinearProve tests the available facts by linear arithmetic over
-monomials before deriving products or splitting branches. Nested divisions
-and heavily shared arithmetic can put this refutation first. Linear goals
+monomials before cancelling common factors by sign or deriving products of
+facts. For one real variable, it uses exact rational Bernstein coefficients
+over the tightest bounds, dividing the interval when necessary. A single
+bound can also certify a polynomial whose expansion in powers of that bound
+has the required sign. When a nonlinear fact excludes a tail of the real
+line, that certificate supplies a missing interval endpoint. Nonzero literal
+SMT real divisors are converted to
+field division before linear and nonlinear arithmetic. Nested divisions and
+heavily shared arithmetic can put refutation first. Linear goals
 with literal Euclidean divisors can run the native procedure under the
 enclosing budget. A compact equivalence in that fragment can try the native
 procedure on both directions together before proving them separately.
@@ -481,6 +488,11 @@ It does not claim that raw `float` record equality is SMT FloatingPoint
 equality: any residual raw-float term is emitted with an uninterpreted sort,
 never an FP sort.  Checked Z3 and cvc5 replay covers the corpus-demonstrated
 part of this surface; unsupported symbolic shapes are named D2 gates.
+
+Checked replay lowers format conversion and signed and unsigned word
+conversion through proved word circuits. It evaluates real conversions whose
+arguments are closed. Open real conversions enter the graph as opaque
+floating-point inputs.
 
 Phase 4 FloatingPoint support and diagnostic matrix:
 

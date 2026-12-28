@@ -4946,6 +4946,41 @@ Proof
   pop_assum mp_tac >> ASM_REWRITE_TAC [realTheory.REAL_SUB_0]
 QED
 
+Theorem smt_factor_pos:
+  !x:real. 0 < x ==>
+    (!q. 0 <= x * q <=> 0 <= q) /\
+    (!q. 0 < x * q <=> 0 < q)
+Proof
+  gen_tac >> strip_tac >> conj_tac >> gen_tac
+  >- (mp_tac (Q.SPECL [`x`, `0r`, `q`] realTheory.REAL_LE_LMUL) >>
+      asm_rewrite_tac [realTheory.REAL_MUL_RZERO]) >>
+  irule realTheory.REAL_LT_LMUL_0 >> asm_rewrite_tac []
+QED
+
+Theorem smt_factor_neg:
+  !x:real. x < 0 ==>
+    (!q. 0 <= x * q <=> 0 <= -q) /\
+    (!q. 0 < x * q <=> 0 < -q)
+Proof
+  gen_tac >> strip_tac >> conj_tac >> gen_tac
+  >- (mp_tac (Q.SPECL [`x`, `0r`, `q`] realTheory.REAL_LE_LMUL_NEG) >>
+      asm_rewrite_tac [realTheory.REAL_MUL_RZERO, realTheory.REAL_NEG_GE0]) >>
+  mp_tac (Q.SPECL [`x`, `0r`, `q`] realTheory.REAL_LT_LMUL_NEG) >>
+  asm_rewrite_tac [realTheory.REAL_MUL_RZERO, realTheory.REAL_NEG_GT0]
+QED
+
+Theorem smt_real_sign_split:
+  !x:real. x < 0 \/ (x = 0) \/ 0 < x
+Proof
+  RealArith.REAL_ARITH_TAC
+QED
+
+Theorem smt_strict_power:
+  !x n. 0 < x ==> 0 < x pow n
+Proof
+  Cases_on `n` >> simp [realTheory.POW_POS_LT]
+QED
+
 Theorem real_of_int_pow:
   !x n. real_of_int (x ** n) = real_of_int x pow n
 Proof
@@ -5971,4 +6006,53 @@ Theorem smt_string_lex_le:
 Proof
   simp [stringTheory.string_le_def, stringTheory.string_lt_LLEX,
         smt_lex_le_def, boolTheory.DISJ_COMM]
+QED
+
+(* A one-bit shift has only a zero and a one count. *)
+Theorem word1_shift_projections:
+  ((x : word1) <<~ y) ' 0 <=> x ' 0 /\ ~(y ' 0)
+Proof
+  wordsLib.Cases_on_word_value `x` >>
+  wordsLib.Cases_on_word_value `y` >> EVAL_TAC
+QED
+
+Theorem word1_right_shift_projections:
+  (((x : word1) >>>~ y) ' 0 <=> x ' 0 /\ ~(y ' 0)) /\
+  (((x : word1) >>~ y) ' 0 <=> x ' 0)
+Proof
+  wordsLib.Cases_on_word_value `x` >>
+  wordsLib.Cases_on_word_value `y` >> EVAL_TAC
+QED
+
+Theorem smt_array_eq_at_choice =
+let
+  open HolKernel
+  val t = ``!f g:'a->'b. (f = g) <=>
+                (f (@x. f x <> g x) = g (@x. f x <> g x))``
+  val (vars, core) = boolSyntax.strip_forall t
+  val (whole, point) = boolSyntax.dest_eq core
+  val witness = rand (boolSyntax.lhs point)
+  val ext = Conv.REWR_CONV boolTheory.FUN_EQ_THM whole
+  val not_all = Thm.AP_TERM boolSyntax.negation ext
+  val exists = Conv.CONV_RULE
+    (Conv.NOT_FORALL_CONV)
+    (Thm.EQ_MP not_all (Thm.ASSUME (boolSyntax.mk_neg whole)))
+  val differs = Drule.SELECT_RULE exists
+  val falsehood = Thm.MP (Thm.NOT_ELIM differs) (Thm.ASSUME point)
+  val forward = Thm.DISCH whole (Thm.AP_THM (Thm.ASSUME whole) witness)
+  val backward = Thm.DISCH point (Thm.CCONTR whole falsehood)
+in Thm.GENL vars (Drule.IMP_ANTISYM_RULE forward backward) end
+
+Theorem smt_cond_eq_left:
+  !p (x:'a) y z.
+    ((if p then x else y) = z) <=> ((p /\ (x = z)) \/ (~p /\ (y = z)))
+Proof
+  Cases >> simp []
+QED
+
+Theorem smt_cond_eq_right:
+  !p (x:'a) y z.
+    (z = (if p then x else y)) <=> ((p /\ (z = x)) \/ (~p /\ (z = y)))
+Proof
+  Cases >> simp []
 QED

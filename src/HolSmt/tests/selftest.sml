@@ -1367,6 +1367,12 @@ in
       [thm_Z3, thm_Z3p_v4, thm_CVCp]),
     (* NRA: square nonneg *)
     (``(x:real) * x >= 0``, [thm_Z3, thm_Z3p_v4, thm_CVCp]),
+    (* Bounded real polynomials of odd and even degree. *)
+    (``2 < (x:real) /\ x <= 3 ==>
+       0 < -(x pow 7) / 3 + 2 * x pow 6 - 8 * x pow 5 / 3 -
+       x pow 2 + 6 * x - 8``, [thm_Z3p_v4]),
+    (``3/2 <= (x:real) /\ x < 5/2 ==> x pow 8 < 390625/256``,
+      [thm_Z3p_v4]),
     (* NRA: strict SOS polynomial, REAL_SOS/CSDP fallback in checked replay *)
     (``0r < 1r + 2r * (x:real) * x * x * x +
               2r * x * x * x * y - x * x * y * y +
@@ -2583,6 +2589,14 @@ in
     (``smtfp_mul RNE x y = smtfp_mul RNE y (x : (4,3) smtfp)``,
       [thm_Z3p_v4, thm_CVCp]),
 
+    (``smtfp_div RNE smtfp_nan (x : (4,3) smtfp) = smtfp_nan``,
+      [thm_Z3p_v4, thm_CVCp]),
+    (``smtfp_is_nan
+         (smtfp_div RNE (smtfp_pzero : (4,3) smtfp) smtfp_pzero)``,
+      [thm_Z3p_v4, thm_CVCp]),
+    (``smtfp_is_zero (x : (10,5) smtfp) /\ smtfp_is_infinite y ==>
+       smtfp_is_zero (smtfp_div RTN x y)``, [thm_Z3p_v4]),
+
     (* A native binary_ieee comparison is rewritten through the proved
        transfer kit and then replays over the SMT FloatingPoint sort.  This
        is the evidence for the support record's checked-replay claim. *)
@@ -2652,6 +2666,31 @@ in
          smtfp_from_ieee_bv v /\
        float_pack_ieee_bv (canon (x : (4,3) binary_ieee$float)) =
          smtfp_pack_ieee_bv (smtfp_intro x)``, [thm_Z3p_v4, thm_CVCp]),
+    (``(smtfp_to_fp RNE (x : (2,2) smtfp) : (4,3) smtfp) =
+       smtfp_to_fp RTZ x``, [thm_CVCp]),
+    (``(smtfp_from_ubv RNE (v : word2) : (4,3) smtfp) =
+       smtfp_from_ubv RTZ v``, [thm_Z3p_v4]),
+    (``smtfp_is_negative (smtfp_from_sbv RNE (v : word4) : (10,5) smtfp) <=>
+       word_msb v``, [thm_CVCp]),
+    (``smtfp_is_positive (smtfp_from_real RNE (1 / 3) : (4,3) smtfp)``,
+      [thm_CVCp]),
+    (``smtfp_is_negative (smtfp_from_sbv RNE (v : word1) : (4,3) smtfp) <=>
+       word_msb v``, [thm_Z3p_v4]),
+    (``smtfp_is_zero (smtfp_from_ubv RNE (v : word1) : (4,3) smtfp) <=>
+       v = 0w``, [thm_Z3p_v4]),
+    (``smtfp_is_negative (smtfp_from_real RNE (-1 / 500) : (4,3) smtfp) /\
+       smtfp_is_zero (smtfp_from_real RNE (-1 / 500) : (4,3) smtfp)``,
+      [thm_Z3p_v4]),
+    (``smtfp_is_zero (smtfp_from_real RNE (smtfp_to_real
+         (if T then smtfp_pzero else smtfp_pinf : (4,3) smtfp)) :
+       (4,3) smtfp)``,
+      [thm_Z3p_v4]),
+    (let
+       val guarded = ``smtfp_from_real RNE
+         (if p then 0 else smtfp_to_real
+           (smtfp_div RNE (x : (4,3) smtfp) y)) : (4,3) smtfp``
+     in ``p ==> ~smtfp_lt (smtfp_abs ^guarded) ^guarded`` end,
+     [thm_Z3p_v4]),
     (``((float_to_ubv RTZ (x : (4,3) binary_ieee$float) : word8) =
           smtfp_to_ubv RTZ (smtfp_intro x)) /\
        ((float_to_sbv RTZ x : word8) =
@@ -7326,6 +7365,23 @@ val _ = block (fn () =>
   in
     List.app (check z3) [``1/3:real``, negative, ``2/3:real``, ``1/2:real``];
     check cvc negative
+  end)
+
+val _ = block (fn () =>
+  let
+    val goal = ([],
+      ``(i:int) = j + 1 ==> k <= j ==> j <= k ==>
+         (((i =+ a) (f:int -> int -> int)) k) n = f j n``)
+  in
+    List.app (fn solver => run_test (fn () => proves solver goal)) [z3, cvc]
+  end)
+
+val _ = block (fn () =>
+  let
+    val goal = ([``?s:int set. SING s /\ 0 IN s``],
+      ``?s:int set. 0 IN s /\ s = {CHOICE s}``)
+  in
+    List.app (fn solver => run_test (fn () => proves solver goal)) [z3, cvc]
   end)
 
 val _ = block (fn () =>

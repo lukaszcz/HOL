@@ -64,14 +64,16 @@ struct
       ("unsupported rewrite shape: theory=fp; supported fragment: proved " ^
        "proforma rewrites, closed executable FP terms, checked " ^
        "packed decompositions, selected symbolic FP predicates, " ^
-       "comparisons, and abs/neg conversions, fp.to_real arithmetic, " ^
-       "and symbolic add/sub/mul circuits below packed width 32; " ^
+       "comparisons, abs/neg conversions, fp.to_real arithmetic, " ^
+       "and symbolic add/sub/mul/div, format conversion and word-to-FP " ^
+       "circuits below packed width 32; " ^
        "capability refusal: symbolic FP operations outside those named " ^
        "families or identities outside the proved schemas have no " ^
        "checked reconstruction procedure; resource refusal: selected " ^
        "symbolic predicates, comparisons, and abs/neg conversions and " ^
-       "add/sub/mul circuits can exceed the term-size or time caps, and " ^
-       "symbolic add/sub/mul at packed width 32 or greater is refused; " ^
+       "rounded circuits can exceed the term-size or time caps, and " ^
+       "rounded circuits with an FP format at packed width 32 or greater " ^
+       "are refused; " ^
        "conclusion=" ^ Library.term_to_string t)
 
   (* The arbitrary-format classification probes compare [abs x] with itself.
@@ -116,12 +118,7 @@ struct
       raise ERR "proforma_prove"
         ("proforma lookup failed: " ^ Feedback.message_of holerr)
 
-  (* Keep replay evaluation isolated from clients that extend the global
-     compset.  smtfloatLib installs only certifying conversions: in
-     particular, neither native_ieeeLib nor fp64_machineLib is involved. *)
-  val ground_eval_compset =
-    smtfloatLib.add_smtfloat_to_compset
-      (computeLib.copy (computeLib.the_compset()))
+  val ground_eval_conv = SmtFpGraph.ground_eval_conv
 
   (* Admission predicates must inspect a shared circuit as a DAG, not as its
      potentially exponential expanded tree.  Finding a witness ends the
@@ -147,13 +144,23 @@ struct
   fun dag_contains case_id predicate t =
     Option.isSome (dag_find case_id predicate t)
 
-  (* HOL bound variables are not [is_var]. *)
   fun ground_eval_closed t =
-    not (dag_contains "fp-ground-domain" Term.is_var t)
+    let
+      val saw_binder = ref false
+      (* The bounded scan opens abstraction bodies. Variables encountered
+         before the first abstraction are free; use the binder-aware check
+         after admitting a term that contains abstractions. *)
+      fun exposed_variable node =
+        if Term.is_abs node then (saw_binder := true; false)
+        else not (!saw_binder) andalso Term.is_var node
+    in
+      not (dag_contains "fp-ground-domain" exposed_variable t) andalso
+      (not (!saw_binder) orelse not (SmtReplayImport.has_free_variables_dag t))
+    end
 
   fun ground_eval_prove t =
     if ground_eval_closed t then
-      Drule.EQT_ELIM (computeLib.CBV_CONV ground_eval_compset t)
+      Drule.EQT_ELIM (ground_eval_conv t)
       handle Conv.UNCHANGED =>
         raise ERR "ground_eval_prove"
           "ground evaluation did not change the conclusion"
@@ -726,7 +733,6 @@ struct
        result is not handed back to it as part of a larger expression. *)
     fun new_factor_evaluation () =
       let
-        val values = SmtReplayCanon.new_pointer_table ()
         val free_variables = SmtReplayCanon.new_pointer_table ()
         (* The free variables of a shared application are independent of
            which factor reaches it. Abstractions use the binder-aware check. *)
@@ -740,44 +746,13 @@ struct
             SmtPointerTable.memo free_variables tm (fn () =>
               SmtReplayImport.has_free_variables_dag tm)
           else Term.is_var tm
-        val smtfp_constructor =
-          Term.prim_mk_const {Thy = "smtfloat", Name = "SmtFp"}
-        fun float_literal tm =
-          case Lib.total binary_ieeeSyntax.dest_floating_point tm of
-            SOME (sign, exponent, fraction) =>
-              List.all wordsSyntax.is_word_literal [sign, exponent, fraction]
-          | NONE => false
-        fun value tm = SmtPointerTable.memo values tm (fn () =>
-          Term.is_const tm orelse numSyntax.is_numeral tm orelse
-          wordsSyntax.is_word_literal tm orelse
-          binary_ieeeSyntax.is_ground_real tm orelse float_literal tm orelse
-          (case boolSyntax.strip_comb tm of
-             (head, args as _ :: _) =>
-               Term.is_const head andalso
-               (TypeBase.is_constructor head orelse
-                Term.same_const head smtfp_constructor) andalso
-               List.all value args
-           | _ => false))
-        fun node tm =
-          let val (head, arguments) = boolSyntax.strip_comb tm in
-            if Term.is_const head andalso List.all value arguments andalso
-               not (value tm) then
-              Lib.total (Conv.CHANGED_CONV
-                (computeLib.CBV_CONV ground_eval_compset)) tm
-            else NONE
-          end
-        (* Anchor each changed node once, so a condition can use the
-           original factor without another comparison of its shared tree. *)
-        val reduce = SmtReplayCanon.new_shared_rewriter
-          SmtReplayTermBridge.exact_left {whole = Lib.K NONE, node = node}
+        val (reduce, value) = SmtFpGraph.new_ground_value_reduction ()
       in fn factor =>
         if has_free_variables factor then
           raise ERR "fp_value_condition" "identity factor is symbolic"
         else
           let
-            val reduced = case reduce factor of
-                NONE => Thm.REFL factor
-              | SOME theorem => theorem
+            val reduced = reduce factor
             val result = boolSyntax.rhs (Thm.concl reduced)
           in
             if value result then reduced
@@ -1173,7 +1148,7 @@ struct
                   Option.map (fn is_finite => Drule.EQT_INTRO
                     (select (product_zero_fact mode is_zero is_finite)))
                     (finite_fact right)
-            fun producer_fact head arg =
+            fun zero_producer_fact head arg =
               if Term.same_const head zero then
                 (case boolSyntax.strip_comb arg of
                    (mul, [mode,left,right]) =>
@@ -1184,6 +1159,16 @@ struct
                      else NONE
                  | _ => NONE)
               else NONE
+            fun producer_fact head arg =
+              case zero_producer_fact head arg of
+                SOME theorem => SOME theorem
+              | NONE =>
+                  if fp_head head andalso fp_value arg then
+                    (SOME (SmtFpGraph.simplify_producer_classification
+                       known (Term.mk_comb (head, arg)))
+                     handle Conv.UNCHANGED => NONE
+                          | Feedback.HOL_ERR _ => NONE)
+                  else NONE
             fun reflexivity left right =
               if not (fp_value left) then NONE
               else

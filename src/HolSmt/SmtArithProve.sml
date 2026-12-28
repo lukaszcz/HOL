@@ -926,17 +926,13 @@ struct
               (evaluate true (Vector.length chosen) variable goal)
           end
 
-    (* Try distinct values, ordered by premises that compare variables.
-       Variables without such premises still get values.  The evaluator
-       checks the entire goal.
-       A type variable can be instantiated to [int]; unsupported ground
-       types and operations remain unknown. *)
-    fun ordered_counterexample goal =
+    val comes_before = [intSyntax.leq_tm, intSyntax.less_tm,
+                        realSyntax.leq_tm, realSyntax.less_tm]
+    val comes_after = [intSyntax.geq_tm, intSyntax.greater_tm,
+                       realSyntax.geq_tm, realSyntax.greater_tm]
+
+    fun order_edges goal =
       let
-        val comes_before = [intSyntax.leq_tm, intSyntax.less_tm,
-                            realSyntax.leq_tm, realSyntax.less_tm]
-        val comes_after = [intSyntax.geq_tm, intSyntax.greater_tm,
-                           realSyntax.geq_tm, realSyntax.greater_tm]
         fun edge premise =
           case boolSyntax.strip_comb premise of
             (head, [a, b]) =>
@@ -947,8 +943,10 @@ struct
               then SOME (b, a)
               else NONE
           | _ => NONE
-        val edges = List.mapPartial edge (#1 (boolSyntax.strip_imp_only goal))
+      in List.mapPartial edge (#1 (boolSyntax.strip_imp_only goal)) end
 
+    fun ordered_variables edges goal =
+      let
         fun neighbours graph v =
           Option.getOpt (Redblackmap.peek (graph, v), [])
         val graph = List.foldl (fn ((a, b), graph) =>
@@ -959,9 +957,15 @@ struct
           if HOLset.member (!seen, v) then ordered
           else (seen := HOLset.add (!seen, v);
                 v :: List.foldl visit ordered (neighbours graph v))
-        val variables = SmtReplayImport.free_variables_dag goal
-        val ordered = HOLset.foldl (fn (v, ordered) => visit (v, ordered))
-          [] variables
+      in HOLset.foldl visit [] (SmtReplayImport.free_variables_dag goal) end
+
+    (* Try distinct values, ordered by premises that compare variables.
+       Variables without such premises still get values. The evaluator
+       checks the entire goal. A type variable can be instantiated to
+       [int]; unsupported ground types and operations remain unknown. *)
+    fun ordered_counterexample goal =
+      let
+        val ordered = ordered_variables (order_edges goal) goal
         fun assign (v, (n, table)) =
           let
             val ty = Term.type_of v
@@ -982,6 +986,269 @@ struct
         case Vector.sub (evaluate false 1 variable goal, 0) of
           SOME (Truth false) => true
         | _ => false
+      end
+
+    val point_orders =
+      [(false, false, [intSyntax.leq_tm, realSyntax.leq_tm, numSyntax.leq_tm]),
+       (true, false,
+        [intSyntax.less_tm, realSyntax.less_tm, numSyntax.less_tm]),
+       (false, true, [intSyntax.geq_tm, realSyntax.geq_tm, numSyntax.geq_tm]),
+       (true, true, [intSyntax.greater_tm, realSyntax.greater_tm,
+                     numSyntax.greater_tm])]
+    fun point_order head =
+      Portable.first_opt (fn _ => fn (strict, reverse, heads) =>
+        if List.exists (Term.same_const head) heads then SOME (strict, reverse)
+        else NONE) point_orders
+
+    (* Rank the variable comparisons after collapsing the already checked
+       order components. Check the rank even on strict or cyclic inputs.
+       The components choose values; they never replace any premise. *)
+    fun ordered_instance equalities goal =
+      let
+        fun edge premise =
+          case boolSyntax.strip_comb premise of
+            (head, [a, b]) =>
+              if Term.is_var a andalso Term.is_var b then
+                Option.map (fn (strict, reverse) =>
+                  if reverse then (b, a, strict) else (a, b, strict))
+                  (point_order head)
+              else NONE
+          | _ => NONE
+        val edges = List.mapPartial edge
+          (#1 (boolSyntax.strip_imp_only goal))
+      in
+        if List.null edges then NONE
+        else
+          let
+            val order = SmtSkeletonProve.new_semantic_order ()
+            fun alias (th, table) =
+              let val (a, b) = boolSyntax.dest_eq (Thm.concl th)
+              in Redblackmap.insert (table, b, a) end
+            val aliases = List.foldl alias (Redblackmap.mkDict order)
+              equalities
+            fun representative v =
+              Option.getOpt (Redblackmap.peek (aliases, v), v)
+            val components = ref (Redblackmap.mkDict order)
+            fun numeric ty = ty = intSyntax.int_ty orelse
+              ty = realSyntax.real_ty orelse ty = numSyntax.num
+            val variables = List.filter (numeric o Term.type_of)
+              (HOLset.listItems (SmtReplayImport.free_variables_dag goal))
+            fun node (v, graph) =
+              let val key = representative v in
+                case Redblackmap.peek (!components, key) of
+                  SOME _ => graph
+                | NONE =>
+                    let val i = Redblackmap.numItems (!components) in
+                      components := Redblackmap.insert (!components, key, i);
+                      Int_Graph.new_node (i, ()) graph
+                    end
+              end
+            fun component v =
+              Redblackmap.find (!components, representative v)
+            val graph = List.foldl node Int_Graph.empty variables
+            val comparisons = List.map (fn (a, b, strict) =>
+              (component a, component b, strict)) edges
+            fun connect ((a, b, _), graph) =
+              if a = b then graph else Int_Graph.add_edge (a, b) graph
+            val graph = List.foldl connect graph comparisons
+            val ranked = Int_Graph.all_succs graph (Int_Graph.keys graph)
+            val ranks = Array.array (Redblackmap.numItems (!components), 0)
+            fun number (i, n) = (Array.update (ranks, i, n); n + 1)
+            val _ = List.foldl number 0 ranked
+            fun rank i = Array.sub (ranks, i)
+            fun satisfies (a, b, strict) =
+              if strict then rank a < rank b else rank a <= rank b
+            fun numeral ty n =
+              if ty = intSyntax.int_ty then intSyntax.term_of_int
+                (Arbint.fromInt n)
+              else if ty = realSyntax.real_ty then realSyntax.term_of_int
+                (Arbint.fromInt n)
+              else numSyntax.mk_numeral (Arbnum.fromInt n)
+          in
+            if not (List.all satisfies comparisons) then NONE
+            else
+              let
+                fun assign (v, table) =
+                  Redblackmap.insert (table, v,
+                    numeral (Term.type_of v) (rank (component v)))
+                val table = List.foldl assign (Redblackmap.mkDict order)
+                  variables
+                val seen = SmtReplayCanon.new_pointer_table ()
+                val evaluated = ref false
+                fun order_literal t = intSyntax.is_int_literal t orelse
+                  realSyntax.is_real_literal t orelse numSyntax.is_numeral t
+                fun evaluate t =
+                  let val (operator, b) = Term.dest_comb t in
+                    if not (Term.is_comb operator) orelse not (order_literal b)
+                    then t
+                    else
+                      let val (head, a) = Term.dest_comb operator in
+                        if order_literal a andalso
+                           Option.isSome (point_order head) then
+                          let
+                            val rhs =
+                              boolSyntax.rhs (Thm.concl (bossLib.EVAL t))
+                          in
+                            if Term.term_eq rhs boolSyntax.T orelse
+                               Term.term_eq rhs boolSyntax.F then
+                              (evaluated := true; rhs)
+                            else t
+                          end
+                        else t
+                      end
+                  end
+                fun specialize t = SmtPointerTable.memo seen t (fn () =>
+                  if Term.is_var t then
+                    Option.getOpt (Redblackmap.peek (table, t), t)
+                  else if Term.is_abs t then raise Conv.UNCHANGED
+                  else if Term.is_comb t then
+                    let
+                      val (f, x) = Term.dest_comb t
+                      val (g, y) = (specialize f, specialize x)
+                      val instance = if Portable.pointer_eq (f, g) andalso
+                        Portable.pointer_eq (x, y) then t
+                        else Term.mk_comb (g, y)
+                    in evaluate instance end
+                  else t)
+                val instance = specialize goal
+              in if !evaluated then SOME instance else NONE end
+          end
+      end
+      handle Conv.UNCHANGED => NONE
+           | error as Feedback.HOL_ERR detail =>
+               if SmtResource.is_limit detail then raise error else NONE
+
+  end
+
+  (* An order cycle forces equality of its members. Use paths to and from
+     a representative, retaining one checked equality per other vertex. *)
+  local
+    fun laws (le, ge, reverse, trans, antisym) =
+      (le, ge, Conv.CONV_RULE (Conv.REWR_CONV reverse),
+       Library.specialised_law trans, Library.specialised_law antisym)
+    val orders =
+      [laws (intSyntax.leq_tm, intSyntax.geq_tm, integerTheory.int_ge,
+         integerTheory.INT_LE_TRANS, integerTheory.INT_LE_ANTISYM),
+       laws (realSyntax.leq_tm, realSyntax.geq_tm, realTheory.real_ge,
+         realTheory.REAL_LE_TRANS, realTheory.REAL_LE_ANTISYM),
+       laws (numSyntax.leq_tm, numSyntax.geq_tm, arithmeticTheory.GREATER_EQ,
+         arithmeticTheory.LESS_EQ_TRANS, arithmeticTheory.LE_ANTISYM)]
+    fun edge th =
+      case boolSyntax.strip_comb (Thm.concl th) of
+        (head, [a, b]) =>
+          Portable.first_opt (fn _ => fn (le, ge, reverse, trans, antisym) =>
+            if Term.same_const head le then SOME (a, b, th, trans, antisym)
+            else if Term.same_const head ge then
+              SOME (b, a, reverse th, trans, antisym)
+            else NONE) orders
+      | _ => NONE
+  in
+    fun order_equalities premises =
+      let
+        fun partition (th, (constraints, rest)) =
+          case edge th of SOME e => (e :: constraints, rest)
+          | NONE => (constraints, th :: rest)
+        val (constraints, rest) = List.foldr partition ([], []) premises
+      in
+        if List.null constraints then
+          {equalities = [], remaining = premises, preserves_orders = true}
+        else
+          let
+            val order = SmtSkeletonProve.new_semantic_order ()
+            val ids = ref (Redblackmap.mkDict order)
+            val next = ref 0
+            fun get t graph =
+              case Redblackmap.peek (!ids, t) of
+                SOME i => (i, graph)
+              | NONE =>
+                  let val i = !next in
+                    next := i + 1;
+                    ids := Redblackmap.insert (!ids, t, i);
+                    (i, Int_Graph.new_node (i, t) graph)
+                  end
+            val pair_order = Lib.pair_compare (Int.compare, Int.compare)
+            fun insert ((a, b, th, trans, antisym), (graph, edges)) =
+              let
+                val (i, graph) = get a graph
+                val (j, graph) = get b graph
+              in
+                (Int_Graph.add_edge (i, j) graph,
+                 Redblackmap.insert (edges, (i, j), (th, trans, antisym)))
+              end
+            val (graph, edges) = List.foldl insert
+              (Int_Graph.empty, Redblackmap.mkDict pair_order) constraints
+            fun term i = Int_Graph.get_node graph i
+            fun relation i j = Redblackmap.find (edges, (i, j))
+            fun component [] = []
+              | component [_] = []
+              | component (root :: rest) =
+                  let
+                    val members = HOLset.fromList Int.compare (root :: rest)
+                    fun paths reverse =
+                      let
+                        val seen = ref
+                          (HOLset.add (HOLset.empty Int.compare, root))
+                        val proofs = ref (Redblackmap.mkDict Int.compare)
+                        fun visits [] = ()
+                          | visits ((i, proof) :: tail) =
+                              let
+                                fun step (j, pending) =
+                                  if HOLset.member (!seen, j) orelse
+                                     not (HOLset.member (members, j)) then
+                                    pending
+                                  else
+                                    let
+                                      val (edge, trans, antisym) =
+                                        if reverse then relation j i
+                                        else relation i j
+                                      val th = case proof of NONE => edge
+                                        | SOME prior =>
+                                            let
+                                              val (l, r, a, b) = if reverse
+                                                then (j, root, edge, prior)
+                                                else (root, j, prior, edge)
+                                            in SmtReplayTermBridge.match_mp
+                                              (Library.law_specl trans
+                                                [term l, term i, term r])
+                                              (Thm.CONJ a b) end
+                                    in
+                                      seen := HOLset.add (!seen, j);
+                                      proofs := Redblackmap.insert (!proofs, j,
+                                        (th, antisym));
+                                      (j, SOME th) :: pending
+                                    end
+                                val neighbours = if reverse then
+                                  Int_Graph.immediate_preds graph i
+                                  else Int_Graph.immediate_succs graph i
+                              in visits (List.foldl step tail neighbours) end
+                        val () = visits [(root, NONE)]
+                      in !proofs end
+                    val from = paths false
+                    val towards = paths true
+                    fun equality i =
+                      let
+                        val (forward, antisym) = Redblackmap.find (from, i)
+                        val (backward, _) = Redblackmap.find (towards, i)
+                      in
+                        SmtReplayTermBridge.match_eq_mp
+                          (Library.law_specl antisym [term root, term i])
+                          (Thm.CONJ forward backward)
+                      end
+                  in List.map equality rest end
+            val components = Int_Graph.strong_conn graph
+            val equalities = List.concat (List.map component components)
+            val roots = Array.tabulate (!next, Lib.I)
+            fun record [] = ()
+              | record (root :: members) =
+                  List.app (fn i => Array.update (roots, i, root)) members
+            val () = List.app record components
+            fun root t = Array.sub (roots, Redblackmap.find (!ids, t))
+            val preserves_orders =
+              List.all (fn (a, b, _, _, _) => root a = root b) constraints
+          in
+            {equalities = equalities, remaining = rest,
+             preserves_orders = preserves_orders}
+          end
       end
   end
 
@@ -1045,16 +1312,37 @@ struct
       tree_nodes - dag_nodes > arith_split_max_target_nodes
     end
 
+  fun nonlinear_rungs target native =
+    let
+      val {euclidean, nested, bounded, prove} = SmtNonlinearProve.plan target
+      val trial = SmtResource.max_split_query_time
+      fun refuter budget =
+        let val time =
+          if euclidean () then SmtResource.base_step_time "Arithmetic"
+          else trial
+        in
+          SmtResource.limited_rung time (profile "arith(nonlinear)" prove)
+            () budget
+        end
+      fun sos budget =
+        if Library.contains_nonpolynomial_arithmetic target then
+          raise ERR "prove" "SOS does not apply"
+        else
+          let
+            fun admitted () =
+              if bounded () then raise ERR "prove" "SOS does not apply"
+              else profile "arith(7)(nla)" (native Library.nla_prove) ()
+          in SmtResource.limited_rung trial admitted () budget end
+    in {euclidean = euclidean, nested = nested, refuter = refuter, sos = sos}
+    end
+
   (* The shape determines the order of the applicable methods. A timed
      search resumes only if the other methods decline. *)
   fun arithmetic_search t =
     let
       val nonlinear = Library.is_nonlinear t
-      val {euclidean, nested, prove} = SmtNonlinearProve.plan t
       val conditions = Susp.delay (fn () => SmtResource.exists_dag
         boolSyntax.is_cond t)
-      val simplify_first = nonlinear andalso not (euclidean ()) andalso
-        not (Susp.force conditions)
       val trial = SmtResource.max_split_query_time
       (* Give the preliminary tests on products one CPU clock tick. The
          ladder can retry either one after the other methods have declined. *)
@@ -1069,6 +1357,9 @@ struct
         case Susp.force compact of
           NONE => method t
         | SOME (goal, restore) => exact_conclusion t (restore (method goal))
+      val {euclidean, nested, refuter, sos} = nonlinear_rungs t native
+      val simplify_first = nonlinear andalso not (euclidean ()) andalso
+        not (Susp.force conditions)
       fun plain_linear () = native linear_rungs ()
       fun limited time name method =
         SmtResource.limited_rung time (profile name (native method)) ()
@@ -1087,17 +1378,6 @@ struct
         "arith(5)(integer-product-bounds)" int_product_prove
       val real_factor = on_shape brief Library.term_contains_real_ty
         "arith(6)(real-zero-factor)" real_zero_factor_clause_prove
-      fun refuter budget =
-        let
-          val time = if euclidean () then
-            SmtResource.base_step_time "Arithmetic" else trial
-        in
-          SmtResource.limited_rung time (profile "arith(nonlinear)" prove)
-            () budget
-        end
-      val sos = on_shape trial
-        (not o Library.contains_nonpolynomial_arithmetic)
-        "arith(7)(nla)" Library.nla_prove
       val products = if nonlinear then [product, real_factor] else []
       val last = if nonlinear then [sos] else []
       val staged = nonlinear orelse
@@ -1593,7 +1873,205 @@ struct
     end
     handle Feedback.HOL_ERR _ => NONE | Counterexample => NONE
 
-  fun prove t =
+  fun reject_quantifiers _ =
+    raise ERR "prove" "nested quantifier in arithmetic goal"
+
+  fun with_prepared quantified method t =
+    let
+      val (variables, body) = Library.strip_arithmetic_foralls t
+      val theorem =
+        if Library.has_quantifier body then quantified body
+        else
+          case SmtReplayCanon.normalize_literal_rdiv body of
+            NONE => method body
+          | SOME equation => Thm.EQ_MP (Thm.SYM equation)
+              (method (boolSyntax.rhs (Thm.concl equation)))
+    in
+      exact_conclusion t (Thm.GENL variables theorem)
+    end
+
+  fun is_quantifier t =
+    boolSyntax.is_forall t orelse boolSyntax.is_exists t
+
+  (* A linear application exposes only its actual operands. Opaque numeric
+     values and propositions can stand for variables of their own type. *)
+  fun linear_shell t =
+    if is_connective t orelse (boolSyntax.is_eq t andalso is_atom t) then
+      SOME (boolSyntax.strip_comb t)
+    else
+      case reading t of
+        Decides => SOME (boolSyntax.strip_comb t)
+      | Partly => reject_quantifiers t
+      | Unread => NONE
+
+  fun linear_leaf t =
+    Term.is_var t orelse Library.is_numeric_literal t
+
+  (* Relate integer and real comparisons before abstracting casts.
+     Pushing casts through arithmetic makes equivalent operands share one
+     real atom for the linear decision. Lift each relation at the root
+     of its node so shared operands are normalized once. *)
+  val cast_arithmetic_canon_conv = SmtReplayCanon.compose
+    [SmtReplayCanon.cpc_term_canon_conv,
+     SmtReplayCanon.dag_rewrite_conv (Conv.FIRST_CONV
+       (List.map Conv.REWR_CONV
+         [Conv.GSYM intrealTheory.real_of_int_11,
+          Conv.GSYM intrealTheory.real_of_int_lt,
+          Conv.GSYM intrealTheory.real_of_int_le])),
+     SmtReplayCanon.cpc_term_canon_conv]
+
+  fun prove_cast_linear target =
+    let
+      val normalization = cast_arithmetic_canon_conv target
+      val normalized = boolSyntax.rhs (Thm.concl normalization)
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun collect under tm atoms =
+        if not (SmtPointerTable.mark seen tm) then atoms
+        else if intrealSyntax.is_real_of_int tm then HOLset.add (atoms, tm)
+        else if Term.is_comb tm then
+          let val (operator, operand) = Term.dest_comb tm in
+            collect under operand (collect under operator atoms)
+          end
+        else if Term.is_abs tm then
+          collect true (#2 (SmtResource.term_binder_under under tm)) atoms
+        else atoms
+      val atoms = HOLset.listItems
+        (collect false normalized (HOLset.empty order))
+      val theorem =
+        if List.null atoms then RealField.REAL_ARITH normalized
+        else
+          Library.prove_abstracting_atoms RealField.REAL_ARITH atoms normalized
+    in Thm.EQ_MP (Thm.SYM normalization) theorem end
+
+  (* Abstract outside binders only. The projected theorem has no binders,
+     so native instantiation never substitutes under a binding occurrence.
+     Treat choices and numeric conditionals as opaque values: arithmetic
+     can use the same value throughout without reasoning about its guard. *)
+  fun abstract_linear_quantifiers t =
+    let
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val order = SmtSkeletonProve.new_semantic_order ()
+      val atoms = ref (Redblackmap.mkDict order)
+      val substitutions = ref []
+      fun abstract atom =
+        case Redblackmap.peek (!atoms, atom) of
+          SOME variable => variable
+        | NONE =>
+            let val variable = Term.genvar (Term.type_of atom) in
+              atoms := Redblackmap.insert (!atoms, atom, variable);
+              substitutions :=
+                {redex = variable, residue = atom} :: !substitutions;
+              variable
+            end
+      fun project term = SmtPointerTable.memo seen term (fn () =>
+        if linear_leaf term then term
+        else if is_quantifier term orelse
+                (boolSyntax.is_cond term andalso
+                 Term.type_of term <> Type.bool)
+        then abstract term
+        else
+          case linear_shell term of
+            NONE => abstract term
+          | SOME (operator, operands) =>
+              let val projected = List.map project operands in
+                if ListPair.allEq Portable.pointer_eq (operands, projected)
+                then term else Term.list_mk_comb (operator, projected)
+              end)
+      val projected = project t
+      val () = SmtResource.admit_binder_opening projected
+      val theorem =
+        if SmtResource.exists_dag intrealSyntax.is_real_of_int projected then
+          prove_cast_linear projected
+          handle Feedback.HOL_ERR _ => linear_decision projected
+        else linear_decision projected
+      val () = if List.null (Thm.hyp theorem) then () else
+        raise ERR "prove_quantified_linear" "open arithmetic projection"
+    in SmtSkeletonProve.exact_conclusion t (Thm.INST (!substitutions) theorem)
+    end
+
+  (* Omega can eliminate genuine integer and natural quantifiers. Admit
+     just the linear fragment it understands, keeping the binders intact.
+     No opaque term can cross this path or be abstracted under a binder. *)
+  fun eliminate_linear_quantifiers t =
+    let
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val quantified = ref false
+      fun discrete ty =
+        ty = intSyntax.int_ty orelse ty = numSyntax.num
+      fun admit under term = if SmtPointerTable.mark seen term then
+        let val ty = Term.type_of term in
+          if not (ty = Type.bool orelse discrete ty) then
+            reject_quantifiers term
+          else if is_quantifier term then
+            let
+              val (variable, body) =
+                SmtResource.term_binder_under under (Term.rand term)
+            in
+              if not (discrete (Term.type_of variable)) then
+                reject_quantifiers term
+              else (quantified := true; admit true body)
+            end
+          else if linear_leaf term then ()
+          else
+            case linear_shell term of
+              SOME (_, operands) => List.app (admit under) operands
+            | NONE => reject_quantifiers term
+        end
+        else ()
+      val () = admit false t
+      val () = if !quantified then () else reject_quantifiers t
+      val () = SmtResource.admit_binder_opening t
+    in exact_conclusion t (intLib.ARITH_PROVE t) end
+
+  (* An arithmetic rewrite can move terms across order predicates in a
+     formula with quantified propositions. Normalize those predicates and
+     use the propositional skeleton with the quantified atoms as given. *)
+  fun normalize_quantified_atoms body =
+    let
+      fun changed t =
+        let val equation = SmtReplayCanon.z3_difference_rewrite_canon_conv t
+        in
+          if SmtReplayCanon.equality_operands_alpha_equal (Thm.concl equation)
+          then NONE else SOME equation
+        end
+      fun whole t =
+        if is_quantifier t then SOME NONE
+        else if is_connective t then NONE
+        else if (SmtReplayCanon.is_order t orelse
+                 SmtReplayCanon.is_dual_order t) andalso
+                not (Library.has_quantifier t orelse Library.is_nonlinear t)
+        then SOME (changed t)
+        else SOME NONE
+      fun prove target =
+        case SmtReplayCanon.rewrite_shared {whole = whole, node = Lib.K NONE}
+                                            target of
+          NONE => reject_quantifiers target
+        | SOME equation => Thm.EQ_MP (Thm.SYM equation)
+            (SmtSkeletonProve.propositional_prove
+              (boolSyntax.rhs (Thm.concl equation)))
+    in prove body end
+
+  fun linear_with_quantified_atoms body =
+    let
+      fun prove target =
+        normalize_quantified_atoms target
+        handle Feedback.HOL_ERR _ =>
+          (profile "arith(linear-quantified-atoms)"
+             abstract_linear_quantifiers target
+           handle Feedback.HOL_ERR _ =>
+             profile "arith(linear-quantifier-elimination)"
+               eliminate_linear_quantifiers target)
+    in
+      SmtResource.with_cpu_time SmtResource.max_split_query_time
+        (fn _ => raise ERR "prove" "quantified linear decision timed out")
+        prove body
+    end
+
+  val prove_quantified_linear =
+    with_prepared linear_with_quantified_atoms reject_quantifiers
+
+  val prove = with_prepared linear_with_quantified_atoms (fn t =>
     let
       fun with_cases s =
         search s handle error as Feedback.HOL_ERR _ => case_prover () error s
@@ -1604,7 +2082,33 @@ struct
       | NONE => prove_cases t
     end
     handle Counterexample =>
-      raise ERR "prove" "the goal is false for some values of its variables"
+      raise ERR "prove" "the goal is false for some values of its variables")
+
+  fun native_target target method () = method target
+
+  fun nonlinear_cases target =
+    let val {refuter, sos, ...} = nonlinear_rungs target (native_target target)
+    in SmtResource.budget_ladder refuter [sos] end
+
+  (* Large shared polynomials go to refutation before the native methods.
+     The case ladder can prove newly derived goals, but its final fallback
+     on the original obligation is handled by the enclosing ladder. *)
+  fun case_search target =
+    if expensive_sharing target andalso Library.is_nonlinear target then
+      let
+        val {refuter, sos, ...} = nonlinear_rungs target (native_target target)
+        val order = Susp.delay SmtSkeletonProve.new_semantic_order
+        fun derived goal =
+          if Portable.pointer_eq (target, goal) orelse
+             Susp.force order (target, goal) = EQUAL
+          then raise ERR "prove_with_cases" "refutation already scheduled"
+          else nonlinear_cases goal
+        val native = SmtResource.limited_rung SmtResource.max_split_query_time
+          (Library.arith_prove_with_cases derived) target
+      in SmtResource.budget_ladder refuter [native, sos] end
+    else Library.arith_prove_with_cases nonlinear_cases target
+
+  val prove_with_cases = with_prepared reject_quantifiers case_search
 
   fun conditional_cases arithmetic target =
     let
