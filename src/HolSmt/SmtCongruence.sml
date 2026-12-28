@@ -650,12 +650,19 @@ struct
          whole t)
       end
 
-  fun name_shared t =
-    let val (names, facts, goal) = shared_names (fn _ => true) t in
-      assuming names
+  fun name_shared_with_sources t =
+    let
+      val (names, facts, goal) = shared_names (fn _ => true) t
+      val (named, restore) = assuming names
         (List.map (fn (equation, term) => (equation, Thm.REFL term)) facts)
         goal
+    in
+      (names,named,restore)
     end
+
+  fun name_shared t =
+    let val (_,named,restore) = name_shared_with_sources t
+    in (named,restore) end
 
   (* Restore array names and shared scalar operands in one instantiation
      of the compact obligation. Restore each source operand once, without

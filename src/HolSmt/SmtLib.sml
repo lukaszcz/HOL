@@ -6272,12 +6272,15 @@ local
              effective_bag left andalso effective_bag right
          | _ => false)
       (* The count already has the Int representation used by the cast. *)
+      fun use_bag_count_cast () =
+        !(current_bag_backend ()) <> Z3ArrayBag orelse
+        (z3_numbers andalso not (Redblackset.isEmpty (!(current_bag_terms ()))))
       fun cast_bag_count () =
         case rands of
           [count] =>
-            if !(current_bag_backend ()) <> Z3ArrayBag andalso
-              (same_const rator intSyntax.int_injection orelse
-               same_const rator int_of_num_tm) then
+            if (same_const rator intSyntax.int_injection orelse
+                same_const rator int_of_num_tm) andalso use_bag_count_cast ()
+            then
               (case Portable.total dest_comb count of
                  SOME (bag, element) =>
                    if castable_bag bag then
@@ -9452,59 +9455,106 @@ in
     (let val (args, result) = boolSyntax.strip_fun (Term.type_of variable)
      in result = numSyntax.num andalso List.length args >= min_arity end)
 
-  val is_curried_count_function = has_count_result 2
+  fun needs_bag_count_range variable =
+    Term.is_var variable andalso
+    (case boolSyntax.strip_fun (Term.type_of variable) of
+       (_ :: _ :: _, result) => result = numSyntax.num
+     | ([index], result) =>
+         result = numSyntax.num andalso Library.type_contains_word index
+     | _ => false)
+
+  fun has_bag_operator roots =
+    let
+      fun candidate head =
+        Term.is_const head andalso #Thy (Term.dest_thy_const head) = "bag"
+        andalso (is_native_bag_head head orelse same_const head finite_bag_tm)
+    in
+      List.exists (Library.exists_shared_atom intSyntax.is_int_literal
+        candidate) roots
+    end
 
   fun has_curried_bag_results (asms, concl) =
-    let
-      val roots = concl :: asms
-      fun any predicate = List.exists
-        (Library.exists_shared_atom intSyntax.is_int_literal predicate) roots
-      fun bag_operator head =
-        is_native_bag_head head orelse same_const head finite_bag_tm
-    in any is_curried_count_function andalso any bag_operator end
+    let val roots = concl :: asms
+    in List.exists (Library.exists_shared_atom intSyntax.is_int_literal
+         needs_bag_count_range) roots andalso has_bag_operator roots end
 
-  (* Open applications of a conditional at their bag-valued result. The
-     ordinary LET simplifier already exposes lexical aliases in checked Z3. *)
-  fun curried_bag_applications () =
+  (* Share lifted equations by operator and argument spine after scoping. *)
+  fun curried_bag_applications relevant =
     let
       val cond_rator = Conv.REWR_CONV boolTheory.COND_RATOR
       val let_conv = Conv.REWR_CONV boolTheory.LET_THM
-      fun expose tm =
-        if boolSyntax.is_let tm then
-          Conv.THENC (let_conv, Conv.THENC (admitted_beta_conv,
-            Conv.TRY_CONV expose)) tm
-        else if Term.is_comb tm then
-          let val head = Term.rator tm in
-            if boolSyntax.is_cond head then cond_rator tm
-            else if Term.is_abs head then
-              Conv.THENC (admitted_beta_conv, Conv.TRY_CONV expose) tm
-            else Conv.THENC (Conv.RATOR_CONV expose,
-                   Conv.TRY_CONV cond_rator) tm
-          end
-        else raise Conv.UNCHANGED
+      fun hint (operator,args) =
+        List.foldl (fn (arg,hash) =>
+          Word.xorb (Word.<< (hash,0w1), SmtResource.pointer_code arg))
+          (SmtResource.pointer_code operator) args
+      val apply_cache = SmtPointerTable.new
+        {hint = hint, initial = 31, plateau = 4093}
+      fun same ((f,xs),(g,ys)) = Portable.pointer_eq (f,g) andalso
+        ListPair.allEq Portable.pointer_eq (xs,ys)
+      fun apply th x = Thm.MK_COMB (th, Thm.REFL x)
+      fun expose (operator,args) =
+        SmtPointerTable.memo_with same apply_cache (operator,args) (fn () =>
+          if boolSyntax.is_cond operator andalso not (null args) andalso
+             relevant operator then
+            let
+              val (_,yes,no) = boolSyntax.dest_cond operator
+              fun at (x, theorem) =
+                let val application = apply theorem x
+                in Thm.TRANS application
+                     (cond_rator (boolSyntax.rhs (Thm.concl application)))
+                end
+              val distributed = List.foldl at (Thm.REFL operator) args
+              val current = boolSyntax.rhs (Thm.concl distributed)
+              val (_, left, right) = boolSyntax.dest_cond current
+              fun branch tm source =
+                case expose (source,args) of
+                  NONE => Thm.REFL tm
+                | SOME eq => Thm.TRANS (Thm.REFL tm) eq
+              val head = Term.rator (Term.rator current)
+              val rewritten = Thm.MK_COMB
+                (Thm.MK_COMB (Thm.REFL head, branch left yes),
+                 branch right no)
+            in SOME (Thm.TRANS distributed rewritten) end
+          else if boolSyntax.is_let operator then
+            (continue_adding
+              (Conv.THENC (let_conv, admitted_beta_conv) operator) args
+             handle Conv.UNCHANGED => NONE)
+          else if Term.is_abs operator andalso not (null args) then
+            continue_adding (admitted_beta_conv
+              (Term.mk_comb (operator,List.hd args))) (List.tl args)
+          else if Term.is_comb operator then
+            let val (f,x) = Term.dest_comb operator
+            in expose (f,x::args) end
+          else NONE)
+      and continue_adding theorem args =
+        let
+          val expanded = List.foldl (fn (x,th) => apply th x) theorem args
+          val operator = boolSyntax.rhs (Thm.concl theorem)
+        in
+          case expose (operator,args) of
+            SOME further => SOME (Thm.TRANS expanded further)
+          | NONE => SOME expanded
+        end
       fun node visit tm =
-        if Term.is_comb tm andalso is_bag_type tm then
-          (SOME (continue_normalization visit (expose tm))
-           handle Conv.UNCHANGED => NONE)
+        if Term.is_comb tm andalso relevant tm then
+          let val (f,x) = Term.dest_comb tm in
+            if is_bag_type tm then expose (f,[x])
+            else if is_bag_type f then Option.map (fn th => apply th x)
+              (visit f)
+            else NONE
+          end
         else NONE
     in new_shared_preprocessor node end
 
   fun curried_bag_result_heads goal =
     let
       val inventory = ref []
-      val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       fun note term = inventory := term :: !inventory
       fun children depth term =
         case collection_let_children term of
           SOME terms => terms
-        | NONE => if Term.is_abs term then
-            [#2 (SmtResource.term_binder_under (depth > 0) term)]
-          else SmtResource.term_children term
-      val summary = SmtResource.bounded_structure_with_children_at
-        children note maximum goal
-      val _ = if #complete summary then () else
-        SmtResource.raise_limit "curried-bag-results"
-          ("collection inventory exceeds " ^ Int.toString maximum ^ " nodes")
+        | NONE => SmtResource.term_children_under (depth > 0) term
+      val _ = SmtResource.walk_dag children note (Lib.K true) goal
       val terms = List.rev (!inventory)
       val operations = bag_marker_operations Z3LambdaArray (Lib.K false)
       val seeds = SmtLib_CollectionMarkers.indexed_seeds operations terms
@@ -9541,15 +9591,17 @@ in
           if HOLset.member (required,v) then
             HOLset.union (remove v heads, supplying value) else heads)
           required bindings
-      val selected = List.foldl (fn (bag, heads) =>
+      val marked = HOLset.addList (Term.empty_tmset,bags)
+      val heads = List.foldl (fn (bag, heads) =>
         HOLset.union (supplying bag,heads)) Term.empty_tmset bags
-    in
-      (* Word contexts can leave a plain num-valued bag beside a curried
-         one. Transport both so the SMT sort and its replay type agree. *)
-      case HOLset.find is_curried_count_function selected of
-        SOME _ => selected
-      | NONE => Term.empty_tmset
-    end
+      (* Word contexts can leave a marked num-valued bag untransferred. *)
+      val selected = case HOLset.find needs_bag_count_range heads of
+          SOME _ => heads
+        | NONE => Term.empty_tmset
+      fun carries_counts source =
+        HOLset.member (marked,source) orelse Option.isSome
+          (HOLset.find (fn v => HOLset.member (selected,v)) (supplying source))
+    in (selected,carries_counts) end
 
   fun curried_bag_result_conversion selected =
     let
@@ -9588,45 +9640,117 @@ in
 
   (* New Int ranges are selected independently of the ordinary num transfer.
      In particular, word and natural arguments keep their original types. *)
-  fun Z3_CURRIED_BAG_RESULTS_TAC (input as (asms, concl)) =
+  fun Z3_CURRIED_BAG_RESULTS_TAC (input as (asms, concl)) context =
     let
       open Tactic Tactical
-      fun prepare (goal as (held, current)) =
+
+      fun transport (selected,carries_counts) (held, current) context =
+        let
+          (* Kernel binding and substitution visit the term as a tree.
+             Name shared subterms before entering those rules, and
+             restore the compact theorem with the definition equations. *)
+          val (names, compact, restore) =
+            SmtCongruence.name_shared_with_sources current
+          fun add_name ((v,source),heads) =
+            if has_count_result 1 v andalso carries_counts source
+            then HOLset.add (heads,v) else heads
+          val selected = List.foldl add_name selected names
+          val vars = SmtReplayImport.free_variables_dag compact
+          val held_vars = SmtReplayImport.FVL_dag held Term.empty_tmset
+          val free = HOLset.listItems (HOLset.difference
+            (HOLset.intersection (selected,vars),held_vars))
+          val uses = SmtReplayCanon.new_pointer_table ()
+          fun relevant term = SmtPointerTable.memo uses term (fn () =>
+            if boolSyntax.is_cond term then
+              let val (_, left, right) = boolSyntax.dest_cond term
+              in relevant left orelse relevant right end
+            else if Term.is_comb term then
+              let val (operator, argument) = Term.dest_comb term
+              in relevant operator orelse relevant argument end
+            else if Term.is_abs term then
+              Option.isSome (HOLset.find (fn v => HOLset.member (selected,v))
+                (SmtReplayImport.free_variables_dag term))
+            else Term.is_var term andalso HOLset.member (selected,term))
+          val expand = curried_bag_applications relevant
+          fun expose tm = Option.getOpt (expand tm, Thm.REFL tm)
+          val (subgoals, validate) =
+            (CONV_TAC expose THEN
+             MAP_EVERY (fn v => SPEC_TAC (v,v)) free THEN
+             CONV_TAC (curried_bag_result_conversion selected) THEN
+             EVERY (List.map (Lib.K GEN_TAC) free)) (held,compact) context
+        in (subgoals, restore o validate) end
+
+      fun prepare (goal as (_, current)) =
         let
           val ((_, named), _) = scope_bag_variables Z3LambdaArray ([],current)
-          val selected = curried_bag_result_heads named
+          val plan as (selected,_) = curried_bag_result_heads named
         in
           if HOLset.isEmpty selected then raise Conv.UNCHANGED
           else
-            let
-              val name = if Portable.pointer_eq (named,current) then
+            let val name = if Portable.pointer_eq (named,current) then
                   Thm.REFL current else Thm.ALPHA current named
-              val expand = curried_bag_applications ()
-              val view = continue_normalization expand name
-              val normalized = boolSyntax.rhs (Thm.concl view)
-              val held_vars = SmtReplayImport.FVL_dag held Term.empty_tmset
-              val free = HOLset.listItems (HOLset.intersection
-                (selected, SmtReplayImport.free_variables_dag normalized))
-              val free = List.filter (fn v =>
-                not (HOLset.member (held_vars,v))) free
-            in
-              (CONV_TAC (fn _ => view) THEN
-               MAP_EVERY (fn v => SPEC_TAC (v,v)) free THEN
-               CONV_TAC (curried_bag_result_conversion selected) THEN
-               EVERY (List.map (Lib.K GEN_TAC) free)) goal
-            end
+            in (CONV_TAC (fn _ => name) THEN transport plan) goal end
         end
-    in
-      if has_curried_bag_results input then
+
+      fun work context =
         let val numeric = Lib.op_mk_set Term.term_eq
           (List.filter (fn a => goal_mentions_num ([],a)) asms)
         in
           (MAP_EVERY UNDISCH_TAC numeric THEN prepare THEN
-           EVERY (List.map (Lib.K DISCH_TAC) numeric)) input
+           EVERY (List.map (Lib.K DISCH_TAC) numeric)) input context
         end
-      else ALL_TAC input
+    in
+      if has_curried_bag_results input then
+        SmtResource.replay_step "curried bag preparation" work context
+        handle Conv.UNCHANGED => Tactical.ALL_TAC input context
+      else Tactical.ALL_TAC input context
     end
-    handle Conv.UNCHANGED => Tactical.ALL_TAC input
+
+  (* Promote comparisons before theorem discovery can add the opaque
+     natural arithmetic bridge. Only reads of marked bags participate. *)
+  fun Z3_WORD_BAG_COMPARE_TAC (goal as (asms,concl)) =
+    let
+      open Tactic Tactical
+
+      val bags = Susp.delay (fn () => query_bag_terms Z3LambdaArray false goal)
+      val lower = simpLib.SIMP_CONV pureSimps.pure_ss num_transfer_rewrites
+      fun marked bag = HOLset.member (Susp.force bags,bag)
+      fun observed_read term =
+        Term.is_comb term andalso Term.type_of term = numSyntax.num andalso
+        (let val (bag,index) = Term.dest_comb term in
+           if same_const bag intSyntax.Num_tm andalso Term.is_comb index then
+             let
+               (* Beta reduction can leave the read of a marked lambda as
+                  Num (counts index). Match its bag before promoting it. *)
+               val (counts,element) = Term.dest_comb index
+               val v = Term.genvar (Term.type_of element)
+               val original = intSyntax.mk_Num (Term.mk_comb (counts,v))
+             in marked (Term.mk_abs (v,original)) end
+           else marked bag
+         end)
+      fun promote _ term =
+        if Term.is_comb term andalso Term.is_comb (Term.rator term) then
+          let
+            val ((head,left),right) = (Term.dest_comb (Term.rator term),
+              Term.rand term)
+          in
+            if List.exists (same_const head)
+                 [numSyntax.less_tm, numSyntax.leq_tm, numSyntax.greater_tm,
+                  numSyntax.geq_tm, boolSyntax.equality] andalso
+               (observed_read left orelse observed_read right)
+            then SOME (lower term)
+            else NONE
+          end
+        else NONE
+    in
+      if has_bag_operator (concl :: asms) andalso
+         goal_entangles_num_and_word goal then
+        let
+          val rewrite = new_shared_preprocessor promote
+          fun conv term = Option.getOpt (rewrite term, Thm.REFL term)
+        in (RULE_ASSUM_TAC (Conv.CONV_RULE conv) THEN CONV_TAC conv) goal end
+      else ALL_TAC goal
+    end
 
   fun is_hol_string tm =
     same_type (Term.type_of tm, stringSyntax.string_ty)
@@ -11178,6 +11302,7 @@ end
     Tactic.BETA_TAC THEN
     num_to_int THEN
     HOL_STRING_TO_SMT_TAC THEN
+    (if preserve_native_bags then ALL_TAC else Z3_WORD_BAG_COMPARE_TAC) THEN
     ADD_THEOREMS_TAC THEN
     CLEANUP_ASSUMPTIONS_TAC THEN
     (* The theorem-discovery pass may expose a fresh num-valued occurrence.

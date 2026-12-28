@@ -72,6 +72,10 @@ sig
      that its tree is no larger than the graph of [t]. *)
   val name_shared : Term.term -> Term.term * (Thm.thm -> Thm.thm)
 
+  (* Also return each fresh variable and the original subterm it names. *)
+  val name_shared_with_sources : Term.term ->
+    (Term.term * Term.term) list * Term.term * (Thm.thm -> Thm.thm)
+
   (* Keep auxiliary definitions separate from the obligation. The restore
      function instantiates the source and shared names in one compact step. *)
   val instantiate_shared : (Term.term * Term.term) list -> Term.term ->

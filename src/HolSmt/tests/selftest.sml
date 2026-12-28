@@ -601,6 +601,10 @@ in
     (``BAG_INTER (a:int bag) b = BAG_INTER b a``, [thm_Z3p, thm_CVCp]),
     (``BAG_UNION (a (k:bool):bool bag) b = BAG_UNION b (a k)``, [thm_Z3p]),
     (``BAG_UNION (a T:bool bag) b = BAG_UNION b (a F)``, [sat_Z3p]),
+    (``BAG_IN (x:bool) (if p then a else b:bool bag) <=>
+        0i < &((if p then a else b) x)``, [thm_Z3p]),
+    (``BAG_IN (x:bool) (if p then a else b:bool bag) <=>
+        0i < &((if p then b else a) x)``, [sat_Z3p]),
     (``!(b:int -> num) x.
         FINITE_BAG b ==> BAG_IN x b ==> 0i < &(b x)``, [thm_CVCp_ho]),
     (``!(p:(int -> int) -> bool) (b:int -> num) x.
