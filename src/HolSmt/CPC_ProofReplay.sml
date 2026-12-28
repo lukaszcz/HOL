@@ -16884,9 +16884,7 @@ local
         end
       fun checked hyp = Exn.Res
         (profile "CPC(closure:array_bag_echo)"
-          (SmtResource.step_clock Timeout.apply
-            (SmtResource.scaled_time
-              SmtResource.max_hypothesis_entailment_time)
+          (SmtResource.with_cpu_time SmtResource.max_hypothesis_entailment_time
             (fn _ => SmtResource.raise_limit "array_bag_echoes"
               "bag echo timeout") prove) hyp)
         handle failure as Feedback.HOL_ERR detail =>
@@ -18234,8 +18232,6 @@ in
       val thm = SmtResource.replay_step "CPC private constants"
         (profile "CPC(check:private_constants)"
           (instantiate_cpc_private_constants state allowed)) thm
-      (* The checked pass may defer to one of the source-context bridges.
-         Retry their complete obligation only when none can discharge it. *)
       (* Parsed compact assumptions may be stated in ordinary syntax by the
          caller. Transport each matched hypothesis before general discharge. *)
       val thm =
@@ -18256,6 +18252,8 @@ in
               end
             else result
         in List.foldl discharge thm extra end
+      (* Give both discharge passes their first budgets before replaying a
+         failed closure with larger budgets. *)
       fun discharge thm =
         let
           val bag_echo =
