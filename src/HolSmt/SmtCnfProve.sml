@@ -7,14 +7,14 @@
 structure SmtCnfProve :> SmtCnfProve =
 struct
 open HolKernel;
-datatype result = Refuted of thm | Model of thm | Unknown;
+datatype result = Refuted of thm | Model of thm * (term * bool) list | Unknown;
 exception Decline;
-exception Satisfiable of thm;
+exception Satisfiable of thm * (term * bool) list;
 fun decline _ = raise Decline;
 datatype plan = Conflict of int | Force of int * int * plan
               | Split of int * plan * plan;
 val clause_limit = 2048;
-fun refute source_clauses =
+fun refute retain_values source_clauses =
  let
   val variables=ref (Redblackmap.mkDict Term.compare)
   val atoms_rev=ref []
@@ -177,7 +177,11 @@ fun refute source_clauses =
       Thm.EXISTS (target,choice) law)
       (minisatResolve.balanced_clause_proof checked)
       (steps quantified assignments)
-   in raise Satisfiable witness end
+    val observed = if retain_values then List.mapPartial (fn (n,atom,_) =>
+      case Array.sub (values,n) of
+        0 => NONE
+      | value => SOME (atom,value = 1)) bindings else []
+   in raise Satisfiable (witness,observed) end
   fun proof_node () = if !plan_nodes>=8192 then decline "plan-nodes"
     else plan_nodes:= !plan_nodes+1
   fun search queue =
@@ -256,23 +260,24 @@ fun refute source_clauses =
   val contradiction=replay initial_environment plan
  in contradiction end;
 
-fun prove_vector clauses = Refuted (refute clauses)
+fun prove_vector retain_values clauses = Refuted (refute retain_values clauses)
   handle Satisfiable witness => Model witness
        | Decline => Unknown;
 
 fun prove_clauses clauses =
   let val count = Array.length clauses in
     if count > clause_limit then Unknown
-    else prove_vector
+    else prove_vector false
       (Vector.tabulate (count, fn i => #1 (Array.sub (clauses,i))))
   end;
 
-fun prove_conjunction (cnf,extra) =
+fun prove_conjunction_using retain_values (cnf,extra) =
   let
     (* Every pending subtree accounts for at least one clause. A split
        increases that lower bound by one, and a leaf leaves it unchanged. *)
     fun collect [] clauses _ =
-          prove_vector (Vector.fromList (List.revAppend (clauses,extra)))
+          prove_vector retain_values
+            (Vector.fromList (List.revAppend (clauses,extra)))
       | collect (term :: rest) clauses space =
           case Lib.total boolSyntax.dest_conj term of
               NONE => collect rest (term :: clauses) space
@@ -281,4 +286,6 @@ fun prove_conjunction (cnf,extra) =
                 else collect (left :: right :: rest) clauses (space-1)
     val space = clause_limit - List.length extra - 1
   in if space < 0 then Unknown else collect [cnf] [] space end;
+val prove_conjunction = prove_conjunction_using false;
+val prove_conjunction_with_model = prove_conjunction_using true;
 end;

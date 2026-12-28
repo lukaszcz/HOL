@@ -16,6 +16,10 @@ sig
   val new_context : unit -> context
   val prove_in : context -> Term.term -> Thm.thm
   val prove_outcome_in : context -> Term.term -> outcome
+  (* A candidate may use a SAT status to continue searching on an exact
+     Boolean frontier. An observer receives only a checked native model. *)
+  val prove_outcome_with_model_in : context ->
+    ((Term.term * bool) list -> unit) option -> Term.term -> outcome
   (* Retry in retained mode only when an ordinary input size check declines. *)
   val prove_with_retained : Term.term -> Thm.thm
   val prove_with_retained_in : context -> Term.term -> Thm.thm
