@@ -495,11 +495,16 @@ struct
       Library.checked_definition_rewrite_conv definition_thms t
     val residue = boolSyntax.rhs (Thm.concl normalized)
     val residue_thm =
-      if not (use_word_graph residue) andalso
-         SmtResource.exists_dag bitstringSyntax.is_v2w residue
-      then SmtResource.or_else
-        (fn () => word_prover residue)
-        (fn () => tier2_bv_prove residue)
+      if use_word_graph residue then
+        word_circuit_prove_with word_prover residue
+      else if SmtResource.exists_dag bitstringSyntax.is_v2w residue then
+        SmtResource.or_else
+          (fn () => word_prover residue)
+          (fn () => tier2_bv_prove residue)
+      else if SmtWordDivider.contains_division residue then
+        SmtResource.or_else
+          (fn () => tier2_bv_prove residue)
+          (fn () => word_prover residue)
       else word_circuit_prove_with word_prover residue
   in
     Thm.EQ_MP (Thm.SYM normalized) residue_thm

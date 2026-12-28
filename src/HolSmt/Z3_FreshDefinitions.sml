@@ -498,7 +498,8 @@ struct
     end
 
   type rewrite = {target : Term.term,
-                  variables : Term.term HOLset.set Susp.susp}
+                  variables : Term.term HOLset.set Susp.susp,
+                  oriented : unit -> Term.term}
   type pack_rewrite = int * Term.term * Term.term HOLset.set
   type pack_index = (Term.term, pack_rewrite list) Redblackmap.dict
   fun sequence_definition (name, kind) =
@@ -565,7 +566,7 @@ struct
         if wordsSyntax.is_word_type (Term.type_of variable) then
           HOLset.add (words, variable)
         else words) Term.empty_tmset vars
-      fun scan ({target, variables} : rewrite, (id, index)) =
+      fun scan ({target, variables, ...} : rewrite, (id, index)) =
         if HOLset.isEmpty (HOLset.intersection (words, Susp.force variables))
            orelse not (SmtFpProve.has_fp_theory_term target) then (id, index)
         else
@@ -580,14 +581,37 @@ struct
       else #2 (List.foldl scan (0, Redblackmap.mkDict Term.compare) rewrites)
     end
 
+  (* Source orientation is independent of the definitions and placements
+     tested by a proposal. Allow a new attempt after a resource refusal. *)
+  fun orient_rewrite target =
+    let
+      val saved = ref NONE
+      fun orient target =
+        boolSyntax.rhs (Thm.concl
+          (SmtReplayCanon.z3_rewrite_canon_conv target))
+        handle Conv.UNCHANGED => target
+      fun read () =
+        case !saved of
+          SOME term => term
+        | NONE =>
+            let
+              val ((term, step_limit), local_limit) =
+                SmtResource.track_local_limits
+                  (SmtResource.track_step_breach orient) target
+              val _ = if step_limit orelse local_limit then ()
+                      else saved := SOME term
+            in term end
+    in read end
+
   fun prepare proof =
     let
       val vars = Z3_Proof.proof_vars proof
       val steps = Susp.delay (fn () => collect_rewrites proof)
       val rewrites = Susp.delay (fn () =>
         List.map (fn (target, _) =>
-          {target=target, variables=Susp.delay (fn () =>
-            SmtReplayImport.free_variables_dag target)}) (Susp.force steps))
+          {target=target, oriented=orient_rewrite target,
+           variables=Susp.delay (fn () =>
+             SmtReplayImport.free_variables_dag target)}) (Susp.force steps))
       val stated = Susp.delay (fn () =>
         let
           val word1 = wordsSyntax.mk_int_word_type 1

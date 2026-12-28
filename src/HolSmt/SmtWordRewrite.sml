@@ -447,7 +447,10 @@ struct
   fun prove target =
     let
       val (variables, body) =
-        if is_forall target then strip_forall target else ([], target)
+        if is_forall target then
+          (SmtResource.admit_quantified_word_tree "word-rewrite" target;
+           strip_forall target)
+        else ([], target)
       val (hypotheses, conclusion) =
         if is_imp body then strip_imp body else ([], body)
       fun no_proof () = raise ERR "prove" "word rewrite did not prove the goal"

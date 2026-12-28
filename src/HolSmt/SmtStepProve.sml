@@ -703,10 +703,10 @@ struct
      most often a lemma about strings that the search's lemmas prove at once,
      so they are tried before every other method. *)
   fun occurrence_lemmas lemmas target =
-    if SmtStringProve.states_occurrence target then
-      SOME (profile "strings:lemmas" lemmas (target, Lib.I))
-      handle Feedback.HOL_ERR _ => NONE
-    else NONE
+    (if SmtStringProve.states_occurrence target then
+       SOME (profile "strings:lemmas" lemmas (target, Lib.I))
+     else NONE)
+    handle Feedback.HOL_ERR _ => NONE
 
   (* General arithmetic reads a string atom as an arbitrary truth value.  A
      step with such atoms is a lemma about strings, so arithmetic is tried on
@@ -721,8 +721,11 @@ struct
       val (deferred, first) =
         List.partition
           (fn theory => string_atoms andalso theory = Arithmetic) theories
+      val occurrence =
+        if List.exists (fn theory => theory = Strings) theories
+        then occurrence_lemmas lemmas target else NONE
     in
-      (case occurrence_lemmas lemmas target of
+      (case occurrence of
          SOME theorem => theorem
        | NONE =>
            ladder SmtArithProve.prove true lowered_bags first target
