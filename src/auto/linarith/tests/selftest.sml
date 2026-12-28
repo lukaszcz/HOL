@@ -5784,14 +5784,21 @@ val _ =
      fn () =>
        let
          val other = ``((y:num) <= 0 /\ x <> 2) \/ (y + 1 <= 1 /\ x <= 2)``
-         val chain = List.tabulate (13, fn i =>
-           Term.mk_var ("q" ^ Int.toString i, numSyntax.num))
-         val links = ListPair.map numSyntax.mk_leq
-           (``x:num`` :: chain, chain @ [``1:num``])
-         val given = [key, other, hd bounds] @ offsets @ links
+         fun run n =
+           let
+             val chain = List.tabulate (n, fn i =>
+               Term.mk_var ("q" ^ Int.toString i, numSyntax.num))
+             val links = ListPair.map numSyntax.mk_leq
+               (``x:num`` :: chain, chain @ [``1:num``])
+             val given = [key, other, hd bounds] @ offsets @ links
+             val bound = List.last bounds
+           in
+             within 100000 given andalso
+             within 100000 (given @ [bound]) andalso
+             within 100000 (bound :: given)
+           end
        in
-         within 100000 given andalso
-         within 100000 (given @ [List.last bounds])
+         run 13 andalso run 16
        end)
 
 val _ =

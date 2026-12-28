@@ -416,17 +416,28 @@ fun eliminate_pairs (work : work) drop_column independent pos neg =
          callers with limited budgets can observe the cutoff order. *)
       let
         val derived = List.map (fn p => List.map (derive p) neg) pos
-        fun keep (row, acc as (seen, rev_rows)) =
+        (* Independent rows are known nontrivial. Only a new derived
+           row needs classification; index even constant rows so that
+           duplicates need no further scan. *)
+        fun classify (row as Lineq (_, _, _, just)) =
+          if not (candidate work; is_trivial_with work row) then true
+          else if (candidate work; is_contradictory row) then
+            raise FoundContradiction just
+          else false
+        fun keep retain (row, acc as (seen, rev_rows)) =
           let val key = row_key row
           in
             if HOLset.member (seen, key) then acc
-            else (HOLset.add (seen, key), row :: rev_rows)
+            else (HOLset.add (seen, key),
+                  if retain row then row :: rev_rows else rev_rows)
           end
         val empty =
           (HOLset.empty (fn pair => (candidate work; compare_key pair)), [])
       in
-        finish (List.foldl (fn (rows, kept) => List.foldl keep kept rows)
-          (List.foldl keep empty independent) derived)
+        finish (List.foldl
+          (fn (rows, kept) => List.foldl (keep classify) kept rows)
+          (List.foldl (keep (fn _ => true)) empty independent) derived)
+        handle FoundContradiction just => Contradiction just
       end
     else
       (first_positive pos
@@ -564,8 +575,7 @@ fun elim_rows_with (work : work) column nontrivial ineqs =
                        else
                          case eliminate_pairs work drop_column
                                 independent pos neg of
-                             Rows rows =>
-                               next drop_column (not (#metered work)) rows
+                             Rows rows => next drop_column true rows
                            | Contradiction just => SOME just
                      end)
       end
