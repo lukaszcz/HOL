@@ -800,7 +800,6 @@ struct
 
   fun divider_prove target =
     let
-      val _ = require_native_tree "divider_prove" target
       val (eliminate, prove) =
         case Option.join (ThreadLocal.get divider_context) of
           NONE => (SmtWordDivider.eliminate [],
@@ -817,7 +816,6 @@ struct
      the caller without restarting the shared naming pass. *)
   fun prove_native target =
     let
-      val _ = require_native_tree "bv-th-lemma" target
       val blast = SmtNonlinearAbstract.prove bv_th_lemma_prove_raw
       fun bitblast target = SmtResource.or_else
         (fn () => blast target)
@@ -844,7 +842,9 @@ struct
            (fn () => SmtWordRewrite.prove target)
            (fn () =>
               case name_word_circuit false target of
-                SOME (named, justify) => justify (prove_native named)
+                SOME (named, justify) =>
+                  (require_native_tree "bv-th-lemma" named;
+                   justify (prove_native named))
               | NONE => raise ERR "bv-th-lemma"
                   "no shared names reduce the unfolded term")))
 
