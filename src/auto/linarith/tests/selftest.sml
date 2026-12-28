@@ -2711,6 +2711,24 @@ val _ =
 
 val _ =
   check
+    ("LINARITH reports an application cutoff while scoring a disjunction",
+     fn () =>
+       let
+         val statement = ``(x:num) < y \/ x = y ==> x <= y``
+         val budget = searchBudget.create
+           {candidates = NONE, applications = SOME 3, normalization = NONE}
+       in
+         case linarithLib.LINARITH_PROVE_BUDGETED_IN
+                (Context.snapshot ()) budget statement of
+             linarithLib.LinarithLimitReached
+               {kind = searchBudget.Application, usage} =>
+                 #applications usage = 3 andalso
+                 usage = searchBudget.usage budget
+           | _ => false
+       end)
+
+val _ =
+  check
     ("LINARITH reaches the MOD bound within 85 candidates",
      fn () =>
        let
@@ -3605,6 +3623,34 @@ val _ =
          (Term.aconv (Thm.concl (solve (searchBudget.unbounded ())))
             question
           handle Feedback.HOL_ERR _ => false)
+       end)
+
+val _ =
+  check
+    ("lin_arith retries a disjunction after a scoring cutoff",
+     fn () =>
+       let
+         val premise = ``(x:num) < y \/ x = y``
+         val goal = ``(x:num) <= y``
+         fun solve budget =
+           #solve (linarithLib.linarith_solver_budgeted
+                     (Context.snapshot ()) budget)
+             {stack = [], context_thms = [Thm.ASSUME premise],
+              recurse = Conv.NO_CONV} goal
+         val _ = linarithLib.clear_linarith_caches ()
+         val limited = searchBudget.create
+           {candidates = NONE, applications = SOME 3, normalization = NONE}
+         val cutoff =
+           (ignore (solve limited); false)
+           handle searchBudget.LimitReached (searchBudget.Application, u) =>
+                    u = searchBudget.usage limited
+                | Feedback.HOL_ERR _ => false
+       in
+         let val proof = solve (searchBudget.unbounded ())
+         in
+           cutoff andalso Term.aconv (Thm.concl proof) goal andalso
+           Lib.list_eq Term.aconv (Thm.hyp proof) [premise]
+         end handle Feedback.HOL_ERR _ => false
        end)
 
 val _ =

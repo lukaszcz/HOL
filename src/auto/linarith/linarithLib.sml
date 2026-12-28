@@ -1074,6 +1074,9 @@ fun split_on_demand_with work function config
           (candidate work;
            Lib.can (fn () => split_tac goal ctxt) ())) goals
 
+    (* Lib.total would absorb a work refusal inside a scoring probe. *)
+    fun optional f x = SOME (f x) handle HOL_ERR _ => NONE
+
     fun node hint spent goal ctxt =
       (application work;
        normalization work;
@@ -1081,7 +1084,7 @@ fun split_on_demand_with work function config
     and open_node hint spent goal ctxt =
       (application work;
        candidate work;
-       case Lib.total
+       case optional
               (complementary_implications_tac_with work config
                 complement_cache ctxt) goal of
            SOME split => expand node hint spent goal split ctxt
@@ -1108,7 +1111,7 @@ fun split_on_demand_with work function config
         val ordered = connected_split_entries assumptions
         val ordered_goal = (map #1 ordered, conclusion)
       in
-        case Lib.total (disj_elim_tac_with work config) ordered_goal of
+        case optional (disj_elim_tac_with work config) ordered_goal of
             SOME split => expand node hint spent goal split ctxt
           | NONE =>
               let
@@ -1137,7 +1140,7 @@ fun split_on_demand_with work function config
                 val (priority_goal, possible) = prioritize [] ordered
               in
                 case (candidate work;
-                      Lib.total
+                      optional
                         (fn split_goal =>
                           split_everywhere_with work split_tac redex_of
                             possible split_goal ctxt))
