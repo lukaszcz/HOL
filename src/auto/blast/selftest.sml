@@ -2001,6 +2001,9 @@ val _ =
                  #inferences_performed replay_stats andalso
                #branches_created whole_stats =
                  #branches_created replay_stats andalso
+               #choices_pruned whole_stats =
+                 #choices_pruned replay_stats andalso
+               #choices_pruned whole = #choices_pruned replay andalso
                #applications unbounded_usage =
                  #applications resumed_usage andalso
                (case blastReconstruct.reconstructWith ctxt goal replay of

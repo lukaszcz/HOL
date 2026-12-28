@@ -1857,6 +1857,16 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
 
     val measured = case instrumentation of Stats => false | On _ => true
 
+    (* Pruning and the inference that closes the branch restart together.
+       A refusal in either must leave the count as it was on entry. *)
+    fun closeBranch mark input infer =
+      let val before_prune = !pruned
+      in
+        (pruneAt mark input before (infer (); closed := !closed + 1))
+        handle exn as searchBudget.LimitReached _ =>
+          (pruned := before_prune; raise exn)
+      end
+
     fun lengthAt mark values =
       if measured then
         lengthMeasured (fn () => checkpointAt mark) values
@@ -2413,18 +2423,10 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                     in
                       if null prems' then
                         let
-                          val before_prune = !pruned
                           val choices'' =
-                            pruneAt mark (branches, next_vars, choices')
-                            handle searchBudget.LimitReached limit =>
-                              (pruned := before_prune;
-                               raise searchBudget.LimitReached limit)
+                            closeBranch mark (branches, next_vars, choices')
+                              (fn () => noteRuleInference (limit - spent))
                         in
-                          (noteRuleInference (limit - spent)
-                           handle searchBudget.LimitReached work =>
-                             (pruned := before_prune;
-                              raise searchBudget.LimitReached work));
-                          closed := !closed + 1;
                           attempted := within;
                           prv (tacs', remember brs0 trace, choices'',
                                branches - 1, brs)
@@ -2631,12 +2633,11 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                   val _ = noteLiteralSuccess ()
                   val _ = checkpointAt mark
                   val choices' =
-                    pruneAt mark
+                    closeBranch mark
                       (branches, next_vars,
                        Choice (mark, branches, PRV) :: choices)
+                      noteInference
                 in
-                  noteInference ();
-                  closed := !closed + 1;
                   attempted :=
                     useLeaders [trackedTerm formula, trackedTerm literal]
                       around;
