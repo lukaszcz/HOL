@@ -201,7 +201,7 @@ struct
     let
       val (binders, body) =
         if boolSyntax.is_forall tm then
-          (require_native_tree "name_word_circuit" tm;
+          (SmtResource.admit_quantified_word_tree "name_word_circuit" tm;
            boolSyntax.strip_forall tm)
         else ([], tm)
       val source_seen = SmtReplayCanon.new_pointer_table ()
@@ -833,19 +833,26 @@ struct
     end
 
   fun prove target =
-    (require_bv_family "bv-th-lemma" target;
-     if native_word_tree target then prove_native target
-     else
-       SmtResource.or_else
-         (fn () => SmtWordGraph.prove_with_retained target)
-         (fn () => SmtResource.or_else
-           (fn () => SmtWordRewrite.prove target)
-           (fn () =>
-              case name_word_circuit false target of
-                SOME (named, justify) =>
-                  (require_native_tree "bv-th-lemma" named;
-                   justify (prove_native named))
-              | NONE => raise ERR "bv-th-lemma"
-                  "no shared names reduce the unfolded term")))
+    let
+      val quantified = boolSyntax.is_forall target
+      val _ = if quantified then
+        SmtResource.admit_quantified_word_tree "bv-th-lemma" target
+        else ()
+      val _ = require_bv_family "bv-th-lemma" target
+    in
+      if quantified orelse native_word_tree target then prove_native target
+      else
+        SmtResource.or_else
+          (fn () => SmtWordGraph.prove_with_retained target)
+          (fn () => SmtResource.or_else
+            (fn () => SmtWordRewrite.prove target)
+            (fn () =>
+               case name_word_circuit false target of
+                 SOME (named, justify) =>
+                   (require_native_tree "bv-th-lemma" named;
+                    justify (prove_native named))
+               | NONE => raise ERR "bv-th-lemma"
+                   "no shared names reduce the unfolded term"))
+    end
 
 end

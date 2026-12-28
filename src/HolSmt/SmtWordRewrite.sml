@@ -448,15 +448,8 @@ struct
     let
       val (variables, body) =
         if is_forall target then
-          let
-            val maximum = SmtResource.max_bv_replay_term_nodes
-            val _ =
-              case SmtReplayImport.bounded_raw_size maximum
-                     (Term.rand target) of
-                SOME _ => ()
-              | NONE => SmtResource.refuse_limit "word-rewrite"
-                  "quantified word goal exceeds native tree admission"
-          in strip_forall target end
+          (SmtResource.admit_quantified_word_tree "word-rewrite" target;
+           strip_forall target)
         else ([], target)
       val (hypotheses, conclusion) =
         if is_imp body then strip_imp body else ([], body)
