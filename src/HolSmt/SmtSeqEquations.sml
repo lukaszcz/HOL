@@ -1086,7 +1086,53 @@ struct
     is_literal_element t orelse wordsSyntax.is_word_literal t orelse
     realSyntax.is_real_literal t
 
-  fun normal_lex_flat prefix (strict, r, x, y) =
+  fun literal_key t =
+    is_literal_element t orelse realSyntax.is_real_literal t
+
+  fun singleton_key t =
+    if listSyntax.is_cons t then
+      let val (head, tail) = listSyntax.dest_cons t
+      in literal_key head andalso listSyntax.is_nil tail end
+    else false
+
+  fun literal_order_key t =
+    let val t = if boolSyntax.is_neg t then boolSyntax.dest_neg t else t in
+      if Term.is_comb t andalso Term.is_comb (Term.rator t) andalso
+         (listSyntax.is_cons (Term.rand t) orelse
+          listSyntax.is_cons (Term.rand (Term.rator t))) then
+        case lex_atom t of
+          SOME (_, r, a, b) =>
+            let
+              val (left, right) = (singleton_key a, singleton_key b)
+              fun short t = Term.is_var t orelse listSyntax.is_nil t
+            in
+              Term.is_const r andalso (left orelse right) andalso
+              (left orelse short a) andalso (right orelse short b)
+            end
+        | NONE => false
+      else false
+    end
+
+  (* Small ground heads and singleton bounds are cheap native keys.
+     Separating their shapes avoids filling one DAG memo bucket with
+     comparisons of many independently allocated numeric literals. *)
+  fun sequence_term_order small =
+    let
+      val shared = Susp.delay SmtReplayTermBridge.new_term_order
+      fun compare (a, b) =
+        if Portable.pointer_eq (a, b) then EQUAL
+        else if Term.is_var a andalso Term.is_var b then
+          (case String.compare (#1 (Term.dest_var a), #1 (Term.dest_var b)) of
+             EQUAL => Susp.force shared (a, b)
+           | order => order)
+        else case (small a, small b) of
+          (true, true) => Term.compare (a, b)
+        | (true, false) => LESS
+        | (false, true) => GREATER
+        | _ => Susp.force shared (a, b)
+    in compare end
+
+  fun normal_lex_flat one element prefix (strict, r, x, y) =
     let
       val opaque = opaque_for [x, y]
       val (fx, fy) = (flatten opaque x, flatten opaque y)
@@ -1094,8 +1140,15 @@ struct
       val operator = Term.rator (Term.rator term)
       val flat = relation_congruence operator (fx, fy)
       val order = Susp.delay SmtReplayTermBridge.new_term_order
-      val (common, xs, ys) = common_components (same_shared_component order)
-        (components (rhs_of fx)) (components (rhs_of fy))
+      val (xs, ys) = (components (rhs_of fx), components (rhs_of fy))
+      val same = same_shared_component order
+      val (common, xs, ys) =
+        if one then
+          case (xs, ys) of
+            (a :: left, b :: right) =>
+              if same (a, b) then ([a], left, right) else ([], xs, ys)
+          | _ => ([], xs, ys)
+        else common_components same xs ys
       val ty = listSyntax.dest_list_type (Term.type_of x)
       val list = list_of ty
       val (a, b) = (list xs, list ys)
@@ -1132,8 +1185,7 @@ struct
             (Element h :: as', Element k :: bs') =>
               if literal_order h andalso literal_order k then
                 let
-                  val ordered = computeLib.EVAL_CONV
-                    (Term.list_mk_comb (r, [h, k]))
+                  val ordered = element (h, k)
                   val head = [r, h, k, list as', list bs']
                 in
                   if Term.aconv (rhs_of ordered) boolSyntax.T then
@@ -1179,7 +1231,7 @@ struct
                     (rhs_of merged))) end
             end) (strict_decision ())
     in
-      case decision () of
+      case if one then NONE else decision () of
         SOME theorem => SOME (Thm.TRANS reduced theorem)
       | NONE =>
           let
@@ -1192,9 +1244,9 @@ struct
           end
     end
 
-  fun normal_lex prefix (atom as (_, _, x, y)) =
-    on_shared_sides [x, y] (lex_term atom)
-      (fn shared => normal_lex_flat prefix (valOf (lex_atom shared)))
+  fun normal_lex one element prefix (atom as (_, _, x, y)) =
+    on_shared_sides [x, y] (lex_term atom) (fn shared =>
+      normal_lex_flat one element prefix (valOf (lex_atom shared)))
 
   (* Rewrite strings on their list representations, lengths as sums,
      and replace solved terms. Visit each shared subterm once. *)
@@ -1543,10 +1595,8 @@ struct
      facts : fact list}
 
   fun start () : state =
-    let val order = Susp.delay SmtReplayTermBridge.new_term_order in
-      {known = nothing, facts = [],
-       stated = Redblackmap.mkDict (fn pair => Susp.force order pair)}
-    end
+    {known = nothing, facts = [],
+     stated = Redblackmap.mkDict (sequence_term_order literal_order_key)}
 
   fun stated ({stated, ...} : state) t = Redblackmap.peek (stated, t)
 
@@ -2481,13 +2531,17 @@ struct
   type edge =
     {strict : bool, source : Term.term, target : Term.term, theorem : Thm.thm}
 
-  (* Find the strongly connected components first. Construct only the
-     paths used in a cycle or in an antisymmetry proof. *)
-  fun order_cycles want (rules : lex_rules) r edges =
+  (* Keep asserted, implicit and cancelled edges in the same graph.
+     Only actual operands and their reduced forms can seed cancellations. *)
+  fun order_closure want known (rules : lex_rules) r element edges =
     let
-      val order = SmtReplayTermBridge.new_term_order ()
+      val order = sequence_term_order (fn t =>
+        singleton_key t orelse literal_key t)
       val next = ref 0
       val terms = ref (Redblackmap.mkDict order)
+      val actual = ref Inttab.empty
+      val graph = ref Int_Graph.empty
+      val progress = ref 0
       fun vertex tm =
         case Redblackmap.peek (!terms, tm) of
           SOME n => n
@@ -2495,21 +2549,34 @@ struct
             let val n = !next in
               next := n + 1;
               terms := Redblackmap.insert (!terms, tm, n);
+              graph := Int_Graph.default_node (n, Inttab.empty) (!graph);
               n
             end
-      fun add (edge : edge, graph) =
-        let val (a, b) = (vertex (#source edge), vertex (#target edge)) in
-          graph |> Int_Graph.default_node (a, Inttab.empty)
-                |> Int_Graph.default_node (b, Inttab.empty)
-                |> Int_Graph.map_node a (fn table =>
-                     case Inttab.lookup table b of
-                       SOME {strict = true, ...} => table
-                     | _ => Inttab.update (b, edge) table)
-                |> Int_Graph.add_edge (a, b)
+      fun arc g a b = Inttab.lookup (Int_Graph.get_node g a) b
+      fun edge_at a b =
+        case (Redblackmap.peek (!terms, a), Redblackmap.peek (!terms, b)) of
+          (SOME i, SOME j) => arc (!graph) i j
+        | _ => NONE
+      fun enough strict (SOME (edge : edge)) = #strict edge orelse not strict
+        | enough _ NONE = false
+      fun has_edge (strict, a, b) = enough strict (edge_at a b)
+      fun add original (edge : edge) =
+        let
+          val (x, y) = (#source edge, #target edge)
+          val (a, b) = (vertex x, vertex y)
+          val () = if original then
+              actual := Inttab.update (a, x) (Inttab.update (b, y) (!actual))
+            else ()
+        in
+          if enough (#strict edge) (arc (!graph) a b) then ()
+          else
+            (progress := !progress + 1;
+             graph := (!graph
+               |> Int_Graph.map_node a (Inttab.update (b, edge))
+               |> Int_Graph.add_edge (a, b)))
         end
-      val graph = List.foldl add Int_Graph.empty edges
-      fun successors a = Inttab.dest (Int_Graph.get_node graph a)
-      fun path members start stop =
+      fun successors g a = Inttab.dest (Int_Graph.get_node g a)
+      fun path g members start stop =
         let
           val seen = ref (Inttab.make [(start, ())])
           fun visit [] = NONE
@@ -2521,9 +2588,10 @@ struct
                   (seen := Inttab.update (n, ()) (!seen);
                    visit (List.foldl
                      (fn ((m, e), rest) => (m, e, edge :: trail) :: rest)
-                     todo (successors n)))
+                     todo (successors g n)))
         in
-          valOf (visit (List.map (fn (m, e) => (m, e, [])) (successors start)))
+          valOf (visit
+            (List.map (fn (m, e) => (m, e, [])) (successors g start)))
         end
       fun align (source, target) (edge : edge) =
         let
@@ -2553,123 +2621,231 @@ struct
         end
       fun prove (first :: rest) = List.foldl join first rest
         | prove [] = raise Empty
-      (* A path can contradict a comparison between its endpoints even
-         when that comparison was absent from the certificate. Compare
-         prefixes and literal forks in the compact endpoint shapes. *)
-      fun implicit_cycles () =
-        let
-          val vertices = Redblackmap.listItems (!terms)
-          fun shape (term, vertex) =
+      val normal = normal_lex false element (#prefix rules)
+      val project = normal_lex true element (#prefix rules)
+      fun prove_edge strict x y =
+        if order (x, y) = EQUAL orelse has_edge (strict, x, y) then ()
+        else
+          case normal (strict, r, x, y) of
+            SOME law =>
+              if Term.aconv (rhs_of law) boolSyntax.T then
+                add false {strict = strict, source = x, target = y,
+                           theorem = Drule.EQT_ELIM law}
+              else ()
+          | NONE => ()
+      fun prefix x y =
+        (prove_edge true x y; prove_edge false x y)
+      fun compare_head (Element a, Element b) = order (a, b)
+        | compare_head (Segment a, Segment b) = order (a, b)
+        | compare_head (Element _, Segment _) = LESS
+        | compare_head (Segment _, Element _) = GREATER
+      val shapes = ref Inttab.empty
+      fun shape (id, term) =
+        case Inttab.lookup (!shapes) id of
+          SOME parts => ((id, term), parts)
+        | NONE =>
             let
-              val parts =
-                if is_atom term then [Segment term]
+              val parts = if is_atom term then [Segment term]
                 else components (rhs_of (flatten (opaque_for [term]) term))
-            in ((term, vertex), parts) end
-          fun compare_head (Element a, Element b) = order (a, b)
-            | compare_head (Segment a, Segment b) = order (a, b)
-            | compare_head (Element _, Segment _) = LESS
-            | compare_head (Segment _, Element _) = GREATER
-          val searches = ref Inttab.empty
-          fun routes start =
-            case Inttab.lookup (!searches) start of
-              SOME found => found
-            | NONE =>
-                let
-                  fun visit [] found = found
-                    | visit ((n, strict, trail) :: todo) (weak, strong) =
-                        if Inttab.defined (if strict then strong else weak) n
-                        then visit todo (weak, strong)
-                        else
-                          let
-                            fun next ((m, e : edge), todo) =
-                              (m, strict orelse #strict e, e :: trail) :: todo
-                            val todo = List.foldl next todo (successors n)
-                            val found =
-                              if strict then
-                                (weak, Inttab.update (n, trail) strong)
-                              else (Inttab.update (n, trail) weak, strong)
-                          in visit todo found end
-                  val found = visit [(start, false, [])]
-                    (Inttab.empty, Inttab.empty)
-                in searches := Inttab.update (start, found) (!searches); found
-                end
-          fun check ((a, left), (b, right)) =
+              val () = shapes := Inttab.update (id, parts) (!shapes)
+            in ((id, term), parts) end
+      fun groups paths =
+        let
+          fun group ((endpoint, []), (ends, branches)) =
+                (endpoint :: ends, branches)
+            | group ((endpoint, head :: tail), (ends, branches)) =
+                (ends, Redblackmap.insertWith (fn (old, new) => new @ old)
+                  (branches, head, [(endpoint, tail)]))
+          val (ends, branches) = List.foldl group
+            ([], Redblackmap.mkDict compare_head) paths
+        in (ends, Redblackmap.listItems branches) end
+      exception Unordered
+      fun checked_compare (a, b) =
+        if order (a, b) = EQUAL then EQUAL
+        else if Term.aconv (rhs_of (element (a, b))) boolSyntax.T then LESS
+        else if Term.aconv (rhs_of (element (b, a))) boolSyntax.T then GREATER
+        else raise Unordered
+      (* Decoded values can order the candidates for the native relations.
+         The edges themselves still require checked comparisons. *)
+      val literal_ordering =
+        if Term.same_const r numSyntax.less_tm then
+          fn (a, b) => Arbnum.compare
+            (numSyntax.dest_numeral a, numSyntax.dest_numeral b)
+        else if Term.same_const r intSyntax.less_tm then
+          fn (a, b) => Arbint.compare
+            (intSyntax.int_of_term a, intSyntax.int_of_term b)
+        else if Term.same_const r stringSyntax.char_lt_tm then
+          fn (a, b) => Char.compare
+            (stringSyntax.fromHOLchar a, stringSyntax.fromHOLchar b)
+        else checked_compare
+      fun literal_compare ((a, _), (b, _)) = literal_ordering (a, b)
+
+      (* Each literal branch has a lower boundary at its one-element
+         extension of the common prefix. It only needs strict edges to
+         the next boundary to reach all the larger branches. *)
+      fun implicit paths =
+        let
+          val ty = #1 (Type.dom_rng (Term.type_of r))
+          fun visit parent ancestor paths =
             let
-              val (weak, strong) = routes right
-              fun test strict trail =
-                case normal_lex (#prefix rules) (strict, r, a, b) of
-                  SOME law =>
-                    if Term.aconv (rhs_of law) boolSyntax.T then
-                      let val cycle =
-                        prove ({strict = strict, source = a, target = b,
-                                theorem = Drule.EQT_ELIM law} ::
-                               List.rev trail)
-                      in raise Closed (contradiction
-                        (specialize [#source cycle] (#irrefl rules))
-                        (#theorem cycle))
-                      end
-                    else ()
-                | NONE => ()
-            in
-              case Inttab.lookup strong left of
-                SOME trail => test false trail
-              | NONE => Option.app (test true) (Inttab.lookup weak left)
-            end
-          fun inspect paths =
-            let
-              fun group ((endpoint, []), (ends, branches)) =
-                    (endpoint :: ends, branches)
-                | group ((endpoint, head :: tail), (ends, branches)) =
-                    (ends, Redblackmap.insertWith (op @)
-                      (branches, head, [(endpoint, tail)]))
-              val (ends, branches) = List.foldl group
-                ([], Redblackmap.mkDict compare_head) paths
-              val children = Redblackmap.listItems branches
-              fun prefix a = List.app (fn (b, rest) =>
-                if null rest then () else check (a, b)) paths
+              val (ends, children) = groups paths
+              val anchor =
+                case ends of
+                  [] => ancestor
+                | (_, first) :: rest =>
+                    (Option.app (fn x => prefix x first) ancestor;
+                     List.app (fn (_, term) =>
+                       (prefix first term; prefix term first)) rest;
+                     SOME first)
               val literals = List.mapPartial
                 (fn (Element t, child) =>
-                    if literal_order t then SOME child else NONE
+                    if literal_order t then SOME (t, child) else NONE
                   | _ => NONE) children
-              fun forks [] = ()
-                | forks (child :: rest) =
-                    (List.app (fn siblings =>
-                       List.app (fn (a, _) =>
-                         List.app (fn (b, _) =>
-                           (check (a, b); check (b, a))) siblings) child) rest;
-                     forks rest)
-            in
-              List.app prefix ends;
-              forks literals;
-              List.app (inspect o #2) children
-            end
-        in inspect (List.map shape vertices) end
-      fun component nodes =
+              fun boundary (head, child) =
+                case List.find (null o #2) child of
+                  SOME ((_, term), _) => term
+                | NONE => list_of ty (List.rev (Element head :: parent))
+              val ordered =
+                Listsort.sort literal_compare literals handle Unordered => []
+              fun connect [] bounds = bounds
+                | connect ((head, child) :: rest) bounds =
+                    let
+                      val first = boundary (head, child)
+                      val () = case rest of
+                        next :: _ =>
+                          let val target = boundary next in
+                            List.app (fn ((_, term), _) =>
+                              prove_edge true term target) child
+                          end
+                      | [] => ()
+                      val () = Option.app (fn x => prefix x first) anchor
+                    in connect rest (Redblackmap.insert (bounds, head, first))
+                    end
+              val bounds = case ordered of
+                _ :: _ :: _ => connect ordered (Redblackmap.mkDict order)
+              | _ => Redblackmap.mkDict order
+              fun descend (head, child) =
+                let val lower = case head of
+                  Element t =>
+                    (case Redblackmap.peek (bounds, t) of
+                       SOME b => SOME b | NONE => anchor)
+                | _ => anchor
+                in visit (head :: parent) lower child end
+            in List.app descend children end
+        in visit [] NONE paths end
+
+      val derived = ref (Redblackmap.mkDict order)
+      val reductions = ref Inttab.empty
+      fun reduce source target strict trail =
+        let
+          val previous = Option.getOpt
+            (Inttab.lookup (!reductions) source, Inttab.empty)
+        in
+          case Inttab.lookup previous target of
+            SOME true => ()
+          | cached =>
+              if not strict andalso Option.isSome cached then ()
+              else
+                let
+                  val () = reductions := Inttab.update
+                    (source, Inttab.update (target, strict) previous)
+                    (!reductions)
+                  val x = valOf (Inttab.lookup (!actual) source)
+                  val y = valOf (Inttab.lookup (!actual) target)
+                  val proof = Susp.delay (fn () =>
+                    align (x, y) (prove (List.rev trail)))
+                  fun derive law = Thm.EQ_MP law (Susp.force proof)
+                  fun insert law =
+                    let val rhs = rhs_of law in
+                      case lex_atom rhs of
+                        SOME (strict, _, a, b) =>
+                          if has_edge (strict, a, b) then ()
+                          else add true {strict = strict, source = a,
+                                         target = b, theorem = derive law}
+                      | NONE =>
+                          if Term.aconv rhs boolSyntax.F then
+                            raise Closed (derive law)
+                          else if Term.aconv rhs boolSyntax.T orelse
+                                  known rhs orelse Option.isSome
+                                    (Redblackmap.peek (!derived, rhs))
+                               then ()
+                          else derived := Redblackmap.insert
+                            (!derived, rhs, derive law)
+                    end
+                  val atom = (strict, r, x, y)
+                in
+                  Option.app insert (normal atom);
+                  (* Project each excursion by the same component. Its
+                     fully cancelled form can drop a longer prefix, which
+                     would leave different endpoints for composition. *)
+                  Option.app insert (project atom)
+                end
+        end
+
+      (* Split a path where it next reaches the same first component.
+         The reduced paths can be composed in the ordinary graph. *)
+      fun excursions g members relevant start =
+        let
+          fun visit [] _ _ = ()
+            | visit ((n, strict, trail) :: todo) weak strong =
+                if Inttab.defined (if strict then strong else weak) n orelse
+                   not (Inttab.defined relevant n) then
+                  visit todo weak strong
+                else if Inttab.defined members n then
+                  (if n = start then () else reduce start n strict trail;
+                   if strict then
+                     visit todo weak (Inttab.update (n, ()) strong)
+                   else visit todo (Inttab.update (n, ()) weak) strong)
+                else
+                  let
+                    fun add ((m, edge : edge), todo) =
+                      (m, strict orelse #strict edge, edge :: trail) :: todo
+                    val next = List.foldl add todo (successors g n)
+                  in
+                    if strict then
+                      visit next weak (Inttab.update (n, ()) strong)
+                    else visit next (Inttab.update (n, ()) weak) strong
+                  end
+          val start_edges = List.map (fn (n, edge : edge) =>
+            (n, #strict edge, [edge])) (successors g start)
+        in visit start_edges Inttab.empty Inttab.empty end
+      fun cancel_paths g (_, paths) =
+        case paths of
+          [] => ()
+        | [_] => ()
+        | _ =>
+            let
+              val ids = List.map (#1 o #1) paths
+              fun set keys = Inttab.make (List.map (fn n => (n, ())) keys)
+              val members = set ids
+              val relevant = set (Int_Graph.all_preds g ids)
+            in List.app (excursions g members relevant) ids end
+      fun component g nodes =
         let
           val members = Inttab.make (List.map (fn n => (n, ())) nodes)
           fun strong a =
             Lib.get_first (fn (b, edge : edge) =>
               if #strict edge andalso Inttab.defined members b
-              then SOME (a, b, edge) else NONE) (successors a)
+              then SOME (a, b, edge) else NONE) (successors g a)
         in
           case Lib.get_first strong nodes of
             SOME (a, b, edge) =>
               let
                 val cycle =
-                  if a = b then edge else prove (edge :: path members b a)
+                  if a = b then edge else prove (edge :: path g members b a)
                 val no = specialize [#source cycle] (#irrefl rules)
               in raise Closed (contradiction no (#theorem cycle)) end
           | NONE =>
-              case nodes of
+              case List.filter (Inttab.defined (!actual)) nodes of
                 a :: (others as _ :: _) =>
                   let
-                    fun source n = #source (#2 (hd (successors n)))
+                    fun source n = valOf (Inttab.lookup (!actual) n)
                     fun equality b =
                       if not (want (source a, source b)) then NONE
                       else
                         let
-                          val forward = prove (path members a b)
-                          val backward = prove (path members b a)
+                          val forward = prove (path g members a b)
+                          val backward = prove (path g members b a)
                           val endpoints = (#source forward, #target forward)
                           val same = specialize [#1 endpoints, #2 endpoints]
                             (#antisym rules)
@@ -2680,11 +2856,29 @@ struct
                   in Lib.get_first equality others end
               | _ => NONE
         end
-    in
-      let val equalities =
-        List.mapPartial component (Int_Graph.strong_conn graph)
-      in implicit_cycles (); equalities end
-    end
+      val () = List.app (add true) edges
+      fun close count paths =
+        let
+          val entries = Inttab.dest (!actual)
+          val n = length entries
+          val paths =
+            if n = count then paths
+            else
+              let val paths = List.map shape entries in
+                implicit paths;
+                #2 (groups paths)
+              end
+          val g = !graph
+          val equalities =
+            List.mapPartial (component g) (Int_Graph.strong_conn g)
+          val previous = !progress
+          val () = List.app (cancel_paths g) paths
+        in
+          if previous = !progress then
+            equalities @ List.map #2 (Redblackmap.listItems (!derived))
+          else close n paths
+        end
+    in close 0 [] end
 
   fun new_equation st (a, b) =
     not (Option.isSome (stated st (boolSyntax.mk_eq (a, b))) orelse
@@ -2698,14 +2892,15 @@ struct
           val c = Thm.concl theorem
           val atom = if boolSyntax.is_neg c then boolSyntax.dest_neg c else c
           val (_, r, _, _) = valOf (lex_atom atom)
-        in Redblackmap.insertWith (op @) (groups, r, [theorem]) end
+        in Redblackmap.insertWith (fn (old, new) => new @ old)
+          (groups, r, [theorem]) end
       val groups = List.foldl group
         (Redblackmap.mkDict (fn pair => Susp.force order pair))
         (of_kind Order st)
       fun by_relation (r, theorems) =
         let
-          val lin = Term.inst [Type.alpha |-> #1 (Type.dom_rng (Term.type_of r))]
-            linear_order_tm
+          val element_ty = #1 (Type.dom_rng (Term.type_of r))
+          val lin = Term.inst [Type.alpha |-> element_ty] linear_order_tm
           val target = Term.mk_comb (lin, r)
           fun known_order theorem =
             let val subst = Term.match_term (Thm.concl theorem) target
@@ -2719,6 +2914,23 @@ struct
           | SOME base =>
               let
                 val rules = lex_rules base
+                val order = sequence_term_order literal_key
+                val compare = Lib.pair_compare (order, order)
+                val decisions = ref (Redblackmap.mkDict compare)
+                fun element args =
+                  case Redblackmap.peek (!decisions, args) of
+                    SOME decision => decision
+                  | NONE =>
+                      let
+                        val (a, b) = args
+                        val decision = computeLib.EVAL_CONV
+                          (Term.list_mk_comb (r, [a, b]))
+                      in
+                        decisions := Redblackmap.insert
+                          (!decisions, args, decision);
+                        decision
+                      end
+                val normal = normal_lex false element (#prefix rules)
                 fun sign th =
                   if boolSyntax.is_neg (Thm.concl th) then
                     let
@@ -2731,6 +2943,8 @@ struct
                 fun disclose (th, (edges, facts)) =
                   if Term.aconv (Thm.concl th) boolSyntax.F then
                     raise Closed th
+                  else if Term.aconv (Thm.concl th) boolSyntax.T then
+                    (edges, facts)
                   else
                     case lex_atom (Thm.concl th) of
                       SOME (strict, _, x, y) =>
@@ -2743,12 +2957,15 @@ struct
                     val atom = valOf (lex_atom (Thm.concl oriented))
                     val acc = disclose (oriented, acc)
                   in
-                    case normal_lex (#prefix rules) atom of
+                    case normal atom of
                       SOME law => disclose (Thm.EQ_MP law oriented, acc)
                     | NONE => acc
                   end
                 val (edges, facts) = List.foldl record ([], []) theorems
-              in order_cycles (new_equation st) rules r edges @ facts end
+              in
+                order_closure (new_equation st) (Option.isSome o stated st)
+                  rules r element edges @ facts
+              end
         end
     in List.concat (List.map by_relation (Redblackmap.listItems groups)) end
 
@@ -2909,7 +3126,8 @@ struct
             SOME value =>
               let val (a, b) = sides value in
                 if not (occurs a b) then again (solve st a value)
-                else if not (occurs b a) then again (solve st b (Thm.SYM value))
+                else if not (occurs b a) then
+                  again (solve st b (Thm.SYM value))
                 else extend st th again
               end
           | NONE => extend st th again
@@ -3119,8 +3337,8 @@ struct
 
   fun has_replacement goal =
     SmtResource.exists_dag (fn t =>
-      Term.is_const t andalso List.exists (Term.same_const t) replace_all_heads)
-      goal
+      Term.is_const t andalso
+      List.exists (Term.same_const t) replace_all_heads) goal
 
   val replacement_rules = SmtSharedSimp.rules (simpLib.++
     (boolSimps.bool_ss, simpLib.rewrites
