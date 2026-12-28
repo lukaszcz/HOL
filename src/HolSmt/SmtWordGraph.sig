@@ -15,6 +15,7 @@ sig
   type context
   val new_context : unit -> context
   val prove_in : context -> Term.term -> Thm.thm
+  val prove_outcome_in : context -> Term.term -> outcome
   (* Retry in retained mode only when an ordinary input size check declines. *)
   val prove_with_retained : Term.term -> Thm.thm
   val prove_with_retained_in : context -> Term.term -> Thm.thm

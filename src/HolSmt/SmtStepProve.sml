@@ -844,7 +844,9 @@ struct
         (if bag_premises then [profile "bags:count-assumption" count_assumption]
          else []) @
         finite_rungs @
-        when (SmtStringProve.states_occurrence target)
+        when (List.exists (Lib.equal Strings) theories andalso
+              Option.getOpt (SmtResource.optional_step_metadata
+                SmtStringProve.states_occurrence target, false))
           "strings:lemmas" (fn () => close (lemmas (target, Lib.I)))
     in
       (ladder conditional close early arithmetic_leaf true lowered_bags
