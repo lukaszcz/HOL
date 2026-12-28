@@ -12108,6 +12108,26 @@ local
           end
       | _ => raise ERR "arith_reduction" "expected two integer operands"
 
+    val real_division = specialise HolSmtTheory.smt_rdiv_reduction
+    val integer_divisor = specialise
+      HolSmtTheory.smt_rdiv_integer_divisor_reduction
+
+    (* CPC inserts a real coercion on each integer operand of division.
+       The denominator's zero test uses its original sort. *)
+    fun real_division_reduction (input as (term, operands, provenance)) =
+      case (operands, provenance) of
+        ([numerator, denominator], ApplicationProvenance (_, [_, source])) =>
+          (case (Lib.total intrealSyntax.dest_real_of_int denominator, source) of
+             (_, ApplicationProvenance ("to_real", _)) => real_division input
+           | (SOME divisor, _) => integer_divisor
+               (term, [numerator, divisor], provenance)
+           | _ => real_division input)
+      | _ => real_division input
+
+    val log2_bounds = specialise (Conv.CONV_RULE
+      (Conv.TOP_DEPTH_CONV PairedLambda.GEN_LET_CONV)
+      HolSmtTheory.smt_int_log2_bounds)
+
     fun constant theory name = Term.prim_mk_const {Thy = theory, Name = name}
     val leaf = ReductionLeaf
     val leaves = ReductionPair (leaf, leaf)
@@ -12115,13 +12135,17 @@ local
     val table =
       [(intrealSyntax.INT_FLOOR_tm, bounded,
         pair reflexive (specialise HolSmtTheory.int_floor_remainder_bounds)),
+       (intrealSyntax.is_int_tm, bounded,
+        specialise HolSmtTheory.smt_is_int_reduction),
        (intSyntax.absval_tm, leaf, specialise integerTheory.INT_ABS),
+       (realSyntax.absval_tm, leaf,
+        specialise HolSmtTheory.smt_real_abs_reduction),
+       (constant "HolSmt" "smt_int_log2", bounded, pair reflexive log2_bounds),
        (constant "integer" "ediv", leaf,
         specialise HolSmtTheory.smt_ediv_reduction),
        (constant "integer" "emod", leaf,
         specialise HolSmtTheory.smt_emod_reduction),
-       (constant "HolSmt" "smt_rdiv", leaf,
-        specialise HolSmtTheory.smt_rdiv_reduction),
+       (constant "HolSmt" "smt_rdiv", leaf, real_division_reduction),
        (constant "HolSmt" "smt_ediv_total", bounded,
         pair reflexive integer_bounds),
        (constant "HolSmt" "smt_emod_total", bounded,
