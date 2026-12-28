@@ -100,6 +100,7 @@ struct
       val datatypes = ref false
       val words = ref false
       val arithmetic = ref false
+      val finiteness = ref false
       val fp_term = SmtFpProve.new_is_fp_theory_term ()
       fun test found predicate subterm =
         if !found orelse not (predicate subterm) then () else found := true
@@ -112,6 +113,7 @@ struct
           else test sequences SmtSeqProve.is_sequence_head subterm;
           test bags SmtBagProve.is_bag_encoding_node subterm;
           test arrays SmtArrayProve.is_array_family_node subterm;
+          test finiteness SmtReplayCanon.is_finiteness subterm;
           if carries Words ty then words := true
           else if carries Arithmetic ty then arithmetic := true
           (* A type witness alone needs no datatype reasoning. Its case
@@ -149,7 +151,7 @@ struct
          [(FloatingPoint, floating_point), (Strings, strings),
           (Sequences, sequences), (Bags, bags), (ArraysSets, arrays),
           (Datatypes, datatypes), (Words, words), (Arithmetic, arithmetic)],
-       !string_atoms)
+       !string_atoms, !finiteness)
     end
 
   fun mentions_arithmetic t =
@@ -664,12 +666,41 @@ struct
       handle Feedback.HOL_ERR _ => NONE
     else NONE
 
+  (* The finite-collection conversion can use proved premises even below
+     an opaque operation, where the skeleton sees only the outer atom. *)
+  fun finite_collection_assumption premises target =
+    let
+      val finite = SmtReplayCanon.finite_collection_conv premises
+      fun array_sets tm = (Susp.force SmtArrayProve.set_update_conv) tm
+      fun attempt (accepts, after_atoms) =
+        let
+          val conversion = SmtReplayCanon.compose
+            [finite accepts, after_atoms, SmtReplayCanon.cpc_canon_conv]
+          val goal = conversion target
+          fun match source =
+            case SmtReplayCanon.transport_hypothesis goal
+                   (Conv.CONV_RULE conversion source) of
+              SOME theorem => theorem
+            | NONE => raise ERR "finite_collection_assumption"
+                "normalized premises differ"
+        in Drule.EQT_ELIM goal
+           handle Feedback.HOL_ERR _ => Lib.tryfind match premises
+        end
+    in
+      Lib.tryfind attempt
+        [(SmtReplayCanon.is_finiteness, Conv.ALL_CONV),
+         (pred_setSyntax.is_finite, Conv.ALL_CONV),
+         (SmtReplayCanon.is_finite_bag, array_sets)]
+    end
+
   (* General arithmetic reads a string atom as an arbitrary truth value.  A
      step with such atoms is a lemma about strings, so arithmetic is tried on
      it only after the string methods, the search among them. *)
-  fun prove_closed target =
+  fun prove_under premises conclusion =
     let
-      val (theories, string_atoms) = theories_of target
+      val target = boolSyntax.list_mk_imp (List.map Thm.concl premises,
+        conclusion)
+      val (theories, string_atoms, finiteness) = theories_of target
       val string_steps = Susp.delay SmtStringProve.step_searches
       fun lemmas t = #lemmas (Susp.force string_steps) t
       fun search t = #search (Susp.force string_steps) t
@@ -677,14 +708,22 @@ struct
       val (deferred, first) =
         List.partition
           (fn theory => string_atoms andalso theory = Arithmetic) theories
+      fun prove_closed () =
+        (case occurrence_lemmas lemmas target of
+           SOME theorem => theorem
+         | NONE =>
+             ladder SmtArithProve.prove true first target
+             handle Feedback.HOL_ERR _ =>
+               after_normalisation (search, retry) first deferred target)
+      fun general () = Drule.LIST_MP premises (prove_closed ())
     in
-      (case occurrence_lemmas lemmas target of
-         SOME theorem => theorem
-       | NONE =>
-           ladder SmtArithProve.prove true first target
-           handle Feedback.HOL_ERR _ =>
-             after_normalisation (search, retry)
-               first deferred target)
+      (if finiteness andalso
+          (List.exists (fn theory => theory = FloatingPoint orelse
+              theory = Strings) theories) then
+         SmtResource.or_else
+           (fn () => profile "finite-collection"
+             (finite_collection_assumption premises) conclusion) general
+       else general ())
       handle Feedback.HOL_ERR failure =>
         raise ERR "prove"
           ("no method proved the step; theories: " ^
@@ -693,9 +732,6 @@ struct
     end
 
   fun prove premises target =
-    let val goal = boolSyntax.list_mk_imp (List.map Thm.concl premises, target)
-    in Drule.LIST_MP premises
-      (SmtSeqEquations.with_cancellation_cache prove_closed goal)
-    end
+    SmtSeqEquations.with_cancellation_cache (prove_under premises) target
 
 end
