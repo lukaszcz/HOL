@@ -1476,16 +1476,22 @@ struct
   val is_conditional = SmtResource.exists_dag boolSyntax.is_cond
 
   (* Keep one checked projection of each conjunct of the shared formula. *)
-  fun conjunct_folder seen on_repeat visit =
+  fun junction_folder unpolar pair seen on_repeat visit =
     let
       fun fold state theorem =
-        let val t = Thm.concl theorem in
+        let val t = unpolar (Thm.concl theorem) in
           if not (SmtPointerTable.mark seen t) then (on_repeat (); state)
-          else if boolSyntax.is_conj t then
-            let val (l, r) = Drule.CONJ_PAIR theorem in fold (fold state l) r end
-          else visit state theorem
+          else case pair t theorem of
+            SOME (left, right) => fold (fold state left) right
+          | NONE => visit state t theorem
         end
     in fold end
+
+  fun conjunct_pair t theorem =
+    if boolSyntax.is_conj t then SOME (Drule.CONJ_PAIR theorem) else NONE
+
+  fun conjunct_folder seen on_repeat visit =
+    junction_folder Lib.I conjunct_pair seen on_repeat (Lib.K o visit)
 
   val curry_implication = Drule.PART_MATCH boolSyntax.lhs
     HolSmtTheory.AND_IMP_INTRO_SYM
@@ -1554,53 +1560,135 @@ struct
         end
     end
 
-  (* Reduce repeated leaves of shared conjunctions and disjunctions,
-     including beneath negation or in a conclusion. The child spines have
-     already been reduced. Prove associativity and idempotence over fresh
-     Boolean variables so that the inference does not traverse the leaves. *)
-  fun project_junctions target =
+  local
+    val demorgan =
+      let val (variables, law) =
+        Library.specialised_law boolTheory.DE_MORGAN_THM
+      in (variables, Thm.CONJUNCT2 law) end
+    val double_negation = Library.specialised_law
+      (Thm.CONJUNCT1 boolTheory.NOT_CLAUSES)
+    val implication_antisymmetry =
+      Library.specialised_law boolTheory.IMP_ANTISYM_AX
+
+    fun disjunct_pair t theorem =
+      if boolSyntax.is_disj t then
+        let val (a, b) = boolSyntax.dest_disj t in
+          SOME (Drule.CONJ_PAIR (Thm.EQ_MP
+            (Library.law_specl demorgan [a, b]) theorem))
+        end
+      else NONE
+
+    fun negate_conjunction left right =
+      let val operands = List.map (boolSyntax.dest_neg o Thm.concl)
+        [left, right]
+      in Thm.EQ_MP (Thm.SYM (Library.law_specl demorgan operands))
+           (Thm.CONJ left right)
+      end
+
+    fun unnegate original compact equality =
+      Thm.TRANS (Thm.SYM (Library.law_specl double_negation [original]))
+        (Thm.TRANS (Thm.AP_TERM boolSyntax.negation equality)
+          (Library.law_specl double_negation [compact]))
+  in
+  (* Project one maximal junction at a time. Both directions use one common
+     hypothesis and visit each shared constructor only once. Disjunctions
+     use the same proof through the conjunction of negated leaves. *)
+  fun new_junction_projection () =
     let
       val order = Susp.delay SmtSkeletonProve.new_semantic_order
-      fun junction dest make join prove tm =
+      fun region {polar, unpolar, lift, dest, pair, combine, finish} visit tm =
         let
           val leaves = ref (Redblackmap.mkDict (Susp.force order))
-          val substitution = ref []
-          val repeated = ref false
-          fun pattern node =
-            case Lib.total dest node of
-              SOME (left, right) => make (pattern left, pattern right)
-            | NONE =>
-                case Redblackmap.peek (!leaves, node) of
-                  SOME variable => (repeated := true; variable)
-                | NONE =>
-                    let val variable = Term.genvar Type.bool in
-                      leaves := Redblackmap.insert (!leaves, node, variable);
-                      substitution := {redex = variable, residue = node} ::
-                        !substitution;
-                      variable
-                    end
-          val original = pattern tm
-        in
-          if !repeated then
+          val replacements = SmtReplayCanon.new_pointer_table ()
+          val changed = ref false
+          fun note () = changed := true
+          fun collect facts original theorem =
             let
-              val distinct = join (List.rev (List.map #redex (!substitution)))
-            in SOME (Thm.INST (!substitution) (prove (original, distinct))) end
-          else NONE
+              val equation = Option.map lift (visit original)
+              val normalized = case equation of
+                  NONE => theorem
+                | SOME eq => (note (); Thm.EQ_MP eq theorem)
+              val leaf = Thm.concl normalized
+              val () = SmtPointerTable.insert replacements original
+                (leaf, equation)
+            in
+              if Redblackmap.inDomain (!leaves, leaf) then (note (); facts)
+              else (leaves := Redblackmap.insert (!leaves, leaf, ());
+                normalized :: facts)
+            end
+          val original = polar tm
+          val facts = junction_folder unpolar pair
+            (SmtReplayCanon.new_pointer_table ()) note collect []
+            (Thm.ASSUME original)
+        in
+          if not (!changed) then NONE
+          else
+            let
+              val size = List.length facts
+              fun join n pending =
+                if n = 1 then (hd pending, tl pending)
+                else
+                  let
+                    val half = n div 2
+                    val (left, rest) = join half pending
+                    val (right, rest) = join (n - half) rest
+                  in (combine left right, rest) end
+              val (forward, _) = join size (List.rev facts)
+              val compact = Thm.concl forward
+              (* A normalized leaf can expose this same connective. Split
+                 only the branches that join introduced. *)
+              fun split n theorem map =
+                if n = 1 then
+                  Redblackmap.insert (map, Thm.concl theorem, theorem)
+                else
+                  let
+                    val half = n div 2
+                    val (left, right) = Option.valOf
+                      (pair (unpolar (Thm.concl theorem)) theorem)
+                  in split (n - half) right (split half left map) end
+              val projections = split size (Thm.ASSUME compact)
+                (Redblackmap.mkDict (Susp.force order))
+              val memo = SmtReplayCanon.new_pointer_table ()
+              fun rebuild t = SmtPointerTable.memo memo t (fn () =>
+                case Lib.total dest t of
+                  SOME (left, right) => SmtSkeletonProve.exact_conclusion
+                    (polar t) (combine (rebuild left) (rebuild right))
+                | NONE =>
+                    let
+                      val (leaf, equation) = Option.valOf
+                        (SmtPointerTable.lookup replacements t)
+                      val proof = SmtSkeletonProve.exact_conclusion leaf
+                        (Redblackmap.find (projections, leaf))
+                    in case equation of
+                        NONE => proof
+                      | SOME eq => Thm.EQ_MP (Thm.SYM eq) proof
+                    end)
+              val antisymmetry = Library.law_specl implication_antisymmetry
+                [original, compact]
+              val equality = Thm.MP
+                (Thm.MP antisymmetry (Thm.DISCH original forward))
+                (Thm.DISCH compact (rebuild tm))
+            in SOME (finish tm (unpolar compact) equality) end
         end
-      fun node tm =
-        if boolSyntax.is_conj tm then
-          junction boolSyntax.dest_conj boolSyntax.mk_conj
-            boolSyntax.list_mk_conj Drule.CONJUNCTS_AC tm
-        else if boolSyntax.is_disj tm then
-          junction boolSyntax.dest_disj boolSyntax.mk_disj
-            boolSyntax.list_mk_disj Drule.DISJUNCTS_AC tm
+      fun whole visit tm =
+        if boolSyntax.is_conj tm then SOME (region
+          {polar = Lib.I, unpolar = Lib.I, lift = Lib.I,
+           dest = boolSyntax.dest_conj, pair = conjunct_pair,
+           combine = Thm.CONJ, finish = Lib.K (Lib.K Lib.I)} visit tm)
+        else if boolSyntax.is_disj tm then SOME (region
+          {polar = boolSyntax.mk_neg, unpolar = boolSyntax.dest_neg,
+           lift = Thm.AP_TERM boolSyntax.negation,
+           dest = boolSyntax.dest_disj, pair = disjunct_pair,
+           combine = negate_conjunction, finish = unnegate} visit tm)
         else NONE
+      val rewrite = SmtReplayCanon.shared_rewriter_using
+        SmtReplayTermBridge.exact_left {whole = whole, node = Lib.K (Lib.K NONE)}
     in
-      Option.map (fn equation => (boolSyntax.rhs (Thm.concl equation),
-        Thm.EQ_MP (Thm.SYM equation)))
-        (SmtReplayCanon.new_shared_rewriter SmtReplayTermBridge.exact_left
-          {whole = Lib.K NONE, node = node} target)
+      fn target => Option.map (fn equation =>
+        (boolSyntax.rhs (Thm.concl equation), Thm.EQ_MP (Thm.SYM equation)))
+        (rewrite target)
     end
+  end
 
   fun add atoms branch theorem =
     let
@@ -2273,15 +2361,8 @@ struct
       else (List.app check antecedents; ring tm)
     end
 
-  fun refutation observe mixed target =
+  fun refutation observe mixed tm =
     let
-      (* Boolean branching also needs compact spines on a retry. *)
-      val (tm, restore) =
-        if mixed andalso SmtReplayCanon.shared_skeleton
-             (fn t => SmtReplayCanon.proposition t orelse boolSyntax.is_cond t)
-             target then
-          Option.getOpt (project_junctions target, (target, Lib.I))
-        else (target, Lib.I)
       val atoms = new_atoms mixed
       val prepared =
         case normalise atoms [] tm of
@@ -2312,7 +2393,7 @@ struct
            in refute_branch observe context branch end
            handle Closed contradiction => contradiction))
     in
-      restore (Thm.EQ_MP (Thm.SYM prepared) theorem)
+      Thm.EQ_MP (Thm.SYM prepared) theorem
     end
 
   (* Schedule the compact proof when either operand contains a division.
@@ -2387,12 +2468,27 @@ struct
              else NONE of
           SOME (goal, restore) => restore (method goal)
         | NONE => method target
+      val junctions = Susp.delay new_junction_projection
+      fun compose transform (target, restore) =
+        case transform target of
+          SOME (small, transport) => (small, restore o transport)
+        | NONE => (target, restore)
+      fun compact_formula target =
+        compose (Susp.force junctions)
+          (compose project_implications (target, Lib.I))
+      val shared = Susp.delay (fn () => mixed () andalso
+        SmtReplayCanon.shared_skeleton Term.is_comb tm)
+      val boolean_goal = Susp.delay (fn () =>
+        if Susp.force shared then compact_formula tm else (tm, Lib.I))
+      fun formula target =
+        if Portable.pointer_eq (target, tm) then Susp.force boolean_goal
+        else if Susp.force shared then compact_formula target
+        else (target, Lib.I)
       (* Share the compact residual and its restoration across native rungs.
          Preserve casts and floor boundaries while compacting their operands. *)
       val native_goal = Susp.delay (fn () =>
         let
-          val shared = mixed () andalso
-            SmtReplayCanon.shared_skeleton Term.is_comb tm
+          val shared = Susp.force shared
           val zero_divisions = #opaque (Susp.force sites)
         in
           if not shared andalso List.null zero_divisions then (tm, Lib.I)
@@ -2422,25 +2518,18 @@ struct
                 | leaves => Library.prepare_arithmetic_abstraction leaves tm
             in
               let
-                fun compose transform (target, restore) =
-                  case transform target of
-                    SOME (small, transport) => (small, restore o transport)
-                  | NONE => (target, restore)
-                val abstracted = (goal, restore)
-                val polynomial = if shared then
-                    compose (Lib.total
-                      (SmtReplayCanon.shared_polynomial_form_under
-                        Term.is_comb)) abstracted
-                  else if SmtReplayCanon.shared goal andalso
-                          not (Portable.pointer_eq (goal, tm)) then
-                    compose (Lib.total SmtReplayCanon.shared_polynomial_form)
-                      abstracted
-                  else abstracted
+                val (compact_goal, transport) = formula goal
+                val compacted = (compact_goal, restore o transport)
               in
                 if shared then
-                  compose project_junctions
-                    (compose project_implications polynomial)
-                else polynomial
+                  compose (Lib.total
+                    (SmtReplayCanon.shared_polynomial_form_under Term.is_comb))
+                    compacted
+                else if SmtReplayCanon.shared goal andalso
+                        not (Portable.pointer_eq (goal, tm)) then
+                  compose (Lib.total SmtReplayCanon.shared_polynomial_form)
+                    compacted
+                else compacted
               end
             end
         end)
@@ -2453,12 +2542,13 @@ struct
       fun has_real_division () =
         List.exists real_division (#divisions (Susp.force sites))
       fun refute target =
-        let val prove =
-          refutation (fn classify => bounded := classify) (mixed ())
+        let
+          val (goal, restore) = formula target
+          val prove = refutation (fn classify => bounded := classify) (mixed ())
         in
-          case #opaque (Susp.force sites) of
-            [] => prove target
-          | _ => compact prove target
+          restore (case #opaque (Susp.force sites) of
+            [] => prove goal
+          | _ => compact prove goal)
         end
       fun has_euclidean () = not (null (Susp.force euclidean))
       fun abstractions () =
