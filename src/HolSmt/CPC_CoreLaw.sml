@@ -36,6 +36,7 @@ struct
     | theorems IntToBvElim =
         [cpcCoreTheory.int_to_bv_slice, cpcCoreTheory.int_to_bv_slice_concat,
          cpcCoreTheory.int_to_bv_slice_bit]
+    | theorems BvPolyNormEq = [cpcCoreTheory.bv_poly_norm_eq]
 
   fun attempt f =
     SOME (f ()) handle Feedback.HOL_ERR error =>
@@ -590,8 +591,31 @@ struct
         in Thm.TRANS theorem bridge end
     in schematic [a, b] (Lib.K false) prove source target end
 
+  val right_unit = Conv.REWR_CONV (List.nth
+    (Drule.CONJUNCTS (Drule.SPEC_ALL wordsTheory.WORD_MULT_CLAUSES), 3))
+
+  fun bv_poly_norm_eq [premise] =
+    let
+      (* The CPC premise can append unit factors to each scaled difference. *)
+      fun trailing_ones tm =
+        case Lib.total wordsSyntax.dest_word_mul tm of
+          SOME (left, _) =>
+            if wordsSyntax.is_word_mul left then
+              (case Lib.total right_unit tm of
+                 NONE => Thm.REFL tm
+               | SOME reduct =>
+                   Thm.TRANS reduct (trailing_ones (right reduct)))
+            else Thm.REFL tm
+        | NONE => Thm.REFL tm
+      val normalized = Conv.CONV_RULE (Conv.BINOP_CONV trailing_ones) premise
+      val theorem = Drule.PART_MATCH (Lib.fst o boolSyntax.dest_imp)
+        cpcCoreTheory.bv_poly_norm_eq (Thm.concl normalized)
+    in discharge_ground (Thm.MP theorem normalized) end
+    | bv_poly_norm_eq _ = raise ERR "bv_poly_norm_eq" "expected one premise"
+
   datatype method = Schematic of Thm.thm list | Congruence | Distinct
     | WordEquation of (Term.term -> Term.term -> Thm.thm)
+    | WordPolynomialEquality
 
   fun method PairwiseCong = Congruence
     | method DistinctTrue = Distinct
@@ -600,6 +624,7 @@ struct
     | method BvSmuloElim = WordEquation (mul_overflow Signed)
     | method UbvToIntElim = WordEquation ubv_to_int_elim
     | method IntToBvElim = WordEquation int_to_bv_elim
+    | method BvPolyNormEq = WordPolynomialEquality
     | method law = Schematic (theorems law)
 
   fun specialized {congruence, distinct_value} method premises args target =
@@ -609,6 +634,7 @@ struct
         (case target of
            SOME tm => exact target (distinct_true distinct_value premises tm)
          | NONE => raise ERR "instance" "expected a distinctness equation")
+    | WordPolynomialEquality => exact target (bv_poly_norm_eq premises)
     | WordEquation prove =>
         (case (premises, target) of
            ([], SOME tm) =>
