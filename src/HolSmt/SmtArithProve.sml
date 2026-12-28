@@ -1314,7 +1314,8 @@ struct
 
   fun nonlinear_rungs target native =
     let
-      val {euclidean, nested, bounded, prove} = SmtNonlinearProve.plan target
+      val {euclidean, nested, mixed, bounded, prove} =
+        SmtNonlinearProve.plan target
       val trial = SmtResource.max_split_query_time
       fun refuter budget =
         let val time =
@@ -1333,7 +1334,8 @@ struct
               if bounded () then raise ERR "prove" "SOS does not apply"
               else profile "arith(7)(nla)" (native Library.nla_prove) ()
           in SmtResource.limited_rung trial admitted () budget end
-    in {euclidean = euclidean, nested = nested, refuter = refuter, sos = sos}
+    in {euclidean = euclidean, nested = nested, mixed = mixed,
+        refuter = refuter, sos = sos}
     end
 
   (* The shape determines the order of the applicable methods. A timed
@@ -1357,7 +1359,7 @@ struct
         case Susp.force compact of
           NONE => method t
         | SOME (goal, restore) => exact_conclusion t (restore (method goal))
-      val {euclidean, nested, refuter, sos} = nonlinear_rungs t native
+      val {euclidean, nested, mixed, refuter, sos} = nonlinear_rungs t native
       val simplify_first = nonlinear andalso not (euclidean ()) andalso
         not (Susp.force conditions)
       fun plain_linear () = native linear_rungs ()
@@ -1400,7 +1402,9 @@ struct
           else (preliminary, [], linear :: (products @ last))
         else (linear, [], [])
     in
-      if ((nonlinear orelse euclidean ()) andalso Susp.force shared)
+      if mixed () then
+        SmtResource.budget_ladder refuter (first :: (early @ later))
+      else if ((nonlinear orelse euclidean ()) andalso Susp.force shared)
          orelse nested () then
         (* Shared refutation reads the original facts directly. Run it before
            the normalization of large DAGs or nested division operands. *)
@@ -1914,10 +1918,7 @@ struct
   val cast_arithmetic_canon_conv = SmtReplayCanon.compose
     [SmtReplayCanon.cpc_term_canon_conv,
      SmtReplayCanon.dag_rewrite_conv (Conv.FIRST_CONV
-       (List.map Conv.REWR_CONV
-         [Conv.GSYM intrealTheory.real_of_int_11,
-          Conv.GSYM intrealTheory.real_of_int_lt,
-          Conv.GSYM intrealTheory.real_of_int_le])),
+       (List.map (Conv.REWR_CONV o Conv.GSYM) SmtReplayCanon.cast_comparisons)),
      SmtReplayCanon.cpc_term_canon_conv]
 
   fun prove_cast_linear target =
@@ -2094,19 +2095,24 @@ struct
      The case ladder can prove newly derived goals, but its final fallback
      on the original obligation is handled by the enclosing ladder. *)
   fun case_search target =
-    if expensive_sharing target andalso Library.is_nonlinear target then
-      let
-        val {refuter, sos, ...} = nonlinear_rungs target (native_target target)
-        val order = Susp.delay SmtSkeletonProve.new_semantic_order
-        fun derived goal =
-          if Portable.pointer_eq (target, goal) orelse
-             Susp.force order (target, goal) = EQUAL
-          then raise ERR "prove_with_cases" "refutation already scheduled"
-          else nonlinear_cases goal
-        val native = SmtResource.limited_rung SmtResource.max_split_query_time
-          (Library.arith_prove_with_cases derived) target
-      in SmtResource.budget_ladder refuter [native, sos] end
-    else Library.arith_prove_with_cases nonlinear_cases target
+    let
+      val {mixed, refuter, sos, ...} = nonlinear_rungs target
+        (native_target target)
+    in
+      if mixed () orelse
+         (expensive_sharing target andalso Library.is_nonlinear target) then
+        let
+          val order = Susp.delay SmtSkeletonProve.new_semantic_order
+          fun derived goal =
+            if Portable.pointer_eq (target, goal) orelse
+               Susp.force order (target, goal) = EQUAL
+            then raise ERR "prove_with_cases" "refutation already scheduled"
+            else nonlinear_cases goal
+          val native = SmtResource.limited_rung SmtResource.max_split_query_time
+            (Library.arith_prove_with_cases derived) target
+        in SmtResource.budget_ladder refuter [native, sos] end
+      else Library.arith_prove_with_cases nonlinear_cases target
+    end
 
   val prove_with_cases = with_prepared reject_quantifiers case_search
 

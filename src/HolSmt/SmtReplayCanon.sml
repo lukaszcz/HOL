@@ -131,6 +131,11 @@ struct
   fun rewrite_shared rules tm =
     new_shared_rewriter (Lib.K Lib.I) rules tm
 
+  val cast_comparisons =
+    [intrealTheory.real_of_int_11,
+     intrealTheory.real_of_int_lt,
+     intrealTheory.real_of_int_le]
+
   fun normalize_literal_rdiv tm =
     if Library.exists_shared_subterm (Term.same_const smt_rdiv_tm) tm then
       rewrite_shared {whole = Lib.K NONE, node = fn t =>

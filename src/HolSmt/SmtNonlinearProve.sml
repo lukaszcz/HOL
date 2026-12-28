@@ -96,6 +96,32 @@ struct
   type instance = (Term.term, Term.term) Redblackmap.dict
   type int_normal_form = Thm.thm * Term.term * instance
 
+  val push_injection = Rewrite.GEN_REWRITE_CONV Lib.I Rewrite.empty_rewrites
+    [intrealTheory.real_of_int_add, intrealTheory.real_of_int_sub,
+     intrealTheory.real_of_int_neg, intrealTheory.real_of_int_mul,
+     intrealTheory.real_of_int_num, HolSmtTheory.real_of_int_pow]
+
+  fun new_cast_normalizer () =
+    let
+      val operands = SmtReplayCanon.new_pointer_table ()
+      val recurse = ref (fn _ : Term.term => NONE : Thm.thm option)
+      fun node t =
+        if intrealSyntax.is_real_of_int t then
+          SmtPointerTable.memo operands (Term.rand t) (fn () =>
+            case Lib.total push_injection t of
+              NONE => NONE
+            | SOME equation =>
+                SOME (case !recurse (boolSyntax.rhs (Thm.concl equation)) of
+                    NONE => equation
+                  | SOME next => Thm.TRANS equation next))
+        else NONE
+      val rewrite = SmtReplayCanon.new_shared_rewriter
+        SmtReplayTermBridge.exact_left {whole = fn _ => NONE, node = node}
+      val () = recurse := rewrite
+    in fn tm =>
+      case rewrite tm of SOME equation => equation | NONE => Thm.REFL tm
+    end
+
   type atoms =
     {order : Term.term * Term.term -> order,
      ids : (Term.term, int) Redblackmap.dict ref,
@@ -104,9 +130,11 @@ struct
      real_polys : (Term.term, poly) Redblackmap.dict ref,
      (* the variables of [int_poly_conv] *)
      leaves : (Term.term, Term.term) Redblackmap.dict ref,
-     int_normal_forms : int_normal_form SmtPointerTable.table}
+     int_normal_forms : int_normal_form SmtPointerTable.table,
+     push_casts : Conv.conv,
+     mixed : bool}
 
-  fun new_atoms () : atoms =
+  fun new_atoms mixed : atoms =
     let val order = SmtSkeletonProve.new_semantic_order () in
       {order = order,
        ids = ref (Redblackmap.mkDict order),
@@ -114,7 +142,8 @@ struct
        int_polys = ref (Redblackmap.mkDict order),
        real_polys = ref (Redblackmap.mkDict order),
        leaves = ref (Redblackmap.mkDict order),
-       int_normal_forms = SmtReplayCanon.new_pointer_table ()}
+       int_normal_forms = SmtReplayCanon.new_pointer_table (),
+       push_casts = new_cast_normalizer (), mixed = mixed}
     end
 
   fun atom ({ids, terms, ...} : atoms) tm =
@@ -261,39 +290,17 @@ struct
 
   fun bound theorem = Term.rand (Thm.concl theorem)
 
-  val push_injection = Rewrite.GEN_REWRITE_CONV Lib.I Rewrite.empty_rewrites
-    [intrealTheory.real_of_int_add, intrealTheory.real_of_int_sub,
-     intrealTheory.real_of_int_neg, intrealTheory.real_of_int_mul,
-     intrealTheory.real_of_int_num, HolSmtTheory.real_of_int_pow]
-
-  fun push_real_of_int tm =
-    let
-      val visit = ref (fn _ : Term.term => NONE : Thm.thm option)
-      fun node t =
-        if Term.is_comb t andalso
-           Term.same_const (Term.rator t) intrealSyntax.real_of_int_tm then
-          (case Lib.total push_injection t of
-             NONE => NONE
-           | SOME equation =>
-               SOME (case !visit (boolSyntax.rhs (Thm.concl equation)) of
-                   NONE => equation
-                 | SOME next => Thm.TRANS equation next))
-        else NONE
-      val rewrite = SmtReplayCanon.new_shared_rewriter
-        SmtReplayTermBridge.exact_left {whole = fn _ => NONE, node = node}
-      val () = visit := rewrite
-    in case rewrite tm of SOME equation => equation | NONE => Thm.REFL tm end
-
   fun rand_rand conv = Conv.CONV_RULE (Conv.RAND_CONV conv)
 
   (* The facts of one arithmetic literal |- l: [NONE] if [l] is no
      comparison of numbers. *)
-  fun literal_facts atoms theorem : fact list option =
+  fun literal_facts (atoms : atoms) theorem : fact list option =
     let
       val concl = Thm.concl theorem
       fun real_fact strict (small, large) proof =
         {poly = psub (real_poly atoms large, real_poly atoms small),
-         strict = strict, proof = proof}
+         strict = strict, proof = if #mixed atoms then
+           fn () => rand_rand (#push_casts atoms) (proof ()) else proof}
       fun int_fact strict (small, large) proof =
         {poly = psub (psub (int_poly atoms large, int_poly atoms small),
                       pconst (if strict then Arbrat.one else Arbrat.zero)),
@@ -315,11 +322,11 @@ struct
             end
           else if intSyntax.is_leq concl then
             SOME [int_fact false (intSyntax.dest_leq concl) (fn () =>
-              rand_rand push_real_of_int
+              rand_rand (#push_casts atoms)
                 (apply_rule HolSmtTheory.smt_int_le_real theorem))]
           else if intSyntax.is_less concl then
             SOME [int_fact true (intSyntax.dest_less concl) (fn () =>
-              rand_rand push_real_of_int
+              rand_rand (#push_casts atoms)
                 (apply_rule HolSmtTheory.smt_int_lt_real theorem))]
           else NONE
         end
@@ -1320,6 +1327,8 @@ struct
        handle Conv.UNCHANGED => theorem
             | Feedback.HOL_ERR _ => theorem)) (Thm.REFL tm) convs
 
+  val cast_comparison_conv = at_top SmtReplayCanon.cast_comparisons
+
   (* |- tm = tm' with [extra] and the normalisations applied to every shared
      node once; [NONE] if nothing changes *)
   fun normalise (atoms : atoms) extra tm =
@@ -1327,8 +1336,9 @@ struct
       (* [extra] sees operands and absolute values in normal form *)
       val order = #order atoms
       val convs =
-        [SmtReplayCanon.smt_rdiv_literal_conv, comparison_conv,
-         operand_conv atoms, abs_conv] @ extra @
+        [SmtReplayCanon.smt_rdiv_literal_conv, comparison_conv] @
+        (if #mixed atoms then [cast_comparison_conv] else []) @
+        [operand_conv atoms, abs_conv] @ extra @
         [positive_literal_divisor, boolean_conv]
       fun node tm =
         let val theorem = apply_each convs tm
@@ -2066,9 +2076,9 @@ struct
       else (List.app check antecedents; ring tm)
     end
 
-  fun refutation observe tm =
+  fun refutation observe mixed tm =
     let
-      val atoms = new_atoms ()
+      val atoms = new_atoms mixed
       val prepared =
         case normalise atoms [] tm of
           NONE => Thm.REFL tm
@@ -2113,7 +2123,6 @@ struct
   fun plan tm =
     let
       val bounded = ref (fn () => false)
-      val refute = refutation (fn classify => bounded := classify)
       val contains = Susp.delay SmtReplayCanon.new_pointer_table
       fun contains_division t =
         let val seen = Susp.force contains in
@@ -2129,17 +2138,29 @@ struct
       fun nested t =
         contains_division (Term.rand (Term.rator t)) orelse
         contains_division (Term.rand t)
+      fun symbolic_cast t =
+        intrealSyntax.is_real_of_int t andalso
+        not (intSyntax.is_int_literal (Term.rand t))
       val sites = Susp.delay (fn () =>
-        if Library.exists_shared_subterm is_division tm then
+        if Library.exists_shared_subterm
+             (fn t => is_division t orelse symbolic_cast t) tm then
           let
             val found = ref []
-            val () = SmtResource.app_dag
-              (fn t => if is_division t then found := t :: !found else ()) tm
-          in List.rev (!found) end
-        else [])
+            val casts = ref false
+            fun visit t =
+              if is_division t then found := t :: !found
+              else if symbolic_cast t then casts := true
+              else ()
+            val () = SmtResource.app_dag visit tm
+          in (List.rev (!found), !casts) end
+        else ([], false))
+      fun mixed () = #2 (Susp.force sites)
       val euclidean = Susp.delay (fn () => List.filter
-        SmtReplayCanon.is_euclidean_application (Susp.force sites))
-      val has_nested = Susp.delay (fn () => List.exists nested (Susp.force sites))
+        SmtReplayCanon.is_euclidean_application (#1 (Susp.force sites)))
+      val has_nested = Susp.delay (fn () =>
+        List.exists nested (#1 (Susp.force sites)))
+      fun refute target = refutation (fn classify => bounded := classify)
+                                      (mixed ()) target
       fun has_euclidean () = not (null (Susp.force euclidean))
       fun abstractions () =
         let
@@ -2191,7 +2212,7 @@ struct
                handle Feedback.HOL_ERR _ => refute tm))
     in
       {euclidean = has_euclidean, nested = fn () => Susp.force has_nested,
-       bounded = fn () => (!bounded) (), prove = prove}
+       mixed = mixed, bounded = fn () => (!bounded) (), prove = prove}
     end
 
   fun prove tm = #prove (plan tm) ()
