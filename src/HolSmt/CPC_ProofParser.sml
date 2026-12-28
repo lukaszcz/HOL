@@ -2961,7 +2961,8 @@ local
 
   fun immediate_forall_block quantified =
     let
-      val exact = Option.map (List.length o #variables) (open_binder quantified)
+      val exact =
+        Option.map (List.length o #variables) (open_binder quantified)
     in List.hd (cpc_skolem_block_sizes exact quantified) end
 
   fun cpc_quantifiers_skolemize_parsefn token indices args =
