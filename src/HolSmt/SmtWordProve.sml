@@ -184,6 +184,14 @@ struct
       Alias of Term.term
     | Conditional of Term.term * Term.term * Term.term
 
+  fun native_word_tree target =
+    let val limit = SmtResource.max_bv_replay_term_nodes
+    in SmtResource.term_nodes_up_to limit target <= limit end
+
+  fun require_native_tree caller target =
+    if native_word_tree target then ()
+    else raise ERR caller "unfolded term exceeds native word admission"
+
   exception NoWordNames
 
   (* Keep theory arguments opaque to the name inventory. A repeated
@@ -192,7 +200,9 @@ struct
   fun name_word_circuit name_conditionals tm =
     let
       val (binders, body) =
-        if boolSyntax.is_forall tm then boolSyntax.strip_forall tm
+        if boolSyntax.is_forall tm then
+          (require_native_tree "name_word_circuit" tm;
+           boolSyntax.strip_forall tm)
         else ([], tm)
       val source_seen = SmtReplayCanon.new_pointer_table ()
       val eligibility = SmtReplayCanon.new_pointer_table ()
@@ -309,22 +319,20 @@ struct
              once. The proof template and definitions contain no expanded
              copies of the shared source. *)
           fun justify theorem =
-            List.foldr (Lib.uncurry Thm.GEN)
-              (Thm.MP (Thm.INST substitutions theorem)
-                 (SmtCircuitSat.balanced_conjunction
-                   (List.map constructor_proof names)))
-              binders
+            let
+              val instantiated = Thm.INST substitutions theorem
+              val (antecedent, _) =
+                boolSyntax.dest_imp (Thm.concl instantiated)
+              val definitions = SmtCircuitSat.balanced_conjunction
+                (List.map constructor_proof names)
+              val supplied = SmtSkeletonProve.exact_conclusion
+                antecedent definitions
+              val closed = List.foldr (Lib.uncurry Thm.GEN)
+                (Thm.MP instantiated supplied) binders
+            in SmtSkeletonProve.exact_conclusion tm closed end
         in SOME (goal,justify) end
     end
     handle NoWordNames => NONE
-
-  fun native_word_tree target =
-    let val limit = SmtResource.max_bv_replay_term_nodes
-    in SmtResource.term_nodes_up_to limit target <= limit end
-
-  fun require_native_tree caller target =
-    if native_word_tree target then ()
-    else raise ERR caller "unfolded term exceeds native word admission"
 
   fun prove_with_shared_names prove target =
     case name_word_circuit false target of
@@ -403,9 +411,13 @@ struct
           if SmtResource.exists_dag relevant target then
             (normalize target handle Conv.UNCHANGED => unchanged ())
           else unchanged ()
-      in
-        Thm.EQ_MP (Thm.SYM theorem)
-          (base (boolSyntax.rhs (Thm.concl theorem)))
+        val residue = boolSyntax.rhs (Thm.concl theorem)
+        fun admitted named =
+          (require_native_tree "normalized_blast" named; base named)
+        val proof =
+          if native_word_tree residue then base residue
+          else prove_with_shared_names admitted residue
+      in Thm.EQ_MP (Thm.SYM theorem) proof
       end
   end
 
@@ -436,8 +448,11 @@ struct
         raise ERR "bv_concat_schema_prove"
           "no concatenation payload to abstract"
     in
-      prove_abstractly
-        (prove_with_shared_names Library.replay_BBLAST_PROVE) (!atoms) target
+      let
+        fun blast named =
+          (require_native_tree "bv_concat_schema_prove" named;
+           Library.replay_BBLAST_PROVE named)
+      in prove_abstractly (prove_with_shared_names blast) (!atoms) target end
     end
 
   fun ring_operation term =
@@ -798,30 +813,39 @@ struct
       val theorem = prove elimination
     in SmtWordDivider.discharge (#dividers elimination) theorem end
 
+  (* This route takes an already admitted goal. Its failure returns to
+     the caller without restarting the shared naming pass. *)
+  fun prove_native target =
+    let
+      val _ = require_native_tree "bv-th-lemma" target
+      val blast = SmtNonlinearAbstract.prove bv_th_lemma_prove_raw
+      fun bitblast target = SmtResource.or_else
+        (fn () => blast target)
+        (fn () => normalized_blast blast target)
+    in
+      SmtResource.or_else
+        (fn () => SmtWordRewrite.prove target)
+        (fn () => SmtResource.or_else
+          (fn () => bv_resource_prove_after_admission
+            "bv-th-lemma" bv_concat_schema_prove target)
+          (fn () => SmtResource.or_else
+            (fn () => bv_resource_prove_after_admission
+              "bv-th-lemma" bitblast target)
+            (fn () => divider_prove target)))
+    end
+
   fun prove target =
     (require_bv_family "bv-th-lemma" target;
-     SmtResource.or_else
-       (fn () => SmtWordRewrite.prove target)
-       (fn () =>
-          SmtResource.or_else
-            (fn () =>
-              bv_resource_prove_after_admission
-                "bv-th-lemma" bv_concat_schema_prove target)
-            (fn () =>
-              SmtResource.or_else
-                (fn () =>
-                  if not (native_word_tree target) then
-                    SmtWordGraph.prove_with_retained target
-                  else
-                    bv_resource_prove_after_admission "bv-th-lemma"
-                      (fn t =>
-                        let
-                          val blast =
-                            SmtNonlinearAbstract.prove bv_th_lemma_prove_raw
-                        in SmtResource.or_else
-                          (fn () => blast t) (fn () => normalized_blast blast t)
-                        end)
-                      target)
-                (fn () => divider_prove target))))
+     if native_word_tree target then prove_native target
+     else
+       SmtResource.or_else
+         (fn () => SmtWordGraph.prove_with_retained target)
+         (fn () => SmtResource.or_else
+           (fn () => SmtWordRewrite.prove target)
+           (fn () =>
+              case name_word_circuit false target of
+                SOME (named, justify) => justify (prove_native named)
+              | NONE => raise ERR "bv-th-lemma"
+                  "no shared names reduce the unfolded term")))
 
 end

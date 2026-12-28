@@ -53,7 +53,8 @@ struct
     let
       val ty = type_of dividend
       val dimension = dim_of dividend
-      val width = SmtWordGraph.word_width (SmtWordGraph.new_type_admission ()) ty
+      val width = SmtWordGraph.word_width
+        (SmtWordGraph.new_type_admission ()) ty
       val size = Arbnum.toInt width
       val dim = fcpLib.DIMINDEX width
       val a = genvar ty
@@ -141,7 +142,8 @@ struct
   fun new_cache () =
     let
       val compare = SmtSkeletonProve.new_semantic_order ()
-      val cache = ref (Redblackmap.mkDict (Lib.pair_compare (compare, compare)))
+      val cache = ref
+        (Redblackmap.mkDict (Lib.pair_compare (compare, compare)))
       val equations = ref Term.empty_tmset
       val known = ref (Redblackmap.mkDict compare)
       val misses = ref (Redblackmap.mkDict (Lib.pair_compare
@@ -333,16 +335,28 @@ struct
       fun literal_value b =
         Option.map #1 (Lib.total dest_mod_word_literal b)
 
+      (* The DAG conversion revisits a changed divisor before lowering
+         the operation. Only the literal receives numeric evaluation. *)
+      fun wrapped_divisor b =
+        case literal_value b of
+          SOME n => n <> dest_word_literal b
+        | NONE => false
+
       fun lower tm =
         if is_word_concat tm then shift_from_slice tm
         else case binary_parts tm of
           SOME (head, a, b) =>
-            if (same_const head udiv orelse same_const head sdiv) andalso
-               SmtReplayCanon.equality_operands_alpha_equal (mk_eq (a,b)) then
+            if List.exists (same_const head) division_heads andalso
+               wrapped_divisor b then
+              Conv.RAND_CONV SmtReplayCanon.word_literal_conv tm
+            else if (same_const head udiv orelse same_const head sdiv) andalso
+                    SmtReplayCanon.equality_operands_alpha_equal
+                      (mk_eq (a, b)) then
               Library.law_specl
                 (if same_const head udiv then unsigned_self else signed_self)
                 [a]
-            else if same_const head udiv orelse same_const head word_mod_tm then
+            else if same_const head udiv orelse
+                    same_const head word_mod_tm then
               let val quotient = same_const head udiv in
                 case literal_value b of
                   SOME n =>

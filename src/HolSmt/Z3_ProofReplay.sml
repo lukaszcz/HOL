@@ -6171,6 +6171,13 @@ local
         else SmtWordGraph.prove_outcome_in context target
     in SmtWordDivider.prove_cached cache prove retained elimination end
 
+  fun division_prove_with divider target =
+    if SmtWordDivider.contains_division target then
+      SmtResource.or_else
+        (fn () => SmtWordRewrite.prove target)
+        (fn () => divider target)
+    else raise ERR "division_prove_with" "no word division"
+
   exception Refuted_bit_claim
 
   (* Proves [equation] from the definitions of the fresh bits in it. *)
@@ -6192,8 +6199,9 @@ local
       fn definitions => fn equation =>
         blast (fn target => SmtResource.or_else
           (fn () => fresh_word_prove state word_prover target)
-          (fn () => divider_word_prove state
-            (has_packed_carrier target) target)) definitions equation
+          (fn () => division_prove_with
+            (divider_word_prove state (has_packed_carrier target)) target))
+          definitions equation
     end
 
   fun bit_definition_prove (state : state) =
@@ -6806,7 +6814,8 @@ local
               then (state, false)
               else
                 let val installed = Redblackmap.foldl
-                      (fn (_, theorem, s) => state_divider_hypotheses s theorem)
+                      (fn (_, theorem, s) =>
+                        state_divider_hypotheses s theorem)
                       state theorems
                 in (define_bits (installed, new, []), true) end
             end
@@ -8663,13 +8672,9 @@ local
          handle Feedback.HOL_ERR _ =>
 
         rewrite_profile "bit-vectors" "rewrite(18a)(divider)"
-          (fn target =>
-            if SmtWordDivider.contains_division target then
-              SmtResource.or_else
-                (fn () => SmtWordRewrite.prove target)
-                (fn () => budgeted_rewrite (SOME divider_retry)
-                  (fn () => divider_word_prove state false target))
-            else raise ERR "z3_rewrite" "no word division") t
+          (division_prove_with (fn target =>
+            budgeted_rewrite (SOME divider_retry)
+              (fn () => divider_word_prove state false target))) t
          handle Feedback.HOL_ERR _ =>
 
         (* Before arithmetic, use the semantic bridge whenever simp can
