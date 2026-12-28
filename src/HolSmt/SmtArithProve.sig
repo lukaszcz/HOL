@@ -24,8 +24,12 @@ sig
   (* Checked linear normalization of integer casts into real arithmetic. *)
   val prove_cast_linear : Term.term -> Thm.thm
 
-  (* Use checked branch bounds or split correlated numeric guards. *)
-  val prove_step_conditionals : Term.term -> Thm.thm
+  (* A short ordinary attempt precedes branch bounds and guard splitting.
+     The caller schedules the rungs in that order. *)
+  val step_conditional_rungs : Term.term ->
+    {ordinary : SmtResource.step_budget -> Thm.thm option,
+     bounds : SmtResource.step_budget -> Thm.thm option,
+     split : SmtResource.step_budget -> Thm.thm option}
 
   (* Split the guards of numeric conditionals and prove their branches. *)
   val conditional_prove : Term.term -> Thm.thm

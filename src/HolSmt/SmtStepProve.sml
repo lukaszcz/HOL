@@ -202,10 +202,14 @@ struct
                 (admission ()))]
       | Words => [rung "words" SmtWordProve.prove]
       | Arithmetic =>
-          (if cases then [named "arithmetic:cases"
-             (SmtResource.limited_rung SmtResource.max_split_query_time
-               SmtArithProve.prove_step_conditionals t)]
-           else []) @ [rung "arithmetic" SmtArithProve.prove]
+          if cases then
+            let val {ordinary, bounds, split} =
+              SmtArithProve.step_conditional_rungs t
+            in
+              [named "arithmetic" ordinary, named "arithmetic:bounds" bounds,
+               named "arithmetic:cases" split]
+            end
+          else [rung "arithmetic" SmtArithProve.prove]
     end
 
   val theory_rungs = theory_rungs_with_cases false

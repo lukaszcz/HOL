@@ -2273,20 +2273,27 @@ struct
 
   val conditional_prove = conditional_cases prove
 
-  (* Order bounds handle independent guards. Splitting can use the
-     correlation between guards that describe the same case. *)
-  val prove_step_conditionals = with_prepared reject_quantifiers
+  val prove_conditional_bounds = with_prepared reject_quantifiers
     (fn target =>
-      let
-        val atoms = Library.arith_conditional_atoms target
-        val _ = if null atoms then raise ERR "prove_step_conditionals"
-          "no numeric conditional" else ()
-      in
-        SmtResource.or_else
-          (fn () => Library.arith_prove_conditional_bounds nonlinear_cases
-            atoms target)
-          (fn () => conditional_prove target)
+      let val atoms = Library.arith_conditional_atoms target in
+        if null atoms then raise ERR "prove_conditional_bounds"
+          "no numeric conditional"
+        else Library.arith_prove_conditional_bounds nonlinear_cases atoms target
       end)
+
+  (* Give ordinary arithmetic a brief chance to use the conditionals as
+     opaque values. Bound its trial so it cannot starve branch reasoning.
+     Bounds handle independent guards; splitting uses shared cases. *)
+  fun step_conditional_rungs target =
+    let
+      val brief = Time.fromReal SmtThreadClock.tick
+      val trial = SmtResource.max_split_query_time
+    in
+      {ordinary = SmtResource.limited_rung brief prove target,
+       bounds = SmtResource.limited_rung trial prove_conditional_bounds target,
+       split = SmtResource.limited_rung trial
+         (with_prepared reject_quantifiers conditional_prove) target}
+    end
 
   (* Collect remainders and conditional magnitudes in the conclusion.
      The operands of Euclidean operations are opaque: their subterms
