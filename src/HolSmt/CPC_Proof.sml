@@ -10,6 +10,7 @@ struct
   datatype law = XorElim1 | XorElim2 | NotXorElim1 | NotXorElim2
     | ArraysReadOverWriteContra
     | SetsSingletonInj
+    | QuantMiniscopeIte
 
   (* One constructor per registered replay handler, named H followed by the
      handler in CamelCase.  [handler_name] is the string view. *)
@@ -1888,6 +1889,7 @@ struct
     mk_rule ProofRule ("quant_var_reordering", HQuantRewrite),
     mk_rule RareRewrite ("quant-merge-prenex", HQuantRewrite),
     mk_rule ProofRule ("quant-dt-split", HQuantDtSplit),
+    mk_rule ProofRule ("quant-miniscope-ite", HCoreLaw QuantMiniscopeIte),
     mk_rule ProofRule ("quant-miniscope-and", HQuantRewrite),
     mk_rule ProofRule ("quant-miniscope-or", HQuantRewrite),
     mk_rule ProofRule ("quant-var-elim-eq", HQuantRewrite),

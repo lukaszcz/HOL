@@ -38,3 +38,10 @@ Theorem sets_singleton_inj:
 Proof
   simp [pred_setTheory.EXTENSION] >> metis_tac []
 QED
+
+Theorem quant_miniscope_ite:
+  (!x:'a. if a then f x else g x) =
+  (if a then (!x. f x) else (!x. g x))
+Proof
+  Cases_on ‘a’ >> simp[]
+QED

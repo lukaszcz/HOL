@@ -14,6 +14,8 @@ struct
         [cpcCoreTheory.arrays_read_over_write_contra]
     | theorems SetsSingletonInj =
         [cpcCoreTheory.sets_singleton_inj]
+    | theorems QuantMiniscopeIte =
+        [cpcCoreTheory.quant_miniscope_ite]
 
   fun argument_equation [tm] =
         if boolSyntax.is_eq tm then SOME tm else NONE
@@ -65,8 +67,31 @@ struct
         else exact target theorem
     in discharge (Drule.LIST_MP premises matched) end
 
+  (* An equation that moves one binder can move a whole block by
+     rewriting its innermost binder first and lifting the equality. *)
+  fun binder_instance schema target =
+    let
+      val source = boolSyntax.lhs target
+      val rewrite = Conv.HO_REWR_CONV schema
+      fun lift [variable] = rewrite
+        | lift (_ :: rest) = Conv.THENC (Conv.BINDER_CONV (lift rest), rewrite)
+        | lift [] = raise ERR "instance" "expected a binder block"
+    in exact (SOME target) (lift (#1 (boolSyntax.strip_forall source)) source)
+    end
+
   fun specialized law premises target =
-    first (instance premises target) (theorems law)
+    let
+      fun apply schema =
+        case attempt (fn () => instance premises target schema) of
+          SOME theorem => theorem
+        | NONE =>
+            (case (premises, target) of
+               ([], SOME tm) =>
+                 if boolSyntax.is_forall (boolSyntax.lhs (Thm.concl schema))
+                 then binder_instance schema tm
+                 else raise ERR "instance" "no matching instance"
+             | _ => raise ERR "instance" "no matching instance")
+    in first apply (theorems law) end
 
   fun fallback premises NONE =
         raise ERR "prove" "no core law matches and no conclusion is available"
