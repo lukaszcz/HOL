@@ -615,7 +615,8 @@ struct
             has_prefix (count - 1) (Term.rand term)
       fun polynomial_normalize goal ctxt =
         let
-          val nodes = SmtResource.term_nodes_up_to arith_split_max_target_nodes t
+          val nodes =
+            SmtResource.term_nodes_up_to arith_split_max_target_nodes t
           val small = nodes <= arith_split_max_target_nodes
           val normalize_tac =
             if small andalso SmtResource.contains arithmetic t
@@ -2283,7 +2284,8 @@ struct
      assumptions in their original scopes and order. *)
   fun prove_guarded_foralls t =
     let
-      val variables = Susp.delay (fn () => SmtReplayImport.free_variables_dag t)
+      val variables =
+        Susp.delay (fn () => SmtReplayImport.free_variables_dag t)
       fun fresh ty =
         let val v = Term.genvar ty in
           if HOLset.member (Susp.force variables, v) then fresh ty else v
@@ -2327,7 +2329,8 @@ struct
         fun prove_normalized () =
           let
             val normalization =
-              simpLib.SIMP_CONV (bossLib.srw_ss ()) total_division_definitions t
+              simpLib.SIMP_CONV (bossLib.srw_ss ())
+                               total_division_definitions t
             val target = boolSyntax.rhs (Thm.concl normalization)
             val theorem =
               if SmtReplayCanon.equality_operands_alpha_equal
