@@ -137,9 +137,8 @@ struct
   val binary_heads =
     [word_mul_tm, word_div_tm, word_mod_tm, word_rem_tm, word_quot_tm,
      word_lo_tm, word_concat_tm, word_and_tm, word_or_tm, word_xor_tm,
-     integer_wordSyntax.word_smod_tm,
-     smt_div, holsmt "smt_bvsdiv",
-     holsmt "smt_bvsmod"]
+     word_xnor_tm, integer_wordSyntax.word_smod_tm, smt_div,
+     holsmt "smt_bvsdiv", holsmt "smt_bvsmod"]
 
   fun power n =
     if n = Arbnum.zero then NONE

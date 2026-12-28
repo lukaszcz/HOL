@@ -1083,7 +1083,7 @@ Theorem word_laws =
     word_usub_borrow, word_signed_sub_overflow, concat_zero_w2w,
     word_all_ones_literal, word_concat_signed_min,
     word_asr_bv_limit, word_lo_all_ones, word_extract_complement,
-    word_extract_concat_high] @
+    word_extract_concat_high, WORD_XNOR_NOT_XOR] @
    CONJUNCTS word_bitwise_cancellation @
    CONJUNCTS (SPEC_ALL WORD_XOR_CLAUSES) @ CONJUNCTS (SPEC_ALL WORD_NOT_XOR) @
    CONJUNCTS sign_extend_compare_laws @
