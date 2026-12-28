@@ -1557,6 +1557,20 @@ struct
     then SOME (Thm.EQ_MP (Thm.SYM hyp_conv) assumption_thm)
     else NONE
 
+  (* An equality to T proves the target directly. Otherwise transport a
+     proved premise with the same checked normal form. *)
+  fun prove_normalized_assumption conversion premises target =
+    let
+      val goal = conversion target
+      fun match source =
+        case transport_hypothesis goal (Conv.CONV_RULE conversion source) of
+          SOME theorem => theorem
+        | NONE => raise ERR "prove_normalized_assumption"
+            "normalized premises differ"
+    in Drule.EQT_ELIM goal
+       handle Feedback.HOL_ERR _ => Lib.tryfind match premises
+    end
+
   val finite_bag_tm = Term.prim_mk_const {Thy = "bag", Name = "FINITE_BAG"}
 
   fun is_finite_bag tm =

@@ -16658,9 +16658,6 @@ local
             in loop state rest end
     in loop initial commands end
 
-  val array_set_echo_conv = SmtArrayProve.set_update_conv
-  val contains_array_set_echo = SmtArrayProve.contains_set_update_form
-
   fun index_hypotheses reuse_context context prove =
     let
       fun transport hyp_conv assumption =
@@ -16763,7 +16760,7 @@ local
      assumption while the HOL goal retains its surface form.  Discharge only
      hypotheses that follow from the original replay context; this is a
      checked normalization bridge, never an assumption drop. *)
-  fun remove_extra_hyps bag_arrays retry (asl, g, thm) =
+  fun remove_extra_hyps retry (asl, g, thm) =
     let
       val context = boolSyntax.mk_neg g :: asl
       val expected = HOLset.addList (Term.empty_tmset, context)
@@ -16794,72 +16791,19 @@ local
           profile_event "CPC(canon:assumption-interface)";
           theorem
         end
-      val array_set_context = index_context (fn assumption =>
-        Thm.EQ_MP ((Susp.force array_set_echo_conv) assumption)
-          (Thm.ASSUME assumption))
-      val context_contains_array_set_echo = Susp.delay (fn () =>
-        List.exists contains_array_set_echo context)
-      fun prove_array_set_hyp hyp =
-        let
-          val _ = contains_array_set_echo hyp orelse
-            Susp.force context_contains_array_set_echo orelse
-            raise ERR "remove_extra_hyps" "no array-set echo form"
-          val conv = Susp.force array_set_echo_conv
-          val hyp_eq = conv hyp
-          (* The translation's definition of a fresh set constant, mapped
-             back to the set it names, is an identity once both sides are
-             in array form. *)
-          fun identity () =
-            Drule.EQT_ELIM (Conv.QCONV (Conv.EVERY_CONV
-              [Conv.DEPTH_CONV Thm.BETA_CONV, conv,
-               Rewrite.REWRITE_CONV []]) hyp)
-        in
-          identity () handle Feedback.HOL_ERR _ =>
-            array_set_context hyp_eq
-        end
-      val array_bag_context = index_context (fn assumption =>
-        Thm.EQ_MP (SmtBagProve.count_echo_conv assumption) (Thm.ASSUME assumption))
-      fun prove_array_bag_hyp hyp =
-        let val equation = SmtBagProve.count_echo_conv hyp in
-          Drule.EQT_ELIM equation handle Feedback.HOL_ERR _ =>
-            array_bag_context equation
-        end
-      fun prove_array_hyp hyp =
-        let
-          fun prove_set () =
-            profile "CPC(remove_extra_hyps:array_set)" prove_array_set_hyp hyp
-          fun prove_bag () =
-            profile "CPC(remove_extra_hyps:array_bag)"
-              (SmtResource.step_clock Timeout.apply
-                (SmtResource.scaled_time
-                  SmtResource.max_hypothesis_entailment_time)
-                (fn _ => SmtResource.raise_limit "prove_array_bag_hyp"
-                  "bag echo timeout") prove_array_bag_hyp) hyp
-        in
-          if bag_arrays then SmtResource.or_else prove_bag prove_set
-          else prove_set ()
-        end
-      fun prove_bridge remember hyp =
-        SmtResource.or_else
-          (fn () => prove_array_hyp hyp)
-          (fn () =>
-        SmtResource.or_else
-          (fn () =>
-            profile "CPC(remove_extra_hyps:fp_special_values)"
-            Tactical.TAC_PROOF
-            ((boolSyntax.mk_neg g :: asl, hyp),
-             bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-               [(* The encoded bit triple determines the special value. *)
-                smtfloatTheory.smtfp_bits_nan,
-                smtfloatTheory.smtfp_bits_pzero,
-                smtfloatTheory.smtfp_bits_nzero,
-                smtfloatTheory.smtfp_bits_pinf,
-                smtfloatTheory.smtfp_bits_ninf,
-                smtfloatTheory.smtfp_is_finite_expansion]))
-          (fn () =>
-            profile "CPC(remove_extra_hyps:datatype)"
-              (SmtDatatypeProve.datatype_consequence_with_retry remember)
-              (context, hyp)))
+      val fp_context = Susp.delay (fn () =>
+        List.exists SmtFpProve.has_fp_theory_term context)
+      fun prove_fp_hyp hyp =
+        profile "CPC(remove_extra_hyps:fp_special_values)"
+          Tactical.TAC_PROOF
+          ((context, hyp),
+           bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
+             [smtfloatTheory.smtfp_bits_nan,
+              smtfloatTheory.smtfp_bits_pzero,
+              smtfloatTheory.smtfp_bits_nzero,
+              smtfloatTheory.smtfp_bits_pinf,
+              smtfloatTheory.smtfp_bits_ninf,
+              smtfloatTheory.smtfp_is_finite_expansion])
       val premises = Susp.delay (fn () => List.map Thm.ASSUME context)
       fun remove_hyp (hyp, result) =
         let
@@ -16867,9 +16811,16 @@ local
             let
               fun defer retry = remember (fn () => Option.map
                 (fn th => Drule.PROVE_HYP th result) (retry ()))
-              fun prove () = SmtResource.or_else
-                (fn () => prove_bridge defer hyp)
+              fun general () = SmtResource.or_else
                 (fn () => SmtStepProve.prove (Susp.force premises) hyp)
+                (fn () => profile "CPC(remove_extra_hyps:datatype)"
+                  (SmtDatatypeProve.datatype_consequence_with_retry defer)
+                  (context, hyp))
+              fun prove () =
+                if SmtFpProve.has_fp_theory_term hyp orelse
+                   Susp.force fp_context then
+                  SmtResource.or_else (fn () => prove_fp_hyp hyp) general
+                else general ()
             in
               SmtResource.or_else
                 (fn () => Drule.PROVE_HYP
@@ -17978,7 +17929,7 @@ in
          TextIO.flushOut TextIO.stdOut)
       else ()
 
-    fun finish_checked_proof bag_arrays trace (asl, g, allowed, state : state, thm) =
+    fun finish_checked_proof trace (asl, g, allowed, state : state, thm) =
     let
       fun trace_check message = trace_proof_closure trace message
       (* Command replay has finished. Its optional normalization hints must
@@ -18032,7 +17983,7 @@ in
           val _ = trace_check "checked hypotheses discharged"
         in
           profile "CPC(check:remove_extra_hyps)"
-            (remove_extra_hyps bag_arrays retry) (asl, g, thm)
+            (remove_extra_hyps retry) (asl, g, thm)
         end
       val thm = SmtResource.replay_step "CPC remove_extra_hyps" discharge thm
       val _ = trace_check "extra hypotheses removed"
@@ -18048,7 +17999,7 @@ in
       thm
     end
   in
-    fun check_proof_impl definitions bag_arrays args =
+    fun check_proof_impl definitions args =
       with_replay_memos
         (fn (asl, g, proof : proof) => let
         val trace = cpc_trace_on ()
@@ -18083,7 +18034,7 @@ in
           cache_stats = #cache_stats state
         }
       in
-        finish_checked_proof bag_arrays trace (asl, g, allowed, closure, thm)
+        finish_checked_proof trace (asl, g, allowed, closure, thm)
       end) args
   end
 
@@ -18093,23 +18044,22 @@ in
      operator_templates := new_operator_templates ();
      term_dictionary := theory_dictionary)
 
-  fun check_proof dictionary definitions bag_arrays
+  fun check_proof dictionary definitions
       (args as (_, _, proof)) =
     (term_dictionary := dictionary;
      Portable.finally clear_proof_memos
        (fn () => #with_context proof (fn () =>
          profile "CPC(check_proof:total)"
-           (check_proof_impl definitions bag_arrays) args)) ())
+           (check_proof_impl definitions) args)) ())
 
   fun check_proof_with_definitions definitions =
-    check_proof theory_dictionary definitions false
+    check_proof theory_dictionary definitions
 
   (* [dicts] must be the dictionaries that parsed the proof: they hold the
      lambdas of the partial applications that it names. *)
   fun check_proof_for_translation (translation : SmtLib.translation) dicts =
     check_proof (proof_dictionary (fn () => dicts))
       (SmtLib.translation_definitions translation)
-      (Option.isSome (#bag_array_sorts translation))
 
 end
 

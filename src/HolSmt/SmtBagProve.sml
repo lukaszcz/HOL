@@ -204,6 +204,14 @@ struct
          Conv.DEPTH_CONV Drule.ETA_CONV]) tm
     end
 
+  fun count_assumption_prove premises target =
+    SmtResource.step_clock Timeout.apply
+      (SmtResource.scaled_time SmtResource.max_hypothesis_entailment_time)
+      (fn _ => SmtResource.raise_limit "count_assumption_prove"
+        "bag count normalization timed out")
+      (SmtReplayCanon.prove_normalized_assumption count_echo_conv premises)
+      target
+
   (* Preserve the bag portfolio and its constructor/count equations. Only
      free graph variables may be named by the caller: counts, elements and
      guards are not independent holes. Admission is invocation-local, and

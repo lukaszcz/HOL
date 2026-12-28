@@ -218,14 +218,6 @@ struct
          Conv.DEPTH_CONV Thm.BETA_CONV))
     end)
 
-  fun contains_set_update_form term =
-    SmtResource.exists_dag (fn tm =>
-      combinSyntax.is_update_comb tm orelse combinSyntax.is_K_1 tm orelse
-      pred_setSyntax.is_in tm orelse pred_setSyntax.is_insert tm orelse
-      pred_setSyntax.is_delete tm orelse pred_setSyntax.is_empty tm orelse
-      pred_setSyntax.is_univ tm orelse pred_setSyntax.is_subset tm orelse
-      pred_setSyntax.is_diff tm) term
-
   val existential_singleton_choice =
     let
       val definition = Drule.SPEC_ALL pred_setTheory.SING_DEF

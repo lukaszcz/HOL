@@ -11,7 +11,7 @@ sig
   val is_bag_encoding_node : Term.term -> bool
   val has_native_bag_encoding : Term.term -> bool
   val count_array_rewrites : unit -> Thm.thm list
-  val count_echo_conv : Conv.conv
+  val count_assumption_prove : Thm.thm list -> Term.term -> Thm.thm
 
   (* bag_prove_with_admission on a term that has_bag_encoding holds of *)
   val encoded_bag_prove_with_admission : (Term.term -> unit) ->

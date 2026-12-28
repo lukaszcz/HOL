@@ -673,19 +673,10 @@ struct
       val finite = SmtReplayCanon.finite_collection_conv premises
       fun array_sets tm = (Susp.force SmtArrayProve.set_update_conv) tm
       fun attempt (accepts, after_atoms) =
-        let
-          val conversion = SmtReplayCanon.compose
-            [finite accepts, after_atoms, SmtReplayCanon.cpc_canon_conv]
-          val goal = conversion target
-          fun match source =
-            case SmtReplayCanon.transport_hypothesis goal
-                   (Conv.CONV_RULE conversion source) of
-              SOME theorem => theorem
-            | NONE => raise ERR "finite_collection_assumption"
-                "normalized premises differ"
-        in Drule.EQT_ELIM goal
-           handle Feedback.HOL_ERR _ => Lib.tryfind match premises
-        end
+        SmtReplayCanon.prove_normalized_assumption
+          (SmtReplayCanon.compose
+            [finite accepts, after_atoms, SmtReplayCanon.cpc_canon_conv])
+          premises target
     in
       Lib.tryfind attempt
         [(SmtReplayCanon.is_finiteness, Conv.ALL_CONV),
@@ -716,14 +707,22 @@ struct
              handle Feedback.HOL_ERR _ =>
                after_normalisation (search, retry) first deferred target)
       fun general () = Drule.LIST_MP premises (prove_closed ())
+      fun normalized_finiteness () =
+        if finiteness andalso
+           List.exists (fn theory => theory = FloatingPoint orelse
+             theory = Strings) theories then
+          SmtResource.or_else
+            (fn () => profile "finite-collection"
+              (finite_collection_assumption premises) conclusion) general
+        else general ()
     in
-      (if finiteness andalso
-          (List.exists (fn theory => theory = FloatingPoint orelse
-              theory = Strings) theories) then
+      (if List.exists (fn theory => theory = Bags) theories andalso
+          not (null premises) then
          SmtResource.or_else
-           (fn () => profile "finite-collection"
-             (finite_collection_assumption premises) conclusion) general
-       else general ())
+           (fn () => profile "bags:count-assumption"
+             (SmtBagProve.count_assumption_prove premises) conclusion)
+           normalized_finiteness
+       else normalized_finiteness ())
       handle Feedback.HOL_ERR failure =>
         raise ERR "prove"
           ("no method proved the step; theories: " ^
