@@ -9,10 +9,12 @@ sig
 
   (* The lazy scan for divisions is shared. After a trial, [bounded]
      identifies a bounded univariate root obligation seen by that attempt. *)
-  val plan : Term.term ->
+  type plan =
     {euclidean : unit -> bool, nested : unit -> bool, mixed : unit -> bool,
-     bounded : unit -> bool,
+     bounded : unit -> bool, project : (Term.term -> Thm.thm) -> Thm.thm,
      prove : unit -> Thm.thm}
+
+  val plan : Term.term -> plan
 
   (* Project the antecedents from one hypothesis and close the result. *)
   val implication_premises : Term.term -> Thm.thm list * (Thm.thm -> Thm.thm)

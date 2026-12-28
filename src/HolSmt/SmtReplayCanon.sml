@@ -25,6 +25,8 @@ struct
     Term.is_comb tm andalso Term.is_comb (Term.rator tm) andalso
     Term.same_const (Term.rator (Term.rator tm)) smt_rdiv_tm
 
+  val rdiv_eq_div = Library.specialised_law HolSmtTheory.smt_rdiv_eq_div
+
   fun prove_rdiv_nonzero prove tm =
     if is_smt_rdiv tm then
       let
@@ -32,8 +34,8 @@ struct
         val denominator = Term.rand tm
         val nonzero = prove
           (boolSyntax.mk_eq (denominator, realSyntax.zero_tm))
-      in Thm.MP (Drule.SPECL [numerator, denominator]
-           HolSmtTheory.smt_rdiv_eq_div) nonzero
+      in Thm.MP (Library.law_specl rdiv_eq_div [numerator, denominator])
+           nonzero
       end
       handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
     else raise Conv.UNCHANGED

@@ -1312,10 +1312,9 @@ struct
       tree_nodes - dag_nodes > arith_split_max_target_nodes
     end
 
-  fun nonlinear_rungs target native =
+  fun nonlinear_rungs target (plan : SmtNonlinearProve.plan) native =
     let
-      val {euclidean, nested, mixed, bounded, prove} =
-        SmtNonlinearProve.plan target
+      val {euclidean, bounded, prove, ...} = plan
       val trial = SmtResource.max_split_query_time
       fun refuter budget =
         let val time =
@@ -1334,14 +1333,14 @@ struct
               if bounded () then raise ERR "prove" "SOS does not apply"
               else profile "arith(7)(nla)" (native Library.nla_prove) ()
           in SmtResource.limited_rung trial admitted () budget end
-    in {euclidean = euclidean, nested = nested, mixed = mixed,
-        refuter = refuter, sos = sos}
+    in {refuter = refuter, sos = sos}
     end
 
   (* The shape determines the order of the applicable methods. A timed
      search resumes only if the other methods decline. *)
-  fun arithmetic_search t =
+  fun arithmetic_search normalized (plan : SmtNonlinearProve.plan) t =
     let
+      val {euclidean, nested, mixed, project, ...} = plan
       val nonlinear = Library.is_nonlinear t
       val conditions = Susp.delay (fn () => SmtResource.exists_dag
         boolSyntax.is_cond t)
@@ -1361,10 +1360,13 @@ struct
               Lib.total SmtReplayCanon.shared_polynomial_form t
             else NONE)
       fun native method () =
-        case Susp.force compact of
-          NONE => method t
-        | SOME (goal, restore) => exact_conclusion t (restore (method goal))
-      val {euclidean, nested, mixed, refuter, sos} = nonlinear_rungs t native
+        project (fn target =>
+          case if Portable.pointer_eq (t, target) then Susp.force compact
+               else NONE of
+            NONE => method target
+          | SOME (goal, restore) =>
+              exact_conclusion target (restore (method goal)))
+      val {refuter, sos} = nonlinear_rungs t plan native
       val simplify_first = nonlinear andalso not (euclidean ()) andalso
         not (Susp.force conditions)
       fun plain_linear () = native linear_rungs ()
@@ -1408,7 +1410,9 @@ struct
         else (linear, [], [])
     in
       if mixed () then
-        SmtResource.budget_ladder refuter (first :: (early @ later))
+        SmtResource.budget_ladder refuter
+          (limited trial "arith(total-and-casts)" normalized ::
+           first :: (early @ later))
       else if ((nonlinear orelse euclidean ()) andalso Susp.force shared)
          orelse nested () then
         (* Shared refutation reads the original facts directly. Run it before
@@ -1452,17 +1456,11 @@ struct
           handle Feedback.HOL_ERR _ => method t)
     end
 
-  val search = search_using arithmetic_search
-
-  fun literal_equivalence t =
-    (if Library.exists_shared_subterm SmtReplayCanon.is_euclidean_application t
-        andalso not (expensive_sharing t) andalso not (Library.is_nonlinear t)
-        andalso not (has_symbolic_divisor t) then
-       let val {nested, ...} = SmtNonlinearProve.plan t in
-         if nested () then NONE
-         else SOME (profile "arith(linear-equivalence)"
-           (search_using linear_rungs) t)
-       end
+  fun literal_equivalence (plan : SmtNonlinearProve.plan) t =
+    (if #euclidean plan () andalso not (#nested plan ()) andalso
+        not (expensive_sharing t) andalso not (Library.is_nonlinear t) andalso
+        not (has_symbolic_divisor t) then
+       SOME (profile "arith(linear-equivalence)" (search_using linear_rungs) t)
      else NONE)
     handle Feedback.HOL_ERR _ => NONE
 
@@ -1792,14 +1790,33 @@ struct
         else linear_rungs target
     in Thm.EQ_MP (Thm.SYM equality) theorem end
 
+  fun search (plan : SmtNonlinearProve.plan) t =
+    let
+      fun search_target target = arithmetic_search normalized_prove
+        (if Portable.pointer_eq (target, t) then plan
+         else SmtNonlinearProve.plan target) target
+    in
+      if #mixed plan () then search_target t
+      else search_using search_target t
+    end
+
   fun decide method t =
     direct t handle Feedback.HOL_ERR _ =>
       let
+        val plan = SmtNonlinearProve.plan t
         fun normalized () = profile "arith(total-and-casts)" normalized_prove t
         fun ordinary () =
-          (check_at_points t; by_directions literal_equivalence method t)
+          let
+            fun prove target =
+              method (if Portable.pointer_eq (target, t) then plan
+                      else SmtNonlinearProve.plan target) target
+          in
+            check_at_points t;
+            by_directions (literal_equivalence plan) prove t
+          end
       in
-        if SmtReplayCanon.shared t then
+        if #mixed plan () then (check_at_points t; method plan t)
+        else if SmtReplayCanon.shared t then
           ordinary () handle Feedback.HOL_ERR _ => normalized ()
         else normalized () handle Feedback.HOL_ERR _ => ordinary ()
       end
@@ -2085,8 +2102,9 @@ struct
 
   val prove = with_prepared linear_with_quantified_atoms (fn t =>
     let
-      fun with_cases s =
-        search s handle error as Feedback.HOL_ERR _ => case_prover () error s
+      fun with_cases plan s =
+        search plan s
+        handle error as Feedback.HOL_ERR _ => case_prover () error s
       val prove_cases = decide with_cases
     in
       case without_boolean_premises prove_cases t of
@@ -2096,10 +2114,11 @@ struct
     handle Counterexample =>
       raise ERR "prove" "the goal is false for some values of its variables")
 
-  fun native_target target method () = method target
-
   fun nonlinear_cases target =
-    let val {refuter, sos, ...} = nonlinear_rungs target (native_target target)
+    let
+      val plan = SmtNonlinearProve.plan target
+      val {refuter, sos} = nonlinear_rungs target plan
+        (fn method => fn () => #project plan method)
     in SmtResource.budget_ladder refuter [sos] end
 
   (* Large shared polynomials go to refutation before the native methods.
@@ -2107,10 +2126,11 @@ struct
      on the original obligation is handled by the enclosing ladder. *)
   fun case_search target =
     let
-      val {mixed, refuter, sos, ...} = nonlinear_rungs target
-        (native_target target)
+      val plan = SmtNonlinearProve.plan target
+      fun project method () = #project plan method
+      val {refuter, sos} = nonlinear_rungs target plan project
     in
-      if mixed () orelse
+      if #mixed plan () orelse
          (expensive_sharing target andalso Library.is_nonlinear target) then
         let
           val order = Susp.delay SmtSkeletonProve.new_semantic_order
@@ -2120,7 +2140,7 @@ struct
             then raise ERR "prove_with_cases" "refutation already scheduled"
             else nonlinear_cases goal
           val native = SmtResource.limited_rung SmtResource.max_split_query_time
-            (Library.arith_prove_with_cases derived) target
+            (project (Library.arith_prove_with_cases derived)) ()
         in SmtResource.budget_ladder refuter [native, sos] end
       else Library.arith_prove_with_cases nonlinear_cases target
     end

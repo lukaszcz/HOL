@@ -1492,8 +1492,7 @@ in
 
     (``(x:num) < 42 ==> &x < (42:int)``, thm_no_yices_v4),
     (``(x:num) < 42 ==> &x < (42:real)``,
-      [thm_AUTO, thm_CVC, thm_Z3, thm_CVCp (*, thm_Z3p_v4*)
-       ]),
+      [thm_AUTO, thm_CVC, thm_Z3, thm_CVCp, thm_Z3p_v4]),
     (``(42:int) < x ==> (42:num) < Num x``,
       [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
     (``(x:int) < 42 ==> real_of_int x < (42:real)``,
@@ -1511,9 +1510,9 @@ in
     (``flr (-4/3:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
     (``flr (0:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
     (``(x:real) < 0 ==> flr x = (0:num)``,
-      [(*thm_AUTO,*) thm_CVC, thm_CVCp]),
+      [(*thm_AUTO,*) thm_CVC, thm_CVCp, thm_Z3p_v4]),
     (``(x:real) <= 0 ==> flr x = (0:num)``,
-      [(*thm_AUTO,*) thm_CVC, thm_CVCp]),
+      [(*thm_AUTO,*) thm_CVC, thm_CVCp, thm_Z3p_v4]),
 
     (``clg (42:real) = (42:num)``, [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
     (``clg (-42:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
@@ -1521,27 +1520,27 @@ in
     (``clg (-4/3:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
     (``clg (0:real) = (0:num)``, [thm_AUTO, thm_CVC, thm_Z3p, thm_CVCp]),
     (``(x:real) < 0 ==> clg x = (0:num)``,
-      [(*thm_AUTO,*) thm_CVC, thm_CVCp]),
+      [(*thm_AUTO,*) thm_CVC, thm_CVCp, thm_Z3p_v4]),
     (``(x:real) <= 0 ==> clg x = (0:num)``,
-      [(*thm_AUTO,*) thm_CVC, thm_CVCp]),
+      [(*thm_AUTO,*) thm_CVC, thm_CVCp, thm_Z3p_v4]),
 
     (``flrtoks (42:real) = (42:int)``, thm_no_yices),
     (``flrtoks (-42:real) = (-42:int)``, thm_no_yices),
     (``flrtoks (4/3:real) = (1:int)``, thm_no_yices_v4),
     (``flrtoks (-4/3:real) = (-2:int)``, thm_no_yices_v4),
     (``0 < (x:real) ==> ((flrtoks x): int) = &((flr x): num)``,
-      [(*thm_AUTO,*) thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p_v4*)]),
+      [(*thm_AUTO,*) thm_CVC, thm_Z3, thm_CVCp, thm_Z3p_v4]),
     (``0 <= (x:real) ==> ((flrtoks x): int) = &((flr x): num)``,
-      [(*thm_AUTO,*) thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p_v4*)]),
+      [(*thm_AUTO,*) thm_CVC, thm_Z3, thm_CVCp, thm_Z3p_v4]),
 
     (``clgtoks (42:real) = (42:int)``, thm_no_yices_v4),
     (``clgtoks (-42:real) = (-42:int)``, thm_no_yices_v4),
     (``clgtoks (4/3:real) = (2:int)``, thm_no_yices_v4),
     (``clgtoks (-4/3:real) = (-1:int)``, thm_no_yices_v4),
     (``0 < (x:real) ==> ((clgtoks x): int) = &((clg x): num)``,
-      [(*thm_AUTO,*) thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p_v4*)]),
+      [(*thm_AUTO,*) thm_CVC, thm_Z3, thm_CVCp, thm_Z3p_v4]),
     (``0 <= (x:real) ==> ((clgtoks x): int) = &((clg x): num)``,
-      [(*thm_AUTO,*) thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p_v4*)]),
+      [(*thm_AUTO,*) thm_CVC, thm_Z3, thm_CVCp, thm_Z3p_v4]),
 
     (* uninterpreted functions *)
 

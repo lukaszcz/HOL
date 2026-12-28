@@ -1346,6 +1346,12 @@ struct
     (real_division tm orelse realSyntax.is_inv tm) andalso
     not (RealArith.is_ratconst (Term.rand tm))
 
+  fun smt_division_at_zero tm =
+    SmtReplayCanon.is_smt_rdiv tm andalso
+    (case Lib.total RealArith.rat_of_term (Term.rand tm) of
+       SOME denominator => is_zero denominator
+     | NONE => false)
+
   fun real_operand (atoms : atoms) tm =
     let
       val cast = #push_casts atoms tm
@@ -1358,6 +1364,9 @@ struct
       Conv.BINOP_CONV (int_poly_conv atoms) tm
     else if Option.isSome (dest_unary abs_tm tm) then
       Conv.RAND_CONV (int_poly_conv atoms) tm
+    else if real_division tm andalso
+      (symbolic_real_division tm orelse smt_division_at_zero tm) then
+      Conv.BINOP_CONV (real_operand atoms) tm
     else if #mixed atoms andalso
       (intrealSyntax.is_INT_FLOOR tm orelse symbolic_real_division tm) then
       Conv.RAND_CONV (real_operand atoms) tm
@@ -1368,11 +1377,13 @@ struct
   val real_div_zero = Library.specialised_law
     (Drule.GEN_ALL SmtReplayCanon.real_div_zero_law)
 
+  fun native_division_at_zero tm =
+    realSyntax.is_div tm andalso Term.aconv (Term.rand tm) realSyntax.zero_tm
+
   fun real_div_literal_conv tm =
     if SmtReplayCanon.is_smt_rdiv tm then
       SmtReplayCanon.smt_rdiv_literal_conv tm
-    else if realSyntax.is_div tm andalso
-      Term.aconv (Term.rand tm) realSyntax.zero_tm then
+    else if native_division_at_zero tm then
       Library.law_specl real_div_zero [Term.rand (Term.rator tm)]
     else raise Conv.UNCHANGED
 
@@ -2264,7 +2275,12 @@ struct
       end
     else false
 
-  fun plan tm =
+  type plan =
+    {euclidean : unit -> bool, nested : unit -> bool, mixed : unit -> bool,
+     bounded : unit -> bool, project : (Term.term -> Thm.thm) -> Thm.thm,
+     prove : unit -> Thm.thm}
+
+  fun plan tm : plan =
     let
       val bounded = ref (fn () => false)
       val contains = Susp.delay SmtReplayCanon.new_pointer_table
@@ -2285,28 +2301,60 @@ struct
       fun mixed_operator t =
         (intrealSyntax.is_real_of_int t andalso
          not (intSyntax.is_int_literal (Term.rand t))) orelse
-        floor_application t orelse symbolic_real_division t
+        floor_application t orelse symbolic_real_division t orelse
+        native_division_at_zero t
       val sites = Susp.delay (fn () =>
         if Library.exists_shared_subterm
              (fn t => is_division t orelse mixed_operator t) tm then
           let
             val found = ref []
-            val needs_facts = ref false
+            val mixed = ref false
+            val opaque = ref []
             fun visit t =
-              (if is_division t then found := t :: !found else ();
-               if not (!needs_facts) andalso mixed_operator t then
-                 needs_facts := true
+              (if is_division t then
+                 (found := t :: !found;
+                  if smt_division_at_zero t then opaque := t :: !opaque
+                  else ())
+               else ();
+               if not (!mixed) andalso mixed_operator t then mixed := true
                else ())
             val () = SmtResource.app_dag visit tm
-          in (List.rev (!found), !needs_facts) end
-        else ([], false))
-      fun mixed () = #2 (Susp.force sites)
+          in {divisions = List.rev (!found), mixed = !mixed, opaque = !opaque}
+          end
+        else {divisions = [], mixed = false, opaque = []})
+      fun mixed () =
+        let val sites = Susp.force sites in
+          #mixed sites orelse not (List.null (#opaque sites))
+        end
+      fun compact method target =
+        case if SmtReplayCanon.shared target then
+               Lib.total SmtReplayCanon.shared_polynomial_form target
+             else NONE of
+          SOME (goal, restore) => restore (method goal)
+        | NONE => method target
+      (* Native arithmetic can reason about each zero-divisor application
+         as one value without opening its operands. *)
+      fun project method =
+        case #opaque (Susp.force sites) of
+          [] => method tm
+        | opaque =>
+            Library.prove_abstracting_atoms_with {native_fallback = false}
+              (compact method) opaque tm
       val euclidean = Susp.delay (fn () => List.filter
-        SmtReplayCanon.is_euclidean_application (#1 (Susp.force sites)))
+        SmtReplayCanon.is_euclidean_application
+          (#divisions (Susp.force sites)))
       val has_nested = Susp.delay (fn () =>
-        List.exists nested (#1 (Susp.force sites)))
-      fun refute target = refutation (fn classify => bounded := classify)
-                                      (mixed ()) target
+        List.exists nested (#divisions (Susp.force sites)))
+      fun has_real_division () =
+        List.exists real_division (#divisions (Susp.force sites))
+      fun refute target =
+        let val prove =
+          refutation (fn classify => bounded := classify) (mixed ())
+        in
+          case #opaque (Susp.force sites) of
+            [] => prove target
+          | _ => compact prove target
+        end
       fun has_euclidean () = not (null (Susp.force euclidean))
       fun abstractions () =
         let
@@ -2348,7 +2396,8 @@ struct
       fun prove () =
         if Library.has_quantifier tm then
           raise ERR "prove" "quantified arithmetic goal"
-        else (ring_prove (fn () => has_euclidean () orelse mixed ()) tm
+        else (ring_prove (fn () =>
+          has_euclidean () orelse mixed () orelse has_real_division ()) tm
         handle Feedback.HOL_ERR _ =>
           case abstractions () of
             [] => refute tm
@@ -2358,7 +2407,8 @@ struct
                handle Feedback.HOL_ERR _ => refute tm))
     in
       {euclidean = has_euclidean, nested = fn () => Susp.force has_nested,
-       mixed = mixed, bounded = fn () => (!bounded) (), prove = prove}
+       mixed = mixed, bounded = fn () => (!bounded) (), project = project,
+       prove = prove}
     end
 
   fun prove tm = #prove (plan tm) ()
