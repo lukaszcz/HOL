@@ -672,11 +672,24 @@ local
         else false)
     in visit root end
 
-  datatype alpha_key =
+  datatype alpha_node = AlphaNode of int * alpha_key * bool
+  and alpha_key =
       AlphaAtom of Term.term
     | AlphaBound of int * Type.hol_type
-    | AlphaApplication of int * int
-    | AlphaBinder of binder_kind * Type.hol_type * int
+    | AlphaApplication of alpha_node * alpha_node
+    | AlphaBinder of binder_kind * Type.hol_type * alpha_node
+
+  fun alpha_number (AlphaNode (number, _, _)) = number
+  fun alpha_shape (AlphaNode (_, shape, _)) = shape
+  fun alpha_has_free (AlphaNode (_, _, has_free)) = has_free
+
+  fun alpha_compare (x, y) = Int.compare (alpha_number x, alpha_number y)
+
+  fun shape_has_free (AlphaAtom tm) = Term.is_var tm
+    | shape_has_free (AlphaBound _) = false
+    | shape_has_free (AlphaApplication (f, x)) =
+        alpha_has_free f orelse alpha_has_free x
+    | shape_has_free (AlphaBinder (_, _, body)) = alpha_has_free body
 
   fun alpha_tag (AlphaAtom _) = 0
     | alpha_tag (AlphaBound _) = 1
@@ -691,10 +704,10 @@ local
     | compare_alpha_keys (AlphaBound x, AlphaBound y) =
         Lib.pair_compare (Int.compare, Type.compare) (x, y)
     | compare_alpha_keys (AlphaApplication x, AlphaApplication y) =
-        Lib.pair_compare (Int.compare, Int.compare) (x, y)
+        Lib.pair_compare (alpha_compare, alpha_compare) (x, y)
     | compare_alpha_keys (AlphaBinder (k, ty, x), AlphaBinder (j, ty', y)) =
         Lib.pair_compare (Int.compare, Lib.pair_compare
-          (Type.compare, Int.compare)) ((binder_tag k, (ty, x)),
+          (Type.compare, alpha_compare)) ((binder_tag k, (ty, x)),
             (binder_tag j, (ty', y)))
     | compare_alpha_keys (x, y) = Int.compare (alpha_tag x, alpha_tag y)
 
@@ -714,7 +727,7 @@ local
      representatives are independent of the recorded nominal views. *)
   type alpha_identities =
     {term : Term.term -> int, recipe : closure -> int,
-     scope : alpha_scope -> Term.term -> int}
+     scope : alpha_scope -> Term.term -> alpha_node}
 
   fun alpha_identities free_vars : alpha_identities =
     let
@@ -722,12 +735,14 @@ local
       val functions = cpc_term_table ()
       val recipes = !(cpc_closed_functions ())
       val empty = Redblackmap.mkDict Term.var_compare
-      fun number key =
+      fun node key =
         case Redblackmap.peek (!keys, key) of
-          SOME id => id
+          SOME existing => existing
         | NONE =>
-            let val id = Redblackmap.numItems (!keys)
-            in keys := Redblackmap.insert (!keys, key, id); id end
+            let
+              val result = AlphaNode
+                (Redblackmap.numItems (!keys), key, shape_has_free key)
+            in keys := Redblackmap.insert (!keys, key, result); result end
       fun variable_hint (variable, position) = Word.+
         (Word.* (0w31, SmtReplayImport.pointer_code 0 variable),
          Word.fromInt position)
@@ -740,11 +755,11 @@ local
             if Term.is_var tm then
               (case Redblackmap.peek (binders, tm) of
                  SOME position =>
-                   number (AlphaBound
+                   node (AlphaBound
                      (level - position - 1, Term.type_of tm))
                | NONE =>
                    (case Redblackmap.peek (heads, tm) of
-                      SOME key => key | NONE => number (AlphaAtom tm)))
+                      SOME key => key | NONE => node (AlphaAtom tm)))
             else
               case SmtPointerTable.lookup recipes tm of
                 SOME recipe => owned tm recipe
@@ -756,15 +771,15 @@ local
                     let
                       val (f, x) = Term.dest_comb tm
                       val visit = identify level binders
-                    in number (AlphaApplication (visit f, visit x)) end
-                  else number (AlphaAtom tm)
+                    in node (AlphaApplication (visit f, visit x)) end
+                  else node (AlphaAtom tm)
           and abstract level binders kind variables body =
             let
               val (depth, environment) =
                 extend_alpha_scope variables (level, binders)
               val body_id = identify depth environment body
               fun wrap (variable, value) =
-                number (AlphaBinder (kind, Term.type_of variable, value))
+                node (AlphaBinder (kind, Term.type_of variable, value))
             in List.foldr wrap body_id variables end
           and identify level binders tm =
             if level = 0 then standalone tm
@@ -792,11 +807,13 @@ local
           fun restore ({redex, residue}, map) =
             Redblackmap.insert (map, redex,
               owned residue (valOf (SmtPointerTable.lookup recipes residue)))
-          val head_keys = List.foldl restore empty heads
+          val head_keys =
+            List.foldl restore (Redblackmap.mkDict Term.var_compare) heads
           val (_, abstract, _) = scan head_keys
         in abstract parameters body end
-      val (identify, _, contextual) = scan empty
-    in {term = identify, recipe = recipe_identity, scope = contextual} end
+      val (identify, _, contextual) = scan (Redblackmap.mkDict Term.var_compare)
+    in {term = alpha_number o identify, recipe = alpha_number o recipe_identity,
+        scope = contextual} end
 
   val cpc_proof_alpha = parse_table (fn () =>
     Susp.delay (fn () => alpha_identities (binder_free_variables ())))
@@ -924,106 +941,128 @@ local
         in Term.list_mk_comb (function, actual) end
     in SmtPointerTable.memo functions source compile end
 
-  type packing_scope =
-    {active : Term.term HOLset.set, lexical : alpha_scope}
-
-  (* Cost the graph in lexical scope. In particular a bound variable of an
-     open predicate cannot count as an enclosing capture with the same name.
-     Replay the cost decisions on the original occurrences, preserving their
-     binders and the source body's outer operator. *)
+  (* Cost the canonical lexical graph, with one typed node per bound
+     variable. A flat block has the same suffix nodes as nested binders.
+     Keep the nominal blocks in the terms that we actually reconstruct. *)
   fun compact_dependent_parts free_vars (identify : alpha_identities Susp.susp)
       has_binders variables root =
     let
-      val initial = {active = HOLset.fromList Term.var_compare variables,
-        lexical = empty_alpha_scope}
-      fun enter ({active, lexical} : packing_scope) variables =
-        {active = HOLset.difference (active,
-           HOLset.fromList Term.var_compare variables),
-         lexical = extend_alpha_scope variables lexical}
-      fun dependent ({active, ...} : packing_scope) tm =
-        (Term.is_comb tm orelse Term.is_abs tm) andalso
+      val active = HOLset.fromList Term.var_compare variables
+      fun captures tm =
         not (HOLset.isEmpty (HOLset.intersection (active, free_vars tm)))
-      fun key ({lexical, ...} : packing_scope) tm =
-        #scope (Susp.force identify) lexical tm
+      fun key scope tm = #scope (Susp.force identify) scope tm
+      val dependencies = ref (Redblackmap.mkDict Int.compare)
+      fun dependent node =
+        if not (alpha_has_free node) then false
+        else
+          let val id = alpha_number node in
+            case Redblackmap.peek (!dependencies, id) of
+              SOME answer => answer
+            | NONE =>
+                let
+                  val answer = case alpha_shape node of
+                      AlphaAtom tm => HOLset.member (active, tm)
+                    | AlphaApplication (f, x) => dependent f orelse dependent x
+                    | AlphaBinder (_, _, body) => dependent body
+                    | AlphaBound _ => false
+                in dependencies := Redblackmap.insert
+                     (!dependencies, id, answer); answer end
+          end
+      fun mark_new seen node =
+        let val id = alpha_number node in
+          if HOLset.member (!seen, id) then false
+          else (seen := HOLset.add (!seen, id); true)
+        end
+      fun shared_binders node =
+        let
+          val seen = ref (HOLset.empty Int.compare)
+          fun visit node =
+            case alpha_shape node of
+              AlphaApplication (f, x) => dependent node andalso
+                (not (mark_new seen node) orelse visit f orelse visit x)
+            | AlphaBinder (_, _, body) => dependent node andalso
+                (not (mark_new seen node) orelse visit body)
+            | _ => false
+        in visit node end
+      (* Without binders the original applications are already interned. *)
+      fun shared_applications node =
+        let
+          val seen = cpc_term_table ()
+          fun visit tm = Term.is_comb tm andalso captures tm andalso
+            (not (SmtPointerTable.mark seen tm) orelse
+             let val (f, x) = Term.dest_comb tm in visit f orelse visit x end)
+        in visit node end
+      fun encoded root =
+        let
+          val seen = ref (HOLset.empty Int.compare)
+          fun size node : IntInf.int =
+            case alpha_shape node of
+              AlphaApplication (f, x) =>
+                if dependent node andalso mark_new seen node
+                then 5 + size f + size x else 1
+            | AlphaBinder (_, _, body) =>
+                if dependent node andalso mark_new seen node
+                then 5 + size body else 1
+            | _ => 1
+        in size root end
+      fun binder_work node body work =
+        if alpha_number node = alpha_number body then work
+        else case alpha_shape node of
+           AlphaBinder (kind, _, inner) =>
+             (if kind = Lambda then 1 else 3) + binder_work inner body work
+         | _ => raise ERR "binder_work" "expected a lexical binder suffix"
       fun rebuild tm f x f' x' =
         if Portable.pointer_eq (f, f') andalso Portable.pointer_eq (x, x')
         then tm else intern_cpc_term (Term.mk_comb (f', x'))
       fun rebuild_binder tm ({kind, variables, body} : open_block) opened =
         if Portable.pointer_eq (body, opened) then tm
         else reclose {kind = kind, variables = variables, body = opened}
-      fun class_marks () =
-        let val seen = ref (HOLset.empty Int.compare)
-        in fn scope => fn tm =>
-          let val id = key scope tm in
-            if HOLset.member (!seen, id) then false
-            else (seen := HOLset.add (!seen, id); true)
-          end
-        end
-      (* The parser already interns ordinary applications. Without binders,
-         that identity is sufficient to screen for sharing before costing. *)
-      val source_mark = if has_binders then class_marks ()
-        else let val seen = cpc_term_table ()
-             in Lib.K (SmtPointerTable.mark seen) end
-      fun shared scope tm = dependent scope tm andalso
-        (not (source_mark scope tm) orelse
-         case open_binder tm of
-           SOME {variables, body, ...} => shared (enter scope variables) body
-         | NONE =>
-             if Term.is_comb tm then
-               let val (f, x) = Term.dest_comb tm
-               in shared scope f orelse shared scope x end
-             else false)
-      fun encoded scope tm =
-        let
-          val mark = class_marks ()
-          fun size current node : IntInf.int =
-            if dependent current node andalso mark current node then
-              case open_binder node of
-                SOME {variables, body, ...} =>
-                  5 + size (enter current variables) body
-              | NONE =>
-                  if Term.is_comb node then
-                    let val (f, x) = Term.dest_comb node
-                    in 5 + size current f + size current x end
-                  else 1
-            else 1
-        in size scope tm end
       val projected = scope_memo Int.compare Word.fromInt
       fun compact scope tm =
-        if not (dependent scope tm) then (tm, 1)
-        else projected (key scope tm) tm (fn () =>
-          case open_binder tm of
-            SOME (block as {kind, variables, body}) =>
-              let
-                val (body', work) = compact (enter scope variables) body
-                val width = if kind = Lambda then 1 else 3
-              in (rebuild_binder tm block body', width + work) end
-          | NONE =>
-              if Term.is_comb tm then
-                let
-                  val (f, x) = Term.dest_comb tm
-                  val (f', left) = compact scope f
-                  val (x', right) = compact scope x
-                  val exposed = rebuild tm f x f' x'
-                  val work = 1 + left + right
-                in
-                  if work > encoded scope exposed then
+        if Term.is_var tm orelse Term.is_const tm orelse not (captures tm)
+        then (tm, 1)
+        else
+          let val node = key scope tm in
+            if not (dependent node) then (tm, 1)
+            else projected (alpha_number node) tm (fn () =>
+              case open_binder tm of
+                SOME (block as {variables, body, ...}) =>
+                  let
+                    val inner = extend_alpha_scope variables scope
+                    val body_key = key inner body
+                    val (body', work) = compact inner body
+                  in (rebuild_binder tm block body',
+                       binder_work node body_key work) end
+              | NONE =>
+                  if Term.is_comb tm then
                     let
-                      val packed = compact_cpc_function free_vars
-                        (#term (Susp.force identify)) exposed
-                    in (packed, 1 + 2 * IntInf.fromInt
-                          (List.length (#2 (boolSyntax.strip_comb packed)))) end
-                  else (exposed, work)
-                end
-              else (tm, 1))
+                      val (f, x) = Term.dest_comb tm
+                      val (f', left) = compact scope f
+                      val (x', right) = compact scope x
+                      val exposed = rebuild tm f x f' x'
+                      val work = 1 + left + right
+                    in
+                      if work > encoded (key scope exposed) then
+                        let
+                          val packed = compact_cpc_function free_vars
+                            (#term (Susp.force identify)) exposed
+                        in (packed, 1 + 2 * IntInf.fromInt
+                              (List.length (#2 (boolSyntax.strip_comb packed))))
+                        end
+                      else (exposed, work)
+                    end
+                  else (tm, 1))
+          end
     in
       (* A leading nominal binder was already prepared with its enclosing
          variables. Keep its lexical body and its operator boundary intact. *)
-      if is_binder root orelse not (shared initial root) then root
+      if is_binder root orelse not (captures root) orelse
+        not (if has_binders then shared_binders (key empty_alpha_scope root)
+             else shared_applications root) then root
       else
         let
           val (head, operands) = boolSyntax.strip_comb root
-          val arguments = List.map (#1 o compact initial) operands
+          val arguments = List.map (#1 o compact empty_alpha_scope) operands
         in
           if ListPair.allEq Portable.pointer_eq (operands, arguments)
           then root else List.foldl (fn (arg, function) =>
