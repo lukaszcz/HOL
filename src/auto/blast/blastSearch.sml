@@ -1290,31 +1290,43 @@ fun contradictory onGoal onNot miss (formula, literal) =
     else miss
   end
 
-fun tryTrackedCloseWith unifier function assumptions (formula, literal) =
+(* [Incompatible] means [mightClose] would also fail. Polarity depends
+   only on the outer constructors. A clash follows the function spines
+   down to distinct rigid heads or arities, just as [mightUnify] would:
+   neither spine is flexible or a membership, so neither can reduce or
+   unfold, and the operands are never reached. A missing assumption
+   position, on the other hand, says nothing about the terms. *)
+datatype closing = Incompatible | Missed | Closed of script_step
+
+fun tryTrackedCloseWith charge unifier function assumptions
+      (formula, literal) =
   let
     fun positioned tracked = Option.isSome (trackedToken tracked)
-    fun close eligible (left, right) =
-      if eligible andalso unifier ([], left, right) then
-        SOME (closeStep function assumptions (formula, literal))
-      else NONE
+    fun clash terms =
+      case charge of
+          NONE => false
+        | SOME pay =>
+            (case clashCost terms of
+                 NONE => false
+               | SOME units => (pay units; true))
+    fun close eligible (terms as (left, right)) =
+      if not eligible then Missed
+      else if clash terms then Incompatible
+      else if unifier ([], left, right) then
+        Closed (closeStep function assumptions (formula, literal))
+      else Missed
     fun goal tracked = close (positioned tracked)
     fun neg terms = close (positioned formula andalso positioned literal) terms
   in
-    contradictory goal neg NONE (formula, literal)
+    contradictory goal neg Incompatible (formula, literal)
   end
 
 (* Whether the two could close a branch once their unknowns have values. *)
 fun mightClose arguments =
   contradictory (fn _ => mightUnify) mightUnify false arguments
 
-fun closingUnifier charge unifier (args as (_, left, right)) =
-  case clashCost (left, right) of
-      SOME units => (charge units; false)
-    | NONE => unifier args
-
 fun tryTrackedClose state =
-  tryTrackedCloseWith (closingUnifier (fn _ => ()) (unify state))
-    "tryTrackedClose"
+  tryTrackedCloseWith (SOME (fn _ => ())) (unify state) "tryTrackedClose"
 
 fun foldPremVarsWith checkpoint addVars prems vars =
   let
@@ -1753,13 +1765,12 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                     searchBudget.charge_many budget
                       searchBudget.Candidate units
                     handle exn => (cleanupException exn state mark; raise exn)
-                  val unifier =
+                  val batch =
                     case checks of
-                        Poll _ => unify
-                      | Charge (budget, _) =>
-                          closingUnifier (charge budget) unify
+                        Poll _ => NONE
+                      | Charge (budget, _) => SOME (charge budget)
                 in
-                  tryTrackedCloseWith unifier "tryTrackedCloseMeasured"
+                  tryTrackedCloseWith batch unify "tryTrackedCloseMeasured"
                 end
 
               val measuredWorkers =
@@ -2595,7 +2606,8 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                 (checkpointAt mark;
                  noteLiteralAttempt ();
                  case close (formula, literal) of
-                     NONE =>
+                     Incompatible => NONE
+                   | Missed =>
                        (if undecided (!attempted) andalso
                            mightClose (formula, literal)
                         then
@@ -2603,7 +2615,7 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                             [trackedTerm formula, trackedTerm literal]
                         else ();
                         NONE)
-                   | step =>
+                   | Closed step =>
                        if (taken orelse isTaken literal)
                           andalso mark < trailSize state
                           andalso not (asksFor mark literal formula)
@@ -2611,7 +2623,7 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                          (noteRefused (!attempted)
                             [trackedTerm formula, trackedTerm literal];
                           rollbackAt mark; NONE)
-                       else step)
+                       else SOME step)
 
               fun closedBy (literal, step) resume =
                 let
