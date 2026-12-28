@@ -16887,12 +16887,37 @@ local
         end
     end
 
+  (* An array bag echo has the same pointwise count meaning as a
+     source hypothesis. Share the checked lookups across both closure passes. *)
+  fun array_bag_echoes reuse context =
+    let
+      val conv = SmtBagProve.count_echo_conv
+      val lookup = index_hypotheses reuse context
+        (Conv.CONV_RULE conv o Thm.ASSUME)
+      val cache = SmtReplayCanon.new_pointer_table ()
+      fun prove hyp =
+        let val equation = conv hyp in
+          Drule.EQT_ELIM equation handle Feedback.HOL_ERR _ => lookup equation
+        end
+      fun checked hyp = Exn.Res
+        (profile "CPC(closure:array_bag_echo)"
+          (SmtResource.step_clock Timeout.apply
+            (SmtResource.scaled_time SmtResource.max_hypothesis_entailment_time)
+            (fn _ => SmtResource.raise_limit "array_bag_echoes"
+              "bag echo timeout") prove) hyp)
+        handle failure as Feedback.HOL_ERR detail =>
+          if SmtResource.is_limit detail then raise failure else Exn.Exn failure
+    in
+      fn hyp => Exn.release
+        (SmtPointerTable.memo cache hyp (fn () => checked hyp))
+    end
+
   (* cvc5's preprocessing can expose canonical arithmetic spellings, record
      and datatype eliminators, and FP bit representations in a proof
      assumption while the HOL goal retains its surface form.  Discharge only
      hypotheses that follow from the original replay context; this is a
      checked normalization bridge, never an assumption drop. *)
-  fun remove_extra_hyps bag_arrays retry (asl, g, thm) =
+  fun remove_extra_hyps bag_echo retry (asl, g, thm) =
     let
       val context = boolSyntax.mk_neg g :: asl
       val expected = HOLset.addList (Term.empty_tmset, context)
@@ -16982,27 +17007,15 @@ local
           identity () handle Feedback.HOL_ERR _ =>
             array_set_context hyp_eq
         end
-      val array_bag_context = index_context (fn assumption =>
-        Thm.EQ_MP (SmtBagProve.count_echo_conv assumption) (Thm.ASSUME assumption))
-      fun prove_array_bag_hyp hyp =
-        let val equation = SmtBagProve.count_echo_conv hyp in
-          Drule.EQT_ELIM equation handle Feedback.HOL_ERR _ =>
-            array_bag_context equation
-        end
       fun prove_array_hyp hyp =
         let
           fun prove_set () =
             profile "CPC(remove_extra_hyps:array_set)" prove_array_set_hyp hyp
-          fun prove_bag () =
-            profile "CPC(remove_extra_hyps:array_bag)"
-              (SmtResource.step_clock Timeout.apply
-                (SmtResource.scaled_time
-                  SmtResource.max_hypothesis_entailment_time)
-                (fn _ => SmtResource.raise_limit "prove_array_bag_hyp"
-                  "bag echo timeout") prove_array_bag_hyp) hyp
         in
-          if bag_arrays then SmtResource.or_else prove_bag prove_set
-          else prove_set ()
+          case bag_echo of
+            NONE => prove_set ()
+          | SOME prove_bag =>
+              SmtResource.or_else (fn () => prove_bag hyp) prove_set
         end
       fun prove_from_context hyp =
         Tactical.TAC_PROOF ((context, hyp),
@@ -17964,7 +17977,7 @@ in
           (boolSyntax.rhs (Thm.concl normalize)))
     end
 
-  fun discharge_later_checked_steps state allowed theorem =
+  fun discharge_later_checked_steps state allowed bag_echo theorem =
     let
       val extra = HOLset.difference (Thm.hypset theorem, allowed)
       val trace = cpc_trace_on ()
@@ -18010,6 +18023,15 @@ in
         index_hypotheses (HOLset.numItems extra > 1)
           (List.filter is_sequence_equation (HOLset.listItems allowed))
           (Conv.CONV_RULE sequence_hyp_canon o Thm.ASSUME))
+      fun opaque_function_echo hypothesis =
+        let
+          val atom = if boolSyntax.is_neg hypothesis
+            then boolSyntax.dest_neg hypothesis else hypothesis
+        in
+          SmtStepProve.is_opaque_application atom andalso
+          List.exists (Lib.can Type.dom_rng o Term.type_of)
+            (#2 (boolSyntax.strip_comb atom))
+        end
       val limited = ref Term.empty_tmset
       fun prove_exact_hyp proof result =
         let
@@ -18067,12 +18089,24 @@ in
           fun replay () =
             replay_checked (record_import_limit hypothesis) hypothesis
           fun from_context_or_replay () =
-            if is_sequence_equation hypothesis then
-              SmtResource.or_else
-                (fn () => Susp.force sequence_context
-                            (sequence_hyp_canon hypothesis))
-                replay
-            else replay ()
+            let
+              fun remaining () =
+                if is_sequence_equation hypothesis then
+                  SmtResource.or_else
+                    (fn () => Susp.force sequence_context
+                                (sequence_hyp_canon hypothesis))
+                    replay
+                else replay ()
+            in
+              (* Match count echoes before searching contextual consequences
+                 of opaque higher-order applications. *)
+              case bag_echo of
+                SOME prove =>
+                  if opaque_function_echo hypothesis then
+                    SmtResource.or_else (fn () => prove hypothesis) remaining
+                  else remaining ()
+              | NONE => remaining ()
+            end
           fun checked_proof () =
             let
               val large =
@@ -18201,12 +18235,19 @@ in
          Retry their complete obligation only when none can discharge it. *)
       fun discharge thm =
         let
+          val bag_echo =
+            if bag_arrays then
+              let val extra = HOLset.difference (Thm.hypset thm, allowed) in
+                SOME (array_bag_echoes (HOLset.numItems extra > 1)
+                  (boolSyntax.mk_neg g :: asl))
+              end
+            else NONE
           val (thm, retry) = profile "CPC(check:discharge_later_checked_steps)"
-            (discharge_later_checked_steps state allowed) thm
+            (discharge_later_checked_steps state allowed bag_echo) thm
           val _ = trace_check "checked hypotheses discharged"
         in
           profile "CPC(check:remove_extra_hyps)"
-            (remove_extra_hyps bag_arrays retry) (asl, g, thm)
+            (remove_extra_hyps bag_echo retry) (asl, g, thm)
         end
       val thm = SmtResource.replay_step "CPC remove_extra_hyps" discharge thm
       val _ = trace_check "extra hypotheses removed"

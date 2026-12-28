@@ -254,6 +254,10 @@ struct
        undecided (valOf theory))
     end
 
+  fun is_opaque_application t =
+    Term.is_comb t andalso not (Option.isSome (theory_of_application t)) andalso
+    takes_part [] t
+
   (* A variable stands for an application if no prover reads its head.  A
      constructor is always kept: it is distinct from the other constructors
      of its type. *)
@@ -324,26 +328,26 @@ struct
       [] => raise ERR "theory_prove" "the atom belongs to no theory"
     | first :: rest => SmtResource.budget_ladder first rest
 
-  and closed_prove wanted t =
+  and closed_prove leaf wanted t =
     let
       val (closed, reopen) =
         SmtCongruence.close_equalities closed_type t
     in
-      reopen (ladder (theory_prove_with wanted) true
+      reopen (ladder leaf true
         (List.filter wanted (#1 (theories_of closed))) closed)
     end
 
   (* Theories are combined by congruence: each proves the equations of its
      own sort between the arguments of the applications that take part, and
      the equations of those applications follow. *)
-  and combination wanted theories =
+  and combination_with leaf wanted theories =
     SmtCongruence.congruence
       {takes_part = takes_part theories,
        abstract = abstracted theories,
        values = SmtCongruence.distinct_literals closed_type,
        equation = fn ty =>
-         closed_prove (fn theory => wanted theory andalso carries theory ty),
-       goal = closed_prove wanted,
+         closed_prove leaf (fn theory => wanted theory andalso carries theory ty),
+       goal = closed_prove leaf wanted,
        counterexample = SmtArithProve.ordered_counterexample}
 
   and prove_multiplicities t =
@@ -352,18 +356,20 @@ struct
         let
           fun wanted theory = theory <> Bags andalso theory <> ArraysSets
           val theories = List.filter wanted (#1 (theories_of t))
-          val combined = Susp.delay (fn () => combination wanted theories t)
+          val combined = Susp.delay (fn () =>
+            combination_with (theory_prove_with wanted) wanted theories t)
+          fun other theory = wanted theory andalso theory <> Arithmetic
           fun rounds () = #rounds (Susp.force combined) ()
           fun split budget = #split (Susp.force combined) budget
         in
           SmtResource.budget_ladder
             (SmtResource.budget_rung (fn () =>
-               closed_prove (fn theory => wanted theory andalso
-                                         theory <> Arithmetic) t))
+               closed_prove (theory_prove_with other) other t))
             [SmtResource.budget_rung rounds, split]
         end)
 
   fun theory_prove t = theory_prove_with (fn _ => true) t
+  fun combination wanted = combination_with theory_prove wanted
 
   (* Separate the cheap checked rewrite from congruence, which can
      enumerate pairs of scalar applications. If some order constraints
@@ -515,8 +521,7 @@ struct
                Lib.I)))
           (* An opaque application can depend on its entire function
              argument. Supply those congruence laws before projection. *)
-          fun opaque t = not (Option.isSome (theory_of_application t))
-                         andalso takes_part theories t
+          val opaque = is_opaque_application
           fun function_operand t =
             Term.is_comb t andalso
             Lib.can Type.dom_rng (Term.type_of (Term.rand t)) andalso opaque t
