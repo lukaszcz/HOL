@@ -1,9 +1,10 @@
-(* Kernel certificates used by the ground evaluator for the four IEEE-754
-   integral rounding modes.  Keeping these after smtfloatTheory avoids
-   coupling the SMT-facing definitions to certificate implementation. *)
+(* Certificates for ground and symbolic SMT floating-point integral
+   rounding. *)
 Theory smtfloatIntegralRound
 Ancestors
-  smtfloat
+  arithmetic integer intreal real words smtfloat
+Libs
+  intLib
 
 Theorem RTZ_positive_closest[local]:
   0 < float_to_real (y : ('t,'w) float) /\
@@ -1219,4 +1220,218 @@ Proof
           `0 < threshold (:'t # 'w)` by simp [] >>
           realLib.REAL_ASM_ARITH_TAC)
       >- (irule below_minus_largest_integral_closest >> simp []))
+QED
+
+Theorem integral_distance_compare[local]:
+  binary_ieee$is_integral a /\ binary_ieee$is_integral b /\
+  a <> b /\ 2 * abs (a - x) <= 1 ==>
+  abs (a - x) <= abs (b - x) /\
+  (abs (b - x) <= abs (a - x) ==> 2 * abs (a - x) = 1)
+Proof
+  strip_tac >>
+  `1 <= abs (a - b)` by metis_tac [is_integral_separated] >>
+  `abs (a - b) <= abs (a - x) + abs (b - x)` by
+    (mp_tac (Q.SPECL [`a - x`, `x - b`] realTheory.ABS_TRIANGLE) >>
+     realLib.REAL_ARITH_TAC) >>
+  realLib.REAL_ASM_ARITH_TAC
+QED
+
+Theorem integral_round_RNE_strict_value:
+  -threshold (:'t # 'w) < x /\ x < threshold (:'t # 'w) /\
+  float_is_integral (y : ('t,'w) float) /\
+  2 * abs (float_to_real y - x) < 1 ==>
+  float_to_real (integral_round roundTiesToEven x : ('t,'w) float) =
+  float_to_real y
+Proof
+  strip_tac >>
+  `~(x <= -threshold (:'t # 'w)) /\ ~(x >= threshold (:'t # 'w))`
+    by realLib.REAL_ASM_ARITH_TAC >>
+  simp [binary_ieeeTheory.integral_round_def] >>
+  qabbrev_tac `z : ('t,'w) float = closest_such
+    (\a. ?n. EVEN n /\ abs (float_to_real a) = &n)
+    float_is_integral x` >>
+  `(float_is_integral : ('t,'w) float -> bool) <> {}` by
+    (simp [pred_setTheory.EXTENSION, IN_DEF] >> qexists_tac `y` >> simp []) >>
+  `is_closest float_is_integral x z` by
+    (simp [Abbr `z`] >> irule (cj 1 closest_such_properties) >> simp []) >>
+  fs [binary_ieeeTheory.is_closest_def, IN_DEF] >>
+  `abs (float_to_real z - x) <= abs (float_to_real y - x)` by metis_tac [] >>
+  CCONTR_TAC >>
+  `2 * abs (float_to_real y - x) = 1` by
+    metis_tac [integral_distance_compare, float_is_integral_to_real,
+               realTheory.REAL_LT_IMP_LE] >>
+  realLib.REAL_ASM_ARITH_TAC
+QED
+
+Theorem integral_round_RNE_strict:
+  -threshold (:'t # 'w) < x /\ x < threshold (:'t # 'w) /\
+  float_is_integral (y : ('t,'w) float) /\ ~float_is_zero y /\
+  2 * abs (float_to_real y - x) < 1 ==>
+  integral_round roundTiesToEven x = y
+Proof
+  metis_tac [integral_round_RNE_strict_value,
+             binary_ieeeTheory.float_to_real_eq]
+QED
+
+val _ = intLib.deprecate_int ();
+
+Theorem integral_floor_fraction[local]:
+  0 <= f /\ f < 1 ==> INT_FLOOR (&q + f) = &q
+Proof
+  REWRITE_TAC [INT_FLOOR, real_of_int_add, real_of_int_num] >>
+  realLib.REAL_ARITH_TAC
+QED
+
+Theorem integral_ceiling_fraction[local]:
+  0 <= f /\ f < 1 ==>
+   INT_CEILING (&q + f) = &(q + if f = 0 then 0 else 1)
+Proof
+  strip_tac >> Cases_on `f = 0` >> gvs[] >>
+  REWRITE_TAC [INT_CEILING', real_of_int_num, GSYM REAL_OF_NUM_ADD] >>
+  realLib.REAL_ASM_ARITH_TAC
+QED
+
+Theorem integral_half_scale[local]:
+  !f:real.
+   (f < 1 / 2 <=> 2 * f < 1) /\
+   (f = 1 / 2 <=> 2 * f = 1) /\
+   (1 / 2 < f <=> 1 < 2 * f)
+Proof
+  gen_tac >>
+  `0 < (2:real) /\ 2 <> (0:real)` by simp[] >>
+  metis_tac[REAL_LT_LMUL, REAL_EQ_LMUL, HALF_CANCEL]
+QED
+
+Theorem integral_remainder_half[local]:
+  0 < d ==>
+   (&r / &d < (1/2:real) <=> 2 * r < d) /\
+   (&r / &d = (1/2:real) <=> 2 * r = d) /\
+   ((1/2:real) < &r / &d <=> d < 2 * r)
+Proof
+  strip_tac >>
+  `0 < (&d:real)` by simp[] >>
+  `2 * (&r / &d) = (&(2*r) / &d : real)` by
+    simp[real_div, REAL_MUL_ASSOC, REAL_OF_NUM_MUL] >>
+  `(&(2*r) / &d < (1:real) <=> 2 * r < d) /\
+   (&(2*r) / &d = (1:real) <=> 2 * r = d) /\
+   ((1:real) < &(2*r) / &d <=> d < 2 * r)` by
+    asm_simp_tac std_ss [REAL_LT_LDIV_EQ, REAL_EQ_LDIV_EQ,
+        REAL_LT_RDIV_EQ, REAL_MUL_LID, REAL_OF_NUM_LT, REAL_INJ] >>
+  mp_tac (Q.SPEC `(&r / &d : real)` integral_half_scale) >>
+  asm_rewrite_tac[]
+QED
+
+Theorem smt_real_to_int_exact_integer:
+  smt_real_to_int mode (real_of_int z) = z
+Proof
+  `INT_FLOOR (real_of_int z) = z` by
+    (REWRITE_TAC [INT_FLOOR, real_of_int_add] >> simp[]) >>
+  `INT_CEILING (real_of_int z) = z` by
+    (REWRITE_TAC [INT_CEILING', real_of_int_add] >> simp[]) >>
+  Cases_on `mode` >>
+  simp[smt_real_to_int_def, smt_nearest_integer_def,
+       smt_integer_ties_to_away_def]
+QED
+
+Theorem smt_real_to_int_quotient_positive[local]:
+  r < d ==>
+   smt_real_to_int mode (&q + &r / &d) =
+   &(smtfp_circuit_round mode 0w q r d)
+Proof
+  strip_tac >>
+  `0 < d` by decide_tac >>
+  `0 < (&d:real)` by simp[] >>
+  `0 <= (&r / &d : real) /\ &r / &d < (1:real)` by
+    (conj_tac >- (irule REAL_LE_DIV >> simp[]) >>
+     irule REAL_LT_1 >> simp[]) >>
+  `INT_FLOOR (&q + &r / &d) = &q` by metis_tac[integral_floor_fraction] >>
+  `INT_CEILING (&q + &r / &d) = &(q + if r = 0 then 0 else 1)` by
+    (mp_tac (Q.INST [`f` |-> `(&r / &d : real)`] integral_ceiling_fraction) >>
+     simp[REAL_DIV_ZERO]) >>
+  `(&r / &d < (1/2:real) <=> 2 * r < d) /\
+   (&r / &d = (1/2:real) <=> 2 * r = d) /\
+   ((1/2:real) < &r / &d <=> d < 2 * r)` by
+    metis_tac [integral_remainder_half] >>
+  `(&q + &r / &d - &q : real) = &r / &d` by simp[REAL_ADD_SUB] >>
+  `~((&q + &r / &d : real) < 0)` by
+    (rewrite_tac [REAL_NOT_LT] >> irule REAL_LE_ADD >> simp[]) >>
+  `abs (&r / &d : real) = &r / &d` by simp[ABS_REFL] >>
+  Cases_on `r = 0` >>
+  Cases_on `mode` >>
+  asm_simp_tac std_ss [smt_real_to_int_def, smt_nearest_integer_def,
+     smt_integer_ties_to_away_def, smtfp_circuit_round_def,
+     smtfp_circuit_round_up_def, INT_ABS_NUM, NUM_OF_INT, EVEN_ODD,
+     real_of_int_num, LET_THM, ADD_CLAUSES] >>
+  BasicProvers.EVERY_CASE_TAC >> fs[] >> metis_tac[]
+QED
+
+Theorem smt_real_to_int_quotient_negative[local]:
+  r < d ==>
+   smt_real_to_int mode (-(&q + &r / &d)) =
+   -&(smtfp_circuit_round mode 1w q r d)
+Proof
+  strip_tac >>
+  Cases_on `r = 0` >-
+    (fs[] >> rewrite_tac [GSYM real_of_int_num, GSYM real_of_int_neg] >>
+     simp[smt_real_to_int_exact_integer]) >>
+  `0 < d /\ 0 < r` by decide_tac >>
+  qabbrev_tac `f = (&r / &d : real)` >>
+  `0 < f /\ f < 1` by
+    (qunabbrev_tac `f` >> conj_tac >- (irule REAL_LT_DIV >> simp[]) >>
+     irule REAL_LT_1 >> simp[]) >>
+  `0 <= f /\ f <> 0` by realLib.REAL_ASM_ARITH_TAC >>
+  `INT_FLOOR (&q + f) = &q` by metis_tac[integral_floor_fraction] >>
+  `INT_CEILING (&q + f) = &(q + 1)` by
+    (mp_tac integral_ceiling_fraction >> asm_rewrite_tac[]) >>
+  `-(&q + f) < (0:real)` by
+    (simp [REAL_NEG_LT0] >> realLib.REAL_ASM_ARITH_TAC) >>
+  `-(&q + f) - -&(q + 1) = (1 - f : real)` by
+    (rewrite_tac [GSYM REAL_OF_NUM_ADD] >> realLib.REAL_ARITH_TAC) >>
+  `-(&q + f) - -&q = (-f:real)` by realLib.REAL_ARITH_TAC >>
+  `abs f = f /\ abs (1 - f) = (1 - f : real)` by
+    (simp[ABS_REFL] >> realLib.REAL_ASM_ARITH_TAC) >>
+  `((1:real) - f < 1 / 2 <=> 1 / 2 < f) /\
+    ((1:real) - f = 1 / 2 <=> f = 1 / 2)` by
+    (mp_tac ONE_MINUS_HALF >> realLib.REAL_ARITH_TAC) >>
+  `(f < (1/2:real) <=> 2 * r < d) /\
+   (f = (1/2:real) <=> 2 * r = d) /\
+   ((1/2:real) < f <=> d < 2 * r)` by
+    (simp[Abbr `f`] >> metis_tac[integral_remainder_half]) >>
+  Cases_on `mode` >>
+  asm_simp_tac std_ss [smt_real_to_int_def, smt_nearest_integer_def,
+     smt_integer_ties_to_away_def, smtfp_circuit_round_def,
+     smtfp_circuit_round_up_def, INT_FLOOR_NEG, INT_CEILING_NEG,
+     real_of_int_neg, real_of_int_num, INT_ABS_NEG, INT_ABS_NUM, NUM_OF_INT,
+     EVEN_ADD, EVEN_ODD, ABS_NEG, LET_THM, ADD_CLAUSES] >>
+  BasicProvers.EVERY_CASE_TAC >> fs[ODD_ADD] >> metis_tac[]
+QED
+
+Theorem integral_quotient_value[local]:
+  0 < d ==>
+    (&m / &d : real) = &(m DIV d) + &(m MOD d) / &d
+Proof
+  strip_tac >>
+  `m DIV d * d + m MOD d = m` by metis_tac[DIVISION] >>
+  `(&(m DIV d) * &d + &(m MOD d) : real) = &m` by
+    simp[REAL_OF_NUM_MUL, REAL_OF_NUM_ADD] >>
+  `0 < (&d:real)` by simp[] >>
+  asm_simp_tac std_ss
+    [REAL_EQ_LDIV_EQ, REAL_ADD_RDISTRIB, REAL_DIV_RMUL, REAL_POS_NZ]
+QED
+
+Theorem smt_real_to_int_quotient:
+  0 < d ==>
+   smt_real_to_int mode
+     (if s = 0w then (&m / &d : real) else -(&m / &d)) =
+   let n = smtfp_circuit_round mode s (m DIV d) (m MOD d) d in
+   if s = 0w then &n else -&n
+Proof
+  strip_tac >>
+  `m MOD d < d` by simp[MOD_LESS] >>
+  `(&m / &d : real) = &(m DIV d) + &(m MOD d) / &d` by
+    metis_tac[integral_quotient_value] >>
+  wordsLib.Cases_on_word_value `s` >>
+  asm_simp_tac std_ss
+    [LET_THM, smt_real_to_int_quotient_positive, smt_real_to_int_quotient_negative,
+    wordsLib.WORD_DECIDE ``(1w : word1) <> 0w``]
 QED
