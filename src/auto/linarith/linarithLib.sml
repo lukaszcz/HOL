@@ -2835,26 +2835,49 @@ fun memo_budgeted_with_arith ctxt budget =
     ask
   end
 
+(* Keep the facts of a fixed arithmetic procedure with its initial
+   context. Its name alone cannot identify the procedure or its facts.
+   The context can be carried over to a different reducer, so require
+   both operations to be those that go with this initial context. *)
+exception FixedFacts of thm list * Traverse.plain_reducer * exn
+
+fun reducer_facts (Traverse.REDUCER
+      {initial=FixedFacts (facts, original, _),addcontext,apply,...}) =
+      if Portable.pointer_eq (apply,#apply original) andalso
+         Portable.pointer_eq (addcontext,#addcontext original) then SOME facts
+      else NONE
+  | reducer_facts _ = NONE
+
 (* A reducer deciding each term by conv applied to the admissible
    context. *)
-fun linarith_reducer conv =
+fun linarith_reducer facts conv =
   let
     exception CTXT of thm list
-    fun get_context e = (raise e) handle CTXT value => value
+    fun get_context (FixedFacts (_,_,context)) = get_context context
+      | get_context e = (raise e) handle CTXT value => value
     fun addcontext (context, newtheorems) =
       let
         val admitted =
           List.filter admissible
             (List.concat (map CONJUNCTS newtheorems))
+        val next = CTXT (admitted @ get_context context)
       in
-        CTXT (admitted @ get_context context)
+        case context of
+            FixedFacts (given,original,_) => FixedFacts (given,original,next)
+          | _ => next
       end
-  in
-    Traverse.REDUCER
+    val original : Traverse.plain_reducer =
       {name = SOME "LINARITH_DP",
        addcontext = addcontext,
        apply = fn args => conv (get_context (#context args)),
        initial = CTXT []}
+  in
+    case facts of
+        NONE => Traverse.REDUCER original
+      | SOME given => Traverse.REDUCER
+          {name = #name original, apply = #apply original,
+           addcontext = #addcontext original,
+           initial = FixedFacts (given,original,#initial original)}
   end
 
 val linarith_fragment_name = "LINARITH"
@@ -2868,20 +2891,21 @@ fun LINARITH_ss_by reducer =
         ac = [], dprocs = [reducer]}]
 
 fun LINARITH_REDUCER_BUDGETED ctxt budget =
-  linarith_reducer
+  linarith_reducer NONE
     (cached_ladder reducer_failure o memo_budgeted_with_arith ctxt budget)
 
 fun LINARITH_ss_budgeted ctxt budget =
   LINARITH_ss_by (LINARITH_REDUCER_BUDGETED ctxt budget)
 
 val LINARITH_REDUCER =
-  linarith_reducer (cached_decide_with reducer_failure global_envelope)
+  linarith_reducer (SOME [])
+    (cached_decide_with reducer_failure global_envelope)
 
 val LINARITH_ss = LINARITH_ss_by LINARITH_REDUCER
 
 fun LINARITH_ss_with facts =
   LINARITH_ss_by
-    (linarith_reducer
+    (linarith_reducer (SOME facts)
        (cached_decide_with reducer_failure (fixed_envelope facts)))
 
 (* The context the solver searches, and whether it could refute F at

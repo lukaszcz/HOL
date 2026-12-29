@@ -573,7 +573,39 @@ fun cancel_summands justification =
 
 fun refutes theorem = Term.aconv (Thm.concl theorem) boolSyntax.F
 
-fun reconstruct checkpoint level leaf assumption shorter justification =
+(* A trial relying on a particular set of registered instances must
+   stop if, for example, a trace listener changes those registrations.
+   Other clients keep consulting the current instances as before. *)
+datatype replay_mode = Final | Supporting | Registered of int
+
+fun check_registry (Registered stamp) =
+      if linarithData.generation () = stamp then ()
+      else raise ERR "mkthm" "registry changed during replay"
+  | check_registry _ = ()
+
+(* Distributing a literal across a sum can leave a new multiplication
+   of a sum below the two summands. In a natural witness certificate
+   such a product can still stand between two cancelling expressions.
+   Distribute all the way before retrying normalization. *)
+fun distribute_products charge th =
+  let
+    val distribute = Conv.REWR_CONV arithmeticTheory.LEFT_ADD_DISTRIB
+            ORELSEC Conv.REWR_CONV arithmeticTheory.RIGHT_ADD_DISTRIB
+    (* Both factors have already been visited. After distributing,
+       check just the two new products, not their factors again. *)
+    fun expand t =
+      (charge (); Conv.TRY_CONV (distribute THENC Conv.BINOP_CONV expand) t)
+    fun visit t =
+      (charge ();
+       if is_comb t andalso same_const (rator t) numSyntax.numeral_tm then
+         raise Conv.UNCHANGED
+       else if numSyntax.is_mult t then
+         (Conv.BINOP_CONV visit THENC expand) t
+       else Conv.SUB_CONV visit t)
+    val _ = charge ()
+  in Conv.CONV_RULE visit th end
+
+fun reconstruct mode checkpoint level leaf assumption shorter justification =
   let
     val charge = Option.getOpt (checkpoint, fn () => ())
     (* Elimination reuses rows, so a certificate can refer to the same
@@ -584,7 +616,7 @@ fun reconstruct checkpoint level leaf assumption shorter justification =
       else SOME (memoUtil.bounded_memo 64
         (fn left => fn right => Portable.pointer_eq (left, right))
         (fn _ => ref (NONE : thm option)))
-    fun one why = (charge (); replay why)
+    fun one why = (charge (); replay why before check_registry mode)
     and replay (why as Asm _) = decode why
       | replay (why as Nonneg _) = decode why
       | replay why =
@@ -647,9 +679,19 @@ fun reconstruct checkpoint level leaf assumption shorter justification =
           end
 
     fun derive certificate =
-      (charge ();
-       normalize_final (one certificate)
-       handle FalseReached theorem => theorem)
+      let
+        val _ = charge ()
+        val _ = check_registry mode
+        val proof = normalize_final (one certificate)
+          handle FalseReached theorem => theorem
+        val _ = check_registry mode
+      in
+        case mode of
+            Registered _ =>
+              if refutes proof then proof
+              else normalize_final (distribute_products charge proof)
+          | _ => proof
+      end
     (* What cancels for the search need not cancel here: a carrier's
        norm_conv can know the value of a term its dest_lit does not read,
        and evaluate it in one row and not in another.  Then a premise
@@ -754,15 +796,15 @@ fun schematic checkpoint assumption sum replay original =
     if refutes proof then specialize (Thm.hyp proof) proof [] else original
   end
 
-fun mkthm_with final checkpoint level assumption trace_assumptions
+fun mkthm_with mode checkpoint level assumption trace_assumptions
                justification =
   let
     val (shorter, sum) = cancel_summands justification
     fun replay leaf =
-      reconstruct checkpoint level leaf assumption shorter justification
+      reconstruct mode checkpoint level leaf assumption shorter justification
     val first = replay Lib.I
     val theorem =
-      if refutes first orelse not final then first
+      if refutes first orelse mode <> Final then first
       else schematic checkpoint assumption sum replay first
     val _ =
       linarithData.trace_thm level 2 "replayed certificate:" theorem
@@ -789,7 +831,7 @@ fun mkthm level assumptions justification =
       linarithData.trace_items level 1 "Assumptions:"
         Parse.thm_to_string assumptions
   in
-    mkthm_with true NONE level assumption trace_assumptions justification
+    mkthm_with Final NONE level assumption trace_assumptions justification
   end
 
 (* Both replay paths use this operation to select neqE from the instance
@@ -932,7 +974,7 @@ fun append_negated_tac (assumptions, conclusion) _ =
     ([goal], justify)
   end
 
-fun justification_tac_with final checkpoint justification
+fun justification_tac_with mode checkpoint justification
       (assumptions, goal) ctxt =
   let
     val level = traceUtil.level_of linarithData.tracer ctxt
@@ -959,12 +1001,12 @@ fun justification_tac_with final checkpoint justification
         (Parse.thm_to_string o Thm.ASSUME) assumptions
   in
     Tactic.ACCEPT_TAC
-      (mkthm_with final checkpoint level assumption trace_assumptions
+      (mkthm_with mode checkpoint level assumption trace_assumptions
          justification)
       (assumptions, goal) ctxt
   end
 
-fun refute_tac_with final checkpoint split_neq justifications =
+fun refute_tac_with mode checkpoint split_neq justifications =
   let
     fun split_tac goal ctxt =
       if split_neq then
@@ -974,31 +1016,43 @@ fun refute_tac_with final checkpoint split_neq justifications =
         Tactical.THEN (neq_elim_tac true, neq_elim_tac false) goal ctxt
       else Tactical.ALL_TAC goal ctxt
     val leaves =
-      List.map (justification_tac_with final checkpoint) justifications
+      List.map (justification_tac_with mode checkpoint) justifications
   in
     Tactical.THEN
       (append_negated_tac, Tactical.THENL (split_tac, leaves))
   end
 
-fun refutation_with final limited level budget config assumptions conclusion =
+fun refutation_with mode limited level budget config assumptions conclusion =
   let
     fun replay (false, NONE) = (limited (); NONE)
       | replay (split_neq, result) =
-      let fun charge b () = searchBudget.charge b searchBudget.Normalization
-      in
-        Option.map (refute_tac_with final (Option.map charge budget)
-                      split_neq) result
-      end
+          let
+            fun charge b () = searchBudget.charge b searchBudget.Normalization
+            fun prepare proof =
+              let
+                val tac = refute_tac_with mode (Option.map charge budget)
+                            split_neq proof
+                fun guarded goal ctxt =
+                  (check_registry mode;
+                   tac goal ctxt before check_registry mode)
+              in
+                case mode of Registered _ => guarded | _ => tac
+              end
+          in Option.map prepare result end
   in
     case prove_omitting level budget config linarithDecomp.vacuous
            linarithDecomp.decomp linarithDecomp.is_nonnegative
            assumptions conclusion of
         Immediate result => Immediate (replay result)
-      | Deferred search => Deferred (replay o search)
+      | Deferred search => Deferred (fn () =>
+          (check_registry mode; replay (search ())))
   end
 
-val supporting_refutation = refutation_with false
-val refutation_noting = refutation_with true
+val supporting_refutation = refutation_with Supporting
+fun registered_refutation level budget assumptions target =
+  refutation_with (Registered (linarithData.generation ())) (fn () => ())
+    level (SOME budget) linarithData.default_config assumptions target
+val refutation_noting = refutation_with Final
 val refutation = refutation_noting (fn () => ())
 
 fun refute level config assumptions conclusion =

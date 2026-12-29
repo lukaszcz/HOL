@@ -376,6 +376,18 @@ the total, so the second can overdraw it.
   close an existential with the witnesses its assumptions give. As for
   CLARSIMP, a remaining conjunct can be proved by safe simplification at
   the witness. That simplification comes out of the same share.
+  After its ordinary readings AUTO without arguments can also try the
+  witnesses of a single remaining existential. Its own budget pays at
+  most 10,000 candidates, applications and normalizations apiece, with
+  no refund. The trial reserves candidate scans for opening the binders
+  and ordering their conditions. It can ask linear arithmetic to prove
+  natural bounds at the witnesses. Only the linear parts of the terms
+  enter certificate search; the other atoms have names. The matcher
+  assumes the bounds provisionally. Only when it has a whole witness
+  proof does it replay the certificates, restore the atoms and discharge
+  all the assumptions it added. These steps and any distribution in
+  replay use the same share. The trial never uses an enclosing reading
+  or a callback's budget. A miss or refusal leaves the original answer.
   When the inserted copies of facts are larger than the original goal,
   FASTFORCE, SLOWSIMP and BESTSIMP can also try safe simplification and
   safe steps without those copies, keeping the facts as rewrites. Each

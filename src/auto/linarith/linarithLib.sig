@@ -49,6 +49,9 @@ sig
   val LINARITH_REDUCER : Traverse.reducer
   val LINARITH_ss : simpLib.ssfrag
   val LINARITH_ss_with : thm list -> simpLib.ssfrag
+  (* The facts installed with LINARITH_ss_with. LINARITH_ss itself has
+     no fixed facts. Other procedures give NONE. *)
+  val reducer_facts : Traverse.reducer -> thm list option
   (* LINARITH_ss with the given reducer in the place of its own. *)
   val LINARITH_ss_by : Traverse.reducer -> simpLib.ssfrag
   (* The solver searches the facts among the conjuncts of the

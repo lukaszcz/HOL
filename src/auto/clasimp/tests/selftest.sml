@@ -2010,6 +2010,31 @@ val _ =
                 (emptied_p : 'a set -> bool) {} ==>
                 emptied_p emptied_d``))
 
+val _ =
+  check
+    ("AUTO uses a witness named after its numeric bound",
+     fn () =>
+       let
+         val target = ``?x:num. x + 1 <= 2 * n /\ x IN {m + 1 | m < n}``
+         val given = ``?x:num. x IN {m + 1 | m < n} /\ x + 1 <= 2 * n``
+         val bounds = {blast=4, depth=2}
+         val ctxt = Context.snapshot ()
+         val cs = clasetLib.the_claset_of ctxt
+         val ss = clasimpLib.clasimp_ss_of ctxt
+         val goals =
+           [([``m < n:num``], target), ([given], target),
+            ([], ``P (17:num) ==> ?x:num.
+               x * (a + (b + x*x)) <= a*x + (b*x + x*(x*x)) /\ P x``),
+            ([``P (a:num):bool``, ``Q (b:num):bool``,
+              ``a < n:num``, ``b < n:num``],
+             ``T /\ ?x y:num. x + y + 2 <= 2 * n /\ P x /\ Q y``)]
+       in
+         List.all (fn tac => List.all (valid_closes tac) goals)
+           [clasimpLib.AUTO_TAC [], clasimpLib.AUTO_DEPTH_TAC bounds [],
+            clasimpLib.CS_AUTO_USING_TAC bounds cs ss [],
+            clasimpLib.CS_AUTO_TAC bounds cs ss]
+       end)
+
 (* An assumption [?x. P x] is taken apart, and Isabelle's is not: it
    closes a goal whose conclusion comes to the same. *)
 val _ =

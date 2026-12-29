@@ -31,6 +31,13 @@ sig
     config -> Term.term list -> Term.term ->
     Abbrev.tactic option linarithSolve.attempt
 
+  (* For a trial with positive linear num comparisons and the stock
+     natural instance. Check for registry changes between search and
+     replay and between nodes, not within a conversion. *)
+  val registered_refutation :
+    traceUtil.level -> searchBudget.budget -> Term.term list -> Term.term ->
+    Abbrev.tactic option linarithSolve.attempt
+
   (* refute config assumptions conclusion searches for a certificate
      refuting those terms and returns the tactic that replays it, so
      the tactic must be applied to the goal they were taken from.  The

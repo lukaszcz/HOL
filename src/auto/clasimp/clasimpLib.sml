@@ -13042,7 +13042,7 @@ fun auto_body bounds budget =
 
 (* [body] runs one reading; [closing] makes the allowance of one goal's
    search if the reading counts only where it closes the goal. *)
-fun CS_of_budget allocate safe_only body cs ss goal ctxt =
+fun CS_of_budget_then finish allocate safe_only body cs ss goal ctxt =
   let
     val consumer = if safe_only then clasetLib.SafeFacts
       else clasetLib.SearchFacts
@@ -13054,10 +13054,12 @@ fun CS_of_budget allocate safe_only body cs ss goal ctxt =
   in
     case callback_binding_for ss of
         NONE =>
-          let val budget = allocate ()
-          in process_clasimp_bound_fact_views true consumer true budget
-               (budgeted_decisions ctxt budget) (run budget)
-               cs ss [] goal ctxt end
+          let
+            val budget = allocate ()
+            val answer = process_clasimp_bound_fact_views true consumer true
+              budget (budgeted_decisions ctxt budget) (run budget)
+              cs ss [] goal ctxt
+          in finish budget (cs,ss) [] ctxt answer end
       | SOME {ambient,rules,environment,base_cs,controls,active,...} =>
           let
             val (budget,state) = case !active of SOME bound => bound
@@ -13076,6 +13078,10 @@ fun CS_of_budget allocate safe_only body cs ss goal ctxt =
                state cs environment goal ctxt end
   end
 
+fun keep_answer _ _ _ _ answer = answer
+
+fun CS_of_budget allocate = CS_of_budget_then keep_answer allocate
+
 fun CS_of_readings name allocate safe_only body cs ss =
   failing_when_spent name (CS_of_budget allocate safe_only body cs ss)
 
@@ -13089,10 +13095,6 @@ fun CS_of_with name allocate safe_only body =
 
 fun CS_of name safe_only body =
   CS_of_with name normalization_budget safe_only (fn _ => body)
-
-fun CS_AUTO_TAC bounds =
-  CS_of_readings "CS_AUTO_TAC" normalization_budget false
-    (auto_body bounds)
 
 type force_slice =
   {candidates : int, applications : int, normalization : int}
@@ -13745,20 +13747,244 @@ fun public_bound_using_callers budget consumer body start theorems
     handle e as HOL_ERR _ => unless_refused (fn () => raise e)
   end
 
-fun public_bound_using_with name allocate consumer make_body start
+fun public_bound_using_then name allocate consumer make_body finish start
       arguments =
   failing_when_spent name
     (fn goal => fn ctxt =>
-       let val budget = allocate ()
-       in public_bound_using_checked true budget consumer (make_body budget)
-            start arguments goal ctxt end)
+       let
+         val budget = allocate ()
+         val body = make_body budget
+         val base = start ctxt
+         val answer = public_bound_using_checked true budget consumer
+           body (K base) arguments goal ctxt
+       in finish budget base arguments ctxt answer end)
+
+fun public_bound_using_with name allocate consumer make_body =
+  public_bound_using_then name allocate consumer make_body keep_answer
 
 fun in_context ctxt = (clasetLib.the_claset_of ctxt, clasimp_ss_of ctxt)
 fun explicit cs ss _ = (cs, ss)
 
+(* Use only the first certificate step of linear arithmetic. Even a
+   foreign atom_facts sees natural numbers, so do not augment or split.
+   On the linear skeleton below, decomposition and direct addition stay
+   on the stock carrier. Replay also looks for injections under atoms:
+   require their rewrites to start at a constant the skeleton lacks. *)
+fun numeric_replay candidate ctxt =
+  let
+    fun outward ({injection, rewrites, ...} : linarithData.derived_injection) =
+      let
+        val _ = candidate ()
+        val {inj,from_ty,to_ty,...} = injection
+        fun rooted th =
+          let val left = (candidate (); boolSyntax.lhs (Thm.concl th))
+          in is_comb left andalso aconv (rator left) inj end
+      in
+        is_const inj andalso null (type_vars_in_term inj) andalso
+        Type.dom_rng (type_of inj) = (from_ty,to_ty)
+        andalso to_ty <> numSyntax.num andalso to_ty <> Type.bool
+        andalso not (can Type.dom_rng to_ty) andalso List.all rooted rewrites
+      end
+  in
+    candidate ();
+    case linarithData.instance_for numSyntax.num of
+        SOME i => Portable.pointer_eq (i, linarithNum.instance) andalso
+                  not (traceUtil.enabled
+                         (traceUtil.level_of linarithData.tracer ctxt) 1)
+                  andalso List.all outward (linarithData.derived_injections ())
+      | NONE => false
+  end
+
+fun numeric_bound t = numSyntax.is_leq t orelse numSyntax.is_less t
+
+(* Even under a function, normalizing an atom can evaluate an arbitrary
+   power at the witness. Name all atoms, variables included, before
+   replay. Only numerals, successor, addition and literal scaling remain.
+   Specialize the names in the proof, hypotheses included, before
+   bringing in any original [arith] theorems. *)
+fun bound_prover budget ctxt scan assumptions given =
+  let
+    val {candidate,application,normalization} = searchBudget.charger budget
+    val names = ref Termtab.empty
+    val restore = ref []
+    fun name t =
+      case Termtab.lookup (!names) t of
+          SOME v => v
+        | NONE =>
+            let val v = mk_var ("n" ^ Int.toString (Termtab.size (!names)),
+                                numSyntax.num)
+            in
+              names := Termtab.update (t,v) (!names);
+              restore := (v |-> t) :: !restore; v
+            end
+    fun linear t =
+      if numSyntax.is_numeral t then t
+      else if numSyntax.is_suc t then mk_comb (rator t,linear (rand t))
+      else if numSyntax.is_plus t orelse
+              (numSyntax.is_mult t andalso
+               (numSyntax.is_numeral (rand t) orelse
+                numSyntax.is_numeral (boolSyntax.lhand t))) then binary t
+      else name t
+    and binary t =
+      list_mk_comb (rator (rator t),
+                    [linear (boolSyntax.lhand t),linear (rand t)])
+    fun skeleton t = (scan t; normalization (); binary t)
+    val level = traceUtil.level_of linarithData.tracer ctxt
+    val support = HOLset.fromList Term.compare assumptions
+    fun usable t = (candidate (); numeric_bound t)
+    fun supported th = usable (concl th) andalso
+      (searchBudget.charge_many budget searchBudget.Candidate
+         (HOLset.numItems (Thm.hypset th));
+       HOLset.isSubset (Thm.hypset th,support))
+    val facts = List.filter supported given
+    val inputs =
+      map skeleton (List.filter usable assumptions @ map concl facts)
+    val plans = ref Termtab.empty
+    (* Normalizing even a single true comparison can evaluate a large
+       product at the witness. Don't do it until every condition has a
+       match or a certificate. No split or schematic replay is needed. *)
+    fun plan t =
+      let
+        val target = skeleton t
+        val certificate = linarithReplay.registered_refutation level budget
+          inputs target
+        fun replay tac () =
+          let
+            val _ = application ()
+            val (_,proof) = tac (inputs,target) ctxt
+            val _ = normalization ()
+            val th = proof []
+            val _ = normalization ()
+          in Thm.INST (!restore) th end
+      in
+        case linarithSolve.finish certificate of
+            NONE => NONE
+          | SOME tac =>
+              (plans := Termtab.update (t,replay tac) (!plans);
+               normalization (); SOME (Thm.ASSUME t))
+      end
+    (* By now the witness and every conjunct have been reconstructed.
+       Replay only the bounds used by that proof. Discharge [arith]
+       facts afterwards: one may itself be a bound we could prove. *)
+    fun finish proof =
+      let
+        (* Scan before replay: even a last refused lookup must not
+           waste the normalization of all the preceding products. *)
+        fun needed (t,rest) =
+          if (candidate (); HOLset.member (support,t)) then rest
+          else valOf (Termtab.lookup (!plans) t) :: rest
+        val work = HOLset.foldl needed [] (Thm.hypset proof)
+        val _ = List.app (fn _ => candidate ()) facts
+        fun supply make th =
+          let val bound = make ()
+          in normalization (); Drule.PROVE_HYP bound th end
+        fun discharge th result =
+          if HOLset.member (Thm.hypset result,concl th) then
+            (normalization (); Drule.PROVE_HYP th result)
+          else result
+      in
+        Lib.rev_itlist discharge facts (Lib.rev_itlist supply work proof)
+      end
+  in (plan,finish) end
+
+(* An assumption can name the witness needed for an earlier bound. Try
+   CLARSIMP's matcher on the one goal left by all ordinary readings. The
+   allowance comes out of the invocation's remainder. Unlike [left_with],
+   even after meeting a growing rewrite, a refusal here must never cause
+   the invocation to restart: the original answer is already complete. *)
+fun finish_bounds depth budget (cs,ss) arguments ctxt
+      (answer as (goals,validate)) =
+  let
+    val {candidate,application,normalization} = searchBudget.charger budget
+    fun scan t = ignore (gen_find_term (fn _ => (candidate (); NONE)) t)
+    (* Do not reinstate either introduction if the caller removed it. *)
+    fun enabled rule =
+      let
+        fun intro ({spec,thm,...} : clasetLib.aesop_rule) =
+          (candidate (); #kind spec = clasetRules.Intro andalso
+           HOLset.isEmpty (Thm.hypset thm) andalso aconv (concl thm) rule)
+      in candidate (); List.exists intro
+           (clasetLib.rules_for_derived_concl cs rule) end
+    fun trial (goal as (asl,w)) () =
+      let
+        val _ = normalization ()
+        val _ = candidate ()
+        val _ = if not (clasetLib.has_wrappers cs) andalso
+                   not (isSome (clasetLib.reading_budget ctxt)) andalso
+                   null (!callback_bindings) andalso
+                   not (#limited (traversal_flags ss)) andalso
+                   enabled (concl clasetSeedTheory.EXISTS_INTRO_THM) andalso
+                   enabled (concl boolTheory.AND_INTRO_THM) andalso
+                   numeric_replay candidate ctxt then ()
+                else raise ERR "finish_bounds" "not a private numeric trial"
+        fun count () = #candidates (searchBudget.usage budget)
+        val start = count ()
+        val binders = ref 0 and conjunctions = ref 0
+        fun visit (_,t) =
+          (candidate ();
+           if same_const t boolSyntax.existential then binders := !binders + 1
+           else if same_const t boolSyntax.conjunction then
+             conjunctions := !conjunctions + 1
+           else ();
+           NONE)
+        val _ = ignore (gen_find_term visit w)
+        val size = count () - start
+        val _ = List.app scan asl
+        val total = count () - start
+        (* Reserve the repeated walks before opening binders or running
+           pull_existentials. Each inner existential can cross every
+           conjunction. Ordering the conditions can compare every pair
+           under the growing list of known names. *)
+        val reserve = searchBudget.charge_many budget searchBudget.Candidate
+        val _ = reserve (size * !binders)
+        val _ = reserve (!conjunctions * !conjunctions * !binders)
+        val (prefix,body) = boolSyntax.strip_exists w
+        val _ = reserve (size * (!binders - length prefix) * !conjunctions)
+        val _ = if boolSyntax.is_conj body andalso
+                   List.exists numeric_bound (boolSyntax.strip_conj body)
+                then () else raise ERR "finish_bounds" "no bound"
+        (* The matcher's free_varsl uses repeated insertion. *)
+        val _ = HOLset.app (fn _ => reserve total)
+          (Term.FVL (w::asl) Term.empty_tmset)
+        (* Read the facts from this simpset, never by constructing
+           or consulting the ambient one in an explicit call. *)
+        fun installed reducer =
+          (candidate (); linarithLib.reducer_facts reducer)
+        val _ = candidate ()
+        val procs = #dprocs (simpLib.traversedata_for_ss ss)
+        val given =
+          case Lib.get_first installed procs of
+              SOME facts => facts
+            | NONE => raise ERR "finish_bounds" "no arithmetic procedure"
+        val (prove,finish) = bound_prover budget ctxt scan asl given
+        val _ = List.app (fn _ => application ()) asl
+        val (_,proof) = witnessed_by_assumptions budget
+          {provable=numeric_bound,prove=prove} goal
+        val _ = normalization ()
+        val theorem = finish (proof [])
+      in ([],fn _ => validate [theorem]) end
+  in
+    case goals of
+        [g as (_::_,w)] =>
+          if depth > 0 andalso null arguments andalso is_comb w andalso
+             same_const (rator w) boolSyntax.existential then
+            let val (result,proved) = outcome (fn () =>
+                  witnessed_allowance budget witnessed_share witnessed_share
+                    (searchBudget.with_at_most budget searchBudget.Application
+                       witnessed_share (trial g)))
+            in if proved then result () else answer end
+          else answer
+      | _ => answer
+  end
+
 fun auto_depth name bounds =
-  public_bound_using_with name normalization_budget clasetLib.SearchFacts
-    (auto_body bounds)
+  public_bound_using_then name normalization_budget clasetLib.SearchFacts
+    (auto_body bounds) (finish_bounds (#depth bounds))
+
+fun CS_AUTO_TAC bounds cs ss =
+  failing_when_spent "CS_AUTO_TAC"
+    (CS_of_budget_then (finish_bounds (#depth bounds)) normalization_budget
+       false (auto_body bounds) cs ss)
 
 fun force name =
   public_bound_using_with name force_budget clasetLib.SearchFacts
