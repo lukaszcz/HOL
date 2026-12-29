@@ -4953,7 +4953,7 @@ local
       boolSyntax.is_neg (boolSyntax.dest_neg term)
     fun doubled_complement literal = boolSyntax.is_neg literal andalso
       doubled (boolSyntax.dest_neg literal)
-    (* Follow the legacy right clause spine, retaining grouped left literals. *)
+    (* Follow the right clause spine and keep grouped left literals. *)
     fun needs_alignment clause =
       doubled_complement clause orelse
       (case satCommonTools.dest_disjunction clause of
