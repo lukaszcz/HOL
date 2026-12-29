@@ -9934,7 +9934,20 @@ local
           end
       end
     fun general () = checked_general t'
-    val (state, thm) = general ()
+    val (state, thm) =
+      (* Array extensionality schemas avoid shared search. *)
+      if name = "array" then
+        let
+          fun proforma () =
+            profile "th_lemma[array](1)(proforma)"
+              (Library.require_fastpath "Z3 th-lemma proforma" t'
+                (Z3_ProformaThms.prove Z3_ProformaThms.th_lemma_thms)) t'
+        in
+          SmtResource.budget_ladder
+            (SmtResource.budget_rung (fn () => (state, proforma ())))
+            [fn _ => SOME (general ())]
+        end
+      else general ()
   in
     (state, Drule.LIST_MP thms thm)
   end
