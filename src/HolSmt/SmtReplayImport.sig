@@ -21,6 +21,7 @@ sig
   (* The caller admits native work before each shared binder is visited. *)
   val free_variables_dag_using : (Term.term -> unit) -> Term.term ->
     Term.term HOLset.set
+  val new_free_variable_cache : int -> Term.term -> Term.term HOLset.set
   val has_free_variables_dag : Term.term -> bool
 
   (* Count-only view: marker names may collide with free variables. Never
