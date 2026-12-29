@@ -25,6 +25,18 @@ struct
         [cpcCoreTheory.distinct_true]
     | theorems DistinctCardConflict =
         [cpcCoreTheory.distinct_card_conflict]
+    | theorems BvRepeatElim =
+        [cpcCoreTheory.word_replicate_identity,
+         cpcCoreTheory.word_replicate_concat]
+    | theorems BvUmuloElim =
+        [cpcCoreTheory.bv_umulo_one, cpcCoreTheory.bv_umulo_bits]
+    | theorems BvSmuloElim =
+        [cpcCoreTheory.bv_smulo_one, cpcCoreTheory.bv_smulo_bits]
+    | theorems UbvToIntElim = [cpcCoreTheory.ubv_to_int_bits]
+    | theorems IntToBvElim =
+        [cpcCoreTheory.int_to_bv_slice, cpcCoreTheory.int_to_bv_slice_concat,
+         cpcCoreTheory.int_to_bv_slice_bit]
+    | theorems BvPolyNormEq = [cpcCoreTheory.bv_poly_norm_eq]
 
   fun attempt f =
     SOME (f ()) handle Feedback.HOL_ERR error =>
@@ -378,10 +390,300 @@ struct
         (prove_pairs (boolSyntax.rhs (Thm.concl expansion)))
     in Drule.MATCH_MP cpcCoreTheory.distinct_true proved end
 
+  fun law_left schema =
+    let val (_, conclusion) = boolSyntax.strip_imp_only schema
+    in boolSyntax.lhs conclusion end
+
+  val index_laws =
+    [fcpTheory.index_one, fcpTheory.index_bit0, fcpTheory.index_bit1,
+     fcpTheory.finite_one, fcpTheory.finite_bit0, fcpTheory.finite_bit1]
+
+  val width_eval = simpLib.SIMP_CONV
+    (simpLib.++ (bossLib.srw_ss (), bossLib.ARITH_ss))
+    (integerTheory.INT_GE :: index_laws)
+
+  fun discharge_ground theorem =
+    case Lib.total boolSyntax.dest_imp_only (Thm.concl theorem) of
+      SOME (condition, _) =>
+        discharge_ground (Thm.MP theorem (Drule.EQT_ELIM
+          (width_eval condition)))
+    | NONE => theorem
+
+  fun word_law schema =
+    discharge_ground o Drule.PART_MATCH law_left schema
+
+  fun right theorem = boolSyntax.rhs (Thm.concl theorem)
+
+  fun same_frontier left right =
+    Portable.pointer_eq (left, right) orelse
+    (Library.term_hash 4093 3 left = Library.term_hash 4093 3 right andalso
+     Option.isSome (attempt (fn () =>
+       SmtSkeletonProve.nodewise_equality left right)))
+
+  (* Project the circuit at its operand positions without opening a slot. *)
+  fun project_circuit replace reject =
+    let
+      val memo = SmtReplayCanon.new_pointer_table ()
+      fun project term =
+        SmtPointerTable.memo memo term (fn () =>
+          case replace term of
+            SOME projected => projected
+          | NONE =>
+              if reject term then
+                raise ERR "word circuit" "unexpected product in circuit"
+              else if Term.is_comb term then
+                let
+                  val (f, x) = Term.dest_comb term
+                  val f' = project f
+                  val x' = project x
+                in
+                  if Portable.pointer_eq (f, f') andalso
+                     Portable.pointer_eq (x, x')
+                  then term else Term.mk_comb (f', x')
+                end
+              else term)
+    in project end
+
+  fun extract_slots slots =
+    let
+      val memo = SmtReplayCanon.new_pointer_table ()
+      fun lookup operand =
+        SmtPointerTable.memo memo operand (fn () =>
+          Option.map #2 (List.find (fn (tm, _) => same_frontier tm operand)
+            slots))
+    in
+      fn term =>
+        case Lib.total wordsSyntax.dest_word_extract term of
+          SOME (high, low, operand, dim) =>
+            Option.map (fn variable =>
+              wordsSyntax.mk_word_extract (high, low, variable, dim))
+              (lookup operand)
+        | NONE => NONE
+    end
+
+  fun fresh term = Term.genvar (Term.type_of term)
+
+  fun finish_equation conversion theorem target =
+    let val expected = right theorem in
+      if Library.same_term expected target then theorem
+      else
+        let
+          val left = Conv.QCONV conversion expected
+          val right = Conv.QCONV conversion target
+          val bridge = SmtSkeletonProve.nodewise_equality
+            (boolSyntax.rhs (Thm.concl left))
+            (boolSyntax.rhs (Thm.concl right))
+        in Thm.TRANS theorem
+             (Thm.TRANS left (Thm.TRANS bridge (Thm.SYM right)))
+        end
+    end
+
+  fun bv_repeat_elim source target =
+    let
+      val (_, operand) = wordsSyntax.dest_word_replicate source
+      val memo = SmtReplayCanon.new_pointer_table ()
+      fun fold term =
+        SmtPointerTable.memo memo term (fn () =>
+          if same_frontier operand term then
+            Thm.SYM (word_law cpcCoreTheory.word_replicate_identity
+              (wordsSyntax.mk_word_replicate_ty
+                (numSyntax.term_of_int 1, operand,
+                 wordsSyntax.dim_of operand)))
+          else
+            let
+              val (high, low) = wordsSyntax.dest_word_concat term
+              val operator = Term.rator (Term.rator term)
+              val combined = Thm.MK_COMB (Thm.AP_TERM operator (fold high),
+                fold low)
+              val replicate =
+                word_law cpcCoreTheory.word_replicate_concat (right combined)
+            in Thm.TRANS combined (Conv.CONV_RULE
+                 (Conv.RHS_CONV (Conv.LAND_CONV numLib.REDUCE_CONV)) replicate)
+            end)
+      val proof = Thm.SYM (fold target)
+    in SmtSkeletonProve.exact_conclusion
+         (boolSyntax.mk_eq (source, target)) proof
+    end
+
+  val word_unroll_conversion = Susp.delay (fn () =>
+    computeLib.CBV_CONV (computeLib.add_thms
+      (cpcCoreTheory.bit_pair_scan_compute :: index_laws)
+      (computeLib.copy reduceLib.num_compset)))
+
+  fun word_unroll tm = Susp.force word_unroll_conversion tm
+
+  fun ubv_to_int_elim source target =
+    let
+      val operand = SmtWordProve.dest_unsigned_int source
+      val variable = fresh operand
+      val formal = Term.subst [{redex = operand, residue = variable}] source
+      val projected = project_circuit (extract_slots [(operand, variable)])
+        (Lib.K false) target
+      val expanded = SmtWordProve.unsigned_bit_sum_conv formal
+      val reduce = simpLib.SIMP_CONV
+        (simpLib.++ (bossLib.srw_ss (), bossLib.ARITH_ss))
+        ([cpcCoreTheory.word_bit_extract_one,
+          integerTheory.INT_ADD_ASSOC] @ index_laws)
+    in
+      Thm.INST [{redex = variable, residue = operand}]
+        (finish_equation reduce expanded projected)
+    end
+
+  fun int_word_slices source target =
+    let
+      val initial = word_law cpcCoreTheory.int_to_bv_slice source
+      fun prove slice term =
+        if wordsSyntax.is_word_concat term then
+          let
+            val (high, low) = wordsSyntax.dest_word_concat term
+            val schema = Thm.INST_TYPE
+              [{redex = Type.beta, residue = wordsSyntax.dim_of low},
+               {redex = Type.gamma, residue = wordsSyntax.dim_of high}]
+              cpcCoreTheory.int_to_bv_slice_concat
+            val offset = Conv.RHS_CONV
+              (Conv.LAND_CONV (Conv.LAND_CONV width_eval))
+            val theorem = Conv.CONV_RULE offset (word_law schema slice)
+            val (high_slice, low_slice) =
+              wordsSyntax.dest_word_concat (right theorem)
+          in
+            Thm.TRANS theorem (Thm.MK_COMB
+              (Thm.AP_TERM (Term.rator (Term.rator term))
+                (prove high_slice high), prove low_slice low))
+          end
+        else
+          finish_equation width_eval
+            (word_law cpcCoreTheory.int_to_bv_slice_bit slice) term
+    in Thm.TRANS initial (prove (right initial) target) end
+
+  fun int_to_bv_elim source target =
+    let
+      val (operand, dim) = integer_wordSyntax.dest_i2w source
+      val variable = fresh operand
+      val formal = integer_wordSyntax.mk_i2w (variable, dim)
+      val mod_total = SmtReplayCanon.smt_emod_total_tm
+      val dest_mod = HolKernel.dest_binop mod_total (ERR "int-to-bv" "mod")
+      fun dividend term =
+        case Lib.total dest_mod term of
+          SOME (value, modulus) =>
+            if same_frontier operand value then
+              SOME (Term.list_mk_comb (mod_total, [variable, modulus]))
+            else NONE
+        | NONE => NONE
+      val projected = project_circuit dividend (Lib.K false) target
+    in
+      Thm.INST [{redex = variable, residue = operand}]
+        (int_word_slices formal projected)
+    end
+
+  datatype overflow = Unsigned | Signed
+
+  fun overflow_operands Unsigned source =
+        let val (a, b) = numSyntax.dest_mult (boolSyntax.lhand source)
+        in (wordsSyntax.dest_w2n a, wordsSyntax.dest_w2n b) end
+    | overflow_operands Signed source =
+        let val (a, b) = intSyntax.dest_mult
+              (boolSyntax.lhand (#1 (boolSyntax.dest_disj source)))
+        in (integer_wordSyntax.dest_w2i a, integer_wordSyntax.dest_w2i b) end
+
+  (* The signed circuit extracts from the word XOR-ed with its sign mask. *)
+  fun magnitude Unsigned _ word = word
+    | magnitude Signed width word =
+        let
+          val top = numSyntax.mk_numeral (Arbnum.- (width, Arbnum.one))
+          val bit = wordsSyntax.mk_word_extract
+            (top, top, word, oneSyntax.one_ty)
+          val mask = wordsSyntax.mk_sw2sw (bit, wordsSyntax.dim_of word)
+        in wordsSyntax.mk_word_xor (word, mask) end
+
+  fun mul_overflow mode source target =
+    let
+      val (a, b) = overflow_operands mode source
+      val width = Library.word_width a
+    in
+      if Arbnum.compare (width, Arbnum.one) = EQUAL then
+        let val schema =
+          case mode of Unsigned => cpcCoreTheory.bv_umulo_one
+          | Signed => cpcCoreTheory.bv_smulo_one
+        in finish_equation width_eval (word_law schema source) target end
+      else
+        let
+          val extended = fcpSyntax.mk_numeric_type (Arbnum.plus1 width)
+          val schema =
+            case mode of Unsigned => cpcCoreTheory.bv_umulo_bits
+            | Signed => cpcCoreTheory.bv_smulo_bits
+          val law = discharge_ground (Thm.INST_TYPE
+            [{redex = Type.alpha, residue = wordsSyntax.dim_of a},
+             {redex = Type.beta, residue = extended}] schema)
+          val (x, y) = overflow_operands mode (boolSyntax.lhs (Thm.concl law))
+          val (law, operands) =
+            if same_frontier a b then
+              (Thm.INST [{redex = y, residue = x}] law, [(a, x)])
+            else (law, [(a, x), (b, y)])
+          val expand_pair = Conv.LAND_CONV
+            (Conv.REWR_CONV cpcCoreTheory.high_bit_pair_scan)
+          val theorem = Conv.CONV_RULE
+            (Conv.RHS_CONV (Conv.THENC (expand_pair, word_unroll))) law
+          val high = #2 (boolSyntax.dest_disj (right law))
+          val high_bit = case mode of Unsigned => high | Signed =>
+            boolSyntax.lhs (boolSyntax.dest_neg high)
+          val product = #2 (wordsSyntax.dest_word_bit high_bit)
+          val opaque_product = fresh product
+          val restore = List.map (fn (term, variable) =>
+            {redex = variable, residue = term}) operands
+          (* The target can share operand terms with internal masks and
+             literals. Only extraction positions refer to circuit slots. *)
+          val slots = (Term.subst restore product, opaque_product) ::
+            List.map (fn (term, variable) =>
+              (magnitude mode width term, magnitude mode width variable))
+              operands
+          fun abstract_product term =
+            if same_frontier product term then SOME opaque_product else NONE
+          val left = project_circuit abstract_product wordsSyntax.is_word_mul
+            (right theorem)
+          val right = project_circuit (extract_slots slots)
+            wordsSyntax.is_word_mul target
+          val bridge = SmtWordGraph.prove_retained_in
+            (SmtWordGraph.new_context ()) (boolSyntax.mk_eq (left, right))
+        in
+          Thm.INST restore (Thm.TRANS theorem
+            (Thm.INST [{redex = opaque_product, residue = product}] bridge))
+        end
+    end
+
+  val right_unit = Conv.REWR_CONV (List.nth
+    (Drule.CONJUNCTS (Drule.SPEC_ALL wordsTheory.WORD_MULT_CLAUSES), 3))
+
+  fun bv_poly_norm_eq [premise] =
+    let
+      (* The CPC premise can append unit factors to each scaled difference. *)
+      fun trailing_ones tm =
+        case Lib.total wordsSyntax.dest_word_mul tm of
+          SOME (left, _) =>
+            if wordsSyntax.is_word_mul left then
+              (case Lib.total right_unit tm of
+                 NONE => Thm.REFL tm
+               | SOME reduct =>
+                   Thm.TRANS reduct (trailing_ones (right reduct)))
+            else Thm.REFL tm
+        | NONE => Thm.REFL tm
+      val normalized = Conv.CONV_RULE (Conv.BINOP_CONV trailing_ones) premise
+      val theorem = Drule.PART_MATCH (Lib.fst o boolSyntax.dest_imp)
+        cpcCoreTheory.bv_poly_norm_eq (Thm.concl normalized)
+    in discharge_ground (Thm.MP theorem normalized) end
+    | bv_poly_norm_eq _ = raise ERR "bv_poly_norm_eq" "expected one premise"
+
   datatype method = Schematic of Thm.thm list | Congruence | Distinct
+    | WordEquation of (Term.term -> Term.term -> Thm.thm)
+    | WordPolynomialEquality
 
   fun method PairwiseCong = Congruence
     | method DistinctTrue = Distinct
+    | method BvRepeatElim = WordEquation bv_repeat_elim
+    | method BvUmuloElim = WordEquation (mul_overflow Unsigned)
+    | method BvSmuloElim = WordEquation (mul_overflow Signed)
+    | method UbvToIntElim = WordEquation ubv_to_int_elim
+    | method IntToBvElim = WordEquation int_to_bv_elim
+    | method BvPolyNormEq = WordPolynomialEquality
     | method law = Schematic (theorems law)
 
   fun specialized {congruence, distinct_value} method premises args target =
@@ -391,6 +693,13 @@ struct
         (case target of
            SOME tm => exact target (distinct_true distinct_value premises tm)
          | NONE => raise ERR "instance" "expected a distinctness equation")
+    | WordPolynomialEquality => exact target (bv_poly_norm_eq premises)
+    | WordEquation prove =>
+        (case (premises, target) of
+           ([], SOME tm) =>
+             let val (left, right) = boolSyntax.dest_eq tm
+             in exact target (prove left right) end
+         | _ => raise ERR "instance" "expected an unconditional word equation")
     | Schematic laws =>
     let
       fun apply schema =

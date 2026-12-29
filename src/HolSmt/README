@@ -454,8 +454,12 @@ then uses the general word decision procedures.
 CPC word replay supports whole-word extraction (`bv-extract-whole`),
 extraction from the lower word of a concatenation (`bv-extract-concat-1`),
 literal logical shifts (`bv-shl-by-const-1`, `bv-lshr-by-const-1`) and
-`bv-bitwise-slicing`. It also eliminates quantified word variables in
-conditions of the form `!x. word_1comp x <> a \/ P x`, when `a` does not
+`bv-bitwise-slicing`. It checks individual CPC steps for word repeat,
+unsigned word-to-integer and integer-to-word conversion, and signed and
+unsigned multiplication overflow. The `bv_poly_norm_eq` step derives an
+equivalence of word equalities from a premise equating the differences
+scaled by odd coefficients. Replay also eliminates quantified word variables
+in conditions of the form `!x. word_1comp x <> a \/ P x`, when `a` does not
 contain `x`.
 
 Use ordinary HOL strings for equality, ordering, `STRCAT`, `STRLEN`,
@@ -730,8 +734,9 @@ relates those images to the HOL data used by functions and constructors.
 
 A constant defined by recursion over a list, string or non-literal number, or
 by choice, stays uninterpreted, so that `sat` for a goal that mentions one
-need not be a countermodel.  The same holds for w2n, w2i and i2w in the
-checked tactics, whose replay has no rules for the native conversions.
+need not be a countermodel. The first question leaves `w2n`, `w2i` and
+`i2w` uninterpreted. The interpreted question uses the native Int and
+bit-vector conversions in both checked and oracle tactics.
 
 Checked replay architecture and kernel boundary:
 

@@ -498,7 +498,8 @@ struct
     end
 
   type rewrite = {target : Term.term,
-                  variables : Term.term HOLset.set Susp.susp}
+                  variables : Term.term HOLset.set Susp.susp,
+                  oriented : unit -> Term.term}
   type pack_rewrite = int * Term.term * Term.term HOLset.set
   type pack_index = (Term.term, pack_rewrite list) Redblackmap.dict
   fun sequence_definition (name, kind) =
@@ -565,7 +566,7 @@ struct
         if wordsSyntax.is_word_type (Term.type_of variable) then
           HOLset.add (words, variable)
         else words) Term.empty_tmset vars
-      fun scan ({target, variables} : rewrite, (id, index)) =
+      fun scan ({target, variables, ...} : rewrite, (id, index)) =
         if HOLset.isEmpty (HOLset.intersection (words, Susp.force variables))
            orelse not (SmtFpProve.has_fp_theory_term target) then (id, index)
         else
@@ -580,14 +581,40 @@ struct
       else #2 (List.foldl scan (0, Redblackmap.mkDict Term.compare) rewrites)
     end
 
+  (* Source orientation is independent of the definitions and placements
+     tested by a proposal. Allow a new attempt after a resource refusal. *)
+  fun orient_rewrite target =
+    let
+      val saved = ref NONE
+      fun orient target =
+        boolSyntax.rhs (Thm.concl
+          (SmtReplayCanon.z3_rewrite_canon_conv target))
+        handle Conv.UNCHANGED => target
+      fun read () =
+        case !saved of
+          SOME term => term
+        | NONE =>
+            let
+              val ((term, step_limit), local_limit) =
+                SmtResource.track_local_limits
+                  (SmtResource.track_step_breach orient) target
+              val _ = if step_limit orelse local_limit then ()
+                      else saved := SOME term
+            in term end
+    in read end
+
   fun prepare proof =
     let
       val vars = Z3_Proof.proof_vars proof
       val steps = Susp.delay (fn () => collect_rewrites proof)
+      val free_variables = Susp.delay (fn () =>
+        SmtReplayImport.new_free_variable_cache
+          SmtResource.max_bv_replay_term_nodes)
       val rewrites = Susp.delay (fn () =>
         List.map (fn (target, _) =>
-          {target=target, variables=Susp.delay (fn () =>
-            SmtReplayImport.free_variables_dag target)}) (Susp.force steps))
+          {target=target, oriented=orient_rewrite target,
+           variables=Susp.delay (fn () =>
+             Susp.force free_variables target)}) (Susp.force steps))
       val stated = Susp.delay (fn () =>
         let
           val word1 = wordsSyntax.mk_int_word_type 1
@@ -924,7 +951,7 @@ struct
   (* Grow one contiguous owner block at a time. At each position, the
      unassigned names must fit in the unoccupied space before the last name.
      Missing a numbered bit cannot be repaired by any later block. *)
-  fun blocks fixed names (words : owner list) active viable =
+  fun blocks fixed names (words : owner list) active {viable,checkpoint} =
     let
       val (smallest, _) = List.hd names
       val (largest, _) = List.last names
@@ -967,8 +994,13 @@ struct
           if Redblackset.member (!visited, key) then true
           else (visited := Redblackset.add (!visited, key); false)
         end
+      (* A cooperative pause precedes expansion. Neither duplicate table
+         is updated across a checkpoint before its lazy result is published. *)
+      fun expand work = case checkpoint of
+          NONE => work ()
+        | SOME check => seq.delay (fn () => (check (); work ()))
       fun place preferred (i, capacity, owners, pending, hits, empty_block) =
-        case pending of
+        expand (fn () => case pending of
           [] => seq.result hits
         | (next, _) :: _ =>
             if i > next orelse room i > capacity orelse List.null owners
@@ -986,7 +1018,7 @@ struct
                 val (first, rest) =
                   if preferred then ([List.hd owners], [])
                   else List.partition rank owners
-                fun step owner =
+                fun step owner = expand (fn () =>
                   let
                     val width = #width owner
                     val start = first_free i width fixed
@@ -1008,8 +1040,8 @@ struct
                           remaining, hits, empty_block orelse List.null new)
                         else seq.empty
                       end
-                  end
-              in seq.bind (seq.fromList (first @ rest)) step end
+                  end)
+              in seq.bind (seq.fromList (first @ rest)) step end)
       fun start preferred i =
         seq.delay (fn () =>
           place preferred (i, word_width, words, names,

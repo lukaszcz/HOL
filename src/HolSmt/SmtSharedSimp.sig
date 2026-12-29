@@ -11,6 +11,10 @@ sig
      none of the rules changes it.  Context can supply hypotheses. *)
   val normal_form : rules -> Term.term list -> Term.term -> Thm.thm option
 
+  (* Leave excluded nodes opaque during shared normalization. *)
+  val normal_form_where : (Term.term -> bool) -> rules -> Term.term list ->
+    Term.term -> Thm.thm option
+
   (* Use a checked normal form for a shared obligation and transport any
      result back to its original target and hypotheses. On an inconclusive
      normal form use the original procedure on the original obligation. *)

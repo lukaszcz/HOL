@@ -144,9 +144,9 @@ struct
 
   (* Either traversal can supply the answer. Share the kernel result while
      adding it once to each traversal's own accumulator. *)
-  fun new_binder_union () =
+  fun new_binder_union cache =
     let
-      val inspect = binder_cache (fn variables =>
+      val inspect = cache (fn variables =>
         {variables = variables, dag = ref false, tree = ref false})
       fun add traversal (term, free) =
         let
@@ -237,7 +237,80 @@ struct
   val FVL_dag = free_variables Collect
 
   fun free_variables_dag root = free_variables
-    (CollectShared (new_binder_union ())) [root] Term.empty_tmset
+    (CollectShared (new_binder_union binder_cache)) [root] Term.empty_tmset
+
+  (* A binder is an opaque island in the application walk. Admit the
+     kernel's traversal before reading its exact lexical free variables. *)
+  fun free_variables_dag_ordered admit order root =
+    let
+      val empty = HOLset.empty order
+      fun cache new_entry =
+        let val seen = SmtPointerTable.new
+          {hint = pointer_code 4, initial = 31, plateau = 4093}
+        in fn binder => SmtPointerTable.memo seen binder (fn () =>
+          (admit binder; new_entry (Term.FVL [binder] empty)))
+        end
+    in free_variables (CollectShared (new_binder_union cache)) [root] empty end
+
+  fun free_variables_dag_using admit =
+    free_variables_dag_ordered admit Term.compare
+
+  (* Repeated queries share the exact support of application nodes. Count
+     retained mask words as well as the entries, so a proof with many
+     unrelated variables can fall back to the ordinary DAG traversal. *)
+  fun new_free_variable_cache budget =
+    let
+      exception Full
+      fun new_inventory () =
+        let
+          val nodes = SmtPointerTable.new
+            {hint=pointer_code 16,initial=31,plateau=Array.maxLen}
+          val variables = ref (Redblackmap.mkDict Term.compare)
+          val unspent = ref budget
+          fun record bits =
+            let
+              val words = if bits = 0 then 1
+                          else 1 + IntInf.log2 bits div Word.wordSize
+            in
+              if words > !unspent then raise Full
+              else (unspent := !unspent - words; bits)
+            end
+          fun atom variable =
+            case Redblackmap.peek (!variables,variable) of
+              SOME bit => bit
+            | NONE =>
+                let
+                  val index = Redblackmap.numItems (!variables)
+                  val bit = record (IntInf.<< (1,Word.fromInt index))
+                in
+                  variables := Redblackmap.insert (!variables,variable,bit);
+                  bit
+                end
+          fun add (variable,set) = IntInf.orb (atom variable,set)
+          (* Whole abstractions retain the kernel's lexical binding. *)
+          val binder = binder_cache (HOLset.foldl add 0)
+          fun join left right =
+            if left = right orelse right = 0 then left
+            else if left = 0 then right
+            else IntInf.orb (left,right)
+          fun collect term = SmtPointerTable.memo nodes term (fn () =>
+            record (if Term.is_var term then atom term
+              else if Term.is_comb term then
+                let val (operator,operand) = Term.dest_comb term in
+                  join (collect operator) (collect operand) end
+              else if Term.is_abs term then binder term
+              else 0))
+          fun free term =
+            let val bits = collect term in
+              Redblackmap.foldl (fn (variable,bit,set) =>
+                if IntInf.andb (bits,bit) <> 0 then HOLset.add (set,variable)
+                else set) Term.empty_tmset (!variables)
+            end
+        in free end
+      val inventory = ref (new_inventory ())
+      fun free term = (!inventory) term handle Full =>
+        (inventory := new_inventory (); free_variables_dag term)
+    in free end
 
   (* An exposed variable is already a witness. Defer the kernel's binder
      walk until the application traversal finds no such variable. *)
@@ -334,6 +407,7 @@ struct
   fun bounded_size binder_slot limit root =
     bounded_size_program binder_slot (fn () => ()) limit root
   val bounded_raw_size = bounded_size false
+  val bounded_tree_size = bounded_size true
   fun bounded_raw_size_observing_binders observe =
     bounded_size_observed_program (fn _ => ()) (fn () => ()) false observe
   fun bounded_raw_size_with_type_check check_type limit root =
