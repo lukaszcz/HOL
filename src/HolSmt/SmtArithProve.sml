@@ -2516,20 +2516,32 @@ struct
         [] => raise ERR "on_conditional_atoms" "no numeric conditional"
       | atoms => method atoms target)
 
-  (* Give ordinary arithmetic a brief chance to use the conditionals as
-     opaque values. Bound its trial so it cannot starve branch reasoning.
-     Bounds handle independent guards; splitting uses shared cases. *)
+  (* Simple opaque values need only a brief ordinary trial. For nested
+     conditionals, allow the native compact branch schedule the same
+     budget as the individual shared branch rungs. *)
   fun step_conditional_rungs target =
     let
       val brief = Time.fromReal SmtThreadClock.tick
       val trial = SmtResource.max_split_query_time
+      val nested = Susp.delay (fn () => Option.getOpt
+        (SmtResource.optional_step_metadata
+           (List.exists nested_conditional o Library.arith_conditional_atoms)
+           target, false))
+      fun ordinary budget = SmtResource.limited_rung
+        (if Susp.force nested then trial else brief) prove target budget
+      (* A false instance of the abstract bounds residue rules out that
+         proof. An exact branch can still establish the source goal. *)
+      fun bound_residue residue =
+        (check_at_points residue; nonlinear_cases residue)
+        handle Counterexample => raise ERR "conditional_bounds"
+          "the bounds residue is false for some values of its variables"
     in
-      {ordinary = SmtResource.limited_rung brief prove target,
+      {ordinary = ordinary,
        opaque = SmtResource.limited_rung trial
          (on_conditional_atoms (Library.prove_abstracting_atoms prove)) target,
        bounds = SmtResource.limited_rung trial
          (on_conditional_atoms
-           (Library.arith_prove_conditional_bounds nonlinear_cases)) target,
+           (Library.arith_prove_conditional_bounds bound_residue)) target,
        split = SmtResource.limited_rung trial
          (with_prepared reject_quantifiers conditional_prove) target}
     end
