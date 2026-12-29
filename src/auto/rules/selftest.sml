@@ -5178,6 +5178,42 @@ end
 
 val _ =
   test
+    ("a private turn settles all counters before an ancestor refuses",
+     fn () =>
+       let
+         open searchBudget
+         fun limits n = {candidates = SOME n, applications = SOME 8,
+                         normalization = SOME 7}
+         val root = create (limits 5000)
+         val middle = child root (limits 5000)
+         val leaf = child middle (limits 6000)
+         val _ = charge root Application
+         val {poll, candidates, left, flush} = turn_charger true leaf
+         val _ = #application poll ()
+         val _ = #normalization poll ()
+         val _ = #candidate poll ()
+         val _ = candidates 4096
+         val room = left ()
+         val refused =
+           on_refusal middle
+             (fn LimitReached (Candidate, used) =>
+                   used = {candidates = 5000, applications = 1,
+                           normalization = 1}
+               | _ => false)
+             (fn () => (candidates 1000; false))
+         val _ = extend root Candidate 1
+         val _ = extend middle Candidate 1
+         val _ = #candidate poll ()
+         val _ = flush ()
+       in
+         refused andalso room = SOME 903 andalso
+         usage root = {candidates = 5001, applications = 2,
+                       normalization = 1} andalso
+         usage middle = usage leaf andalso #candidates (usage leaf) = 5001
+       end)
+
+val _ =
+  test
     ("child turns retain usage and charge the invocation once",
      fn () =>
        let

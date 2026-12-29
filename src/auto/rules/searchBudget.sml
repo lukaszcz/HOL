@@ -225,9 +225,10 @@ fun refund_many (budget as Budget {parent, ...}) kind units =
 
 fun refund budget kind = refund_many budget kind 1
 
-fun charge_many budget kind units =
+(* Charge the longest admitted prefix, without attempting the next unit. *)
+fun reserve budget kind units =
   if units < 0 then raise ERR "charge_many" "work must not be negative"
-  else if units = 0 then ()
+  else if units = 0 then 0
   else
     let
       fun admit (current as Budget {parent, ...}) count counters =
@@ -253,13 +254,15 @@ fun charge_many budget kind units =
                  count')
             | SOME ancestor => admit ancestor count' (used :: counters)
         end
-      val admitted = admit budget units []
     in
-      (* The next unit's charge fails as the first refused consecutive
-         charge would: LimitReached from the same exhausted budget, or
-         Overflow, after the same counter updates. *)
-      if admitted = units then () else charge budget kind
+      admit budget units []
     end
+
+(* The next unit's charge fails as the first refused consecutive charge
+   would: LimitReached from the same exhausted budget, or Overflow, after
+   the same counter updates. *)
+fun charge_many budget kind units =
+  if reserve budget kind units = units then () else charge budget kind
 
 fun extend (Budget {limits, ...}) kind extra =
   if extra < 0 then
@@ -379,5 +382,49 @@ fun charger (budget as Budget {parent, limits, candidates, applications,
      application = bind Application applications #applications,
      normalization = bind Normalization normalization #normalization}
   end
+
+type turn = {poll : charger, candidates : int -> unit,
+             left : unit -> int option, flush : unit -> unit}
+
+(* During a private search turn, debit a block on the whole chain and
+   spend from that block, returning the unused part before yielding.
+   Never reserve past a limit or into overflow. Refuse by the usual
+   operation, with every counter up to date (including the other kinds). *)
+fun turn_charger private (budget as Budget {parent, ...}) : turn =
+  if not private orelse not (isSome parent) then
+    {poll = charger budget, candidates = charge_many budget Candidate,
+     left = fn () => remaining budget Candidate, flush = fn () => ()}
+  else
+    let
+      val c = ref 0 and a = ref 0 and n = ref 0
+      fun give kind unused =
+        if !unused = 0 then ()
+        else
+          (* An interrupted settlement must not return a block twice. *)
+          let val units = !unused
+          in unused := 0; refund_many budget kind units end
+      fun flush () =
+        (give Candidate c; give Application a; give Normalization n)
+      fun take kind unused units =
+        if units < 0 then charge_many budget kind units
+        else if !unused >= units then unused := !unused - units
+        else
+          let
+            val need = units - !unused
+            val paid = reserve budget kind (Int.max (need, 4096))
+          in
+            if paid >= need then unused := paid - need
+            else (unused := 0; flush (); charge budget kind)
+          end
+      fun one kind unused () =
+        if !unused > 0 then unused := !unused - 1 else take kind unused 1
+    in
+      {poll = {candidate = one Candidate c, application = one Application a,
+               normalization = one Normalization n},
+       candidates = take Candidate c,
+       left = fn () =>
+         Option.map (fn k => k + !c) (remaining budget Candidate),
+       flush = flush}
+    end
 
 end

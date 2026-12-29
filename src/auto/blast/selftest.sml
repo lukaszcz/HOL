@@ -1956,10 +1956,9 @@ val _ =
          val ctxt = Context.snapshot ()
          val cs = clasetLib.the_claset ()
          val target = ``Q (c:num):bool``
-         fun check other reject =
+         fun check budget other reject =
            let
              val goal = ([``!x:num. Q x``, other], target)
-             val budget = searchBudget.unbounded ()
              val charge = #candidate (searchBudget.charger budget)
              val calls = ref 0
              fun accept proof =
@@ -1992,7 +1991,11 @@ val _ =
            mk_comb (mk_var ("Z" ^ Int.toString i, ``:num -> bool``), x)
          val long = mk_forall (x, list_mk_conj (List.tabulate (34, atom)))
        in
-         check ``!x:num. P x`` false andalso check long true
+         check (searchBudget.unbounded ()) ``!x:num. P x`` false andalso
+         check (searchBudget.unbounded ()) long true andalso
+         check (searchBudget.child (searchBudget.unbounded ())
+                  {candidates = NONE, applications = NONE,
+                   normalization = NONE}) long true
        end)
 
 val _ =
