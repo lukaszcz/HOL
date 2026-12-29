@@ -7300,11 +7300,8 @@ local
           val macro_step =
             if expand then macro_conv equality_result
             else Thm.REFL equality_result
-          val macro_fired =
-            not (same (boolSyntax.lhs (Thm.concl macro_step))
-              (boolSyntax.rhs (Thm.concl macro_step)))
           val substitution = Thm.TRANS equality_step macro_step
-        in solve same macro_fired substitution end
+        in solve same substitution end
       fun conversion direction = Susp.delay (fn () =>
         indexed_assertion_conv direction indices target)
       val forward = conversion Forward
@@ -7473,11 +7470,8 @@ local
   fun relevant_definitions select state target =
     select state (replay_free_variables target)
 
-  fun has_replayed_equations (state : state) =
-    not (Termtab.is_empty (Susp.force (#asserted_equations state)))
-
   fun has_assertion_recovery (state : state) =
-    has_replayed_equations state orelse
+    not (Termtab.is_empty (Susp.force (#asserted_equations state))) orelse
     not (Termtab.is_empty (Susp.force (#allowed_equations state))) orelse
     Option.isSome (HOLset.find
       (fn assertion => boolSyntax.is_forall assertion orelse
@@ -7504,7 +7498,7 @@ local
           val facts = Susp.force (#facts sources)
           fun prove residue = profile "rewrite(step:assertion-context)"
             (SmtStepProve.prove facts) residue
-          fun connect same _ = prove_assertion_residual same [] prove
+          fun connect same = prove_assertion_residual same [] prove
         in prove_rewrite_substitution connect state target end
     in
       if has_assertion_recovery state then
@@ -7516,7 +7510,6 @@ local
      Only the checked substitution contributes assertion hypotheses. *)
   fun recover_rewrite_substitutions prove_closed state target =
     let
-      val replayed = has_replayed_equations state
       fun normalize residue =
         let
           val maximum = SmtResource.max_skeleton_replay_dag_nodes
@@ -7534,21 +7527,13 @@ local
             SmtReplayTermBridge.nodewise_equality left right
           else normalize residue
         end
-      fun connect search same expanded equality =
-        let
-          fun prove residue =
-            if search then
-              if expanded orelse replayed then
-                prove_closed "rewrite(step:assertion-recovery)" residue
-              else raise ERR "recover_rewrite_substitutions"
-                "no replayed equality or macro expansion"
-            else checked same residue
-        in prove_assertion_residual same [] prove equality end
-      (* Check every cheap orientation before starting a shared search. *)
-      fun substitute search = prove_rewrite_substitution (connect search)
-        state target
-      val theorem = SmtResource.or_else
-        (fn () => substitute false) (fn () => substitute true)
+      fun substitute prove = prove_rewrite_substitution
+        (fn same => prove_assertion_residual same [] (prove same)) state target
+      (* The deferred recovery checks every cheap orientation first. Search
+         the checked residue with the shared theory ladder if they decline. *)
+      val theorem = SmtResource.or_else (fn () => substitute checked)
+        (fn () => substitute (fn _ =>
+           prove_closed "rewrite(step:assertion-recovery)"))
       val next = if available_hypotheses state theorem
                  then state_cache_thm state theorem else state
     in (next, theorem) end
