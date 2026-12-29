@@ -192,11 +192,26 @@ struct
     if aconv left right then SmtRegLanProve.refl_between (left, right)
     else SmtRegLanProve.rewrite (SmtRegLanProve.mk_equiv (left, right))
 
+  val observer_congruences =
+    map (fn (name, theorem) => (string_const name, theorem))
+      [("smtstr_indexof_re", cpcStringRewriteTheory.indexof_re_cong),
+       ("smtstr_replace_re", cpcStringRewriteTheory.replace_re_cong),
+       ("smtstr_replace_re_all", cpcStringRewriteTheory.replace_re_all_cong)]
+
   fun transport left right =
     if aconv left right then REFL left
     else
       case (strip_comb left, strip_comb right) of
-        ((lhead, [l1,l2]), (rhead, [r1,r2])) =>
+        ((lhead, [l1,lre,l3]), (rhead, [r1,rre,r3])) =>
+          (case List.find (fn (head, _) =>
+             same_const head lhead andalso same_const head rhead)
+             observer_congruences of
+             SOME (_, schema) =>
+               SmtRegLanProve.congruence_with_theorems [schema]
+                 [transport l1 r1, regex lre rre, transport l3 r3]
+                 (mk_eq (left, right))
+           | NONE => transport_application left right)
+      | ((lhead, [l1,l2]), (rhead, [r1,r2])) =>
           if same_const lhead SmtRegLanProve.equiv_tm andalso
              same_const rhead SmtRegLanProve.equiv_tm then
             SmtRegLanProve.congruence [regex l1 r1, regex l2 r2]
@@ -237,46 +252,58 @@ struct
        numSyntax.is_less, numSyntax.is_leq,
        realSyntax.is_less, realSyntax.is_leq]
 
-  fun prove_condition use_arithmetic premises target =
+  fun condition_facts premises =
+    let
+      val whole = Susp.delay (fn () =>
+        map (Conv.CONV_RULE premise_normalization) premises)
+      val leaves = Susp.delay (fn () =>
+        List.concat (map SmtSeqEquations.conjunctive_facts
+          (List.filter (is_conj o concl) (Susp.force whole))))
+      val arithmetic = Susp.delay (fn () =>
+        List.filter (arithmetic_condition o concl)
+          (Susp.force whole @ Susp.force leaves))
+    in {original = premises, whole = whole, leaves = leaves,
+        arithmetic = arithmetic} end
+
+  fun prove_condition use_arithmetic
+      {original = _, whole, leaves, arithmetic} target =
     let
       val target_conv = premise_normalization target
       val goal = rhs (concl target_conv)
-      fun from_given theorem =
-        let
-          val fact = Conv.CONV_RULE premise_normalization theorem
-        in EQ_MP (transport (concl fact) goal) fact end
-      fun arithmetic () =
+      fun exact fact =
+        case SmtReplayCanon.transport_hypothesis target_conv fact of
+          SOME theorem => theorem
+        | NONE => miss ()
+      fun from_given fact = EQ_MP (SYM target_conv)
+        (EQ_MP (transport (concl fact) goal) fact)
+      fun from_arithmetic () =
         if use_arithmetic andalso arithmetic_condition goal then
           let
-            val facts = List.filter (arithmetic_condition o concl)
-              (List.concat (map
-                (Drule.CONJUNCTS o Conv.CONV_RULE premise_normalization)
-                premises))
+            val facts = Susp.force arithmetic
             val implication = list_mk_imp (map concl facts, goal)
             val result = SmtArithProve.prove_projected_linear implication
-          in Drule.LIST_MP facts result end
+          in EQ_MP (SYM target_conv) (Drule.LIST_MP facts result) end
         else miss ()
     in
-      or_else
-        (fn () => SmtReplayCanon.prove_normalized_assumption
-          premise_normalization premises target)
-        (fn () =>
-          let
-            val proof = or_else
-              (fn () => first from_given premises) arithmetic
-          in EQ_MP (SYM target_conv) proof end)
+      first (fn prove => prove ())
+        [fn () => Drule.EQT_ELIM target_conv,
+         fn () => first exact (Susp.force whole),
+         fn () => first exact (Susp.force leaves),
+         fn () => first from_given (Susp.force whole),
+         fn () => first from_given (Susp.force leaves),
+         from_arithmetic]
     end
 
-  fun discharge use_arithmetic premises target =
-    case List.find (fn theorem => aconv (concl theorem) target) premises of
+  fun discharge use_arithmetic (facts as {original, ...}) target =
+    case List.find (fn theorem => aconv (concl theorem) target) original of
       SOME theorem => theorem
     | NONE =>
         case Lib.total dest_conj target of
           SOME (left, right) =>
-            or_else (fn () => prove_condition use_arithmetic premises target)
-              (fn () => CONJ (discharge use_arithmetic premises left)
-                             (discharge use_arithmetic premises right))
-        | NONE => prove_condition use_arithmetic premises target
+            or_else (fn () => prove_condition use_arithmetic facts target)
+              (fn () => CONJ (discharge use_arithmetic facts left)
+                             (discharge use_arithmetic facts right))
+        | NONE => prove_condition use_arithmetic facts target
 
   fun prepare net premises target =
     let
@@ -310,17 +337,18 @@ struct
 
   fun prove net premises target =
     let
-      val direct = prepare net premises target
+      val facts = condition_facts premises
+      val direct = prepare net facts target
       val reverse = Susp.delay (fn () =>
         if is_eq target then
           let
             val (left, right) = dest_eq target
-            val swapped = prepare net premises (mk_eq (right, left))
+            val swapped = prepare net facts (mk_eq (right, left))
           in SYM o swapped end
         else
           case Lib.total SmtRegLanProve.dest_equiv target of
             SOME (left, right) =>
-              let val swapped = prepare net premises
+              let val swapped = prepare net facts
                 (SmtRegLanProve.mk_equiv (right, left))
               in SmtRegLanProve.sym o swapped end
           | NONE => fn _ => miss ())

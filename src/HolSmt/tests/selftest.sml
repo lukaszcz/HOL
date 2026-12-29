@@ -3038,17 +3038,32 @@ val _ = block (fn () =>
      ``(s = STRCAT t s) <=> (t = "")``])
 
 val _ = block (fn () =>
-  List.app (fn goal => proves cvc ([], goal))
-    [``~((x:'a) :: xs = [])``,
-     ``STRCAT s t = "" ==> s = ""``,
-     ``0 <= i /\ 0 <= j /\ 0 <= (m - j) - n ==>
-         smtstr_substr (smtstr_substr s i m) j n =
-         smtstr_substr s (i + j) n``,
-     ``0 <= i /\ 0 <= j /\ 0 <= (m - j) - n ==>
-         smt_seq_extract (smt_seq_extract (s:num list) i m) j n =
-         smt_seq_extract s (i + j) n``,
-     ``smtstr_contains (smtstr_replace s t r) r <=>
-         smtstr_contains s t \/ smtstr_contains s r``])
+  let
+    fun step (goal as (asms, target)) =
+      ACCEPT_TAC (SmtStepProve.prove (map ASSUME asms) target) goal
+    val checked = ("checked SMT step", true, step)
+    val bounds = ``0 <= i /\ 0 <= j /\ 0 <= (m - j) - n``
+    val nullable =
+      ``(p:bool) /\ n <= smtstr_len s /\ smt_in_re (SmtStr []) r /\ -1 <= n``
+  in
+    List.app (fn goal => proves cvc ([], goal))
+      [``~((x:'a) :: xs = [])``,
+       ``STRCAT s t = "" ==> s = ""``,
+       ``smtstr_contains (smtstr_replace s t r) r <=>
+           smtstr_contains s t \/ smtstr_contains s r``];
+    List.app (proves checked)
+      [([bounds], ``smtstr_substr (smtstr_substr s i m) j n =
+                    smtstr_substr s (i + j) n``),
+       ([bounds], ``smt_seq_extract (smt_seq_extract (s:num list) i m) j n =
+                    smt_seq_extract s (i + j) n``),
+       ([nullable], ``smtstr_indexof_re s r n = n``),
+       ([], ``smtstr_indexof_re s (reglan_union reglan_none reglan_none) n =
+               -1``),
+       ([], ``smtstr_replace_re s (reglan_union reglan_none reglan_none) u =
+               s``),
+       ([], ``smtstr_replace_re_all s
+               (reglan_union reglan_none reglan_none) u = s``)]
+  end)
 
 val _ = new_constant ("eq_num_f", ``:num -> num``)
 val _ = new_constant ("eq_num_g", ``:num -> num``)

@@ -1615,8 +1615,8 @@ struct
   ]
 
 
-  (* These source recipes remain in the inventory until A4b. Register the
-     rules through the generated generic conclusion path. *)
+  (* Keep their source recipes in the inventory and register these rules
+     through the generated generic conclusion path. *)
   val cvc134_rare_string_law_names = [
     "str-indexof-re-none", "str-indexof-re-emp-re", "str-to-lower-concat",
     "str-to-upper-concat", "str-to-lower-upper", "str-to-upper-lower",

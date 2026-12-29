@@ -16409,7 +16409,7 @@ local
             ("CPC step " ^ id ^ " (rule " ^ #name rule ^
              ") failed: proof-producing conversion reported unchanged")
         | TargetError holerr => report holerr
-      | InventoryLawLimit holerr => report holerr
+        | InventoryLawLimit holerr => report holerr
         | Feedback.HOL_ERR holerr => report holerr
       val state = cache_step state_after id (#name rule) result
     in

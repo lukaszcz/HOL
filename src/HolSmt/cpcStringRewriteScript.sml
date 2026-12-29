@@ -4,6 +4,78 @@ Ancestors
 Libs
   intLib
 
+Theorem shortest_re_aux_equiv[local]:
+  reglan_equiv r q ==>
+  !fuel s n. smtstr_shortest_re_aux r s n fuel =
+             smtstr_shortest_re_aux q s n fuel
+Proof
+  strip_tac >>
+  `!x. smt_in_re x r = smt_in_re x q` by metis_tac [smt_in_re_equiv_eq] >>
+  Induct >> simp [smtstr_shortest_re_aux_def]
+QED
+
+Theorem shortest_re_equiv[local]:
+  reglan_equiv r q ==>
+  smtstr_shortest_re allow_empty r s = smtstr_shortest_re allow_empty q s
+Proof
+  strip_tac >> Cases_on `allow_empty` >> Cases_on `s` >>
+  simp [smtstr_shortest_re_def] >> metis_tac [shortest_re_aux_equiv]
+QED
+
+Theorem find_re_aux_equiv[local]:
+  reglan_equiv r q ==>
+  !s n. smtstr_find_re_aux allow_empty r n s =
+         smtstr_find_re_aux allow_empty q n s
+Proof
+  strip_tac >>
+  `!s. smtstr_shortest_re allow_empty r s =
+       smtstr_shortest_re allow_empty q s` by metis_tac [shortest_re_equiv] >>
+  Induct >> simp [smtstr_find_re_aux_def]
+QED
+
+Theorem find_re_equiv[local]:
+  reglan_equiv r q ==>
+  smtstr_find_re allow_empty r s = smtstr_find_re allow_empty q s
+Proof
+  simp [smtstr_find_re_def] >> metis_tac [find_re_aux_equiv]
+QED
+
+Theorem replace_re_all_aux_equiv[local]:
+  reglan_equiv r q ==>
+  !fuel s u. smtstr_replace_re_all_aux fuel s r u =
+             smtstr_replace_re_all_aux fuel s q u
+Proof
+  strip_tac >>
+  `!s. smtstr_find_re F r s = smtstr_find_re F q s` by
+    metis_tac [find_re_equiv] >>
+  Induct >> simp [smtstr_replace_re_all_aux_def] >>
+  rpt gen_tac >> CASE_TAC >> simp [] >> pairarg_tac >> simp []
+QED
+
+Theorem indexof_re_cong:
+  s = t /\ reglan_equiv r q /\ n = m ==>
+  smtstr_indexof_re s r n = smtstr_indexof_re t q m
+Proof
+  rw [smtstr_indexof_re_def] >>
+  imp_res_tac find_re_equiv >> simp []
+QED
+
+Theorem replace_re_cong:
+  s = t /\ reglan_equiv r q /\ u = v ==>
+  smtstr_replace_re s r u = smtstr_replace_re t q v
+Proof
+  rw [smtstr_replace_re_def, smtstr_replace_re_raw_def] >>
+  imp_res_tac find_re_equiv >> simp []
+QED
+
+Theorem replace_re_all_cong:
+  s = t /\ reglan_equiv r q /\ u = v ==>
+  smtstr_replace_re_all s r u = smtstr_replace_re_all t q v
+Proof
+  rw [smtstr_replace_re_all_def] >>
+  metis_tac [replace_re_all_aux_equiv]
+QED
+
 Theorem str_indexof_re_none:
   smtstr_indexof_re s reglan_none n = -1
 Proof
