@@ -2166,11 +2166,11 @@ in
     (``foo <> bar``, [thm_AUTO, thm_CVCp, thm_YO, thm_Z3p, thm_Z3p_v4]),
     (``foo <> baz``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``bar <> baz``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
-    (``[] <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
+    (``[] <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``NONE <> SOME (x:'a)``, [thm_AUTO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
-    (``h::l <> l``, [thm_Z3p, thm_Z3p_v4]),
+    (``h::l <> l``, [thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``dtConsF t f <> f``, [thm_Z3p, thm_Z3p_v4, thm_CVCp]),
-    (``xs <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
+    (``xs <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (* cvc5 proves these with its sequence rewrites *)
     (``isPREFIX (x:'a list) x``, [thm_CVCp]),
     (``!x:int list. isPREFIX x x``, [thm_CVCp]),
@@ -3036,6 +3036,19 @@ val _ = block (fn () =>
   List.app (fn goal => proves cvc ([], goal))
     [``(s = STRCAT s t) <=> (t = "")``,
      ``(s = STRCAT t s) <=> (t = "")``])
+
+val _ = block (fn () =>
+  List.app (fn goal => proves cvc ([], goal))
+    [``~((x:'a) :: xs = [])``,
+     ``STRCAT s t = "" ==> s = ""``,
+     ``0 <= i /\ 0 <= j /\ 0 <= (m - j) - n ==>
+         smtstr_substr (smtstr_substr s i m) j n =
+         smtstr_substr s (i + j) n``,
+     ``0 <= i /\ 0 <= j /\ 0 <= (m - j) - n ==>
+         smt_seq_extract (smt_seq_extract (s:num list) i m) j n =
+         smt_seq_extract s (i + j) n``,
+     ``smtstr_contains (smtstr_replace s t r) r <=>
+         smtstr_contains s t \/ smtstr_contains s r``])
 
 val _ = new_constant ("eq_num_f", ``:num -> num``)
 val _ = new_constant ("eq_num_g", ``:num -> num``)
