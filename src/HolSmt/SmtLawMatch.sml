@@ -259,11 +259,15 @@ struct
     end
 
   fun discharge premises target =
-    case Lib.total dest_conj target of
-      SOME (left, right) =>
-        SmtResource.or_else (fn () => prove_condition premises target)
-          (fn () => CONJ (discharge premises left) (discharge premises right))
-    | NONE => prove_condition premises target
+    case List.find (fn theorem => aconv (concl theorem) target) premises of
+      SOME theorem => theorem
+    | NONE =>
+        case Lib.total dest_conj target of
+          SOME (left, right) =>
+            SmtResource.or_else (fn () => prove_condition premises target)
+              (fn () => CONJ (discharge premises left)
+                             (discharge premises right))
+        | NONE => prove_condition premises target
 
   fun prove_direct net premises target =
     let
@@ -279,11 +283,11 @@ struct
                 {redex = Term.inst types redex, residue = residue}) terms
               val instance = Drule.INST_TY_TERM (bindings, types) schema
               val (guards, result) = strip_imp_only (concl instance)
+              val derived = Drule.LIST_MP (map (discharge premises) guards)
+                instance
               val result_conv = premise_normalization result
               val bridge = transport (rhs (concl result_conv))
                 (rhs (concl target_conv))
-              val derived = Drule.LIST_MP (map (discharge premises) guards)
-                instance
             in EQ_MP (TRANS result_conv (TRANS bridge (SYM target_conv)))
                  derived
             end
@@ -305,4 +309,18 @@ struct
                 (SmtRegLanProve.mk_equiv (right, left)))
         | NONE => miss ())
 
+  val checked_laws = Susp.delay (fn () =>
+    index (Drule.CONJUNCTS cpcStringRewriteTheory.string_laws))
+
+  fun string_laws premises =
+    SmtResource.with_resource_step_time "String" "laws" (fn target =>
+      (SmtResource.check_nodes "laws" SmtResource.term_nodes_up_to
+         SmtResource.max_bitblast_term_nodes target;
+       prove (Susp.force checked_laws) premises target))
+
+  fun string_implication target =
+    let
+      val (guards, result) = strip_imp_only target
+      val theorem = string_laws (map ASSUME guards) result
+    in List.foldr (fn (guard, proof) => DISCH guard proof) theorem guards end
 end
