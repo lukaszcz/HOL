@@ -985,15 +985,46 @@ struct
       val _ = SmtResource.exists_dag is_int_word_conversion target orelse
         raise ERR "prove_conversion_rewrite" "no word and integer conversion"
       fun right theorem = boolSyntax.rhs (Thm.concl theorem)
-      val words = Library.replay_word_normalize_conv target
-      val simplified = Option.getOpt
-        (SmtSharedSimp.normal_form conversion_rewrite_rules [] (right words),
-         Thm.REFL (right words))
-      val arithmetic = Conv.QCONV SmtReplayCanon.polynomial_components_conv
-        (right simplified)
-      val conversion = Thm.TRANS words (Thm.TRANS simplified arithmetic)
-    in Thm.EQ_MP (Thm.SYM conversion)
-         (SmtSkeletonProve.propositional_prove (right conversion)) end
+      fun direct () =
+        let
+          val words = Library.replay_word_normalize_conv target
+          val simplified = Option.getOpt
+            (SmtSharedSimp.normal_form conversion_rewrite_rules []
+               (right words),
+             Thm.REFL (right words))
+          val arithmetic = Conv.QCONV SmtReplayCanon.polynomial_components_conv
+            (right simplified)
+          val conversion = Thm.TRANS words (Thm.TRANS simplified arithmetic)
+        in Thm.EQ_MP (Thm.SYM conversion)
+             (SmtSkeletonProve.propositional_prove (right conversion)) end
+      fun ordered target =
+        let
+          fun eligible term = Term.is_comb term andalso
+            Term.same_const (Term.rator term) smt_int2bv_tm andalso
+            SmtResource.exists_dag boolSyntax.is_cond (Term.rand term)
+          val _ = SmtResource.exists_dag eligible target orelse
+            raise ERR "prove_conversion_rewrite" "no conditional cast"
+          fun normalize term =
+            if eligible term then SOME
+              (Conv.RAND_CONV SmtArithProve.ordered_conditional_conv term)
+            else NONE
+          val conversion = case SmtReplayCanon.rewrite_shared
+            {whole = Lib.K NONE, node = normalize} target of
+              SOME theorem => theorem
+            | NONE => raise ERR "prove_conversion_rewrite"
+                "conditional casts did not normalize"
+          val (left, right) = boolSyntax.dest_eq (right conversion)
+        in SmtReplayTermBridge.match_eq_mp (Thm.SYM conversion)
+             (SmtReplayTermBridge.nodewise_equality left right) end
+    in
+      SmtResource.or_else direct (fn () =>
+        case SmtResource.limited_rung SmtResource.max_split_query_time
+          (profile "word-conversion(ordered-cast-congruence)" ordered)
+          target SmtResource.Budgeted of
+            SOME theorem => theorem
+          | NONE => raise ERR "prove_conversion_rewrite"
+              "conditional cast congruence exceeded its trial")
+    end
 
   val numeric_word_rules =
     let

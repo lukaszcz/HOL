@@ -2435,6 +2435,32 @@ struct
 
   val conditional_prove = conditional_cases prove
 
+  val ordered_conditional_conv =
+    let
+      val x = Term.mk_var ("x", intSyntax.int_ty)
+      val y = Term.mk_var ("y", intSyntax.int_ty)
+      fun minimum_bound select bound =
+        let
+          val lower = Drule.SPECL [bound, x, y] integerTheory.INT_MIN_LT
+          val premise = #1 (boolSyntax.dest_imp_only (Thm.concl lower))
+          val impossible = select (Thm.MP lower (Thm.ASSUME premise))
+          val irreflexive = Thm.SPEC bound
+            (Drule.GEN_ALL integerTheory.INT_LT_REFL)
+          val contradiction = Thm.MP (Thm.NOT_ELIM irreflexive) impossible
+        in Drule.GEN_ALL (Thm.NOT_INTRO (Thm.DISCH premise contradiction)) end
+      val rules = SmtSharedSimp.rules (simpLib.++ (boolSimps.bool_ss,
+        simpLib.rewrites [Conv.GSYM integerTheory.INT_MIN,
+          integerTheory.INT_LE_TOTAL, minimum_bound Thm.CONJUNCT1 x,
+          minimum_bound Thm.CONJUNCT2 y]))
+      fun simplify term = Option.getOpt
+        (SmtSharedSimp.normal_form rules [] term, Thm.REFL term)
+    in
+      Conv.EVERY_CONV [Conv.QCONV SmtReplayCanon.z3_relation_dual_conv,
+        Conv.QCONV (SmtReplayCanon.dag_rewrite_conv
+          SmtReplayCanon.z3_order_cond_polarity_conv),
+        Conv.QCONV SmtReplayCanon.polynomial_components_conv, simplify]
+    end
+
   fun on_conditional_atoms method = with_prepared reject_quantifiers
     (fn target =>
       case Library.arith_conditional_atoms target of

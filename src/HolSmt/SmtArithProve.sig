@@ -38,6 +38,9 @@ sig
      bounds : SmtResource.step_budget -> Thm.thm option,
      split : SmtResource.step_budget -> Thm.thm option}
 
+  (* Orient order guards, normalize their operands and simplify minima. *)
+  val ordered_conditional_conv : Conv.conv
+
   (* Split the guards of numeric conditionals and prove their branches. *)
   val conditional_prove : Term.term -> Thm.thm
 
