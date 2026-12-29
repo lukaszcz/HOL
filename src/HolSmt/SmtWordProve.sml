@@ -827,13 +827,13 @@ struct
         SmtWordDivider.prove_division cache words false target
     in SmtWordDivider.discharge (#dividers elimination) theorem end
 
-  (* This route takes an already admitted goal. Its failure returns to
-     the caller without restarting the shared naming pass. *)
   fun with_rewrite rewrite target fallback =
     if rewrite then SmtResource.or_else
       (fn () => SmtWordRewrite.prove target) fallback
     else fallback ()
 
+  (* This route takes an already admitted goal. Its failure returns to
+     the caller without restarting the shared naming pass. *)
   fun prove_native rewrite target =
     let
       val blast = SmtNonlinearAbstract.prove bv_th_lemma_prove_raw
