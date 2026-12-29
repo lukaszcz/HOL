@@ -4948,47 +4948,66 @@ local
      is considerably faster. *)
   fun z3_lemma (state : state, thm, t) =
   let
-    val scoped = List.filter (fn hypothesis =>
-      not (HOLset.member (#definition_hyps state,hypothesis) orelse
-           HOLset.member (#asserted_hyps state,hypothesis))) (Thm.hyp thm)
-    val atom_order = SmtSkeletonProve.new_semantic_order ()
-    val literal_order = Lib.pair_compare (Lib.bool_compare,atom_order)
-    val by_literal = Susp.delay (fn () =>
-      List.foldl (fn (hypothesis,groups) =>
-        Redblackmap.insertWith (fn (old,new) => new @ old)
-          (groups,literal_polarity hypothesis,[hypothesis]))
-        (Redblackmap.mkDict literal_order) scoped)
-    (* The legacy clause can contain a matched final literal and other
-       complements with extra negations. Move only present, equivalent
-       scoped hypotheses to the exact source complement being discharged. *)
-    fun align_complements term proof =
-      case Redblackmap.peek (Susp.force by_literal,literal_polarity term) of
-        NONE => proof
-      | SOME hypotheses =>
-          let
-            val existing = Thm.hypset proof
-            val different = List.filter (fn hypothesis =>
-              HOLset.member (existing,hypothesis) andalso
-              atom_order (hypothesis,term) <> EQUAL) hypotheses
-            fun restore (hypothesis,(proven,result)) =
+    val hypotheses = Thm.hyp thm
+    fun doubled term = boolSyntax.is_neg term andalso
+      boolSyntax.is_neg (boolSyntax.dest_neg term)
+    fun doubled_complement literal = boolSyntax.is_neg literal andalso
+      doubled (boolSyntax.dest_neg literal)
+    (* Follow the legacy right clause spine, retaining grouped left literals. *)
+    fun needs_alignment clause =
+      doubled_complement clause orelse
+      (case satCommonTools.dest_disjunction clause of
+         SOME (left,right) =>
+           doubled_complement left orelse needs_alignment right
+       | NONE => false)
+    fun new_alignment () =
+      let
+        val scoped = List.filter (fn hypothesis =>
+          not (HOLset.member (#definition_hyps state,hypothesis) orelse
+               HOLset.member (#asserted_hyps state,hypothesis))) hypotheses
+        val atom_order = SmtSkeletonProve.new_semantic_order ()
+        val literal_order = Lib.pair_compare (Lib.bool_compare,atom_order)
+        val by_literal = Susp.delay (fn () =>
+          List.foldl (fn (hypothesis,groups) =>
+            Redblackmap.insertWith (fn (old,new) => new @ old)
+              (groups,literal_polarity hypothesis,[hypothesis]))
+            (Redblackmap.mkDict literal_order) scoped)
+        (* Move only present, equivalent scoped hypotheses to the exact
+           complement used by the legacy disjunction proof. *)
+        fun align term proof =
+          case Redblackmap.peek
+                 (Susp.force by_literal,literal_polarity term) of
+            NONE => proof
+          | SOME matching =>
               let
-                val conversion = normalized_literal hypothesis
-                val normalized = boolSyntax.rhs (Thm.concl conversion)
-                val aligned =
-                  SmtSkeletonProve.exact_conclusion normalized proven
-                val supplied = Thm.EQ_MP (Thm.SYM conversion) aligned
-              in (proven,Drule.PROVE_HYP supplied result) end
-          in
-            if null different then proof
-            else Lib.snd (List.foldl restore
-              (Conv.CONV_RULE normalized_literal (Thm.ASSUME term),proof)
-              different)
-          end
+                val existing = Thm.hypset proof
+                val different = List.filter (fn hypothesis =>
+                  HOLset.member (existing,hypothesis) andalso
+                  atom_order (hypothesis,term) <> EQUAL) matching
+                fun restore proven (hypothesis,result) =
+                  let
+                    val conversion = normalized_literal hypothesis
+                    val normalized = boolSyntax.rhs (Thm.concl conversion)
+                    val aligned =
+                      SmtSkeletonProve.exact_conclusion normalized proven
+                    val supplied = Thm.EQ_MP (Thm.SYM conversion) aligned
+                  in Drule.PROVE_HYP supplied result end
+              in
+                if null different then proof
+                else
+                  let val proven =
+                    Conv.CONV_RULE normalized_literal (Thm.ASSUME term)
+                  in List.foldl (restore proven) proof different end
+              end
+      in align end
+    val align_complements =
+      if List.exists doubled hypotheses orelse needs_alignment t
+      then new_alignment () else Lib.K Lib.I
     fun prove_literal maybe_no_hyp (th, lit) =
     let
       val (is_neg, neg_lit) = (true, boolSyntax.dest_neg lit)
         handle Feedback.HOL_ERR _ => (false, boolSyntax.mk_neg lit)
-      val th = if null scoped then th else align_complements neg_lit th
+      val th = align_complements neg_lit th
     in
       if maybe_no_hyp orelse HOLset.member (Thm.hypset th, neg_lit) then
         let
@@ -6924,7 +6943,8 @@ local
                if List.length used < List.length (#names claim) orelse
                   Vector.sub (divides,id)
                then true
-               else if Option.isSome (!layout_preview) then raise PausePlacement
+               else if Option.isSome (!layout_preview)
+               then raise PausePlacement
                else if !sampled orelse not (Susp.force worth_sampling)
                        orelse not (swappable used) then
                  viable_result (check_initial initial_bit_slice)
