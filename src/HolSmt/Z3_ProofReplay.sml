@@ -5891,11 +5891,6 @@ local
             raise ERR "z3_rewrite(BBLAST)"
               "word decision procedure found a counterexample"
         end
-      fun rewrite17_production definitions target =
-        rewrite_profile "rewrite(17)(translator-definitions+word)"
-          (rewrite17 unfold_translation_definitions word_decide_raw
-            definitions)
-          target
       fun rewrite18 case_id target =
         SmtWordProve.bv_resource_prove_after_admission case_id
           (bv_next_rung decompose_once
@@ -5906,22 +5901,19 @@ local
                   (bblast target))))) target
     in
       case route of
-        DirectBV occurring =>
+        DirectBV _ =>
           (* Ring proofs avoid bit-blasting symbolic word products. *)
           shared_circuit
             (if rewrite16_boolean_equality target then NONE
              else SOME (word_arithmetic rewrite_profile))
-            (if List.null occurring then
-               rewrite18 "rewrite(18)"
-             else
-               bv_next_rung (rewrite17_production occurring)
-                 (rewrite18 "rewrite(18)")) target
+            (rewrite18 "rewrite(18)") target
       | LoweredBV =>
           (* Boolean fpa2bv residue bypasses inapplicable WORD_ARITH and
              definition scans, but uses the same gated complete BBLAST. *)
           shared_circuit NONE
             (rewrite18 "rewrite(18)(lowered-bv)") target
-      | DefinedBV occurring => rewrite17_production occurring target
+      | DefinedBV _ =>
+          raise ERR "bv_rewrite_prove" "translator-definition word bypass"
       | OutsideBV =>
           raise ERR "bv_rewrite_prove" "goal is outside the BV rewrite family"
     end
