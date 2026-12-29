@@ -72,7 +72,7 @@ sig
     Conv.conv -> (Term.term -> Thm.thm) -> Term.term -> Thm.thm
   val prove_congruence_graph : Term.term -> Thm.thm
   val schedule_rewrite_graph :
-    bool -> (Term.term -> Thm.thm) option -> (Term.term -> Thm.thm) ->
+    bool -> (Term.term -> Thm.thm) -> (Term.term -> Thm.thm) ->
     (Term.term -> Thm.thm) option -> (Term.term -> Thm.thm) ->
     Term.term -> Thm.thm
 

@@ -834,28 +834,26 @@ struct
     in walk limit [target] end
 
   (* Given the caller's checked native continuations, choose when to try
-     the optional graph proof. Binder congruence stays ahead of bit blast. *)
-  fun schedule_rewrite_graph binder_graph graph decompose arithmetic native target =
+     the graph proof. Binder congruence stays ahead of bit blast. *)
+  fun schedule_rewrite_graph binder_graph graph decompose arithmetic native
+      target =
     let
       fun next first second t =
         SmtResource.or_else (fn () => first t) (fn () => second t)
       val legacy = case arithmetic of NONE => native | SOME a => next a native
       val small = SmtResource.term_nodes_up_to 257 target <= 256
-      fun large prove = case arithmetic of
+      fun large () = case arithmetic of
           SOME a =>
-            if circuit_nodes_within 256 target then next a (next prove native)
-            else next prove legacy
-        | NONE => next prove legacy
+            if circuit_nodes_within 256 target then next a (next graph native)
+            else next graph legacy
+        | NONE => next graph legacy
     in
       if not small andalso SmtResource.contains Term.is_abs target then
-        let val continuation = case graph of
-            SOME prove => if binder_graph then next prove legacy else legacy
-          | NONE => legacy
+        let val continuation = if binder_graph then next graph legacy
+                               else legacy
         in next decompose continuation target end
-      else case graph of
-          NONE => legacy target
-        | SOME prove => if small then next legacy prove target
-                        else large prove target
+      else if small then next legacy graph target
+      else large () target
     end
 
   (* Preserve contiguous slices as one extraction instead of expanding a

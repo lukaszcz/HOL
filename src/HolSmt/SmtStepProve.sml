@@ -925,7 +925,8 @@ struct
 
   fun prove_shared_word_graph target =
     if SmtResource.exists_dag Term.is_abs target then
-      raise ERR "prove_shared_word_graph" "graph proof requires binder-free input"
+      raise ERR "prove_shared_word_graph"
+        "graph proof requires binder-free input"
     else SmtResource.or_else
       (fn () => SmtWordRewrite.prove target)
       (fn () => profile "word-congruence-graph"

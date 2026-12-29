@@ -5705,8 +5705,8 @@ local
              raise error)
         in SmtResource.scoped_rung refused run SmtResource.Budgeted end
 
-  fun bv_rewrite_prove_with_word_prover shared_word lowered_word word_arithmetic
-      rewrite_profile direct_bv lowered_bv
+  fun bv_rewrite_prove_with_word_prover shared_word lowered_word
+      word_arithmetic rewrite_profile direct_bv lowered_bv
       pre_bblast remember_refutation target =
     let
       val route = classify_bv_rewrite direct_bv lowered_bv target
@@ -5759,7 +5759,7 @@ local
       | LoweredBV =>
           (* Boolean fpa2bv residue bypasses WORD_ARITH and uses the same
              gated complete BBLAST. *)
-          shared_circuit true (SOME lowered_word) NONE
+          shared_circuit true lowered_word NONE
             (rewrite18 "rewrite(18)(lowered-bv)") target
       | OutsideBV =>
           raise ERR "bv_rewrite_prove" "goal is outside the BV rewrite family"
@@ -6569,14 +6569,15 @@ local
           not (has_fresh_bit state (SmtReplayImport.free_variables_dag target))
         val _ = if Option.getOpt
           (SmtResource.optional_step_metadata independent (), false) then ()
-          else raise ERR "shared_word_at_root" "referenced fresh state or binder"
+          else raise ERR "shared_word_at_root"
+            "referenced fresh state or binder"
       in SmtWordProve.prove_with_graph_normalization
            SmtWordProve.concat_normalization prove_normalized_word target end
 
   fun bv_rewrite_prove prove_word prove_normalized_word word_arithmetic
       rewrite_profile pre_bblast remember_refutation (state : state) =
     bv_rewrite_prove_with_word_prover
-      (SOME (shared_word_at_root state prove_word prove_normalized_word))
+      (shared_word_at_root state prove_word prove_normalized_word)
       (SmtWordProve.prove_with_graph_normalization
         (fresh_word_normalization state) prove_normalized_word)
       word_arithmetic
@@ -7532,8 +7533,8 @@ local
     end
     handle Feedback.HOL_ERR _ => true
 
-    fun z3_rewrite_in_step prove_closed prove_word prove_normalized_word prefer_boolean defer_recovery
-        under_binder
+    fun z3_rewrite_in_step prove_closed prove_word prove_normalized_word
+        prefer_boolean defer_recovery under_binder
         source_match (refuted, remember_refutation) (state, t) =
   let
     val retry_required_rungs = not (isSome defer_recovery)
@@ -7543,8 +7544,9 @@ local
     (* A recursive obligation has its own conclusion and cannot use
        the entry rewrite's concrete refutation. *)
     fun recorded_child prefer_boolean pending under_binder input =
-      z3_rewrite_in_step prove_closed prove_word prove_normalized_word prefer_boolean
-        (SOME (fn resume => pending := SOME resume)) under_binder NONE
+      z3_rewrite_in_step prove_closed prove_word prove_normalized_word
+        prefer_boolean (SOME (fn resume => pending := SOME resume))
+        under_binder NONE
         (Lib.K false, Lib.K ()) input
     fun required_child under_binder input =
       let val pending = ref NONE in
@@ -7684,7 +7686,8 @@ local
                 if allow_word andalso shared_word_without_fresh_bits state
                    andalso Option.getOpt
                       (SmtResource.optional_step_metadata
-                         SmtStepProve.eligible_word_congruence_child target, false)
+                         SmtStepProve.eligible_word_congruence_child target,
+                       false)
                 then SmtResource.or_else
                   (fn () => (state, prove_word target)) native_child
                 else native_child ()
@@ -8674,7 +8677,8 @@ local
   end
 
   fun z3_rewrite prove_closed prove_word prove_normalized_word =
-    z3_rewrite_in_step prove_closed prove_word prove_normalized_word false NONE false
+    z3_rewrite_in_step prove_closed prove_word prove_normalized_word
+      false NONE false
 
   (* Operand orientation preserves the unfolded circuit. When equally
      sized circuits have different sharing, try orientation first so that
@@ -10862,7 +10866,8 @@ local
       fun prove_normalized_word target =
         Susp.force normalized_word "rewrite(step:normalized-word-graph)" target
       fun prove_closed name target = Susp.force closed_step name target
-      fun prove_word target = Susp.force shared_word "rewrite(step:word-graph)" target
+      fun prove_word target =
+        Susp.force shared_word "rewrite(step:word-graph)" target
       val counterexample = Susp.delay (fn () =>
         SmtFpProve.refutes_word_rewrite
           (fn () => packed_facts state) target)
