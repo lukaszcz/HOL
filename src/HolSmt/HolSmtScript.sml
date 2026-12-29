@@ -3352,6 +3352,14 @@ QED
   (* exclusive or *)
   val xor_def = bossLib.Define `xor x y = ~(x <=> y)`
 
+Theorem xor_gate_cnf:
+  (p = xor q r) <=>
+    (~p \/ q \/ r) /\ (~p \/ ~q \/ ~r) /\
+    (p \/ q \/ ~r) /\ (p \/ ~q \/ r)
+Proof
+  REWRITE_TAC [xor_def] >> tautLib.TAUT_TAC
+QED
+
 (* The Boolean view of the conditionals used to encode one-bit results. *)
 Theorem word1_conditional_bits:
   !p (w:1 word).

@@ -164,6 +164,9 @@ struct
      on many disequalities. *)
   val max_split_query_time = Time.fromSeconds 1
 
+  (* A speculative proof before competing word methods get a turn. *)
+  val speculative_word_time = Time.fromMilliseconds 50
+
   (* Run [first]; if it raises a HOL_ERR run [second].  Any other exception
      escapes unchanged. *)
   fun or_else first second =
