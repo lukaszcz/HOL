@@ -300,7 +300,7 @@ QED
 
 Theorem unsigned_value_udiv:
   !x y:'a word. (&w2n (smt_bvudiv x y) :int) =
-    if w2n y = 0 then &UINT_MAX(:'a)
+    if (&w2n y :int) = 0 then &UINT_MAX(:'a)
     else smt_ediv_total (&w2n x) (&w2n y)
 Proof
   rpt gen_tac >> Cases_on ‘y = 0w’
@@ -314,7 +314,7 @@ QED
 
 Theorem unsigned_value_umod:
   !x y:'a word. (&w2n (word_mod x y) :int) =
-    if w2n y = 0 then &w2n x else smt_emod_total (&w2n x) (&w2n y)
+    if (&w2n y :int) = 0 then &w2n x else smt_emod_total (&w2n x) (&w2n y)
 Proof
   rpt gen_tac >> Cases_on ‘y = 0w’ >- simp [word_mod_smtlib] >>
   ‘0 < w2n y’ by fs [GSYM NOT_ZERO_LT_ZERO] >>
@@ -322,6 +322,16 @@ Proof
     metis_tac [MOD_LESS, w2n_lt, LESS_TRANS] >>
   fs [word_mod_smtlib, w2n_n2w, LESS_MOD, INT_NUM_EMOD,
       smt_emod_total_eq_emod]
+QED
+
+Theorem emod_of_smaller_modulus:
+  !x m n:int. 0 < m /\ m <= n ==> emod (emod x m) n = emod x m
+Proof
+  rpt strip_tac >> ‘m <> 0 /\ ~(m < 0) /\ ~(n < 0)’ by intLib.ARITH_TAC >>
+  simp [EMOD_DEF, INT_ABS] >>
+  irule INT_LESS_MOD >>
+  qspecl_then [‘x’, ‘m’] mp_tac INT_MOD_BOUNDS >>
+  fs [] >> intLib.ARITH_TAC
 QED
 
 Theorem unsigned_value_bits:

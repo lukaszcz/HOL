@@ -2162,10 +2162,40 @@ struct
         search plan s
         handle error as Feedback.HOL_ERR _ => case_prover () error s
       val prove_cases = decide with_cases
+      fun ordinary () =
+        case without_boolean_premises prove_cases t of
+          SOME theorem => theorem
+        | NONE => prove_cases t
+      (* A linear combination of facts about conditional values does not
+         need to determine each guard. Keep those values as shared atoms. *)
+      fun opaque () =
+        let
+          fun numeric_conditional term = boolSyntax.is_cond term andalso
+            Library.is_number_type (Term.type_of term)
+          fun children _ term =
+            if numeric_conditional term then []
+            else if is_connective term orelse is_atom term then
+              #2 (boolSyntax.strip_comb term)
+            else []
+          val atoms = ref Term.empty_tmset
+          fun collect term =
+            if numeric_conditional term then atoms := HOLset.add (!atoms, term)
+            else ()
+          val _ = SmtResource.walk_dag children collect (Lib.K true) t
+        in
+          case HOLset.listItems (!atoms) of
+            atoms as _ :: _ :: _ =>
+              (case SmtResource.try_cpu_slice SmtResource.max_split_query_time
+                 (Library.prove_abstracting_atoms_with
+                   {native_fallback = false} linear_decision atoms) t of
+                 SOME theorem => theorem
+               | NONE => raise ERR "prove" "conditional projection timed out")
+          | _ => raise ERR "prove" "no conditional linear combination"
+        end
     in
-      case without_boolean_premises prove_cases t of
-        SOME theorem => theorem
-      | NONE => prove_cases t
+      if Library.contains_conditional t then
+        SmtResource.or_else opaque ordinary
+      else ordinary ()
     end
     handle Counterexample =>
       raise ERR "prove" "the goal is false for some values of its variables")

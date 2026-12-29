@@ -914,9 +914,10 @@ struct
 
   fun prove_bit_sums target =
     let
+      val expand = Conv.THENC
+        (Conv.RAND_CONV Library.replay_word_normalize_conv, unsigned_bit_sum_conv)
       fun wholly tm =
-        if is_unsigned_int tm then SOME (SOME (unsigned_bit_sum_conv tm))
-        else NONE
+        if is_unsigned_int tm then SOME (SOME (expand tm)) else NONE
       fun proof goal =
         let
           fun solve term =
@@ -953,6 +954,27 @@ struct
     is_unsigned_int tm orelse integer_wordSyntax.is_i2w tm orelse
     (Term.is_comb tm andalso Term.same_const (Term.rator tm) smt_int2bv_tm)
 
+  val conversion_rewrite_rules = SmtSharedSimp.rules (simpLib.++
+    (boolSimps.bool_ss, simpLib.rewrites [wordsTheory.w2w_id]))
+
+  (* Congruence across a conversion preserves its operands' word and
+     arithmetic equations. Reconcile those equations before lowering either
+     conversion to its numeric or Boolean circuit. *)
+  fun prove_conversion_rewrite target =
+    let
+      val _ = SmtResource.exists_dag is_int_word_conversion target orelse
+        raise ERR "prove_conversion_rewrite" "no word and integer conversion"
+      fun right theorem = boolSyntax.rhs (Thm.concl theorem)
+      val words = Library.replay_word_normalize_conv target
+      val simplified = Option.getOpt
+        (SmtSharedSimp.normal_form conversion_rewrite_rules [] (right words),
+         Thm.REFL (right words))
+      val arithmetic = Conv.QCONV SmtReplayCanon.polynomial_components_conv
+        (right simplified)
+      val conversion = Thm.TRANS words (Thm.TRANS simplified arithmetic)
+    in Thm.EQ_MP (Thm.SYM conversion)
+         (SmtSkeletonProve.propositional_prove (right conversion)) end
+
   val numeric_word_rules =
     let
       open wordsTheory integerTheory cpcCoreTheory HolSmtTheory
@@ -971,6 +993,7 @@ struct
          w2w_id, Conv.GSYM INT_ADD, Conv.GSYM INT_MUL,
          INT_NUM_EDIV, INT_NUM_EMOD,
          INT_MOD_EMOD, smt_emod_total_eq_emod, smt_ediv_total_eq_ediv,
+         emod_of_smaller_modulus,
          INT_GE, INT_GT, INT_NOT_LE, ZERO_LT_dimword, w2n_lt]
       open simpLib
       infix 8 ++
@@ -1039,12 +1062,23 @@ struct
                      "no shared names reduce the unfolded term"))
       in
         if SmtResource.exists_dag is_int_word_conversion target then
-          SmtResource.or_else
-            (fn () => bv_dag_resource_prove_after_admission
-              "integer-word" integer_word_prove target)
-            (fn () => SmtResource.or_else
-              (fn () => bv_dag_resource_prove_after_admission
-                "word-bit-sums" prove_bit_sums target) ordinary)
+          let
+            fun bit_sums () = bv_dag_resource_prove_after_admission
+              "word-bit-sums" prove_bit_sums target
+            fun integer_words () = bv_dag_resource_prove_after_admission
+              "integer-word" integer_word_prove target
+            fun literal_endpoints tm =
+              if Term.type_of tm <> intSyntax.int_ty orelse
+                 not (boolSyntax.is_cond tm) then false
+              else let val (_, yes, no) = boolSyntax.dest_cond tm in
+                intSyntax.is_int_literal yes andalso intSyntax.is_int_literal no
+              end
+            val (first, second) =
+              if SmtResource.exists_dag literal_endpoints target then
+                (bit_sums, integer_words)
+              else (integer_words, bit_sums)
+          in SmtResource.or_else first
+               (fn () => SmtResource.or_else second ordinary) end
         else ordinary ()
       end
     end

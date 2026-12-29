@@ -11236,6 +11236,34 @@ end
           (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv)
       end
 
+    (* A native int_to_bv equality can be stated using the unsigned value
+       of the word operand and the residue of the integer operand. *)
+    val INTERPRET_INT_BV_EQUALITY_TAC =
+      let
+        fun is_cast tm =
+          Term.is_comb tm andalso
+          let val head = Term.rator tm in
+            same_const head smt_int2bv_tm andalso Library.fixed_word_widths head
+          end
+        val modulus = Conv.RAND_CONV (Conv.RAND_CONV wordsLib.SIZES_CONV)
+        fun normalize tm =
+          if boolSyntax.is_eq tm then
+            let val (left, right) = boolSyntax.dest_eq tm in
+              if is_cast left then Conv.THENC
+                (Conv.REWR_CONV HolSmtTheory.smt_int2bv_equality,
+                 Conv.LAND_CONV modulus) tm
+              else if is_cast right then Conv.THENC
+                (Conv.REWR_CONV HolSmtTheory.smt_int2bv_equality_right,
+                 Conv.RAND_CONV modulus) tm
+              else raise Conv.UNCHANGED
+            end
+          else raise Conv.UNCHANGED
+        val conv = Conv.DEPTH_CONV normalize
+      in
+        Tactical.THEN
+          (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv)
+      end
+
     fun INTERPRET_SIMP_TAC set_algebra simp_tac =
       let
         val rewrites = definition_rewrites @ definitions @ membership
@@ -11292,7 +11320,8 @@ end
                          (partial_applications_tac, pointwise_tac)))),
               Tactical.THEN
                 (Tactical.THEN (INTERPRET_INT_BV_TAC, simp_tac),
-                 INTERPRET_INT_BV_TAC)),
+                 Tactical.THEN
+                   (INTERPRET_INT_BV_TAC, INTERPRET_INT_BV_EQUALITY_TAC))),
            unfold membership_ss membership)
       end
   end
@@ -11314,9 +11343,7 @@ end
       end
   end
 
-  (* The retry of a checked prover with the interpreted question.  [prover]
-     takes the preprocessing tactic, [simp_tac] is its ordinary one. *)
-  fun interpreted_retry set_algebra prover simp_tac =
+  fun checked_interpreted_retry prepare prover =
     let
       fun ask (query, validation) goal =
         prover (fn _ => fn _ => ([query], validation)) goal
@@ -11327,11 +11354,48 @@ end
              Feedback.message_of holerr)
     in
       SolverSpec.prepared_retry
-        {after = [SolverSpec.Unknown, SolverSpec.Sat],
-         prepare = interpreted_query
-           (INTERPRET_SIMP_TAC set_algebra simp_tac) simp_tac,
+        {after = [SolverSpec.Unknown, SolverSpec.Sat], prepare = prepare,
          ask = ask}
     end
+
+  fun interpreted_retry set_algebra prover simp_tac =
+    checked_interpreted_retry
+      (interpreted_query (INTERPRET_SIMP_TAC set_algebra simp_tac) simp_tac)
+      prover
+
+  (* Allocate one group for each invocation. Its retries share the prepared
+     query, and each prover reconstructs its own proof of that question. *)
+  fun interpreted_retry_group set_algebra simp_tac =
+    let
+      val saved = ref NONE
+      fun prepare goal =
+        case !saved of
+          SOME result => result
+        | NONE =>
+            let val result = interpreted_query
+              (INTERPRET_SIMP_TAC set_algebra simp_tac) simp_tac goal
+            in saved := SOME result; result end
+      fun accepted accepts goal =
+        case prepare goal of
+          SOME (result as (query, _)) =>
+            if accepts query then SOME result else NONE
+        | NONE => NONE
+    in
+      fn accepts => checked_interpreted_retry (accepted accepts)
+    end
+
+  fun has_native_int_bv (assumptions, conclusion) =
+    let
+      fun native tm =
+        if Term.is_comb tm then
+          let val rator = Term.rator tm in
+            (same_const rator smt_bv2nat_tm orelse
+             same_const rator smt_int2bv_tm) andalso
+            Library.fixed_word_widths rator
+          end
+        else false
+    in List.exists (Library.exists_shared_subterm native)
+         (conclusion :: assumptions) end
 
   fun has_theory_constant theory (assumptions, conclusion) =
     List.exists
