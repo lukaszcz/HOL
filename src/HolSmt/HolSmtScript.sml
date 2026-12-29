@@ -2810,6 +2810,60 @@ Proof
   REWRITE_TAC [integer_wordTheory.word_add_i2w]
 QED
 
+(* Positive, representable factors let nested signed quotients share the
+   circuit for their product. The inner quotient stays in signed range. *)
+Theorem int_quot_compose_pos[local]:
+  !i m n. 0n < m /\ 0n < n ==>
+            ((i quot &m) quot &n = i quot &(m * n))
+Proof
+  rpt gen_tac >> qspec_then `i` STRUCT_CASES_TAC integerTheory.INT_NUM_CASES >>
+  simp [integerTheory.INT_QUOT, integerTheory.INT_QUOT_NEG,
+        GSYM arithmeticTheory.NOT_ZERO_LT_ZERO, arithmeticTheory.MULT_POS,
+        arithmeticTheory.DIV_DIV_DIV_MULT, arithmeticTheory.MULT_COMM]
+QED
+
+Theorem int_quot_range_pos[local]:
+  !i m l h. l <= i /\ i <= h /\ l <= 0i /\ 0i <= h /\ 0n < m ==>
+              l <= i quot &m /\ i quot &m <= h
+Proof
+  rpt gen_tac >> qspec_then `i` STRUCT_CASES_TAC integerTheory.INT_NUM_CASES >>
+  simp [integerTheory.INT_QUOT, integerTheory.INT_QUOT_NEG,
+        GSYM arithmeticTheory.NOT_ZERO_LT_ZERO] >>
+  rpt strip_tac >> qmatch_goalsub_rename_tac `k DIV m` >>
+  `k DIV m <= k` by simp [arithmeticTheory.DIV_LESS_EQ] >>
+  `&(k DIV m) <= (&k:int)` by simp [] >> intLib.ARITH_TAC
+QED
+
+Theorem SMT_BVSDIV_COMPOSE_POS:
+  !x:'a word m n. 0n < m /\ 0n < n /\ m * n < words$INT_MIN(:'a) ==>
+    (smt_bvsdiv (smt_bvsdiv x (n2w m)) (n2w n) =
+     smt_bvsdiv x (n2w (m * n)))
+Proof
+  rpt strip_tac >>
+  `m <= m * n /\ n <= m * n`
+    by simp [Once arithmeticTheory.MULT_COMM, arithmeticTheory.GREATER_EQ,
+             arithmeticTheory.LE_MULT_RCANCEL] >>
+  `m < words$INT_MIN(:'a) /\ n < words$INT_MIN(:'a)` by decide_tac >>
+  `m < dimword(:'a) /\ n < dimword(:'a) /\ m * n < dimword(:'a)`
+    by metis_tac [wordsTheory.INT_MIN_LT_DIMWORD,
+                  arithmeticTheory.LESS_TRANS] >>
+  `(n2w m : 'a word) <> 0w /\ (n2w n : 'a word) <> 0w /\
+   (n2w (m * n) : 'a word) <> 0w`
+    by simp [wordsTheory.n2w_11, arithmeticTheory.LESS_MOD,
+             arithmeticTheory.MULT_POS,
+             GSYM arithmeticTheory.NOT_ZERO_LT_ZERO] >>
+  `integer_word$INT_MIN(:'a) <= w2i x quot &m /\
+   w2i x quot &m <= integer_word$INT_MAX(:'a)`
+    by (irule int_quot_range_pos >>
+        simp [integer_wordTheory.w2i_ge, integer_wordTheory.w2i_le,
+              integer_wordTheory.INT_MIN_def, integer_wordTheory.INT_MAX_def,
+              wordsTheory.ZERO_LT_INT_MIN] >>
+        intLib.ARITH_TAC) >>
+  simp [smt_bvsdiv_def, integer_wordTheory.word_quot,
+        integer_wordTheory.w2i_n2w_pos, integer_wordTheory.w2i_i2w,
+        int_quot_compose_pos]
+QED
+
 (* HOL's word_sdiv rounds toward minus infinity, so it is one less than
    bvsdiv when the division is inexact and the operands' signs differ, which
    is when bvsmod and bvsrem differ. *)

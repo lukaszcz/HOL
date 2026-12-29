@@ -954,6 +954,11 @@ struct
     run_clock (fn f => SmtThreadClock.apply_within_budget budget f x)
       (fn _ => NONE) (SOME o work)
 
+  (* An optional external solver trial also spends its allowance while
+     waiting for the solver. Preserve deadlines signalled by the work. *)
+  fun try_wall_slice budget work x =
+    run_clock (fn f => Timeout.apply budget f x) (fn _ => NONE) (SOME o work)
+
   datatype candidate_budget = Initial | Slice of Time.time | Unlimited
   datatype 'a candidate_result = Chosen of 'a | Declined | Deferred
 

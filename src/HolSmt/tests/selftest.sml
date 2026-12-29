@@ -1758,6 +1758,7 @@ in
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
     (``x:word32 / 6w = x / 2w / 3w``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+    (``x:word8 / 6w = x / 2w / 3w``, [thm_Z3p]),
     (``x:word32 / x = 1w``, sat_all),
     (``x:word32 <> 0w ==> (x / x = 1w)``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
