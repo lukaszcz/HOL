@@ -5705,7 +5705,7 @@ local
              raise error)
         in SmtResource.scoped_rung refused run SmtResource.Budgeted end
 
-  fun bv_rewrite_prove_with_word_prover shared_word word_arithmetic
+  fun bv_rewrite_prove_with_word_prover shared_word lowered_word word_arithmetic
       rewrite_profile direct_bv lowered_bv
       pre_bblast remember_refutation target =
     let
@@ -5732,8 +5732,8 @@ local
                 else Library.sat_counterexample evaluation
             | Library.Sat_counterexample NONE => Library.sat_counterexample ())
         in SmtWordProve.prove_with_shared_names run target end
-      fun shared_circuit graph arithmetic rest target =
-        SmtWordProve.schedule_rewrite_graph graph
+      fun shared_circuit binder_graph graph arithmetic rest target =
+        SmtWordProve.schedule_rewrite_graph binder_graph graph
           (SmtWordProve.bv_resource_prove_after_admission
             "rewrite(18)(binder-congruence)" decompose_once)
           arithmetic rest target
@@ -5752,67 +5752,37 @@ local
       case route of
         DirectBV =>
           (* Ring proofs avoid bit-blasting symbolic word products. *)
-          shared_circuit shared_word
+          shared_circuit false shared_word
             (if rewrite16_boolean_equality target then NONE
              else SOME (word_arithmetic rewrite_profile))
             (rewrite18 "rewrite(18)") target
       | LoweredBV =>
           (* Boolean fpa2bv residue bypasses WORD_ARITH and uses the same
              gated complete BBLAST. *)
-          shared_circuit NONE NONE
+          shared_circuit true (SOME lowered_word) NONE
             (rewrite18 "rewrite(18)(lowered-bv)") target
       | OutsideBV =>
           raise ERR "bv_rewrite_prove" "goal is outside the BV rewrite family"
     end
 
-  (* Preserve contiguous slices as one extraction instead of expanding a
-     separate word-width schema for every node in a long concat spine. *)
-  fun concat_extract_conv term =
-    let
-      val (left, right) = wordsSyntax.dest_word_concat term
-      val (high, left_low, source, _) = wordsSyntax.dest_word_extract left
-      val (middle, low, other_source, _) = wordsSyntax.dest_word_extract right
-      val _ = Term.aconv source other_source andalso
-        numSyntax.dest_numeral left_low =
-          Arbnum.plus1 (numSyntax.dest_numeral middle) orelse
-        raise Conv.UNCHANGED
-      (* Simplify only the bounded schema, before inserting a shared word. *)
-      val variable = Term.genvar (Term.type_of source)
-      val theorem = Drule.ISPECL [high, middle, low, variable]
-        (Thm.INST_TYPE
-          [{redex = Type.beta, residue = wordsSyntax.dim_of left},
-           {redex = Type.gamma, residue = wordsSyntax.dim_of right},
-           {redex = Type.delta, residue = wordsSyntax.dim_of term}]
-          wordsTheory.CONCAT_EXTRACT)
-      val theorem = simpLib.SIMP_RULE
-        (simpLib.++ (bossLib.arith_ss, wordsLib.SIZES_ss)) [] theorem
-      val theorem = Thm.INST [{redex = variable, residue = source}] theorem
-      val _ = Term.aconv (boolSyntax.lhs (Thm.concl theorem)) term orelse
-        raise Conv.UNCHANGED
-    in theorem end
-    handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
-
-  fun concat_compact_conv term =
-    let val (left, right) = wordsSyntax.dest_word_concat term
-    in
-      if wordsSyntax.is_word_literal left andalso
-         wordsSyntax.is_word_literal right then wordsLib.WORD_EVAL_CONV term
-      else concat_extract_conv term
-    end
-    handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
-
   (* Compact contiguous slices and lists of projections before blasting. *)
-  fun fresh_word_prove (state : state) word_prover target =
+  fun fresh_word_normalization (state : state) target =
     let
       fun compact term =
         if bitstringSyntax.is_v2w term then
           SmtListedBits.conv (#listed_bit_schemas state) term
-        else concat_compact_conv term
-      val normalized = if SmtResource.contains (fn subterm =>
-          wordsSyntax.is_word_concat subterm orelse
-          bitstringSyntax.is_v2w subterm) target then
+        else SmtWordProve.concat_compact_conv term
+    in
+      if SmtResource.contains (fn subterm =>
+           wordsSyntax.is_word_concat subterm orelse
+           bitstringSyntax.is_v2w subterm) target then
         SmtReplayCanon.dag_rewrite_conv compact target
       else Thm.REFL target
+    end
+
+  fun fresh_word_prove (state : state) word_prover target =
+    let
+      val normalized = fresh_word_normalization state target
       val theorem = word_prover (#word_context state)
         (boolSyntax.rhs (Thm.concl normalized))
     in Thm.EQ_MP (Thm.SYM normalized) theorem end
@@ -6590,11 +6560,25 @@ local
   fun shared_word_without_fresh_bits (state : state) =
     HOLset.isEmpty (#fresh_bits state)
 
-  fun bv_rewrite_prove prove_word word_arithmetic rewrite_profile pre_bblast
-      remember_refutation (state : state) =
+  fun shared_word_at_root state prove_word prove_normalized_word =
+    if shared_word_without_fresh_bits state then prove_word
+    else fn target =>
+      let
+        fun independent () =
+          not (SmtResource.exists_dag Term.is_abs target) andalso
+          not (has_fresh_bit state (SmtReplayImport.free_variables_dag target))
+        val _ = if Option.getOpt
+          (SmtResource.optional_step_metadata independent (), false) then ()
+          else raise ERR "shared_word_at_root" "referenced fresh state or binder"
+      in SmtWordProve.prove_with_graph_normalization
+           SmtWordProve.concat_normalization prove_normalized_word target end
+
+  fun bv_rewrite_prove prove_word prove_normalized_word word_arithmetic
+      rewrite_profile pre_bblast remember_refutation (state : state) =
     bv_rewrite_prove_with_word_prover
-      (if shared_word_without_fresh_bits state then SOME prove_word
-       else NONE)
+      (SOME (shared_word_at_root state prove_word prove_normalized_word))
+      (SmtWordProve.prove_with_graph_normalization
+        (fresh_word_normalization state) prove_normalized_word)
       word_arithmetic
       rewrite_profile SmtWordProve.has_word_atom
       (fn target => not (HOLset.isEmpty (#fresh_bits state)) andalso
@@ -7548,7 +7532,7 @@ local
     end
     handle Feedback.HOL_ERR _ => true
 
-    fun z3_rewrite_in_step prove_closed prove_word prefer_boolean defer_recovery
+    fun z3_rewrite_in_step prove_closed prove_word prove_normalized_word prefer_boolean defer_recovery
         under_binder
         source_match (refuted, remember_refutation) (state, t) =
   let
@@ -7559,7 +7543,7 @@ local
     (* A recursive obligation has its own conclusion and cannot use
        the entry rewrite's concrete refutation. *)
     fun recorded_child prefer_boolean pending under_binder input =
-      z3_rewrite_in_step prove_closed prove_word prefer_boolean
+      z3_rewrite_in_step prove_closed prove_word prove_normalized_word prefer_boolean
         (SOME (fn resume => pending := SOME resume)) under_binder NONE
         (Lib.K false, Lib.K ()) input
     fun required_child under_binder input =
@@ -8433,7 +8417,8 @@ local
         budgeted_rewrite word_arith_retry
           (fn () => rewrite16 rewrite_profile target)
       val thm =
-        (bv_rewrite_prove prove_word word_arithmetic (rewrite_profile "bit-vectors")
+        (bv_rewrite_prove prove_word prove_normalized_word word_arithmetic
+           (rewrite_profile "bit-vectors")
            pre_bblast_skeleton remember_refutation state t
          handle Feedback.HOL_ERR _ =>
 
@@ -8688,8 +8673,8 @@ local
      end) end))
   end
 
-  fun z3_rewrite prove_closed prove_word =
-    z3_rewrite_in_step prove_closed prove_word false NONE false
+  fun z3_rewrite prove_closed prove_word prove_normalized_word =
+    z3_rewrite_in_step prove_closed prove_word prove_normalized_word false NONE false
 
   (* Operand orientation preserves the unfolded circuit. When equally
      sized circuits have different sharing, try orientation first so that
@@ -8892,7 +8877,8 @@ local
       val (used_definition, proof) = visit (source, destination)
     in if used_definition then Susp.force proof else decline () end
 
-  fun z3_rewrite_entry prove_closed prove_word refutation (state, target) =
+  fun z3_rewrite_entry prove_closed prove_word prove_normalized_word
+      refutation (state, target) =
   if SmtRegLanProve.is_equiv target then
     (state, SmtRegLanProve.rewrite target)
   else
@@ -8953,7 +8939,8 @@ local
         let val theorem = profile "rewrite(entry)(word-conversion)"
           SmtWordProve.prove_conversion_rewrite canonical
         in (state_cache_thm state theorem, theorem) end)
-      (fn () => z3_rewrite prove_closed prove_word (Option.map source_match imported)
+      (fn () => z3_rewrite prove_closed prove_word prove_normalized_word
+        (Option.map source_match imported)
         refutation (state, canonical))
     val () = Option.app (fn holder => holder := NONE) imported
     val result = (state, Thm.EQ_MP (Thm.SYM orientation)
@@ -10870,6 +10857,10 @@ local
       val closed_step = Susp.delay (new_closed_step_prover prove_closed_step)
       val shared_word = Susp.delay (new_closed_step_prover
         (fn name => profile name SmtStepProve.prove_shared_word_graph))
+      val normalized_word = Susp.delay (new_closed_step_prover
+        (fn name => profile name SmtWordProve.graph_proof_body))
+      fun prove_normalized_word target =
+        Susp.force normalized_word "rewrite(step:normalized-word-graph)" target
       fun prove_closed name target = Susp.force closed_step name target
       fun prove_word target = Susp.force shared_word "rewrite(step:word-graph)" target
       val counterexample = Susp.delay (fn () =>
@@ -10888,7 +10879,8 @@ local
         else ()
       fun refuted () = !bv_refuted orelse Susp.force counterexample
     in
-      z3_rewrite_entry prove_closed prove_word (refuted, remember_refutation)
+      z3_rewrite_entry prove_closed prove_word prove_normalized_word
+        (refuted, remember_refutation)
         (state, target)
       handle failure as Feedback.HOL_ERR _ =>
         ((state,

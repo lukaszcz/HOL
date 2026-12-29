@@ -835,7 +835,7 @@ struct
 
   (* Given the caller's checked native continuations, choose when to try
      the optional graph proof. Binder congruence stays ahead of bit blast. *)
-  fun schedule_rewrite_graph graph decompose arithmetic native target =
+  fun schedule_rewrite_graph binder_graph graph decompose arithmetic native target =
     let
       fun next first second t =
         SmtResource.or_else (fn () => first t) (fn () => second t)
@@ -848,22 +848,79 @@ struct
         | NONE => next prove legacy
     in
       if not small andalso SmtResource.contains Term.is_abs target then
-        next decompose legacy target
+        let val continuation = case graph of
+            SOME prove => if binder_graph then next prove legacy else legacy
+          | NONE => legacy
+        in next decompose continuation target end
       else case graph of
           NONE => legacy target
         | SOME prove => if small then next legacy prove target
                         else large prove target
     end
 
-  fun prove_congruence_graph target =
+  (* Preserve contiguous slices as one extraction instead of expanding a
+     separate word-width schema for every node in a long concat spine. *)
+  fun concat_extract_conv term =
     let
-      val context = case Option.join (ThreadLocal.get divider_context) of
+      val (left, right) = wordsSyntax.dest_word_concat term
+      val (high, left_low, source, _) = wordsSyntax.dest_word_extract left
+      val (middle, low, other_source, _) = wordsSyntax.dest_word_extract right
+      val _ = Term.aconv source other_source andalso
+        numSyntax.dest_numeral left_low =
+          Arbnum.plus1 (numSyntax.dest_numeral middle) orelse
+        raise Conv.UNCHANGED
+      (* Simplify only the bounded schema, before inserting a shared word. *)
+      val variable = Term.genvar (Term.type_of source)
+      val theorem = Drule.ISPECL [high, middle, low, variable]
+        (Thm.INST_TYPE
+          [{redex = Type.beta, residue = wordsSyntax.dim_of left},
+           {redex = Type.gamma, residue = wordsSyntax.dim_of right},
+           {redex = Type.delta, residue = wordsSyntax.dim_of term}]
+          wordsTheory.CONCAT_EXTRACT)
+      val theorem = simpLib.SIMP_RULE
+        (simpLib.++ (bossLib.arith_ss, wordsLib.SIZES_ss)) [] theorem
+      val theorem = Thm.INST [{redex = variable, residue = source}] theorem
+      val _ = Term.aconv (boolSyntax.lhs (Thm.concl theorem)) term orelse
+        raise Conv.UNCHANGED
+    in theorem end
+    handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+
+  fun concat_compact_conv term =
+    let val (left, right) = wordsSyntax.dest_word_concat term
+    in
+      if wordsSyntax.is_word_literal left andalso
+         wordsSyntax.is_word_literal right then wordsLib.WORD_EVAL_CONV term
+      else concat_extract_conv term
+    end
+    handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+
+  fun concat_normalization target =
+    if SmtResource.exists_dag wordsSyntax.is_word_concat target then
+      SmtReplayCanon.dag_rewrite_conv concat_compact_conv target
+    else Thm.REFL target
+
+  fun graph_proof_body target =
+    let val context = case Option.join (ThreadLocal.get divider_context) of
           SOME (_, words) => words
         | NONE => SmtWordGraph.new_context ()
-    in
-      SmtResource.with_resource_step_time "BitVector" "word-circuit-replay"
-        (SmtNonlinearAbstract.prove (SmtWordGraph.prove_in context)) target
-    end
+    in SmtWordGraph.prove_in context target end
+
+  fun circuit_step proof =
+    SmtResource.with_resource_step_time "BitVector" "word-circuit-replay"
+      (SmtNonlinearAbstract.prove proof)
+
+  val prove_congruence_graph = circuit_step graph_proof_body
+
+  fun prove_with_graph_normalization normalize proof =
+    circuit_step (fn target =>
+      let
+        val normalization = normalize target
+        val (left,right) = boolSyntax.dest_eq (Thm.concl normalization)
+        val _ = if Term.aconv left target then ()
+          else raise ERR "prove_with_graph_normalization" "wrong input bridge"
+        val theorem = proof right
+        val restored = Thm.EQ_MP (Thm.SYM normalization) theorem
+      in restored end)
 
   fun divider_prove target =
     let
