@@ -2427,12 +2427,14 @@ struct
       if arithmetic_equivalence conclusion andalso Option.isSome
            (SmtReplayImport.bounded_raw_size arith_split_max_target_nodes
              target) then
-        SOME (profile "arith(whole-linear-relation)" whole_cases)
+        SOME (SmtResource.max_split_query_time,
+              profile "arith(whole-linear-relation)" whole_cases)
       else if (SmtReplayCanon.is_order conclusion orelse
                SmtReplayCanon.is_dual_order conclusion) andalso
               List.exists opaque (#2 (boolSyntax.strip_comb conclusion))
               andalso Library.small_arithmetic_target target then
-        SOME (profile "arith(linear-order-projection)" prove_projected_linear)
+        SOME (Time.fromReal (3.0 * SmtThreadClock.tick),
+              profile "arith(linear-order-projection)" prove_projected_linear)
       else NONE
     end
 
@@ -2448,9 +2450,7 @@ struct
         | NONE => prove_cases t
     in
       case compact_linear_method t of
-        SOME method =>
-          compact_linear_ladder (Time.fromReal (3.0 * SmtThreadClock.tick))
-            method ordinary t
+        SOME (limit, method) => compact_linear_ladder limit method ordinary t
       | NONE => ordinary ()
     end
     handle Counterexample =>
