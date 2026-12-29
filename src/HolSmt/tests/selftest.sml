@@ -3042,7 +3042,8 @@ val _ = block (fn () =>
     fun step (goal as (asms, target)) =
       ACCEPT_TAC (SmtStepProve.prove (map ASSUME asms) target) goal
     val checked = ("checked SMT step", true, step)
-    val bounds = ``0 <= i /\ 0 <= j /\ 0 <= (m - j) - n``
+    val bounds =
+      ``0 <= (i:int) /\ 0 <= (j:int) /\ 0 <= (m - j) - n``
     val nullable =
       ``(p:bool) /\ n <= smtstr_len s /\ smt_in_re (SmtStr []) r /\ -1 <= n``
   in
