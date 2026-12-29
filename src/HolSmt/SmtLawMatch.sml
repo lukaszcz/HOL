@@ -7,6 +7,15 @@ struct
   val ERR = Feedback.mk_HOL_ERR "SmtLawMatch"
   fun miss () = raise ERR "prove" "no associative-unit law applies"
 
+  fun or_else first fallback =
+    first () handle Feedback.HOL_ERR error =>
+      if SmtResource.is_limit error then raise Feedback.HOL_ERR error
+      else fallback ()
+
+  fun first _ [] = miss ()
+    | first apply (item :: rest) =
+        or_else (fn () => apply item) (fn () => first apply rest)
+
   fun ty_const thy name = Term.prim_mk_const {Thy = thy, Name = name}
   fun string_const name = ty_const "smtstring" name
 
@@ -157,7 +166,7 @@ struct
         if is_var pattern then
           let
             fun split prefix suffix =
-              SmtResource.or_else
+              or_else
                 (fn () => match pattern (segment head nil_term (rev prefix))
                   state (fn next =>
                     match_segments head nil_term rest suffix next continue))
@@ -228,7 +237,7 @@ struct
        numSyntax.is_less, numSyntax.is_leq,
        realSyntax.is_less, realSyntax.is_leq]
 
-  fun prove_condition premises target =
+  fun prove_condition use_arithmetic premises target =
     let
       val target_conv = premise_normalization target
       val goal = rhs (concl target_conv)
@@ -237,7 +246,7 @@ struct
           val fact = Conv.CONV_RULE premise_normalization theorem
         in EQ_MP (transport (concl fact) goal) fact end
       fun arithmetic () =
-        if arithmetic_condition goal then
+        if use_arithmetic andalso arithmetic_condition goal then
           let
             val facts = List.filter (arithmetic_condition o concl)
               (List.concat (map
@@ -248,66 +257,81 @@ struct
           in Drule.LIST_MP facts result end
         else miss ()
     in
-      SmtResource.or_else
+      or_else
         (fn () => SmtReplayCanon.prove_normalized_assumption
           premise_normalization premises target)
         (fn () =>
           let
-            val proof = SmtResource.or_else
-              (fn () => Lib.tryfind from_given premises) arithmetic
+            val proof = or_else
+              (fn () => first from_given premises) arithmetic
           in EQ_MP (SYM target_conv) proof end)
     end
 
-  fun discharge premises target =
+  fun discharge use_arithmetic premises target =
     case List.find (fn theorem => aconv (concl theorem) target) premises of
       SOME theorem => theorem
     | NONE =>
         case Lib.total dest_conj target of
           SOME (left, right) =>
-            SmtResource.or_else (fn () => prove_condition premises target)
-              (fn () => CONJ (discharge premises left)
-                             (discharge premises right))
-        | NONE => prove_condition premises target
+            or_else (fn () => prove_condition use_arithmetic premises target)
+              (fn () => CONJ (discharge use_arithmetic premises left)
+                             (discharge use_arithmetic premises right))
+        | NONE => prove_condition use_arithmetic premises target
 
-  fun prove_direct net premises target =
+  fun prepare net premises target =
     let
       val target_conv = premise_normalization target
       val normalized = normal (rhs (concl target_conv))
-      fun apply law =
+      fun prepare_law law = Susp.delay (fn () =>
         let
           val schema = Drule.SPEC_ALL law
           val (_, result) = strip_imp_only (concl schema)
+        in (schema, normal (conclusion_form result)) end)
+      val candidates = map prepare_law (Net.match (key normalized) net)
+      fun apply use_arithmetic law =
+        let
+          val (schema, pattern) = Susp.force law
           fun finish (types, terms) =
             let
               val bindings = map (fn {redex, residue} =>
                 {redex = Term.inst types redex, residue = residue}) terms
               val instance = Drule.INST_TY_TERM (bindings, types) schema
               val (guards, result) = strip_imp_only (concl instance)
-              val derived = Drule.LIST_MP (map (discharge premises) guards)
-                instance
+              val facts = map (discharge use_arithmetic premises) guards
+              val derived = Drule.LIST_MP facts instance
               val result_conv = premise_normalization result
               val bridge = transport (rhs (concl result_conv))
                 (rhs (concl target_conv))
             in EQ_MP (TRANS result_conv (TRANS bridge (SYM target_conv)))
                  derived
             end
-        in match (normal (conclusion_form result)) normalized ([], []) finish
-        end
-    in Lib.tryfind apply (Net.match (key normalized) net) end
+        in match pattern normalized ([], []) finish end
+    in fn use_arithmetic => first (apply use_arithmetic) candidates end
+
   fun prove net premises target =
-    SmtResource.or_else
-      (fn () => prove_direct net premises target)
-      (fn () =>
+    let
+      val direct = prepare net premises target
+      val reverse = Susp.delay (fn () =>
         if is_eq target then
-          let val (left, right) = dest_eq target in
-            SYM (prove_direct net premises (mk_eq (right, left)))
-          end
-        else case Lib.total SmtRegLanProve.dest_equiv target of
-          SOME (left, right) =>
-            SmtRegLanProve.sym
-              (prove_direct net premises
-                (SmtRegLanProve.mk_equiv (right, left)))
-        | NONE => miss ())
+          let
+            val (left, right) = dest_eq target
+            val swapped = prepare net premises (mk_eq (right, left))
+          in SYM o swapped end
+        else
+          case Lib.total SmtRegLanProve.dest_equiv target of
+            SOME (left, right) =>
+              let val swapped = prepare net premises
+                (SmtRegLanProve.mk_equiv (right, left))
+              in SmtRegLanProve.sym o swapped end
+          | NONE => fn _ => miss ())
+      fun run allow =
+        or_else (fn () => direct allow)
+          (fn () => Susp.force reverse allow)
+    in
+      (* Most CPC conditions are explicitly supplied. Exhaust the checked
+         fact matches before calling arithmetic on any segment assignment. *)
+      or_else (fn () => run false) (fn () => run true)
+    end
 
   val checked_laws = Susp.delay (fn () =>
     index (Drule.CONJUNCTS cpcStringRewriteTheory.string_laws))

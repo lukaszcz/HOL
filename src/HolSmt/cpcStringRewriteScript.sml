@@ -146,17 +146,23 @@ Theorem str_replace_all_no_contains =
   CONJ smt_seq_replace_all_absent
     smtstr_replace_all_absent
 
-Theorem str_replace_all_empty =
-  CONJ smt_seq_replace_all_empty
-    smtstr_replace_all_empty
+Theorem str_replace_all_empty:
+  (LENGTH (t : 'a list) = 0 ==> smt_seq_replace_all s t u = s) /\
+  (smtstr_len y = 0 ==> smtstr_replace_all x y z = x)
+Proof
+  simp [smt_seq_replace_all_empty, smtstr_replace_all_empty]
+QED
 
 Theorem str_replace_all_id =
   CONJ smt_seq_replace_all_id
     smtstr_replace_all_id
 
-Theorem str_replace_all_self =
-  CONJ smt_seq_replace_all_self
-    smtstr_replace_all_self
+Theorem str_replace_all_self:
+  (LENGTH (s : 'a list) <> 0 ==> smt_seq_replace_all s s u = u) /\
+  (smtstr_len x <> 0 ==> smtstr_replace_all x x y = y)
+Proof
+  simp [smt_seq_replace_all_self, smtstr_replace_all_self]
+QED
 
 Theorem str_replace_re_none = smtstr_replace_re_none
 
