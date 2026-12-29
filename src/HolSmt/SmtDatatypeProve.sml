@@ -1931,23 +1931,6 @@ struct
   fun datatype_prove_without_metis t =
     direct_datatype_prove [] NoMetis t
 
-  (* Establish a datatype consequence under its actual HOL assumptions.  The
-     closed implication is proved from TypeBase facts and then instantiated
-     with ASSUME, so callers never discard or manufacture hypotheses. *)
-  fun consequence_with_retry remember (assumptions, conclusion) =
-    let
-      val _ = List.app admit (conclusion :: assumptions)
-      val implication = List.foldr boolSyntax.mk_imp conclusion assumptions
-      val _ = admit implication
-      fun discharge theorem = List.foldl
-        (fn (assumption, thm) => Thm.MP thm (Thm.ASSUME assumption))
-        theorem assumptions
-      val mode = DeferMetis (fn retry =>
-        remember (fn () => Option.map discharge (retry ())))
-    in
-      discharge (direct_datatype_prove [] mode implication)
-    end
-
   in
     {prove=protect datatype_prove,
      prove_without_metis=protect datatype_prove_without_metis,
@@ -1955,8 +1938,6 @@ struct
        protect (datatype_prove_generalizing (DeferMetis remember)),
      exhaustiveness=protect exhaustiveness_prove,
      acyclicity=protect acyclicity_prove,
-     consequence_with_retry=fn remember =>
-       protect (consequence_with_retry remember),
      rewrites=protect datatype_rewrite_thms,
      with_simpset=fn prove => protect (fn () =>
        with_exported_rewrites prove) ()}
@@ -2025,9 +2006,6 @@ struct
         end
     in {admit=admit,prove=prove} end
 
-  fun datatype_consequence_with_retry remember (assumptions,conclusion) =
-    #consequence_with_retry (checked_procedures (default_admission ()))
-      remember (assumptions,conclusion)
   fun datatype_rewrite_thms_with_admission admit t =
     #rewrites (checked_procedures admit) t
 

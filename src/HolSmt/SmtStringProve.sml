@@ -784,24 +784,6 @@ struct
   val symbolic_string_prove =
     SmtSeqEquations.with_split symbolic_string_core
 
-  (* General automaton rules only.  Literal states and loop bounds are
-     specialized from these at replay time below. *)
-  val aut_transition_rules = [
-    smtstringz3Theory.aut_accept_range_deriv,
-    smtstringz3Theory.aut_accept_loop_deriv,
-    smtstringz3Theory.aut_accept_loop_nullable_deriv,
-    smtstringz3Theory.aut_accept_range_transition,
-    smtstringz3Theory.aut_accept_loop_transition,
-    smtstringz3Theory.aut_accept_loop_nullable_transition,
-    smtstringz3Theory.aut_accept_comp_transition,
-    smtstringz3Theory.aut_accept_comp_range_transition,
-    smtstringz3Theory.aut_accept_inter_range_comp_transition,
-    smtstringz3Theory.aut_accept_loop_empty,
-    smtstringz3Theory.aut_accept_loop_range_deriv,
-    smtstringz3Theory.aut_accept_loop_range_transition,
-    smtstringz3Theory.aut_accept_loop_once
-  ]
-
   val regex_normalizations = [
     smtstringz3Theory.seq_unit_def,
     smtstringTheory.re_nullable_def,
@@ -819,8 +801,7 @@ struct
     smtstringTheory.smtstr_len_def,
     smtstringz3Theory.aut_accept_zero,
     smtstringz3Theory.aut_accept_none,
-    smtstringz3Theory.aut_accept_transition_int
-  ] @ aut_transition_rules @ [
+    smtstringz3Theory.aut_accept_transition_int,
     smtstringz3Theory.aut_accept_empty,
     smtstringz3Theory.aut_accept_loop_range_length_int,
     smtstringz3Theory.smt_in_loop_range_nth_at,
@@ -848,8 +829,7 @@ struct
     smtstringz3Theory.aut_accept_plus_allchar_length_one,
     smtstringz3Theory.aut_accept_step,
     smtstringz3Theory.aut_accept_transition,
-    smtstringz3Theory.aut_accept_transition_int
-  ] @ aut_transition_rules @ [
+    smtstringz3Theory.aut_accept_transition_int,
     smtstringz3Theory.aut_accept_empty,
     smtstringz3Theory.aut_accept_none,
     smtstringz3Theory.aut_accept_loop_range_length_int,
@@ -888,7 +868,6 @@ struct
     [smtstringTheory.smtstr_len_nonnegative,
      integerTheory.int_ge,
      smtstringz3Theory.aut_accept_none,
-     smtstringz3Theory.aut_accept_loop_once,
      smtstringz3Theory.num_not_leq_prev,
      smtstringz3Theory.char_num_zero,
      smtstringz3Theory.seq_unit_def,
@@ -937,106 +916,428 @@ struct
       Lib.tryfind instantiate parametric_regex_length_rules
     end
 
-  val automaton_state_names =
-    const_name_set
-      (smtstring_consts "smtstringz3" ["aut_accept", "seq_nth_i"])
-
-  val automaton_loop_names =
-    const_name_set (smtstring_consts "smtstring" ["reglan_loop"])
-
-  fun combination_arg_conv index arity conversion =
-    if index = arity - 1 then Conv.RAND_CONV conversion
-    else Conv.RATOR_CONV
-      (combination_arg_conv index (arity - 1) conversion)
-
-  (* State and loop-bound numerals have one canonical spelling at the replay
-     boundary.  In particular, REDUCE_CONV proves SUC k = k+1 after a schema
-     is instantiated.  The conversion is deliberately scoped to aut.accept,
-     seq.nth_i and re.loop control arguments: Unicode payload numerals are
-     neither expanded into Peano form nor otherwise treated as states. *)
-  fun automaton_control_atom_conv term =
-    let
-      val (head, args) = boolSyntax.strip_comb term
-      val arity = List.length args
-      val reduce = Conv.QCONV reduceLib.REDUCE_CONV
-      fun changed conversion =
-        let
-          val theorem = conversion term
-          val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
-        in
-          if Term.aconv left right then raise Conv.UNCHANGED else theorem
-        end
-    in
-      if is_named_const automaton_state_names head andalso arity >= 2 then
-        changed (combination_arg_conv 1 arity reduce)
-      else if is_named_const automaton_loop_names head andalso arity = 3 then
-        changed (Conv.THENC
-          (combination_arg_conv 1 arity reduce,
-           combination_arg_conv 2 arity reduce))
-      else
-        raise Conv.UNCHANGED
-    end
-
-  fun automaton_control_conv term =
-    Conv.QCONV
-      (Conv.TOP_DEPTH_CONV automaton_control_atom_conv) term
-
-  fun replay_parametric_automaton_prove target =
-    let
-      fun is_aut_accept term =
-        let
-          val (head, args) = boolSyntax.strip_comb term
-        in
-          is_named_const automaton_state_names head andalso
-          List.length args = 3 andalso
-          let val {Name, ...} = Term.dest_thy_const head
-          in Name = "aut_accept" end
-        end
-        handle Feedback.HOL_ERR _ => false
-      fun anchors term = HolKernel.find_terms is_aut_accept term
-      val control_normalization = automaton_control_conv target
-      val control_target = boolSyntax.rhs (Thm.concl control_normalization)
-      val normalized_target = control_target
-      val target_anchors = anchors normalized_target
-      fun instantiate theorem (schema_anchor, target_anchor) =
-        let
-          val substitution =
-            Term.match_term schema_anchor target_anchor
-          val instance = Drule.INST_TY_TERM substitution theorem
-          val instance = Conv.CONV_RULE automaton_control_conv instance
-          val instance = simpLib.SIMP_RULE regex_reduce_ss
-            [smtstringz3Theory.aut_accept_loop_empty] instance
-          val oriented = Conv.CONV_RULE
-            (Conv.QCONV (Conv.TOP_DEPTH_CONV
-              SmtReplayCanon.reorient_equality_conv)) instance
-          val instance =
-            if Term.aconv (Thm.concl instance) normalized_target then instance
-            else if Term.aconv (Thm.concl oriented) normalized_target then
-              oriented
-            else raise ERR "replay_parametric_automaton_prove"
-              "specialized automaton rule has the wrong conclusion"
-        in
-          instance
-        end
-      fun theorem_instances theorem =
-        let val schema_anchors = anchors (Thm.concl theorem)
-        in
-          List.concat (List.map (fn schema_anchor =>
-            List.map (fn target_anchor =>
-              (theorem, (schema_anchor, target_anchor))) target_anchors)
-            schema_anchors)
-        end
-      val candidates = List.concat
-        (List.map theorem_instances aut_transition_rules)
-      val theorem = Lib.tryfind
-        (fn (schema, anchors) => instantiate schema anchors) candidates
-    in
-      Thm.EQ_MP (Thm.SYM control_normalization) theorem
-    end
-
   fun is_regex_goal t = mentions_any regex_names t
 
-  fun regex_prove t =
+  val regex_smt_in_re = Term.prim_mk_const
+    {Thy = "smtstring", Name = "smt_in_re"}
+  val regex_none = Term.prim_mk_const {Thy = "smtstring", Name = "reglan_none"}
+  val regex_inter =
+    Term.prim_mk_const {Thy = "smtstring", Name = "reglan_inter"}
+  val regex_comp = Term.prim_mk_const {Thy = "smtstring", Name = "reglan_comp"}
+
+  fun membership string regex = Term.list_mk_comb
+    (regex_smt_in_re, [string, regex])
+
+  fun dest_membership t = case boolSyntax.strip_comb t of
+      (head, [word, regex]) =>
+        if Term.same_const head regex_smt_in_re then (word, regex)
+        else raise ERR "dest_membership" "not regular-language membership"
+    | _ => raise ERR "dest_membership" "not regular-language membership"
+
+  fun specialize_result law =
+    let
+      val generic = Drule.SPEC_ALL law
+      val (_, result) = boolSyntax.dest_imp (Thm.concl generic)
+    in fn goal =>
+      Drule.INST_TY_TERM (Term.match_term result goal) generic
+    end
+
+  val membership_equiv = specialize_result smtstringTheory.smt_in_re_equiv
+  val membership_subset = specialize_result smtstringTheory.smt_in_re_subset
+  val membership_inter = Conv.REWR_CONV smtstringTheory.smt_in_re_inter
+  val membership_complement = Conv.REWR_CONV smtstringTheory.smt_in_re_comp
+
+  fun member_equivalence left right =
+    let
+      val (word, r) = dest_membership left
+      val (other, s) = dest_membership right
+      val same_word = SmtRegLanProve.new_operand_equality ()
+      fun whole_languages () =
+        let
+          val equiv = SmtRegLanDecide.equiv_prove (r, s)
+          val rule = membership_equiv
+            (boolSyntax.mk_eq (left, membership word s))
+          val theorem = SmtReplayTermBridge.match_mp rule equiv
+        in
+          SmtReplayTermBridge.align_conclusion (boolSyntax.mk_eq (left, right))
+            theorem
+        end
+      fun shifted () = SmtRegLanDecide.shifted_equiv (left, right)
+    in
+      if same_word (word, other)
+      then SmtResource.or_else whole_languages shifted
+      else shifted ()
+    end
+
+  (* Sign the memberships of one word, then combine them into one language.
+     The inclusion search sees the intersection only once. *)
+  fun signed_membership fact =
+    let val t = Thm.concl fact in
+      case Lib.total boolSyntax.dest_neg t of
+        NONE => (dest_membership t, fact)
+      | SOME atom =>
+          let
+            val (word, r) = dest_membership atom
+            val comp = Term.mk_comb (regex_comp, r)
+            val proof = Thm.EQ_MP
+              (Thm.SYM (membership_complement (membership word comp))) fact
+          in ((word, comp), proof) end
+    end
+
+  fun member_implication facts (word, rhs) =
+    let
+      val signed = List.mapPartial (Lib.total signed_membership) facts
+      val same_word = SmtRegLanProve.new_operand_equality ()
+      fun matching ((other, r), th) =
+        if same_word (word, other) then
+          SOME (r, SmtReplayTermBridge.align_conclusion
+            (membership word r) th)
+        else NONE
+      fun intersect ((a, left), (b, right)) =
+        let val r = Term.list_mk_comb (regex_inter, [a, b])
+        in (r, Thm.EQ_MP (Thm.SYM (membership_inter (membership word r)))
+                   (Thm.CONJ left right)) end
+      val right = membership word rhs
+      fun whole_languages () =
+        let
+          val (lhs, premise) =
+            case List.mapPartial matching signed of
+              first :: rest => List.foldl intersect first rest
+            | [] => raise ERR "member_implication"
+                "no memberships of this word"
+          val left = membership word lhs
+          val rule = membership_subset (boolSyntax.mk_imp (left, right))
+        in
+          Thm.MP (Thm.MP rule (SmtRegLanDecide.subset_prove (lhs, rhs)))
+            premise
+        end
+    in
+      SmtResource.or_else whole_languages (fn () =>
+        SmtRegLanDecide.shifted_implication (List.map #2 signed) right)
+    end
+
+  fun member_target facts target =
+    let
+      val (negative, atom) =
+        case Lib.total boolSyntax.dest_neg target of
+          NONE => (false, target)
+        | SOME atom => (true, atom)
+      val (word, r) = dest_membership atom
+      fun decide () =
+        let val evaluated = SmtRegLanDecide.member_conv atom in
+          if negative then Drule.EQF_ELIM evaluated
+          else Drule.EQT_ELIM evaluated
+        end
+    in
+      if null facts then decide ()
+      else SmtResource.or_else (fn () =>
+        if negative then
+          let val r' = Term.mk_comb (regex_comp, r)
+          in
+            Thm.EQ_MP (membership_complement (membership word r'))
+              (member_implication facts (word, r'))
+          end
+        else member_implication facts (word, r)) decide
+    end
+
+  fun member_rewrite target =
+    let
+      val (left, right) = boolSyntax.dest_eq target
+      val left_member = Lib.can dest_membership left
+      val right_member = Lib.can dest_membership right
+      fun eliminate member destination =
+        let
+          val proof =
+            if Term.aconv destination boolSyntax.T orelse
+               Term.aconv destination boolSyntax.F then
+              SmtRegLanDecide.member_conv member
+            else Conv.REWR_CONV smtstringTheory.smt_in_re_to_re member
+        in
+          Thm.TRANS proof (SmtReplayTermBridge.nodewise_equality
+            (boolSyntax.rhs (Thm.concl proof)) destination)
+        end
+    in
+      if left_member andalso right_member then member_equivalence left right
+      else if left_member then eliminate left right
+      else if right_member then Thm.SYM (eliminate right left)
+      else
+        raise ERR "member_rewrite" "not a regular-language membership rewrite"
+    end
+
+  fun regex_member_prove target =
+    let
+      open boolSyntax
+      val (assumptions, goal) = strip_imp_only target
+      val combined =
+        if null assumptions then NONE else SOME (list_mk_conj assumptions)
+      val facts = Susp.delay (fn () =>
+        case combined of
+          NONE => []
+        | SOME premise =>
+            SmtSeqEquations.conjunctive_facts (Thm.ASSUME premise))
+      fun deny conjunction =
+        let
+          val facts = SmtSeqEquations.conjunctive_facts
+            (Thm.ASSUME conjunction) @ Susp.force facts
+          val ((word, _), _) = Lib.tryfind signed_membership facts
+          val impossible = member_implication facts (word, regex_none)
+          val refuted = Drule.PART_MATCH dest_neg
+            smtstringTheory.smt_in_re_none (Thm.concl impossible)
+        in
+          Thm.NOT_INTRO (Thm.DISCH conjunction
+            (Thm.MP (Thm.NOT_ELIM refuted) impossible))
+        end
+      val proof =
+        if is_eq goal then member_rewrite goal
+        else if is_neg goal andalso is_conj (dest_neg goal) then
+          deny (dest_neg goal)
+        else
+          let
+            val atom = if is_neg goal then dest_neg goal else goal
+            val _ = dest_membership atom
+          in
+            member_target (Susp.force facts) goal
+          end
+    in
+      case (assumptions, combined) of
+        ([_], SOME premise) => Thm.DISCH premise proof
+      | (_, SOME premise) =>
+          (* The working facts share one hypothesis. Build currying on
+             names so the kernel does not compare the copied word terms
+             while merging hypotheses. *)
+          let
+            val names = List.map (fn _ => Term.genvar Type.bool) assumptions
+            val result = Term.genvar Type.bool
+            val rule = mk_imp (list_mk_conj names, result)
+            val facts = Drule.LIST_CONJ (List.map Thm.ASSUME names)
+            val body = Thm.MP (Thm.ASSUME rule) facts
+            val theorem = Thm.DISCH rule
+              (List.foldr (fn (p, th) => Thm.DISCH p th) body names)
+            val instance = Thm.INST
+              ({redex = result, residue = goal} ::
+               ListPair.map (fn (v, p) => {redex = v, residue = p})
+                 (names, assumptions)) theorem
+            val exact = SmtReplayTermBridge.align_conclusion goal proof
+          in Thm.MP instance (Thm.DISCH premise exact) end
+      | (_, NONE) => proof
+    end
+
+  val aut_accept_tm = Term.prim_mk_const
+    {Thy = "smtstringz3", Name = "aut_accept"}
+  val seq_nth_i_tm = Term.prim_mk_const
+    {Thy = "smtstringz3", Name = "seq_nth_i"}
+  val re_deriv_tm = Term.prim_mk_const
+    {Thy = "smtstring", Name = "re_deriv"}
+  val smt_len_tm = Term.prim_mk_const {Thy = "smtstring", Name = "smtstr_len"}
+
+  fun aut_accept (s, k, r) = Term.list_mk_comb (aut_accept_tm, [s,k,r])
+
+  fun dest_accept t =
+    case boolSyntax.strip_comb t of
+      (head, [s,k,r]) =>
+        if Term.same_const head aut_accept_tm then (s,k,r)
+        else raise ERR "dest_accept" "not an automaton state"
+    | _ => raise ERR "dest_accept" "not an automaton state"
+
+  fun transport_accept equivalence source destination =
+    let
+      val rule = Drule.PART_MATCH (#2 o boolSyntax.dest_imp)
+        smtstringz3Theory.aut_accept_equiv
+        (boolSyntax.mk_eq (Thm.concl source, destination))
+    in
+      Thm.EQ_MP (Thm.MP rule equivalence) source
+    end
+
+  val character_interval_simps =
+    simpLib.++ (regex_reduce_ss, simpLib.rewrites
+      [smtstringTheory.reglan_char_in_def, smtstringz3Theory.seq_nth_i_bound])
+
+  fun numeric_guard t =
+    let
+      val atom = if boolSyntax.is_neg t then boolSyntax.dest_neg t else t
+    in
+      case boolSyntax.strip_comb atom of
+        (_, a :: _) => Library.is_number_type (Term.type_of a)
+        | _ => false
+    end
+
+  (* Convert an equality involving the actual bounded character, keeping
+     any negation and the original proof's hypotheses. *)
+  fun character_guard code bound theorem =
+    let
+      open boolSyntax
+      val proposition = Thm.concl theorem
+      val negative = is_neg proposition
+      val atom = if negative then dest_neg proposition else proposition
+      val (left, right) = dest_eq atom
+      val width = fcpLib.index_type (Arbnum.fromInt 18)
+      fun is_packed_code word =
+        case Lib.total wordsSyntax.dest_n2w word of
+          SOME (value, index) =>
+            Type.compare (index, width) = EQUAL andalso
+            Term.aconv (Susp.force code)
+              (rhs (Thm.concl (regex_normalize value)))
+        | NONE => false
+      val _ = if is_packed_code left orelse is_packed_code right then ()
+              else raise ERR "character_guard" "not a guard on this character"
+      val numeric = mk_eq (wordsSyntax.mk_w2n left, wordsSyntax.mk_w2n right)
+      val restore = Conv.REWR_CONV wordsTheory.w2n_11 numeric
+      val restore = if negative then Thm.AP_TERM negation restore else restore
+      val lifted = Thm.EQ_MP (Thm.SYM restore) theorem
+      val unpack = Thm.MP (Drule.PART_MATCH (#1 o dest_imp)
+        smtstringz3Theory.char_word18_w2n_n2w (Thm.concl bound)) bound
+    in
+      simpLib.SIMP_RULE character_interval_simps [unpack] lifted
+    end
+
+  fun arithmetic_from arith facts target =
+    case List.find (Term.aconv target o Thm.concl) facts of
+      SOME th => th
+    | NONE =>
+        let
+          val normalize = Conv.QCONV
+            (simpLib.SIMP_CONV character_interval_simps [])
+          val premises = List.filter (numeric_guard o Thm.concl) facts
+          val goal = boolSyntax.list_mk_imp (List.map Thm.concl premises,
+                                            target)
+          val normalized = normalize goal
+          val residue = boolSyntax.rhs (Thm.concl normalized)
+          val proof = if Term.aconv residue boolSyntax.T then boolTheory.TRUTH
+            else arith residue
+        in
+          Drule.LIST_MP premises (Thm.EQ_MP (Thm.SYM normalized) proof)
+        end
+
+  (* A clause states an automaton successor, possibly paired with character
+     bounds. Prove it from the negations of the other disjuncts. *)
+  fun automaton_prove arith target =
+    let
+      open boolSyntax
+      val (antecedents, body) = strip_imp_only target
+      fun contains_accept term = List.exists (Lib.can dest_accept)
+        (strip_conj term)
+      val (destination, side) =
+        if is_disj body then
+          let val disjuncts = strip_disj body in
+            case List.find contains_accept disjuncts of
+              SOME goal =>
+                (goal, List.filter (not o Term.aconv goal) disjuncts)
+            | NONE => (F, disjuncts)
+          end
+        else if is_neg body then (F, [body])
+        else (body, [])
+      val _ =
+        if Term.aconv destination F orelse contains_accept destination then ()
+        else raise ERR "automaton_prove" "no successor or rejecting state"
+      val guard = antecedents @ List.map mk_neg side
+      val facts = List.concat (List.map
+        (SmtSeqEquations.conjunctive_facts o Thm.ASSUME) guard)
+      fun exact atom =
+        case List.find (Term.aconv atom o Thm.concl) facts of
+          SOME th => th
+        | NONE => raise ERR "automaton_prove" "the state has no premise"
+      fun initial () =
+        let
+          val opening = Conv.REWR_CONV smtstringz3Theory.aut_accept_zero
+            destination
+        in
+          Thm.EQ_MP (Thm.SYM opening) (exact (rhs (Thm.concl opening)))
+        end
+      fun from_state source =
+        let
+          val (s,k,r) = dest_accept (Thm.concl source)
+          val code = Term.list_mk_comb (seq_nth_i_tm, [s,k])
+          val next_index = numSyntax.mk_suc k
+          val after = aut_accept (s,next_index,
+            Term.list_mk_comb (re_deriv_tm,[code,r]))
+          fun advance () =
+            let
+              val transition = Drule.PART_MATCH (#2 o dest_imp)
+                smtstringz3Theory.aut_accept_step_int
+                (mk_eq (Thm.concl source, after))
+              val in_bounds = arithmetic_from arith facts
+                (#1 (dest_imp (Thm.concl transition)))
+            in Thm.EQ_MP (Thm.MP transition in_bounds) source end
+          val bound = Drule.PART_MATCH Lib.I smtstringz3Theory.seq_nth_i_bound
+            (numSyntax.mk_leq (code,
+              numSyntax.term_of_int SmtLib_String_Literal.max_code_point))
+          val normalized_code = Susp.delay (fn () =>
+            rhs (Thm.concl (regex_normalize code)))
+          val guards = List.mapPartial
+            (Lib.total (character_guard normalized_code bound)) facts
+          fun finish stepped interval derivative =
+            let
+              val facts = interval :: bound :: guards @ facts
+              val prove_numeric = arithmetic_from arith facts
+              fun prove term =
+                if is_conj term then
+                  let val (a,b) = dest_conj term
+                  in Thm.CONJ (prove a) (prove b) end
+                else
+                  case Lib.total dest_accept term of
+                    SOME (t,j,out) =>
+                      let
+                        val _ = if Term.aconv s t then ()
+                          else raise ERR "automaton_prove" "different strings"
+                        val equality = prove_numeric (mk_eq (next_index, j))
+                        val next = transport_accept (derivative out) stepped
+                          (aut_accept (s,next_index,out))
+                        val lift = Thm.AP_TERM
+                          (Term.mk_comb (aut_accept_tm,s)) equality
+                      in
+                        Thm.EQ_MP (Thm.AP_THM lift out) next
+                      end
+                  | NONE => prove_numeric term
+              fun impossible () =
+                let
+                  val empty = aut_accept (s,next_index,regex_none)
+                  val next =
+                    transport_accept (derivative regex_none) stepped empty
+                  val law = Drule.PART_MATCH dest_neg
+                    smtstringz3Theory.aut_accept_none empty
+                in Drule.CONTR destination (Thm.MP (Thm.NOT_ELIM law) next) end
+              fun reject () = SmtResource.or_else impossible
+                (fn () => Drule.CONTR destination (prove_numeric F))
+            in
+              if Term.aconv destination F then reject ()
+              else SmtResource.or_else (fn () => prove destination) reject
+            end
+          fun terminal () =
+            let
+              val law = Drule.PART_MATCH (lhs o #2 o dest_imp)
+                smtstringz3Theory.aut_accept_end (Thm.concl source)
+              val finished = arithmetic_from arith facts
+                (#1 (dest_imp (Thm.concl law)))
+              val nullable = Thm.EQ_MP (Thm.MP law finished) source
+              val opening = Conv.REWR_CONV smtstringTheory.re_nullable_correct
+                (Thm.concl nullable)
+              val empty = Thm.EQ_MP opening nullable
+              val denied = Drule.EQF_ELIM
+                (SmtRegLanDecide.member_conv (Thm.concl empty))
+            in Drule.CONTR destination (Thm.MP (Thm.NOT_ELIM denied) empty) end
+        in
+          SmtResource.or_else
+            (fn () => SmtRegLanDecide.derivative_cases (code,r)
+              (finish (advance ())))
+            terminal
+        end
+      val result = SmtResource.or_else initial
+        (fn () => Lib.tryfind from_state facts)
+      val guarded = List.foldr (fn (p,th) => Thm.DISCH p th) result guard
+    in
+      if Term.aconv (Thm.concl guarded) target then guarded
+      else
+        Thm.MP (SmtSkeletonProve.propositional_prove
+          (mk_imp (Thm.concl guarded,target))) guarded
+    end
+
+  fun regex_prove arith target =
+    if is_regex_goal target then
+      SmtResource.or_else (fn () => regex_member_prove target)
+        (fn () => automaton_prove arith target)
+    else raise ERR "regex_prove" "no regular-language observation"
+
+  fun regex_side_conditions t =
     if not (is_regex_goal t) then
       raise ERR "regex_prove" "no regex membership or aut.accept term"
     else
@@ -1053,12 +1354,6 @@ struct
                regex-length schemas, with a loud shape boundary. *)
            profile "regex(1)(parametric-length)"
              replay_parametric_regex_length_prove normalized
-           handle Feedback.HOL_ERR _ =>
-           (* E1(b): structural instantiation plus proof-producing
-              control-numeral normalization for the named parametric
-              automaton schemas. *)
-           profile "regex(2)(parametric-automaton)"
-             replay_parametric_automaton_prove normalized
            handle Feedback.HOL_ERR _ =>
            (* E1(b): bounded first-order search over the complete named regex
               lemma set used by this replay family. *)
@@ -1723,7 +2018,7 @@ struct
     in
       if not (is_regex_goal t) then symbolic ()
       else SmtResource.or_else symbolic (fn () =>
-        profile "string(4)(regex)" regex_prove t)
+        profile "string(4)(regex-side-conditions)" regex_side_conditions t)
     end
 
   fun string_prove_canonical arith_prove t =
@@ -1787,8 +2082,9 @@ struct
 
   fun string_step_evaluation_rung arith_prove t =
     SmtResource.budget_rung (fn () =>
-      on_canonical_target (fn u =>
-        (check_seq_type u; evaluate_string arith_prove u)) t)
+      SmtResource.or_else (fn () => regex_prove arith_prove t)
+        (fn () => on_canonical_target (fn u =>
+          (check_seq_type u; evaluate_string arith_prove u)) t))
 
   val occurrence_names =
     const_name_set
@@ -1801,17 +2097,21 @@ struct
     let
       fun occurs atom =
         is_named_const occurrence_names (#1 (boolSyntax.strip_comb atom))
-      val (_, body) = boolSyntax.strip_forall t
-    in
-      case boolSyntax.strip_imp_only body of
-        (_ :: _, conclusion) => states_occurrence conclusion
-      | ([], conclusion) =>
-          case Lib.total boolSyntax.dest_eq conclusion of
-            SOME (left, right) =>
-              Term.aconv right boolSyntax.T andalso occurs left orelse
-              Term.aconv left boolSyntax.T andalso occurs right
-          | NONE => occurs conclusion
-    end
+      fun descend term =
+        if Term.is_comb term andalso
+           Term.same_const (Term.rator term) boolSyntax.universal andalso
+           Term.is_abs (Term.rand term) then
+          descend (#2 (SmtResource.term_binder_under false (Term.rand term)))
+        else
+          case Lib.total boolSyntax.dest_imp_only term of
+            SOME (_, conclusion) => descend conclusion
+          | NONE =>
+              case Lib.total boolSyntax.dest_eq term of
+                SOME (left, right) =>
+                  boolSyntax.Teq right andalso occurs left orelse
+                  boolSyntax.Teq left andalso occurs right
+              | NONE => occurs term
+    in descend t end
 
   (* The occurrence shortcut and the symbolic search share each canonical
      lemma query.  Breached searches are revisited by the caller's ladder

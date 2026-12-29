@@ -796,11 +796,41 @@ Definition smt_float_restore_zero_sign_def:
     else y
 End
 
+(* A finite binade can contain fractions at its largest exponent only
+   when the fraction is wider than that exponent. Outward rounding can
+   then reach the first integer in the unrepresentable next binade. *)
+Definition smt_float_integral_overflow_def:
+  smt_float_integral_overflow mode (x : ('t,'w) float) <=>
+    mode <> RTZ /\
+    2 <= dimindex (:'w) /\
+    INT_MAX (:'w) < dimindex (:'t) /\
+    x.Exponent = UINT_MAXw - 1w /\
+    largest (:'t # 'w) <
+      abs (real_of_int (smt_real_to_int mode (float_to_real x)))
+End
+
+Theorem smt_float_integral_overflow_RTZ[simp]:
+  ~smt_float_integral_overflow RTZ x
+Proof
+  simp [smt_float_integral_overflow_def]
+QED
+
+Theorem smt_float_integral_overflow_safe:
+  mode = RTZ \/ dimindex (:'t) <= INT_MAX (:'w) ==>
+  ~smt_float_integral_overflow mode (x : ('t,'w) float)
+Proof
+  strip_tac >>
+  fs [smt_float_integral_overflow_def, arithmeticTheory.NOT_LESS]
+QED
+
 Definition smt_float_round_to_integral_def[nocompute]:
   smt_float_round_to_integral mode (x : ('t,'w) float) =
     case float_value x of
       Float r =>
-        smt_float_restore_zero_sign x (smt_integral_round mode r)
+        if smt_float_integral_overflow mode x then
+          if x.Sign = 1w then float_minus_infinity (:'t # 'w)
+          else float_plus_infinity (:'t # 'w)
+        else smt_float_restore_zero_sign x (smt_integral_round mode r)
     | _ => x
 End
 
@@ -808,7 +838,7 @@ End
    theorem deliberately delays the +0/-0 choice until the original float's
    sign is available. *)
 Theorem smt_float_round_to_integral_zero_class:
-  float_value x = Float r /\
+  float_value x = Float r /\ ~smt_float_integral_overflow mode x /\
   float_is_zero
     (smt_integral_round mode r : ('t,'w) float) ==>
   smt_float_round_to_integral mode x =
@@ -1788,9 +1818,11 @@ QED
 (* Both operations preserve the sign of a zero result. Native rounding
    quiets a NaN, and the SMT carrier maps every NaN to its canonical value. *)
 Theorem native_float_round_to_integral_canon[local]:
+  ~smt_float_integral_overflow (smtfp_rounding_of_binary mode) x ==>
   smtfp_intro (float_round_to_integral mode x) =
     smtfp_round_to_integral (smtfp_rounding_of_binary mode) (smtfp_intro x)
 Proof
+  strip_tac >>
   Cases_on `float_is_nan x`
   >- (
     `float_is_nan (float_round_to_integral mode x)`
@@ -1807,6 +1839,7 @@ Proof
 QED
 
 Theorem native_float_round_to_integral_transfer:
+  ~smt_float_integral_overflow (smtfp_rounding_of_binary mode) x ==>
   ~float_is_zero (float_round_to_integral mode x) ==>
   smtfp_intro (float_round_to_integral mode x) =
     smtfp_round_to_integral (smtfp_rounding_of_binary mode)
@@ -1824,22 +1857,26 @@ Proof
 QED
 
 Theorem native_float_round_to_integral_zero_transfer[local]:
-  float_is_zero (float_round_to_integral mode x) <=>
+  ~smt_float_integral_overflow (smtfp_rounding_of_binary mode) x ==>
+  (float_is_zero (float_round_to_integral mode x) <=>
   smtfp_is_zero
     (smtfp_round_to_integral (smtfp_rounding_of_binary mode)
-      (smtfp_intro x))
+      (smtfp_intro x)))
 Proof
-  simp [GSYM native_float_round_to_integral_canon, smtfp_is_zero_def]
+  disch_then (fn safe => rewrite_tac
+    [GSYM (MATCH_MP native_float_round_to_integral_canon safe)]) >>
+  simp [smtfp_is_zero_def]
 QED
 
 Theorem native_float_round_to_integral_guarded_transfer:
-  (~float_is_zero (float_round_to_integral mode x) ==>
-     P (smtfp_intro (float_round_to_integral mode x))) <=>
+  ~smt_float_integral_overflow (smtfp_rounding_of_binary mode) x ==>
+  ((~float_is_zero (float_round_to_integral mode x) ==>
+      P (smtfp_intro (float_round_to_integral mode x))) <=>
   (~smtfp_is_zero
       (smtfp_round_to_integral (smtfp_rounding_of_binary mode)
         (smtfp_intro x)) ==>
      P (smtfp_round_to_integral (smtfp_rounding_of_binary mode)
-          (smtfp_intro x)))
+          (smtfp_intro x))))
 Proof
   metis_tac [native_float_round_to_integral_transfer,
              native_float_round_to_integral_zero_transfer]

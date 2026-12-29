@@ -27,6 +27,9 @@ sig
   (* Closed facts about a fully applied arithmetic operator. *)
   val operator_facts : (Term.term * (Term.term -> Thm.thm list)) list
 
+  (* Refute bounded univariate facts drawn from the premises. *)
+  val refute_bounded : Thm.thm list -> Thm.thm
+
   val prove : Term.term -> Thm.thm
 
 end

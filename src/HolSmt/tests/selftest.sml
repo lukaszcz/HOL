@@ -594,15 +594,28 @@ in
     (``!(a:'a) b. CARD {a; b} = 2 <=> a <> b``, [thm_CVCp]),
     (``!(a:'a) b c. CARD {a; b; c} = 3 <=>
         a <> b /\ a <> c /\ b <> c``, [thm_CVCp]),
-    (* Z3 proves this through an array lemma outside its checked Bag replay
-       ladder; cvc5 supplies the native checked Bag certificate. *)
-    (``BAG_IN (x : bool) (BAG_INSERT y EMPTY_BAG) <=> x = y``, [thm_CVCp]),
+    (``BAG_IN (x : bool) (BAG_INSERT y EMPTY_BAG) <=> x = y``,
+      [thm_Z3p, thm_CVCp]),
+    (``BAG_UNION (BAG_UNION (a:int bag) b) (BAG_UNION c d) =
+        BAG_UNION (BAG_UNION a c) (BAG_UNION d b)``, [thm_Z3p, thm_CVCp]),
+    (``BAG_INTER (a:int bag) b = BAG_INTER b a``, [thm_Z3p, thm_CVCp]),
+    (``BAG_UNION (a (k:bool):bool bag) b = BAG_UNION b (a k)``, [thm_Z3p]),
+    (``BAG_UNION (a T:bool bag) b = BAG_UNION b (a F)``, [sat_Z3p]),
+    (``BAG_IN (x:bool) (if p then a else b:bool bag) <=>
+        0i < &((if p then a else b) x)``, [thm_Z3p]),
+    (``BAG_IN (x:bool) (if p then a else b:bool bag) <=>
+        0i < &((if p then b else a) x)``, [sat_Z3p]),
+    (``BAG_IN (x:word8) (a T) /\ BAG_IN x (a F) ==>
+        0i < &(a p x)``, [thm_Z3p]),
+    (``(k:bool) = j ==>
+        (BAG_IN (x:bool) ((if p then a else b) k) <=>
+         0i < &((if p then a else b) j x))``, [thm_Z3p]),
     (``!(b:int -> num) x.
         FINITE_BAG b ==> BAG_IN x b ==> 0i < &(b x)``, [thm_CVCp_ho]),
     (``!(p:(int -> int) -> bool) (b:int -> num) x.
         p (\k. k + 1) ==> FINITE_BAG b ==> BAG_IN x b ==>
         (if &(b x) <= 0i then 0i else 1i) = 1i``, [thm_CVCp_ho, thm_Z3p]),
-    (Thm.concl combinTheory.UPDATE_def, [thm_Z3p]),
+    (Thm.concl combinTheory.UPDATE_def, [thm_Z3p, thm_CVCp]),
     (``(smt_set_of (a : 'a) = (s : 'b set)) /\ (a = b) ==>
         (s = smt_set_of b)``, [thm_Z3p_v4, thm_CVCp]),
     (* Sets in cvc5's array encoding: a singleton, an applied set and an
@@ -717,6 +730,14 @@ in
       [thm_Z3p_v4, thm_CVCp]),
     (``~(smtstring$smt_in_re (smtstring$SmtStr [97]) r /\
          ~smtstring$smt_in_re (smtstring$SmtStr [97]) r)``,
+      [thm_Z3p_v4, thm_CVCp]),
+    (``smtstring$smt_in_re s (smtstring$reglan_union r r) <=>
+        smtstring$smt_in_re s r``, [thm_Z3p_v4, thm_CVCp]),
+    (``smtstring$smt_in_re s
+          (smtstring$reglan_concat r smtstring$reglan_none) <=>
+        smtstring$smt_in_re s smtstring$reglan_none``, [thm_Z3p_v4, thm_CVCp]),
+    (``smtstring$smt_in_re s (smtstring$reglan_star (smtstring$reglan_star r))
+        <=> smtstring$smt_in_re s (smtstring$reglan_star r)``,
       [thm_Z3p_v4, thm_CVCp]),
     (``smtstring$smtstr_to_int (smtstring$SmtStr [49; 50]) = 12``,
       [thm_Z3p_v4, thm_CVCp]),
@@ -1388,6 +1409,10 @@ in
        0 <= i / a + j / b + k / c /\
        i / a + j / b + k / c <= i + j + k``,
       [z3_checked_division, thm_CVCp]),
+    (* Exercise the direct Euclidean-division certificate too. *)
+    (``0 < (a:int) /\ 0 < b /\ 0 < c /\ 0 <= i /\ 0 <= j /\ 0 <= k ==>
+       0 <= ediv i a + ediv j b + ediv k c /\
+       ediv i a + ediv j b + ediv k c <= i + j + k``, [thm_Z3p_v4]),
 
     (* arithmetic inequalities: <, <=, >, >= *)
 
@@ -1601,7 +1626,7 @@ in
        non-empty sorts) can prove it *)
     (``?x. x = x``, thm_no_yices_v4),
     (``(?y. !x. P x y) ==> (!x. ?y. P x y)``,
-      [thm_AUTO, (*thm_CVC,*) thm_YO, thm_Z3, thm_Z3p_v4 (*, thm_CVCp *)]),
+      [thm_AUTO, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVCp]),
     (* CVC5 1.0.8 and Yices 1.0.28 report `unknown' for the next goal *)
     (``(!x. ?y. P x y) ==> (?y. !x. P x y)``,
       [(* sat_Z3, sat_Z3p: Z3 4.11 returns unknown on this polymorphic
@@ -1730,12 +1755,13 @@ in
     (* Yices does not support bit-vector division *)
 
     (``x:word32 / 4w = x / 2w / 2w``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
     (``x:word32 / 6w = x / 2w / 3w``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+    (``x:word8 / 6w = x / 2w / 3w``, [thm_Z3p]),
     (``x:word32 / x = 1w``, sat_all),
     (``x:word32 <> 0w ==> (x / x = 1w)``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``y:word8 <> 0w ==> (x / y = -x / -y)``, sat_all),
     (``y:word8 <> 0w ==> (x / y = -(-x / y))``, sat_all),
     (``y:word8 <> 0w ==> (x / y = -(x / -y))``, sat_all),
@@ -1749,30 +1775,30 @@ in
     (``x:word32 // 4w = x // 2w // 2w``,
       [thm_AUTO, thm_CVC, thm_CVCp, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 // 6w = x // 2w // 3w``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``x:word32 // x = 1w``, sat_all),
     (``x:word32 <> 0w ==> (x // x = 1w)``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
 
     (``y:word8 <> 0w ==> (x = x // y * y + word_mod x y)``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``y:word8 <> 0w ==> word_mod x y <+ y``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3, thm_CVCp, thm_Z3p]),
 
     (``y:word8 <> 0w ==> (x = x / y * y + word_rem x y)``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
 
     (``x:word8 < 0w /\ y < 0w  ==> (word_rem x y = -word_mod (-x) (-y))``,
       [(*thm_AUTO, thm_YO,*)thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``x:word8 < 0w /\ y >= 0w ==> (word_rem x y = -word_mod (-x) y)``,
       [thm_CVC, thm_CVCp (*thm_AUTO, thm_YO, thm_Z3, thm_Z3p*)]),
     (``x:word8 >= 0w /\ y < 0w ==> (word_rem x y = word_mod x (-y))``,
-      [(*thm_AUTO, thm_YO,*)thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
     (``x:word8 >= 0w /\ y >= 0w ==> (word_rem x y = word_mod x y)``,
       [thm_CVC, thm_CVCp, (*thm_AUTO, thm_YO,*) thm_Z3_v4(*, thm_Z3p_v4*)]),
 
     (``x:word8 < 0w /\ y < 0w  ==> (word_smod x y = -word_mod (-x) (-y))``,
-      [(*thm_AUTO, thm_YO,*)thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*)thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``x:word8 < 0w /\ y >= 0w ==> (word_smod x y = -word_mod (-x) y + y)``,
       sat_no_yices),
     (``x:word8 >= 0w /\ y < 0w ==> (word_smod x y = word_mod x (-y) + y)``,
@@ -2033,9 +2059,14 @@ in
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``~ 0w >=+ 0w:word32``, thm_all),
 
-    (* The oracles translate the Int/bit-vector conversions natively. *)
-    (``w2i (x:word8) = -1 ==> x = 255w``, [thm_Z3, thm_CVC]),
-    (``i2w (i:int) = (x:word8) ==> &w2n x = i % 256``, [thm_Z3, thm_CVC]),
+    (* The interpreted question translates Int/bit-vector conversions. *)
+    (``w2i (x:word8) = -1 ==> x = 255w``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``i2w (i:int) = (x:word8) ==> &w2n x = i % 256``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``w2i (x:word32) = -1 ==> x = 0xFFFFFFFFw``, [thm_Z3p, thm_CVCp]),
+    (``i2w i = (x:word16) ==> &w2n x = i % 65536``, [thm_Z3p, thm_CVCp]),
+    (``(x:word8) = i2w i ==> &w2n x = i % 256``, [thm_Z3p, thm_CVCp]),
     (``w2i (x:word8) = 5 ==> x = 6w``, [sat_Z3, sat_CVC]),
 
     (* Entangled naturals retain their arithmetic and coercion laws.
@@ -2113,7 +2144,7 @@ in
      (b <=+ a /\ a <> b <=> b <+ a) /\ (a <> b /\ b <=+ a <=> b <+ a) /\
      (b <= a /\ a <> b <=> b < a) /\ (a <> b /\ b <= a <=> b < a) /\
      (((v:word32) - w = 0w) <=> (v = w)) /\ (w - 0w = w)``,
-      [(*thm_AUTO,*) thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
+      [(*thm_AUTO,*) thm_CVC, thm_CVCp, thm_YO, thm_Z3, thm_Z3p]),
 
     (* from Yogesh Mahajan *)
     (``!(w: 18 word). (sw2sw w): 32 word = w2w ((16 >< 0) w: 17 word) +
@@ -2532,6 +2563,11 @@ in
          (smtfp_bits 0w 5w 4w : (4,3) smtfp)
          (smtfp_bits 0w 4w 0w : (4,3) smtfp) =
        smtfp_bits 0w 3w 0w``, [thm_Z3p_v4, thm_CVCp]),
+    (``smtfp_round_to_integral RTZ
+         (smtfp_round_to_integral RNE (x : (4,3) smtfp)) =
+       smtfp_round_to_integral RNE x``, [thm_Z3p_v4]),
+    (``smtfp_is_zero (x : (4,3) smtfp) ==>
+       smtfp_round_to_integral RTP x = x``, [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_round_to_integral RNA
          (smtfp_bits 1w 4w 4w : (4,3) smtfp) =
        smtfp_bits 1w 4w 8w``, [thm_Z3p_v4, thm_CVCp]),
@@ -2600,6 +2636,13 @@ in
       [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_is_zero (x : (10,5) smtfp) /\ smtfp_is_infinite y ==>
        smtfp_is_zero (smtfp_div RTN x y)``, [thm_Z3p_v4]),
+
+    (``smtfp_is_nan (smtfp_sqrt RNE (smtfp_ninf : (4,3) smtfp))``,
+      [thm_Z3p_v4, thm_CVCp]),
+    (``smtfp_lt (x : (4,3) smtfp) smtfp_pzero ==>
+       smtfp_is_nan (smtfp_sqrt RTZ x)``, [thm_Z3p_v4]),
+    (``smtfp_is_zero (x : (4,3) smtfp) ==> smtfp_sqrt RNE x = x``,
+      [thm_Z3p_v4]),
 
     (* A native binary_ieee comparison is rewritten through the proved
        transfer kit and then replays over the SMT FloatingPoint sort.  This
@@ -2747,7 +2790,7 @@ in
 
     (``!(x:real). 2 <= x /\ x <= 3 ==>
       0 < x - (x pow 3) / 6 + (x pow 5) / 120 - (x pow 7) / 5040``,
-        [(*thm_AUTO, thm_CVC,*) thm_Z3_v4(*, thm_Z3p_v4*)]),
+        [thm_Z3_v4, thm_CVCp]),
 
     (* Nested CPC applications in congruence sources. *)
     (``(if c then (f:int->int) else g) a = 1 ==> c ==> f a = 1``,
@@ -3295,6 +3338,12 @@ val proved_goals = [
   ([z3], ([``(\i:int. Num (h i)) =
       (if p then (\i. if i = k then (1:num) else 0)
        else (\i. if i = j then 1 else 0))``], ``(x:int) < x + 1``)),
+  (* Natural casts of LET variables and record projections. *)
+  ([z3, cvc], ([``(r:num option) =
+        (let n = Num i in if &n <= (k:int) then NONE else SOME n)``,
+      ``r = (NONE:num option)``, ``(i:int) < 0``], ``-i <= (k:int)``)),
+  ([z3, cvc], ([``(p:person) = q with age := (if b then Num i else n)``,
+      ``b:bool``, ``(i:int) < 0``], ``-(i:int) = &((p:person).age)``)),
   (* Datatypes in function domains, nested and recursive datatypes. *)
   ([z3, cvc], ([``(f:smt_keyed_store -> int) x < f y``],
      ``(x:smt_keyed_store) <> y``)),
@@ -4807,6 +4856,171 @@ fun replay_cpc_fixture (assumptions, goal) make_steps =
 
 val _ = block (fn () =>
   let
+    fun check (label, quantifier, rule, (source, target)) =
+      let
+        val _ = testutils.tprint label
+        val steps =
+          "(assume-push @p0 (" ^ quantifier ^
+          " ((b (Bag Int))) " ^ source ^ "))" ^
+          "(step @p1 (" ^ quantifier ^
+          " ((c (Bag Int))) " ^ target ^ ") :rule " ^ rule ^
+          " :premises (@p0))(step-pop @p2 :rule scope :premises (@p1))" ^
+          "(assume @p3 (not true))" ^
+          "(step @p4 false :rule generic :premises (@p2 @p3))"
+        val premises =
+          [``FINITE_BAG (bb:int -> num)``, ``BAG_IN (2:int) (bb:int -> num)``]
+        val theorem = replay_cpc_fixture (premises, boolSyntax.T) (Lib.K steps)
+        val _ = check_oracle_tags label theorem
+      in
+        if null (Thm.hyp theorem) andalso Thm.concl theorem ~~ T
+        then testutils.OK () else die "unexpected quantified count theorem"
+      end
+    val single = ("(bag.member 2 b)", "(< 0 (bag.count 2 c))")
+    val compound =
+      ("(and (bag.member 2 b) (bag.member 3 b))",
+       "(and (< 0 (bag.count (+ 1 1) c)) (< 0 (bag.count 3 c)))")
+  in
+    List.app check
+      [("Scoped CPC existential count", "exists", "generic", single),
+       ("Scoped CPC universal count", "forall", "generic", single),
+       ("Scoped CPC existential count with trust", "exists", "trust", single),
+       ("Scoped CPC universal count with trust", "forall", "trust", single),
+       ("Scoped CPC compound existential count", "exists", "generic", compound),
+       ("Scoped CPC compound universal count", "forall", "trust", compound)]
+  end)
+
+val _ = block (fn () =>
+  let
+    val irrational = ["(<= 1.0 x)", "(<= x 2.0)", "(<= (* x x) 2.0)",
+                      "(<= 2.0 (* x x))"]
+    val contradiction = ["(<= 2.0 y)", "(<= y 3.0)", "(<= (* y y) 1.0)"]
+    val consistent = ["(<= 1.0 x)", "(<= x 2.0)", "(<= (* x x) 4.0)",
+                      "(<= 1.0 (* x x))"]
+    val root = "(@indexed_root_predicate 1 (< x 0.0) (- x 3.0))"
+    fun replay assumptions =
+      let
+        val scope = root :: assumptions
+        fun push (i,t) =
+          "(assume-push @a" ^ Int.toString i ^ " " ^ t ^ ")"
+        fun pop 0 premise steps = (premise, String.concat (List.rev steps))
+          | pop i premise steps =
+              let
+                val id = "@s" ^ Int.toString i
+                val step = "(step-pop " ^ id ^ " :rule scope :premises (" ^
+                           premise ^ "))"
+              in pop (i-1) id (step :: steps) end
+        val (last, pops) = pop (length scope) "@trust" []
+        val text = "(declare-const x Real)(declare-const y Real)" ^
+          String.concat (List.map push (Lib.enumerate 0 scope)) ^
+          "(step @trust false :rule trust)" ^ pops ^
+          "(assume @neg (not true))(step @done false :rule generic :premises (" ^
+          last ^ " @neg))"
+      in Timeout.apply (Time.fromSeconds 5)
+           (replay_cpc_fixture ([], T)) (Lib.K text) end
+    fun succeed label assumptions =
+      let
+        val _ = testutils.tprint label
+        val theorem = replay assumptions
+        val _ = check_oracle_tags label theorem
+      in
+        if null (Thm.hyp theorem) andalso Thm.concl theorem ~~ T
+        then testutils.OK () else die "unexpected scoped root theorem"
+      end
+    val _ = succeed "Scoped CPC root with feasible group pushed first"
+      (irrational @ contradiction)
+    val _ = succeed "Scoped CPC root with feasible group pushed last"
+      (contradiction @ irrational)
+    val _ = testutils.tprint "Scoped CPC root with consistent bounds"
+  in
+    (ignore (replay consistent); die "accepted consistent scoped root bounds")
+    handle Feedback.HOL_ERR error =>
+      if String.isSubstring "CPC step @trust" (Feedback.message_of error)
+      then testutils.OK () else raise Feedback.HOL_ERR error
+  end)
+
+val _ = block (fn () =>
+  let
+    val equality = "(= (@div_by_zero x) (/_total x 0.0))"
+    fun proof argument_only valid =
+      let
+        val assumptions = "(assume-push @p0 (or " ^ equality ^ " q))" ^
+          (if valid then "(assume-push @p1 (or " ^ equality ^ " (not q)))"
+           else "(assume-push @p1 q)")
+        val trust =
+          if argument_only then " :rule trust :args (" ^ equality ^ ")"
+          else " " ^ equality ^ " :rule trust"
+      in
+        "(declare-const x Real)(declare-const q Bool)" ^ assumptions ^
+        "(step @p2" ^ trust ^ " :premises (@p0 @p1))" ^
+        "(step-pop @p3 :rule scope :premises (@p2))" ^
+        "(step-pop @p4 :rule scope :premises (@p3))" ^
+        "(assume @p5 (not true))" ^
+        "(step @p6 false :rule generic :premises (@p4 @p5))"
+      end
+    fun replay argument_only valid =
+      replay_cpc_fixture ([], boolSyntax.T)
+        (Lib.K (proof argument_only valid))
+    fun check (label, argument_only) =
+      let
+        val _ = testutils.tprint label
+        val theorem = replay argument_only true
+        val _ = check_oracle_tags label theorem
+        val _ = if null (Thm.hyp theorem) andalso Thm.concl theorem ~~ T
+          then () else die "unexpected trust theorem"
+        val _ = (ignore (replay argument_only false);
+                 die "proved an unsupported division equality")
+          handle Feedback.HOL_ERR error =>
+            if String.isSubstring "CPC step @p2" (message_of error) then ()
+            else raise Feedback.HOL_ERR error
+      in testutils.OK () end
+  in
+    List.app check
+      [("Scoped CPC trust with printed target", false),
+       ("Scoped CPC trust with argument target", true)]
+  end)
+
+val _ = block (fn () =>
+  let
+    val proposition = ``p:bool``
+    val sources = [proposition, boolSyntax.mk_neg proposition]
+    fun check (label, declaration, definition) =
+      let
+        val _ = testutils.tprint label
+        fun steps translation =
+          let
+            val (_, names) = SmtLib.translation_dicts translation
+            val p = Redblackmap.find (names, (proposition, 0))
+          in
+            declaration ^
+            "(assume @p0 " ^ p ^ ")" ^
+            "(assume @p1 (not " ^ p ^ "))" ^
+            "(assume @p2 " ^ definition ^ ")" ^
+            "(step @p3 (and " ^ p ^ " " ^ definition ^
+              ") :rule and_intro :premises (@p0 @p2))" ^
+            "(step @p4 " ^ p ^
+              " :rule and_elim :premises (@p3) :args (0))" ^
+            "(step @p5 false :rule contra :premises (@p4 @p1))"
+          end
+        val theorem = replay_cpc_fixture (sources, boolSyntax.F) steps
+        val _ = check_oracle_tags label theorem
+      in
+        if Thm.concl theorem ~~ boolSyntax.F andalso
+           HOLset.equal (Thm.hypset theorem,
+             HOLset.addList (Term.empty_tmset, sources))
+        then testutils.OK () else die "unexpected CPC definition sequent"
+      end
+  in
+    List.app check
+      [("CPC isolated value definition",
+        "(declare-const fresh_value Int)", "(= fresh_value 7)"),
+       ("CPC isolated function definition",
+        "(declare-fun fresh_function (Int Int) Int)",
+        "(forall ((x Int)) (forall ((y Int))" ^
+        " (= (fresh_function x y) (+ x y))))")]
+  end)
+
+val _ = block (fn () =>
+  let
     fun check (rule, goal, expression, args) =
       let
         val _ = testutils.tprint ("CPC " ^ rule)
@@ -5104,7 +5318,7 @@ val _ = block (fn () =>
             val text = expression (fn v => Redblackmap.find (names, (v,0)))
           in
             "(assume @p1 (not " ^ text ^ "))" ^
-            "(step @p2 " ^ text ^ " :rule arith)" ^
+            "(step @p2 " ^ text ^ " :rule generic_arithmetic)" ^
             "(step @p3 false :rule contra :premises (@p2 @p1))"
           end
         val theorem = replay_cpc_fixture ([], goal) steps
@@ -6079,6 +6293,48 @@ val _ = block (fn () =>
         else die (Hol_pp.thm_to_string th)
       end)
   in () end)
+
+val _ = block (fn () =>
+  if not (Z3.is_configured ()) then () else
+  let
+    val selected = ``(if p then a else b) T:word8 bag``
+    val shared = Term.subst [``b:word8 bag`` |-> selected]
+      ``BAG_MERGE (b:word8 bag) b``
+    val instantiate = Term.subst [``m:word8 bag`` |-> shared]
+    val premise = instantiate ``BAG_IN (x:word8) m``
+    val same = instantiate ``BAG_IN (x:word8) (BAG_MERGE m m)``
+    val other = instantiate ``BAG_IN (y:word8) (BAG_MERGE m m)``
+    val bridge = boolSyntax.mk_imp (premise,other)
+    fun check (label,asms,goal,required) = run_test (fn () =>
+      let
+        val _ = testutils.tprint label
+        val theorem = Tactical.TAC_PROOF ((asms,goal),HolSmtLib.Z3_TAC)
+        val hyps = Thm.hyp theorem
+      in
+        if Thm.concl theorem ~~ goal
+           andalso List.all (fn h => List.exists (Term.aconv h) hyps) required
+           andalso List.all (fn h => List.exists (Term.aconv h) asms) hyps then
+          (check_oracle_tags label theorem; testutils.OK ())
+        else die (Hol_pp.thm_to_string theorem)
+      end)
+  in
+    List.app check
+      [("Z3 keeps membership of a shared conditional bag",
+        [premise,``q:bool``],same,[premise]),
+       ("Z3 shares bag terms across a premise and an implication",
+        [premise,bridge],other,[premise,bridge]),
+       ("Z3 shares bag terms across an implication and a premise",
+        [bridge,premise],other,[premise,bridge])];
+    run_test (fn () =>
+      let
+        val _ = testutils.tprint "Z3 leaves a shared conditional bag open"
+        val leaf = ``(if p then a else b) T:bool bag``
+        val shared = Term.subst [``c:bool bag`` |-> leaf]
+          ``BAG_MERGE (c:bool bag) c``
+        val goal = Term.subst [``m:bool bag`` |-> shared]
+          ``BAG_MERGE (m:bool bag) m = EMPTY_BAG``
+      in expect_sat "Z3 (proofs)" HolSmtLib.Z3_TAC goal; testutils.OK () end)
+  end)
 
 val _ = block (fn () =>
   if not (CVC.is_configured ()) then () else
@@ -7431,6 +7687,13 @@ val _ = block (fn () =>
        ("Z3 replays a renamed rule inside a let",
         ("unit-resolution", "new-rule"))]
   end)
+
+val _ = block (fn () =>
+  List.app (fn goal => proves cvc ([], goal))
+    [``intreal$is_int x <=> (x = real_of_int (intreal$INT_FLOOR x))``,
+     ``abs (x:real) = if x < 0 then -x else x``,
+     ``(?x:'a. P x /\ Q x) ==> (?x. P x) /\ ?x. Q x``,
+     ``s SUBSET t /\ t SUBSET u ==> s SUBSET (u:'a set)``])
 
 val () =
   case List.rev (!failures) of

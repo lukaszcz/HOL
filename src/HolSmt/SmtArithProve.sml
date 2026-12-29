@@ -1561,7 +1561,8 @@ struct
     fun among constants head =
       List.exists (Term.same_const head) constants
     val literal = SmtCongruence.literal_value
-    fun is_literal t = Option.isSome (literal t)
+    fun is_literal t = Option.isSome (literal t) orelse
+      (Term.type_of t = realSyntax.real_ty andalso SmtReplayCanon.is_literal t)
     fun first_literal arguments =
       case arguments of
         a :: _ => is_literal a
@@ -1992,7 +1993,8 @@ struct
       | Unread => NONE
 
   fun linear_leaf t =
-    Term.is_var t orelse Library.is_numeric_literal t
+    Term.is_var t orelse Library.is_numeric_literal t orelse
+    (Term.type_of t = realSyntax.real_ty andalso SmtReplayCanon.is_literal t)
 
   (* Relate integer and real comparisons before abstracting casts.
      Pushing casts through arithmetic makes equivalent operands share one
@@ -2038,12 +2040,13 @@ struct
       val seen = SmtReplayCanon.new_pointer_table ()
       val order = SmtSkeletonProve.new_semantic_order ()
       val atoms = ref (Redblackmap.mkDict order)
+      val fresh = SmtSkeletonProve.new_fresh_variable [t]
       val substitutions = ref []
       fun abstract atom =
         case Redblackmap.peek (!atoms, atom) of
           SOME variable => variable
         | NONE =>
-            let val variable = Term.genvar (Term.type_of atom) in
+            let val variable = fresh (Term.type_of atom) in
               atoms := Redblackmap.insert (!atoms, atom, variable);
               substitutions :=
                 {redex = variable, residue = atom} :: !substitutions;
@@ -2074,6 +2077,8 @@ struct
         raise ERR "prove_quantified_linear" "open arithmetic projection"
     in SmtSkeletonProve.exact_conclusion t (Thm.INST (!substitutions) theorem)
     end
+
+  val prove_projected_linear = abstract_linear_quantifiers
 
   (* Omega can eliminate genuine integer and natural quantifiers. Admit
      just the linear fragment it understands, keeping the binders intact.
@@ -2139,14 +2144,20 @@ struct
 
   fun linear_with_quantified_atoms body =
     let
+      fun opaque_choice term = boolSyntax.is_select term andalso
+        Library.is_number_type (Term.type_of term)
       fun prove target =
-        normalize_quantified_atoms target
-        handle Feedback.HOL_ERR _ =>
-          (profile "arith(linear-quantified-atoms)"
-             abstract_linear_quantifiers target
-           handle Feedback.HOL_ERR _ =>
-             profile "arith(linear-quantifier-elimination)"
-               eliminate_linear_quantifiers target)
+        let
+          fun canonical () = normalize_quantified_atoms target
+          fun project () = profile "arith(linear-quantified-atoms)"
+            abstract_linear_quantifiers target
+          val (first, second) =
+            if SmtResource.exists_dag opaque_choice target then
+              (project, canonical)
+            else (canonical, project)
+        in SmtResource.or_else first (fn () => SmtResource.or_else second
+             (fn () => profile "arith(linear-quantifier-elimination)"
+               eliminate_linear_quantifiers target)) end
     in
       SmtResource.with_cpu_time SmtResource.max_split_query_time
         (fn _ => raise ERR "prove" "quantified linear decision timed out")
@@ -2156,19 +2167,170 @@ struct
   val prove_quantified_linear =
     with_prepared linear_with_quantified_atoms reject_quantifiers
 
-  val prove = with_prepared linear_with_quantified_atoms (fn t =>
+  (* A polynomial equality can use the same scalar value on both sides
+     without deciding the subterm that supplies it. Avoid canonicalizing
+     such a subterm before the ring decision. *)
+  fun prove_polynomial_projection target =
+    let
+      val (left, right) = boolSyntax.dest_eq target
+      fun polynomial term = SmtReplayCanon.is_arithmetic term orelse
+                            intrealSyntax.is_real_of_int term
+      val _ = polynomial left orelse polynomial right orelse
+        raise ERR "prove_polynomial_projection" "no polynomial operator"
+      val fresh = SmtSkeletonProve.new_fresh_variable [target]
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun project terms =
+        let
+          val memo = SmtReplayCanon.new_pointer_table ()
+          val atoms = ref (Redblackmap.mkDict order)
+          val instances = ref []
+          fun name term =
+            case Redblackmap.peek (!atoms, term) of
+              SOME variable => variable
+            | NONE =>
+                let val variable = fresh (Term.type_of term) in
+                  atoms := Redblackmap.insert (!atoms, term, variable);
+                  instances := {redex = variable, residue = term} :: !instances;
+                  variable
+                end
+          fun visit term = SmtPointerTable.memo memo term (fn () =>
+            if polynomial term then
+              let
+                val (operator, operands) = boolSyntax.strip_comb term
+                val projected = List.map visit operands
+              in
+                if ListPair.allEq Portable.pointer_eq (operands, projected)
+                then term else Term.list_mk_comb (operator, projected)
+              end
+            else if Term.is_var term orelse SmtReplayCanon.is_literal term
+            then term else name term)
+        in (List.map visit terms, !instances) end
+      fun solve [left, right] = SmtReplayCanon.prove_polynomial_equality
+            (boolSyntax.mk_eq (left, right))
+        | solve _ = raise ERR "prove_polynomial_projection" "expected equality"
+      val (projected, instances) = project [left, right]
+      val _ = not (null instances) orelse
+        raise ERR "prove_polynomial_projection" "no opaque arithmetic value"
+      fun shared terms = List.exists
+        (SmtReplayCanon.shared_skeleton polynomial) terms
+      (* Instantiate only compact node equations. Restoring a theorem of
+         the whole projected DAG by native INST would walk its tree. *)
+      fun normalize_scalar term =
+        case project [term] of
+          ([scalar], assignments) =>
+            let
+              val _ = not (shared [scalar]) orelse
+                raise ERR "prove_polynomial_projection" "scalar form is shared"
+              val normal = SmtReplayCanon.normalize_polynomial
+                (SmtReplayCanon.polynomial_conv (Term.type_of term)) scalar
+            in SmtReplayTermBridge.exact_left term (Thm.INST assignments normal)
+            end
+        | _ => raise ERR "prove_polynomial_projection" "expected scalar"
+      fun shared_proof () =
+        let
+          val conversion = SmtReplayCanon.shared_polynomial_conv polynomial
+            normalize_scalar (fn normalize => fn term =>
+              if SmtReplayCanon.proposition term then
+                SmtReplayCanon.operand_congruence normalize term
+              else NONE) target
+          val bridge = case conversion of SOME theorem => theorem
+            | NONE => raise ERR "prove_polynomial_projection"
+                "shared form made no progress"
+          val (normalized_left, normalized_right) =
+            boolSyntax.dest_eq (boolSyntax.rhs (Thm.concl bridge))
+          val (normalized, restore) = project [normalized_left, normalized_right]
+          val _ = not (shared normalized) orelse
+            raise ERR "prove_polynomial_projection" "normalized form is shared"
+        in
+          SmtReplayTermBridge.match_eq_mp (Thm.SYM bridge)
+            (Thm.INST restore (solve normalized))
+        end
+    in
+      if shared projected then shared_proof ()
+      else SmtReplayTermBridge.align_conclusion target
+        (Thm.INST instances (solve projected))
+    end
+
+  (* An integer cast cannot equal a nonintegral real literal, independent
+     of the integer operand. Evaluate the integrality test on the literal
+     before any attempt to normalize the opaque operand. *)
+  fun prove_nonintegral_cast target =
+    let
+      val (premises, conclusion) = boolSyntax.strip_imp_only target
+      val (equality, restore) =
+        if boolSyntax.is_neg conclusion then
+          (boolSyntax.dest_neg conclusion, Lib.I)
+        else
+          let val (left, right) = boolSyntax.dest_eq conclusion in
+            if Term.aconv right boolSyntax.F then (left, Drule.EQF_INTRO)
+            else if Term.aconv left boolSyntax.F then
+              (right, Thm.SYM o Drule.EQF_INTRO)
+            else raise ERR "prove_nonintegral_cast" "not a disequality"
+          end
+      val (left, right) = boolSyntax.dest_eq equality
+      val (literal, assumed) =
+        if intrealSyntax.is_real_of_int left then (right, Thm.ASSUME equality)
+        else if intrealSyntax.is_real_of_int right then
+          (left, Thm.SYM (Thm.ASSUME equality))
+        else raise ERR "prove_nonintegral_cast" "no integer cast"
+      val _ = SmtReplayCanon.is_literal literal orelse
+        raise ERR "prove_nonintegral_cast" "no real literal"
+      val integrality = Thm.CONJUNCT2 (Conv.CONV_RULE
+        (Conv.REWR_CONV HolSmtTheory.real_of_int_eq_floor) assumed)
+      val test = Conv.CONV_RULE
+        (Conv.REWR_CONV intrealTheory.is_int_def) integrality
+      val contradiction = Conv.CONV_RULE SmtReplayCanon.ground_evaluate_conv test
+      val theorem = restore (Thm.NOT_INTRO (Thm.DISCH equality contradiction))
+    in List.foldr (fn (premise, proof) => Thm.DISCH premise proof)
+         theorem premises end
+
+  val prove_arithmetic = with_prepared linear_with_quantified_atoms (fn t =>
     let
       fun with_cases plan s =
         search plan s
         handle error as Feedback.HOL_ERR _ => case_prover () error s
       val prove_cases = decide with_cases
+      fun ordinary () =
+        case without_boolean_premises prove_cases t of
+          SOME theorem => theorem
+        | NONE => prove_cases t
+      (* A linear combination of facts about conditional values does not
+         need to determine each guard. Keep those values as shared atoms. *)
+      fun opaque target =
+        let
+          fun numeric_conditional term = boolSyntax.is_cond term andalso
+            Library.is_number_type (Term.type_of term)
+          fun children _ term =
+            if numeric_conditional term then []
+            else if is_connective term orelse is_atom term then
+              #2 (boolSyntax.strip_comb term)
+            else []
+          val order = SmtSkeletonProve.new_semantic_order ()
+          val atoms = ref (HOLset.empty order)
+          fun collect term =
+            if numeric_conditional term then atoms := HOLset.add (!atoms, term)
+            else ()
+          val _ = SmtResource.walk_dag children collect (Lib.K true) target
+        in
+          case HOLset.listItems (!atoms) of
+            atoms as _ :: _ :: _ =>
+              Library.prove_abstracting_atoms_with
+                {native_fallback = false} linear_decision atoms target
+          | _ => raise ERR "prove" "no conditional linear combination"
+        end
     in
-      case without_boolean_premises prove_cases t of
-        SOME theorem => theorem
-      | NONE => prove_cases t
+      if Library.contains_conditional t then
+        SmtResource.budget_ladder
+          (SmtResource.limited_rung SmtResource.max_split_query_time opaque t)
+          [fn _ => SOME (ordinary ())]
+      else ordinary ()
     end
     handle Counterexample =>
       raise ERR "prove" "the goal is false for some values of its variables")
+
+  fun prove target =
+    SmtResource.or_else (fn () => prove_nonintegral_cast target)
+      (fn () => prove_arithmetic target)
 
   fun nonlinear_cases target =
     let
@@ -2272,6 +2434,56 @@ struct
     end
 
   val conditional_prove = conditional_cases prove
+
+  val ordered_conditional_conv =
+    let
+      val x = Term.mk_var ("x", intSyntax.int_ty)
+      val y = Term.mk_var ("y", intSyntax.int_ty)
+      fun minimum_bound select bound =
+        let
+          val lower = Drule.SPECL [bound, x, y] integerTheory.INT_MIN_LT
+          val premise = #1 (boolSyntax.dest_imp_only (Thm.concl lower))
+          val impossible = select (Thm.MP lower (Thm.ASSUME premise))
+          val irreflexive = Thm.SPEC bound
+            (Drule.GEN_ALL integerTheory.INT_LT_REFL)
+          val contradiction = Thm.MP (Thm.NOT_ELIM irreflexive) impossible
+        in Drule.GEN_ALL (Thm.NOT_INTRO (Thm.DISCH premise contradiction)) end
+      val rules = SmtSharedSimp.rules (simpLib.++ (boolSimps.bool_ss,
+        simpLib.rewrites [Conv.GSYM integerTheory.INT_MIN,
+          integerTheory.INT_LE_TOTAL, minimum_bound Thm.CONJUNCT1 x,
+          minimum_bound Thm.CONJUNCT2 y]))
+      fun simplify term = Option.getOpt
+        (SmtSharedSimp.normal_form rules [] term, Thm.REFL term)
+    in
+      Conv.EVERY_CONV [Conv.QCONV SmtReplayCanon.z3_relation_dual_conv,
+        Conv.QCONV (SmtReplayCanon.dag_rewrite_conv
+          SmtReplayCanon.z3_order_cond_polarity_conv),
+        Conv.QCONV SmtReplayCanon.polynomial_components_conv, simplify]
+    end
+
+  fun on_conditional_atoms method = with_prepared reject_quantifiers
+    (fn target =>
+      case Library.arith_conditional_atoms target of
+        [] => raise ERR "on_conditional_atoms" "no numeric conditional"
+      | atoms => method atoms target)
+
+  (* Give ordinary arithmetic a brief chance to use the conditionals as
+     opaque values. Bound its trial so it cannot starve branch reasoning.
+     Bounds handle independent guards; splitting uses shared cases. *)
+  fun step_conditional_rungs target =
+    let
+      val brief = Time.fromReal SmtThreadClock.tick
+      val trial = SmtResource.max_split_query_time
+    in
+      {ordinary = SmtResource.limited_rung brief prove target,
+       opaque = SmtResource.limited_rung trial
+         (on_conditional_atoms (Library.prove_abstracting_atoms prove)) target,
+       bounds = SmtResource.limited_rung trial
+         (on_conditional_atoms
+           (Library.arith_prove_conditional_bounds nonlinear_cases)) target,
+       split = SmtResource.limited_rung trial
+         (with_prepared reject_quantifiers conditional_prove) target}
+    end
 
   (* Collect remainders and conditional magnitudes in the conclusion.
      The operands of Euclidean operations are opaque: their subterms

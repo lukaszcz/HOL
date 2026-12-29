@@ -182,7 +182,7 @@ Proof
   asm_simp_tac bool_ss [extract_sign, w2i_eq_w2n, INT_EXP, GSYM dimword_def]
 QED
 
-Theorem concat_as_word[local]:
+Theorem concat_as_word:
   !x:'a word. !y:'b word.
     FINITE (UNIV:'a set) /\ FINITE (UNIV:'b set) /\
     dimindex (:'c) = dimindex (:'a) + dimindex (:'b) ==>

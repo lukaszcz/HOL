@@ -18,6 +18,12 @@ sig
 
   (* Singleton queries reuse the kernel result for shared binders. *)
   val free_variables_dag : Term.term -> Term.term HOLset.set
+  (* The caller admits native work before each shared binder is visited. *)
+  val free_variables_dag_ordered : (Term.term -> unit) ->
+    (Term.term * Term.term -> order) -> Term.term -> Term.term HOLset.set
+  val free_variables_dag_using : (Term.term -> unit) -> Term.term ->
+    Term.term HOLset.set
+  val new_free_variable_cache : int -> Term.term -> Term.term HOLset.set
   val has_free_variables_dag : Term.term -> bool
 
   (* Count-only view: marker names may collide with free variables. Never
@@ -30,6 +36,9 @@ sig
 
   (* The raw Term.term_size metric excludes the binder variable slot. *)
   val bounded_raw_size : int -> Term.term -> int option
+  (* Count unfolded nodes, including a variable slot for each binder.
+     Uses the count-only view without rebuilding binder bodies. *)
+  val bounded_tree_size : int -> Term.term -> int option
   (* The SAME raw visitor, with a local notification before each count-only
      binder opening. No extra Type getter or semantic/FV opening grant. *)
   val bounded_raw_size_observing_binders :

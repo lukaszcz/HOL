@@ -8,6 +8,7 @@ struct
 
   val atom_cnf = canonContextTheory.pth_peq1  (* (p = q) <=> CNF *)
   val true_cnf = HolSmtTheory.r003  (* (p = T) <=> p *)
+  val xor_gate = Term.prim_mk_const {Thy="HolSmt",Name="xor"}
   val false_cnf = HolSmtTheory.r005  (* (p = F) <=> ~p *)
 
   (* Each result is a kernel theorem equating a gate definition with its
@@ -28,6 +29,9 @@ struct
         else if boolSyntax.is_cond body then satTheory.dc_cond
         else if Term.aconv body boolSyntax.T then true_cnf
         else if Term.aconv body boolSyntax.F then false_cnf
+        else if Term.is_comb body andalso Term.is_comb (Term.rator body)
+          andalso Term.same_const (Term.rator (Term.rator body)) xor_gate
+          then HolSmtTheory.xor_gate_cnf
         else atom_cnf
     in
       instantiate
@@ -79,7 +83,7 @@ struct
   (* Prove [cnf ==> output] without asking HolSat to re-clausify the graph.
      Pass satisfiable results to the caller, with a checked native model
      when available. Every UNSAT certificate is replayed in HOL. *)
-  fun prove_cnf_on_model on_model (cnf, output) =
+  fun prove_cnf_using retain_values on_model (cnf, output) =
     let
       val denied = boolSyntax.mk_neg output
       (* DIMACS abstracts T and F as atoms.  Supply their checked values. *)
@@ -96,11 +100,29 @@ struct
               (SmtReplayRuleObservation.CONJ (prove_not_false ())
                 (SmtReplayRuleObservation.ASSUME denied)))
           val refutation = Thm.concl refutation_proof
-          val config = satConfig.set_flag_is_cnf true
-            (satConfig.set_term refutation satConfig.base_config)
+          (* The proof-only entry point refutes a CNF. The model-checking
+             entry point checks a counterexample to its stated formula. *)
+          val config = if retain_values then
+              satConfig.set_term (boolSyntax.mk_neg refutation)
+                satConfig.base_config
+            else satConfig.set_flag_is_cnf true
+              (satConfig.set_term refutation satConfig.base_config)
         in
-          case Library.capture_sat HolSatLib.GEN_SAT_PROVE_ONLY config of
-            Library.Sat_counterexample witness => on_model witness
+          case Library.capture_sat
+            (if retain_values then HolSatLib.GEN_SAT
+             else HolSatLib.GEN_SAT_PROVE_ONLY) config of
+            Library.Sat_counterexample witness =>
+              let
+                fun assignment literal = if boolSyntax.is_neg literal then
+                    (boolSyntax.dest_neg literal,false) else (literal,true)
+                fun values theorem = case Lib.total boolSyntax.dest_imp
+                    (Thm.concl theorem) of
+                      SOME (model,_) =>
+                        List.map assignment (boolSyntax.strip_conj model)
+                    | NONE => []
+              in on_model (witness,
+                   if retain_values then Option.getOpt
+                     (Option.map values witness,[]) else []) end
           | Library.Sat_proved no_refutation =>
               let
                 val _ = List.null (Thm.hyp no_refutation) andalso
@@ -115,10 +137,11 @@ struct
                 refutation_proof) end
         end
     in
-        case SmtCnfProve.prove_conjunction
+        case (if retain_values then SmtCnfProve.prove_conjunction_with_model
+              else SmtCnfProve.prove_conjunction)
             (cnf,[boolSyntax.T, not_false, denied]) of
           SmtCnfProve.Unknown => original ()
-        | SmtCnfProve.Model witness => on_model (SOME witness)
+        | SmtCnfProve.Model (witness,values) => on_model (SOME witness,values)
         | SmtCnfProve.Refuted proof =>
             let
               val remaining = ref (Thm.hypset proof)
@@ -165,5 +188,7 @@ struct
             end
     end
 
+  val prove_cnf_with_model = prove_cnf_using true
+  fun prove_cnf_on_model on_model = prove_cnf_using false (on_model o #1)
   val prove_cnf = prove_cnf_on_model Library.sat_counterexample
 end
