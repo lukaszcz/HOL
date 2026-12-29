@@ -2412,12 +2412,16 @@ struct
               NONE
             else
               let
-                val longer = supplied andalso
+                val conditional = Library.contains_conditional target andalso
                   not (List.null (Library.arith_conditional_atoms target))
-                  andalso supported sides
               in
-                SOME (if longer then SmtResource.max_split_query_time
-                      else brief, profile "arith(whole-linear-relation)" raw)
+                (* An independent conditional operand may need facts from a
+                   later replay rung. Leave that target to ordinary replay. *)
+                if conditional andalso not (supported sides) then NONE
+                else
+                  SOME (if supplied andalso conditional
+                        then SmtResource.max_split_query_time else brief,
+                        profile "arith(whole-linear-relation)" raw)
               end
           end
     in
