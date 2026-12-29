@@ -2035,6 +2035,24 @@ val _ =
             clasimpLib.CS_AUTO_TAC bounds cs ss]
        end)
 
+(* Simplifying the assumptions can take apart the only witness. The same
+   witness still works for differently grouped and ordered conclusions. *)
+val _ =
+  check
+    ("AUTO keeps a common witness of reordered conjunctions",
+     fn () =>
+       let
+         val xs = listSyntax.mk_list
+           (List.tabulate (1300, fn _ => ``a:num``), numSyntax.num)
+         val a = ``?y:num. y IN {m+1 | m<n} /\ R y ^xs /\ y+1<=2*n``
+         val b = ``?x:num. x+1<=2*n /\ R x ^xs /\ x IN {m+1 | m<n}``
+         val c = ``?v:num. (v+1<=2*n /\ v IN {k+1 | k<n}) /\ R v ^xs``
+         val d = ``?q:num. R q ^xs /\ q+1<=2*n /\ q IN {p+1 | p<n}``
+       in
+         valid_closes (clasimpLib.AUTO_TAC [])
+           ([a],boolSyntax.mk_conj (d,boolSyntax.mk_conj (c,b)))
+       end)
+
 (* An assumption [?x. P x] is taken apart, and Isabelle's is not: it
    closes a goal whose conclusion comes to the same. *)
 val _ =

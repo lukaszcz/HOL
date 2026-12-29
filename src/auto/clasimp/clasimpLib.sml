@@ -7401,10 +7401,14 @@ fun bound_flags initial viewed =
     val later = Susp.delay (fn () => traversal_flags (Susp.force viewed))
   in fn use_views => Susp.force (if use_views then later else raw) end
 
+(* AUTO can hold its first root conversion for the original sequent.
+   The beta scan certifies its size during ordinary simplification. *)
+type root_turn = {input : goal, paid : bool ref, scanned : bool ref}
+
 datatype bound_simplification = BoundSimplification of
   {rules : supplied_rule_binding,policy : Traverse.child_first_policy,
    own_budget : bool,budget : searchBudget.budget,
-   checkpoint : checkpoint option,
+   checkpoint : checkpoint option, root : root_turn option ref,
    familiar : bool,
    flags : bool -> {limited : bool, beta : bool,
                     history : simpLib.history_entry list},
@@ -7446,7 +7450,7 @@ val filtered_ambient =
 fun bound_simplification_in budgeting runtime provide_table early =
   let
     val (prepared, filter_base) = runtime
-    val {own_budget,budget,checkpoint,familiar} = budgeting
+    val {own_budget,budget,checkpoint,familiar,root} = budgeting
     val supplied as SuppliedRuleBinding {rules,witnessed,originals,...} =
       supplied_converse_rules early
     fun without_facts facts =
@@ -7503,7 +7507,7 @@ fun bound_simplification_in budgeting runtime provide_table early =
         no_pair_rewrites
   in BoundSimplification
        {rules=supplied,policy=supplied_converse_policy early,
-        own_budget=own_budget,budget=budget,checkpoint=checkpoint,
+        own_budget=own_budget,budget=budget,checkpoint=checkpoint,root=root,
         familiar=familiar,flags=bound_flags initial viewed,initial=initial,
         viewed=viewed,filtered=filtered,
         pairs={initial=Susp.delay (fn () => pairs_of initial),
@@ -8319,13 +8323,17 @@ fun prepare_bound_rules own_budget level runtime budget ambient
   let
     val early =
       bound_converses (charge_normalization budget) ambient rules
+    val root = ref (NONE : root_turn option)
     fun mark () =
       let
         val take_back = searchBudget.checkpoint budget
+        val held = Option.map (fn {paid,...} => (paid,!paid)) (!root)
         val uses = map (fn counter => (counter,!counter)) counters
       in
         fn () =>
-          (take_back (); List.app (fn (counter,left) => counter := left) uses)
+          (take_back ();
+           Option.app (fn (paid,was) => paid := was) held;
+           List.app (fn (counter,left) => counter := left) uses)
       end
     fun within_share run =
       witnessed_allowance budget witnessed_share witnessed_share run
@@ -8338,7 +8346,7 @@ fun prepare_bound_rules own_budget level runtime budget ambient
     val working = working_simpset_of ambient
   in make_bound_simplification
        {own_budget=own_budget,budget=budget,checkpoint=checkpoint,
-        familiar=familiar} runtime
+        familiar=familiar,root=root} runtime
        (fn () => working_view_table working) early end
 
 fun prepare_bound_simplification own_budget level runtime budget ss facts
@@ -8984,16 +8992,48 @@ fun with_permutation_instances_controlled use controls step simp_args =
    -- [bool_ss]'s BETA_CONV -- a goal reaches the traversal with its
    redexes reduced.  The fold reads the term as it is stored: whether it
    is an abstraction, and whether it holds a redex. *)
-val holds_redex =
+fun checks_redex visit =
   #2 o
   raw_fold
-    {atom = fn _ => fn _ => (false, false),
-     bv = fn _ => fn _ => (false, false),
+    {atom = fn p => fn _ => (visit p; (false, false)),
+     bv = fn p => fn _ => (visit p; (false, false)),
      comb = fn _ => fn (operator_abstraction, in_operator) =>
               fn (_, in_operand) =>
                 (false, operator_abstraction orelse in_operator orelse
                         in_operand),
      abs = fn _ => fn _ => fn (_, in_body) => (true, in_body)} 0
+
+val holds_redex = checks_redex (fn _ => ())
+
+(* raw_fold can force an entire suspended substitution before visiting
+   its first atom. Never use a fresh fold to find out if a term fits.
+   Observe only the mandatory beta pass, and require every original
+   formula to have been scanned. Count expanded leaves, including
+   binder names. One comparison candidate can cover two such leaves. *)
+fun inspected_redexes NONE _ = holds_redex
+  | inspected_redexes (SOME {input=(given,target),paid,scanned}) (asl,w) =
+      if not (!paid) orelse !scanned orelse
+         not (Portable.pointer_eq (w,target)) then holds_redex
+      else
+        let
+          val pending = ref (given,asl)
+          val room = ref (2 * witnessed_share)
+          fun visit _ = if !room < 0 then () else room := !room - 1
+          val check = checks_redex visit
+          fun holds t =
+            let val found = check t
+            in
+              (* A short-circuit in the assumption scan must not count
+                 as a completed scan, even if the conclusion is shared. *)
+              case !pending of
+                  ([],[]) => scanned := (!room >= 0)
+                | (h::hs,_::ts) =>
+                    if Portable.pointer_eq (t,h) then pending := (hs,ts)
+                    else room := ~1
+                | _ => room := ~1;
+              found
+            end
+        in holds end
 
 fun formulas_reduced holds conversion (goal as (assumptions, conclusion)) =
   let
@@ -9013,11 +9053,12 @@ fun formulas_reduced holds conversion (goal as (assumptions, conclusion)) =
     else Tactical.ALL_TAC goal
   end
 
-fun redexes_reduced viewed (state as BoundSimplification {flags,...}) =
+fun redexes_reduced viewed
+      (state as BoundSimplification {flags,root,...}) =
   if #beta (flags viewed) then
     Tactical.THEN
-      (formulas_reduced holds_redex
-         (fn _ => Conv.REDEPTH_CONV Thm.BETA_CONV),
+      ((fn goal => formulas_reduced (inspected_redexes (!root) goal)
+         (fn _ => Conv.REDEPTH_CONV Thm.BETA_CONV) goal),
        formulas_reduced (#written_out o pair_readings)
          (fn goal =>
             pair_reduction (bound_pair_rewrites viewed state) goal))
@@ -12180,7 +12221,7 @@ fun add_bound_fact_aliases [] state = state
       in BoundSimplification
            {rules= #rules data,policy= #policy data,
             own_budget= #own_budget data,budget= #budget data,
-            checkpoint= #checkpoint data,
+            checkpoint= #checkpoint data,root= #root data,
             familiar= #familiar data,flags=bound_flags raw later,
             initial=raw,viewed=later,
             filtered=fn viewed => Option.map install o #filtered data viewed,
@@ -14596,9 +14637,17 @@ fun auto_driver support budget implications state {deeper, searched, failures}
     val final_safe =
       NTactical.DETERM (classicalLib.CS_SAFE_TAC_BEFORE_READING final_cs)
     val inventory = extensional_inventory ss
-    val normalize =
-      Tactical.TRY
-        (extensional_normalize_with (#charge policy) inventory written_out)
+    val BoundSimplification {root,...} = state
+    val extensional = Tactical.TRY
+      (extensional_normalize_with (#charge policy) inventory written_out)
+    fun normalize (g as (_,w)) =
+      case (closing,!root) of
+          (NONE,SOME {paid,input=(_,target),...}) =>
+            if not (!paid) andalso Portable.pointer_eq (w,target) andalso
+               not (boolSyntax.is_eq w) then
+              (#charge policy (); paid := true; Tactical.ALL_TAC g)
+            else extensional g
+        | _ => extensional g
 
     (* Isabelle repeatedly selects the first goal on which search succeeds.
        Both search legs solve their selected goal, and the repetition only
@@ -14789,10 +14838,14 @@ fun CS_of_budget_then finish allocate safe_only body cs ss guard goal ctxt =
             val budget = allocate ()
             fun invoke () =
               let
-                val answer = process_clasimp_bound_fact_views (K false)
-                  true consumer true budget (budgeted_decisions ctxt budget)
-                  (run budget) cs ss [] goal ctxt
-              in finish budget (cs,ss) [] ctxt answer end
+                val body = run budget
+                fun ordinary observe = process_clasimp_bound_fact_views
+                  (K false) true consumer true budget
+                  (budgeted_decisions ctxt budget)
+                  (fn reading => fn state =>
+                     (observe state; body reading state))
+                  cs ss [] goal ctxt
+              in finish budget (cs,ss) [] goal ctxt ordinary end
           in guard budget invoke end
       | SOME {ambient,rules,environment,base_cs,controls,active,...} =>
           let
@@ -14813,7 +14866,7 @@ fun CS_of_budget_then finish allocate safe_only body cs ss guard goal ctxt =
           end
   end
 
-fun keep_answer _ _ _ _ answer = answer
+fun keep_answer _ _ _ _ _ ordinary = ordinary ignore
 
 fun CS_of_budget allocate = CS_of_budget_then keep_answer allocate
 
@@ -15509,9 +15562,11 @@ fun public_bound_using_then name allocate consumer make_body finish start
            let
              val body = make_body budget
              val base = start ctxt
-             val answer = public_bound_using_checked true budget consumer
-               body (K base) arguments goal ctxt
-           in finish budget base arguments ctxt answer end
+             fun ordinary observe = public_bound_using_checked true budget
+               consumer
+               (fn reading => fn state => (observe state; body reading state))
+               (K base) arguments goal ctxt
+           in finish budget base arguments goal ctxt ordinary end
        in guard budget invoke end)
 
 fun public_bound_using_with name allocate consumer make_body =
@@ -15642,6 +15697,180 @@ fun bound_prover budget ctxt scan assumptions given =
       end
   in (plan,finish) end
 
+(* An introduction or elimination used as a logical shortcut must be
+   present as a declaration, not just derivable or similarly named. *)
+fun has_logical_rule candidate cs accepts theorem =
+  let
+    val rule = concl theorem
+    fun matches ({spec,thm,...} : clasetLib.aesop_rule) =
+      (candidate (); accepts spec andalso
+       HOLset.isEmpty (Thm.hypset thm) andalso aconv (concl thm) rule)
+  in candidate (); List.exists matches
+       (clasetLib.rules_for_derived_concl cs rule) end
+
+fun private_trial cs ss ctxt =
+  not (clasetLib.has_wrappers cs) andalso
+  not (isSome (clasetLib.reading_budget ctxt)) andalso
+  null (!callback_bindings) andalso not (#limited (traversal_flags ss))
+
+(* Simplifying a witness can destroy the common form of two statements.
+   Search the unsimplified sequent for one direct logical proof. Each
+   existential introduction uses the witness from an elimination with
+   the same conjuncts, including multiplicity. No new terms to simplify. *)
+fun stated_witness budget cs (asl,w) =
+  let
+    val candidate = #candidate (searchBudget.charger budget)
+    fun enabled kind safe = has_logical_rule candidate cs
+      (fn spec => #kind spec = kind andalso #safe spec = safe)
+    val intro = enabled clasetRules.Intro
+    val elim = enabled clasetRules.Elim true
+    val logical = Susp.delay (fn () =>
+      intro false clasetSeedTheory.EXISTS_INTRO_THM andalso
+      elim clasetSeedTheory.EXISTS_ELIM_THM andalso
+      intro true boolTheory.AND_INTRO_THM andalso
+      elim clasetSeedTheory.CONJ_ELIM_THM)
+    fun fail () = raise ERR "stated_witness" "not a reordered assumption"
+    (* Compare below the binders without opening them until replay.
+       Give each type a local number. Trying all pairs of conjuncts
+       must not repeatedly compare large types of small atoms. *)
+    val types = ref (Redblackmap.mkDict Type.compare)
+    fun inspect ty =
+      (candidate ();
+       if Type.is_vartype ty then ()
+       else List.app inspect (#Args (Type.dest_thy_typeid ty)))
+    fun number ty =
+      case Redblackmap.peek (!types,ty) of
+          SOME n => n
+        | NONE =>
+            let val n = Redblackmap.numItems (!types)
+            in
+              inspect ty;
+              types := Redblackmap.insert (!types,ty,n);
+              n
+            end
+    datatype shape = Name of int * term | Index of int | Abs of int * shape
+                   | App of shape * shape
+    fun shape visit = raw_fold
+      {atom = fn _ => fn t => (visit (); Name (number (type_of t),t)),
+       bv = fn _ => fn i => (visit (); Index i),
+       comb = fn _ => fn f => fn x => App (f,x),
+       abs = fn _ => fn v => fn b => Abs (number (type_of v),b)} 0
+    fun same (Name (s,t)) (Name (r,u)) =
+          s = r andalso
+          (if is_var t then
+             is_var u andalso fst (dest_var t) = fst (dest_var u)
+           else is_const u andalso same_const t u)
+      | same (Index i) (Index j) = i = j
+      | same (Abs (s,b)) (Abs (t,c)) = s = t andalso same b c
+      | same (App (f,x)) (App (g,y)) = same f g andalso same x y
+      | same _ _ = false
+    (* A sibling may have very few atoms but large types. Admit their
+       comparison on the same terms as the two existential bodies. *)
+    fun alike t u =
+      Portable.pointer_eq (t,u) orelse
+      same (shape candidate t) (shape candidate u)
+    fun parts (t as App (App (Name (_,c),l),r)) rest =
+          if is_const c andalso same_const c boolSyntax.conjunction
+          then parts l (parts r rest)
+          else t::rest
+      | parts t rest = t::rest
+    fun conjuncts (Abs (ty,b)) = (ty,parts b [])
+      | conjuncts _ = fail ()
+    fun take (p,q::qs) =
+          (candidate (); if same p q then qs else q::take (p,qs))
+      | take (_,[]) = fail ()
+    (* Inspect the target once. A candidate covers a pair of atoms,
+       one from the target and one from the sources. The credit is
+       shared by all sources, not renewed on a failed comparison. *)
+    fun paired t =
+      let
+        val n = ref 0
+        fun next () = if !n = 0 then candidate () else n := !n - 1
+        val (s,ps) = conjuncts
+          (shape (fn () => (candidate (); n := !n + 1)) (rand t))
+        val _ = case ps of _::_::_ => () | _ => fail ()
+        fun matches a =
+          let val (u,qs) = conjuncts (shape next (rand a))
+          in s = u andalso null (List.foldl take qs ps) end
+      in (!n,matches) end
+    fun apply f (n,make) = (n+1,fn () => f (make ()))
+    fun sources t make rest =
+      (candidate ();
+       if boolSyntax.is_conj t then
+         let
+           val (l,r) = boolSyntax.dest_conj t
+         in sources l (apply Thm.CONJUNCT1 make)
+              (sources r (apply Thm.CONJUNCT2 make) rest) end
+       else (t,make)::rest)
+    fun assumed (t,rest) = sources t (1,fn () => ASSUME t) rest
+    fun witness sources t =
+      let
+        val _ = if Susp.force logical then () else fail ()
+        val (width,matches) = paired t
+        fun prove (a,(n,make)) =
+          let
+            (* Charge the substitution by width as well as both binder
+               operations, AC replay, lifting and EQ_MP. *)
+            fun replay () =
+              let
+                val (x,b) = boolSyntax.dest_exists t
+                val body = Term.beta_conv (mk_comb (rand a,x))
+                val eq = Drule.CONJUNCTS_AC (body,b)
+              in EQ_MP (Drule.EXISTS_EQ x eq) (make ()) end
+          in
+            candidate ();
+            if boolSyntax.is_exists a andalso matches a
+            then SOME (n+5+width,replay)
+            else NONE
+          end handle HOL_ERR _ => NONE
+      in
+        case Lib.get_first prove sources of SOME th => th | NONE => fail ()
+      end
+    val used = ref false
+    fun close sources t =
+      (candidate ();
+       if boolSyntax.is_exists t andalso not (null sources) then
+         let val proof = witness sources t in used := true; proof end
+       else if boolSyntax.is_imp_only t then
+         let val (a,r) = boolSyntax.dest_imp_only t
+             val rhs = close (assumed (a,sources)) r
+         in apply (Thm.DISCH a) rhs end
+       else if boolSyntax.is_conj t then
+         let val (l,r) = boolSyntax.dest_conj t
+             val (n,left) = close sources l and (m,right) = close sources r
+         in (n+m+1,fn () => Thm.CONJ (left ()) (right ())) end
+       else if boolSyntax.is_disj t andalso
+               intro true clasetSeedTheory.DISJ_CINTRO_THM then
+         let
+           val seen = !used
+           val (l,r) = boolSyntax.dest_disj t
+         in
+           apply (fn th => Thm.DISJ1 th r) (close sources l)
+           handle HOL_ERR _ =>
+             (used := seen; apply (Thm.DISJ2 l) (close sources r))
+         end
+       else if aconv t boolSyntax.T andalso intro true boolTheory.TRUTH then
+         (1,fn () => boolTheory.TRUTH)
+       else if boolSyntax.is_eq t andalso intro true boolTheory.EQ_REFL
+               andalso alike (boolSyntax.lhand t) (rand t) then
+         (1,fn () => Thm.REFL (rand t))
+       else case List.find (fn (u,_) => (candidate (); alike t u)) sources of
+           SOME (_,proof) => proof
+         | NONE => fail ())
+    fun needed t =
+      (candidate ();
+       boolSyntax.is_exists t orelse
+       (boolSyntax.is_imp_only t andalso needed (rand t)) orelse
+       ((boolSyntax.is_conj t orelse boolSyntax.is_disj t) andalso
+        (needed (boolSyntax.lhand t) orelse needed (rand t))))
+    fun gather [] rest = List.foldl assumed [] rest
+      | gather (h::hs) rest = (candidate (); gather hs (h::rest))
+  in
+    if not (needed w) then fail ()
+    else let val plan = close (gather asl []) w
+         in if !used then plan else fail () end
+  end
+
 (* An assumption can name the witness needed for an earlier bound. Try
    CLARSIMP's matcher on the one goal left by all ordinary readings. The
    allowance comes out of the invocation's remainder. Unlike [left_with],
@@ -15653,23 +15882,15 @@ fun finish_bounds depth budget (cs,ss) arguments ctxt
     val {candidate,application,normalization} = searchBudget.charger budget
     fun scan t = ignore (gen_find_term (fn _ => (candidate (); NONE)) t)
     (* Do not reinstate either introduction if the caller removed it. *)
-    fun enabled rule =
-      let
-        fun intro ({spec,thm,...} : clasetLib.aesop_rule) =
-          (candidate (); #kind spec = clasetRules.Intro andalso
-           HOLset.isEmpty (Thm.hypset thm) andalso aconv (concl thm) rule)
-      in candidate (); List.exists intro
-           (clasetLib.rules_for_derived_concl cs rule) end
+    val enabled = has_logical_rule candidate cs
+      (fn spec => #kind spec = clasetRules.Intro)
     fun trial (goal as (asl,w)) () =
       let
         val _ = normalization ()
         val _ = candidate ()
-        val _ = if not (clasetLib.has_wrappers cs) andalso
-                   not (isSome (clasetLib.reading_budget ctxt)) andalso
-                   null (!callback_bindings) andalso
-                   not (#limited (traversal_flags ss)) andalso
-                   enabled (concl clasetSeedTheory.EXISTS_INTRO_THM) andalso
-                   enabled (concl boolTheory.AND_INTRO_THM) andalso
+        val _ = if private_trial cs ss ctxt andalso
+                   enabled clasetSeedTheory.EXISTS_INTRO_THM andalso
+                   enabled boolTheory.AND_INTRO_THM andalso
                    numeric_replay candidate ctxt then ()
                 else raise ERR "finish_bounds" "not a private numeric trial"
         fun count () = #candidates (searchBudget.usage budget)
@@ -15732,14 +15953,55 @@ fun finish_bounds depth budget (cs,ss) arguments ctxt
       | _ => answer
   end
 
+(* This is one root conversion, paid at the normal root slot.  Unlike
+   the function-equation conversion it has to wait until the unsolved
+   sequent has been through the ordinary simplifier and search.  Charge
+   all the logical steps of its replay in advance. *)
+fun auto_answer depth budget (base as (cs,ss)) arguments (goal as (_,w))
+      ctxt ordinary =
+  let
+    fun run observe =
+      finish_bounds depth budget base arguments ctxt (ordinary observe)
+    fun trial () =
+      let val (units,proof) = stated_witness budget cs goal
+      in
+        searchBudget.charge_many budget searchBudget.Application units;
+        ([],K (proof ()))
+      end
+  in
+    if depth <= 0 orelse not (null arguments) orelse
+       not (boolSyntax.is_exists w orelse boolSyntax.is_imp_only w orelse
+            boolSyntax.is_conj w orelse boolSyntax.is_disj w) orelse
+       not (null (!callback_bindings)) orelse
+       isSome (clasetLib.reading_budget ctxt)
+    then run ignore
+    else
+      let
+        val paid = ref false and scanned = ref false
+        fun install (BoundSimplification {root,...}) =
+          root := SOME {input=goal,paid=paid,scanned=scanned}
+        val answer as (goals,_) = run install
+      in
+        if null goals orelse not (!paid andalso !scanned) orelse
+           not (private_trial cs ss ctxt) orelse simpset_counts_uses ss
+        then answer
+        else
+          let val result = outcome budget (fn () =>
+                witnessed_allowance budget witnessed_share 0
+                  (searchBudget.with_at_most budget searchBudget.Application
+                     witnessed_share trial))
+          in if proved result then answer_of result else answer end
+      end
+  end
+
 fun auto_depth name bounds =
   public_bound_using_then name normalization_budget clasetLib.SearchFacts
-    (auto_body false bounds) (finish_bounds (#depth bounds))
+    (auto_body false bounds) (auto_answer (#depth bounds))
 
 fun cs_auto name close_only bounds cs ss =
   let
     val tactic = failing_when_spent name
-      (CS_of_budget_then (finish_bounds (#depth bounds)) normalization_budget
+      (CS_of_budget_then (auto_answer (#depth bounds)) normalization_budget
          false (auto_body close_only bounds) cs ss)
   in if close_only then must_close name tactic else tactic end
 

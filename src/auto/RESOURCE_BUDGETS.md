@@ -451,6 +451,22 @@ the total, so the second can overdraw it.
   close an existential with the witnesses its assumptions give. As for
   CLARSIMP, a remaining conjunct can be proved by safe simplification at
   the witness. That simplification comes out of the same share.
+  For a non-equation, standalone AUTO without arguments can use the
+  first root normalization for a single structural proof replay rather
+  than trying a function-equation conversion. It pays the same one N at
+  the same point, including on a miss. It delays that replay until the
+  ordinary readings and numeric witness search have left goals. No new
+  normalization is admitted then. The ordinary beta scan must already
+  have covered the original sequent, at most two expanded atoms per
+  candidate in a witnessed share. The trial costs at most 10,000 C and
+  10,000 A. Charge C per goal, premise, declaration, attempted pairing,
+  pair of source and target atoms (unpaired ones count too) and distinct
+  type's nodes. Comparing sibling terms also costs C per atom unless
+  they are shared. Before replay, charge A per logical operation, including
+  projections, binder opening, substitution, AC, lifting and equality
+  application, and per atom of each substituted body. The replay is a
+  single attempt at the root, not one N per internal kernel operation.
+  It neither invokes the simplifier nor borrows tableau resources.
   After its ordinary readings AUTO without arguments can also try the
   witnesses of a single remaining existential. Its own budget pays at
   most 10,000 candidates, applications and normalizations apiece, with
