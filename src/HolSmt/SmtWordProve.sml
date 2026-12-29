@@ -1018,16 +1018,11 @@ struct
           let
             fun schematic goal = SmtReplayTermBridge.align_conclusion goal
               (prove_abstractly prove_bit_sums_raw words goal)
+            val trial = SmtResource.limited_rung SmtResource.max_split_query_time
+              (profile "word-bit-sums(shared-operands)" schematic) target
+            fun ordinary _ = SOME (prove_bit_sums_raw target)
           in
-            SmtResource.or_else
-              (fn () => case SmtResource.limited_rung
-                  SmtResource.max_split_query_time
-                  (profile "word-bit-sums(shared-operands)" schematic)
-                  target SmtResource.Budgeted of
-                  SOME theorem => theorem
-                | NONE => raise ERR "prove_bit_sums"
-                    "shared operand proof exceeded its trial")
-              (fn () => prove_bit_sums_raw target)
+            SmtResource.budget_ladder trial [ordinary]
           end
     end
 
