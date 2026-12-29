@@ -10742,3 +10742,42 @@ val _ =
              handle searchBudget.LimitReached _ => true) ()
          handle autoTestTimeout.TIMEOUT _ => false
        end)
+
+(* One expansion fits the work budget. A second account for the
+   engine's normalizations does not fund another work charge. *)
+val _ =
+  test
+    ("a refused work charge stops the search without switching accounts",
+     fn () =>
+       let
+         val units = clasetSearch.first_bound
+         val cost = {work = units, size = units}
+         fun run count =
+           let
+             val budget = searchBudget.create
+               {candidates = NONE, applications = NONE,
+                normalization = SOME (count * units)}
+             val charge = searchBudget.charge_many budget
+                            searchBudget.Normalization
+             fun engine (meter : searchTurns.meter) g c =
+               let
+                 val left = ref NONE
+                 fun next () =
+                   (#expanding meter cost;
+                    case !left of
+                        NONE => (left := SOME boolTheory.TRUTH; next ())
+                      | SOME th => NTactical.LIFT
+                          (Tactic.ACCEPT_TAC (CONJ th boolTheory.TRUTH)) g c)
+               in seq.delay next end
+             val tac = searchTurns.taking_turns
+               {charge = charge, budget = budget}
+               (fn turns => searchTurns.search turns engine)
+             val w = ``T /\ T``
+             val (gs, validate) = test_valid tac ([], w)
+           in null gs andalso aconv (concl (validate [])) w end
+       in
+         run 2 andalso
+         ((run 1; false) handle searchBudget.LimitReached
+                                 (searchBudget.Normalization,used) =>
+           #normalization used = units)
+       end)

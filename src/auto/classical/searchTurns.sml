@@ -348,11 +348,19 @@ fun search (turns as {charge, first, others, budget, readings, searches,
 
 fun taking_turns {charge, budget} body goal ctxt =
   let
+    (* A refusal of the caller's work charge ends the invocation even
+       when it uses the same budget as the engine's normalizations. It
+       is neither a failed reading nor an offer to switch accounts. *)
+    exception Ended of exn
+    fun pay units =
+      charge units
+      handle e as HOL_ERR _ => raise Ended e
+           | e as searchBudget.LimitReached _ => raise Ended e
     fun account () : account = {made = ref 0, spent = ref NONE}
     val first = account ()
     val turns as {others, share, others_share, readings, searches, ...}
           : turns =
-      {charge = charge, first = first, others = account (),
+      {charge = pay, first = first, others = account (),
        in_use = ref first, budget = budget, share = ref first_share,
        others_share = ref (first_share div others_part),
        readings = ref 0, searches = ref [], since = ref 0, held = ref 0}
@@ -419,7 +427,8 @@ fun taking_turns {charge, budget} body goal ctxt =
            else turn cut error rest)
   in
     attempt ()
-    handle error as HOL_ERR _ => raise getOpt (!(#spent first), error)
+    handle Ended e => Portable.reraise e
+         | error as HOL_ERR _ => raise getOpt (!(#spent first), error)
   end
 
 end
