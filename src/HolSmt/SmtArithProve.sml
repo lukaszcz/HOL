@@ -1355,9 +1355,12 @@ struct
       not (intSyntax.is_int_literal a orelse intSyntax.is_int_literal b)
     end)
 
-  val has_symbolic_divisor = SmtResource.exists_dag (fn tm =>
-    SmtReplayCanon.is_euclidean_application tm andalso
-    not (intSyntax.is_int_literal (Term.rand tm)))
+  fun has_euclidean_divisor admits = SmtResource.exists_dag (fn tm =>
+    SmtReplayCanon.is_euclidean_application tm andalso admits (Term.rand tm))
+
+  val has_symbolic_divisor =
+    has_euclidean_divisor (not o intSyntax.is_int_literal)
+  val has_literal_divisor = has_euclidean_divisor intSyntax.is_int_literal
 
   fun expensive_sharing t =
     SmtResource.term_nodes_up_to arith_split_max_target_nodes t >
@@ -2335,66 +2338,6 @@ struct
   val prove_quantified_linear =
     with_prepared linear_with_quantified_atoms reject_quantifiers
 
-  fun nonlinear_cases target =
-    let
-      val plan = SmtNonlinearProve.plan target
-      fun project method () =
-        let val (goal, restore) = #project plan () in restore (method goal) end
-      val {refuter, sos} = nonlinear_rungs target plan project
-    in SmtResource.budget_ladder refuter [sos] end
-
-  (* Large shared polynomials go to refutation before the native methods.
-     The case ladder can prove newly derived goals, but its final fallback
-     on the original obligation is handled by the enclosing ladder. *)
-  fun case_search target =
-    let
-      val plan = SmtNonlinearProve.plan target
-      fun project method () =
-        let val (goal, restore) = #project plan () in restore (method goal) end
-      val {refuter, sos} = nonlinear_rungs target plan project
-      val mixed = #mixed plan ()
-      val nonlinear = Susp.delay (fn () => Library.is_nonlinear target)
-    in
-      if mixed orelse
-         (expensive_sharing target andalso Susp.force nonlinear) then
-        let
-          val order = Susp.delay SmtSkeletonProve.new_semantic_order
-          fun cases goal =
-            let
-              fun derived input =
-                if Susp.force order (goal, input) = EQUAL orelse
-                   Susp.force order (target, input) = EQUAL
-                then raise ERR "prove_with_cases"
-                  "refutation already scheduled"
-                else nonlinear_cases input
-              fun derived_ring input =
-                if (Portable.pointer_eq (goal, input) orelse
-                    Susp.force order (goal, input) = EQUAL) andalso
-                   has_integer_equation goal then
-                  raise ERR "prove_with_cases" "integer ring already scheduled"
-                else Library.int_ring_prove input
-            in
-              if mixed then
-                linear_rungs goal handle err as Feedback.HOL_ERR _ =>
-                  if Library.contains_conditional goal then
-                    Library.arith_prove_with_cases_using derived_ring
-                      derived goal
-                  else raise err
-              else Library.arith_prove_with_cases derived goal
-            end
-          val trial = SmtResource.max_split_query_time
-          val native = SmtResource.limited_rung trial (project cases) ()
-          val ring = SmtResource.limited_rung trial
-            (project integer_ring) ()
-          val alternatives = (if mixed then [ring] else []) @
-            (native :: (if Susp.force nonlinear then [sos] else []))
-        in SmtResource.budget_ladder refuter alternatives end
-      else Library.arith_prove_with_cases nonlinear_cases target
-    end
-
-  val whole_cases = search_using case_search
-  val prove_with_cases = with_prepared reject_quantifiers whole_cases
-
   (* A timed or resource-limited whole-goal attempt can be resumed if
      ordinary arithmetic declines. A rejected proof has no retry. *)
   fun compact_linear_ladder limit primary ordinary target =
@@ -2412,36 +2355,71 @@ struct
 
   fun compact_linear_method target =
     let
-      val (_, conclusion) = boolSyntax.strip_imp_only target
+      val (premises, conclusion) = boolSyntax.strip_imp_only target
+      val brief = Time.fromReal (3.0 * SmtThreadClock.tick)
       fun arithmetic_literal term =
         is_atom (if boolSyntax.is_neg term then boolSyntax.dest_neg term
                  else term)
       fun arithmetic_equivalence term =
         case Lib.total boolSyntax.dest_eq term of
-          SOME (left, right) => Term.type_of left = Type.bool andalso
-            arithmetic_literal left andalso arithmetic_literal right
-        | NONE => false
+          SOME (left, right) =>
+            if Term.type_of left = Type.bool andalso
+               arithmetic_literal left andalso arithmetic_literal right
+            then SOME (left, right) else NONE
+        | NONE => NONE
       fun opaque operand =
         reading operand = Partly orelse boolSyntax.is_select operand
       fun project () =
-        SOME (Time.fromReal (3.0 * SmtThreadClock.tick),
-              profile "arith(linear-relation-projection)"
-                prove_projected_linear)
-    in
-      if arithmetic_equivalence conclusion andalso Option.isSome
-           (SmtReplayImport.bounded_raw_size arith_split_max_target_nodes
-             target) then
+        SOME (brief, profile "arith(linear-relation-projection)"
+          prove_projected_linear)
+      fun supported (left, right) =
+        let
+          val facts = List.foldl (fn (premise, known) =>
+            HOLset.union (known, SmtReplayImport.free_variables_dag premise))
+            Term.empty_tmset premises
+          fun support term =
+            HOLset.union (facts, SmtReplayImport.free_variables_dag term)
+        in HOLset.equal (support left, support right) end
+      fun raw goal =
+        Library.arith_prove_raw_using Library.int_ring_prove
+          (fn _ => raise ERR "prove" "nonlinear compact relation") goal
+      fun whole sides =
+        if not (Option.isSome (SmtReplayImport.bounded_raw_size
+            arith_split_max_target_nodes target)) then NONE
         (* Repeated nonlinear operands can still support a linear proof
            after projection. Leave nonlinear search to ordinary arithmetic. *)
-        if Library.is_nonlinear target then project ()
-        else SOME (SmtResource.max_split_query_time,
-                   profile "arith(whole-linear-relation)" whole_cases)
-      else if (SmtReplayCanon.is_order conclusion orelse
-               SmtReplayCanon.is_dual_order conclusion) andalso
-              List.exists opaque (#2 (boolSyntax.strip_comb conclusion))
-              andalso Library.small_arithmetic_target target then
-        project ()
-      else NONE
+        else if Library.is_nonlinear target then project ()
+        (* Try the existing whole-goal literal decision before entering
+           arithmetic conditional abstraction. *)
+        else if has_literal_divisor target andalso
+                not (has_symbolic_divisor target) then
+          let
+            fun literal goal =
+              case literal_equivalence (SmtNonlinearProve.plan goal) goal of
+                SOME theorem => theorem
+              | NONE => raise ERR "prove" "literal equivalence declined"
+          in SOME (Time.+ (brief, brief), literal) end
+        else
+          let
+            (* Unrelated operands may need facts at a later replay rung.
+               Keep the longer allowance for supported raw arithmetic. *)
+            val longer = List.exists arithmetic_literal premises andalso
+              (Library.term_contains_real_ty conclusion orelse
+               not (List.null (Library.arith_conditional_atoms target))) andalso
+              supported sides
+          in
+            SOME (if longer then SmtResource.max_split_query_time else brief,
+                  profile "arith(whole-linear-relation)" raw)
+          end
+    in
+      case arithmetic_equivalence conclusion of
+        SOME sides => whole sides
+      | NONE =>
+          if (SmtReplayCanon.is_order conclusion orelse
+              SmtReplayCanon.is_dual_order conclusion) andalso
+             List.exists opaque (#2 (boolSyntax.strip_comb conclusion))
+             andalso Library.small_arithmetic_target target
+          then project () else NONE
     end
 
   fun prove_unquantified t =
@@ -2548,6 +2526,66 @@ struct
        handle Feedback.HOL_ERR _ => raise error)
 
   val prove = with_prepared prove_quantified prove_unquantified
+
+  fun nonlinear_cases target =
+    let
+      val plan = SmtNonlinearProve.plan target
+      fun project method () =
+        let val (goal, restore) = #project plan () in restore (method goal) end
+      val {refuter, sos} = nonlinear_rungs target plan project
+    in SmtResource.budget_ladder refuter [sos] end
+
+  (* Large shared polynomials go to refutation before the native methods.
+     The case ladder can prove newly derived goals, but its final fallback
+     on the original obligation is handled by the enclosing ladder. *)
+  fun case_search target =
+    let
+      val plan = SmtNonlinearProve.plan target
+      fun project method () =
+        let val (goal, restore) = #project plan () in restore (method goal) end
+      val {refuter, sos} = nonlinear_rungs target plan project
+      val mixed = #mixed plan ()
+      val nonlinear = Susp.delay (fn () => Library.is_nonlinear target)
+    in
+      if mixed orelse
+         (expensive_sharing target andalso Susp.force nonlinear) then
+        let
+          val order = Susp.delay SmtSkeletonProve.new_semantic_order
+          fun cases goal =
+            let
+              fun derived input =
+                if Susp.force order (goal, input) = EQUAL orelse
+                   Susp.force order (target, input) = EQUAL
+                then raise ERR "prove_with_cases"
+                  "refutation already scheduled"
+                else nonlinear_cases input
+              fun derived_ring input =
+                if (Portable.pointer_eq (goal, input) orelse
+                    Susp.force order (goal, input) = EQUAL) andalso
+                   has_integer_equation goal then
+                  raise ERR "prove_with_cases" "integer ring already scheduled"
+                else Library.int_ring_prove input
+            in
+              if mixed then
+                linear_rungs goal handle err as Feedback.HOL_ERR _ =>
+                  if Library.contains_conditional goal then
+                    Library.arith_prove_with_cases_using derived_ring
+                      derived goal
+                  else raise err
+              else Library.arith_prove_with_cases derived goal
+            end
+          val trial = SmtResource.max_split_query_time
+          val native = SmtResource.limited_rung trial (project cases) ()
+          val ring = SmtResource.limited_rung trial
+            (project integer_ring) ()
+          val alternatives = (if mixed then [ring] else []) @
+            (native :: (if Susp.force nonlinear then [sos] else []))
+        in SmtResource.budget_ladder refuter alternatives end
+      else Library.arith_prove_with_cases nonlinear_cases target
+    end
+
+  val prove_with_cases = with_prepared reject_quantifiers
+    (search_using case_search)
 
   fun conditional_cases arithmetic target =
     let
