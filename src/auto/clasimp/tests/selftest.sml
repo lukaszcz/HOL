@@ -2224,6 +2224,10 @@ local
   val _ = new_definition ("witness_item_def", ``witness_item (x:'a) = T``)
   val box_def = new_definition
     ("witness_box_def", ``witness_box (x:'a) (n:num) = 0n``)
+  val wrap_def = new_definition
+    ("witness_wrap_def", ``witness_wrap (n:num) = 0n``)
+  val _ = new_definition
+    ("witness_test_def", ``witness_test (x:num) (y:num) = (x = y)``)
   val rule = Tactical.prove
     (``!n (x:'a) y. witness_item x /\ (n = 0 ==> witness_item y) ==>
         witnessed_g n = witness_pair x y n``,
@@ -2288,6 +2292,54 @@ val _ =
            (given, target) andalso
          valid_closes (simp [hidden, project, once erase])
            ([``(U:num -> bool) (witnessed_f {3})``], target)
+       end)
+
+val _ =
+  check
+    ("the parent may erase a witness type after ordinary proofs",
+     fn () =>
+       let
+         fun law tm = Tactical.prove (tm, Rewrite.REWRITE_TAC
+           [witnessed_g_def, pair_def, box_def, wrap_def])
+         val hidden = law
+           ``!n x. (n = 0 ==> witness_item x) ==>
+                   witnessed_g n = witness_pair x x n``
+         val project = law
+           ``!n (x:'a) y. witness_pair x y n = witness_box (NONE:'a option) n``
+         val erase = law
+           ``!n. witness_wrap (witness_box (NONE:'a option) n) = 0n``
+         val ancestor = law
+           ``!n (x:num). (n = 0 ==> witness_item x) ==>
+               witness_wrap (witness_wrap (witnessed_g n)) =
+               witness_pair x x n``
+         val rules = [hidden, project, erase]
+         val simp = clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+         val target = ``witness_wrap (witnessed_g 3)``
+         val goal = ([], ``(U:num -> bool) ^target``)
+         val original = ([], ``witness_wrap ^target =
+                               witness_box (NONE:num option) 3``)
+         val cong = Tactical.prove
+           (``!x y z. y = z ==> (witness_test x y = witness_test x z)``,
+            Tactical.THEN (Tactical.REPEAT Tactic.GEN_TAC,
+              Tactical.THEN (Thm_cont.DISCH_THEN Tactic.SUBST1_TAC,
+                             Tactic.REFL_TAC)))
+         val ignored = ([], ``witness_test ^target ^target =
+                              witness_test 0 0``)
+         val donor = ([snd goal], ``witness_test ^target 0``)
+         val threaded = simpLib.++ (clasimpLib.clasimp_ss (),
+                                    simpLib.threaded_cong_ss [cong])
+       in
+         List.all (fn tac => leaves [ignored] tac ignored andalso
+                             leaves [donor] tac donor)
+           [simp (markerLib.Cong cong :: rules),
+            clasimpLib.asm_full_simp threaded rules] andalso
+         leaves [goal] (simp [hidden, project, BoundedRewrites.Once erase])
+           goal andalso
+         leaves_term ``(U:num -> bool) 0`` (simp rules) goal andalso
+         List.all (fn tac =>
+           valid_closes (tac rules) ([], ``^target = 0n``) andalso
+           valid_closes (tac (ancestor::rules)) original)
+           [simp, clasimpLib.AUTO_TAC]
        end)
 end
 

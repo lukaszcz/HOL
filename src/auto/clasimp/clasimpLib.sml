@@ -1013,6 +1013,8 @@ in
 
   fun trying side hold f = within trials ((side, hold) :: current trials) f
   fun outside_trial () = null (current trials)
+  fun observing_parent () =
+    taking () andalso outside_trial () andalso null (current rewriting)
 
   (* Whether the witnessed rules, one of which is there to be tried, are
      left out. *)
@@ -5759,13 +5761,12 @@ val no_witnessed_rule = ERR "witnessed_reducer" "no rule"
    itself where the rule grows without end (see [grows_for_ever]).  The
    variables in [unnamed] may stand for anything, so the result must not
    have them. Erasing a variable need not erase its fresh type. *)
-fun settled counters may_be_ended simplify (rule : witnessed_rule)
+fun settled defer counters may_be_ended simplify (rule : witnessed_rule)
       (theorem, unnamed) =
   let
     val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
     val open_types = open_witness_types rule left
-    fun unresolved rhs =
-      free_in_any unnamed rhs orelse
+    fun untyped rhs =
       not (null open_types) andalso
       List.exists (fn ty => Lib.mem ty open_types) (Term.type_vars_in_term rhs)
     fun trial hold =
@@ -5783,7 +5784,8 @@ fun settled counters may_be_ended simplify (rule : witnessed_rule)
               | SOME larger =>
                   grows_for_ever may_be_ended (#regrowth rule) (left, larger))
         then raise ERR "settled" "the rewrite is undone"
-        else if unresolved rhs then NONE
+        else if free_in_any unnamed rhs then NONE
+        else if untyped rhs then (defer result; NONE)
         else SOME result
       end
     fun unnamed_error () = raise ERR "settled" "a variable has no name"
@@ -6530,8 +6532,16 @@ fun may_be_ended (terms : rewritten_terms) rule side term =
     List.exists ended_by (growing_steps rule (side, term))
   end
 
+(* The original binding can keep one closed equation which lost its
+   witness, but not its type. Observe the immediate parent without
+   rewriting either term: an ancestor may need the original operand. *)
+datatype enclosure =
+    Disabled | Watching
+  | Operand of simpLib.simpset * term * thm
+  | Parent of simpLib.simpset * term * thm
+
 (* The context is split into conjuncts only where a rule applies. *)
-fun witnessed_reducer counters ss (rules : witnessed_rule list) =
+fun witnessed_reducer pending counters ss (rules : witnessed_rule list) =
   let
     val rewritten =
       Susp.delay (fn () =>
@@ -6545,6 +6555,20 @@ fun witnessed_reducer counters ss (rules : witnessed_rule list) =
            Ho_Net.enter ([], #left rule, rule) net)
         Ho_Net.empty rules
     val remembered = remembered_rewrites ()
+    (* Piggyback on the next paid visit. Do not search for an operand,
+       or even compare terms structurally, during ordinary search. *)
+    fun observe stack term =
+      case !pending of
+          Operand (ss,left,th) =>
+            (case goal_simpset () of
+                 SOME working =>
+                   pending :=
+                     (if Portable.pointer_eq (working,ss) andalso null stack
+                         andalso observing_parent () andalso is_comb term
+                         andalso Portable.pointer_eq (left,rand term)
+                      then Parent (ss,term,th) else Watching)
+               | NONE => pending := Watching)
+        | _ => ()
   in
     Traverse.CONTEXT_REDUCER
       {name = SOME "witnessed rewrites",
@@ -6554,7 +6578,7 @@ fun witnessed_reducer counters ss (rules : witnessed_rule list) =
                            {rules = rules, given = given @ added}
                      | (context, _) => context,
        apply = fn {conv, context, stack, cond_depth, ...} => fn term =>
-         case Ho_Net.lookup term net of
+         case (observe stack term; Ho_Net.lookup term net) of
              [] => raise no_witnessed_rule
            | candidates =>
              let
@@ -6576,6 +6600,16 @@ fun witnessed_reducer counters ss (rules : witnessed_rule list) =
                          theorems)
                    fun may_end rule side term =
                      may_be_ended (Susp.force others) rule side term
+                   val held = ref NONE
+                   fun defer th =
+                     case !pending of
+                         Watching =>
+                           if outside_trial () andalso null stack andalso
+                              HOLset.isEmpty (Thm.hypset th) then
+                             held := Option.map (fn ss => Operand (ss,term,th))
+                                       (goal_simpset ())
+                           else ()
+                       | _ => ()
                    fun attempt (rule : witnessed_rule) =
                      if missed () orelse not (#fact rule) andalso
                         (tried orelse
@@ -6594,12 +6628,15 @@ fun witnessed_reducer counters ss (rules : witnessed_rule list) =
                          SOME (if #fact rule then
                                  Drule.EQT_INTRO (fst rewrite)
                                else
-                                 settled counters (may_end rule) (conv stack)
-                                   rule rewrite)
+                                 settled defer counters (may_end rule)
+                                   (conv stack) rule rewrite)
                        end
                        handle HOL_ERR _ => NONE
                  in
-                   Lib.get_first attempt candidates
+                   case (Lib.get_first attempt candidates,!held) of
+                       (NONE,SOME x) =>
+                         (if keeps_answers () then pending := x else (); NONE)
+                     | (result,_) => result
                  end
              in
                case with_witness_check (fn () =>
@@ -6612,8 +6649,8 @@ fun witnessed_reducer counters ss (rules : witnessed_rule list) =
 
 (* A simpset without a subgoaler has its conditions simplified as terms, and
    [Walked t] would be walked itself: it does without the congruence. *)
-fun with_witnessed_rewrites _ ss [] = ss
-  | with_witnessed_rewrites counters ss rules =
+fun with_witnessed_rewrites _ _ ss [] = ss
+  | with_witnessed_rewrites pending counters ss rules =
       let
         val congruences =
           case #subgoaler (simpLib.traverseconfig_for_ss ss) of
@@ -6622,7 +6659,8 @@ fun with_witnessed_rewrites _ ss [] = ss
       in
         simpLib.++
           (ss, simpLib.named_merge_ss "WITNESSED"
-                 [simpLib.dproc_ss (witnessed_reducer counters ss rules),
+                 [simpLib.dproc_ss
+                    (witnessed_reducer pending counters ss rules),
                   off_trial_ss,
                   simpLib.SSFRAG
                     {name = NONE, ac = [], convs = [], dprocs = [],
@@ -6649,7 +6687,7 @@ datatype supplied_rule_binding = SuppliedRuleBinding of
    rules : (thm * simpLib.rewrite_source list) list,
    controls : thm list,originals : thm list,counters : int ref list,
    positions : abstraction_position HOLset.set,
-   witnessed : witnessed_rule list}
+   witnessed : witnessed_rule list,pending : enclosure ref}
 
 (* [ss], and the counters of the bounded rewrites made with it so far. *)
 fun with_noted_counters ss =
@@ -6691,7 +6729,8 @@ fun prepare_supplied_rules ss facts arguments =
   in SuppliedRuleBinding
        {bundle=simpLib.combine_rewrite_bundles pieces,pieces=pieces,
         rules=rules,controls=controls,originals=originals,
-        counters=counters (),positions=positions,witnessed=[]}
+        counters=counters (),positions=positions,witnessed=[],
+        pending=ref Disabled}
   end
 
 fun supplied_rules_empty (SuppliedRuleBinding data) =
@@ -6701,7 +6740,7 @@ fun supplied_rules_empty (SuppliedRuleBinding data) =
    abstraction positions stay. *)
 fun supplied_rules_without facts
       (SuppliedRuleBinding {pieces,rules,controls,originals,counters,
-                            positions,witnessed,...}) =
+                            positions,witnessed,pending,...}) =
   let
     val left_out = stated_by facts
     val pieces = List.filter
@@ -6711,15 +6750,16 @@ fun supplied_rules_without facts
        {bundle=simpLib.combine_rewrite_bundles pieces,pieces=pieces,
         rules=List.filter (not o left_out o #1) rules,controls=controls,
         originals=List.filter (not o left_out) originals,
-        counters=counters,positions=positions,witnessed=witnessed}
+        counters=counters,positions=positions,witnessed=witnessed,
+        pending=pending}
   end
 
 fun install_supplied_rules
-      (SuppliedRuleBinding {bundle,rules,witnessed,counters,...}) ss =
+      (SuppliedRuleBinding {bundle,rules,witnessed,counters,pending,...}) ss =
   let
     fun rewrites (_,sources) = map (#2 o simpLib.source_rewrite) sources
   in
-    with_witnessed_rewrites counters
+    with_witnessed_rewrites pending counters
       (cited_orientation (List.concat (map rewrites rules))
          (simpLib.install_rewrite_bundle bundle [] ss))
       witnessed
@@ -8303,7 +8343,7 @@ fun prepare_invocation_rules ss facts arguments =
       {bundle= #bundle data,pieces= #pieces data,rules= #rules data,
        controls=controls @ #controls data,
        originals= #originals data,counters= #counters data,
-       positions= #positions data,witnessed=witnessed}
+       positions= #positions data,witnessed=witnessed,pending= #pending data}
   in (ambient,rules) end
 
 (* Whether the simpset itself has a rewrite whose uses are counted: a pass
@@ -8327,7 +8367,7 @@ val rewrite_inventory =
 fun simpset_counts_uses ss = #1 (rewrite_inventory ss)
 
 fun prepare_bound_rules own_budget level runtime budget ambient
-      (rules as SuppliedRuleBinding {counters,...}) =
+      (rules as SuppliedRuleBinding {counters,pending,...}) =
   let
     val early =
       bound_converses (charge_normalization budget) ambient rules
@@ -8336,11 +8376,13 @@ fun prepare_bound_rules own_budget level runtime budget ambient
       let
         val take_back = searchBudget.checkpoint budget
         val held = Option.map (fn {paid,...} => (paid,!paid)) (!root)
+        val saved = !pending
         val uses = map (fn counter => (counter,!counter)) counters
       in
         fn () =>
           (take_back ();
            Option.app (fn (paid,was) => paid := was) held;
+           pending := saved;
            List.app (fn (counter,left) => counter := left) uses)
       end
     fun within_share run =
@@ -9750,15 +9792,182 @@ fun sum_reading own_budget budget ss arguments make goal ctxt =
       (make defer ss) retry goal ctxt
   end
 
+(* After all ordinary readings, try only a supplied, active, unconditional
+   equation. No simplifier callback sees the temporary type. Prefer a
+   proof, and leave an open result only if the eraser is unambiguous. *)
+fun erase_witness budget rules (working,parent,child) (goal as (asl,w)) ctxt =
+  let
+    val {candidate,normalization,...} = searchBudget.charger budget
+    fun miss () = raise ERR "erase_witness" "no enclosing equation"
+    fun types ty =
+      (candidate ();
+       if Type.is_vartype ty then ()
+       else List.app types (#Args (Type.dest_thy_typeid ty)))
+    fun scan t =
+      (candidate ();
+       if is_comb t then (scan (rator t); scan (rand t))
+       else if is_abs t then miss () else types (type_of t))
+    val _ = List.app scan (concl child :: parent :: w :: asl)
+    (* Cong directives have already been installed. Do not guess which
+       operands their procedures would visit, or call them a second time.
+       A schematic head might govern every application. *)
+    fun head tm =
+      (candidate (); if is_comb tm then head (rator tm) else tm)
+    fun body tm =
+      (candidate ();
+       if boolSyntax.is_forall tm then body (#2 (boolSyntax.dest_forall tm))
+       else if boolSyntax.is_imp_only tm then body (rand tm) else tm)
+    fun block modular (th,heads) =
+      let
+        val relation = body (concl th)
+        val left = if modular then rand (rator relation)
+                   else #1 (boolSyntax.dest_eq relation)
+        val h = head left
+      in
+        if is_const h then HOLset.add (heads,#Name (Term.dest_thy_constid h))
+        (* Only our private, traversal-local Walked guard is schematic. *)
+        else if Portable.pointer_eq (th,walked_congruence) then heads
+        else miss ()
+      end
+    fun inspect (entry,heads) =
+      (candidate ();
+       case entry of
+           simpLib.WEAKENER _ => miss ()
+         | simpLib.FRAGMENT {fragment,...} =>
+             let
+               val {congs,threaded_congs,relsimps,...} =
+                 simpLib.dest_ssfrag fragment
+               val modular = Portable.pointer_eq (fragment,numSimps.MOD_ss)
+               val heads =
+                 if null relsimps then heads
+                 else if modular then
+                   List.foldl (fn ({weakenings,...},hs) =>
+                     List.foldl (block false) hs weakenings) heads relsimps
+                 else miss ()
+               val heads = List.foldl (block modular) heads congs
+             in List.foldl (block modular) heads threaded_congs end
+         | _ => heads)
+    val blocked = List.foldl inspect (HOLset.empty KernelSig.id_compare)
+                    (#history (traversal_flags working))
+    (* Locate permitted occurrences in the original conclusion, even when
+       the observation came from an assumption. Stop at a blocked head,
+       including the parent's own. Lift only along the admitted paths. *)
+    fun paths tm =
+      let val h = head tm in
+        if not (is_comb tm) orelse is_const h andalso
+           HOLset.member (blocked,#Name (Term.dest_thy_constid h)) then NONE
+        else if aconv tm parent then SOME (fn eq => (normalization (); eq))
+        else
+          let val (f,x) = dest_comb tm in
+            case (paths f,paths x) of
+                (NONE,NONE) => NONE
+              | (SOME l,NONE) =>
+                  SOME (fn eq => (candidate (); Thm.AP_THM (l eq) x))
+              | (NONE,SOME r) =>
+                  SOME (fn eq => (candidate (); Thm.AP_TERM f (r eq)))
+              | (SOME l,SOME r) =>
+                  SOME (fn eq => (candidate (); Thm.MK_COMB (l eq,r eq)))
+          end
+      end
+    val lift = case paths w of SOME lift => lift | NONE => miss ()
+    val _ = normalization ()
+    val lifted = Thm.AP_TERM (rator parent) child
+    val redex = boolSyntax.rhs (concl lifted)
+    val progress = ref NONE
+    val ambiguous = ref false
+    fun use eq =
+      let
+        val step = Tactical.CONV_TAC (fn _ => lift eq)
+        fun close (g as (_,t)) c =
+          if boolSyntax.tmem t asl then Tactic.ACCEPT_TAC (Thm.ASSUME t) g c
+          else Tactic.REFL_TAC g c
+      in
+        case Tactical.THEN (step,Tactical.TRY close) goal ctxt of
+            proof as ([],_) => SOME proof
+          | result => (if isSome (!progress) then ambiguous := true
+                       else progress := SOME result; NONE)
+      end
+    fun match source =
+      let
+        val _ = candidate ()
+        val (name,th) = simpLib.source_rewrite source
+        fun active s = (candidate (); simpLib.same_rewrite_source (s,source))
+        val _ = if HOLset.isEmpty (Thm.hypset th) andalso
+                   boolSyntax.is_eq (concl th) then () else miss ()
+        val _ = scan (concl th)
+        val _ = if Cond_rewr.is_var_perm (boolSyntax.dest_eq (concl th))
+                   orelse not (List.exists active
+                                 (simpLib.rewrite_source_handles working))
+                then miss () else ()
+        val nm = "rewrite:" ^
+                 Option.getOpt (Option.map #Name name,"<anonymous>")
+        val _ = normalization ()
+        val eq = Cond_rewr.COND_REWR_CONV (nm,th) false
+                   (fn _ => fn _ => miss ()) [] redex
+        val rhs = boolSyntax.rhs (concl eq)
+        val _ = scan rhs
+      in
+        if Term.term_size rhs < Term.term_size parent andalso
+           HOLset.isSubset (FVL [rhs] empty_tmset,FVL [parent] empty_tmset)
+           andalso null (Lib.set_diff (type_vars_in_term rhs)
+                           (type_vars_in_term parent))
+        then (normalization (); use (Thm.TRANS lifted eq)) else NONE
+      end handle HOL_ERR _ => NONE
+    fun matches (_,sources) = (candidate (); Lib.get_first match sources)
+  in
+    case Lib.get_first matches rules of
+        SOME proof => proof
+      | NONE =>
+          (case !progress of
+               SOME result => if !ambiguous then miss () else result
+             | NONE => miss ())
+  end
+
+fun with_erasure close budget ss goal ctxt run =
+  let
+    (* Later readings can have equal statements but different handles.
+       Never swap the binding that owns the observation. *)
+    val first = ref NONE
+    fun observe (BoundSimplification
+          {checkpoint,own_budget,familiar,
+           rules=SuppliedRuleBinding data,...}) =
+      if not (isSome (!first)) andalso not (null (#witnessed data)) andalso
+         own_budget andalso familiar andalso isSome checkpoint andalso
+         null (#counters data) andalso null (#controls data) andalso
+         null (!callback_bindings) andalso
+         not (isSome (clasetLib.reading_budget ctxt))
+      then (#pending data := Watching; first := SOME data) else ()
+    val ordinary = Returned (run observe) handle e as HOL_ERR _ => Raised e
+    fun original () = answer_of ordinary
+    fun unchanged () = case ordinary of
+        Returned (gs,_) => boolSyntax.goals_eq gs [goal]
+      | _ => false
+  in
+    case Option.map (fn data => (!(#pending data),#rules data)) (!first) of
+        SOME (Parent seen,rules) =>
+          if proved ordinary orelse not (unbounded_rewrites ss)
+          then original ()
+          else
+            (case outcome budget (fn () => witnessed_allowance budget
+                    witnessed_share witnessed_share
+                    (fn () => erase_witness budget rules seen goal ctxt)) of
+                 Returned (result as (gs,_)) =>
+                   if null gs orelse not close andalso unchanged ()
+                   then result else original ()
+               | _ => original ())
+      | _ => original ()
+  end
+
 fun standalone_simp name bound ss arguments =
   failing_when_spent name (fn guard => fn goal => fn ctxt =>
     let
       val budget = normalization_budget ()
-      fun make resolved _ base current ctxt =
+      fun make observe resolved _ base current ctxt =
         let
           val state as BoundSimplification
                 {rules = SuppliedRuleBinding data, ...} =
             simp_state true ctxt budget base resolved
+          val _ = observe state
           fun step viewed state =
             let val normal = bound budget viewed state
             in
@@ -9775,7 +9984,10 @@ fun standalone_simp name bound ss arguments =
     in
       guard budget (fn () =>
         resolved_simp
-          (fn resolved => sum_reading true budget ss resolved (make resolved))
+          (fn resolved => fn current => fn ctxt =>
+            with_erasure false budget ss current ctxt
+              (fn observe => sum_reading true budget ss resolved
+                                (make observe resolved) current ctxt))
           arguments goal ctxt)
     end)
 
@@ -14823,7 +15035,8 @@ fun callback_bound_rules _ ambient rules [] goal ctxt = (ambient,rules)
            counters= #counters additional @ #counters supplied,
            positions=HOLset.union
              (#positions additional,#positions supplied),
-           witnessed= #witnessed additional @ #witnessed supplied}
+           witnessed= #witnessed additional @ #witnessed supplied,
+           pending=ref Disabled}
       in (ambient,rules) end
 
 (* The views of auto in one reading of the invocation's facts. *)
@@ -16035,7 +16248,8 @@ fun auto_answer depth budget (base as (cs,ss)) arguments (goal as (_,w))
             boolSyntax.is_conj w orelse boolSyntax.is_disj w) orelse
        not (null (!callback_bindings)) orelse
        isSome (clasetLib.reading_budget ctxt)
-    then run ignore
+    then if null arguments then run ignore
+         else with_erasure true budget ss goal ctxt run
     else
       let
         val paid = ref false and scanned = ref false
