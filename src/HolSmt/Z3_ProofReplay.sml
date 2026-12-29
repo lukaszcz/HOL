@@ -10223,61 +10223,9 @@ local
              BBLAST. *)
           arith_bv_fallback normalized
             (profile "th_lemma[arith](4)(bv)" SmtWordProve.prove) holerr
-      fun generic_normalized () =
-        if not (SmtResource.exists_dag (Term.same_const SmtReplayCanon.emod_tm)
-              normalized) then ordinary_arithmetic ()
-        else case SmtArithProve.remainder_bounds normalized of
-          NONE => ordinary_arithmetic ()
-        | SOME {mixed, prove} =>
-            let
-              val prove = profile "th_lemma[arith](remainder-bounds)" prove
-              fun bounds SmtResource.Budgeted =
-                    SmtResource.try_resource_step_time "Arithmetic"
-                      "z3-remainder-bounds" prove ()
-                | bounds SmtResource.Unbudgeted = SOME (prove ())
-              fun ordinary _ = SOME (ordinary_arithmetic ())
-            in
-              if mixed then SmtResource.budget_ladder ordinary [bounds]
-              else SmtResource.budget_ladder bounds [ordinary]
-            end
-      fun denied_closed_threshold antecedent =
-        let
-          val inequality = boolSyntax.dest_neg antecedent
-          val (left, right) = intSyntax.dest_leq inequality
-        in
-          List.null (Term.free_vars left) orelse
-          List.null (Term.free_vars right)
-        end
-        handle Feedback.HOL_ERR _ => false
-      val (normalized_antecedents, _) = boolSyntax.strip_imp normalized
-      val is_weighted_clause =
-        List.exists denied_closed_threshold normalized_antecedents
       val normalized_thm =
         if Term.aconv normalized boolSyntax.T then boolTheory.TRUTH
-        else if not is_character_arithmetic then generic_normalized ()
-        else if List.null
-          (HolKernel.find_terms boolSyntax.is_cond normalized)
-        then
-          (SmtResource.or_else
-             (fn () =>
-               profile "th_lemma[arith](contextual-char)"
-                 (bounded_char_arith "z3-contextual-char"
-                   contextual_arith_prove) normalized)
-             generic_normalized)
-        else
-          (SmtResource.or_else
-             (fn () =>
-               profile "th_lemma[arith](conditional-endpoint)"
-                 (bounded_char_arith "z3-char-conditional-endpoint"
-                   conditional_endpoint_prove) normalized)
-             (fn () =>
-               if is_weighted_clause then
-                 (profile "th_lemma[arith](char-conditionals)"
-                    weighted_sum_arith_prove normalized
-                  handle failure as Feedback.HOL_ERR _ =>
-                    (generic_normalized ()
-                     handle Feedback.HOL_ERR _ => raise failure))
-               else generic_normalized ()))
+        else ordinary_arithmetic ()
       val thm = Thm.EQ_MP (Thm.SYM normalization) normalized_thm
         handle Feedback.HOL_ERR _ => raise ERR "z3_th_lemma_arith"
           ("failed to transport normalized theorem: normalization=" ^
