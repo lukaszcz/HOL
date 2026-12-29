@@ -7569,10 +7569,9 @@ local
     | first_assertion_plan (next :: rest) =
         SmtResource.or_else next (fn () => first_assertion_plan rest)
 
-  (* Substitution retains the hypotheses used by the conversion. The
-     residual equality is decided by its owning theory. *)
-  fun asserted_equality_substitution_prove prove_residue admit indices
-      assertions target =
+  (* Each checked plan retains exactly the source hypotheses used by its
+     substitution. A caller supplies the proof of the residual. *)
+  fun try_assertion_substitutions plain solve indices assertions target =
     let
       val order = SmtSkeletonProve.new_semantic_order ()
       fun same a b = order (a, b) = EQUAL
@@ -7604,99 +7603,7 @@ local
             not (same (boolSyntax.lhs (Thm.concl macro_step))
               (boolSyntax.rhs (Thm.concl macro_step)))
           val substitution = Thm.TRANS equality_step macro_step
-          fun reflexive residue =
-            let val (left, right) = boolSyntax.dest_eq residue
-            in
-              SmtReplayTermBridge.nodewise_equality left right
-            end
-          fun integer_conditional residue =
-            SmtArithProve.conditional_prove residue
-          (* An expanded real macro can leave pointwise arithmetic
-             equalities under corresponding binders. *)
-          fun real_macro residue =
-            let
-              val _ = macro_fired orelse
-                raise ERR "asserted_equality_substitution_prove"
-                  "no asserted macro expansion"
-              fun arithmetic tm =
-                let val (left, right) = boolSyntax.dest_eq tm in
-                  if (boolSyntax.is_forall left andalso
-                      boolSyntax.is_forall right) orelse
-                     (boolSyntax.is_exists left andalso
-                      boolSyntax.is_exists right)
-                  then
-                    Thm.AP_TERM (Term.rator left)
-                      (abs_congruence (arithmetic o boolSyntax.mk_eq)
-                        (Term.rand left, Term.rand right))
-                  else if Library.term_contains_real_ty tm then
-                    RealField.REAL_ARITH tm
-                  else SmtArithProve.prove tm
-                end
-            in arithmetic residue end
-          fun decide residue = reflexive residue
-            handle Feedback.HOL_ERR _ => integer_conditional residue
-            handle Feedback.HOL_ERR _ => real_macro residue
-            handle Feedback.HOL_ERR _ =>
-              SmtDatatypeProve.datatype_prove_without_metis_with_admission
-                admit residue
-          fun boolean_equality tm =
-            let val (left, _) = boolSyntax.dest_eq tm
-            in Term.type_of left = Type.bool end
-            handle Feedback.HOL_ERR _ => false
-          fun connective tm =
-            boolSyntax.is_neg tm orelse boolSyntax.is_conj tm orelse
-            boolSyntax.is_disj tm orelse boolSyntax.is_imp_only tm orelse
-            boolean_equality tm
-          fun connectives residue =
-            let val (l, r) = boolSyntax.dest_eq residue
-            in connective l andalso connective r end
-          (* An expanded macro body differs from Z3's normal form atom by
-             atom under the same Boolean connectives; deciding each atom
-             alone keeps the arithmetic small. *)
-          fun split residue =
-            let
-              val (l, r) = boolSyntax.dest_eq residue
-              fun congruence () =
-                let
-                  val (left_head, left_args) = boolSyntax.strip_comb l
-                  val (right_head, right_args) = boolSyntax.strip_comb r
-                  val _ = Term.aconv left_head right_head andalso
-                    List.length left_args = List.length right_args orelse
-                    raise ERR "asserted_equality_substitution_prove"
-                      "connectives differ"
-                in
-                  List.foldl (fn ((left, right), theorem) =>
-                      Thm.MK_COMB (theorem,
-                        split (boolSyntax.mk_eq (left, right))))
-                    (Thm.REFL left_head) (ListPair.zip (left_args, right_args))
-                end
-              fun bridged side =
-                Conv.REWR_CONV boolTheory.IMP_DISJ_THM side
-            in
-              if same l r then SmtReplayTermBridge.nodewise_equality l r
-              else if not (connectives residue) then decide residue
-              else if boolSyntax.is_imp_only l andalso
-                      boolSyntax.is_disj r then
-                let val bridge = bridged l
-                in Thm.TRANS bridge (split (boolSyntax.mk_eq
-                     (boolSyntax.rhs (Thm.concl bridge), r))) end
-              else if boolSyntax.is_disj l andalso
-                      boolSyntax.is_imp_only r then
-                let val bridge = bridged r
-                in Thm.TRANS (split (boolSyntax.mk_eq
-                     (l, boolSyntax.rhs (Thm.concl bridge)))) (Thm.SYM bridge)
-                end
-              else congruence ()
-            end
-          fun owner residual =
-            if connectives residual then
-              split residual
-              handle Feedback.HOL_ERR _ => decide residual
-            else decide residual
-        in
-          prove_assertion_residual same [] (prove_residue macro_fired owner)
-            substitution
-        end
+        in solve same macro_fired substitution end
       fun conversion direction = Susp.delay (fn () =>
         indexed_assertion_conv direction indices target)
       val forward = conversion Forward
@@ -7704,15 +7611,116 @@ local
       val either = conversion Either
       fun attempt expand = map (fn plan => fn () =>
         prove_with expand (Susp.force plan)) [forward, backward, either]
+      fun expand_macros () =
+        if List.null (Susp.force macros) then
+          raise ERR "asserted_equality_substitution_prove"
+            "no asserted macro expansion"
+        else first_assertion_plan (attempt true @
+          [fn () => prove_with true (Thm.REFL target)])
     in
-      SmtResource.or_else (fn () => first_assertion_plan (attempt false))
-        (fn () =>
-          if List.null (Susp.force macros) then
-            raise ERR "asserted_equality_substitution_prove"
-              "no asserted macro expansion"
-          else first_assertion_plan (attempt true @
-            [fn () => prove_with true (Thm.REFL target)]))
+      if plain then SmtResource.or_else
+        (fn () => first_assertion_plan (attempt false)) expand_macros
+      else expand_macros ()
     end
+
+  fun asserted_substitution_owner admit same macro_fired target =
+    let
+    fun reflexive residue =
+      let val (left, right) = boolSyntax.dest_eq residue
+      in
+        SmtReplayTermBridge.nodewise_equality left right
+      end
+    fun integer_conditional residue =
+      SmtArithProve.conditional_prove residue
+    (* An expanded real macro can leave pointwise arithmetic
+       equalities under corresponding binders. *)
+    fun real_macro residue =
+      let
+        val _ = macro_fired orelse
+          raise ERR "asserted_equality_substitution_prove"
+            "no asserted macro expansion"
+        fun arithmetic tm =
+          let val (left, right) = boolSyntax.dest_eq tm in
+            if (boolSyntax.is_forall left andalso
+                boolSyntax.is_forall right) orelse
+               (boolSyntax.is_exists left andalso
+                boolSyntax.is_exists right)
+            then
+              Thm.AP_TERM (Term.rator left)
+                (abs_congruence (arithmetic o boolSyntax.mk_eq)
+                  (Term.rand left, Term.rand right))
+            else if Library.term_contains_real_ty tm then
+              RealField.REAL_ARITH tm
+            else SmtArithProve.prove tm
+          end
+      in arithmetic residue end
+    fun decide residue = reflexive residue
+      handle Feedback.HOL_ERR _ => integer_conditional residue
+      handle Feedback.HOL_ERR _ => real_macro residue
+      handle Feedback.HOL_ERR _ =>
+        SmtDatatypeProve.datatype_prove_without_metis_with_admission
+          admit residue
+    fun boolean_equality tm =
+      let val (left, _) = boolSyntax.dest_eq tm
+      in Term.type_of left = Type.bool end
+      handle Feedback.HOL_ERR _ => false
+    fun connective tm =
+      boolSyntax.is_neg tm orelse boolSyntax.is_conj tm orelse
+      boolSyntax.is_disj tm orelse boolSyntax.is_imp_only tm orelse
+      boolean_equality tm
+    fun connectives residue =
+      let val (l, r) = boolSyntax.dest_eq residue
+      in connective l andalso connective r end
+    (* An expanded macro body differs from Z3's normal form atom by
+       atom under the same Boolean connectives; deciding each atom
+       alone keeps the arithmetic small. *)
+    fun split residue =
+      let
+        val (l, r) = boolSyntax.dest_eq residue
+        fun congruence () =
+          let
+            val (left_head, left_args) = boolSyntax.strip_comb l
+            val (right_head, right_args) = boolSyntax.strip_comb r
+            val _ = Term.aconv left_head right_head andalso
+              List.length left_args = List.length right_args orelse
+              raise ERR "asserted_equality_substitution_prove"
+                "connectives differ"
+          in
+            List.foldl (fn ((left, right), theorem) =>
+                Thm.MK_COMB (theorem,
+                  split (boolSyntax.mk_eq (left, right))))
+              (Thm.REFL left_head) (ListPair.zip (left_args, right_args))
+          end
+        fun bridged side =
+          Conv.REWR_CONV boolTheory.IMP_DISJ_THM side
+      in
+        if same l r then SmtReplayTermBridge.nodewise_equality l r
+        else if not (connectives residue) then decide residue
+        else if boolSyntax.is_imp_only l andalso
+                boolSyntax.is_disj r then
+          let val bridge = bridged l
+          in Thm.TRANS bridge (split (boolSyntax.mk_eq
+               (boolSyntax.rhs (Thm.concl bridge), r))) end
+        else if boolSyntax.is_disj l andalso
+                boolSyntax.is_imp_only r then
+          let val bridge = bridged r
+          in Thm.TRANS (split (boolSyntax.mk_eq
+               (l, boolSyntax.rhs (Thm.concl bridge)))) (Thm.SYM bridge)
+          end
+        else congruence ()
+      end
+    in
+      if connectives target then
+        split target handle Feedback.HOL_ERR _ => decide target
+      else decide target
+    end
+
+  fun asserted_equality_substitution_prove admit indices assertions target =
+    try_assertion_substitutions true
+    (fn same => fn macro_fired => fn equality =>
+      prove_assertion_residual same []
+        (asserted_substitution_owner admit same macro_fired) equality)
+      indices assertions target
 
     (* Boolean conditionals with a constant branch, implications and negated
        connectives, as the disjunction or conjunction Z3 writes for them. *)
@@ -7805,6 +7813,14 @@ local
   fun assertion_terms (state : state) =
     HOLset.union (#asserted_hyps state, #allowed_asserted_hyps state)
 
+  fun with_assertion_sources (state : state) apply =
+    let val replayed = Susp.force (#asserted_equations state) in
+      SmtResource.or_else
+        (fn () => apply [replayed] (#asserted_hyps state))
+        (fn () => apply [replayed, Susp.force (#allowed_equations state)]
+          (assertion_terms state))
+    end
+
   fun assertion_facts assertions = List.concat (List.map
     (SmtSeqEquations.conjunctive_facts o Thm.ASSUME)
     (HOLset.listItems assertions))
@@ -7876,11 +7892,39 @@ local
        combine_residual = true}
       state (both_assertion_sources state) [] target
 
+  fun has_replayed_equations (state : state) =
+    not (Termtab.is_empty (Susp.force (#asserted_equations state)))
+
+  fun has_assertion_recovery state =
+    has_replayed_equations state orelse
+    Option.isSome (HOLset.find
+      (fn assertion => boolSyntax.is_forall assertion orelse
+                       boolSyntax.is_conj assertion) (assertion_terms state))
+
+  (* Use the canonical target, including for a deferred congruence child.
+     Only the checked substitution contributes assertion hypotheses. *)
+  fun recover_rewrite_substitutions prove_closed state target =
+    let
+      val plain = has_replayed_equations state
+      fun connect same expanded equality =
+        if expanded orelse plain then prove_assertion_residual same []
+          (prove_closed "rewrite(step:assertion-recovery)") equality
+        else raise ERR "recover_rewrite_substitutions" "no macro expansion"
+      fun substitute indices assertions =
+        try_assertion_substitutions plain connect indices
+          (HOLset.listItems assertions) target
+      val theorem = with_assertion_sources state substitute
+      val next = if available_hypotheses state theorem
+                 then state_cache_thm state theorem else state
+    in (next, theorem) end
+
     fun z3_rewrite_in_step prove_closed defer_recovery under_binder
         source_match (refuted, remember_refutation) (state, t) =
   let
     val retry_required_rungs = not (isSome defer_recovery)
     val deferred_congruences = ref ([] : (unit -> state * thm) list)
+    val assertion_recovery = Susp.delay (fn () => Option.getOpt
+      (SmtResource.optional_step_metadata has_assertion_recovery state, false))
     (* A recursive obligation has its own conclusion and cannot use
        the entry rewrite's concrete refutation. *)
     fun recorded_child pending under_binder input =
@@ -7975,7 +8019,6 @@ local
     val word_arith_retry = retry_slot ()
     val divider_retry = ref (NONE : (unit -> thm) option)
     val proforma_retry = retry_slot ()
-    val asserted_retry = retry_slot ()
     fun record_attempt fragment =
       if List.exists (Lib.equal fragment) (!attempts) then ()
       else attempts := !attempts @ [fragment]
@@ -8418,24 +8461,9 @@ local
       case Lib.total rewrite_boolean_constant_schema t of
         SOME theorem => (state, theorem)
       | NONE =>
-      (* E1(a): this decides Boolean AC-idempotent conjunction/disjunction. *)
-      rewrite_profile "propositional-AC" "rewrite(1)(conj/disj)" (fn () =>
-      if boolSyntax.is_conj l then
-        (state, rewrite_conj (l, r))
-      else if boolSyntax.is_disj l then
-        (state, rewrite_disj (l, r))
-      else
-        raise ERR "" "") ()
-    handle Feedback.HOL_ERR _ =>
-
-    (* |- r1 /\ ... /\ rn = ~(s1 \/ ... \/ sn) *)
-    (* E1(a): resolution decides the exact Z3 NNF shape implemented here:
-       a conjunction of literals/equivalences equals the negation of a
-       disjunction, including the two checked negated-equivalence variants. *)
-    ((state, rewrite_profile "propositional-NNF" "rewrite(2)(nnf)"
-      rewrite_nnf (l, r))
-    handle error as Feedback.HOL_ERR _ =>
-      case source_match of SOME attempt => attempt () | NONE => raise error)
+          (case source_match of
+             SOME attempt => attempt ()
+           | NONE => raise ERR "z3_rewrite" "no rewrite schema")
     handle Feedback.HOL_ERR _ =>
 
     (* A propositional identity can contain atoms of floating-point type. *)
@@ -8527,12 +8555,6 @@ local
                   (state, rewrite_profile "polynomial-normal-form"
                     "rewrite(7)(poly-normal-form)"
                     linear_arithmetic_rewrite_prove t)
-                  handle Feedback.HOL_ERR _ =>
-                  (* E1(a): simplification decides quantified Boolean
-                     normality. *)
-                  (state, rewrite_profile "quantified-propositional"
-                    "rewrite(8)(quantified-boolean)"
-                    quantified_boolean_rewrite_prove t)
                   handle Feedback.HOL_ERR _ =>
                   let
                     fun proforma () = rewrite_profile "proforma-fastpaths"
@@ -8971,45 +8993,6 @@ local
        definitions (as in the `z3_intro_def` handler), to make sure it gets
        removed from the set of hypotheses of the final theorem. *)
 
-    (* solve-eqs may substitute only explicit equality facts reconstructed from
-       assertions: first those this proof has already replayed, then the
-       goal's own assertions.  Z3 4.11 eliminates a solved equality without
-       ever asserting it in the proof; the final hypothesis check still
-       confines every source to the goal. *)
-    let
-      (* The owner quickly declines word-to-natural remainder residues. *)
-      fun prove_residue _ owner = owner
-      fun substitute indices assertions =
-        asserted_equality_substitution_prove prove_residue
-          (datatype_admit state) indices (HOLset.listItems assertions) t
-      val theorem = rewrite_profile "asserted-equality-substitution"
-        "rewrite(25c)(asserted-equality-substitution)"
-        (fn () => budgeted_rewrite asserted_retry (fn () =>
-          let
-            val replayed = Susp.force (#asserted_equations state)
-            fun work () =
-              SmtResource.or_else
-                (fn () => substitute [replayed] (#asserted_hyps state))
-                (fn () =>
-                   substitute [replayed, Susp.force (#allowed_equations state)]
-                     (HOLset.union (#asserted_hyps state,
-                       #allowed_asserted_hyps state)))
-          in
-            case SmtResource.current_budget () of
-              SmtResource.Unbudgeted => work ()
-            | SmtResource.Budgeted =>
-                (case SmtResource.try_resource_step_time "Arithmetic"
-                    "z3-asserted-substitution" work () of
-                   SOME theorem => theorem
-                 | NONE =>
-                     (SmtResource.budget_breached ();
-                      raise ERR "z3_rewrite" "assertion substitution budget"))
-          end)) ()
-    in
-      (state_cache_thm state theorem, theorem)
-    end
-    handle Feedback.HOL_ERR _ =>
-
     (case !deferred_unification of
        SOME (thm, asl) =>
          profile "rewrite(14)(unification:deferred-alias-return)"
@@ -9034,9 +9017,11 @@ local
            NONE => otherwise ()
          | SOME rung =>
              finish (rung ()) handle Feedback.HOL_ERR _ => otherwise ()
-       fun retry_assertions () =
-         retry asserted_retry
-           (fn theorem => (state_cache_thm state theorem, theorem)) unsupported
+       fun recover_assertions () =
+         if Susp.force assertion_recovery then SmtResource.or_else
+           (fn () => recover_rewrite_substitutions prove_closed state t)
+           unsupported
+         else unsupported ()
        fun normalized_step (conversion, normalized, orientation) =
          let
            (* Try the established owners of the normalized residue
@@ -9050,7 +9035,7 @@ local
                (state, orient_definition_residue orientation)
            val theorem = Thm.EQ_MP (Thm.SYM conversion) proved
          in (state_cache_thm state theorem, theorem) end
-       fun resume_children [] = retry_assertions ()
+       fun resume_children [] = recover_assertions ()
          | resume_children (next :: rest) =
              next () handle Feedback.HOL_ERR _ => resume_children rest
        fun recover () =
@@ -9070,10 +9055,10 @@ local
            | SOME defer =>
                if isSome (!checked_normalization) orelse
                   isSome (!divider_retry) orelse
-                  not (List.null (!deferred_congruences)) then
+                  not (List.null (!deferred_congruences)) orelse
+                  Susp.force assertion_recovery then
                  (defer resume;
-                  raise ERR "z3_rewrite"
-                    "checked definition recovery deferred")
+                  raise ERR "z3_rewrite" "checked rewrite recovery deferred")
                else unsupported ()
          end
        fun retry_proforma () =
@@ -9615,9 +9600,13 @@ local
           (* E1(a): finite checked-state lookup and instantiation is complete. *)
           state_inst_cached_thm state target
     fun cached_or derive target =
-      (state, profile ("th_lemma[" ^ name ^ "](" ^ cache_rung ^ ")(cache)")
-         cached target)
-      handle Feedback.HOL_ERR _ => derive target
+      case cache_policy of
+        D1PerformanceCache => derive target
+      | SemanticProofLocalLookup =>
+          ((state, profile
+             ("th_lemma[" ^ name ^ "](" ^ cache_rung ^ ")(cache)")
+             cached target)
+           handle Feedback.HOL_ERR _ => derive target)
     fun checked_general target =
       let
         fun word_data term =
@@ -9887,16 +9876,7 @@ local
                (List.map Thm.concl thms) t) ()
            handle Feedback.HOL_ERR _ => old_shared target
                 | Conv.UNCHANGED => old_shared target)
-        fun derive target =
-          (* The arithmetic dispatcher has already tried the skeleton
-             prover on this implication before entering the wrapper.
-             Neither proforma nor cache lookup changes the target. *)
-          if name = "arith" then th_lemma_implementation (state, target)
-          else case skeleton_general_attempt state target of
-            SmtSkeletonDispatch.Proved result =>
-              (state, skeleton_general_success result)
-          | SmtSkeletonDispatch.Declined =>
-              th_lemma_implementation (state, target)
+        fun derive target = th_lemma_implementation (state, target)
         (* Shared-word replay owns its schema caches. Only the general
            prover populates the theorem net, whose lookup needs a separate
            unfolded-tree admission. Consult it when entering that prover. *)
@@ -9954,20 +9934,7 @@ local
           end
       end
     fun general () = checked_general t'
-    val (state, thm) =
-      if has_proforma then
-        let
-          fun proforma () =
-            profile ("th_lemma[" ^ name ^ "](1)(proforma)")
-              (Library.require_fastpath "Z3 th-lemma proforma" t'
-                (Z3_ProformaThms.prove Z3_ProformaThms.th_lemma_thms)) t'
-        in
-          (* The general rung's diagnostic wins if the retry declines. *)
-          SmtResource.budget_ladder
-            (SmtResource.budget_rung (fn () => (state, proforma ())))
-            [fn _ => SOME (general ())]
-        end
-      else general ()
+    val (state, thm) = general ()
   in
     (state, Drule.LIST_MP thms thm)
   end
@@ -10408,22 +10375,7 @@ local
           z3_th_lemma_bag args
         else
           z3_th_lemma_arith_generic args
-      fun bounded_propositional () =
-        SmtResource.or_else
-          (fn () =>
-            let
-              val theorem = profile "th_lemma[arith](outer-taut)"
-                (bounded_taut_prove "z3-arith-outer-taut") target
-            in
-              (state, Drule.LIST_MP thms theorem)
-            end)
-          legacy
-    in
-      case skeleton_general_attempt state target of
-        SmtSkeletonDispatch.Proved result =>
-          (state, Drule.LIST_MP thms (skeleton_general_success result))
-      | SmtSkeletonDispatch.Declined => bounded_propositional ()
-    end
+    in legacy () end
 
   fun z3_th_lemma_array args =
     if SmtBagProve.has_native_bag_encoding (th_lemma_target args) then
@@ -10718,10 +10670,7 @@ local
             else SmtResource.budget_ladder theory_rung [contextual_rung]
           end handle Feedback.HOL_ERR _ => unsupported ()
     val (general, thm) =
-      case skeleton_general_attempt state t' of
-        SmtSkeletonDispatch.Proved result =>
-          (true, skeleton_general_success result)
-      | SmtSkeletonDispatch.Declined => (false, legacy ())
+      (false, legacy ())
   in
     (if general orelse dispatch_theory = "char" then state
      else state_cache_thm state thm,
@@ -11325,13 +11274,19 @@ local
       z3_rewrite_entry prove_closed (refuted, remember_refutation)
         (state, target)
       handle failure as Feedback.HOL_ERR _ =>
-        ((state,
-          let fun contextual () = recover_rewrite_assertions
-                prove_closed state target
+        ((let
+            fun contextual () =
+              let
+                val theorem =
+                  recover_rewrite_assertions prove_closed state target
+                val next = if available_hypotheses state theorem
+                  then state_cache_thm state theorem else state
+              in (next, theorem) end
           in
             if refuted () then contextual ()
             else SmtResource.or_else
-              (fn () => prove_closed "rewrite(step)" target) contextual
+              (fn () => (state, prove_closed "rewrite(step)" target))
+              contextual
           end)
          handle Feedback.HOL_ERR _ => raise failure)
     end
