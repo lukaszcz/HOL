@@ -840,9 +840,9 @@ fun RESUME_DEPTH_SESSION
             | exn => (aborted := true; raise exn))
   end
 
-(* The searches at all depths start from one node, which counts the rules
-   tried, so they share a meter too. *)
-fun CS_DEEPEN_TAC cs {start} goal ctxt =
+(* All passes from one node share its meter, including across bounds in
+   DEEPEN. Each pass also reports the steps it tries to the scheduler. *)
+fun scheduled_depth_in ctxt config cs =
   let
     val {expanding, stepping, reaching, going, both_orders} : meter =
       meter_in ctxt
@@ -851,12 +851,21 @@ fun CS_DEEPEN_TAC cs {start} goal ctxt =
         {expanding = expanding, reaching = reaching, going = going,
          both_orders = both_orders,
          stepping = fn input => (tried (#1 input); stepping input)}
-        ctxt {dup = true} cs
+        ctxt config cs
   in
-    solve
-      (clasetSearch.DEEPEN (classical_level ctxt) (2, 10) bounded start)
-      goal ctxt
+    bounded
   end
+
+fun CS_AUTO_DEPTH_TAC config bound cs =
+  NTactical.DETERM (fn goal => fn ctxt =>
+    solve (clasetSearch.AUTO_DEPTH (scheduled_depth_in ctxt config cs) bound)
+      goal ctxt)
+
+fun CS_DEEPEN_TAC cs {start} goal ctxt =
+  solve
+    (clasetSearch.DEEPEN (classical_level ctxt) (2, 10)
+       (scheduled_depth_in ctxt {dup = true} cs) start)
+    goal ctxt
 
 (* A tactic that closes the goal or fails reads every set former; one
    that can return goals reads only memberships in formers, so the goals

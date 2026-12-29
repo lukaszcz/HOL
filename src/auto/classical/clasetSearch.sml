@@ -1622,7 +1622,7 @@ val loose_share = 3
 
 exception LeftOutSpent
 
-fun DEEPEN level (increment, limit) bounded start initial =
+fun depth_schedule {defer_orders} bounded initial =
   let
     val left_out = ref false
     val loose_left_out = ref false
@@ -1632,6 +1632,7 @@ fun DEEPEN level (increment, limit) bounded start initial =
     val leading = ref 0
     val whole = ref 0
     fun leave_out () = (left_out := true; true)
+    fun orders () = defer_orders andalso leave_out ()
     fun leave_out_loose _ = (loose_left_out := true; leave_out ())
     fun take_one steps =
       if steps > 0 then leave_out ()
@@ -1656,7 +1657,7 @@ fun DEEPEN level (increment, limit) bounded start initial =
            loose_taken := false;
            bounded count bound
              (clasetGoal.leaving_out
-                {orders = leave_out, loose = loose, loose_steps = 1}
+                {orders = orders, loose = loose, loose_steps = 1}
                 initial)))
     (* What [results] finds before its allowance is spent, then
        [others ()]. *)
@@ -1708,7 +1709,18 @@ fun DEEPEN level (increment, limit) bounded start initial =
          (seq.delay
             (fn () =>
               if !left_out then with_everything bound else seq.empty)))
+  in
+    search
+  end
 
+(* AUTO supplies its own bounds. Only loose steps wait, not alternative
+   orders of the same steps. *)
+fun AUTO_DEPTH bounded bound initial =
+  depth_schedule {defer_orders = false} bounded initial bound
+
+fun DEEPEN level (increment, limit) bounded start initial =
+  let
+    val search = depth_schedule {defer_orders = true} bounded initial
     val _ =
       if increment > 0 then ()
       else

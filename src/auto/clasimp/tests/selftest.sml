@@ -4692,24 +4692,30 @@ val _ =
          isSome (refused ())
        end)
 
-(* DIV_P has an arbitrary predicate. Search can spend the whole
-   normalization budget on its instances after stripping the goal. The
-   next tactic must still get the stripped goal, not the original one. *)
-val _ =
-  check
-    ("AUTO keeps the simplified goal when search spends its budget",
-     fn () =>
-       let
-         val goal = ([], concl arithmeticTheory.ADD_DIV_ADD_DIV)
-         val expected =
-           ([``0 < n``], ``(r + n * x) DIV n = x + r DIV n``)
-         val auto = clasimpLib.AUTO_TAC [arithmeticTheory.DIV_P]
-       in
-         case residual (Tactical.TRY auto) goal of
-             [] => true
-           | [left] => same_goal (left, expected)
-           | _ => false
-       end)
+(* Splitting DIV_P's equivalence leaves an arbitrary predicate. Trying
+   its instances at depth two used to spend the whole call's budget,
+   leaving even the sibling with an immediate witness unsolved. *)
+local
+  val division = concl arithmeticTheory.ADD_DIV_ADD_DIV
+  fun only_division tactic target =
+    case residual (Tactical.TRY (tactic [arithmeticTheory.DIV_P]))
+           ([], target) of
+        [] => true
+      | [left] =>
+          same_goal (left, ([``0 < n``], ``(r + n * x) DIV n = x + r DIV n``))
+      | _ => false
+in
+  val _ =
+    check
+      ("AUTO keeps the simplified division goal after search",
+       fn () => only_division clasimpLib.AUTO_TAC division)
+  val _ =
+    check
+      ("AUTO still finds a sibling's witness beside a loose predicate",
+       fn () =>
+         only_division (clasimpLib.AUTO_DEPTH_TAC {blast = 0, depth = 2})
+           ``(R (a:ind) b /\ R b c ==> ?x. R a x /\ R x c) /\ ^division``)
+end
 
 (* Whichever decision procedures a simpset has, and in whatever order. *)
 val _ =

@@ -81,6 +81,10 @@ sig
     node -> frontier_session
   val resume_frontier : frontier_session -> frontier_outcome
 
+  (* One bound with DEEPEN's loose-step schedule, keeping all orders of
+     steps from the start. [bounded] reports steps as for DEEPEN. *)
+  val AUTO_DEPTH : ((node -> unit) -> int -> expansion) -> int -> expansion
+
   (* [DEEPEN level (inc, limit) bounded start] runs [bounded] at bounds
      start, start + inc, ..., up to [limit].  Once one bound has a result,
      all of that bound's results are retained and no later bound is

@@ -12859,8 +12859,7 @@ fun auto_engines budget implications state =
      Tactical.ORELSE
        (tableauLib.CS_BLAST_DEPTH_NOTING_TAC failed cs depth,
         retry_tableau budget implications state cs depth),
-   depth_tac = fn config => fn bound => fn cs =>
-     NTactical.DETERM (classicalLib.CS_DEPTH_SOLVE_TAC config bound cs)}
+   depth_tac = classicalLib.CS_AUTO_DEPTH_TAC}
 
 fun allowed_engines allowance =
   {tableau_tac = allowed_tableau allowance,

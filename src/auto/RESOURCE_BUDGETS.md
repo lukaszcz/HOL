@@ -281,6 +281,13 @@ the total, so the second can overdraw it.
   100000 normalization units.  It is part of the reading's budget.
   Spending it ends the reading in the same way, as does any goal that
   stays open, so at most one allowance is spent in vain.
+  In the reading that can leave goals, each classical stage of AUTO uses
+  DEEPEN's schedule for loose steps (`clasetSearch.depth_schedule`).
+  Splitting a formula about an unknown predicate can make almost every
+  rule applicable. The stage defers such steps, then tries one per path
+  and finally the full search, subject to DEEPEN's work limits. All passes
+  keep the stage's depth, alternative orders and the same call budget.
+  The closing reading keeps its budgeted depth search.
   Where AUTO's tableau and classical stages have failed on a goal and the
   tableau was cut by its depth, the tableau goes on at greater depths.
   All these searches of a call share one allowance, which is not charged
