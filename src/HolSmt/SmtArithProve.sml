@@ -2398,18 +2398,27 @@ struct
               case literal_equivalence (SmtNonlinearProve.plan goal) goal of
                 SOME theorem => theorem
               | NONE => raise ERR "prove" "literal equivalence declined"
-          in SOME (Time.+ (brief, brief), literal) end
+          in
+            if List.null premises then SOME (Time.+ (brief, brief), literal)
+            else NONE
+          end
         else
           let
-            (* Unrelated operands may need facts at a later replay rung.
-               Keep the longer allowance for supported raw arithmetic. *)
-            val longer = List.exists arithmetic_literal premises andalso
-              (Library.term_contains_real_ty conclusion orelse
-               not (List.null (Library.arith_conditional_atoms target))) andalso
-              supported sides
+            val supplied = List.exists arithmetic_literal premises
           in
-            SOME (if longer then SmtResource.max_split_query_time else brief,
-                  profile "arith(whole-linear-relation)" raw)
+            (* The ordinary real methods simplify supplied arithmetic
+               equalities and abstract numeric conditionals before decision. *)
+            if supplied andalso Library.term_contains_real_ty conclusion then
+              NONE
+            else
+              let
+                val longer = supplied andalso
+                  not (List.null (Library.arith_conditional_atoms target))
+                  andalso supported sides
+              in
+                SOME (if longer then SmtResource.max_split_query_time
+                      else brief, profile "arith(whole-linear-relation)" raw)
+              end
           end
     in
       case arithmetic_equivalence conclusion of
