@@ -10683,14 +10683,17 @@ fun search_simplification (plain, commuted) : search_simplification =
    that one had, its search would take the same steps, and fails without
    taking them.  Its simplifier is asked in the order of that search, so
    that up to the first answer that differs it does only what its own
-   search does. *)
-fun unless_repeated failures
+   search does.  Check the claset before [add]: a caller's wrapper can
+   resume a suspended search on its next turn, even if the simplifier
+   answers as before.  Its failure says nothing about the next turn. *)
+fun unless_repeated cs failures
       ({notes,answers_alike,...} : search_simplification) search goal ctxt =
   let
     fun repeats (goal', noted) =
       boolSyntax.goal_eq goal goal' andalso answers_alike noted ctxt
   in
-    if List.exists repeats (!failures) then
+    if clasetLib.has_wrappers cs then (notes := []; search goal ctxt)
+    else if List.exists repeats (!failures) then
       raise ERR "unless_repeated" "the search has failed on this goal"
     else
       (notes := [];
@@ -15070,7 +15073,7 @@ fun auto_driver support budget implications state viewed
     fun search_with engines deeper =
       staged_auto_search engines
         {deeper = deeper, searched = searched,
-         new_steps = unless_repeated failures search_simp}
+         new_steps = unless_repeated cs failures search_simp}
         {blast = blast, depth = depth} cs search_cs
     val search =
       case closing of
@@ -15642,7 +15645,7 @@ fun force_driver name own_budget {vain, failures, tableau_budget} budget
       NTactical.DETERM
         (classicalLib.CS_SAFE_TAC_BEFORE_SEARCH (SOME budget) search_cs)
     val search =
-      unless_repeated failures search_simp
+      unless_repeated cs failures search_simp
         (force_search schedule own_budget
            {vain = vain, tableau_budget = tableau_budget} budget cs search_cs)
     val inventory = extensional_inventory ss

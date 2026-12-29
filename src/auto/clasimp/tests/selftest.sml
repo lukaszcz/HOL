@@ -7455,10 +7455,9 @@ val _ =
          cost [("kept_half", direction)] < 4 * cost []
        end)
 
-(* The simplifier answers a search of this goal alike without its views and
-   with them.  A second search tries the unsafe steps at the same goals
-   again: CS_AUTO_TAC then tries them 10 times and CS_FORCE_TAC 274 times,
-   and with one search 5 and 137 times. *)
+(* Both readings simplify alike here. A wrapper that just counts steps
+   is opaque to the driver too. Compare the work of the ordinary search
+   with that of both searches under an identity wrapper instead. *)
 val _ =
   new_constant ("step_r", ``:num -> num -> bool``)
 val _ =
@@ -7469,24 +7468,19 @@ val _ =
          val goal =
            ([``!x. step_r 0 x ==> ?y. step_r x y``,
              ``!x. step_r 1 x ==> ?y. step_r x y``], ``?z. step_r z 2``)
-         fun tried tactic =
-           let
-             val count = ref 0
-             fun counting step current = (count := !count + 1; step current)
-             val cs =
-               clasetLib.add_unsafe_wrapper ("counting", counting)
-                 (clasetLib.the_claset ())
-             val failed =
-               tactic_fails (tactic cs (clasimpLib.clasimp_ss ())) goal
+         val cs = clasetLib.the_claset ()
+         val wrapped = clasetLib.add_unsafe_wrapper ("identity", I) cs
+         val ss = clasimpLib.clasimp_ss ()
+         fun cheaper tactic =
+           let val plain = tactic cs ss
+               val both = tactic wrapped ss
            in
-             if failed then SOME (!count) else NONE
+             tactic_fails plain goal andalso tactic_fails both goal andalso
+             inferences plain goal < inferences both goal
            end
-         fun at_most limit (SOME count) = 0 < count andalso count <= limit
-           | at_most _ NONE = false
        in
-         at_most 7
-           (tried (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2})) andalso
-         at_most 200 (tried clasimpLib.CS_FORCE_TAC)
+         cheaper (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2}) andalso
+         cheaper clasimpLib.CS_FORCE_TAC
        end)
 
 (* A classical session reports even this one-off wrapper refusal as a
@@ -10067,6 +10061,44 @@ fun in_new_theory name run () =
     Portable.finally (fn () => Context.restore saved)
       (fn () => (Theory.new_theory name; run ())) ()
   end
+
+(* A yielded first-best session has no result this turn, not a proof
+   that the next reading will fail. Both turns share one budget. *)
+val _ =
+  check
+    ("AUTO lets a wrapper resume on the same goal in the next reading",
+     in_new_theory "wrapperTurnFixture" (fn () =>
+       let
+         val def = new_definition ("turn_u_def", ``turn_u (x:bool) = T``)
+         val th = Tactical.prove (``!x. turn_u x``, Rewrite.REWRITE_TAC [def])
+         val goal : Abbrev.goal = ([], ``turn_u a``)
+         val budget = searchBudget.create
+           {candidates = SOME 64, applications = SOME 32,
+            normalization = SOME 32}
+         val inner = add_intros [("u", th)] clasetLib.empty_cs
+         val session = classicalLib.CS_FIRST_BEST_SESSION budget inner goal
+                         (Context.snapshot ())
+         fun turn g ctxt =
+           if not (boolSyntax.goal_eq g goal) then Tactical.NO_TAC g ctxt
+           else
+             case searchBudget.with_at_most budget searchBudget.Candidate 2
+                    classicalLib.RESUME_FIRST_BEST_SESSION session of
+                 classicalLib.BudgetYielded
+                   {kind=searchBudget.Candidate,...} => Tactical.NO_TAC g ctxt
+               | classicalLib.BudgetProved {result,...} => result
+               | _ => raise Fail "unexpected first-best outcome"
+         fun wrapper step = NTactical.NORELSE (NTactical.LIFT turn, step)
+         val cs = clasetLib.add_unsafe_wrapper ("turn", wrapper)
+                    clasetLib.empty_cs
+         val auto = clasimpLib.CS_AUTO_TAC {blast=0,depth=1}
+                      cs boolSimps.bool_ss
+       in
+         case test_valid auto goal of
+             ([], validate) =>
+               let val proof = validate []
+               in null (hyp proof) andalso aconv (concl proof) (#2 goal) end
+           | _ => false
+       end))
 
 (* A destruction rule uses a permission which the surrounding
    conjunction supplies. The search can reach the result before
