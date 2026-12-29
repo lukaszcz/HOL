@@ -1758,9 +1758,10 @@ in
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
     (``x:word32 / 6w = x / 2w / 3w``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+    (``x:word8 / 6w = x / 2w / 3w``, [thm_Z3p]),
     (``x:word32 / x = 1w``, sat_all),
     (``x:word32 <> 0w ==> (x / x = 1w)``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``y:word8 <> 0w ==> (x / y = -x / -y)``, sat_all),
     (``y:word8 <> 0w ==> (x / y = -(-x / y))``, sat_all),
     (``y:word8 <> 0w ==> (x / y = -(x / -y))``, sat_all),
@@ -1774,10 +1775,10 @@ in
     (``x:word32 // 4w = x // 2w // 2w``,
       [thm_AUTO, thm_CVC, thm_CVCp, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 // 6w = x // 2w // 3w``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``x:word32 // x = 1w``, sat_all),
     (``x:word32 <> 0w ==> (x // x = 1w)``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3, thm_Z3p]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
 
     (``y:word8 <> 0w ==> (x = x // y * y + word_mod x y)``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
@@ -1785,7 +1786,7 @@ in
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3, thm_CVCp, thm_Z3p]),
 
     (``y:word8 <> 0w ==> (x = x / y * y + word_rem x y)``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
 
     (``x:word8 < 0w /\ y < 0w  ==> (word_rem x y = -word_mod (-x) (-y))``,
       [(*thm_AUTO, thm_YO,*)thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
@@ -1797,7 +1798,7 @@ in
       [thm_CVC, thm_CVCp, (*thm_AUTO, thm_YO,*) thm_Z3_v4(*, thm_Z3p_v4*)]),
 
     (``x:word8 < 0w /\ y < 0w  ==> (word_smod x y = -word_mod (-x) (-y))``,
-      [(*thm_AUTO, thm_YO,*)thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*)thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``x:word8 < 0w /\ y >= 0w ==> (word_smod x y = -word_mod (-x) y + y)``,
       sat_no_yices),
     (``x:word8 >= 0w /\ y < 0w ==> (word_smod x y = word_mod x (-y) + y)``,
@@ -2058,9 +2059,14 @@ in
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``~ 0w >=+ 0w:word32``, thm_all),
 
-    (* The oracles translate the Int/bit-vector conversions natively. *)
-    (``w2i (x:word8) = -1 ==> x = 255w``, [thm_Z3, thm_CVC]),
-    (``i2w (i:int) = (x:word8) ==> &w2n x = i % 256``, [thm_Z3, thm_CVC]),
+    (* The interpreted question translates Int/bit-vector conversions. *)
+    (``w2i (x:word8) = -1 ==> x = 255w``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``i2w (i:int) = (x:word8) ==> &w2n x = i % 256``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``w2i (x:word32) = -1 ==> x = 0xFFFFFFFFw``, [thm_Z3p, thm_CVCp]),
+    (``i2w i = (x:word16) ==> &w2n x = i % 65536``, [thm_Z3p, thm_CVCp]),
+    (``(x:word8) = i2w i ==> &w2n x = i % 256``, [thm_Z3p, thm_CVCp]),
     (``w2i (x:word8) = 5 ==> x = 6w``, [sat_Z3, sat_CVC]),
 
     (* Entangled naturals retain their arithmetic and coercion laws.
@@ -2138,7 +2144,7 @@ in
      (b <=+ a /\ a <> b <=> b <+ a) /\ (a <> b /\ b <=+ a <=> b <+ a) /\
      (b <= a /\ a <> b <=> b < a) /\ (a <> b /\ b <= a <=> b < a) /\
      (((v:word32) - w = 0w) <=> (v = w)) /\ (w - 0w = w)``,
-      [(*thm_AUTO,*) thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
+      [(*thm_AUTO,*) thm_CVC, thm_CVCp, thm_YO, thm_Z3, thm_Z3p]),
 
     (* from Yogesh Mahajan *)
     (``!(w: 18 word). (sw2sw w): 32 word = w2w ((16 >< 0) w: 17 word) +

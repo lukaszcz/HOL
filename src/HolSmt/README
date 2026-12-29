@@ -734,8 +734,9 @@ relates those images to the HOL data used by functions and constructors.
 
 A constant defined by recursion over a list, string or non-literal number, or
 by choice, stays uninterpreted, so that `sat` for a goal that mentions one
-need not be a countermodel.  The same holds for w2n, w2i and i2w in the
-checked tactics, whose replay has no rules for the native conversions.
+need not be a countermodel. The first question leaves `w2n`, `w2i` and
+`i2w` uninterpreted. The interpreted question uses the native Int and
+bit-vector conversions in both checked and oracle tactics.
 
 Checked replay architecture and kernel boundary:
 

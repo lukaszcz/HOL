@@ -4222,9 +4222,9 @@ local
       raise ERR "def_axiom_word_circuit_route"
         "word normalization left the goal unchanged"
 
-  (* Keep actual Set obligations on their native route. Count the
-     propositional grammar over the shared input, including leaf types. *)
-  fun is_propositional_def_axiom target =
+  (* Recognize the propositional grammar over the shared input, including
+     leaf types. Theory terms stay with their existing replay methods. *)
+  fun is_propositional_circuit target =
     let
       exception OutsideGrammar
       fun children _ node =
@@ -4263,7 +4263,7 @@ local
         in Thm.EQ_MP (Thm.SYM equality) theorem end
       fun native () = SmtArrayProve.set_simp_prove target
     in
-      if is_propositional_def_axiom target andalso
+      if is_propositional_circuit target andalso
          not (Option.isSome (SmtReplayImport.bounded_raw_size
            SmtResource.max_bv_replay_term_nodes target)) then
         SmtResource.or_else
@@ -7757,7 +7757,8 @@ local
                  then state_cache_thm state theorem else state
     in (next, theorem) end
 
-    fun z3_rewrite_in_step prove_closed defer_recovery under_binder
+    fun z3_rewrite_in_step prove_closed prefer_boolean defer_recovery
+        under_binder
         source_match (refuted, remember_refutation) (state, t) =
   let
     val retry_required_rungs = not (isSome defer_recovery)
@@ -7766,13 +7767,13 @@ local
       (SmtResource.optional_step_metadata has_assertion_recovery state, false))
     (* A recursive obligation has its own conclusion and cannot use
        the entry rewrite's concrete refutation. *)
-    fun recorded_child pending under_binder input =
-      z3_rewrite_in_step prove_closed
+    fun recorded_child prefer_boolean pending under_binder input =
+      z3_rewrite_in_step prove_closed prefer_boolean
         (SOME (fn resume => pending := SOME resume)) under_binder NONE
         (Lib.K false, Lib.K ()) input
     fun required_child under_binder input =
       let val pending = ref NONE in
-        recorded_child pending under_binder input
+        recorded_child false pending under_binder input
         handle Feedback.HOL_ERR error =>
           (case !pending of
              NONE => raise Feedback.HOL_ERR error
@@ -7782,14 +7783,15 @@ local
        to run for each candidate pairing. Save it with the congruence that
        requested it. Retain the prefix of ordinary child results so resuming
        the congruence does not replay those obligations. *)
-    fun with_children prove =
+    fun with_ordered_children prefer_boolean prove =
       let
         val calls = ref []
         val can_resume = ref false
         fun first under_binder input =
           let
             val pending = ref NONE
-            val result = Exn.Res (recorded_child pending under_binder input)
+            val result = Exn.Res
+              (recorded_child prefer_boolean pending under_binder input)
               handle Feedback.HOL_ERR error =>
                 Exn.Exn (Feedback.HOL_ERR error)
             val needed =
@@ -7825,6 +7827,7 @@ local
            else ();
            raise Feedback.HOL_ERR error)
       end
+    val with_children = with_ordered_children false
     val free_vars = Susp.delay (fn () => replay_free_variables t)
     fun variables () = Susp.force free_vars
     val (l, r) = boolSyntax.dest_eq t
@@ -7851,6 +7854,7 @@ local
       ref (NONE : (thm * term * thm option Susp.susp) option)
     val deferred_array = ref (NONE : (term -> thm) option)
     val pre_bblast_skeleton_attempted = ref false
+    val earlier_refusals = ref (false,NONE : exn option)
     val pre_bblast_state = ref (NONE : state option)
     fun retry_slot () =
       if retry_required_rungs then SOME (ref (NONE : (unit -> thm) option))
@@ -8284,6 +8288,8 @@ local
            theorem-cache entries become visible only after the complete
            congruence proof succeeds.  A decline leaves BBLAST with the
            original state. *)
+        val _ = not (#1 (!earlier_refusals)) orelse
+          raise ERR "z3_rewrite" "skeleton congruence already declined"
         val _ = pre_bblast_skeleton_attempted := true
         val (state', theorem) =
           rewrite_profile "boolean/binder-skeleton"
@@ -8292,6 +8298,89 @@ local
       in
         theorem
       end
+    (* For wide Boolean equalities, first try the whole proposition with
+       a short wall deadline. If necessary, try checked congruence on its
+       corresponding operands before traversing the whole theory ladder. *)
+    local
+      fun eligible () =
+        let val maximum = SmtResource.max_skeleton_replay_dag_nodes in
+          case (SmtSkeletonProve.skeleton_view l,
+                SmtSkeletonProve.skeleton_view r) of
+            (SOME (head,[_,_]),SOME (other,[_,_])) =>
+              Term.same_const head boolSyntax.equality andalso
+              Term.same_const head other andalso
+              SmtResource.dag_nodes_up_to maximum t > maximum
+          | _ => false
+        end
+      val decide = SmtSkeletonProve.propositional_prove_in
+        (#frontier_context state)
+      fun propositional label prove () =
+        (state,rewrite_profile "propositional" label prove t)
+      fun checked_trial work () =
+        let
+          fun run () = Exn.Res (work ())
+            handle error as Feedback.HOL_ERR _ => Exn.Exn error
+          val ((result,breached),limited) = SmtResource.track_local_limits
+            (SmtResource.track_step_breach run) ()
+          val refusal = case result of
+              Exn.Exn (Feedback.HOL_ERR error) =>
+                SmtResource.is_limit error
+            | _ => false
+        in (result,not (breached orelse limited orelse refusal)) end
+      fun trial slice time work = slice time (checked_trial work) ()
+      fun skeleton () =
+        let
+          fun prove () = rewrite_profile "boolean/binder-skeleton"
+            "rewrite(25a)(skeleton-trial)"
+            (fn () => with_ordered_children true skeleton_congruence) ()
+        in
+          case trial SmtResource.try_cpu_slice
+              SmtResource.max_skeleton_replay_step_time prove of
+            SOME (Exn.Res answer,_) => answer
+          | SOME (Exn.Exn error,ordinary) =>
+              (if ordinary then
+                 (pre_bblast_skeleton_attempted := true;
+                  earlier_refusals := (true,#2 (!earlier_refusals)))
+               else ();
+               raise error)
+          | NONE => raise ERR "z3_rewrite" "unfinished skeleton trial"
+        end
+    in
+      fun earlier_boolean () =
+        if eligible () then
+          let val quick = propositional "rewrite(21-)(propositional-trial)"
+            decide in
+            case trial SmtResource.try_wall_slice
+                SmtResource.max_split_query_time quick of
+              SOME (Exn.Res answer,_) => answer
+            | SOME (Exn.Exn error,true) =>
+                (earlier_refusals := (#1 (!earlier_refusals),SOME error);
+                 skeleton ())
+            | _ => skeleton ()
+          end
+        else raise ERR "z3_rewrite" "no compatible large Boolean heads"
+      fun ordinary_propositional () =
+        case #2 (!earlier_refusals) of
+          SOME error => raise error
+        | NONE => propositional "rewrite(21-)(propositional)"
+            (SmtResource.with_resource_step_time
+              "Skeleton" "z3-rewrite-propositional" decide) ()
+      (* Wide skeleton congruence already selects its checked recursive
+         obligations. For a pure Boolean child, try its usual propositional
+         owner before traversing the family-specific theory methods. *)
+      fun earlier_pure_child () =
+        if not (isSome (#2 (!earlier_refusals))) andalso
+           is_propositional_circuit t then
+          (case checked_trial
+            (profile "rewrite(21-)(pure-child)" ordinary_propositional) () of
+             (Exn.Res answer,_) => answer
+           | (Exn.Exn error,ordinary) =>
+               (if ordinary then
+                  earlier_refusals := (#1 (!earlier_refusals),SOME error)
+                else ();
+                raise error))
+        else raise ERR "z3_rewrite" "no pure Boolean child of wide skeleton"
+    end
   in
     (* E1(a): kernel reflexivity decides the reflexive-equality fragment. *)
     (if l ~~ r then
@@ -8303,6 +8392,12 @@ local
           (case source_match of
              SOME attempt => attempt ()
            | NONE => raise ERR "z3_rewrite" "no rewrite schema")
+    handle Feedback.HOL_ERR _ =>
+
+    (if prefer_boolean then
+       (earlier_boolean ()
+        handle Feedback.HOL_ERR _ => earlier_pure_child ())
+     else earlier_boolean ())
     handle Feedback.HOL_ERR _ =>
 
     (* A propositional identity can contain atoms of floating-point type. *)
@@ -8656,15 +8751,7 @@ local
 
     handle Feedback.HOL_ERR _ =>
 
-    (* A rewrite can be a propositional identity over theory atoms.  Decide
-       its propositional abstraction, atoms opaque, before the recursive
-       congruence rungs below. *)
-    (state, rewrite_profile "propositional" "rewrite(21-)(propositional)"
-      (fn target =>
-        SmtResource.with_resource_step_time "Skeleton"
-          "z3-rewrite-propositional"
-          (SmtSkeletonProve.propositional_prove_in
-            (#frontier_context state)) target) t)
+    ordinary_propositional ()
     handle Feedback.HOL_ERR _ =>
 
     (* Z3 can reduce datatype redexes (case of a constructor) and reorient or
@@ -8909,7 +8996,8 @@ local
      end) end))
   end
 
-  fun z3_rewrite prove_closed = z3_rewrite_in_step prove_closed NONE false
+  fun z3_rewrite prove_closed =
+    z3_rewrite_in_step prove_closed false NONE false
 
   (* Operand orientation preserves the unfolded circuit. When equally
      sized circuits have different sharing, try orientation first so that
@@ -9168,9 +9256,13 @@ local
             val theorem = profile "rewrite(entry)(source-definitions)"
               (source_definition_rewrite lookup state) target
           in (state_cache_thm state theorem, Thm.EQ_MP orientation theorem) end
-    val (state, theorem) =
-      z3_rewrite prove_closed (Option.map source_match imported)
-        refutation (state, canonical)
+    val (state, theorem) = SmtResource.or_else
+      (fn () =>
+        let val theorem = profile "rewrite(entry)(word-conversion)"
+          SmtWordProve.prove_conversion_rewrite canonical
+        in (state_cache_thm state theorem, theorem) end)
+      (fn () => z3_rewrite prove_closed (Option.map source_match imported)
+        refutation (state, canonical))
     val () = Option.app (fn holder => holder := NONE) imported
     val result = (state, Thm.EQ_MP (Thm.SYM orientation)
       (SmtSkeletonProve.exact_conclusion canonical theorem))

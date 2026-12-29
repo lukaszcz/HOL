@@ -18,6 +18,9 @@ sig
 
   val prove_with_cases : Term.term -> Thm.thm
 
+  (* Prove a ring equality while keeping its scalar operands opaque. *)
+  val prove_polynomial_projection : Term.term -> Thm.thm
+
   (* Checked linear proof for goals with nested quantifiers. *)
   val prove_quantified_linear : Term.term -> Thm.thm
 
@@ -34,6 +37,9 @@ sig
      opaque : SmtResource.step_budget -> Thm.thm option,
      bounds : SmtResource.step_budget -> Thm.thm option,
      split : SmtResource.step_budget -> Thm.thm option}
+
+  (* Orient order guards, normalize their operands and simplify minima. *)
+  val ordered_conditional_conv : Conv.conv
 
   (* Split the guards of numeric conditionals and prove their branches. *)
   val conditional_prove : Term.term -> Thm.thm
