@@ -320,9 +320,20 @@ Theorem str_indexof_no_contains =
   CONJ smt_seq_indexof_no_contains
     smtstr_indexof_no_contains
 
-Theorem str_indexof_oob = smtstr_indexof_oob
+Theorem str_indexof_oob:
+  ((&LENGTH (s : 'a list) : int) < n ==> smt_seq_indexof s t n = -1) /\
+  (smtstr_len x < m ==> smtstr_indexof x y m = -1)
+Proof
+  simp [smtstr_indexof_oob] >>
+  rw [smt_seq_indexof_def] >> intLib.ARITH_TAC
+QED
 
-Theorem str_indexof_oob2 = smtstr_indexof_negative_start
+Theorem str_indexof_oob2:
+  (n < 0 ==> smt_seq_indexof (s : 'a list) t n = -1) /\
+  (m < 0 ==> smtstr_indexof x y m = -1)
+Proof
+  simp [smtstr_indexof_negative_start, smt_seq_indexof_def]
+QED
 
 Theorem str_indexof_find_emp:
   (LENGTH (p : 'a list) = 0 /\ 0 <= i /\ i <= &LENGTH s ==>
@@ -334,10 +345,12 @@ Proof
              smtstr_indexof_empty]
 QED
 
-Theorem str_indexof_contains_pre = smtstr_indexof_concat_contains
+Theorem str_indexof_contains_pre =
+  CONJ smt_seq_indexof_concat_contains2 smtstr_indexof_concat_contains
 
 Theorem str_indexof_contains_concat_pre =
-  smtstr_indexof_concat_occurrence_right
+  CONJ smt_seq_indexof_known_occurrence_suffix
+    smtstr_indexof_concat_occurrence_right
 
 Theorem str_indexof_eq_irr =
   CONJ smt_seq_indexof_suffix_equal
