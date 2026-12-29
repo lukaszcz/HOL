@@ -5988,9 +5988,6 @@ local
             exists_elim_args ()
           else if rule_name = "cnf_and_pos" orelse rule_name = "cnf_or_neg" then
             connective_index ()
-          else if rule_name = "arith-mod-over-mod" orelse
-                  rule_name = "arith-mod-over-mod-mult" then
-            structured_terms []
           else if handler = CPC_Proof.HRareInventory orelse
                   handler = CPC_Proof.HSplit then
             (* Preserve list arguments and aliases as HOL list wrappers

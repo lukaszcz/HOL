@@ -25,21 +25,20 @@ struct
   (* One constructor per registered replay handler, named H followed by the
      handler in CamelCase.  [handler_name] is the string view. *)
   datatype replay_handler =
-      HAciNorm | HAlphaEquiv | HAndElim | HAndIntro | HArithAbsEq
-      | HArithAbsIntGt | HArithMaxGeq1 | HArithMaxGeq2 | HArithMinLt2
+      HAciNorm | HAlphaEquiv | HAndElim | HAndIntro
       | HArithMultAbsComparison | HArithMultNeg | HArithMultPos
       | HArithMultSign | HArithReduction | HArithRel | HArithRule
       | HArithSumUb | HArithTrichotomy | HArraysExt
       | HArraysReadOverWrite | HArraysSelectConst | HBetaReduce
-      | HBvAshrByConst0 | HBvBitwiseSlicing | HBvLshrByConst0 | HBvNotIdemp
-      | HBvPolyNorm | HBvShlByConst0 | HBvShlByConst2
-      | HBvWordRewrite | HBvXorDuplicate | HBvZeroExtendEliminate0 | HCnf
+      | HBvBitwiseSlicing
+      | HBvPolyNorm
+      | HCnf
       | HCong | HContra | HCoreLaw of law | HDatatype | HDatatypeEq | HDtCycle
       | HDtSplit | HEqRefl
       | HEqResolve | HEquivElim1 | HEquivElim2 | HEvaluate | HExistsElim
       | HFactoring | HFalseElim | HFalseIntro | HHoCong | HImpliesElim
       | HInstantiate | HIntTightLb | HIntTightUb | HIteElim1 | HIteElim2
-      | HIteEq | HIteNegBranch | HIteRewrite | HLambdaElim
+      | HIteEq | HLambdaElim
       | HModusPonens | HNotAnd | HNotEquivElim1 | HNotEquivElim2
       | HNotImpliesElim1 | HNotImpliesElim2 | HNotIteElim1 | HNotIteElim2
       | HNotNotElim | HNotOrElim | HProcessScope | HQuantDtSplit
@@ -55,11 +54,6 @@ struct
     | HAlphaEquiv => "alpha_equiv"
     | HAndElim => "and_elim"
     | HAndIntro => "and_intro"
-    | HArithAbsEq => "arith_abs_eq"
-    | HArithAbsIntGt => "arith_abs_int_gt"
-    | HArithMaxGeq1 => "arith_max_geq1"
-    | HArithMaxGeq2 => "arith_max_geq2"
-    | HArithMinLt2 => "arith_min_lt2"
     | HArithMultAbsComparison => "arith_mult_abs_comparison"
     | HArithMultNeg => "arith_mult_neg"
     | HArithMultPos => "arith_mult_pos"
@@ -73,16 +67,8 @@ struct
     | HArraysReadOverWrite => "arrays_read_over_write"
     | HArraysSelectConst => "arrays_select_const"
     | HBetaReduce => "beta_reduce"
-    | HBvAshrByConst0 => "bv_ashr_by_const_0"
     | HBvBitwiseSlicing => "bv_bitwise_slicing"
-    | HBvLshrByConst0 => "bv_lshr_by_const_0"
-    | HBvNotIdemp => "bv_not_idemp"
     | HBvPolyNorm => "bv_poly_norm"
-    | HBvShlByConst0 => "bv_shl_by_const_0"
-    | HBvShlByConst2 => "bv_shl_by_const_2"
-    | HBvWordRewrite => "bv_word_rewrite"
-    | HBvXorDuplicate => "bv_xor_duplicate"
-    | HBvZeroExtendEliminate0 => "bv_zero_extend_eliminate_0"
     | HCnf => "cnf"
     | HCong => "cong"
     | HContra => "contra"
@@ -108,8 +94,6 @@ struct
     | HIteElim1 => "ite_elim1"
     | HIteElim2 => "ite_elim2"
     | HIteEq => "ite_eq"
-    | HIteNegBranch => "ite_neg_branch"
-    | HIteRewrite => "ite_rewrite"
     | HLambdaElim => "lambda_elim"
     | HModusPonens => "modus_ponens"
     | HNotAnd => "not_and"
@@ -320,7 +304,8 @@ struct
 
   (* The first tranche of the frozen cvc5 1.3.4 string inventory.
      The source recipes below cover the remaining string families.
-     Non-string entries from CPC_RareRules use checked general replay. *)
+     Non-string entries from CPC_RareRules without a core registration
+     use checked general replay. *)
   val cvc134_rare_first_tranche : rare_inventory_entry list = [
     rare_entry RareContains RareContainsRefl "str-contains-refl",
     string_entry RareContains ContainsConcatFind,
