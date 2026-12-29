@@ -909,6 +909,33 @@ struct
     end
   end
 
+  (* Share one supply across the input sequent. Binder support is read
+     only when needed and after the existing binder admission. Reserve
+     generated names across all Types. *)
+  fun new_fresh_variable terms =
+    let
+      fun name term = #1 (Term.dest_var term)
+      val inputs = Susp.delay (fn () =>
+        let
+          val admission = new_type_admission_context ()
+          val support = SmtReplayImport.free_variables_dag_ordered
+            (#admit_abstraction admission "fresh-variable-abstraction")
+            (new_semantic_order ())
+          fun reserve (term, used) = HOLset.foldl
+            (fn (variable, names) => HOLset.add (names, name variable))
+            used (support term)
+        in ref (List.foldl reserve (HOLset.empty String.compare) terms) end)
+      fun fresh ty =
+        let
+          val used = Susp.force inputs
+          fun choose () =
+            let val variable = Term.genvar ty in
+              if HOLset.member (!used, name variable) then choose ()
+              else (used := HOLset.add (!used, name variable); variable)
+            end
+        in choose () end
+    in fresh end
+
   fun new_cache_index maximum =
     let
       val admission = new_type_admission_context ()

@@ -2611,10 +2611,8 @@ Definition smt_bvsmod_def:
   smt_bvsmod (s :'a word) t = if t = 0w then s else integer_word$word_smod s t
 End
 
-(* SMT-LIB's conversions between Int and bit-vectors: bv2nat (ubv_to_int)
-   and int2bv (int_to_bv).  Only the oracle tactics emit them; checked
-   replay has no rules for them, so the checked tactics keep w2n, w2i and
-   i2w uninterpreted. *)
+(* SMT-LIB's native conversions between Int and bit-vectors,
+   bv2nat (ubv_to_int) and int2bv (int_to_bv). *)
 Definition smt_bv2nat_def:
   smt_bv2nat (w :'a word) = (&w2n w) :int
 End
@@ -2622,6 +2620,22 @@ End
 Definition smt_int2bv_def:
   smt_int2bv (i :int) = (i2w i) :'a word
 End
+
+Theorem smt_int2bv_equality:
+  (smt_int2bv i = (w:'a word)) <=>
+    (i % &dimword(:'a) = smt_bv2nat w)
+Proof
+  PURE_REWRITE_TAC
+    [smt_int2bv_def, smt_bv2nat_def, GSYM integer_wordTheory.w2n_i2w,
+     integerTheory.INT_INJ, wordsTheory.w2n_11, boolTheory.REFL_CLAUSE]
+QED
+
+Theorem smt_int2bv_equality_right:
+  ((w:'a word) = smt_int2bv i) <=>
+    (smt_bv2nat w = i % &dimword(:'a))
+Proof
+  metis_tac [smt_int2bv_equality]
+QED
 
 Theorem n2w_smt_int2bv:
   !n. (n2w n : 'a word) = smt_int2bv (&n)

@@ -241,18 +241,19 @@ struct
 
   (* A binder is an opaque island in the application walk. Admit the
      kernel's traversal before reading its exact lexical free variables. *)
-  fun free_variables_dag_using admit root =
+  fun free_variables_dag_ordered admit order root =
     let
+      val empty = HOLset.empty order
       fun cache new_entry =
         let val seen = SmtPointerTable.new
           {hint = pointer_code 4, initial = 31, plateau = 4093}
         in fn binder => SmtPointerTable.memo seen binder (fn () =>
-          (admit binder; new_entry (Term.FVL [binder] Term.empty_tmset)))
+          (admit binder; new_entry (Term.FVL [binder] empty)))
         end
-    in
-      free_variables (CollectShared (new_binder_union cache))
-        [root] Term.empty_tmset
-    end
+    in free_variables (CollectShared (new_binder_union cache)) [root] empty end
+
+  fun free_variables_dag_using admit =
+    free_variables_dag_ordered admit Term.compare
 
   (* Repeated queries share the exact support of application nodes. Count
      retained mask words as well as the entries, so a proof with many

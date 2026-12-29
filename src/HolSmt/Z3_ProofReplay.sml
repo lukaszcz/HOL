@@ -9568,9 +9568,13 @@ local
             val theorem = profile "rewrite(entry)(source-definitions)"
               (source_definition_rewrite lookup state) target
           in (state_cache_thm state theorem, Thm.EQ_MP orientation theorem) end
-    val (state, theorem) =
-      z3_rewrite prove_closed (Option.map source_match imported)
-        refutation (state, canonical)
+    val (state, theorem) = SmtResource.or_else
+      (fn () =>
+        let val theorem = profile "rewrite(entry)(word-conversion)"
+          SmtWordProve.prove_conversion_rewrite canonical
+        in (state_cache_thm state theorem, theorem) end)
+      (fn () => z3_rewrite prove_closed (Option.map source_match imported)
+        refutation (state, canonical))
     val () = Option.app (fn holder => holder := NONE) imported
     val result = (state, Thm.EQ_MP (Thm.SYM orientation)
       (SmtSkeletonProve.exact_conclusion canonical theorem))
