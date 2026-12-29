@@ -2241,10 +2241,14 @@ struct
           val (normalized, restore) = project [normalized_left, normalized_right]
           val _ = not (shared normalized) orelse
             raise ERR "prove_polynomial_projection" "normalized form is shared"
-        in Thm.EQ_MP (Thm.SYM bridge) (Thm.INST restore (solve normalized)) end
+        in
+          SmtReplayTermBridge.match_eq_mp (Thm.SYM bridge)
+            (Thm.INST restore (solve normalized))
+        end
     in
       if shared projected then shared_proof ()
-      else exact_conclusion target (Thm.INST instances (solve projected))
+      else SmtReplayTermBridge.align_conclusion target
+        (Thm.INST instances (solve projected))
     end
 
   (* An integer cast cannot equal a nonintegral real literal, independent

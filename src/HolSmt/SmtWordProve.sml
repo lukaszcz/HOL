@@ -29,7 +29,27 @@ struct
   end
 
   fun has_word_atom tm =
-    Library.term_contains_type wordsSyntax.is_word_type tm
+    let
+      exception Found
+      val has_binder = ref false
+      fun inspect term =
+        if Library.type_contains_word (Term.type_of term) then raise Found
+        else ()
+      (* Inspect exposed types first. If a body is needed, open it only
+         through the binder admission used by the word proof methods. *)
+      fun exposed depth term =
+        if Term.is_abs term then (has_binder := true; [])
+        else SmtResource.term_children_under (depth > 0) term
+      fun within _ = true
+    in
+      (SmtResource.walk_dag exposed inspect within tm;
+       if !has_binder then
+         ignore (SmtResource.walk_dag (fn _ => SmtSkeletonProve.term_children)
+           inspect within tm)
+       else ();
+       false)
+      handle Found => true
+    end
 
   fun require_bv_family function_name target =
     if has_word_atom target then ()

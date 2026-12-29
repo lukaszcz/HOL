@@ -7713,12 +7713,14 @@ local
         | _ => raise ERR name "unsupported CPC arithmetic rule argument shape"
     in
       if name = "arith_poly_norm" then
-        SmtResource.or_else
-          (fn () => profile "CPC(rung:arith/poly_norm_projection)"
-            SmtArithProve.prove_polynomial_projection target)
-          (fn () => profile "CPC(rung:arith/poly_norm_canonical)"
-            SmtReplayCanon.arith_poly_norm_prove
-              SmtArithProve.prove_with_cases target)
+        (profile "CPC(rung:arith/poly_norm_projection)"
+           SmtArithProve.prove_polynomial_projection target
+         handle error as Feedback.HOL_ERR detail =>
+           (* Exact occurrence transport can need the enclosing step retry. *)
+           if SmtResource.is_limit detail then raise error
+           else profile "CPC(rung:arith/poly_norm_canonical)"
+             SmtReplayCanon.arith_poly_norm_prove
+               SmtArithProve.prove_with_cases target)
       else if name = "arith-leq-norm" then
         let
           val (left, right) = boolSyntax.dest_eq target
@@ -16365,7 +16367,11 @@ local
         | HTrust => direct ()
         | _ =>
             if pop_scope andalso handler <> HScope then direct ()
-            else (direct () handle Feedback.HOL_ERR err => recover err)
+            else (direct () handle Feedback.HOL_ERR err =>
+              if handler = HArithRule andalso #name rule = "arith_poly_norm"
+                 andalso SmtResource.is_limit err
+              then raise Feedback.HOL_ERR err
+              else recover err)
       fun report holerr =
         raise ERR "replay_step"
           ("CPC step " ^ id ^ " (rule " ^ #name rule ^

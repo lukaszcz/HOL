@@ -66,18 +66,59 @@ struct
           end
     in compare end
 
-  (* REFL only classifies the prefix up to the first Type variable. Do not
-     admit the unused suffix, or optional metadata, as a new prerequisite. *)
+  (* REFL only classifies the prefix up to the first Type variable. Count
+     that same prefix, including the multiplicity of shared occurrences. *)
   fun admit_type ty =
     let
-      val visited = ref 0
-      fun visit ty =
-        (visited := !visited + 1;
-         SmtResource.check_limit "canon-type-work"
-           SmtResource.max_bv_replay_term_nodes (!visited);
-         Type.is_vartype ty orelse
-           List.exists visit (#Args (Type.dest_thy_typeid ty)))
-    in ignore (visit ty) end
+      val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
+      val operation = "canon-type-work"
+      val check = SmtResource.check_effective_limit operation maximum
+      fun native debit =
+        let
+          val visited = ref 0
+          fun walk ty =
+            (visited := !visited + 1; debit (!visited);
+             Type.is_vartype ty orelse
+             List.exists walk (#Args (Type.dest_thy_typeid ty)))
+        in ignore (walk ty) end
+      exception Large
+      exception SummaryLimit
+      fun summarize () =
+        let
+          val memo = ref ([] : (Type.hol_type * (bool * int)) list)
+          val probes = ref 64
+          fun find _ [] = NONE
+            | find ty ((saved, result) :: rest) =
+                (if !probes = 0 then raise SummaryLimit else ();
+                 probes := !probes - 1;
+                 if Portable.pointer_eq (ty, saved) then SOME result
+                 else find ty rest)
+          fun plus count work = if work <= maximum - count then count + work
+            else SmtResource.node_limit operation maximum
+          fun visit before_count ty =
+            let val current = plus before_count 1 in
+              probes := !probes + 4;
+              case find ty (!memo) of
+                SOME (poly, work) => (poly, plus before_count work)
+              | NONE =>
+                  let
+                    fun children count [] = (false, count)
+                      | children count (child :: rest) =
+                          let val (poly, next) = visit count child in
+                            if poly then (true, next) else children next rest
+                          end
+                    val (poly, after_count) = if Type.is_vartype ty
+                      then (true, current)
+                      else children current (#Args (Type.dest_thy_typeid ty))
+                    val _ = memo := (ty, (poly, after_count - before_count))
+                                    :: !memo
+                  in (poly, after_count) end
+            end
+        in ignore (visit 0 ty) end
+    in
+      native (fn count => (check count; if count > 64 then raise Large else ()))
+      handle Large => (summarize () handle SummaryLimit => native check)
+    end
 
   fun checked_refl term = (admit_type (Term.type_of term); Thm.REFL term)
 
