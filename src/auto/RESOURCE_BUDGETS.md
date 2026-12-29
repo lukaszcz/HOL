@@ -501,6 +501,11 @@ the total, so the second can overdraw it.
   name the variables. In both trials, each modus ponens attempt and
   attempted rewrite costs a normalization. No counted rule is used;
   if the goal stays open the trial returns its charges.
+  If both ordinary readings return the original goal, a single private
+  commutation can instead supply its new spelling at a unique position.
+  This drops the identity proofs; it does not restore a use or rerun the
+  simplifier. It costs a share for the syntax, permission and source
+  checks, one application and the normalizations for the law and proof.
   AUTO uses one such share after the first tableau fails. When a sum
   meets a successor, it tries the successor as an offset. Where a cited
   implication has loose type variables, the tableau can also take it

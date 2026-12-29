@@ -1972,6 +1972,20 @@ val _ =
         ([``Q cited_two : bool``], ``Q (cited_next 1) : bool``))]
   in app closed tactics end
 
+val _ =
+  check
+    ("a single supplied commutation can leave the opposite spelling",
+     fn () =>
+       let
+         val once = BoundedRewrites.Once arithmeticTheory.ADD_COMM
+         val goal = ([], ``(P:num -> bool) (a + b)``) : Abbrev.goal
+         val other = ``(P:num -> bool) (b + a)``
+       in
+         List.all (fn tac => leaves_term other (tac [once]) goal)
+           [clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()),
+            clasimpLib.CLARSIMP_TAC, clasimpLib.AUTO_TAC]
+       end)
+
 (* A permutative assumption, a commutativity, is not turned round:
    Isabelle keeps it as an ordered rewrite. *)
 val _ =
