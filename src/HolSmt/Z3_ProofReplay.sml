@@ -30,28 +30,6 @@ local
 
   val ERR = Feedback.mk_HOL_ERR "Z3_ProofReplay"
 
-  val smt_int2bv = Term.prim_mk_const {Thy = "HolSmt", Name = "smt_int2bv"}
-
-  fun prove_int2bv_operand target =
-    let
-      val _ = SmtResource.exists_dag boolSyntax.is_cond target orelse
-        raise ERR "prove_int2bv_operand" "no conditional operand"
-      fun normalized () =
-        let
-          val bridge = SmtArithProve.ordered_conditional_conv target
-          val residue = boolSyntax.rhs (Thm.concl bridge)
-          val theorem = if Term.aconv residue boolSyntax.T then boolTheory.TRUTH
-            else
-              let val (left, right) = boolSyntax.dest_eq residue
-              in SmtReplayTermBridge.nodewise_equality left right end
-        in SmtReplayTermBridge.match_eq_mp (Thm.SYM bridge) theorem end
-    in
-      SmtResource.or_else
-        (fn () => profile "rewrite(int2bv-conditional-normalization)"
-          normalized ())
-        (fn () => SmtArithProve.conditional_prove target)
-    end
-
   val replay_free_variables = SmtReplayImport.free_variables_dag
 
   val replay_has_free_variables = SmtReplayImport.has_free_variables_dag
@@ -8186,20 +8164,6 @@ local
               (state', exact)
             end
         val child = prove_child (rewrite_child under_binder)
-        fun int2bv_operand (input as (state, target)) =
-          let
-            (* Reconcile numeric guards before expanding the cast or asking
-               ordinary arithmetic to decide the full conditional tree. *)
-            val proved = profile "rewrite(int2bv-conditional-operand)"
-              (fn target => SmtResource.limited_rung
-                SmtResource.max_split_query_time prove_int2bv_operand
-                target SmtResource.Budgeted) target
-              handle Feedback.HOL_ERR _ => NONE
-          in
-            case proved of
-              SOME theorem => (state, theorem)
-            | NONE => rewrite_child under_binder input
-          end
         fun unary dest (state, left, right) =
           let
             val _ = same_head (left, right)
@@ -8554,10 +8518,7 @@ local
                   val (right_operator, right_operand) = Term.dest_comb r
                   val (state', operator_theorem) = child (state, l, r)
                     (left_operator, right_operator)
-                  val prove_operand =
-                    if Term.same_const smt_int2bv left_operator then
-                      prove_child int2bv_operand else child
-                  val (state'', operand_theorem) = prove_operand (state', l, r)
+                  val (state'', operand_theorem) = child (state', l, r)
                     (left_operand, right_operand)
                 in
                   (state'', Thm.MK_COMB (operator_theorem, operand_theorem))

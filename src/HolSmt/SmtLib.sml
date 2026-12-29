@@ -11214,6 +11214,41 @@ end
        that transfer can introduce &w2n. *)
     val INTERPRET_INT_BV_TAC =
       let
+        val (minimum_left, minimum_right) =
+          Drule.CONJ_PAIR arithmeticTheory.MIN_EQ_LE
+        val addition_zero = Conv.QCONV (Conv.TRY_CONV (Conv.FIRST_CONV
+          (List.map Conv.REWR_CONV [arithmeticTheory.ADD_0,
+            Thm.CONJUNCT1 arithmeticTheory.ADD_CLAUSES])))
+        val bound_conv = simpLib.SIMP_CONV
+          (simpLib.++ (simpLib.++ (pureSimps.pure_ss, wordsLib.SIZES_ss),
+            numSimps.REDUCE_ss)) []
+
+        (* Shift lowering clamps its natural amount to the word width.
+           A subtraction already bounded by that width needs no second cap. *)
+        fun remove_bounded_min term =
+          let
+            val (left, right) = numSyntax.dest_min term
+            fun remove amount cap operand minimum =
+              let
+                val without_zero = addition_zero amount
+                val (k, m) = numSyntax.dest_minus
+                  (boolSyntax.rhs (Thm.concl without_zero))
+                val cap_bound = Drule.EQT_ELIM
+                  (bound_conv (numSyntax.mk_leq (k, cap)))
+                val subtraction_bound = Drule.SPECL [k, m]
+                  arithmeticTheory.SUB_LESS_EQ
+                val bounded = Drule.MATCH_MP arithmeticTheory.LESS_EQ_TRANS
+                  (Thm.CONJ subtraction_bound cap_bound)
+              in
+                Thm.TRANS (operand (Lib.K without_zero) term)
+                  (Drule.MATCH_MP minimum bounded)
+              end
+          in
+            SmtResource.or_else
+              (fn () => remove left right Conv.LAND_CONV minimum_left)
+              (fn () => remove right left Conv.RAND_CONV minimum_right)
+          end handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+
         (* [n2w] of a term that is not a numeral, at a numeric width *)
         fun n2w_conv tm =
           let val (n, width) = wordsSyntax.dest_n2w tm
@@ -11221,7 +11256,9 @@ end
             if numSyntax.is_numeral n orelse
                not (fcpSyntax.is_numeric_type width)
             then raise Conv.UNCHANGED
-            else Conv.REWR_CONV HolSmtTheory.n2w_smt_int2bv tm
+            else Conv.THENC
+              (Conv.RAND_CONV (Conv.QCONV remove_bounded_min),
+               Conv.REWR_CONV HolSmtTheory.n2w_smt_int2bv) tm
           end
           handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
         val conv =
