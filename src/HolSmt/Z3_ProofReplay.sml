@@ -5320,112 +5320,12 @@ local
   fun bv_next_rung first second target =
     SmtResource.or_else (fn () => first target) (fn () => second target)
 
-  fun word_decide_raw target =
-    let
-      fun decide named =
-        (SmtWordProve.require_native_tree "word_decide_raw" named;
-         Library.replay_bblast_prove named)
-    in
-      profile "word-decide(1)(BBLAST)"
-        (HOLFlags.with_bflags [(blastLib.print_counterexamples, false)]
-          (SmtWordProve.prove_with_shared_names decide)) target
-    end
+  datatype bv_rewrite_route = DirectBV | LoweredBV | OutsideBV
 
-  fun occurring_translation_definitions definitions target =
-    List.filter
-      (fn definition =>
-        let
-          val head = SmtLib.emitted_definition_head definition
-          fun matches subterm =
-            if Term.is_const head andalso Term.is_const subterm then
-              Term.same_const head subterm
-            else
-              subterm ~~ head
-        in
-          #found (Library.term_contains_measure matches target)
-        end)
-      definitions
-
-  (* A definition can admit the BV rewrite rung only when its registered,
-     kernel-checked unfolding itself exposes the word family.  Merely
-     occurring in the target is not enough: integer totalizations, for
-     example, are emitted definitions but do not make an integer goal BV. *)
-  fun definition_exposes_bv_family definition =
-    SmtWordProve.has_word_atom (Thm.concl
-      (SmtLib.emitted_definition_theorem definition))
-
-  datatype bv_rewrite_route =
-      DirectBV of SmtLib.emitted_definition list
-    | LoweredBV
-    | DefinedBV of SmtLib.emitted_definition list
-    | OutsideBV
-
-  fun classify_bv_rewrite direct_bv lowered_bv definitions target =
-    let
-      val occurring = List.filter definition_exposes_bv_family
-        (occurring_translation_definitions definitions target)
-    in
-      if direct_bv target then DirectBV occurring
-      else if lowered_bv target then LoweredBV
-      else if List.null occurring then OutsideBV
-      else DefinedBV occurring
-    end
-
-  (* One resource envelope owns the complete rewrite(17) operation: both
-     size checks, the kernel normalization, and the final BBLAST.  Filtering
-     definitions before entering this boundary prevents unrelated emitted
-     definitions from admitting or charging a non-BV rewrite. *)
-  fun rewrite17_under_budget normalize decide definitions target =
-    let
-      val theorems = List.map SmtLib.emitted_definition_theorem definitions
-      val _ = not (List.null definitions) orelse
-        raise ERR "rewrite17_under_budget"
-          "translation emitted no definitional symbols"
-      val _ = SmtWordProve.require_native_tree "rewrite(17)" target
-      val normalization = normalize theorems target
-      val (normalization_lhs, normalized) =
-        boolSyntax.dest_eq (Thm.concl normalization)
-      val _ = normalization_lhs ~~ target orelse
-        raise ERR "rewrite17_under_budget"
-          "normalization theorem has the wrong left-hand side"
-      val _ = not (Term.aconv target normalized) orelse
-        raise ERR "rewrite17_under_budget"
-          "translation definitions did not occur in rewrite"
-      val _ = SmtWordProve.require_bv_family "rewrite17_under_budget" normalized
-      val _ = SmtResource.check_nodes "rewrite17_under_budget"
-        SmtResource.term_nodes_up_to
-        SmtResource.max_bv_replay_term_nodes normalized
-      val decision = decide normalized
-    in
-      Thm.EQ_MP (Thm.SYM normalization) decision
-    end
-    handle Conv.UNCHANGED =>
-      raise ERR "rewrite17_under_budget"
-        "translation definitions did not occur in rewrite"
-
-  (* Unfolds the translator's definitions.  The word division constants
-     unfold to a zero-divisor case split, which BBLAST does not decide even
-     for a literal divisor: settle conditions that compare word literals. *)
-  fun unfold_translation_definitions theorems =
-    let
-      fun literal_word_eq_conv tm =
-        let
-          val (l, r) = boolSyntax.dest_eq tm
-        in
-          if wordsSyntax.is_word_literal l andalso
-             wordsSyntax.is_word_literal r
-          then wordsLib.WORD_EVAL_CONV tm
-          else Conv.NO_CONV tm
-        end
-    in
-      Conv.THENC (Rewrite.PURE_REWRITE_CONV theorems,
-        Conv.TRY_CONV (Conv.THENC (Conv.DEPTH_CONV literal_word_eq_conv,
-          Rewrite.PURE_REWRITE_CONV [boolTheory.COND_CLAUSES])))
-    end
-
-  fun rewrite17 normalize decide definitions target =
-    SmtWordProve.bv_resource_prove_after_admission "rewrite(17)"
-      (rewrite17_under_budget normalize decide definitions) target
+  fun classify_bv_rewrite direct_bv lowered_bv target =
+    if direct_bv target then DirectBV
+    else if lowered_bv target then LoweredBV
+    else OutsideBV
 
   fun exposed_comparison_node term = Term.is_var term orelse Term.is_abs term
 
@@ -5822,10 +5722,9 @@ local
 
   fun bv_rewrite_prove_with_word_prover word_prover word_arithmetic
       rewrite_profile direct_bv lowered_bv
-      pre_bblast definitions remember_refutation target =
+      pre_bblast remember_refutation target =
     let
-      val route = classify_bv_rewrite
-        direct_bv lowered_bv definitions target
+      val route = classify_bv_rewrite direct_bv lowered_bv target
       val decomposition_attempted = ref false
       fun decompose_once target =
         if !decomposition_attempted then
@@ -5901,19 +5800,17 @@ local
                   (bblast target))))) target
     in
       case route of
-        DirectBV _ =>
+        DirectBV =>
           (* Ring proofs avoid bit-blasting symbolic word products. *)
           shared_circuit
             (if rewrite16_boolean_equality target then NONE
              else SOME (word_arithmetic rewrite_profile))
             (rewrite18 "rewrite(18)") target
       | LoweredBV =>
-          (* Boolean fpa2bv residue bypasses inapplicable WORD_ARITH and
-             definition scans, but uses the same gated complete BBLAST. *)
+          (* Boolean fpa2bv residue bypasses WORD_ARITH and uses the same
+             gated complete BBLAST. *)
           shared_circuit NONE
             (rewrite18 "rewrite(18)(lowered-bv)") target
-      | DefinedBV _ =>
-          raise ERR "bv_rewrite_prove" "translator-definition word bypass"
       | OutsideBV =>
           raise ERR "bv_rewrite_prove" "goal is outside the BV rewrite family"
     end
@@ -6749,7 +6646,7 @@ local
       rewrite_profile SmtWordProve.has_word_atom
       (fn target => not (HOLset.isEmpty (#fresh_bits state)) andalso
         has_fresh_bit state (SmtReplayImport.free_variables_dag target))
-      pre_bblast (#translation_definitions state) remember_refutation
+      pre_bblast remember_refutation
 
   (* Check the listed bits of the word as it stands. A proof-local source
      stays flexible for a later definition of the whole word. *)
