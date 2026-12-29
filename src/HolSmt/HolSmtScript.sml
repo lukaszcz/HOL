@@ -1885,7 +1885,7 @@ Proof
              smt_seq_replace_no_change_reverse]
 QED
 
-Theorem smt_seq_replace_equal_length[local]:
+Theorem smt_seq_replace_equal_length:
   (LENGTH (t : 'a list) = LENGTH r) ==>
   (LENGTH (smt_seq_replace s t r) = LENGTH s)
 Proof
