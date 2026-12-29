@@ -16884,18 +16884,9 @@ local
         end
     end
 
-  (* cvc5's preprocessing can expose canonical arithmetic spellings, record
-     and datatype eliminators, and FP bit representations in a proof
-     assumption while the HOL goal retains its surface form.  Discharge only
-     hypotheses that follow from the original replay context; this is a
-     checked normalization bridge, never an assumption drop. *)
-  fun remove_extra_hyps bag_arrays retry (asl, g, thm) =
+  fun canonical_source_match context =
     let
-      val context = boolSyntax.mk_neg g :: asl
-      val expected = HOLset.addList (Term.empty_tmset, context)
-      val bad_hyps = HOLset.difference (Thm.hypset thm, expected)
-      val reuse_context = HOLset.numItems bad_hyps > 1
-      val index_context = index_hypotheses reuse_context context
+      val index_context = index_hypotheses true context
       (* Match assumptions only after both sides pass through the same proved
          canonical conversion.  In particular, this absorbs cvc5's SMT-LIB
          ceiling-as-negated-floor spelling without a dedicated bridge rung. *)
@@ -16920,6 +16911,21 @@ local
           profile_event "CPC(canon:assumption-interface)";
           theorem
         end
+    in profile "CPC(remove_extra_hyps:canonical_assumption)"
+         prove_canonical_hyp end
+
+  (* cvc5's preprocessing can expose canonical arithmetic spellings, record
+     and datatype eliminators, and FP bit representations in a proof
+     assumption while the HOL goal retains its surface form.  Discharge only
+     hypotheses that follow from the original replay context; this is a
+     checked normalization bridge, never an assumption drop. *)
+  fun remove_extra_hyps bag_arrays retry prove_canonical_hyp (asl, g, thm) =
+    let
+      val context = boolSyntax.mk_neg g :: asl
+      val expected = HOLset.addList (Term.empty_tmset, context)
+      val bad_hyps = HOLset.difference (Thm.hypset thm, expected)
+      val reuse_context = HOLset.numItems bad_hyps > 1
+      val index_context = index_hypotheses reuse_context context
       (* cvc5 chooses native set and bag encodings independently. Try each
          possible choice that can replace a finiteness atom. *)
       val finite_image_matches = Susp.delay (fn () =>
@@ -17010,9 +17016,7 @@ local
                 intLib.ARITH_TAC)))
       fun prove_hyp remember hyp =
         SmtResource.or_else
-          (fn () =>
-            profile "CPC(remove_extra_hyps:canonical_assumption)"
-              prove_canonical_hyp hyp)
+          (fn () => prove_canonical_hyp hyp)
           (fn () =>
         SmtResource.or_else
           (fn () =>
@@ -18218,12 +18222,38 @@ in
         in List.foldl discharge thm extra end
       fun discharge thm =
         let
+          val context = boolSyntax.mk_neg g :: asl
+          val canonical_source = Susp.delay (fn () =>
+            canonical_source_match context)
+          fun prove_source hyp = Susp.force canonical_source hyp
+          val echoed = HOLset.intersection
+            (HOLset.difference (Thm.hypset thm, allowed),
+             #asserted_hyps state)
+          (* Reuse a proved source equality before searching for an
+             entailment, even if the solver inlined a lexical LET. *)
+          fun discharge_echo (hyp, (result, misses)) =
+            case SmtResource.track_local_limits (Lib.total prove_source) hyp of
+              (SOME proof, _) =>
+                let val result = Drule.PROVE_HYP proof result
+                in
+                  trace_check "canonical solver assumption discharged";
+                  (result, misses)
+                end
+            | (NONE, true) => (result, misses)
+            | (NONE, false) => (result, HOLset.add (misses, hyp))
+          val (thm, misses) =
+            HOLset.foldl discharge_echo (thm, Term.empty_tmset) echoed
+          fun prove_remaining_source hyp =
+            if HOLset.member (misses, hyp) then
+              raise ERR "remove_extra_hyps" "no canonical source assumption"
+            else prove_source hyp
           val (thm, retry) = profile "CPC(check:discharge_later_checked_steps)"
             (discharge_later_checked_steps state allowed) thm
           val _ = trace_check "checked hypotheses discharged"
         in
           profile "CPC(check:remove_extra_hyps)"
-            (remove_extra_hyps bag_arrays retry) (asl, g, thm)
+            (remove_extra_hyps bag_arrays retry prove_remaining_source)
+            (asl, g, thm)
         end
       val thm = SmtResource.replay_step "CPC remove_extra_hyps" discharge thm
       val _ = trace_check "extra hypotheses removed"
