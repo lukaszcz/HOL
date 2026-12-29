@@ -548,26 +548,25 @@ struct
 
   (* Composition can leave a closed Boolean claim about the native bits.
      In that case the checked proof needs no restoring definitions. *)
-  fun close_composed equation : (elimination * thm) option =
+  fun close_composed equation budget =
     let
       fun close () =
-        case reflexive_goal (right equation) of
-          NONE => NONE
-        | SOME simplified =>
-            let val goal = right simplified in
-              if contains_division goal then NONE
-              else
-                let
-                  val bridge = TRANS equation simplified
-                  val theorem = SmtSkeletonProve.propositional_prove goal
-                in SOME ({goal=goal,dividers=[],bridge=bridge},
-                         EQ_MP (SYM bridge) theorem) end
-            end
-    in Option.join (SmtResource.try_wall_slice
-         SmtResource.max_skeleton_replay_step_time
-         (Profile.profile_with_exn_name "word-divider/reflexive-closure" close)
-         ()) end
-    handle Feedback.HOL_ERR _ => NONE
+        let
+          val simplified = case reflexive_goal (right equation) of
+              SOME conversion => conversion
+            | NONE => raise ERR "close_composed" "no reflexive equality"
+          val goal = right simplified
+          val _ = if contains_division goal then
+              raise ERR "close_composed" "division remains" else ()
+          val bridge = TRANS equation simplified
+          val theorem = SmtSkeletonProve.propositional_prove goal
+        in ({goal=goal,dividers=[],bridge=bridge} : elimination,
+            EQ_MP (SYM bridge) theorem) end
+    in
+      SmtResource.limited_wall_rung SmtResource.max_skeleton_replay_step_time
+        (Profile.profile_with_exn_name "word-divider/reflexive-closure" close)
+        () budget
+    end
 
   fun division_rungs cache words retained target =
     let
@@ -621,14 +620,13 @@ struct
       case compose_signed_divisors target of
         NONE => SmtResource.budget_ladder whole [matched]
       | SOME equation =>
-          case close_composed equation of
-            SOME answer => answer
-          | NONE =>
-              let
-                val (combined_whole,combined_match) =
-                  division_rungs cache words retained (right equation)
-              in SmtResource.budget_ladder (transport equation combined_whole)
-                   [transport equation combined_match,whole,matched] end
+          let val (combined_whole,combined_match) =
+            division_rungs cache words retained (right equation)
+          in
+            SmtResource.budget_ladder (close_composed equation)
+              [transport equation combined_whole,
+               transport equation combined_match,whole,matched]
+          end
     end
 
   (* Existential elimination removes each owner after its dependents.
