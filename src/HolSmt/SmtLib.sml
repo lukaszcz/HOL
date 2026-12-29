@@ -591,6 +591,9 @@ local
           s
       end)
 
+  val smt_bv2nat_tm = Term.prim_mk_const {Thy="HolSmt", Name="smt_bv2nat"}
+  val smt_int2bv_tm = Term.prim_mk_const {Thy="HolSmt", Name="smt_int2bv"}
+
   (* (HOL term, a function that maps a pair (rator, rands) to an
      SMT-LIB symbol and a list of remaining (still-to-be-encoded)
      argument terms) *)
@@ -873,9 +876,8 @@ local
         apfst_fixed_width "bvsmod"),
       (Term.prim_mk_const {Thy="HolSmt", Name="smt_bvudiv"},
         apfst_fixed_width "bvudiv"),
-      (Term.prim_mk_const {Thy="HolSmt", Name="smt_bv2nat"},
-        apfst_fixed_width "bv2nat"),
-      (Term.prim_mk_const {Thy="HolSmt", Name="smt_int2bv"}, fn (t, ts) =>
+      (smt_bv2nat_tm, apfst_fixed_width "bv2nat"),
+      (smt_int2bv_tm, fn (t, ts) =>
         ("(_ int2bv " ^
          Arbnum.toString
            (numeric_word_type_width (instantiated_result_type t)) ^ ")",
@@ -3973,8 +3975,32 @@ local
                 | NONE => UnchangedSort ty
         in transport_counts true (spine_view (Term.type_of tm) (domains @ [range])) tm end
   in
+  (* Proofs can use either SMT-LIB spelling of a conversion. A query that
+     emitted it natively has the HolSmt operator in its asserted terms. *)
+  fun native_int_bv_parser_dict records dict =
+    let
+      open SmtLib_Theories
+      fun apply_at_width head width argument =
+        Term.mk_comb (Term.inst [{redex = Type.alpha, residue = width}] head,
+          argument)
+      fun ubv_to_int w = apply_at_width smt_bv2nat_tm (wordsSyntax.dim_of w) w
+      fun int_to_bv width =
+        apply_at_width smt_int2bv_tm (word_index_type width)
+      fun entries head names parse dict =
+        if List.exists (fn EncodedSymbol {hol_term, ...} =>
+             Term.same_const head hol_term
+           | _ => false) records
+        then List.foldl (fn (name, dict) =>
+          Redblackmap.insert (dict, name, [parse])) dict names
+        else dict
+    in
+      entries smt_bv2nat_tm ["ubv_to_int", "bv2nat"] (K_zero_one ubv_to_int)
+        (entries smt_int2bv_tm ["int_to_bv", "int2bv"] (K_one_one int_to_bv)
+          dict)
+    end
+
   fun parser_dicts_for_translation_aux solver
-      ({logic, regime, tydict, tmdict, bag_array_sorts,
+      ({logic, regime, tydict, tmdict, bag_array_sorts, records,
         generated_array_definitions, ...} : translation) =
     let
       fun parsedicts_for_logic logic =
@@ -4060,6 +4086,7 @@ local
         (Redblackmap.mkDict String.compare) tmdict
       val tm_dict = Library.union_dict logic_tmdict
         (parser_datatype_term_dictionary_from_types tydict tm_dict)
+      val tm_dict = native_int_bv_parser_dict (records ()) tm_dict
       fun add_definition ({name, arity, binders, sorts, body}, dict) =
         let
           val (text, domains, range) = declaration_sorts sorts
@@ -7306,6 +7333,7 @@ local
       in
         Portable.finally restore work ()
       end
+    val saved_records = Portable.HOLSusp.delay records
     (* An emitted set operator in the declaration dictionary is opaque.
        Native Set arguments already have their set semantics at use sites. *)
     fun only_native_sets () =
@@ -7323,7 +7351,8 @@ local
         else NONE,
       generated_array_definitions = List.rev (!(generated_array_definitions ())),
       only_native_sets = only_native_sets,
-      records = records, dropped = dropped}
+      records = fn () => Portable.HOLSusp.force saved_records,
+      dropped = dropped}
   in
     (translation,outbound_query_script
       {logic=selected_logic,assertions=smtlibs})
