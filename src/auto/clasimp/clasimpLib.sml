@@ -9618,6 +9618,11 @@ fun with_read_conditions views
           else step goal ctxt
   end
 
+fun must_close name =
+  Tactical.check_delta
+    (ERR name "tactic did not close the goal")
+    (fn (_, goals) => null goals)
+
 (* What reads as a successor may be a summand a rule or an unknown
    needs to match. Try sums as sums too, but only to close the original
    goal. In particular this retry belongs outside both readings of the
@@ -9626,7 +9631,7 @@ fun with_read_conditions views
 val keep_sums = memoUtil.keyed_memo (Lib.curry Portable.pointer_eq)
   (remove_present_frags ["SUCCESSOR"])
 
-fun sum_reading own_budget budget ss arguments make =
+fun sum_reading own_budget budget ss arguments make goal ctxt =
   let
     fun rewritten tm =
       numSyntax.is_plus tm andalso
@@ -9634,11 +9639,11 @@ fun sum_reading own_budget budget ss arguments make =
          numSyntax.is_suc (rand (rator tm)))
     (* The kept spelling may make the conclusion identical to an
        ignored assumption. Keep it out even of the final identity step. *)
-    fun selected [] = make (keep_sums ss)
+    fun selected [] = make (K false) (keep_sums ss)
       | selected controls =
           markerLib.process_taclist_then_bind {arg = controls}
             (fn _ => fn _ => fn given => fn (_, w) =>
-               make (keep_sums ss) (map concl given, w))
+               make (K false) (keep_sums ss) (map concl given, w))
     (* A conditional rewrite may produce an offset, e.g.
        [R x ==> f x = g (f (x + 1))]. Where neither the goal nor a
        fact or rule asks for a sum, running the whole search again for
@@ -9672,16 +9677,31 @@ fun sum_reading own_budget budget ss arguments make =
           else NONE
         end
       else NONE
+    (* Both spellings draw on the same deeper-search pool. Hold the
+       closing search of the first until the second has had its turn. *)
+    val alternative = Susp.delay (fn () => other goal)
+    val held = ref NONE
+    fun defer search =
+      if isSome (Susp.force alternative) then (held := SOME search; true)
+      else false
+    fun retry _ =
+      case (Susp.force alternative, !held) of
+          (SOME sums, SOME search) =>
+            SOME (Tactical.ORELSE
+              (must_close "sum_reading" sums,
+               clasetLib.assuming arguments search))
+        | (sums, _) => sums
   in
     clasetLib.closing_retry
-      {own_budget = if own_budget then SOME budget else NONE} (make ss) other
+      {own_budget = if own_budget then SOME budget else NONE}
+      (make defer ss) retry goal ctxt
   end
 
 fun standalone_simp name bound ss arguments =
   failing_when_spent name (fn guard => fn goal => fn ctxt =>
     let
       val budget = normalization_budget ()
-      fun make resolved base current ctxt =
+      fun make resolved _ base current ctxt =
         let
           val state as BoundSimplification
                 {rules = SuppliedRuleBinding data, ...} =
@@ -12394,8 +12414,8 @@ fun closing_allowance ctxt =
    rewrites as well, which the first reading did, would take its inserted
    copy away.  So the implications are premises and nothing else there,
    unless the search can meet one at a type that no copy has. *)
-fun bound_fact_views viewed consumer own_budget budget body base_cs
-      bound cs environment goal ctxt =
+fun bound_fact_views defer viewed consumer own_budget budget
+      body base_cs bound cs environment goal ctxt =
   let
     val facts = clasetFacts.facts environment
     fun reading_as closing facts state =
@@ -12408,9 +12428,55 @@ fun bound_fact_views viewed consumer own_budget budget body base_cs
        that stays open, so at most one goal spends its allowance in
        vain, and the call is not charged: it may have to close thousands
        of easy goals.  All of them together have the budget of the
-       reading. *)
-    fun reading facts state goal ctxt =
-      reading_as (SOME closing_allowance) facts state goal ctxt
+       reading.
+         Save a depth cut with its own rule views, goals and validation.
+       Another transport attempt can use the residual's vocabulary, so
+       wait for it before doing any more search. The alternate spelling
+       of [at_offsets] has a different goal and a validation of its own. *)
+    fun reading facts state current context =
+      let
+        val finish = ref NONE
+        fun whole g = boolSyntax.goal_eq g current
+        fun save g limit prove =
+          if whole g then finish := SOME (limit,prove) else ()
+        val attempt = reading_as (SOME (save,whole)) facts state
+        val result = simplified attempt current context
+        fun close proof =
+          case proof of
+              SOME th => ([], K th)
+            | NONE => result_of result
+        (* A proof here is of the goal with fact copies inserted. When
+           taken outside the invocation their validation must follow it.
+           Reconstruct the copies from the actual facts on the same
+           budget and continue only on the same goal. *)
+        fun later limit prove outer env =
+          let
+            fun given fact =
+              (searchBudget.charge limit searchBudget.Candidate;
+               #theorem (clasetFacts.literal_view fact))
+            fun complete g _ =
+              if boolSyntax.goal_eq g current then close (prove ())
+              else raise ERR "bound_fact_views" "different fact copies"
+          in
+            (* The original reading's guard is no longer on the stack.
+               Its budget still owns the charges made through limit. *)
+            searchBudget.on_cutoff limit
+              (fn _ => raise ERR "bound_fact_views" "closing work spent")
+              (fn () =>
+                if boolSyntax.goal_eq outer current then close (prove ())
+                else Tactical.THEN
+                  (clasetLib.INSERT_FACTS_TAC_BUDGETED limit
+                     (map given (clasetFacts.facts environment)), complete)
+                  outer env)
+          end
+      in
+        case (result, !finish) of
+            (Simplified (answer as ([], _)), _) => answer
+          | (_, SOME (limit,prove)) =>
+              searchBudget.on_refusal limit (fn _ => result_of result)
+                (fn () => close (prove (defer o later limit)))
+          | _ => result_of result
+      end
       handle ClosingSpent => raise ERR "bound_fact_views"
                                    "work budget of the reading spent"
     fun premises goal =
@@ -12436,17 +12502,12 @@ fun bound_fact_views viewed consumer own_budget budget body base_cs
           Option.getOpt (premises goal, reading facts bound) goal ctxt
   end
 
-fun process_clasimp_bound_fact_views viewed consumer own_budget budget
+fun process_clasimp_bound_fact_views defer viewed consumer own_budget budget
       runtime body
       base_cs base_ss =
   process_clasimp_bound_args consumer own_budget budget runtime
-    (bound_fact_views viewed consumer own_budget budget body base_cs)
+    (bound_fact_views defer viewed consumer own_budget budget body base_cs)
     base_cs base_ss
-
-fun must_close name =
-  Tactical.check_delta
-    (ERR name "tactic did not close the goal")
-    (fn (_, goals) => null goals)
 
 (* Search tactics benefit from putting extensional equalities into their
    pointwise form before simplification and rule search, in the same two
@@ -12695,11 +12756,16 @@ fun deeper_searches call =
               else Closed (goals, Thm.INST rename o validate)
           | Open _ => Open (fn () => (next (); shared state rename))
       end
+    fun allowance earned =
+      combine Int.max (earned, combine Int.min (part deeper_least, !pool))
+    fun limits (given : searchBudget.usage) =
+      {candidates = SOME (#candidates given),
+       applications = SOME (#applications given),
+       normalization = SOME (#normalization given)}
     fun search cs goal statistics work =
       let
         val earned = left ()
-        val least = combine Int.min (part deeper_least, !pool)
-        val given = combine Int.max (earned, least)
+        val given = allowance earned
         fun repeats (goal', statistics', candidates) =
           #candidates given <= candidates andalso
           statistics = statistics' andalso boolSyntax.goal_eq goal goal'
@@ -12714,11 +12780,7 @@ fun deeper_searches call =
           else NONE
         fun start () =
           let
-            val budget =
-              searchBudget.create
-                {candidates = SOME (#candidates given),
-                 applications = SOME (#applications given),
-                 normalization = SOME (#normalization given)}
+            val budget = searchBudget.create (limits given)
             val covers = ref (K true)
             val state = ref (go_on covers budget earned (nothing, nothing)
                                (fn () => work budget))
@@ -12743,8 +12805,1280 @@ fun deeper_searches call =
             search cs goal statistics work
           else ended ()
       | search_after _ _ NONE _ = ended ()
+    (* The closing reading also charges the goal and its reading, even
+       on a proof. Never move a continuation to another goal's budget. *)
+    fun finish parent work =
+      let
+        val earned = left ()
+        val budget = searchBudget.child parent (limits (allowance earned))
+      in
+        go_on (ref (K true)) budget earned (nothing, nothing)
+          (fn () => work budget)
+      end
   in
-    search_after
+    (search_after,finish)
+  end
+
+fun in_branch charge asl tm =
+  List.exists (fn h => (charge (); aconv h tm)) asl
+
+(* As in tableau replay, cited hypotheses can support rule steps.
+   They are not additional premises to search. *)
+fun supported charge cited asl th =
+  List.all (fn h => in_branch charge asl h orelse in_branch charge cited h)
+    (Thm.hyp th)
+
+(* With a citation as an assumption, different branches may reach it
+   through many of the same introductions. Try the paths that need only
+   matching before running a separate tableau for each branch. Cache
+   just the implications, never the assumptions that justify their use.
+   Each path search gets the same share as a witness trial. *)
+fun intro_paths budget cs given ctxt =
+  let
+    val part = clasetLib.unsafe_part cs
+    val known = ref Termtab.empty
+    val attempt = searchBudget.child budget
+      {candidates = NONE, applications = NONE, normalization = NONE}
+    val {candidate, application, normalization} = searchBudget.charger attempt
+    val view = clasetNet.termView candidate (K false) true
+    val cited = Context.Data.get clasetLib.assumed_hypotheses ctxt
+    fun external h = in_branch candidate given h andalso
+                     in_branch candidate cited h
+    (* Keep the width outside abstractions as well as total size.
+       Growing steps can use it in the branch index without walking
+       their argument a second time. *)
+    fun leaf _ _ = (candidate (); (1,1))
+    val measure = raw_fold
+      {atom = leaf, bv = leaf,
+       comb = fn _ => fn (a,x) => fn (b,y) =>
+         (candidate (); (a+b+1,x+y+1)),
+       abs = fn _ => fn _ => fn (n,_) => (candidate (); (n+1,1))} 0
+    fun size t = #1 (measure t)
+    (* A type variable can occur many times in a premise. Before
+       specializing it to a compound type, pay for the instantiated
+       type tree at every occurrence, even under a constant. *)
+    fun type_size sub ty =
+      (candidate ();
+       if Type.is_vartype ty then
+         case Lib.subst_assoc (equal ty) sub of
+             NONE => 1
+           | SOME u => type_size [] u
+       else List.foldl (fn (t,n) => type_size sub t + n) 1
+              (#Args (Type.dest_thy_typeid ty)))
+    fun weight sub tm =
+      let
+        (* raw_fold visits each binder variable as an atom. *)
+        val total = ref 0
+        fun visit _ t = total := !total + type_size sub (type_of t)
+      in
+        raw_fold {atom = visit, bv = K (K ()), comb = K (K I),
+                  abs = K (K I)} 0 tm;
+        !total
+      end
+    fun type_growth tys ps target =
+      if null tys then map (K false) ps
+      else
+        let val base = weight tys target
+        in map (fn t => weight tys t > base) ps end
+    (* A chain of nested applications has many long common prefixes.
+       Do not compare every suffix with the next. Group the subterms
+       by their size, and do not open binders to invent arguments. *)
+    fun width record tm =
+      let
+        fun visit t =
+          let
+            val _ = candidate ()
+            val n = if is_comb t then visit (rator t) + visit (rand t) + 1
+                    else 1
+          in record n t; n end
+      in visit tm end
+    fun branch_terms asl =
+      let
+        val by_size = Susp.delay (fn () =>
+          let
+            val found = ref (Binarymap.mkDict Int.compare)
+            fun note n t =
+              let val ts = Option.getOpt (Binarymap.peek (!found,n),[])
+              in found := Binarymap.insert (!found,n,t::ts) end
+          in List.app (ignore o width note) asl; !found end)
+        fun present n t =
+          (candidate ();
+           case Binarymap.peek (Susp.force by_size,n) of
+               NONE => false
+             | SOME list => in_branch candidate list t)
+      in present end
+    fun declared kind safe rule = Susp.delay (fn () =>
+      let
+        val t = concl rule
+        fun same ({spec,thm,...} : clasetLib.aesop_rule) =
+          (candidate (); #kind spec = kind andalso
+           (not safe orelse #safe spec) andalso
+           HOLset.isEmpty (Thm.hypset thm) andalso aconv t (concl thm))
+      in candidate (); List.exists same
+           (clasetLib.rules_for_derived_concl cs t) end)
+    val disjunction = declared clasetRules.Intro false
+                        clasetSeedTheory.DISJ_CINTRO_THM
+    val conjunction = declared clasetRules.Intro true boolTheory.AND_INTRO_THM
+    val projections = declared clasetRules.Elim true
+                        clasetSeedTheory.CONJ_ELIM_THM
+    val implication = declared clasetRules.Elim true
+                        clasetSeedTheory.IMP_CELIM_THM
+    (* Equal-size changes can enumerate permutations. Changing just
+       the predicate, on the other hand, makes no new arguments. *)
+    fun moves (n,t) (m,u) =
+      n > m orelse (n = m andalso
+        not (ListPair.allEq (fn (x,y) => aconv x y)
+               (#2 (strip_comb t), #2 (strip_comb u))))
+    (* Each path descends into one premise. A substitution can occur
+       in several premises, but may not grow along any one path. *)
+    fun dest n t =
+      let
+        fun strip 0 ps t = (List.rev ps,t)
+          | strip k ps t =
+              let val _ = candidate ()
+                  val (p,q) = boolSyntax.dest_imp_only t
+              in strip (k-1) (p::ps) q end
+      in strip n [] t end
+    fun instance tm ({subgoals, ...} : clasetLib.tag, (false, th)) =
+          if subgoals = 0 then NONE else
+          let
+            val _ = candidate ()
+            val _ = normalization ()
+            val rule = Drule.SPEC_ALL th
+            val (p, target) = dest subgoals (concl rule)
+            (* The goal can have the short form [$? P] where the
+               introduction states [?x. P x]. Match like with like. *)
+            val (rule, q) =
+              if is_comb tm andalso not (is_abs (rand tm)) andalso
+                 is_comb target andalso is_abs (rand target) andalso
+                 is_eta_redex (rand target) then
+                let
+                  val _ = normalization ()
+                  val shorten = Lib.funpow (subgoals + 1) Conv.RAND_CONV
+                                  Drule.ETA_CONV
+                  val short = Conv.CONV_RULE shorten rule
+                in (short, #2 (dest subgoals (concl short))) end
+              else (rule, target)
+            val fixed = Thm.hyp_frees rule
+            val types = HOLset.listItems (Thm.hyp_tyvars rule)
+            val raw as (_, (tys,_)) = Term.raw_match types fixed q tm ([],[])
+            (* Count compound type copies before specializing. A
+               clause can grow entirely in types, for example from
+               P ([]:'a list) to P ([]:'a list list). *)
+            val heavier = type_growth tys p q
+            val _ = normalization ()
+            val sub = Term.norm_subst raw
+            val rigid = FVL [q] fixed
+            val params = HOLset.difference (FVL p empty_tmset, rigid)
+            (* Support from proving an earlier premise can contain
+               variables not in the target. Freshen local parameters
+               before that support reaches the rule by MP. *)
+            fun apart v = (candidate (); v |-> genvar (type_of v))
+            val rule =
+              if HOLset.isEmpty params then rule
+              else (normalization ();
+                    Thm.INST (map apart (HOLset.listItems params)) rule)
+            val local_types = Lib.set_diff (type_vars_in_term (concl rule))
+                                (type_vars_in_term q @ types)
+            fun separate ty = (candidate (); ty |-> Type.gen_tyvar ())
+            val rule =
+              if null local_types then rule
+              else (normalization ();
+                    Thm.INST_TYPE (map separate local_types) rule)
+            val step = Drule.INST_TY_TERM sub rule
+            val (a, b) = dest subgoals (concl step)
+            val width = size b
+            val growth = width - size q
+            val sizes = map measure a
+            val widths = map #1 sizes
+            (* A disjunction can copy the argument into both
+               alternatives. Each path still takes only one. *)
+            fun bounded ((n,t), y) =
+              n - size y <= growth orelse
+              (boolSyntax.is_disj y andalso Susp.force disjunction
+               andalso
+               let val (l,r) = boolSyntax.dest_disj t
+                   val (u,v) = boolSyntax.dest_disj y
+               in bounded ((size l,l),u) andalso
+                  bounded ((size r,r),v) end)
+            val sized = ListPair.zip (widths,a)
+            val larger = ListPair.map
+              (fn ((pair,h),(_,n)) =>
+                if h orelse moves pair (width,b) then SOME n else NONE)
+              (ListPair.zip (sized,heavier),sizes)
+          in
+            if ListPair.allEq bounded (sized,p)
+               andalso aconv b tm
+            then SOME (ListPair.exists (fn (n,h) => h orelse n > width)
+                         (widths,heavier), (ListPair.zip (larger,a),step))
+            else NONE
+          end
+      | instance _ _ = NONE
+    fun edges tm =
+      case Termtab.lookup (!known) tm of
+          SOME steps => steps
+        | NONE =>
+            let
+              val steps = List.mapPartial
+                (fn item => instance tm item handle HOL_ERR _ => NONE)
+                (clasetLib.unify_intro_candidates_measured candidate
+                   part view (tm, []))
+              (* At equal depth prefer movement over expansion. *)
+              val (growing,other) = List.partition #1 steps
+              val steps = map #2 (other @ growing)
+            in
+              if null steps then ()
+              else known := Termtab.update (tm, steps) (!known);
+              steps
+            end
+    datatype turn = Proof of thm | Miss | More of unit -> turn
+    (* Simplification can contract an abstraction in an assumption
+       but not in a rule hypothesis. A forward step can also wait for
+       the missing support, in either spelling, to be derived. *)
+    fun justify assumed wait apply th =
+      let
+        fun reduce t =
+          let
+            val _ = normalization ()
+            val eq = clasetRules.paired_step t
+            (* Before contracting another redex at this root, pay for
+               every copy the previous contraction introduced. *)
+            val _ = size (boolSyntax.rhs (concl eq))
+          in eq end
+        fun shorten t =
+          (normalization ();
+           if is_abs t andalso is_eta_redex t then Drule.ETA_CONV t
+           else raise Conv.UNCHANGED)
+        fun next [] rule = apply rule
+          | next (h::hs) rule =
+              if assumed h then next hs rule
+              else
+                let
+                  fun direct () = next hs rule
+                  fun contracted eq =
+                    let
+                      val short = boolSyntax.rhs (concl eq)
+                      fun resume () =
+                        (normalization ();
+                         next hs (Drule.PROVE_HYP
+                           (Thm.EQ_MP (Thm.SYM eq) (Thm.ASSUME short)) rule))
+                    in
+                      (* A citation fixes the rule variables. It does not
+                         prove the hypothesis in this simplified branch. *)
+                      if assumed short then resume ()
+                      else if external h then direct ()
+                      else wait [(h,direct),(short,resume)]
+                    end
+                in
+                  case SOME (size h; Conv.THENC
+                         (Conv.TOP_DEPTH_CONV reduce,
+                          Conv.DEPTH_CONV shorten) h)
+                       handle Conv.UNCHANGED => NONE of
+                      NONE => if external h then direct ()
+                              else wait [(h,direct)]
+                    | SOME eq => contracted eq
+                end
+      in next (Thm.hyp th) th end
+    fun search negatives assumed remember present (asl, w) =
+      let
+        val justify = fn step => justify assumed (K NONE) SOME step
+        (* Each remaining depth has its own memo table. All depths
+           share the same charges and specialized rule instances.
+           A negative entry records the busy nodes it depended on.
+           A later proof makes the miss stale; a later cutoff also
+           applies to the miss. A cycle without either is exhausted. *)
+        datatype entry = Busy | Solved of thm
+                       | Failed of bool * entry ref list | Visiting
+        val postponed = ref false
+        val blocked = ref ([] : entry ref list)
+        val specialized = ref Termtab.empty
+        fun more levels = ref Termtab.empty :: levels
+        fun depend cell = (blocked := cell :: !blocked; false)
+        fun stale root =
+          let
+            (* Each blocked node is visited at most once per query,
+               including a miss reached through several premises. *)
+            val visited = ref []
+            fun visit cell =
+              (candidate ();
+               case !cell of
+                   Solved _ => true
+                 | Busy => depend cell
+                 | Visiting => false
+                 | saved as Failed (cut,deps) =>
+                     (visited := (cell,saved) :: !visited;
+                      cell := Visiting;
+                      if cut then postponed := true else ();
+                      List.exists visit deps))
+            val retry = visit root
+          in List.app (fn (cell,x) => cell := x) (!visited); retry end
+        (* Follow growing premises first when their arguments can
+           meet terms in the branch. A smaller side condition is not
+           evidence for growth, nor is the last argument alone. *)
+        fun toward NONE _ = true
+          | toward (SOME width) p =
+          let val args = #2 (strip_comb p)
+              fun same t =
+                (candidate ();
+                 ListPair.allEq (fn (x,y) => (candidate (); aconv x y))
+                   (args,#2 (strip_comb t)))
+          in case args of
+                 [] => false
+               | [t] => present (width - 2) t
+               | _ => List.exists same asl
+          end
+        (* Match parameters local to the unsolved premises against
+           assumptions. A parameter shared by several premises must have
+           the same instance throughout. *)
+        fun supply phase edge path ps rule =
+          let
+            fun open_up th =
+              if boolSyntax.is_exists (boolSyntax.lhand (concl th)) then
+                (application (); normalization ();
+                 open_up (Drule.SPEC_ALL (Thm.EQ_MP
+                   (Conv.LEFT_IMP_EXISTS_CONV (concl th)) th)))
+              else th
+            val _ = candidate ()
+            val th = open_up rule
+            val (p,q) = boolSyntax.dest_imp_only (concl th)
+            val (rest,target) = dest (length ps - 1) q
+            val fixed = FVL [target] (Thm.hyp_frees th)
+            val tyfixed = type_vars_in_term target @
+                          HOLset.listItems (Thm.hyp_tyvars th)
+            fun rigid (vars,types) t =
+              (candidate (); HOLset.isSubset (FVL [t] empty_tmset,vars)
+                andalso List.all (fn a => Lib.mem a types)
+                          (type_vars_in_term t))
+            val known = rigid (fixed,tyfixed)
+            fun replay [] th = SOME th
+              | replay ((h,larger)::hs) th =
+                  let
+                    val _ = application ()
+                    val t = boolSyntax.lhand (concl th)
+                    val proof = case h of
+                        SOME u => (normalization (); SOME (Thm.ASSUME u))
+                      | NONE => path (Susp.force larger) t
+                  in
+                    case proof of
+                        SOME premise =>
+                          (normalization (); replay hs (Thm.MP th premise))
+                      | NONE => NONE
+                  end
+            (* Leave a premise for a path only when the others have
+               determined all its parameters. Those terms always come
+               from the branch, never from another path's conclusions. *)
+            fun determined ((s,ids),(tys,tids)) =
+              let fun bound {redex,residue} = redex
+              in rigid (HOLset.addList (ids,map bound s),
+                        map bound tys @ tids) end
+            (* The same local match can lead to a path at several
+               depths. Reuse its specialization, never its failure. *)
+            fun equal same ({redex=x,residue=a},{redex=y,residue=b}) =
+              (candidate (); same x y andalso same a b)
+            fun same ((s,tys),(u,us)) =
+              ListPair.allEq (equal aconv) (s,u) andalso
+              ListPair.allEq (equal (fn t => fn v => t = v)) (tys,us)
+            val tried = ref []
+            (* A unary introduction can discharge the first premise
+               from a fact. Compose while still schematic: a large type
+               of the intermediate formula then needs no instantiation. *)
+            fun prepare (sub as ((s,ids),(tys,tids))) supplied =
+              let
+                fun link ([(_,v)],r) =
+                      let
+                        fun matches h =
+                          (candidate ();
+                           ignore (Term.raw_match tids ids v h (s,tys)); true)
+                          handle HOL_ERR _ => false
+                      in
+                        if HOLset.isEmpty (Thm.hypset r) andalso
+                           determined sub v then
+                          Option.map (fn h => (r,h)) (List.find matches asl)
+                        else NONE
+                      end
+                  | link _ = NONE
+                val first = if supplied then NONE
+                            else Lib.get_first link (edges p)
+                val (source,th,given) = case first of
+                    NONE => (p,th,NONE)
+                  | SOME (r,h) =>
+                      (application (); normalization ();
+                       (boolSyntax.lhand (concl r),Drule.IMP_TRANS r th,
+                        SOME h))
+                val heavy = type_growth tys (source::rest) target
+                val _ = normalization ()
+                val step = Drule.INST_TY_TERM (Term.norm_subst sub) th
+                val (now,_) = dest (length ps) (concl step)
+                val n = size target
+                (* A matched premise already has a theorem. For one
+                   searched at the new instance pay for its entire tree,
+                   also below binders, before even looking up rules. *)
+                fun grows (t,((larger,_),h)) = Susp.delay (fn () =>
+                  let val (m,width) = measure t
+                  in if isSome larger orelse h orelse moves (m,t) (n,target)
+                     then SOME width else NONE end)
+                val flags = ListPair.map grows
+                  (now,ListPair.zip (ps,heavy))
+              in (flags,step,given) end
+            fun finish (sub as ((s,_),(tys,_))) done =
+              let
+                (* Different premises may supply the same bindings in
+                   different orders. Keep the matching substitution
+                   itself for replay, and order only the cache key. *)
+                fun order cmp = Listsort.sort
+                  (fn ({redex=x,residue=a},{redex=y,residue=b}) =>
+                    (candidate (); cmp (x,y)))
+                val key = (order Term.compare s,order Type.compare tys)
+                val _ = candidate ()
+                val term = concl rule
+                val earlier = Option.getOpt
+                  (Termtab.lookup (!specialized) term,[])
+                fun reusable (r,k,_) =
+                  (candidate (); Portable.pointer_eq (r,edge) andalso
+                   same (k,key))
+                fun plan () =
+                  case List.find reusable earlier of
+                      SOME (_,_,plan) => plan
+                    | NONE =>
+                        let
+                          val plan = prepare sub (isSome (List.last done))
+                          val plans = (edge,key,plan) :: earlier
+                        in
+                          specialized := Termtab.update (term,plans)
+                                           (!specialized);
+                          plan
+                        end
+              in
+                if List.exists (fn k => same (k,key)) (!tried) then NONE
+                else
+                  let val _ = tried := key :: !tried
+                      val (flags,step,given) = plan ()
+                      val matches = List.rev done
+                      val hs = if isSome given then given :: tl matches
+                               else matches
+                  in replay (ListPair.zip (hs,flags)) step end
+              end
+            (* Before copying compound types try the bindings which
+               introduce no new type applications. The latter can get
+               a depth cut, not just a definitive miss. *)
+            val compound = ref []
+            fun expands {redex,residue} =
+              (candidate (); not (Type.is_vartype residue) andalso
+               not (null (#Args (Type.dest_thy_typeid residue))))
+            (* A direct match can fail on a later premise. In a second
+               pass a rule leading to a fact can also suggest bindings.
+               Every premise still needs a proof at the joint instance. *)
+            datatype mode = Together | Direct | Guided
+            val mode = ref Together
+            (* A single introduction can distribute its parameters
+               across multiple premises. Join matches against the
+               branch before suggesting an instance. A nested join
+               takes a level and does not stand in for proof. *)
+            fun join depth [] next sub = next sub
+              | join depth (u::us) next (sub as ((s,ids),(tys,tids))) =
+                  let
+                    fun rest chosen = join depth us next chosen
+                    fun from h =
+                      (candidate ();
+                       rest (Term.raw_match tids ids u h (s,tys)))
+                      handle HOL_ERR _ => NONE
+                    fun deeper [] = NONE
+                      | deeper levels =
+                          let fun step ([],_) = NONE
+                                | step (ps,_) =
+                                    (candidate ();
+                                     if null (tl levels) then
+                                       (postponed := true; NONE)
+                                     else join (tl levels) (map #2 ps)
+                                            rest sub)
+                          in Lib.get_first step (edges u) end
+                  in
+                    case Lib.get_first from asl of
+                        NONE => deeper depth
+                      | proof => proof
+                  end
+            fun match [] (sub as (_, (tys,_))) todo done =
+                  if not (List.all (determined sub) todo) then NONE
+                  else if !mode = Direct andalso List.exists expands tys then
+                    (compound := (fn () => finish sub done) :: !compound;
+                     NONE)
+                  else finish sub done
+              | match (t::ts) (sub as ((s,ids),(tys,tids))) todo done =
+                  let
+                    fun advance direct h next =
+                      if direct then
+                          match ts next todo (SOME h :: done)
+                        else
+                          let
+                            val ((s',_),(tys',_)) = next
+                            fun relevant {redex,residue} =
+                              (candidate (); free_in redex t)
+                            fun used {redex,residue} =
+                              (candidate (); Lib.mem redex
+                                               (type_vars_in_term t))
+                            val progress = List.exists relevant
+                                  (List.take (s',length s' - length s)) orelse
+                              List.exists used (List.take
+                                (tys',length tys' - length tys))
+                            val complete = determined next t
+                          in
+                            if complete orelse progress then
+                              match ts next
+                                (if complete then todo else t::todo)
+                                (NONE :: done)
+                            else NONE
+                          end
+                    fun use direct u h =
+                      (candidate ();
+                       advance direct h (Term.raw_match tids ids u h (s,tys)))
+                      handle HOL_ERR _ => NONE
+                    (* A rule may already fix an unknown argument of
+                       the question. In that case it need not match
+                       backwards. Read its conclusion at an instance
+                       determined by a fact; still prove the premise
+                       by the usual backwards search. *)
+                    fun forwards u =
+                      let
+                        fun offer ({subgoals,...} : clasetLib.tag,
+                                   (false,th)) =
+                              if subgoals = 0 then NONE else
+                              let
+                                val _ = candidate ()
+                                val _ = normalization ()
+                                val step = Drule.SPEC_ALL th
+                                val (ps,q) = dest subgoals (concl step)
+                                val fixed = Thm.hyp_frees step
+                                val ids = HOLset.listItems
+                                            (Thm.hyp_tyvars step)
+                                fun from p h =
+                                  let
+                                    val _ = candidate ()
+                                    val sub as (_, (tys,_)) =
+                                      Term.raw_match ids fixed p h ([],[])
+                                    val _ = type_growth tys [q] p
+                                    val _ = normalization ()
+                                    val (s,types) = Term.norm_subst sub
+                                    val v = subst s (Term.inst types q)
+                                    val _ = size v
+                                  in use false u v end
+                                  handle HOL_ERR _ => NONE
+                                fun fact p =
+                                  if rigid (FVL [p] fixed,
+                                            type_vars_in_term p @ ids) q
+                                  then Lib.get_first (from p) asl
+                                  else NONE
+                              in Lib.get_first fact ps end
+                          | offer _ = NONE
+                      in
+                        let
+                          fun local_var x = not (HOLset.member (fixed,x))
+                          val any = clasetNet.termView candidate local_var true
+                        in
+                          Lib.get_first offer
+                            (clasetLib.unify_intro_candidates_measured
+                               candidate part any (u,[]))
+                        end
+                      end
+                    val seen = ref Termtab.empty
+                    fun suggest levels u =
+                      let
+                        val _ = candidate ()
+                        fun through (ps,_) =
+                          (candidate ();
+                           case ps of
+                               [(g,v)] =>
+                                 (case Lib.get_first (use false v) asl of
+                                      NONE =>
+                                        if !mode = Together then NONE
+                                        else if toward g v then
+                                          suggest levels v
+                                        else (case tl levels of
+                                            [] => (postponed := true; NONE)
+                                          | rest => suggest rest v)
+                                    | answer => answer)
+                             | [] => NONE
+                             | _ =>
+                                 (case join (if !mode = Together then []
+                                             else levels) (map #2 ps)
+                                         (advance false t) sub of
+                                      NONE =>
+                                        if !mode = Together then NONE
+                                        else Lib.get_first (fn (_,v) =>
+                                          Lib.get_first (use false v) asl) ps
+                                    | proof => proof))
+                        val fuel = length levels
+                      in
+                        if Option.getOpt (Termtab.lookup (!seen) u,0) >= fuel
+                        then NONE
+                        else (seen := Termtab.update (u,fuel) (!seen);
+                              case Lib.get_first through (edges u) of
+                                  NONE => if !mode = Together then NONE
+                                          else forwards u
+                                | answer => answer)
+                      end
+                  in
+                    if (if !mode = Together then known t
+                        else determined sub t) then
+                      match ts sub todo (NONE :: done)
+                    else case Lib.get_first (use true t) asl of
+                        SOME th => SOME th
+                      | NONE =>
+                          let fun skip () =
+                                match ts sub (t::todo) (NONE :: done)
+                          in
+                            if !mode = Direct then skip ()
+                            else case suggest phase t of
+                                NONE => if !mode = Together then NONE
+                                        else skip ()
+                              | proof => proof
+                          end
+                  end
+            fun left () = not (null (!tried)) andalso null (tl phase)
+            val initial = (([],fixed),([],tyfixed))
+            val premises = p::rest
+            fun attempt sub = match premises sub [] []
+            (* A single fact may determine several local parameters
+               together. Use it before combining separate suggestions
+               for all the arguments of that fact. *)
+            fun coupled u =
+              (candidate (); HOLset.numItems
+                (HOLset.difference (FVL [u] empty_tmset,fixed)) > 1)
+            val together = Susp.delay (fn () => List.filter coupled premises)
+            fun start Together =
+                  (case Susp.force together of
+                       [] => attempt initial
+                     | us => (case join [] us attempt initial of
+                                  NONE => attempt initial
+                                | proof => proof))
+              | start _ = attempt initial
+            fun run how =
+              (mode := how; compound := [];
+               case start how of
+                   NONE => if left () then (postponed := true; NONE)
+                           else Lib.get_first
+                             (fn f => f () handle HOL_ERR _ => NONE)
+                             (List.rev (!compound))
+                 | proof => proof)
+            fun pass how = if left () then (postponed := true; NONE)
+                           else run how
+          in
+            if known p then NONE
+            else Lib.get_first pass
+              (if List.all known rest then [Direct,Guided]
+               else [Together,Direct,Guided])
+          end handle HOL_ERR _ => NONE
+        fun path phase tm =
+          let
+            val seen = hd phase
+            fun try cell =
+              let
+                val was_cut = !postponed and previous = !blocked
+                val _ = (cell := Busy; postponed := false; blocked := [])
+                val proof =
+                  if boolSyntax.is_disj tm andalso Susp.force disjunction
+                  then either phase tm
+                  else if boolSyntax.is_conj tm andalso Susp.force conjunction
+                  then both phase tm
+                  else Lib.get_first (follow phase) (edges tm)
+              in
+                case proof of
+                    SOME th =>
+                      (cell := Solved th;
+                       postponed := was_cut; blocked := previous)
+                  | NONE =>
+                      (cell := Failed (!postponed,!blocked);
+                       postponed := (was_cut orelse !postponed);
+                       blocked := (if null (!blocked) then previous
+                                   else cell :: previous));
+                proof
+              end
+            val _ = candidate ()
+          in
+            if assumed tm then (normalization (); SOME (Thm.ASSUME tm))
+            else case Termtab.lookup (!seen) tm of
+                SOME cell =>
+                  (case !cell of
+                       Solved th => SOME th
+                     | Busy => (depend cell; NONE)
+                     | Failed (cut,[]) =>
+                         (if cut then postponed := true else (); NONE)
+                     | _ =>
+                         let
+                           val old = !blocked and cut = !postponed
+                         in
+                           if stale cell then
+                             (blocked := old; postponed := cut; try cell)
+                           else NONE
+                         end)
+              | NONE =>
+                  let val cell = ref Busy
+                  in seen := Termtab.update (tm,cell) (!seen); try cell end
+          end
+        and both phase tm =
+          let
+            val _ = application ()
+            val (l,r) = boolSyntax.dest_conj tm
+            fun other () = Lib.get_first (follow phase) (edges tm)
+          in
+            case path phase l of
+                NONE => other ()
+              | SOME left =>
+                  (case path phase r of
+                       NONE => other ()
+                     | SOME right =>
+                         (normalization (); SOME (Thm.CONJ left right)))
+          end
+        and either phase tm =
+          let val (l,r) = boolSyntax.dest_disj tm
+          in
+            application ();
+            case path phase l of
+                SOME th => (normalization (); SOME (Thm.DISJ1 th r))
+              | NONE =>
+                  (application ();
+                   case path phase r of
+                       SOME th => (normalization (); SOME (Thm.DISJ2 l th))
+                     | NONE => Lib.get_first (follow phase) (edges tm))
+          end
+        and follow phase (ps, step) =
+          let
+            (* Each premise starts a path. Using a growth step on one
+               cannot prevent growing on a different path. *)
+            fun next grows t =
+              if not (isSome grows) orelse assumed t orelse toward grows t
+              then path phase t
+              else case tl phase of
+                  [] => (postponed := true; NONE)
+                | levels => path levels t
+            fun apply [] rule = SOME rule
+              | apply (rest as (larger,p)::ps) rule =
+                  (application ();
+                   case next larger p of
+                       SOME th =>
+                         (case (normalization ();
+                                apply ps (Thm.MP rule th)) of
+                              NONE => supply phase step next rest rule
+                            | proof => proof)
+                     | NONE => supply phase step next rest rule)
+          in
+            candidate ();
+            case justify step of
+                SOME rule =>
+                  (case apply ps rule of
+                       NONE =>
+                         (remember (ps,rule); NONE)
+                     | proof => proof)
+              | NONE => NONE
+          end
+        fun refute phase h =
+          (candidate ();
+           Option.map (fn th =>
+             (normalization ();
+              Drule.CONTR w (Thm.MP (Thm.NOT_ELIM (Thm.ASSUME h)) th)))
+             (path phase (boolSyntax.dest_neg h)))
+        fun seek now () =
+          let
+            val _ = (postponed := false; blocked := [])
+            val answer = case Lib.get_first (refute now) negatives of
+                NONE => path now w
+              | answer => answer
+          in
+            case answer of
+                SOME th => Proof th
+              | NONE =>
+                  if not (!postponed) then Miss
+                  else More (seek
+                    (Lib.funpow (Int.max (1,length now - 1)) more now))
+          end
+      in seek (more []) end
+    (* A sibling may still have the citation as an implication, or
+       a rule's hypothesis inside a conjunction. Make the consequences
+       available only with proofs in this branch. *)
+    fun atomic (asl,w) =
+      let
+        val facts = ref []
+        val negatives = ref []
+        val proofs = ref []
+        val present = ref Termtab.empty
+        val waiting = ref Termtab.empty
+        val implications = ref []
+        val pending = ref []
+        fun known t = (candidate (); Termtab.defined (!present) t)
+        (* Join failed introductions with forward results only on this
+           branch. An instance may supply values for premise parameters
+           shared by several links. Its hypotheses must stay fixed. *)
+        fun rigid rule f = is_const f orelse
+                           HOLset.member (Thm.hyp_frees rule,f)
+        val consumers = ref []
+        fun remember pair = consumers := pair :: !consumers
+        val indexed = ref (Binarymap.mkDict (Lib.list_compare Term.compare))
+        (* Only the head is needed: the step checks the arguments by
+           matching. Indexing the entire premise would also normalize
+           membership of an abstraction, which can duplicate arguments.
+           A polymorphic constant can meet any instance of that constant. *)
+        fun compare (x,y) =
+          case (is_const x,is_const y) of
+              (true,true) => KernelSig.id_compare
+                (#Name (dest_thy_constid x),#Name (dest_thy_constid y))
+            | (true,false) => LESS
+            | (false,true) => GREATER
+            | _ => Term.compare (x,y)
+        val contacts = ref (Binarymap.mkDict compare)
+        val resumed = ref []
+        datatype contact = Demand of thm | Source of thm -> unit -> unit
+        fun join head contact =
+          let
+            val _ = candidate ()
+            val (rules,uses) = Option.getOpt
+              (Binarymap.peek (!contacts,head),([],[]))
+            fun pair rule use =
+              (candidate (); resumed := use rule :: !resumed)
+            val entry = case contact of
+                Demand rule =>
+                  (List.app (pair rule) uses; (rule::rules,uses))
+              | Source use =>
+                  (List.app (fn rule => pair rule use) rules;
+                   (rules,use::uses))
+          in contacts := Binarymap.insert (!contacts,head,entry) end
+        fun index p rule =
+          let
+            val key = concl rule :: Thm.hyp rule
+            val head = #1 (strip_comb p)
+          in
+            candidate ();
+            if not (rigid rule head) orelse
+               isSome (Binarymap.peek (!indexed,key)) then ()
+            else (indexed := Binarymap.insert (!indexed,key,());
+                  join head (Demand rule))
+          end
+        (* A forward result can meet any premise of a failed rule.
+           Restate that premise first, keeping the others as questions.
+           Never assume that they will be solved by the same result. *)
+        fun demand ([],_) = ()
+          | demand ([(_,p)],rule) = index p rule
+          | demand (ps,rule) =
+              let
+                fun assume ((_,p),th) =
+                  (application (); normalization ();
+                   Thm.MP th (Thm.ASSUME p))
+                val body = Susp.delay (fn () => List.foldl assume rule ps)
+                fun discharge ((_,p),th) = (normalization (); Thm.DISCH p th)
+                fun rotate _ [] = ()
+                  | rotate seen (item::rest) =
+                      let
+                        val p = #2 item
+                        fun first () =
+                          let val last = List.foldr discharge
+                                           (Susp.force body) rest
+                          in discharge (item,List.foldl discharge last seen)
+                          end
+                      in
+                        if known p then ()
+                        else index p (if null seen then rule else first ());
+                        rotate (item::seen) rest
+                      end
+              in rotate [] ps end
+        (* A proof of a side condition answers its actual consumers.
+           Do not add a new forward source for an intermediate term. *)
+        val results = ref Termtab.empty
+        val wanted = ref Termtab.empty
+        fun deliver th =
+          let
+            val u = concl th
+            fun wake use = (candidate (); resumed := use th :: !resumed)
+          in
+            candidate ();
+            if Termtab.defined (!results) u then ()
+            else (results := Termtab.update (u,th) (!results);
+                  List.app wake (Option.getOpt
+                    (Termtab.lookup (!wanted) u,[])))
+          end
+        val sides = ref Termtab.empty
+        val requested = ref false
+        fun ask p =
+          (candidate ();
+           if Termtab.defined (!sides) p then ()
+           else (sides := Termtab.insert_set p (!sides);
+                 requested := true;
+                 if Termtab.defined (!waiting) p then ()
+                 else implications := p :: !implications))
+        (* Project and apply implications once. Only a genuinely new
+           fact wakes the implications waiting for its antecedent. *)
+        fun add t proof =
+          if known t then ()
+          else
+            let
+              val _ = present := Termtab.insert_set t (!present)
+              val _ = facts := t :: !facts
+              val _ = if boolSyntax.is_neg t then negatives := t :: !negatives
+                      else ()
+              val _ = pending := t :: !pending
+              val _ = case proof of
+                  NONE => ()
+                | SOME f => proofs := (t,f) :: !proofs
+              val _ = candidate ()
+              val _ = case Termtab.lookup (!waiting) t of
+                  SOME todo => List.app (immediate t) todo
+                | NONE => ()
+            in
+              if boolSyntax.is_conj t andalso Susp.force projections then
+                let
+                  val _ = application ()
+                  val (l,r) = boolSyntax.dest_conj t
+                  fun project f () = f (Thm.ASSUME t)
+                in
+                  add l (SOME (project Thm.CONJUNCT1));
+                  add r (SOME (project Thm.CONJUNCT2))
+                end
+              else if boolSyntax.is_imp_only t andalso Susp.force implication
+              then
+                let val p = boolSyntax.lhand t
+                in
+                  if known p then immediate p t
+                  else
+                    (if Termtab.defined (!waiting) p orelse
+                        Termtab.defined (!sides) p then ()
+                     else implications := p :: !implications;
+                     waiting := Termtab.map_default (p,[]) (Lib.cons t)
+                                  (!waiting))
+                end
+              else ()
+            end
+        and immediate p t =
+          (candidate ();
+           if known (rand t) then ()
+           else (application (); derive t (fn () => Thm.ASSUME p)))
+        and derive t make =
+          add (rand t) (SOME (fn () => Thm.MP (Thm.ASSUME t) (make ())))
+        (* With fixed facts, advance the target and each outstanding
+           antecedent one depth at a time. Only learning a new fact
+           changes the branch on which earlier misses were obtained. *)
+        fun start progress =
+          let
+            val previous = !facts
+            val present = branch_terms previous
+            val learned = ref false
+            fun question p =
+              if known p then NONE
+              else
+                let val todo = Termtab.lookup (!waiting) p
+                    fun needed t = not (known (rand t))
+                in
+                  if List.exists needed (Option.getOpt (todo,[])) then
+                    SOME ((p,true),
+                      search [] known remember present (previous,p))
+                  else if Termtab.defined (!sides) p andalso
+                          not (Termtab.defined (!results) p) then
+                    SOME ((p,false),
+                      search [] known remember present (previous,p))
+                  else NONE
+                end
+            fun run Miss [] = progress (K NONE)
+              | run (Proof th) _ = SOME th
+              | run state jobs =
+                  let
+                    fun step [] next =
+                          if !learned then start progress
+                          else progress (fn () =>
+                            run (case state of More f => f () | _ => state)
+                              (List.rev next))
+                      | step ((key as (p,ordinary),f)::ts) next =
+                          if known p orelse (not ordinary andalso
+                             Termtab.defined (!results) p) then step ts next
+                          else (application ();
+                            case f () of
+                                More k => step ts ((key,k)::next)
+                              | Miss => step ts next
+                              | Proof th =>
+                                  (if ordinary then
+                                     (add p (SOME (K th)); learned := true)
+                                   else deliver th;
+                                   step ts next))
+                  in step jobs [] end
+          in
+            case search (!negatives) known remember present (previous,w) () of
+                Proof th => SOME th
+              | state => run state (List.mapPartial question (!implications))
+          end
+        fun discharge ((h,make),th) =
+          (candidate ();
+           if HOLset.member (Thm.hypset th,h) then
+             (normalization (); Drule.PROVE_HYP (make ()) th)
+           else th)
+        val _ = List.app (fn h => add h NONE) asl
+        val _ = facts := List.rev (!facts)
+        val _ = negatives := List.rev (!negatives)
+        (* Follow destructions only as far as the branch's vocabulary.
+           A supported argument in each position need not be a supported
+           tuple: saturate changes of predicate before changing arguments.
+           Reconsider a guarded step on learning its missing hypothesis. *)
+        val terms = branch_terms asl
+        val analyzed = ref (Binarymap.mkDict (Lib.list_compare Term.compare))
+        val guarded = ref Termtab.empty
+        val postponed = ref []
+        fun wait choices =
+          let
+            val used = ref false
+            fun schedule (h,resume) =
+              let fun wake () =
+                    (candidate ();
+                     if !used then () else (used := true; resume ()))
+              in
+                guarded := Termtab.map_default (h,[]) (Lib.cons wake)
+                             (!guarded)
+              end
+          in List.app schedule choices end
+        fun accepts a =
+          let
+            val args = #2 (strip_comb a)
+            val source = branch_terms args
+            fun admits y =
+              List.exists (fn x => (candidate (); aconv x y)) args orelse
+              let val n = width (K (K ())) y
+              in terms n y orelse source n y end
+          in fn u => List.all admits (#2 (strip_comb u)) end
+        (* Keep new arguments local to a producer and its consumers.
+           Within that path a step may preserve or project the arguments,
+           never enlarge them again. Only the return to the original
+           vocabulary yields a fact that can support arbitrary steps. *)
+        val detours = ref []
+        val seen = ref (Binarymap.mkDict (Lib.list_compare Term.compare))
+        fun hold source th =
+          let val key = [source,concl th]
+          in
+            candidate ();
+            if isSome (Binarymap.peek (!seen,key)) then ()
+            else (seen := Binarymap.insert (!seen,key,());
+                  deliver th;
+                  detours := (source,th) :: !detours)
+          end
+        fun forward transit t =
+          let
+            val source = case transit of NONE => t | SOME (a,_) => a
+            val from = accepts source
+            val through = if isSome transit then accepts t else from
+            fun proof step =
+              let
+                val _ = normalization ()
+                val premise = case transit of
+                    NONE => Thm.ASSUME t
+                  | SOME (_,producer) => producer
+              in Thm.MP step premise end
+            fun publish fixed th =
+              let
+                val u = concl th
+                fun discharge proof =
+                  (application (); normalization ();
+                   publish false (Thm.MP th proof))
+                fun await h =
+                  let
+                    val used = ref false
+                    fun offer proof () =
+                      if !used then () else (used := true; discharge proof)
+                    fun learned () = offer (Thm.ASSUME h) ()
+                  in
+                    candidate ();
+                    case Termtab.lookup (!results) h of
+                        SOME proof => resumed := offer proof :: !resumed
+                      | NONE =>
+                          (ask h; wait [(h,learned)];
+                           wanted := Termtab.map_default (h,[])
+                             (Lib.cons offer) (!wanted))
+                  end
+              in
+                if fixed orelse from u then add u (SOME (K th))
+                else if boolSyntax.is_imp_only u andalso
+                        Susp.force implication then
+                  let val h = boolSyntax.lhand u
+                  in if known h then discharge (Thm.ASSUME h)
+                     else await h end
+                else if not (isSome transit) orelse through u then
+                  hold source th
+                else ()
+              end
+            fun apply thm () =
+              let
+                val _ = normalization ()
+                val rule = Drule.SPEC_ALL thm
+                val (p,q) = boolSyntax.dest_imp_only (concl rule)
+                val (f,xs) = strip_comb p
+                val (g,ys) = strip_comb q
+                fun same (x,y) = (candidate (); aconv x y)
+                fun analyze () =
+                  let val _ = size p + size q
+                      val _ = weight [] p + weight [] q
+                      val tys = type_vars_in_term p @
+                        HOLset.listItems (Thm.hyp_tyvars rule)
+                      val vars = FVL [p] (Thm.hyp_frees rule)
+                  in HOLset.isSubset (FVL [q] empty_tmset,vars)
+                     andalso List.all (fn ty => (candidate (); Lib.mem ty tys))
+                               (type_vars_in_term q)
+                  end
+                fun determined () =
+                  let val key = concl thm :: Thm.hyp thm
+                  in
+                    candidate ();
+                    case Binarymap.peek (!analyzed,key) of
+                        SOME b => b
+                      | NONE =>
+                          let val b = analyze ()
+                          in
+                            analyzed := Binarymap.insert (!analyzed,key,b);
+                            b
+                          end
+                  end
+                fun follow fixed =
+                  let
+                    val _ = candidate ()
+                    val ids = Thm.hyp_frees rule
+                    val tids = HOLset.listItems (Thm.hyp_tyvars rule)
+                    val sub as (_, (tys,_)) =
+                      Term.raw_match tids ids p t ([],[])
+                    val _ = type_growth tys [q] p
+                    val _ = application ()
+                    val _ = normalization ()
+                    val step = Drule.INST_TY_TERM (Term.norm_subst sub) rule
+                    val _ = if fixed then ()
+                            else ignore (size (rand (concl step)))
+                  in publish fixed (proof step) end handle HOL_ERR _ => ()
+              in
+                if not (rigid rule f andalso rigid rule g) then ()
+                else if isSome transit then
+                  (if determined () then follow false else ())
+                else if type_of f = type_of g andalso
+                        ListPair.allEq same (xs,ys)
+                then follow true
+                else postponed := (fn () => if determined () then follow false
+                                            else ()) :: !postponed
+              end handle HOL_ERR _ => ()
+            fun offer derived ({spec,info,thm,...} : clasetLib.aesop_rule) =
+              if (candidate (); #kind spec = clasetRules.Dest andalso
+                  Portable.pointer_eq (#1 (#rl info),derived))
+              then justify known wait (fn rule => apply rule ()) thm
+              else ()
+            fun consider (_, (true,th)) =
+                  (candidate (); List.app (offer th)
+                    (clasetLib.rules_for_derived_concl cs (concl th)))
+              | consider _ = ()
+            val _ = candidate ()
+            fun consume rule () =
+              if known (rand (concl rule)) then () else apply rule ()
+            val _ = if isSome transit then
+                      join (#1 (strip_comb t)) (Source consume)
+                    else case Termtab.lookup (!guarded) t of
+                        NONE => ()
+                      | SOME todo => List.app (fn resume => resume ()) todo
+          in
+            List.app consider (clasetLib.unify_elim_candidates_with
+              {checkpoint=candidate,derive=normalization} part view
+              (t,[]) NONE)
+          end
+        (* Return to cheap paths after each successful excursion. *)
+        val backlog = ref []
+        fun visit () =
+          if not (null (!pending)) then ()
+          else case !resumed of
+              run::rest => (resumed := rest; run (); visit ())
+            | [] =>
+                case !backlog of
+                    [] => if null (!detours) then ()
+                          else (backlog := List.rev (!detours);
+                                detours := []; visit ())
+                  | (item as (_,th))::todo =>
+                      (backlog := todo;
+                       if known (concl th) then ()
+                       else forward (SOME item) (concl th);
+                       visit ())
+        (* Give direct consequences their turn before growing the
+           backwards paths. A new fact changes the search; otherwise
+           resume the same questions at their next depth. *)
+        fun advance more =
+          let
+            val unseen = !pending
+            val _ = pending := []
+            val _ = List.app (forward NONE) (List.rev unseen)
+            fun update () =
+              let val todo = !postponed
+              in postponed := []; List.app (fn f => f ()) (List.rev todo) end
+          in
+            if null (!pending) then update () else ();
+            if null (!pending) andalso
+               not (null (!resumed) andalso null (!detours) andalso
+                    null (!backlog) andalso
+                    Binarymap.numItems (!contacts) = 0) then
+              (List.app demand (!consumers); consumers := []; visit ())
+            else ();
+            if null (!pending) andalso not (!requested) then more ()
+            else (requested := false; start advance)
+          end
+        val result = start advance
+      in Option.map (fn th => List.foldl discharge th (!proofs)) result end
+    (* Safe closing can leave the other conjuncts untouched after a
+       failure. Open their implications without invoking wrappers. *)
+    fun close (g as (asl, w)) =
+      (candidate ();
+       if boolSyntax.is_conj w andalso Susp.force conjunction then
+         (application ();
+          case close (asl, boolSyntax.lhand w) of
+              NONE => NONE
+            | SOME left => Option.map
+                (fn right => (normalization (); Thm.CONJ left right))
+                (close (asl, rand w)))
+       else if boolSyntax.is_imp_only w then
+         let val h = boolSyntax.lhand w
+         in
+           application ();
+           Option.map (fn th => (normalization (); Thm.DISCH h th))
+             (close (h :: asl, rand w))
+         end
+       else witnessed_allowance attempt witnessed_share witnessed_share
+              (fn () => atomic g))
+    fun shortcut g =
+      searchBudget.on_refusal attempt (K NONE) (fn () => close g)
+  in
+    shortcut
+  end
+
+(* A closing reading can leave both the goal at which the tableau
+   stopped and siblings the search has yet to reach. Use what is left
+   of the allowance at the depth cut to try to close all of them. *)
+fun finish_tableau budget finish depth cs given ctxt (goals,validate) defer =
+  let
+    val cited = Context.Data.get clasetLib.assumed_hypotheses ctxt
+    val path = intro_paths budget cs given ctxt
+    (* A disjunction can leave the same question with different extra
+       assumptions. Keep the last tableau proof of each conclusion; it
+       applies to just those siblings that supply all its hypotheses. *)
+    val answers = ref Termtab.empty
+    val {candidate, ...} = searchBudget.charger budget
+    fun deep (goal as (_, w)) =
+      case finish (fn work =>
+             tableauLib.CS_BLAST_DEEPER_RESUMABLE work cs depth goal ctxt) of
+          Closed (_, prove) =>
+            let val th = prove []
+            in answers := Termtab.update (w, th) (!answers); SOME th end
+        | Open _ => NONE
+    fun search (g as (asl, w)) =
+      (candidate ();
+       case Termtab.lookup (!answers) w of
+           SOME th => if supported candidate cited asl th then SOME th
+                      else path g
+         | NONE => path g)
+    (* Matching spends no deeper allowance. Hold just the first
+       tableau and its continuation for any pending sum reading. *)
+    fun solve _ proofs [] = SOME (validate (List.rev proofs))
+      | solve hold proofs (g :: gs) =
+          case search g of
+              SOME th => solve hold (th :: proofs) gs
+            | NONE =>
+                let
+                  fun resume () =
+                    case deep g of
+                        SOME th => solve (K false) (th :: proofs) gs
+                      | NONE => NONE
+                in if hold resume then NONE else resume () end
+  in
+    solve defer [] goals
   end
 
 (* The tableau search has no step that reduces a pair, and the safe steps
@@ -12832,7 +14166,7 @@ fun allowed_tableau allowance failed cs depth goal ctxt =
   case tableauLib.CS_BLAST_DEPTH_RESUMABLE allowance cs depth goal ctxt of
       blastSearch.BudgetFinished {result = SOME answer, ...} => answer
     | blastSearch.BudgetFinished {result = NONE, statistics} =>
-        (failed := SOME statistics;
+        (failed statistics;
          raise ERR "allowed_tableau" "no proof at the given depth")
     | blastSearch.BudgetYielded {kind, usage, ...} =>
         raise searchBudget.LimitReached (kind, usage)
@@ -12870,12 +14204,12 @@ fun retry_tableau budget implications (BoundSimplification state) cs depth
       end
     fun backwards goal ctxt =
       let val (extended,_) = List.foldl add (cs,0) implications
-      in allowed_tableau budget (ref NONE) extended depth goal ctxt end
+      in allowed_tableau budget ignore extended depth goal ctxt end
     fun sums goal ctxt =
       Tactical.THEN
         (formulas_reduced (has_application numSyntax.is_suc)
            (fn _ => Conv.DEPTH_CONV gather),
-         allowed_tableau budget (ref NONE) cs depth) goal ctxt
+         allowed_tableau budget ignore cs depth) goal ctxt
     fun fail () = Tactical.NO_TAC goal ctxt
     fun trial saved tactic = try_proof saved (fn () => tactic goal ctxt) fail
   in
@@ -12899,8 +14233,9 @@ fun auto_engines budget implications state =
         retry_tableau budget implications state cs depth),
    depth_tac = classicalLib.CS_AUTO_DEPTH_TAC}
 
-fun allowed_engines allowance =
-  {tableau_tac = allowed_tableau allowance,
+fun allowed_engines allowance cut =
+  {tableau_tac = fn _ => allowed_tableau allowance
+     (fn statistics => if #cut_by_depth statistics then cut () else ()),
    depth_tac = classicalLib.CS_DEPTH_SOLVE_TAC_BUDGETED allowance}
 
 type simplification_driver =
@@ -13220,17 +14555,17 @@ fun branch_support room given cs viewed
       end
   in support end
 
-(* [closing] is NONE where the goals auto leaves are an answer.  Where
-   only a proof is, it holds the tactic that has to close them and what
-   makes the allowance of one goal's search in a context; the steps that
-   split goals are charged then too, as the goals can be more than any
-   budget admits.  Such a reading has no deeper search: no proof is known
-   that needs it there. *)
+(* [closing] is NONE where the goals auto leaves are an answer. Otherwise
+   charge the steps that split goals too, as the goals can be more than
+   any budget admits. A retry uses the allowance at a tableau depth cut. *)
+type closing_retry =
+  {paths : goal -> searchBudget.budget option,
+   cut : searchBudget.budget -> unit,
+   save : goal -> goal list * validation -> unit}
+
 fun auto_driver support budget implications state {deeper, searched, failures}
       {blast, depth}
-      (closing :
-         {rest : tactic,
-          allowance : Context.t -> searchBudget.budget} option)
+      (closing : {rest : tactic, retry : closing_retry option} option)
       ({policy,ss,simplify,commuted_simplify,search_simp,add_safe_simp,
         written_out,...} : simplification_driver) cs =
   let
@@ -13248,12 +14583,15 @@ fun auto_driver support budget implications state {deeper, searched, failures}
           NONE => support budget
                     (search_with (auto_engines budget implications state)
                        (SOME deeper))
-        | SOME {allowance, ...} =>
+        | SOME {retry, ...} =>
             fn goal => fn ctxt =>
-              let val turn = allowance ctxt in
-                searchBudget.on_refusal turn (fn _ => raise ClosingSpent)
-                  (fn () => support turn
-                     (search_with (allowed_engines turn) NONE) goal ctxt)
+              let val limit = closing_allowance ctxt
+                  fun cut () = Option.app (fn r => #cut r limit) retry
+                  val engines = allowed_engines limit cut
+              in
+                searchBudget.on_refusal limit (fn _ => raise ClosingSpent)
+                  (fn () =>
+                     support limit (search_with engines NONE) goal ctxt)
               end
     val final_safe =
       NTactical.DETERM (classicalLib.CS_SAFE_TAC_BEFORE_READING final_cs)
@@ -13272,26 +14610,67 @@ fun auto_driver support budget implications state {deeper, searched, failures}
         Tactical.EVERY
           [normalize, simplification, attempt initial_safe, attempt search,
            attempt final_safe])
-    fun close_with rest simplification goal =
+    fun close_with rest (retry : closing_retry option) simplification
+          goal ctxt =
       let
-        (* A goal the script does not change is the caller's to go on
-           with, as it is without [closing]. *)
         fun rest_of_changed current =
           if boolSyntax.goal_eq current goal then Tactical.NO_TAC current
           else rest current
         val close = classicalLib.CS_SAFE_CLOSE_TAC (#charge policy)
+        fun attempt gs limit =
+          let
+            val path = intro_paths limit cs (#1 goal) ctxt
+            fun solve [] ths = SOME (List.rev ths)
+              | solve (g::goals) ths = case path g of
+                    SOME th => solve goals (th::ths)
+                  | NONE => NONE
+          in solve gs [] end
+        (* A change to just one sibling can alter both the vocabulary
+           for rule transport and the remaining uses of a rewrite. Try
+           the whole list once, at the first depth cut. If it does not
+           close, the normal traversal continues from the same goal. *)
+        fun all paths gs env =
+          let
+            exception ClosedList of thm list
+            val tried = ref false
+            fun after g c =
+              let
+                fun run limit = searchBudget.on_refusal limit (K NONE)
+                                  (fn () => attempt gs limit)
+              in
+                case if !tried then NONE else paths goal of
+                    NONE => ()
+                  | SOME limit =>
+                      (tried := true;
+                       case run limit of
+                           NONE => ()
+                         | SOME ths => raise ClosedList ths);
+                close final_cs rest_of_changed g c
+              end
+            val one = close cs (Tactical.ORELSE (search,after))
+          in
+            Tactical.ALLGOALS one gs env
+            handle ClosedList ths => ([], K ths)
+          end
       in
-        Tactical.EVERY
-          [normalize, simplification,
-           close cs
-             (Tactical.ORELSE (search, close final_cs rest_of_changed))]
-          goal
+        case retry of
+            NONE =>
+              Tactical.EVERY
+                [normalize, simplification,
+                 close cs
+                   (Tactical.ORELSE (search, close final_cs rest_of_changed))]
+                goal ctxt
+          | SOME {paths,save,...} =>
+              let val answer = Tactical.THEN
+                    (normalize,Tactical.THEN_LT (simplification,all paths))
+                    goal ctxt
+              in save goal answer; answer end
       end
     fun script simplification =
       Tactical.CHANGED_TAC
         (case closing of
              NONE => complete simplification
-           | SOME {rest, ...} => close_with rest simplification)
+           | SOME {rest,retry} => close_with rest retry simplification)
     val plain =
       script
         (with_extensionality_with (#charge policy) (#heads inventory)
@@ -13338,8 +14717,8 @@ fun callback_bound_rules _ ambient rules [] goal ctxt = (ambient,rules)
       in (ambient,rules) end
 
 (* The views of auto in one reading of the invocation's facts. *)
-fun auto_bound room bounds budget deeper {closing,facts} state cs
-      (goal as (given,_)) =
+fun auto_bound room extend bounds budget (deeper,finish) {closing,facts}
+      state cs (goal as (given,_)) =
   let
     fun polymorphic fact =
       if clasetFacts.has_schematic_types fact then
@@ -13359,23 +14738,41 @@ fun auto_bound room bounds budget deeper {closing,facts} state cs
         (bound_simplification_driver viewed state) cs
   in
     case closing of
-        SOME allowance =>
-          closing_view_tactic state
-            (fn viewed => fn rest =>
-              driver viewed (SOME {rest = rest, allowance = allowance})) goal
+        SOME (register,whole) => (fn ctxt =>
+          let
+            val remaining = ref NONE
+            fun cut limit = remaining := SOME limit
+            fun paths g = if whole g then !remaining else NONE
+            fun save current answer =
+              case !remaining of
+                  NONE => ()
+                | SOME limit =>
+                    register current limit
+                      (finish_tableau limit (finish limit) (#blast bounds)
+                         cs (#1 current) ctxt answer)
+            val retry = if extend then SOME {cut=cut,save=save,paths=paths}
+                        else NONE
+          in
+            closing_view_tactic state
+              (fn viewed => fn rest => driver viewed
+                 (SOME {rest=rest,retry=retry})) goal ctxt
+          end)
       | NONE =>
           deferred_view_tactic state (fn viewed => driver viewed NONE) goal
   end
 
-(* AUTO_TAC's body for one call. *)
-fun auto_body bounds budget =
-  let val room = ref {candidates=witnessed_share,
-                      applications=witnessed_share,
-                      normalization=witnessed_share}
-  in auto_bound room bounds budget (deeper_searches budget) end
+(* Even closing a child can break THENL or commit an ORELSE in a
+   callback. Check the dynamic scope at application, not the identity
+   of the simpset: empty and nested bindings count too. *)
+fun auto_body close_only bounds budget =
+  let
+    val room = ref {candidates=witnessed_share, applications=witnessed_share,
+                    normalization=witnessed_share}
+    val extend = close_only orelse null (!callback_bindings)
+  in auto_bound room extend bounds budget (deeper_searches budget) end
 
-(* [body] runs one reading; [closing] makes the allowance of one goal's
-   search if the reading counts only where it closes the goal. *)
+(* [body] runs one reading. A callback shares its caller's budget, so
+   even an open answer may need what is left for its continuation. *)
 fun CS_of_budget_then finish allocate safe_only body cs ss guard goal ctxt =
   let
     val consumer = if safe_only then clasetLib.SafeFacts
@@ -13392,9 +14789,9 @@ fun CS_of_budget_then finish allocate safe_only body cs ss guard goal ctxt =
             val budget = allocate ()
             fun invoke () =
               let
-                val answer = process_clasimp_bound_fact_views true consumer
-                  true budget (budgeted_decisions ctxt budget) (run budget)
-                  cs ss [] goal ctxt
+                val answer = process_clasimp_bound_fact_views (K false)
+                  true consumer true budget (budgeted_decisions ctxt budget)
+                  (run budget) cs ss [] goal ctxt
               in finish budget (cs,ss) [] ctxt answer end
           in guard budget invoke end
       | SOME {ambient,rules,environment,base_cs,controls,active,...} =>
@@ -13411,8 +14808,9 @@ fun CS_of_budget_then finish allocate safe_only body cs ss guard goal ctxt =
                       (budgeted_decisions ctxt budget) budget ambient rules
                   in active := SOME (budget,state); state end
           in guard budget (fn () =>
-               bound_fact_views true consumer true budget (run budget)
-                 base_cs (prepare ()) cs environment goal ctxt) end
+               bound_fact_views (K false) true consumer true budget
+                 (run budget) base_cs (prepare ()) cs environment goal ctxt)
+          end
   end
 
 fun keep_answer _ _ _ _ answer = answer
@@ -14064,8 +15462,8 @@ fun public_bound_using_unchecked own_budget budget consumer body start
     fun runtime guard decisions =
       simpLib.set_subgoaler (guard subgoaler) o
       budgeted_decisions ctxt budget I decisions
-    fun make base =
-      process_clasimp_bound_fact_views true consumer own_budget budget
+    fun make defer base =
+      process_clasimp_bound_fact_views defer true consumer own_budget budget
         runtime (fn reading => fn state => fn cs => fn _ =>
           body reading state cs) cs base theorems
     val (goals,validation) =
@@ -14336,12 +15734,17 @@ fun finish_bounds depth budget (cs,ss) arguments ctxt
 
 fun auto_depth name bounds =
   public_bound_using_then name normalization_budget clasetLib.SearchFacts
-    (auto_body bounds) (finish_bounds (#depth bounds))
+    (auto_body false bounds) (finish_bounds (#depth bounds))
 
-fun CS_AUTO_TAC bounds cs ss =
-  failing_when_spent "CS_AUTO_TAC"
-    (CS_of_budget_then (finish_bounds (#depth bounds)) normalization_budget
-       false (auto_body bounds) cs ss)
+fun cs_auto name close_only bounds cs ss =
+  let
+    val tactic = failing_when_spent name
+      (CS_of_budget_then (finish_bounds (#depth bounds)) normalization_budget
+         false (auto_body close_only bounds) cs ss)
+  in if close_only then must_close name tactic else tactic end
+
+val CS_AUTO_TAC = cs_auto "CS_AUTO_TAC" false
+val CS_AUTO_CLOSE_TAC = cs_auto "CS_AUTO_CLOSE_TAC" true
 
 fun force name =
   public_bound_using_with name force_budget clasetLib.SearchFacts

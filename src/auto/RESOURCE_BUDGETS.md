@@ -304,8 +304,9 @@ the total, so the second can overdraw it.
   and finally the full search, subject to DEEPEN's work limits. All passes
   keep the stage's depth, alternative orders and the same call budget.
   The closing reading keeps its budgeted depth search.
-  Where AUTO's tableau and classical stages have failed on a goal and the
-  tableau was cut by its depth, the tableau goes on at greater depths.
+  In the ordinary reading, where AUTO's tableau and classical stages have
+  failed on a goal and the tableau was cut by its depth, the tableau goes
+  on at greater depths.
   All these searches of a call share one allowance, which is not charged
   to the call: 1000000 candidates, 10000 applications and 100000
   normalization units (`deeper_allowance`).  The call has all of it after
@@ -328,6 +329,49 @@ the total, so the second can overdraw it.
   its allowance; otherwise the next turn resumes the shared search where
   its last turn ended.  AUTO's second view goes
   on with what the call has earned since.
+  In a closing reading of the facts, standalone AUTO can also use the
+  remaining allowance at a tableau depth cut. At the first such failure
+  it tries introduction paths on all the goals left by simplification.
+  If that fails, normal traversal continues. After the rule views have
+  had their turns, AUTO tries to close the last saved list of residual
+  goals, including siblings not yet reached.
+  Inside `process_clasimp_args` AUTO skips both extra attempts, even
+  for an empty argument list or a nested call with a different simpset.
+  Closing a child can change which branch of `ORELSE` runs or how many
+  goals reach `THENL`. Use `CS_AUTO_CLOSE_TAC` to opt in on a particular
+  goal and require a proof. It does not rerun the callback or restore
+  charges on a miss.
+  Before a deeper tableau on each residual goal, AUTO follows matching
+  introduction paths, sharing instances across branches but proving all
+  premises in the current branch. Parameters local to the remaining
+  premises can match the branch's assumptions together. The path search
+  at each atomic goal has at most the witnessed share of candidates
+  and normalizations:
+  C for retrieval, premise scans, instance sizes, steps and assumptions
+  examined, A per premise and for opening conjunctions, implications and
+  existential premises, N for specialization, eta contraction, opening
+  existential premises and replay. A path miss leaves the work charged.
+  A path first grows towards the arguments of the assumptions. AUTO
+  iteratively deepens on growth and equal-size moves away from those
+  arguments, from the same share. It charges A per disjunct tried,
+  projection or implication opened, and N for proving or discharging
+  the resulting assumptions. Disjunction introduction accepts either
+  kind of introduction; conjunctions and forward steps require the
+  corresponding safe declarations. Opening an implication goal is
+  structural. AUTO takes the direct consequences of the assumptions
+  before deepening on the goal and outstanding antecedents together.
+  A path through an introduction can also suggest a value for a local
+  parameter, without relieving the path of any premise. Each visit to
+  check a dependency of a cyclic miss costs C. Only tableau search charges
+  both the goal and the deeper-search allowance. Proving
+  the goal returns work only to the latter. If a sum spelling remains
+  to try it goes before that tableau. The held search then charges
+  its own goal for reinstating any inserted facts and their validation
+  (C per fact in addition to the insertion charges).
+  Siblings with the same conclusion can use a finished proof
+  if they supply its hypotheses (C per lookup and assumption checked),
+  but do not share continuations. As in tableau replay, the invocation's
+  cited hypotheses can support proofs and rule steps.
   Before sharing, calls of the parity corpus that left goals open took
   12% to 14% longer for deepening, and any call at most some 25 ms and
   what it had earned.

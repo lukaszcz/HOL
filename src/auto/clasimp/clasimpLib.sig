@@ -281,7 +281,10 @@ sig
   (* Shared packaging for theorem-list clasimp tactics. The body receives
      the temporary claset, temporary simpset, and unchanged simp controls.
      CS consumers inside the callback reuse compiled supplied origins and
-     its fact environment. The binding expires on return or exception. *)
+     its fact environment. The binding expires on return or exception.
+     Inside any such callback, even one with no arguments, AUTO omits
+     the extra closing search on inserted facts to preserve the subgoals
+     seen by the callback's tacticals. *)
   val process_clasimp_args :
     (clasetLib.claset -> simpLib.simpset -> thm list -> tactic) ->
     clasetLib.claset -> simpLib.simpset -> thm list -> tactic
@@ -291,6 +294,11 @@ sig
      certified rule views in the supplied simpset's form. The retry
      shares one budget and preserves the original rule role and support. *)
   val CS_AUTO_TAC :
+    {blast : int, depth : int} ->
+    clasetLib.claset -> simpLib.simpset -> tactic
+  (* Like CS_AUTO_TAC, but require a proof and enable the standalone
+     closing search even inside a process_clasimp_args callback. *)
+  val CS_AUTO_CLOSE_TAC :
     {blast : int, depth : int} ->
     clasetLib.claset -> simpLib.simpset -> tactic
   type force_slice =

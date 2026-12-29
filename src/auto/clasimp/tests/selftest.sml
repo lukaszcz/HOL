@@ -14071,6 +14071,173 @@ val _ =
          handle autoTestTimeout.TIMEOUT _ => false
        end)
 
+(* Closing the first conjunct inside the callback would leave only its
+   sibling for THENL, or commit THEN1 before ORELSE can prove both. *)
+val _ =
+  check
+    ("AUTO keeps callback branches unless asked to close",
+     in_new_theory "autoCallbackFixture" (fn () =>
+       let
+         val _ = new_constant ("point", ``:num``)
+         val _ = new_constant ("threshold", ``:num``)
+         val defs =
+           [new_definition ("ok_def", ``ok x = (x <= threshold)``),
+            new_definition ("done_def", ``done x = (x <= threshold+1)``)]
+         val decide = Tactical.THEN (Rewrite.REWRITE_TAC defs,
+                                     numLib.DECIDE_TAC)
+         fun rule t = Tactical.prove (t,decide)
+         val args = [rule ``ok point ==> done point``,
+           clasetLib.Intro (rule ``!x. ok (SUC x) ==> ok x``)]
+         val h = ``ok (SUC (SUC (SUC point)))``
+         val w = ``done point``
+         val pair = ([h], ``^w /\ ^w``)
+         val bounds = {blast=2,depth=1}
+         val cs = clasetLib.the_claset ()
+         val ss = clasimpLib.clasimp_ss ()
+         fun process given body =
+           clasimpLib.process_clasimp_args body cs ss given
+         fun empty t = process [] (fn _ => fn _ => fn _ => t)
+         val close = Tactical.THEN (Tactic.MP_TAC (ASSUME h),decide)
+         fun cases cs ss _ = Tactical.THENL
+           (Tactical.THENL (Tactic.CONJ_TAC,
+              [clasimpLib.CS_AUTO_TAC bounds cs ss,Tactical.ALL_TAC]),
+            [close,Rewrite.ASM_REWRITE_TAC [],close])
+         val auto = clasimpLib.AUTO_DEPTH_TAC bounds args
+         val either = Tactical.ORELSE
+           (Tactical.THEN1 (Tactic.CONJ_TAC,auto),close)
+         val opt = process args (fn cs => fn ss => fn _ =>
+           clasimpLib.CS_AUTO_CLOSE_TAC bounds cs ss)
+       in
+         valid_closes (process args cases) pair andalso
+         valid_closes (empty (empty either)) pair andalso
+         valid_closes auto ([h],w) andalso valid_closes opt ([h],w) andalso
+         ((ignore (opt ([h],``^w /\ F``) (Context.snapshot ())); false)
+          handle HOL_ERR _ => true)
+       end))
+
+(* As a premise the cited implication splits the goal. After both
+   witnesses have been found, the conclusion is available to the first
+   link, past the initial tableau depth. *)
+val _ =
+  check
+    ("AUTO_TAC follows introductions from a cited implication's conclusion",
+     in_new_theory "introLinksFixture" (fn () =>
+       let
+         val _ = new_constant ("il_p", ``:num -> bool``)
+         val _ = new_constant ("il_q", ``:num -> bool``)
+         val link = new_definition
+           ("il_r_def", ``il_r (n:num) <=> ($? il_p) /\ ($? il_q)``)
+         fun rule tm = Tactical.prove (tm, Rewrite.REWRITE_TAC [link])
+         val start = rule ``($? il_p) /\ ($? il_q) ==> il_r 0``
+         val num = numSyntax.term_of_int
+         fun step i =
+           clasetLib.Intro (rule ``il_r ^(num i) ==> il_r ^(num (i + 1))``)
+       in
+         valid_closes (clasimpLib.AUTO_TAC (start :: List.tabulate (5, step)))
+           ([``il_p 3 /\ il_q 4``], ``il_r 5``)
+       end))
+
+(* The introductions also lead back from the premise of a citation.
+   Alternatives at the first two links give the tableau many orders in
+   which to try them. Each disjunct supplies a different last link. *)
+val _ =
+  check
+    ("AUTO_TAC proves a cited premise along different paths",
+     in_new_theory "citedPremiseFixture" (fn () =>
+       let
+         val _ = new_constant ("point", ``:num``)
+         val ty = ``:num -> bool``
+         val x = ``x:num``
+         fun name n = "pointP" ^ Int.toString n
+         fun define s = new_definition (s ^ "_def",
+           boolSyntax.mk_eq (mk_comb (mk_var (s,ty),x),
+                            ``x:num = 0 \/ x = 2``))
+         val defs = map define ("pointR" :: List.tabulate (17,name))
+         fun prove tm = Tactical.prove (tm, Rewrite.REWRITE_TAC defs)
+         fun p n t = mk_comb (mk_const (name n,ty),t)
+         fun at n = p n ``point``
+         val goal = ``pointR point``
+         val rule = prove (boolSyntax.mk_imp (at 0,goal))
+         fun link i j = clasetLib.Intro (prove (boolSyntax.mk_forall
+           (x, boolSyntax.mk_imp (p i x,p j x))))
+         val rules = rule :: List.tabulate (9,fn i => link (i + 1) i)
+         val choices = boolSyntax.list_mk_disj (map at [6,7,8,9])
+         val zero = Tactical.prove (``pointP5 0``,
+           Rewrite.REWRITE_TAC (boolTheory.OR_CLAUSES :: defs))
+         val sum = prove ``pointP0 (point + 2) ==> pointR (point + 2)``
+         val short = List.take (tl rules,5)
+         val first = clasetLib.Intro (prove
+           ``!x. pointP1 x /\ pointP10 x ==> pointP0 x``)
+         val split = rule :: first :: List.drop (rules,2)
+         val either = clasetLib.Intro (Tactical.prove
+           (``!x. pointP1 x \/ pointP10 x ==> pointP0 x``,
+            Rewrite.REWRITE_TAC (boolTheory.OR_CLAUSES :: defs)))
+         val joined = sum :: either :: tl short
+         val shared = clasetLib.Intro (Tactical.prove
+           (``!x y. pointP1 x /\ pointP10 y /\ pointP11 y ==> pointP0 x``,
+            Tactical.EVERY [Rewrite.REWRITE_TAC defs,
+              Tactical.REPEAT Tactic.STRIP_TAC,Rewrite.ASM_REWRITE_TAC []]))
+         val before_links = clasetLib.Intro (Tactical.prove
+           (``!x y. pointP10 y /\ pointP1 x /\ pointP11 y ==> pointP0 x``,
+            Tactical.EVERY [Rewrite.REWRITE_TAC defs,
+              Tactical.REPEAT Tactic.STRIP_TAC,Rewrite.ASM_REWRITE_TAC []]))
+         val silent = new_definition ("silent_def", ``silent (x:num) = x``)
+         val hidden = clasetLib.Intro (Tactical.prove
+           (``!x. pointP1 (silent x) ==> pointP0 x``,
+            Rewrite.REWRITE_TAC (silent :: defs)))
+         val viewed = rule :: clasetLib.Simp silent :: hidden ::
+                      List.take (List.drop (rules,2),4)
+         val shifted = new_definition ("shifted_def",
+           ``shifted n <=> n = 1 \/ n = 3:num``)
+         fun intro tm = clasetLib.Intro (Tactical.prove (tm,
+           Tactical.THEN (Rewrite.REWRITE_TAC (shifted :: defs),
+                          numLib.DECIDE_TAC)))
+         val s = ``SUC (SUC point)``
+         val ex = ``?t. pointR t``
+         val branches = boolSyntax.list_mk_disj
+           (map (fn n => p n s) [4,5,6])
+         val links = List.take (tl (tl rules),5)
+         val both = intro
+           ``!x. pointP1 x /\ pointP12 x /\ pointP13 x ==> pointP0 x``
+         val lead = intro ``!x. pointP16 x ==> shifted (SUC x)``
+         val exit = intro ``!x. shifted (SUC x) ==> pointP14 x``
+         fun closes rules hs w = valid_closes (clasimpLib.AUTO_TAC rules)
+           (hs,w)
+         (* The first premise can succeed independently of a cycle.
+            The next one needs the exit that was cut inside it. *)
+         fun cycle last = closes
+           (sum :: links @ [link 14 13,lead,both,link 16 12,link 14 12]
+            @ last) [branches,p 16 s] ex
+       in
+         closes rules [at 9] goal andalso
+         closes (rules @ [link 10 0,link 11 1]) [choices] goal andalso
+         closes split [at 9,at 10] goal andalso
+         closes rules [at 7] ``?z. pointR z`` andalso
+         closes viewed [at 5] goal andalso
+         closes (zero :: short) [] ``pointP0 0`` andalso
+         closes (sum :: short) [``pointP5 (SUC (SUC point))``]
+           ``pointR (point + 2)`` andalso
+         closes (sum :: first :: tl short)
+           [``pointP5 (SUC (SUC point))``, ``pointP10 (SUC (SUC point))``]
+           ``?z. pointR z`` andalso
+         closes joined []
+           ``(pointP4 (SUC (SUC point)) ==> ?t. pointR t) /\
+             (pointP5 (SUC (SUC point)) ==> ?t. pointR t)`` andalso
+         closes (sum :: shared :: tl short)
+           [``pointP5 (SUC (SUC point))``, at 10, at 11]
+           ``?z. pointR z`` andalso
+         closes (sum :: before_links :: List.take (tl (tl rules),6))
+           [boolSyntax.list_mk_disj
+              (map (fn n => p n ``SUC (SUC point)``) [5,6,7]),
+            at 10, at 11] ``?z. pointR z`` andalso
+         cycle [exit,link 13 14] andalso cycle [link 13 14,exit] andalso
+         closes (sum :: shared :: links @ [link 12 10,link 13 11])
+           [branches,at 12,at 13] ex andalso
+         closes (sum :: first :: tl short)
+           [p 5 s] ``(pointP10 ^s ==> ^ex) /\
+             (((b ==> c) /\ (c ==> pointP10 ^s) /\ b) ==> ^ex)``
+       end))
+
 (* The last of four links is found by the deeper search of the tableau,
    which tries the wrong first link too.  Its budget lasts for that where
    a rule is charged for only when it is tried. *)
