@@ -1561,7 +1561,8 @@ struct
     fun among constants head =
       List.exists (Term.same_const head) constants
     val literal = SmtCongruence.literal_value
-    fun is_literal t = Option.isSome (literal t)
+    fun is_literal t = Option.isSome (literal t) orelse
+      (Term.type_of t = realSyntax.real_ty andalso SmtReplayCanon.is_literal t)
     fun first_literal arguments =
       case arguments of
         a :: _ => is_literal a
@@ -1992,7 +1993,8 @@ struct
       | Unread => NONE
 
   fun linear_leaf t =
-    Term.is_var t orelse Library.is_numeric_literal t
+    Term.is_var t orelse Library.is_numeric_literal t orelse
+    (Term.type_of t = realSyntax.real_ty andalso SmtReplayCanon.is_literal t)
 
   (* Relate integer and real comparisons before abstracting casts.
      Pushing casts through arithmetic makes equivalent operands share one
@@ -2075,6 +2077,8 @@ struct
     in SmtSkeletonProve.exact_conclusion t (Thm.INST (!substitutions) theorem)
     end
 
+  val prove_projected_linear = abstract_linear_quantifiers
+
   (* Omega can eliminate genuine integer and natural quantifiers. Admit
      just the linear fragment it understands, keeping the binders intact.
      No opaque term can cross this path or be abstracted under a binder. *)
@@ -2139,14 +2143,20 @@ struct
 
   fun linear_with_quantified_atoms body =
     let
+      fun opaque_choice term = boolSyntax.is_select term andalso
+        Library.is_number_type (Term.type_of term)
       fun prove target =
-        normalize_quantified_atoms target
-        handle Feedback.HOL_ERR _ =>
-          (profile "arith(linear-quantified-atoms)"
-             abstract_linear_quantifiers target
-           handle Feedback.HOL_ERR _ =>
-             profile "arith(linear-quantifier-elimination)"
-               eliminate_linear_quantifiers target)
+        let
+          fun canonical () = normalize_quantified_atoms target
+          fun project () = profile "arith(linear-quantified-atoms)"
+            abstract_linear_quantifiers target
+          val (first, second) =
+            if SmtResource.exists_dag opaque_choice target then
+              (project, canonical)
+            else (canonical, project)
+        in SmtResource.or_else first (fn () => SmtResource.or_else second
+             (fn () => profile "arith(linear-quantifier-elimination)"
+               eliminate_linear_quantifiers target)) end
     in
       SmtResource.with_cpu_time SmtResource.max_split_query_time
         (fn _ => raise ERR "prove" "quantified linear decision timed out")
@@ -2156,7 +2166,79 @@ struct
   val prove_quantified_linear =
     with_prepared linear_with_quantified_atoms reject_quantifiers
 
-  val prove = with_prepared linear_with_quantified_atoms (fn t =>
+  (* A polynomial equality can use the same scalar value on both sides
+     without deciding the subterm that supplies it. Avoid canonicalizing
+     such a subterm before the ring decision. *)
+  fun prove_polynomial_projection target =
+    let
+      val (left, right) = boolSyntax.dest_eq target
+      fun polynomial term = SmtReplayCanon.is_arithmetic term orelse
+                            intrealSyntax.is_real_of_int term
+      val _ = polynomial left orelse polynomial right orelse
+        raise ERR "prove_polynomial_projection" "no polynomial operator"
+      val memo = SmtReplayCanon.new_pointer_table ()
+      val atoms = ref (Termtab.empty : Term.term Termtab.table)
+      val instances = ref []
+      fun name term =
+        case Termtab.lookup (!atoms) term of
+          SOME variable => variable
+        | NONE =>
+            let val variable = Term.genvar (Term.type_of term) in
+              atoms := Termtab.update (term, variable) (!atoms);
+              instances := {redex = variable, residue = term} :: !instances;
+              variable
+            end
+      fun project term = SmtPointerTable.memo memo term (fn () =>
+        if polynomial term then
+          let
+            val (operator, operands) = boolSyntax.strip_comb term
+            val projected = List.map project operands
+          in
+            if ListPair.allEq Portable.pointer_eq (operands, projected)
+            then term else Term.list_mk_comb (operator, projected)
+          end
+        else if Term.is_var term orelse SmtReplayCanon.is_literal term then term
+        else name term)
+      val projected = boolSyntax.mk_eq (project left, project right)
+      val _ = not (null (!instances)) orelse
+        raise ERR "prove_polynomial_projection" "no opaque arithmetic value"
+      val theorem = SmtReplayCanon.prove_polynomial_equality projected
+    in exact_conclusion target (Thm.INST (!instances) theorem) end
+
+  (* An integer cast cannot equal a nonintegral real literal, independent
+     of the integer operand. Evaluate the integrality test on the literal
+     before any attempt to normalize the opaque operand. *)
+  fun prove_nonintegral_cast target =
+    let
+      val (premises, conclusion) = boolSyntax.strip_imp_only target
+      val (equality, restore) =
+        if boolSyntax.is_neg conclusion then
+          (boolSyntax.dest_neg conclusion, Lib.I)
+        else
+          let val (left, right) = boolSyntax.dest_eq conclusion in
+            if Term.aconv right boolSyntax.F then (left, Drule.EQF_INTRO)
+            else if Term.aconv left boolSyntax.F then
+              (right, Thm.SYM o Drule.EQF_INTRO)
+            else raise ERR "prove_nonintegral_cast" "not a disequality"
+          end
+      val (left, right) = boolSyntax.dest_eq equality
+      val (literal, assumed) =
+        if intrealSyntax.is_real_of_int left then (right, Thm.ASSUME equality)
+        else if intrealSyntax.is_real_of_int right then
+          (left, Thm.SYM (Thm.ASSUME equality))
+        else raise ERR "prove_nonintegral_cast" "no integer cast"
+      val _ = SmtReplayCanon.is_literal literal orelse
+        raise ERR "prove_nonintegral_cast" "no real literal"
+      val integrality = Thm.CONJUNCT2 (Conv.CONV_RULE
+        (Conv.REWR_CONV HolSmtTheory.real_of_int_eq_floor) assumed)
+      val test = Conv.CONV_RULE
+        (Conv.REWR_CONV intrealTheory.is_int_def) integrality
+      val contradiction = Conv.CONV_RULE SmtReplayCanon.ground_evaluate_conv test
+      val theorem = restore (Thm.NOT_INTRO (Thm.DISCH equality contradiction))
+    in List.foldr (fn (premise, proof) => Thm.DISCH premise proof)
+         theorem premises end
+
+  val prove_arithmetic = with_prepared linear_with_quantified_atoms (fn t =>
     let
       fun with_cases plan s =
         search plan s
@@ -2199,6 +2281,10 @@ struct
     end
     handle Counterexample =>
       raise ERR "prove" "the goal is false for some values of its variables")
+
+  fun prove target =
+    SmtResource.or_else (fn () => prove_nonintegral_cast target)
+      (fn () => prove_arithmetic target)
 
   fun nonlinear_cases target =
     let

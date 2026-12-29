@@ -276,6 +276,27 @@ Proof
   simp [w2n_lt]
 QED
 
+Theorem unsigned_value_i2w_in_range:
+  !i:int. 0 <= i /\ i < &dimword(:'a) ==>
+    (&w2n ((i2w i):'a word) :int) = i
+Proof
+  metis_tac [integer_wordTheory.w2n_i2w, INT_LESS_MOD]
+QED
+
+Theorem unsigned_value_less:
+  !x y:'a word. x <+ y <=> ((&w2n x :int) < &w2n y)
+Proof
+  simp [WORD_LO]
+QED
+
+Theorem signed_value_from_unsigned:
+  !x:'a word. w2i x = (&w2n x :int) -
+    (if (&w2n x :int) < &(words$INT_MIN(:'a)) then 0 else &dimword(:'a))
+Proof
+  simp [integer_wordTheory.w2i_eq_w2n] >> rpt strip_tac >>
+  COND_CASES_TAC >> simp []
+QED
+
 Theorem unsigned_value_equality:
   !x y:'a word. (x = y) <=> ((&w2n x :int) = &w2n y)
 Proof

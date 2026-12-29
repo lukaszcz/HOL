@@ -980,6 +980,8 @@ struct
       open wordsTheory integerTheory cpcCoreTheory HolSmtTheory
       val word_rewrites =
         [smt_bv2nat_def, smt_int2bv_def, unsigned_value_equality,
+         unsigned_value_less, integer_wordTheory.WORD_LTi,
+         signed_value_from_unsigned,
          cpcRewriteTheory.uf_int2bv_bvult_equiv,
          cpcRewriteTheory.uf_int2bv_bvule_equiv,
          integer_wordTheory.w2n_i2w, integer_wordTheory.i2w_w2n,
@@ -1002,8 +1004,32 @@ struct
          rewrites word_rewrites)
     end
 
+  (* Arithmetic word laws do not relate applications of an unknown
+     predicate. Leave a conclusion that needs such a relation to the
+     ordinary combined methods. Predicates inside numeric terms do not
+     prevent applying word laws to those terms. *)
+  fun has_opaque_predicate target =
+    let
+      exception Opaque
+      fun inspect term =
+        case boolSyntax.strip_comb term of
+          (head, _ :: _) => if Term.is_var head then raise Opaque else ()
+        | _ => ()
+      fun children _ term =
+        if SmtReplayCanon.proposition term orelse boolSyntax.is_cond term then
+          List.filter (fn child => Term.type_of child = Type.bool)
+            (#2 (boolSyntax.strip_comb term))
+        else []
+      val (_, conclusion) = boolSyntax.strip_imp_only target
+    in
+      (ignore (SmtResource.walk_dag children inspect (Lib.K true) conclusion);
+       false) handle Opaque => true
+    end
+
   fun integer_word_prove target =
     let
+      val _ = not (has_opaque_predicate target) orelse
+        raise ERR "integer_word_prove" "conclusion has an opaque predicate"
       fun right theorem = boolSyntax.rhs (Thm.concl theorem)
       fun simplify tm = Option.getOpt
         (SmtSharedSimp.normal_form numeric_word_rules [] tm, Thm.REFL tm)
@@ -1038,6 +1064,89 @@ struct
         (if Term.aconv body boolSyntax.T then boolTheory.TRUTH else prove ())
     end
 
+  (* Pair universal variables by position and keep the open bodies' free
+     variables distinct from the generated binders on either side. An
+     unsigned word value supplies an integer witness in the required range.
+     Conversely an integer in that range is recovered from its word image. *)
+  fun prove_ranged_word_foralls left right =
+    let
+      fun open_foralls term =
+        if boolSyntax.is_forall term then
+          let
+            val (bound, body) = boolSyntax.dest_forall term
+            val variable = Term.genvar (Term.type_of bound)
+            val (rest, opened) = open_foralls
+              (Term.subst [{redex = bound, residue = variable}] body)
+          in (variable :: rest, opened) end
+        else ([], term)
+      val (words, left_body) = open_foralls left
+      val (integers, guarded) = open_foralls right
+      val (guard, right_body) = boolSyntax.dest_imp_only guarded
+      val _ = not (null words) andalso length words = length integers andalso
+              List.all (wordsSyntax.is_word_type o Term.type_of) words andalso
+              List.all (fn term => Term.type_of term = intSyntax.int_ty) integers
+        orelse raise ERR "prove_ranged_word_foralls" "different binder domains"
+      val values = List.map (intSyntax.mk_injected o wordsSyntax.mk_w2n) words
+      val ranges = List.map
+        (fn word => Drule.ISPEC word cpcCoreTheory.unsigned_value_range) words
+      val instances = ListPair.mapEq (fn (variable, value) =>
+        {redex = variable, residue = value}) (integers, values)
+      val equation = integer_word_prove (boolSyntax.mk_eq
+        (left_body, Term.subst instances right_body))
+      val guarded_values = Drule.SPECL values (Thm.ASSUME right)
+      val (substituted_guard, _) =
+        boolSyntax.dest_imp_only (Thm.concl guarded_values)
+      val guard_values = Drule.LIST_MP ranges (integer_word_prove
+        (boolSyntax.list_mk_imp (List.map Thm.concl ranges, substituted_guard)))
+      val result = Thm.EQ_MP (Thm.SYM equation)
+        (Thm.MP guarded_values guard_values)
+      val reverse = Thm.DISCH right (Thm.GENL words result)
+      val widths = List.map wordsSyntax.dim_of words
+      val images = ListPair.mapEq integer_wordSyntax.mk_i2w (integers, widths)
+      val transported = Drule.SPECL images (Thm.GENL words
+        (Thm.EQ_MP equation (Drule.SPECL words (Thm.ASSUME left))))
+      fun in_range (integer, width) =
+        let
+          val schema = Thm.INST_TYPE [{redex = Type.alpha, residue = width}]
+            cpcCoreTheory.unsigned_value_i2w_in_range
+          val inverse = Thm.SPEC integer schema
+          val (range, _) = boolSyntax.dest_imp_only (Thm.concl inverse)
+          val guard_proof = integer_word_prove (boolSyntax.mk_imp (guard, range))
+        in Thm.MP inverse (Thm.MP guard_proof (Thm.ASSUME guard)) end
+      val recovered = Rewrite.PURE_REWRITE_RULE
+        (ListPair.mapEq in_range (integers, widths)) transported
+      val forward = Thm.DISCH left
+        (Thm.GENL integers (Thm.DISCH guard recovered))
+    in Drule.IMP_ANTISYM_RULE forward reverse end
+
+  fun binder_over domain tm = boolSyntax.is_forall tm andalso
+    domain (Term.type_of (#1 (boolSyntax.dest_forall tm)))
+
+  fun prove_binder_transport target =
+    let
+      val word_binder = binder_over wordsSyntax.is_word_type
+      val integer_binder = binder_over (fn ty => ty = intSyntax.int_ty)
+      fun align (left, right) =
+        if Term.aconv left right then Thm.ALPHA left right
+        else if word_binder left andalso integer_binder right then
+          prove_ranged_word_foralls left right
+        else if integer_binder left andalso word_binder right then
+          Thm.SYM (prove_ranged_word_foralls right left)
+        else
+          let
+            val (left_operator, left_operands) = boolSyntax.strip_comb left
+            val (right_operator, right_operands) = boolSyntax.strip_comb right
+          in
+            if SmtReplayCanon.proposition left andalso
+               Term.aconv left_operator right_operator andalso
+               List.all (fn term => Term.type_of term = Type.bool) left_operands
+            then ListPair.foldlEq (fn (a, b, same) =>
+                   Thm.MK_COMB (same, align (a, b)))
+                 (Thm.REFL left_operator) (left_operands, right_operands)
+            else integer_word_prove (boolSyntax.mk_eq (left, right))
+          end
+    in align (boolSyntax.dest_eq target) end
+
   fun prove target =
     let
       val quantified = boolSyntax.is_forall target
@@ -1060,26 +1169,41 @@ struct
                       justify (prove_native named))
                  | NONE => raise ERR "bv-th-lemma"
                      "no shared names reduce the unfolded term"))
-      in
-        if SmtResource.exists_dag is_int_word_conversion target then
-          let
-            fun bit_sums () = bv_dag_resource_prove_after_admission
-              "word-bit-sums" prove_bit_sums target
-            fun integer_words () = bv_dag_resource_prove_after_admission
-              "integer-word" integer_word_prove target
-            fun literal_endpoints tm =
-              if Term.type_of tm <> intSyntax.int_ty orelse
-                 not (boolSyntax.is_cond tm) then false
-              else let val (_, yes, no) = boolSyntax.dest_cond tm in
-                intSyntax.is_int_literal yes andalso intSyntax.is_int_literal no
-              end
-            val (first, second) =
+        fun scalar () =
+          if SmtResource.exists_dag is_int_word_conversion target then
+            let
+              fun bit_sums () = bv_dag_resource_prove_after_admission
+                "word-bit-sums" prove_bit_sums target
+              fun integer_words () = bv_dag_resource_prove_after_admission
+                "integer-word" integer_word_prove target
+              fun literal_endpoints tm =
+                if Term.type_of tm <> intSyntax.int_ty orelse
+                   not (boolSyntax.is_cond tm) then false
+                else let val (_, yes, no) = boolSyntax.dest_cond tm in
+                  intSyntax.is_int_literal yes andalso intSyntax.is_int_literal no
+                end
+              fun uses_bits tm = wordsSyntax.is_word_bit tm orelse
+                wordsSyntax.is_word_extract tm orelse
+                wordsSyntax.is_word_bits tm orelse wordsSyntax.is_word_slice tm orelse
+                wordsSyntax.is_word_msb tm orelse wordsSyntax.is_word_lsb tm
+            in
               if SmtResource.exists_dag literal_endpoints target then
-                (bit_sums, integer_words)
-              else (integer_words, bit_sums)
-          in SmtResource.or_else first
-               (fn () => SmtResource.or_else second ordinary) end
-        else ordinary ()
+                SmtResource.or_else bit_sums
+                  (fn () => SmtResource.or_else integer_words ordinary)
+              else SmtResource.or_else integer_words (fn () =>
+                if SmtResource.exists_dag uses_bits target then
+                  SmtResource.or_else bit_sums ordinary
+                else ordinary ())
+            end
+          else ordinary ()
+      in
+        if boolSyntax.is_eq target andalso
+           SmtResource.exists_dag (binder_over wordsSyntax.is_word_type) target
+           andalso SmtResource.exists_dag
+             (binder_over (fn ty => ty = intSyntax.int_ty)) target then
+          SmtResource.or_else (fn () => bv_dag_resource_prove_after_admission
+            "word-binder-transport" prove_binder_transport target) scalar
+        else scalar ()
       end
     end
 

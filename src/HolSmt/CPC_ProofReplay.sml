@@ -7713,9 +7713,12 @@ local
         | _ => raise ERR name "unsupported CPC arithmetic rule argument shape"
     in
       if name = "arith_poly_norm" then
-        profile "CPC(rung:arith/poly_norm_canonical)"
-          SmtReplayCanon.arith_poly_norm_prove
-            SmtArithProve.prove_with_cases target
+        SmtResource.or_else
+          (fn () => profile "CPC(rung:arith/poly_norm_projection)"
+            SmtArithProve.prove_polynomial_projection target)
+          (fn () => profile "CPC(rung:arith/poly_norm_canonical)"
+            SmtReplayCanon.arith_poly_norm_prove
+              SmtArithProve.prove_with_cases target)
       else if name = "arith-leq-norm" then
         let
           val (left, right) = boolSyntax.dest_eq target
@@ -11991,35 +11994,49 @@ local
             val (relation1, left, right) = normalize_not (Thm.concl premise1)
             val (relation2_raw, a, b) =
               normalize_not (Thm.concl premise2)
-            val normalized_left = normalize_operand left
-            val normalized_right = normalize_operand right
-            val normalized_a = normalize_operand a
-            val normalized_b = normalize_operand b
-            val same_operands =
-              Term.aconv normalized_left normalized_a andalso
-              Term.aconv normalized_right normalized_b
-            val reversed_operands =
-              Term.aconv normalized_left normalized_b andalso
-              Term.aconv normalized_right normalized_a
-            val relation2 =
-              if reversed_operands then reverse_relation relation2_raw
-              else relation2_raw
-            val premise1' = Rewrite.PURE_REWRITE_RULE alias_rewrites premise1
-            val premise2' = Rewrite.PURE_REWRITE_RULE alias_rewrites premise2
-            fun prove () = arith_prove_from_prems prems
-              (conclusion (relation1, relation2, left, right))
-            fun ordered lower upper =
-              antisym (normalize_aliases left) (normalize_aliases right)
-                lower upper
-              handle Feedback.HOL_ERR _ => prove ()
-          in
-            if same_operands orelse reversed_operands then
-              (case (relation1, relation2) of
-                 (Ge, Le) => ordered premise2' premise1'
-               | (Le, Ge) => ordered premise1' premise2'
-               | _ => prove ())
-            else prove ()
-          end
+            fun same x y = Term.aconv x a andalso Term.aconv y b
+            fun projected relation2 =
+              prove_from_prems SmtArithProve.prove_projected_linear prems
+                (conclusion (relation1, relation2, left, right))
+            fun direct () =
+              if same left right then projected relation2_raw
+              else if same right left then
+                projected (reverse_relation relation2_raw)
+              else raise ERR "arith_trichotomy" "different source operands"
+            fun normalized () =
+              let
+                val normalized_left = normalize_operand left
+                val normalized_right = normalize_operand right
+                val normalized_a = normalize_operand a
+                val normalized_b = normalize_operand b
+                val same_operands =
+                  Term.aconv normalized_left normalized_a andalso
+                  Term.aconv normalized_right normalized_b
+                val reversed_operands =
+                  Term.aconv normalized_left normalized_b andalso
+                  Term.aconv normalized_right normalized_a
+                val relation2 =
+                  if reversed_operands then reverse_relation relation2_raw
+                  else relation2_raw
+                val premise1' =
+                  Rewrite.PURE_REWRITE_RULE alias_rewrites premise1
+                val premise2' =
+                  Rewrite.PURE_REWRITE_RULE alias_rewrites premise2
+                fun prove () = arith_prove_from_prems prems
+                  (conclusion (relation1, relation2, left, right))
+                fun ordered lower upper =
+                  antisym (normalize_aliases left) (normalize_aliases right)
+                    lower upper
+                  handle Feedback.HOL_ERR _ => prove ()
+              in
+                if same_operands orelse reversed_operands then
+                  (case (relation1, relation2) of
+                     (Ge, Le) => ordered premise2' premise1'
+                   | (Le, Ge) => ordered premise1' premise2'
+                   | _ => prove ())
+                else prove ()
+              end
+          in SmtResource.or_else direct normalized end
       | _ => raise ERR "arith_trichotomy" "expected two CPC premises"
     end
 

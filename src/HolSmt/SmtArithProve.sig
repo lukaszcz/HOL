@@ -18,8 +18,14 @@ sig
 
   val prove_with_cases : Term.term -> Thm.thm
 
+  (* Prove a ring equality while keeping its scalar operands opaque. *)
+  val prove_polynomial_projection : Term.term -> Thm.thm
+
   (* Checked linear proof for goals with nested quantifiers. *)
   val prove_quantified_linear : Term.term -> Thm.thm
+
+  (* Checked linear arithmetic over opaque operands and propositions. *)
+  val prove_projected_linear : Term.term -> Thm.thm
 
   (* Checked linear normalization of integer casts into real arithmetic. *)
   val prove_cast_linear : Term.term -> Thm.thm
