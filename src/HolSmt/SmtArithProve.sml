@@ -2296,7 +2296,7 @@ struct
         | NONE => prove_cases t
       (* A linear combination of facts about conditional values does not
          need to determine each guard. Keep those values as shared atoms. *)
-      fun opaque budget =
+      fun opaque target =
         let
           fun numeric_conditional term = boolSyntax.is_cond term andalso
             Library.is_number_type (Term.type_of term)
@@ -2305,22 +2305,24 @@ struct
             else if is_connective term orelse is_atom term then
               #2 (boolSyntax.strip_comb term)
             else []
-          val atoms = ref Term.empty_tmset
+          val order = SmtSkeletonProve.new_semantic_order ()
+          val atoms = ref (HOLset.empty order)
           fun collect term =
             if numeric_conditional term then atoms := HOLset.add (!atoms, term)
             else ()
-          val _ = SmtResource.walk_dag children collect (Lib.K true) t
+          val _ = SmtResource.walk_dag children collect (Lib.K true) target
         in
           case HOLset.listItems (!atoms) of
             atoms as _ :: _ :: _ =>
-              SmtResource.limited_rung SmtResource.max_split_query_time
-                (Library.prove_abstracting_atoms_with
-                  {native_fallback = false} linear_decision atoms) t budget
+              Library.prove_abstracting_atoms_with
+                {native_fallback = false} linear_decision atoms target
           | _ => raise ERR "prove" "no conditional linear combination"
         end
     in
       if Library.contains_conditional t then
-        SmtResource.budget_ladder opaque [fn _ => SOME (ordinary ())]
+        SmtResource.budget_ladder
+          (SmtResource.limited_rung SmtResource.max_split_query_time opaque t)
+          [fn _ => SOME (ordinary ())]
       else ordinary ()
     end
     handle Counterexample =>

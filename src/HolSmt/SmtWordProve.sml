@@ -888,11 +888,11 @@ struct
      giving the resulting shared summands to linear arithmetic. *)
   fun align_conditional_summands tm =
     let
+      val order = SmtSkeletonProve.new_semantic_order ()
       val representatives = ref (Redblackmap.mkDict
         (Lib.pair_compare (Arbint.compare, Arbint.compare)))
       fun guard_equality guard other =
-        if Term.aconv guard other then SOME (Thm.ALPHA guard other)
-        else Lib.total bv_th_lemma_prove_raw (boolSyntax.mk_eq (guard, other))
+        Lib.total bv_th_lemma_prove_raw (boolSyntax.mk_eq (guard, other))
       fun aligned term =
         let
           val (guard, yes, no) = boolSyntax.dest_cond term
@@ -900,7 +900,7 @@ struct
           val known = Option.getOpt
             (Redblackmap.peek (!representatives, key), [])
         in
-          if List.exists (Term.aconv guard) known then NONE
+          if List.exists (fn other => order (guard, other) = EQUAL) known then NONE
           else case Lib.get_first (guard_equality guard) known of
             SOME theorem => SOME (Thm.MK_COMB
               (Thm.MK_COMB (Thm.AP_TERM
@@ -914,14 +914,16 @@ struct
         if Term.type_of term <> intSyntax.int_ty orelse
            not (boolSyntax.is_cond term) then NONE
         else
-          let val (_, yes, no) = boolSyntax.dest_cond term in
+          let val (guard, yes, no) = boolSyntax.dest_cond term in
             if not (intSyntax.is_int_literal yes andalso
                     intSyntax.is_int_literal no) then NONE
             else if Arbint.< (intSyntax.int_of_term yes,
                               intSyntax.int_of_term no) then
               let
-                val swapped = Conv.REWR_CONV (Conv.GSYM HolSmtTheory.COND_NEG)
-                  term
+                val swap = if boolSyntax.is_neg guard then
+                    HolSmtTheory.COND_NEG
+                  else Conv.GSYM HolSmtTheory.COND_NEG
+                val swapped = Conv.REWR_CONV swap term
                 val rhs = boolSyntax.rhs (Thm.concl swapped)
               in
                 SOME (case aligned rhs of
@@ -988,20 +990,17 @@ struct
 
   val smt_int2bv_tm = Term.prim_mk_const {Thy="HolSmt", Name="smt_int2bv"}
 
-  (* An unsigned expansion can repeat an opaque word in every summand.
-     First try the proof with shared opaque operands kept schematic. *)
-  fun prove_bit_sums target =
+  (* Keep heavily shared operands schematic while proving an unsigned
+     sum or range obligation. On a miss, the same method sees the original
+     word operations. *)
+  fun prove_with_shared_unsigned label prove target =
     let
       val seen = SmtReplayCanon.new_pointer_table ()
       val operands = ref (HOLset.empty (SmtSkeletonProve.new_semantic_order ()))
       fun children term =
         if Term.is_comb term then [Term.rator term, Term.rand term] else []
-      fun opaque word = Term.is_comb word andalso not
-        (decides word orelse boolSyntax.is_cond word orelse
-         integer_wordSyntax.is_i2w word orelse
-         Term.same_const (Term.rator word) smt_int2bv_tm)
       fun remember word =
-        if SmtPointerTable.mark seen word andalso opaque word andalso
+        if Term.is_comb word andalso SmtPointerTable.mark seen word andalso
            SmtPointerTable.shared_enough 8 children
              {hint = SmtResource.pointer_code, same = Portable.pointer_eq}
              [word] then
@@ -1013,18 +1012,21 @@ struct
           else ()) target
     in
       case HOLset.listItems (!operands) of
-        [] => prove_bit_sums_raw target
+        [] => prove target
       | words =>
           let
             fun schematic goal = SmtReplayTermBridge.align_conclusion goal
-              (prove_abstractly prove_bit_sums_raw words goal)
+              (prove_abstractly prove words goal)
             val trial = SmtResource.limited_rung SmtResource.max_split_query_time
-              (profile "word-bit-sums(shared-operands)" schematic) target
-            fun ordinary _ = SOME (prove_bit_sums_raw target)
+              (profile label schematic) target
+            fun ordinary _ = SOME (prove target)
           in
             SmtResource.budget_ladder trial [ordinary]
           end
     end
+
+  val prove_bit_sums =
+    prove_with_shared_unsigned "word-bit-sums(shared-operands)" prove_bit_sums_raw
 
   fun is_int_word_conversion tm =
     is_unsigned_int tm orelse integer_wordSyntax.is_i2w tm orelse
@@ -1140,35 +1142,42 @@ struct
       fun right theorem = boolSyntax.rhs (Thm.concl theorem)
       fun simplify tm = Option.getOpt
         (SmtSharedSimp.normal_form numeric_word_rules [] tm, Thm.REFL tm)
-      val normalized = simplify target
-      val normalized = Thm.TRANS normalized
-        (Conv.QCONV SmtReplayCanon.polynomial_components_conv
-          (right normalized))
-      val normalized = Thm.TRANS normalized (simplify (right normalized))
-      val body = right normalized
-      fun prove () =
+      val first = simplify target
+      fun prove residual =
         let
-          val bounds = ref Term.empty_tmset
-          val free = SmtReplayImport.free_variables_dag body
-          fun collect tm =
-            (if is_unsigned_int tm andalso
-                HOLset.isSubset (SmtReplayImport.free_variables_dag tm, free)
-             then bounds := HOLset.add (!bounds, dest_unsigned_int tm)
-             else ();
-             false)
-          val _ = SmtResource.exists_dag collect body
-          fun fact word = Conv.CONV_RULE simplify
-            (Drule.ISPEC word cpcCoreTheory.unsigned_value_range)
-          val facts = List.map fact (HOLset.listItems (!bounds))
-          val implication = boolSyntax.list_mk_imp
-            (List.map Thm.concl facts, body)
-          val theorem = SmtResource.or_else
-            (fn () => SmtArithProve.prove implication)
-            (fn () => SmtArithProve.conditional_prove implication)
-        in Drule.LIST_MP facts theorem end
+          val polynomial = Conv.QCONV
+            SmtReplayCanon.polynomial_components_conv residual
+          val normalized = Thm.TRANS polynomial (simplify (right polynomial))
+          val body = right normalized
+          fun with_ranges () =
+            let
+              val order = SmtSkeletonProve.new_semantic_order ()
+              val bounds = ref (HOLset.empty order)
+              val free = SmtReplayImport.free_variables_dag body
+              fun collect tm =
+                if is_unsigned_int tm andalso
+                   HOLset.isSubset (SmtReplayImport.free_variables_dag tm, free)
+                then bounds := HOLset.add (!bounds, dest_unsigned_int tm)
+                else ()
+              val _ = SmtResource.app_dag collect body
+              fun fact word = Conv.CONV_RULE simplify
+                (Drule.ISPEC word cpcCoreTheory.unsigned_value_range)
+              val facts = List.map fact (HOLset.listItems (!bounds))
+              val implication = boolSyntax.list_mk_imp
+                (List.map Thm.concl facts, body)
+              val theorem = SmtResource.or_else
+                (fn () => SmtArithProve.prove implication)
+                (fn () => SmtArithProve.conditional_prove implication)
+            in Drule.LIST_MP facts theorem end
+        in
+          SmtReplayTermBridge.match_eq_mp (Thm.SYM normalized)
+            (if Term.aconv body boolSyntax.T then boolTheory.TRUTH
+             else with_ranges ())
+        end
     in
-      Thm.EQ_MP (Thm.SYM normalized)
-        (if Term.aconv body boolSyntax.T then boolTheory.TRUTH else prove ())
+      SmtReplayTermBridge.match_eq_mp (Thm.SYM first)
+        (prove_with_shared_unsigned "integer-word(shared-operands)" prove
+           (right first))
     end
 
   (* Pair universal variables by position and keep the open bodies' free
