@@ -827,6 +827,115 @@ struct
             (fn () => divider_prove target)))
     end
 
+  val smt_bv2nat_tm = Term.prim_mk_const {Thy="HolSmt", Name="smt_bv2nat"}
+  fun is_native_unsigned tm =
+    Term.is_comb tm andalso Term.same_const (Term.rator tm) smt_bv2nat_tm
+  fun dest_unsigned_int tm =
+    if is_native_unsigned tm then Term.rand tm
+    else wordsSyntax.dest_w2n (intSyntax.dest_injected tm)
+  fun is_unsigned_int tm =
+    is_native_unsigned tm orelse
+    (intSyntax.is_injected tm andalso wordsSyntax.is_w2n (Term.rand tm))
+
+  val unroll_bit_sum = Susp.delay (fn () =>
+    computeLib.CBV_CONV (computeLib.add_thms
+      [cpcCoreTheory.word_bit_sum_compute]
+      (computeLib.copy reduceLib.num_compset)))
+
+  fun unsigned_bit_sum_conv tm =
+    let
+      val transfer =
+        if is_native_unsigned tm then
+          Conv.REWR_CONV HolSmtTheory.smt_bv2nat_def tm
+        else Thm.REFL tm
+      val expansion = Conv.CONV_RULE
+        (Conv.RHS_CONV (Conv.REWR_CONV cpcCoreTheory.ubv_to_int_bits)) transfer
+      fun unroll sum = Conv.THENC
+        (Conv.RATOR_CONV (Conv.LAND_CONV wordsLib.SIZES_CONV),
+         Susp.force unroll_bit_sum) sum
+    in Conv.CONV_RULE (Conv.RHS_CONV unroll) expansion end
+
+  val sum_rules =
+    let
+      open simpLib
+      infix 8 ++
+    in SmtSharedSimp.rules (boolSimps.bool_ss ++ wordsLib.SIZES_ss ++
+      numSimps.REDUCE_ss ++ intReduce.INT_REDUCE_ss ++
+      rewrites [Conv.GSYM cpcCoreTheory.word_bit_extract_one]) end
+
+  (* Different circuits can compute the same Boolean guard of an integer
+     summand. Compare guards within each pair of integer endpoints before
+     giving the resulting shared summands to linear arithmetic. *)
+  fun align_conditional_summands tm =
+    let
+      val representatives = ref (Redblackmap.mkDict
+        (Lib.pair_compare (Arbint.compare, Arbint.compare)))
+      fun guard_equality guard other =
+        if Term.aconv guard other then SOME (Thm.ALPHA guard other)
+        else Lib.total bv_th_lemma_prove_raw (boolSyntax.mk_eq (guard, other))
+      fun node term =
+        if Term.type_of term <> intSyntax.int_ty orelse
+           not (boolSyntax.is_cond term) then NONE
+        else
+          let val (guard, yes, no) = boolSyntax.dest_cond term in
+            if not (intSyntax.is_int_literal yes andalso
+                    intSyntax.is_int_literal no) then NONE
+            else
+              let
+                val key = (intSyntax.int_of_term yes, intSyntax.int_of_term no)
+                val known = Option.getOpt
+                  (Redblackmap.peek (!representatives, key), [])
+                val exact = List.find (Term.aconv guard) known
+              in
+                if Option.isSome exact then NONE
+                else case Lib.get_first (guard_equality guard) known of
+                  SOME theorem => SOME (Thm.MK_COMB
+                    (Thm.MK_COMB (Thm.AP_TERM
+                      (#1 (boolSyntax.strip_comb term)) theorem, Thm.REFL yes),
+                     Thm.REFL no))
+                | NONE =>
+                    (representatives := Redblackmap.insert
+                       (!representatives, key, guard :: known); NONE)
+              end
+          end
+    in SmtReplayCanon.rewrite_shared {whole = Lib.K NONE, node = node} tm end
+
+  fun prove_bit_sums target =
+    let
+      fun wholly tm =
+        if is_unsigned_int tm then SOME (SOME (unsigned_bit_sum_conv tm))
+        else NONE
+      fun proof goal =
+        let
+          fun solve term =
+            let
+              val atoms = Library.arith_conditional_atoms term
+              fun cannot _ = raise ERR "prove_bit_sums" "nonlinear bit sums"
+            in SmtResource.or_else
+              (fn () => Library.prove_abstracting_atoms_with
+                {native_fallback = false} intLib.ARITH_PROVE atoms term)
+              (fn () =>
+                Library.arith_prove_conditional_bounds cannot atoms term)
+            end
+        in
+          case align_conditional_summands goal of
+            SOME theorem => Thm.EQ_MP (Thm.SYM theorem)
+              (solve (boolSyntax.rhs (Thm.concl theorem)))
+          | NONE => solve goal
+        end
+    in
+      case SmtReplayCanon.rewrite_shared {whole = wholly, node = Lib.K NONE}
+                                         target of
+        NONE => raise ERR "prove_bit_sums" "no unsigned word conversion"
+      | SOME theorem =>
+          let
+            val goal = boolSyntax.rhs (Thm.concl theorem)
+            val normalized = Option.getOpt
+              (SmtSharedSimp.normal_form sum_rules [] goal, Thm.REFL goal)
+          in Thm.EQ_MP (Thm.SYM (Thm.TRANS theorem normalized))
+            (proof (boolSyntax.rhs (Thm.concl normalized))) end
+    end
+
   fun prove target =
     let
       val quantified = boolSyntax.is_forall target
@@ -835,19 +944,27 @@ struct
         else ()
       val _ = require_bv_family "bv-th-lemma" target
     in
-      if quantified orelse native_word_tree target then prove_native target
-      else
-        SmtResource.or_else
-          (fn () => SmtWordGraph.prove_with_retained target)
-          (fn () => SmtResource.or_else
-            (fn () => SmtWordRewrite.prove target)
-            (fn () =>
-               case name_word_circuit false target of
-                 SOME (named, justify) =>
-                   (require_native_tree "bv-th-lemma" named;
-                    justify (prove_native named))
-               | NONE => raise ERR "bv-th-lemma"
-                   "no shared names reduce the unfolded term"))
+      let
+        fun ordinary () =
+          if quantified orelse native_word_tree target then prove_native target
+          else SmtResource.or_else
+            (fn () => SmtWordGraph.prove_with_retained target)
+            (fn () => SmtResource.or_else
+              (fn () => SmtWordRewrite.prove target)
+              (fn () =>
+                 case name_word_circuit false target of
+                   SOME (named, justify) =>
+                     (require_native_tree "bv-th-lemma" named;
+                      justify (prove_native named))
+                 | NONE => raise ERR "bv-th-lemma"
+                     "no shared names reduce the unfolded term"))
+      in
+        if SmtResource.exists_dag is_unsigned_int target then
+          SmtResource.or_else
+            (fn () => bv_dag_resource_prove_after_admission
+              "word-bit-sums" prove_bit_sums target) ordinary
+        else ordinary ()
+      end
     end
 
 end

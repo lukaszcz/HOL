@@ -51,6 +51,10 @@ sig
   val with_divider_context : SmtWordDivider.cache -> SmtWordGraph.context ->
                              ('a -> 'b) -> 'a -> 'b
 
+  (* An unsigned conversion of a word to Int and its checked expansion. *)
+  val dest_unsigned_int : Term.term -> Term.term
+  val unsigned_bit_sum_conv : Conv.conv
+
   (* Word rewrite laws and arithmetic normalization, followed by checked
      bit-blasting with the shared word abstractions. *)
   val prove : Term.term -> Thm.thm
