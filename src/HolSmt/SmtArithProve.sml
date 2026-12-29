@@ -2423,18 +2423,24 @@ struct
         | NONE => false
       fun opaque operand =
         reading operand = Partly orelse boolSyntax.is_select operand
+      fun project () =
+        SOME (Time.fromReal (3.0 * SmtThreadClock.tick),
+              profile "arith(linear-relation-projection)"
+                prove_projected_linear)
     in
       if arithmetic_equivalence conclusion andalso Option.isSome
            (SmtReplayImport.bounded_raw_size arith_split_max_target_nodes
              target) then
-        SOME (SmtResource.max_split_query_time,
-              profile "arith(whole-linear-relation)" whole_cases)
+        (* Repeated nonlinear operands can still support a linear proof
+           after projection. Leave nonlinear search to ordinary arithmetic. *)
+        if Library.is_nonlinear target then project ()
+        else SOME (SmtResource.max_split_query_time,
+                   profile "arith(whole-linear-relation)" whole_cases)
       else if (SmtReplayCanon.is_order conclusion orelse
                SmtReplayCanon.is_dual_order conclusion) andalso
               List.exists opaque (#2 (boolSyntax.strip_comb conclusion))
               andalso Library.small_arithmetic_target target then
-        SOME (Time.fromReal (3.0 * SmtThreadClock.tick),
-              profile "arith(linear-order-projection)" prove_projected_linear)
+        project ()
       else NONE
     end
 
