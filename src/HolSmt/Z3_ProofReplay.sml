@@ -7732,6 +7732,30 @@ local
                  then state_cache_thm state theorem else state
     in (next, theorem) end
 
+  (* An incomplete classification leaves the checked String owner available. *)
+  fun keep_reglan_replay (state : state) target =
+    let
+      fun regex term =
+        let
+          exception RegLan
+          fun inspect subterm =
+            if Term.type_of subterm = SmtRegLanProve.reglan_ty then
+              raise RegLan
+            else ()
+        in
+          (let
+             val {complete, ...} = SmtResource.bounded_structure_with_inspector
+               inspect SmtResource.max_skeleton_replay_dag_nodes term
+           in not complete orelse SmtStringProve.is_regex_goal term orelse
+             SmtStringProve.has_regex_rewrite_term term end)
+          handle RegLan => true
+        end
+    in
+      regex target orelse
+        Option.isSome (HOLset.find regex (#asserted_hyps state))
+    end
+    handle Feedback.HOL_ERR _ => true
+
     fun z3_rewrite_in_step prove_closed prefer_boolean defer_recovery
         under_binder
         source_match (refuted, remember_refutation) (state, t) =
@@ -7806,7 +7830,21 @@ local
     val free_vars = Susp.delay (fn () => replay_free_variables t)
     fun variables () = Susp.force free_vars
     val (l, r) = boolSyntax.dest_eq t
+    fun paired is_op = is_op l andalso is_op r
+    fun is_quantifier term =
+      boolSyntax.is_forall term orelse boolSyntax.is_exists term
+    fun paired_quantifier_operands dest =
+      paired (fn term =>
+        case Lib.total dest term of
+          SOME (left, right) => is_quantifier left orelse is_quantifier right
+        | NONE => false)
+    fun quantified_context () =
+      (under_binder andalso Term.type_of l = Type.bool) orelse
+      paired boolSyntax.is_forall orelse paired boolSyntax.is_exists orelse
+      paired_quantifier_operands boolSyntax.dest_conj orelse
+      paired_quantifier_operands boolSyntax.dest_disj
     val attempts = ref ([] : string list)
+    val preserve_reglan = Susp.delay (fn () => keep_reglan_replay state t)
     val first_failure = ref (NONE : exn option)
     fun remember_failure failure =
       if Option.isSome (!first_failure) then raise failure
@@ -8366,7 +8404,8 @@ local
                    tested first as for bags. *)
                 val thm = rewrite_profile "sequences" "rewrite(6)(seq)"
                   (fn t =>
-                     if SmtSeqProve.has_seq_type t then
+                     if SmtSeqProve.has_seq_type t andalso
+                        Susp.force preserve_reglan then
                        SmtSeqProve.typed_seq_prove_with_admission
                          (datatype_admit state) t
                      else raise ERR "z3_rewrite" "no sequence operation")
@@ -8379,7 +8418,10 @@ local
                  the rungs below search on their constructors. *)
               (state, rewrite_profile "strings/regex"
                 "rewrite(6a)(word-equations)"
-                SmtStringProve.word_normalization_prove t)
+                (fn target =>
+                  if Susp.force preserve_reglan then
+                    SmtStringProve.word_normalization_prove target
+                  else raise ERR "z3_rewrite" "word-equation ablation") t)
               handle Feedback.HOL_ERR _ =>
 
               (* E1(a): canonicalization decides polynomial normal
@@ -8407,7 +8449,18 @@ local
                     "rewrite(9a)(skeleton-congruence)"
                     prove_skeleton ())
                else raise ERR "z3_rewrite"
-                 "no function-valued application congruence")))
+                 "no function-valued application congruence")
+              handle Feedback.HOL_ERR _ =>
+              (case SmtArrayProve.classify_rewrite (quantified_context ()) t of
+                 SmtArrayProve.EarlyArray =>
+                   let
+                     val thm = rewrite_profile "arrays/set"
+                       "rewrite(10)(array-set)"
+                       SmtArrayProve.admitted_rewrite_prove t
+                   in
+                     (state_cache_thm state thm, thm)
+                   end
+               | _ => raise ERR "z3_rewrite" "no early Array replay")))
         (fn () =>
     (* E1(c): theorem reuse is a redundant performance cache. *)
       (state, rewrite_profile "cached-checked-theorems"
@@ -8425,7 +8478,10 @@ local
     let
       (* E1(b): the general String/regex procedure has a loud boundary. *)
       val thm = rewrite_profile "strings/regex" "rewrite(12)(string)"
-        SmtStringProve.string_rewrite_evaluation_prove t
+        (fn target =>
+          if Susp.force preserve_reglan then
+            SmtStringProve.string_rewrite_evaluation_prove target
+          else raise ERR "z3_rewrite" "String rewrite ablation") t
     in
       (state_cache_thm state thm, thm)
     end
@@ -10388,11 +10444,13 @@ local
     fun theory make =
       (* E1(b): the general String/regex procedure gates its family. *)
       make (profile ("th_lemma[" ^ dispatch_theory ^ "](1)(theory)")) t'
-    fun contextual () =
-      (* E1(b): contextual String/regex replay fails loudly at exit. *)
-      SmtStringProve.string_contextual_rung_cached
-        (profile ("th_lemma[" ^ dispatch_theory ^ "](2)(contextual)"))
-        (#string_index_cache state) context t'
+    fun contextual () budget =
+      if dispatch_theory = "char" andalso not (keep_reglan_replay state t') then
+        raise ERR "z3_th_lemma_char" "contextual String ablation"
+      else
+        SmtStringProve.string_contextual_rung_cached
+          (profile ("th_lemma[" ^ dispatch_theory ^ "](2)(contextual)"))
+          (#string_index_cache state) context t' budget
     fun unsupported () =
       raise ERR ("z3_th_lemma_" ^ dispatch_theory)
         (unsupported_string_th_lemma_message dispatch_theory
@@ -10426,9 +10484,11 @@ local
      Drule.LIST_MP thms thm)
   end
 
-  val z3_th_lemma_native_seq =
+  fun z3_th_lemma_native_seq preserve =
     th_lemma_wrapper D1PerformanceCache "seq" (fn (state, t) =>
-    let
+    if not preserve then
+      raise ERR "z3_th_lemma_seq" "unsupported th-lemma shape: theory=seq"
+    else let
       val thm =
         (* E1(b): the general Seq procedure gates its supported family. *)
         SmtResource.budget_ladder
@@ -10675,8 +10735,9 @@ local
          smtstringz3Theory.char_seq_unit_inv,
          smtstringz3Theory.seq_head_tail_word18_z3_index]
       fun ordinary () =
-        if SmtSeqProve.has_seq_type target then z3_th_lemma_native_seq args
-        else
+        if SmtSeqProve.has_seq_type target then
+          z3_th_lemma_native_seq (keep_reglan_replay state target) args
+        else if keep_reglan_replay state target then
           case (SmtResource.or_else
             (fn () => SOME (profile "th_lemma_seq(word-equations)"
                SmtSeqEquations.cancel_prove target))
@@ -10686,6 +10747,11 @@ local
                (fn () => NONE))) of
             SOME theorem => (state, Drule.LIST_MP thms theorem)
           | NONE => string_route ()
+        else
+          (SmtStringProve.check_seq_type target;
+           raise ERR "z3_th_lemma_seq"
+             (unsupported_string_th_lemma_message "seq" state metadata
+               target))
     in
       case direct of
         SOME result => result
