@@ -11994,7 +11994,8 @@ local
             val (relation1, left, right) = normalize_not (Thm.concl premise1)
             val (relation2_raw, a, b) =
               normalize_not (Thm.concl premise2)
-            fun same x y = Term.aconv x a andalso Term.aconv y b
+            val order = SmtSkeletonProve.new_semantic_order ()
+            fun same x y = order (x, a) = EQUAL andalso order (y, b) = EQUAL
             fun projected relation2 =
               prove_from_prems SmtArithProve.prove_projected_linear prems
                 (conclusion (relation1, relation2, left, right))

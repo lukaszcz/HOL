@@ -2040,12 +2040,13 @@ struct
       val seen = SmtReplayCanon.new_pointer_table ()
       val order = SmtSkeletonProve.new_semantic_order ()
       val atoms = ref (Redblackmap.mkDict order)
+      val fresh = SmtSkeletonProve.new_fresh_variable [t]
       val substitutions = ref []
       fun abstract atom =
         case Redblackmap.peek (!atoms, atom) of
           SOME variable => variable
         | NONE =>
-            let val variable = Term.genvar (Term.type_of atom) in
+            let val variable = fresh (Term.type_of atom) in
               atoms := Redblackmap.insert (!atoms, atom, variable);
               substitutions :=
                 {redex = variable, residue = atom} :: !substitutions;
@@ -2176,34 +2177,75 @@ struct
                             intrealSyntax.is_real_of_int term
       val _ = polynomial left orelse polynomial right orelse
         raise ERR "prove_polynomial_projection" "no polynomial operator"
-      val memo = SmtReplayCanon.new_pointer_table ()
-      val atoms = ref (Termtab.empty : Term.term Termtab.table)
-      val instances = ref []
-      fun name term =
-        case Termtab.lookup (!atoms) term of
-          SOME variable => variable
-        | NONE =>
-            let val variable = Term.genvar (Term.type_of term) in
-              atoms := Termtab.update (term, variable) (!atoms);
-              instances := {redex = variable, residue = term} :: !instances;
-              variable
-            end
-      fun project term = SmtPointerTable.memo memo term (fn () =>
-        if polynomial term then
-          let
-            val (operator, operands) = boolSyntax.strip_comb term
-            val projected = List.map project operands
-          in
-            if ListPair.allEq Portable.pointer_eq (operands, projected)
-            then term else Term.list_mk_comb (operator, projected)
-          end
-        else if Term.is_var term orelse SmtReplayCanon.is_literal term then term
-        else name term)
-      val projected = boolSyntax.mk_eq (project left, project right)
-      val _ = not (null (!instances)) orelse
+      val fresh = SmtSkeletonProve.new_fresh_variable [target]
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun project terms =
+        let
+          val memo = SmtReplayCanon.new_pointer_table ()
+          val atoms = ref (Redblackmap.mkDict order)
+          val instances = ref []
+          fun name term =
+            case Redblackmap.peek (!atoms, term) of
+              SOME variable => variable
+            | NONE =>
+                let val variable = fresh (Term.type_of term) in
+                  atoms := Redblackmap.insert (!atoms, term, variable);
+                  instances := {redex = variable, residue = term} :: !instances;
+                  variable
+                end
+          fun visit term = SmtPointerTable.memo memo term (fn () =>
+            if polynomial term then
+              let
+                val (operator, operands) = boolSyntax.strip_comb term
+                val projected = List.map visit operands
+              in
+                if ListPair.allEq Portable.pointer_eq (operands, projected)
+                then term else Term.list_mk_comb (operator, projected)
+              end
+            else if Term.is_var term orelse SmtReplayCanon.is_literal term
+            then term else name term)
+        in (List.map visit terms, !instances) end
+      fun solve [left, right] = SmtReplayCanon.prove_polynomial_equality
+            (boolSyntax.mk_eq (left, right))
+        | solve _ = raise ERR "prove_polynomial_projection" "expected equality"
+      val (projected, instances) = project [left, right]
+      val _ = not (null instances) orelse
         raise ERR "prove_polynomial_projection" "no opaque arithmetic value"
-      val theorem = SmtReplayCanon.prove_polynomial_equality projected
-    in exact_conclusion target (Thm.INST (!instances) theorem) end
+      fun shared terms = List.exists
+        (SmtReplayCanon.shared_skeleton polynomial) terms
+      (* Instantiate only compact node equations. Restoring a theorem of
+         the whole projected DAG by native INST would walk its tree. *)
+      fun normalize_scalar term =
+        case project [term] of
+          ([scalar], assignments) =>
+            let
+              val _ = not (shared [scalar]) orelse
+                raise ERR "prove_polynomial_projection" "scalar form is shared"
+              val normal = SmtReplayCanon.normalize_polynomial
+                (SmtReplayCanon.polynomial_conv (Term.type_of term)) scalar
+            in SmtReplayTermBridge.exact_left term (Thm.INST assignments normal)
+            end
+        | _ => raise ERR "prove_polynomial_projection" "expected scalar"
+      fun shared_proof () =
+        let
+          val conversion = SmtReplayCanon.shared_polynomial_conv polynomial
+            normalize_scalar (fn normalize => fn term =>
+              if SmtReplayCanon.proposition term then
+                SmtReplayCanon.operand_congruence normalize term
+              else NONE) target
+          val bridge = case conversion of SOME theorem => theorem
+            | NONE => raise ERR "prove_polynomial_projection"
+                "shared form made no progress"
+          val (normalized_left, normalized_right) =
+            boolSyntax.dest_eq (boolSyntax.rhs (Thm.concl bridge))
+          val (normalized, restore) = project [normalized_left, normalized_right]
+          val _ = not (shared normalized) orelse
+            raise ERR "prove_polynomial_projection" "normalized form is shared"
+        in Thm.EQ_MP (Thm.SYM bridge) (Thm.INST restore (solve normalized)) end
+    in
+      if shared projected then shared_proof ()
+      else exact_conclusion target (Thm.INST instances (solve projected))
+    end
 
   (* An integer cast cannot equal a nonintegral real literal, independent
      of the integer operand. Evaluate the integrality test on the literal

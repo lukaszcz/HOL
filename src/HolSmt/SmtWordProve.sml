@@ -1068,13 +1068,14 @@ struct
      variables distinct from the generated binders on either side. An
      unsigned word value supplies an integer witness in the required range.
      Conversely an integer in that range is recovered from its word image. *)
-  fun prove_ranged_word_foralls left right =
+  fun prove_ranged_word_foralls fresh left right =
     let
       fun open_foralls term =
         if boolSyntax.is_forall term then
           let
-            val (bound, body) = boolSyntax.dest_forall term
-            val variable = Term.genvar (Term.type_of bound)
+            val (bound, body) =
+              SmtSkeletonProve.admitted_dest_abs (Term.rand term)
+            val variable = fresh (Term.type_of bound)
             val (rest, opened) = open_foralls
               (Term.subst [{redex = bound, residue = variable}] body)
           in (variable :: rest, opened) end
@@ -1119,19 +1120,40 @@ struct
         (Thm.GENL integers (Thm.DISCH guard recovered))
     in Drule.IMP_ANTISYM_RULE forward reverse end
 
-  fun binder_over domain tm = boolSyntax.is_forall tm andalso
-    domain (Term.type_of (#1 (boolSyntax.dest_forall tm)))
+  fun binder_over domain term =
+    if Term.is_comb term andalso
+       Term.same_const (Term.rator term) boolSyntax.universal andalso
+       Term.is_abs (Term.rand term) then
+      let val (predicate, _) = Type.dom_rng (Term.type_of (Term.rator term))
+      in domain (#1 (Type.dom_rng predicate)) end
+    else false
+
+  fun has_binder_over domain target =
+    let
+      exception Found
+      fun inspect term = if binder_over domain term then raise Found else ()
+    in
+      (SmtResource.app_dag_with_pruning Term.is_abs inspect target; false)
+      handle Found => true
+    end
+
+  fun binder_transport_nodes maximum target =
+    SmtResource.walk_dag (fn _ => SmtSkeletonProve.term_children) ignore
+      (fn nodes => nodes <= maximum) target
 
   fun prove_binder_transport target =
     let
       val word_binder = binder_over wordsSyntax.is_word_type
       val integer_binder = binder_over (fn ty => ty = intSyntax.int_ty)
+      val fresh = SmtSkeletonProve.new_fresh_variable [target]
+      val order = SmtSkeletonProve.new_semantic_order ()
       fun align (left, right) =
-        if Term.aconv left right then Thm.ALPHA left right
-        else if word_binder left andalso integer_binder right then
-          prove_ranged_word_foralls left right
+        if word_binder left andalso integer_binder right then
+          prove_ranged_word_foralls fresh left right
         else if integer_binder left andalso word_binder right then
-          Thm.SYM (prove_ranged_word_foralls right left)
+          Thm.SYM (prove_ranged_word_foralls fresh right left)
+        else if order (left, right) = EQUAL then
+          SmtSkeletonProve.nodewise_equality left right
         else
           let
             val (left_operator, left_operands) = boolSyntax.strip_comb left
@@ -1198,11 +1220,11 @@ struct
           else ordinary ()
       in
         if boolSyntax.is_eq target andalso
-           SmtResource.exists_dag (binder_over wordsSyntax.is_word_type) target
-           andalso SmtResource.exists_dag
-             (binder_over (fn ty => ty = intSyntax.int_ty)) target then
-          SmtResource.or_else (fn () => bv_dag_resource_prove_after_admission
-            "word-binder-transport" prove_binder_transport target) scalar
+           has_binder_over wordsSyntax.is_word_type target andalso
+           has_binder_over (fn ty => ty = intSyntax.int_ty) target then
+          SmtResource.or_else (fn () => bv_resource_prove_after_admission_using
+            binder_transport_nodes "word-binder-transport"
+            prove_binder_transport target) scalar
         else scalar ()
       end
     end
