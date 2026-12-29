@@ -2296,7 +2296,7 @@ struct
         | NONE => prove_cases t
       (* A linear combination of facts about conditional values does not
          need to determine each guard. Keep those values as shared atoms. *)
-      fun opaque () =
+      fun opaque budget =
         let
           fun numeric_conditional term = boolSyntax.is_cond term andalso
             Library.is_number_type (Term.type_of term)
@@ -2313,16 +2313,14 @@ struct
         in
           case HOLset.listItems (!atoms) of
             atoms as _ :: _ :: _ =>
-              (case SmtResource.try_cpu_slice SmtResource.max_split_query_time
-                 (Library.prove_abstracting_atoms_with
-                   {native_fallback = false} linear_decision atoms) t of
-                 SOME theorem => theorem
-               | NONE => raise ERR "prove" "conditional projection timed out")
+              SmtResource.limited_rung SmtResource.max_split_query_time
+                (Library.prove_abstracting_atoms_with
+                  {native_fallback = false} linear_decision atoms) t budget
           | _ => raise ERR "prove" "no conditional linear combination"
         end
     in
       if Library.contains_conditional t then
-        SmtResource.or_else opaque ordinary
+        SmtResource.budget_ladder opaque [fn _ => SOME (ordinary ())]
       else ordinary ()
     end
     handle Counterexample =>
