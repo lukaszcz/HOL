@@ -30,6 +30,8 @@ local
 
   val ERR = Feedback.mk_HOL_ERR "Z3_ProofReplay"
 
+  val smt_int2bv = Term.prim_mk_const {Thy = "HolSmt", Name = "smt_int2bv"}
+
   val replay_free_variables = SmtReplayImport.free_variables_dag
 
   val replay_has_free_variables = SmtReplayImport.has_free_variables_dag
@@ -8164,6 +8166,20 @@ local
               (state', exact)
             end
         val child = prove_child (rewrite_child under_binder)
+        fun int2bv_operand (input as (state, target)) =
+          let
+            (* Reconcile numeric guards before expanding the cast or asking
+               ordinary arithmetic to decide the full conditional tree. *)
+            val proved = profile "rewrite(int2bv-conditional-operand)"
+              (fn target => SmtResource.limited_rung
+                SmtResource.max_split_query_time SmtArithProve.conditional_prove
+                target SmtResource.Budgeted) target
+              handle Feedback.HOL_ERR _ => NONE
+          in
+            case proved of
+              SOME theorem => (state, theorem)
+            | NONE => rewrite_child under_binder input
+          end
         fun unary dest (state, left, right) =
           let
             val _ = same_head (left, right)
@@ -8518,7 +8534,10 @@ local
                   val (right_operator, right_operand) = Term.dest_comb r
                   val (state', operator_theorem) = child (state, l, r)
                     (left_operator, right_operator)
-                  val (state'', operand_theorem) = child (state', l, r)
+                  val prove_operand =
+                    if Term.same_const smt_int2bv left_operator then
+                      prove_child int2bv_operand else child
+                  val (state'', operand_theorem) = prove_operand (state', l, r)
                     (left_operand, right_operand)
                 in
                   (state'', Thm.MK_COMB (operator_theorem, operand_theorem))
