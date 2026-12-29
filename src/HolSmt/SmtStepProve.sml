@@ -916,6 +916,21 @@ struct
            "; last method: " ^ Feedback.message_of failure)
     end
 
+  fun eligible_word_congruence_child target =
+    boolSyntax.is_eq target andalso
+    Term.type_of (boolSyntax.lhs target) = Type.bool andalso
+    SmtResource.term_nodes_up_to 257 target > 256 andalso
+    not (SmtResource.exists_dag Term.is_abs target) andalso
+    SmtWordProve.has_word_atom target
+
+  fun prove_shared_word_graph target =
+    if SmtResource.exists_dag Term.is_abs target then
+      raise ERR "prove_shared_word_graph" "graph proof requires binder-free input"
+    else SmtResource.or_else
+      (fn () => SmtWordRewrite.prove target)
+      (fn () => profile "word-congruence-graph"
+        SmtWordProve.prove_congruence_graph target)
+
   fun prove premises target =
     SmtSeqEquations.with_cancellation_cache (prove_under premises) target
 

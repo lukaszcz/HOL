@@ -5705,22 +5705,7 @@ local
              raise error)
         in SmtResource.scoped_rung refused run SmtResource.Budgeted end
 
-  (* Whether [target] has at most [limit] nodes, a word literal being one:
-     its digits add nothing to the circuit that the target denotes. *)
-  fun circuit_nodes_within limit target =
-    let
-      fun walk _ [] = true
-        | walk 0 _ = false
-        | walk left (term :: rest) =
-            walk (left - 1)
-              (if wordsSyntax.is_word_literal term then rest
-               else if Term.is_comb term then
-                 Term.rator term :: Term.rand term :: rest
-               else if Term.is_abs term then Term.body term :: rest
-               else rest)
-    in walk limit [target] end
-
-  fun bv_rewrite_prove_with_word_prover word_prover word_arithmetic
+  fun bv_rewrite_prove_with_word_prover shared_word word_arithmetic
       rewrite_profile direct_bv lowered_bv
       pre_bblast remember_refutation target =
     let
@@ -5747,49 +5732,14 @@ local
                 else Library.sat_counterexample evaluation
             | Library.Sat_counterexample NONE => Library.sat_counterexample ())
         in SmtWordProve.prove_with_shared_names run target end
-      (* The word-graph prover follows the other provers on a small goal and
-         precedes them on a large one.  [arithmetic], if any, is tried first
-         where the goal is large only by the digits of its literals: it
-         normalizes a few operators over wide words at once, where the
-         circuits are wide. *)
-      fun shared_circuit arithmetic rest target =
-        let
-          fun word_graph target =
-            rewrite_profile "rewrite(18)(word-graph)"
-              (SmtResource.with_resource_step_time
-                "BitVector" "word-circuit-replay"
-                (SmtNonlinearAbstract.prove word_prover)) target
-          val legacy =
-            case arithmetic of
-              NONE => rest
-            | SOME first => bv_next_rung first rest
-          fun circuit target = bv_next_rung word_graph legacy target
-          (* [circuit], but for a goal of few operators over wide literals *)
-          fun large target =
-            case arithmetic of
-              SOME first =>
-                if circuit_nodes_within 256 target then
-                  bv_next_rung first (bv_next_rung word_graph rest) target
-                else circuit target
-            | NONE => circuit target
-        in
-          (if SmtResource.term_nodes_up_to 257 target <= 256 then
-             bv_next_rung legacy word_graph target
-           (* SAT observes quantified formulas as opaque atoms.  First
-              isolate checked body equalities by binder congruence rather
-              than expand their word circuits beneath the binder.  A decline,
-              or a breach of the congruence's size limit or budget, still
-              reaches the complete circuit path. *)
-           else if SmtResource.contains Term.is_abs target then
-             bv_next_rung
-               (SmtWordProve.bv_resource_prove_after_admission
-                 "rewrite(18)(binder-congruence)" decompose_once)
-               circuit target
-           else large target)
-          handle Refuted =>
-            raise ERR "z3_rewrite(BBLAST)"
-              "word decision procedure found a counterexample"
-        end
+      fun shared_circuit graph arithmetic rest target =
+        SmtWordProve.schedule_rewrite_graph graph
+          (SmtWordProve.bv_resource_prove_after_admission
+            "rewrite(18)(binder-congruence)" decompose_once)
+          arithmetic rest target
+        handle Refuted =>
+          raise ERR "z3_rewrite(BBLAST)"
+            "word decision procedure found a counterexample"
       fun rewrite18 case_id target =
         SmtWordProve.bv_resource_prove_after_admission case_id
           (bv_next_rung decompose_once
@@ -5802,14 +5752,14 @@ local
       case route of
         DirectBV =>
           (* Ring proofs avoid bit-blasting symbolic word products. *)
-          shared_circuit
+          shared_circuit shared_word
             (if rewrite16_boolean_equality target then NONE
              else SOME (word_arithmetic rewrite_profile))
             (rewrite18 "rewrite(18)") target
       | LoweredBV =>
           (* Boolean fpa2bv residue bypasses WORD_ARITH and uses the same
              gated complete BBLAST. *)
-          shared_circuit NONE
+          shared_circuit NONE NONE
             (rewrite18 "rewrite(18)(lowered-bv)") target
       | OutsideBV =>
           raise ERR "bv_rewrite_prove" "goal is outside the BV rewrite family"
@@ -6637,12 +6587,15 @@ local
     Option.isSome (HOLset.find
       (fn variable => HOLset.member (#fresh_bits state, variable)) variables)
 
-  fun bv_rewrite_prove word_arithmetic rewrite_profile pre_bblast
+  fun shared_word_without_fresh_bits (state : state) =
+    HOLset.isEmpty (#fresh_bits state)
+
+  fun bv_rewrite_prove prove_word word_arithmetic rewrite_profile pre_bblast
       remember_refutation (state : state) =
     bv_rewrite_prove_with_word_prover
-      (if HOLset.isEmpty (#fresh_bits state) then
-         SmtWordGraph.prove_in (#word_context state)
-       else fresh_word_prove state SmtWordGraph.prove_in) word_arithmetic
+      (if shared_word_without_fresh_bits state then SOME prove_word
+       else NONE)
+      word_arithmetic
       rewrite_profile SmtWordProve.has_word_atom
       (fn target => not (HOLset.isEmpty (#fresh_bits state)) andalso
         has_fresh_bit state (SmtReplayImport.free_variables_dag target))
@@ -7393,7 +7346,7 @@ local
 
   (* The caller shares this prover only within one replay of a rewrite.
      Contextual calls have their own premises and never enter this table. *)
-  fun new_closed_step_prover () =
+  fun new_closed_step_prover method () =
     let
       val order = SmtSkeletonProve.new_semantic_order ()
       val attempts = ref (Redblackmap.mkDict (Lib.pair_compare
@@ -7407,7 +7360,7 @@ local
         let
           val key = ((SmtResource.step_factor (), budget ()), target)
           fun attempt target =
-            Exn.Res (prove_closed_step name target)
+            Exn.Res (method name target)
             handle failure as Feedback.HOL_ERR _ => Exn.Exn failure
           fun run () =
             let
@@ -7434,10 +7387,10 @@ local
               (case SmtResource.optional_step_metadata
                   (SmtSkeletonProve.exact_conclusion target) theorem of
                  SOME checked => checked
-               | NONE => prove_closed_step name target)
+               | NONE => method name target)
           | SOME (SOME (Exn.Exn error)) => raise error
           | SOME NONE => run ()
-          | NONE => prove_closed_step name target
+          | NONE => method name target
         end
     in prove end
 
@@ -7595,7 +7548,7 @@ local
     end
     handle Feedback.HOL_ERR _ => true
 
-    fun z3_rewrite_in_step prove_closed prefer_boolean defer_recovery
+    fun z3_rewrite_in_step prove_closed prove_word prefer_boolean defer_recovery
         under_binder
         source_match (refuted, remember_refutation) (state, t) =
   let
@@ -7606,7 +7559,7 @@ local
     (* A recursive obligation has its own conclusion and cannot use
        the entry rewrite's concrete refutation. *)
     fun recorded_child prefer_boolean pending under_binder input =
-      z3_rewrite_in_step prove_closed prefer_boolean
+      z3_rewrite_in_step prove_closed prove_word prefer_boolean
         (SOME (fn resume => pending := SOME resume)) under_binder NONE
         (Lib.K false, Lib.K ()) input
     fun required_child under_binder input =
@@ -7715,7 +7668,7 @@ local
             Term.aconv left_head right_head orelse
               raise ERR "skeleton_congruence" "skeleton heads differ"
           end
-        fun prove_child rewrite (state, left_parent, right_parent)
+        fun prove_child allow_word rewrite (state, left_parent, right_parent)
             (left, right) =
           if Term.term_eq left right then
             (state, Thm.REFL left)
@@ -7743,11 +7696,19 @@ local
                       "shared child proof has a hypothesis"
                 | NONE => raise ERR "skeleton_congruence"
                     "shared child proof exceeded the trial budget"
+              fun native_or_word () =
+                if allow_word andalso shared_word_without_fresh_bits state
+                   andalso Option.getOpt
+                      (SmtResource.optional_step_metadata
+                         SmtStepProve.eligible_word_congruence_child target, false)
+                then SmtResource.or_else
+                  (fn () => (state, prove_word target)) native_child
+                else native_child ()
               val (state', theorem) =
                 if Option.getOpt
                     (SmtResource.optional_step_metadata eligible (), false)
-                then SmtResource.or_else shared_child native_child
-                else native_child ()
+                then SmtResource.or_else shared_child native_or_word
+                else native_or_word ()
               (* Reject a circular use when this residue is itself one of the
                  original assertions.  Checked definition hypotheses stay. *)
               val _ = List.exists (fn hypothesis =>
@@ -7759,7 +7720,7 @@ local
             in
               (state', exact)
             end
-        val child = prove_child (rewrite_child under_binder)
+        val child = prove_child under_binder (rewrite_child under_binder)
         fun unary dest (state, left, right) =
           let
             val _ = same_head (left, right)
@@ -7794,7 +7755,7 @@ local
               (fn (left_body, right_body) =>
                 let
                   val (state', body_theorem) =
-                    prove_child (rewrite_child true)
+                    prove_child true (rewrite_child true)
                       (!state_ref, left, right)
                       (left_body, right_body)
                 in
@@ -8472,7 +8433,7 @@ local
         budgeted_rewrite word_arith_retry
           (fn () => rewrite16 rewrite_profile target)
       val thm =
-        (bv_rewrite_prove word_arithmetic (rewrite_profile "bit-vectors")
+        (bv_rewrite_prove prove_word word_arithmetic (rewrite_profile "bit-vectors")
            pre_bblast_skeleton remember_refutation state t
          handle Feedback.HOL_ERR _ =>
 
@@ -8727,8 +8688,8 @@ local
      end) end))
   end
 
-  fun z3_rewrite prove_closed =
-    z3_rewrite_in_step prove_closed false NONE false
+  fun z3_rewrite prove_closed prove_word =
+    z3_rewrite_in_step prove_closed prove_word false NONE false
 
   (* Operand orientation preserves the unfolded circuit. When equally
      sized circuits have different sharing, try orientation first so that
@@ -8931,7 +8892,7 @@ local
       val (used_definition, proof) = visit (source, destination)
     in if used_definition then Susp.force proof else decline () end
 
-  fun z3_rewrite_entry prove_closed refutation (state, target) =
+  fun z3_rewrite_entry prove_closed prove_word refutation (state, target) =
   if SmtRegLanProve.is_equiv target then
     (state, SmtRegLanProve.rewrite target)
   else
@@ -8992,7 +8953,7 @@ local
         let val theorem = profile "rewrite(entry)(word-conversion)"
           SmtWordProve.prove_conversion_rewrite canonical
         in (state_cache_thm state theorem, theorem) end)
-      (fn () => z3_rewrite prove_closed (Option.map source_match imported)
+      (fn () => z3_rewrite prove_closed prove_word (Option.map source_match imported)
         refutation (state, canonical))
     val () = Option.app (fn holder => holder := NONE) imported
     val result = (state, Thm.EQ_MP (Thm.SYM orientation)
@@ -10906,9 +10867,11 @@ local
 
   fun z3_rewrite_step (state, target) =
     let
-      val closed_step = Susp.delay new_closed_step_prover
-      fun prove_closed name target =
-        Susp.force closed_step name target
+      val closed_step = Susp.delay (new_closed_step_prover prove_closed_step)
+      val shared_word = Susp.delay (new_closed_step_prover
+        (fn name => profile name SmtStepProve.prove_shared_word_graph))
+      fun prove_closed name target = Susp.force closed_step name target
+      fun prove_word target = Susp.force shared_word "rewrite(step:word-graph)" target
       val counterexample = Susp.delay (fn () =>
         SmtFpProve.refutes_word_rewrite
           (fn () => packed_facts state) target)
@@ -10925,7 +10888,7 @@ local
         else ()
       fun refuted () = !bv_refuted orelse Susp.force counterexample
     in
-      z3_rewrite_entry prove_closed (refuted, remember_refutation)
+      z3_rewrite_entry prove_closed prove_word (refuted, remember_refutation)
         (state, target)
       handle failure as Feedback.HOL_ERR _ =>
         ((state,

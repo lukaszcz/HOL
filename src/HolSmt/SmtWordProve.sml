@@ -818,6 +818,53 @@ struct
       fun leave previous = ThreadLocal.set (divider_context, previous)
     in Portable.bracket enter leave (fn _ => proof target) end
 
+  (* Whether [target] has at most [limit] nodes, a word literal being one:
+     its digits add nothing to the circuit that the target denotes. *)
+  fun circuit_nodes_within limit target =
+    let
+      fun walk _ [] = true
+        | walk 0 _ = false
+        | walk left (term :: rest) =
+            walk (left - 1)
+              (if wordsSyntax.is_word_literal term then rest
+               else if Term.is_comb term then
+                 Term.rator term :: Term.rand term :: rest
+               else if Term.is_abs term then Term.body term :: rest
+               else rest)
+    in walk limit [target] end
+
+  (* Given the caller's checked native continuations, choose when to try
+     the optional graph proof. Binder congruence stays ahead of bit blast. *)
+  fun schedule_rewrite_graph graph decompose arithmetic native target =
+    let
+      fun next first second t =
+        SmtResource.or_else (fn () => first t) (fn () => second t)
+      val legacy = case arithmetic of NONE => native | SOME a => next a native
+      val small = SmtResource.term_nodes_up_to 257 target <= 256
+      fun large prove = case arithmetic of
+          SOME a =>
+            if circuit_nodes_within 256 target then next a (next prove native)
+            else next prove legacy
+        | NONE => next prove legacy
+    in
+      if not small andalso SmtResource.contains Term.is_abs target then
+        next decompose legacy target
+      else case graph of
+          NONE => legacy target
+        | SOME prove => if small then next legacy prove target
+                        else large prove target
+    end
+
+  fun prove_congruence_graph target =
+    let
+      val context = case Option.join (ThreadLocal.get divider_context) of
+          SOME (_, words) => words
+        | NONE => SmtWordGraph.new_context ()
+    in
+      SmtResource.with_resource_step_time "BitVector" "word-circuit-replay"
+        (SmtNonlinearAbstract.prove (SmtWordGraph.prove_in context)) target
+    end
+
   fun divider_prove target =
     let
       val (cache,words) = case Option.join (ThreadLocal.get divider_context) of

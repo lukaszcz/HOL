@@ -30,4 +30,6 @@ sig
      literals not counted; each shared subterm is visited once *)
   val mentions_arithmetic : Term.term -> bool
 
+  val eligible_word_congruence_child : Term.term -> bool
+  val prove_shared_word_graph : Term.term -> Thm.thm
 end
