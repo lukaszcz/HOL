@@ -367,13 +367,15 @@ struct
   (* Normalization of quantified Boolean formulas stays local to the
      existing array ladder, whose predicate applications can be opaque. *)
   fun general_prove t =
-    if boolSyntax.is_eq t andalso
-       Term.type_of (boolSyntax.lhs t) = Type.bool andalso
-       SmtResource.exists_dag
-         (fn s => boolSyntax.is_forall s orelse boolSyntax.is_exists s) t then
-      quantified_simplify t
-      handle Feedback.HOL_ERR _ => general_array_prove t
-    else general_array_prove t
+    (if boolSyntax.is_eq t andalso
+        Term.type_of (boolSyntax.lhs t) = Type.bool andalso
+        SmtResource.exists_dag
+          (fn s => boolSyntax.is_forall s orelse boolSyntax.is_exists s) t then
+       quantified_simplify t
+       handle Feedback.HOL_ERR _ => general_array_prove t
+     else general_array_prove t)
+    handle Conv.UNCHANGED =>
+      raise ERR "general_prove" "array normalization made no change"
 
   val update_tm = Term.prim_mk_const {Thy = "combin", Name = "UPDATE"}
   val const_array_tm = Term.prim_mk_const {Thy = "combin", Name = "K"}

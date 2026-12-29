@@ -7473,15 +7473,6 @@ local
   fun relevant_definitions select state target =
     select state (replay_free_variables target)
 
-  fun recover_rewrite_assertions prove_closed state target =
-    recover_with_assertions
-      {select_definitions = relevant_definitions definition_closure,
-       prove_closed = prove_closed,
-       substitution_profile = "step(assertion-substitution)",
-       residual_profile = "rewrite(step:substituted-assertions)",
-       context_profile = "step(assertions)"}
-      state (both_assertion_sources state) [] target
-
   fun has_replayed_equations (state : state) =
     not (Termtab.is_empty (Susp.force (#asserted_equations state)))
 
@@ -7492,27 +7483,72 @@ local
       (fn assertion => boolSyntax.is_forall assertion orelse
                        boolSyntax.is_conj assertion) (assertion_terms state))
 
+  fun prove_rewrite_substitution connect state target =
+    with_assertion_sources state (fn indices => fn assertions =>
+      try_assertion_substitutions connect indices (HOLset.listItems assertions)
+        target)
+
+  fun recover_rewrite_assertions prove_closed state target =
+    let
+      val sources = both_assertion_sources state
+      fun contextual () = recover_with_assertions
+        {select_definitions = relevant_definitions definition_closure,
+         prove_closed = prove_closed,
+         substitution_profile = "step(assertion-substitution)",
+         residual_profile = "rewrite(step:substituted-assertions)",
+         context_profile = "step(assertions)"}
+        state sources [] target
+      (* Keep both orientations available to the final contextual search. *)
+      fun source_residue () =
+        let
+          val facts = Susp.force (#facts sources)
+          fun prove residue = profile "rewrite(step:assertion-context)"
+            (SmtStepProve.prove facts) residue
+          fun connect same _ = prove_assertion_residual same [] prove
+        in prove_rewrite_substitution connect state target end
+    in
+      if has_assertion_recovery state then
+        SmtResource.or_else contextual source_residue
+      else contextual ()
+    end
+
   (* Use the canonical target, including for a deferred congruence child.
      Only the checked substitution contributes assertion hypotheses. *)
   fun recover_rewrite_substitutions prove_closed state target =
     let
       val replayed = has_replayed_equations state
-      fun connect same expanded equality =
+      fun normalize residue =
+        let
+          val maximum = SmtResource.max_skeleton_replay_dag_nodes
+          val _ = Option.isSome (SmtReplayImport.bounded_raw_size maximum
+            residue) orelse raise ERR "recover_rewrite_substitutions"
+              "residue exceeds the native normalization trial"
+          val checked = SmtReplayCanon.compose
+            [simpLib.SIMP_CONV boolSimps.bool_ss [],
+             SmtReplayCanon.arith_poly_norm_conversion,
+             simpLib.SIMP_CONV boolSimps.bool_ss []] residue
+        in Drule.EQT_ELIM checked end
+      fun checked same residue =
+        let val (left, right) = boolSyntax.dest_eq residue in
+          if same left right then
+            SmtReplayTermBridge.nodewise_equality left right
+          else normalize residue
+        end
+      fun connect search same expanded equality =
         let
           fun prove residue =
-            let val (left, right) = boolSyntax.dest_eq residue in
-              if same left right then
-                SmtReplayTermBridge.nodewise_equality left right
-              else if expanded orelse replayed then
+            if search then
+              if expanded orelse replayed then
                 prove_closed "rewrite(step:assertion-recovery)" residue
               else raise ERR "recover_rewrite_substitutions"
-                "nontrivial allowed-only residue"
-            end
+                "no replayed equality or macro expansion"
+            else checked same residue
         in prove_assertion_residual same [] prove equality end
-      fun substitute indices assertions =
-        try_assertion_substitutions connect indices
-          (HOLset.listItems assertions) target
-      val theorem = with_assertion_sources state substitute
+      (* Check every cheap orientation before starting a shared search. *)
+      fun substitute search = prove_rewrite_substitution (connect search)
+        state target
+      val theorem = SmtResource.or_else
+        (fn () => substitute false) (fn () => substitute true)
       val next = if available_hypotheses state theorem
                  then state_cache_thm state theorem else state
     in (next, theorem) end
