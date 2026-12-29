@@ -116,8 +116,11 @@ struct
             end
         in ignore (visit 0 ty) end
     in
-      native (fn count => (check count; if count > 64 then raise Large else ()))
-      handle Large => (summarize () handle SummaryLimit => native check)
+      if SOME maximum = Int.maxInt then ()
+      else
+        (native (fn count =>
+           (check count; if count > 64 then raise Large else ()))
+         handle Large => (summarize () handle SummaryLimit => native check))
     end
 
   fun checked_refl term = (admit_type (Term.type_of term); Thm.REFL term)
