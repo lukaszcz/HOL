@@ -38,6 +38,20 @@ sig
      turns every exception raised there into a failure to prove the
      condition. *)
   val refused_since : budget -> unit -> exn option
+  (* During [run owns], [owns e] recognises a LimitReached raised by
+     this budget during the scope and not rolled back. Preserve the usage
+     record when passing a refusal through an intermediate result. Neither
+     ancestors nor children are included. *)
+  val with_refusals : budget -> ((exn -> bool) -> 'a) -> 'a
+  (* Handle only such refusals escaping [run ()]. *)
+  val on_refusal : budget -> (exn -> 'a) -> (unit -> 'a) -> 'a
+  (* Also accept a refusal by an ancestor, but only if the failed
+     charge passed through this budget. A parent's other children do
+     not share the recovery scope. *)
+  val on_cutoff : budget -> (exn -> 'a) -> (unit -> 'a) -> 'a
+  (* Query such cutoffs even when the work caught them. The query is
+     valid within the callback; the innermost account takes precedence. *)
+  val with_cutoffs : budget -> ((unit -> exn option) -> 'a) -> 'a
   (* Give back a unit that was charged for work then found needless. *)
   val refund : budget -> kind -> unit
   (* Equivalent to consecutive charges with no intervening work. *)

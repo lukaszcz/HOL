@@ -19,6 +19,14 @@ BLAST or classical search depth.
 - `child parent limits` has its own (turn) limits and charges every
   ancestor as well.  A charge is rejected before any counter is written
   if any budget on the chain is exhausted.
+- A reading or turn can recover from its own refusals. A trial against
+  a caller's budget can meet a limit higher up the chain as well, but
+  only on charges made through that budget. An independent cutoff in
+  a wrapper is not a request to resume the search or try another reading.
+  Recovery scopes share a log of refused charges per observed account;
+  restoring a checkpoint restores the log, not the serial used by marks.
+  A resumable engine must pass through the original usage record: its
+  identity, not equality of the counters, identifies a refusal.
 - `extend` adds to a finite limit (an unbounded one stays unbounded).
   Usage is never reset, so a yielded session resumes with its cursors.
 - `charger` / `free_charger` adapt the budget to callback-style code.

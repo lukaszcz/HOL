@@ -5101,6 +5101,81 @@ val _ =
               | HOL_ERR _ => false
        end)
 
+(* Real refusals with identical kind and counts, including one in a
+   reading that already refused a charge of its own. *)
+local
+  open searchBudget
+  fun limits cap =
+    {candidates = NONE, applications = cap, normalization = NONE}
+  fun empty () = create (limits (SOME 0))
+  fun spend b = charge b Application
+  fun capture b = (spend b; raise Fail "expected refusal")
+    handle e as LimitReached _ => e
+  fun run own work =
+    let
+      val goal = ([], boolSyntax.T)
+      fun retry g ctxt =
+        (work (valOf (reading_budget ctxt));
+         Tactic.ACCEPT_TAC boolTheory.TRUTH g ctxt)
+      val tactic = closing_retry {own_budget = own} Tactical.ALL_TAC
+                     (fn _ => SOME retry)
+      val (gs, validate) = Tactical.VALID tactic goal (Context.snapshot ())
+    in
+      boolSyntax.goals_eq gs [goal] andalso
+      let val th = validate [boolTheory.TRUTH]
+      in null (hyp th) andalso aconv (concl th) boolSyntax.T end
+    end
+  fun escapes own work = (run own work; false)
+    handle LimitReached (Application, u) => #applications u = 0
+  fun refused b = with_at_most b Application 0 capture b
+in
+  fun genuine () =
+      let
+        val call = empty ()
+        val turn = child call (limits NONE)
+        fun rethrow _ =
+          case capture turn of
+              LimitReached (k,u) =>
+                raise_after (fn () => spend call) (LimitReached (k,u))
+            | e => raise e
+      in
+        run (SOME call) rethrow andalso
+        run NONE (fn reading => raise refused reading) andalso
+        run (SOME call) (fn reading =>
+          with_at_most reading Application 0 spend
+            (child reading (limits NONE)))
+      end
+  val _ = test ("closing retry propagates a different refusal at equal usage",
+    fn () =>
+      let
+        val own = empty ()
+        val other = empty ()
+        fun both reading = (ignore (refused reading); spend other)
+        fun collision _ = (ignore (capture own); spend other)
+      in
+        genuine () andalso escapes NONE both andalso
+        escapes (SOME own) both andalso
+        escapes (SOME own) collision andalso
+        escapes (SOME own) (fn _ => spend (child own (limits (SOME 0))))
+      end)
+  val _ = test ("old and rolled back refusals cannot own a new retry",
+    fn () =>
+      let
+        val call = empty ()
+        val old = capture call
+        val mark = refused_since call
+        fun rolled_back _ =
+          let
+            val turn = child call (limits NONE)
+            val undo = checkpoint turn
+            val error = capture turn
+          in undo (); raise error end
+      in
+        escapes (SOME call) (fn _ => raise old) andalso
+        escapes (SOME call) rolled_back andalso not (isSome (mark ()))
+      end)
+end
+
 val _ =
   test
     ("child turns retain usage and charge the invocation once",

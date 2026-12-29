@@ -20,8 +20,12 @@ datatype budget = Budget of
    candidates : int ref,
    applications : int ref,
    normalization : int ref,
-   (* the charges this budget refused: their number and the last one *)
+   (* A checkpoint can restore the last refusal, but cannot reuse a
+      serial number: a mark can straddle the restore. *)
+   serial : int ref,
    refused : (int * exn option) ref,
+   watching : bool ref,
+   events : (int * int ref list * kind * usage) list ref,
    parent : budget option}
 
 exception LimitReached of kind * usage
@@ -36,7 +40,8 @@ fun make parent (limits as {candidates, applications, normalization}) =
     Budget
       {limits = ref limits, candidates = ref 0,
        applications = ref 0, normalization = ref 0,
-       refused = ref (0, NONE), parent = parent}
+       serial = ref 0, refused = ref (0, NONE), watching = ref false,
+       events = ref [], parent = parent}
   else
     raise ERR "create" "work limits must not be negative"
 
@@ -68,20 +73,86 @@ fun counter (Budget {limits, candidates, applications,
     (used, limit)
   end
 
-fun refuse (budget as Budget {refused, ...}) kind =
-  let val limit = LimitReached (kind, usage budget)
+fun refuse origin (budget as Budget {serial,refused,watching,events,...})
+      kind =
+  let
+    val used = usage budget
+    val limit = LimitReached (kind,used)
+    val next = !serial + 1
+    fun path (Budget {serial=id,parent,...}) =
+      id :: (case parent of NONE => [] | SOME b => path b)
   in
-    refused := (#1 (!refused) + 1, SOME limit);
+    serial := next;
+    if !watching then events := (next,path origin,kind,used) :: !events
+    else ();
+    refused := (next, SOME limit);
     raise limit
   end
 
-fun refused_since (Budget {refused, ...}) =
-  let val (earlier, _) = !refused
+fun refused_since (Budget {serial,refused,...}) =
+  let val earlier = !serial
   in
     fn () =>
       let val (now, last) = !refused
-      in if now = earlier then NONE else last end
+      in if now > earlier then last else NONE end
   end
+
+(* A resumable engine can rebuild the pair, but passes on the usage
+   snapshot made at refusal. Equal counters do not identify a budget.
+   Keep snapshots only while needed: raise_after may have had a second
+   charge refused before the original exception reaches the handler. *)
+fun observe id (Budget {serial,watching,events,...}) run =
+  let
+    val outer = !watching
+    val mark = !serial
+    fun leave () = if outer then () else (watching := false; events := [])
+    fun find_event matches () =
+      let
+        fun seen [] = NONE
+          | seen ((n,path,k,u)::rest) =
+              if n <= mark then NONE
+              else if matches (k,u) andalso Lib.mem id path then
+                SOME (LimitReached (k,u))
+              else seen rest
+      in seen (!events) end
+  in
+    Portable.finally leave (fn () => (watching := true; run find_event)) ()
+  end
+
+fun recognised find (LimitReached (kind,used)) =
+      isSome (find (fn (k,u) => k = kind andalso
+                      Portable.pointer_eq (u,used)) ())
+  | recognised _ _ = false
+
+fun with_refusals (budget as Budget {serial,...}) run =
+  observe serial budget (fn find => run (recognised find))
+
+fun handle_limit recover run owns =
+  run () handle e as LimitReached _ => if owns e then recover e else raise e
+
+fun on_refusal budget recover run =
+  with_refusals budget (handle_limit recover run)
+
+(* The limit in a caller's chain may be anywhere above its supplied
+   budget. Observe just the charges that traversed the supplied one. *)
+fun through (budget as Budget {serial,...}) run =
+  let
+    fun watch (b as Budget {parent,...}) use =
+      observe serial b (fn here =>
+        let fun either above matches () =
+              case here matches () of
+                  NONE => above matches ()
+                | found => found
+        in case parent of
+               NONE => use here
+             | SOME next => watch next (use o either)
+        end)
+  in watch budget run end
+
+fun on_cutoff budget recover run =
+  through budget (fn find => handle_limit recover run (recognised find))
+
+fun with_cutoffs budget run = through budget (fn find => run (find (K true)))
 
 fun remaining (budget as Budget {parent, ...}) kind =
   let
@@ -108,7 +179,7 @@ fun charge (budget as Budget {parent, ...}) kind =
       in
         (case limit of
              SOME maximum =>
-               if !used >= maximum then refuse current kind else ()
+               if !used >= maximum then refuse budget current kind else ()
            | NONE => ());
         used
       end
@@ -254,9 +325,16 @@ fun raise_after charge error =
 fun checkpoint budget =
   let
     val earlier = usage budget
-    fun refusals (Budget {refused, parent, ...}) =
-      (refused, !refused) ::
-      (case parent of NONE => [] | SOME ancestor => refusals ancestor)
+    fun refusals (Budget {refused,watching,events,parent,...}) =
+      let
+        val earlier = !refused
+        val saved = !events
+        fun restore () =
+          (refused := earlier; if !watching then events := saved else ())
+      in
+        restore ::
+        (case parent of NONE => [] | SOME ancestor => refusals ancestor)
+      end
     val refused = refusals budget
   in
     fn () =>
@@ -268,7 +346,7 @@ fun checkpoint budget =
         back Candidate #candidates;
         back Application #applications;
         back Normalization #normalization;
-        List.app (op :=) refused
+        List.app (fn restore => restore ()) refused
       end
   end
 
@@ -293,7 +371,8 @@ fun charger (budget as Budget {parent, limits, candidates, applications,
         | NONE => fn () =>
             (case limit (!limits) of
                  NONE => ()
-               | SOME n => if !counter >= n then refuse budget kind else ();
+               | SOME n =>
+                   if !counter >= n then refuse budget budget kind else ();
              counter := !counter + 1)
   in
     {candidate = bind Candidate candidates #candidates,

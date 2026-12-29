@@ -104,11 +104,12 @@ fun are_spent ({first, others, ...} : turns) =
 
 (* A charge of this [kind] was refused with [limit].  Whether the call goes
    on, with the other account. *)
-fun goes_on_after (turns as {in_use, held, ...} : turns) kind limit =
-  kind = searchBudget.Normalization andalso
-  (#spent (!in_use) := SOME limit;
-   held := 0;
-   not (are_spent turns))
+fun goes_on_after (turns as {in_use, held, ...} : turns)
+      (limit as searchBudget.LimitReached (searchBudget.Normalization, _)) =
+      (#spent (!in_use) := SOME limit;
+       held := 0;
+       not (are_spent turns))
+  | goes_on_after _ _ = false
 
 fun charge_unmade ({budget, since, ...} : turns) change =
   (if change < 0 then
@@ -163,31 +164,31 @@ fun advance (turns as {others, share, others_share, budget, since, ...}
   let
     val is_first = not (is_others turns)
     fun go_on sequence =
-      Proved
-        (clasetLib.simplifying_in_reading budget
-           (NTactical.DETERM (fn _ => fn _ => sequence) goal) ctxt)
-      handle ShareSpent => Stopped sequence
-           | error as HOL_ERR _ => Failed error
-           | limit as searchBudget.LimitReached (kind, _) =>
-               (* A second reading has a budget of its own, and the
-                  others go on without it. *)
-               if clasetLib.reading_ended ctxt then
-                 Failed
-                   (mk_HOL_ERR "searchTurns" "search"
-                      "work budget of the reading spent")
-               else if goes_on_after turns kind limit then
-                 (again ();
-                  if not is_first then Stopped sequence
-                  else if is_spent others then go_on sequence
-                  else if !done >= clasetSearch.first_bound then
-                    Stopped sequence
-                  else
-                    (* Its steps are few and dear, and it would take from
-                       the others what they need to get as far. *)
-                    Failed
-                      (mk_HOL_ERR "searchTurns" "search"
-                         "work budget spent"))
-               else raise limit
+      let
+        fun ended _ = Failed (mk_HOL_ERR "searchTurns" "search"
+                                "work budget of the reading spent")
+        fun within () =
+          Proved (clasetLib.simplifying_in_reading budget
+                    (NTactical.DETERM (fn _ => fn _ => sequence) goal) ctxt)
+          handle ShareSpent => Stopped sequence
+               | error as HOL_ERR _ => Failed error
+        fun reading () =
+          case clasetLib.reading_budget ctxt of
+              NONE => within ()
+            | SOME b => searchBudget.on_refusal b ended within
+        fun spent limit =
+          if clasetLib.reading_ended ctxt then ended limit
+          else if goes_on_after turns limit then
+            (again ();
+             if not is_first then Stopped sequence
+             else if is_spent others then go_on sequence
+             else if !done >= clasetSearch.first_bound then Stopped sequence
+             else
+               (* Its steps are few and dear, and it would take from
+                  the others what they need to get as far. *)
+               Failed (mk_HOL_ERR "searchTurns" "search" "work budget spent"))
+          else raise limit
+      in searchBudget.on_cutoff budget spent reading end
   in
     case !progress of
         Stopped sequence =>
@@ -356,15 +357,14 @@ fun taking_turns {charge, budget} body goal ctxt =
        others_share = ref (first_share div others_part),
        readings = ref 0, searches = ref [], since = ref 0, held = ref 0}
 
+    fun spent limit =
+      if is_others turns andalso goes_on_after turns limit then
+        raise mk_HOL_ERR "searchTurns" "taking_turns" "work budget spent"
+      else raise limit
     fun run () =
       (readings := 0;
        use turns (account_for turns 0);
-       body turns goal ctxt
-       handle limit as searchBudget.LimitReached (kind, _) =>
-         if is_others turns andalso goes_on_after turns kind limit then
-           raise mk_HOL_ERR "searchTurns" "taking_turns"
-             "work budget spent"
-         else raise limit)
+       searchBudget.on_cutoff budget spent (fn () => body turns goal ctxt))
 
     (* The body failed with [error] where the first search without a proof
        may only have been stopped; the reason is that search's own. *)

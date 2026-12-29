@@ -2703,10 +2703,10 @@ fun within_reading_budget own_budget ctxt =
                limits_for_goal (call_weight call)
                  {applications = 0, normalization = 0})
   in
-    Context.Data.update current_budget
-      (K (SOME {budget = budget,
-                refused = searchBudget.refused_since budget,
-                simplifying = ref false, closed = ref ignore})) ctxt
+    (budget, Context.Data.update current_budget
+       (K (SOME {budget = budget,
+                 refused = searchBudget.refused_since budget,
+                 simplifying = ref false, closed = ref ignore})) ctxt)
   end
 
 (* The normalizations are charged to the reading at the end.  So [f] may
@@ -2810,17 +2810,21 @@ fun closing_retry {own_budget : searchBudget.budget option} first retry
           case retry goal of
               NONE => standing ()
             | SOME tactic =>
-                let val ctxt = within_reading_budget own_budget ctxt
+                let
+                  val (budget, ctxt) = within_reading_budget own_budget ctxt
+                  fun attempt () =
+                    case retried own_budget tactic goal ctxt of
+                        answer as ([],_) => answer
+                      | _ => standing ()
+                  (* Settling the reading can itself refuse a charge
+                     while a different exception is unwinding. *)
+                  fun guard budget = searchBudget.on_refusal budget
+                    (fn _ => standing ())
+                  fun reading () = guard budget attempt
                 in
-                  (case retried own_budget tactic goal ctxt of
-                       answer as ([],_) => answer
-                     | _ => standing ())
+                  (case own_budget of NONE => reading ()
+                                    | SOME call => guard call reading)
                   handle HOL_ERR _ => standing ()
-                       | spent as searchBudget.LimitReached _ =>
-                           if Option.isSome own_budget orelse
-                              reading_ended ctxt then
-                             standing ()
-                           else raise spent
                 end
   end
 

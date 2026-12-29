@@ -729,7 +729,8 @@ fun witnessed_allowance budget candidates normalizations run =
    and the function it returns gives back what was used since.
    [within_share run] is [run ()] with a share of what is left. *)
 type checkpoint =
-  {mark : unit -> unit -> unit,
+  {budget : searchBudget.budget,
+   mark : unit -> unit -> unit,
    within_share :
      (unit -> goal list * validation) -> goal list * validation}
 local
@@ -1032,10 +1033,9 @@ in
           val restore = searchBudget.checkpoint budget
           val start = searchBudget.usage budget
           val answer =
-            witnessed_allowance budget (!candidates) (!normalizations)
-              (fn () => keeping_answers_unless refused run)
-            handle error as searchBudget.LimitReached _ =>
-              if refused () then NONE else raise error
+            searchBudget.on_refusal budget (K NONE) (fn () =>
+              witnessed_allowance budget (!candidates) (!normalizations)
+                (fn () => keeping_answers_unless refused run))
           val stop = searchBudget.usage budget
           fun spend left count = left := !left - (count stop - count start)
         in
@@ -1337,54 +1337,47 @@ in
      A growing chain still gets its retry in [cutting_growth_when_spent]. *)
   fun when_spent false _ _ run = run ()
     | when_spent true budget fallback run =
-        let val refused = searchBudget.refused_since budget in
-          run () handle error as searchBudget.LimitReached limit =>
-            case refused () of
-                SOME (searchBudget.LimitReached own) =>
-                  if Portable.pointer_eq (limit,own) andalso
-                     current_growth () <> Met then fallback ()
-                  else raise error
-              | _ => raise error
-        end
+        searchBudget.on_refusal budget
+          (fn error => if current_growth () = Met then raise error
+                       else fallback ()) run
 
   fun left_with own_budget budget answer improve =
     when_spent own_budget budget (K answer) improve
     handle HOL_ERR _ => answer
 
-  (* [run ()], which allocates the work budget it runs under, and if it
-     spends that and met a growing term, [run ()] with such terms cut. *)
-  fun cutting_growth_when_spent run =
+  (* [run guard] allocates its budget afresh on a retry. Guard the
+     work under that budget, not every limit escaping the call. *)
+  fun cutting_growth_when_spent spent run =
     let
+      exception Retry
       val outer = current_growth ()
+      fun guard budget work =
+        searchBudget.on_refusal budget
+          (fn e => if current_growth () = Met then raise Retry else spent e)
+          work
       fun leave () =
         ThreadLocal.set
           (growth, if current_growth () = Unmet then outer else Met)
       fun attempt () =
         (ThreadLocal.set (growth, Unmet);
-         run ()
-         handle spent as searchBudget.LimitReached _ =>
-           if current_growth () = Met then
-             (ThreadLocal.set (growth, Cut); run ())
-           else raise spent)
+         run guard
+         handle Retry => (ThreadLocal.set (growth, Cut); run guard))
     in
-      if cutting_growth () then run ()
+      if cutting_growth () then run guard
       else Portable.finally leave attempt ()
     end
 
-  (* The outcome of [run ()], and whether that is a proof. *)
-  fun outcome run =
-    let
-      val result =
-        (SOME (run ()), NONE)
-        handle error as HOL_ERR _ => (NONE, SOME error)
-             | spent as searchBudget.LimitReached _ => (NONE, SOME spent)
-      fun answer () =
-        case result of
-            (_, SOME error) => raise error
-          | (answer, _) => valOf answer
-    in
-      (answer, case result of (SOME ([], _), _) => true | _ => false)
-    end
+  datatype 'a attempt = Returned of 'a | Raised of exn
+
+  fun answer_of (Returned value) = value
+    | answer_of (Raised error) = raise error
+
+  fun proved (Returned ([],_)) = true
+    | proved _ = false
+
+  fun outcome budget run =
+    searchBudget.on_cutoff budget Raised (fn () => Returned (run ()))
+    handle error as HOL_ERR _ => Raised error
 
   (* [run ()] with growing chains cut, or NONE if one was cut and that left
      goals.  Such a chain mostly ends in nothing, and a proof may need
@@ -1403,10 +1396,10 @@ in
         let
           val _ = ThreadLocal.set (growth, Trying)
           val _ = ThreadLocal.set (first, SOME (Initial, checkpoint))
-          val (answer, proved) = outcome run
+          val answer = outcome (#budget checkpoint) run
         in
-          if not proved andalso current_growth () = Tried then NONE
-          else SOME (answer ())
+          if not (proved answer) andalso current_growth () = Tried then NONE
+          else SOME (answer_of answer)
         end
     in
       if cutting_growth () then SOME (run ())
@@ -1421,17 +1414,17 @@ in
   (* Try a name the context supplies even where it supplies two. Where
      that leaves a goal, start again with the usual requirement of a
      unique result. No answer depending on a choice may serve the retry. *)
-  fun trying_names restore run =
+  fun trying_names budget restore run =
     let
       val saved = current_choice ()
       val used = ref false
       fun attempt () =
         (ThreadLocal.set (choosing, SOME used);
          keeping_answers_unless (fn () => !used) run)
-      val (answer, proof) = Portable.finally
-        (fn () => ThreadLocal.set (choosing, saved)) outcome attempt
+      val answer = Portable.finally
+        (fn () => ThreadLocal.set (choosing, saved)) (outcome budget) attempt
     in
-      if proof orelse not (!used) then answer ()
+      if proved answer orelse not (!used) then answer_of answer
       else (restore (); run ())
     end
 
@@ -1448,7 +1441,7 @@ in
     case current_first () of
         NONE => run ()
       | SOME (ShortOnly, _) => (ThreadLocal.set (first, NONE); run ())
-      | SOME (mode, saved as {mark, within_share}) =>
+      | SOME (mode, saved as {budget, mark, within_share}) =>
           let
             val (offered, refused) =
               case mode of
@@ -1461,8 +1454,8 @@ in
             val before_it = current_growth ()
             val take_back = mark ()
             fun attempt () =
-              let val (answer, proved) = outcome run
-              in (answer, not proved andalso missed ()) end
+              let val answer = outcome budget run
+              in (answer, not (proved answer) andalso missed ()) end
             val _ = ThreadLocal.set (first, NONE)
             val _ = ThreadLocal.set (witnesses, offered)
             val (answer, in_vain) =
@@ -1470,6 +1463,15 @@ in
                 (fn () => ThreadLocal.set (witnesses, Taken)) attempt ()
             fun restore () =
               (take_back (); ThreadLocal.set (growth, before_it))
+            (* A first-pass cutoff was rolled back to try witnesses.
+               If neither pass fits, report the live cutoff instead:
+               without_growth needs it to request the full pass. *)
+            fun spent limit =
+              (ThreadLocal.set (growth, Tried);
+               ThreadLocal.set (witnesses, Left);
+               case answer of
+                   Raised (searchBudget.LimitReached _) => raise limit
+                 | _ => (take_back (); answer_of answer))
           in
             (* The checks must not crowd out the original pass. *)
             if refused () andalso checked offered then
@@ -1478,13 +1480,10 @@ in
                with_witnesses_last run)
             else if in_vain then
               (restore ();
-               trying_names restore (fn () => within_share run)
-               handle searchBudget.LimitReached _ =>
-                 (take_back ();
-                  ThreadLocal.set (growth, Tried);
-                  ThreadLocal.set (witnesses, Left);
-                  answer ()))
-            else answer ()
+               searchBudget.on_cutoff budget spent
+                 (fn () => trying_names budget restore
+                             (fn () => within_share run)))
+            else answer_of answer
           end
 
   (* A witnessed rewrite may duplicate its argument at every level of
@@ -1523,11 +1522,13 @@ in
 
   (* Only a closed proof can replace the ordinary tactic. Return the
      share and any counted uses if the trial did not find one. *)
-  fun try_proof {mark,within_share} trial otherwise =
+  fun try_proof {budget,mark,within_share} trial otherwise =
     let
       val restore = mark ()
-      val (answer,proof) = outcome (fn () => within_share trial)
-    in if proof then answer () else (restore (); otherwise ()) end
+      val answer = outcome budget (fn () => within_share trial)
+    in
+      if proved answer then answer_of answer else (restore (); otherwise ())
+    end
 
   (* A proof of a smaller goal may suffice. Do not spend the first
      simplification's offer to try names, or record growth on its behalf. *)
@@ -8149,7 +8150,8 @@ val deeper_pool : searchBudget.usage =
    caller's TRY or ORELSE goes on.  The _BUDGETED entry points charge the
    caller's budget, and its exhaustion is the caller's to see. *)
 fun failing_when_spent name tactic goal ctxt =
-  cutting_growth_when_spent (fn () => tactic goal ctxt)
+  cutting_growth_when_spent (fn e => raise e)
+    (fn guard => tactic guard goal ctxt)
   handle searchBudget.LimitReached _ =>
     raise ERR name "work budget spent without a proof"
 
@@ -8303,7 +8305,7 @@ fun prepare_bound_rules own_budget level runtime budget ambient
       witnessed_allowance budget witnessed_share witnessed_share run
     val checkpoint =
       if simpset_counts_uses ambient then NONE
-      else SOME {mark = mark, within_share = within_share}
+      else SOME {budget = budget, mark = mark, within_share = within_share}
     val _ =
       trace_suspended_converses level (supplied_converse_suspended early)
     val working = working_simpset_of ambient
@@ -9647,7 +9649,7 @@ fun sum_reading own_budget budget ss arguments make =
   end
 
 fun standalone_simp name bound ss arguments =
-  failing_when_spent name (fn goal =>
+  failing_when_spent name (fn guard => fn goal => fn ctxt =>
     let
       val budget = normalization_budget ()
       fun make resolved base current ctxt =
@@ -9669,9 +9671,10 @@ fun standalone_simp name bound ss arguments =
             (simp_with_state step state resolved) current ctxt
         end
     in
-      resolved_simp
-        (fn resolved => sum_reading true budget ss resolved (make resolved))
-        arguments goal
+      guard budget (fn () =>
+        resolved_simp
+          (fn resolved => sum_reading true budget ss resolved (make resolved))
+          arguments goal ctxt)
     end)
 
 val asm_full_simp =
@@ -9930,10 +9933,9 @@ fun search_simp
     (* The attempt that cuts growing terms has a budget of its own, as it has
        in the other simplifications. *)
     val cut = prepare ()
-    fun attempt {units, free} goal ctxt =
+    fun attempt {budget, used, allow, states = {fresh, for = state_for}}
+          {units, free} goal ctxt =
       let
-        val {budget, used, allow, states = {fresh, for = state_for}} =
-          if cutting_growth () then cut else growing
         val _ = allow units
         val before_goal = used ()
         fun simplify bound state resolved current ctxt =
@@ -9944,12 +9946,14 @@ fun search_simp
           let
             val refused = searchBudget.refused_since budget
             val closed =
-              (case giving_back budget (fn () =>
-                      resolved_simp (simplify conclusion_simp_bound (fresh ()))
-                        arguments goal ctxt) of
-                   answer as ([], _) => SOME answer
-                 | _ => NONE)
-              handle HOL_ERR _ => NONE | searchBudget.LimitReached _ => NONE
+              searchBudget.on_refusal budget (K NONE) (fn () =>
+                case giving_back budget (fn () =>
+                       resolved_simp
+                         (simplify conclusion_simp_bound (fresh ()))
+                         arguments goal ctxt) of
+                    answer as ([], _) => SOME answer
+                  | _ => NONE)
+              handle HOL_ERR _ => NONE
           in
             if not (isSome closed) andalso isSome (refused ()) then
               allow units
@@ -10019,8 +10023,12 @@ fun search_simp
       (spent ();
        too_long := HOLset.add (!too_long, goal);
        raise ERR "search_simp" "work budget spent without a proof")
+    exception Spent
     fun try allowed goal ctxt =
-      cutting_growth_when_spent (fn () => attempt allowed goal ctxt)
+      cutting_growth_when_spent (fn _ => raise Spent) (fn guard =>
+        let val state = if cutting_growth () then cut else growing
+        in guard (#budget state) (fn () => attempt state allowed goal ctxt)
+        end)
     fun leave_cut_off {units, free = _} goal =
       let val parts = goal_parts goal
       in
@@ -10032,7 +10040,7 @@ fun search_simp
       end
     fun within allowed goal ctxt =
       try allowed goal ctxt
-      handle searchBudget.LimitReached _ => leave_cut_off allowed goal
+      handle Spent => leave_cut_off allowed goal
     fun has_all goals goal =
       not (null goals) andalso
       let val parts = goal_parts goal
@@ -10053,7 +10061,7 @@ fun search_simp
       (ignore
          (try {units = goal_allowance, free = goal_allowance} goal ctxt);
        false)
-      handle searchBudget.LimitReached _ => true
+      handle Spent => true
            | HOL_ERR _ => false
     fun repeated [] _ = false
       | repeated ((asl, w) :: others) ctxt =
@@ -10094,7 +10102,7 @@ fun search_simp
           whole_if_repeated (fn () => ended (within small goal ctxt))
         else
           ended (try small goal ctxt)
-          handle searchBudget.LimitReached _ =>
+          handle Spent =>
             whole_if_repeated (fn () => leave_cut_off small goal)
       end
     fun simplify goal ctxt =
@@ -10229,12 +10237,12 @@ fun add_safe_simp_wrapper ss simp_args =
          NTactical.NCHANGED
            (NTactical.LIFT
               (failing_when_spent "add_safe_simp_wrapper"
-                 (fn goal =>
+                 (fn guard => fn goal => fn ctxt =>
                     let val budget = normalization_budget ()
-                    in cascade_safe_simp
+                    in guard budget (fn () => cascade_safe_simp
                          (abstraction_policy
                             (charge_normalization budget) ss simp_args)
-                         ss simp_args goal
+                         ss simp_args goal ctxt)
                     end))))
   in
     clasetLib.add_safe_wrapper
@@ -11551,10 +11559,11 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
                     (if HOLset.isSubset (out, excluded) then exact
                      else observed)
                 val (view, store) =
-                  converted steps normalize
-                    (theorem, clasetLib.transport_rule_exemption source)
-                  handle e as searchBudget.LimitReached _ =>
-                    if settled () then raise e else (NONE, fn _ => ())
+                  searchBudget.on_cutoff budget
+                    (fn e => if settled () then raise e
+                             else (NONE, fn _ => ()))
+                    (fn () => converted steps normalize
+                      (theorem, clasetLib.transport_rule_exemption source))
               in
                 if settled () then
                   (store round;
@@ -12333,6 +12342,11 @@ fun bound_fact_reading viewed consumer own_budget budget body base_cs facts
           | _ => improve ()
       end
 
+(* A goal's private allowance belongs to this reading only. Do not
+   turn exhaustion into HOL_ERR inside the search: ORELSE would then
+   try yet another way to close the goal. *)
+exception ClosingSpent
+
 fun closing_allowance ctxt =
   case clasetLib.reading_budget ctxt of
       SOME reading => searchBudget.child reading closing_limits
@@ -12357,8 +12371,10 @@ fun bound_fact_views viewed consumer own_budget budget body base_cs
        vain, and the call is not charged: it may have to close thousands
        of easy goals.  All of them together have the budget of the
        reading. *)
-    fun reading facts state =
-      reading_as (SOME closing_allowance) facts state
+    fun reading facts state goal ctxt =
+      reading_as (SOME closing_allowance) facts state goal ctxt
+      handle ClosingSpent => raise ERR "bound_fact_views"
+                                   "work budget of the reading spent"
     fun premises goal =
       Option.map (reading facts)
         (without_rewrites_of (stated_premises environment goal) bound)
@@ -12585,13 +12601,16 @@ fun deeper_searches call =
             (of_earned, of_pool)
           end
       in
-        case (work () handle e => (charge (); Portable.reraise e)) of
+        searchBudget.with_refusals budget (fn owns =>
+          case (work () handle e => (charge (); Portable.reraise e)) of
             blastSearch.BudgetFinished {result = SOME answer, ...} =>
               (refund (); Closed answer)
           | blastSearch.BudgetFinished _ => (charge (); ended ())
-          | blastSearch.BudgetYielded {kind, resume, ...} =>
+          | blastSearch.BudgetYielded {kind, usage, resume, ...} =>
               let
                 val paid = charge ()
+                val limit = searchBudget.LimitReached (kind, usage)
+                val _ = if owns limit then () else raise limit
                 (* More of another kind cannot get a new search past
                    this refusal. Check the current limit, including any
                    extensions made on earlier turns. *)
@@ -12617,7 +12636,7 @@ fun deeper_searches call =
                   end
               in
                 Open again
-              end
+              end)
       end
     (* The tableau sees the goal's free variables only as fresh Skolems.
        Renamings therefore share one deeper search unless the second
@@ -12926,7 +12945,10 @@ fun auto_driver budget implications state {deeper, searched, failures}
                     (SOME deeper)
         | SOME {allowance, ...} =>
             fn goal => fn ctxt =>
-              search_with (allowed_engines (allowance ctxt)) NONE goal ctxt
+              let val turn = allowance ctxt in
+                searchBudget.on_refusal turn (fn _ => raise ClosingSpent)
+                  (fn () => search_with (allowed_engines turn) NONE goal ctxt)
+              end
     val final_safe =
       NTactical.DETERM (classicalLib.CS_SAFE_TAC_BEFORE_READING final_cs)
     val inventory = extensional_inventory ss
@@ -13042,7 +13064,7 @@ fun auto_body bounds budget =
 
 (* [body] runs one reading; [closing] makes the allowance of one goal's
    search if the reading counts only where it closes the goal. *)
-fun CS_of_budget_then finish allocate safe_only body cs ss goal ctxt =
+fun CS_of_budget_then finish allocate safe_only body cs ss guard goal ctxt =
   let
     val consumer = if safe_only then clasetLib.SafeFacts
       else clasetLib.SearchFacts
@@ -13056,26 +13078,29 @@ fun CS_of_budget_then finish allocate safe_only body cs ss goal ctxt =
         NONE =>
           let
             val budget = allocate ()
-            val answer = process_clasimp_bound_fact_views true consumer true
-              budget (budgeted_decisions ctxt budget) (run budget)
-              cs ss [] goal ctxt
-          in finish budget (cs,ss) [] ctxt answer end
+            fun invoke () =
+              let
+                val answer = process_clasimp_bound_fact_views true consumer
+                  true budget (budgeted_decisions ctxt budget) (run budget)
+                  cs ss [] goal ctxt
+              in finish budget (cs,ss) [] ctxt answer end
+          in guard budget invoke end
       | SOME {ambient,rules,environment,base_cs,controls,active,...} =>
           let
-            val (budget,state) = case !active of SOME bound => bound
+            val budget = case !active of SOME (b,_) => b | NONE => allocate ()
+            fun prepare () = case !active of SOME (_,state) => state
               | NONE =>
                   let
-                    val budget = allocate ()
                     val (ambient,rules) = callback_bound_rules
                       (fact_theorems environment) ambient rules controls
                       goal ctxt
                     val state = prepare_bound_rules true
                       (traceUtil.level_of tracer ctxt)
                       (budgeted_decisions ctxt budget) budget ambient rules
-                  in active := SOME (budget,state); (budget,state) end
-          in bound_fact_views true consumer true budget (run budget)
-               base_cs
-               state cs environment goal ctxt end
+                  in active := SOME (budget,state); state end
+          in guard budget (fn () =>
+               bound_fact_views true consumer true budget (run budget)
+                 base_cs (prepare ()) cs environment goal ctxt) end
   end
 
 fun keep_answer _ _ _ _ answer = answer
@@ -13188,10 +13213,19 @@ fun force_search schedule {own_budget} {vain, tableau_budget} budget cs
       ref (NONE :
         (searchBudget.budget * classicalLib.depth_session) option)
 
-    fun limit kind =
-      if searchBudget.available budget kind then ()
-      else raise searchBudget.LimitReached
-                   (kind, searchBudget.usage budget)
+    (* A resumable engine also reports a wrapper's limit as a yield.
+       Refill only a refusal of the slice itself. On a tie with its
+       parent, let the exhausted parent issue its own refusal. *)
+    fun in_slice parent turn run =
+      searchBudget.with_refusals turn (fn owns =>
+        let
+          fun yielded (kind, used) =
+            let val e = searchBudget.LimitReached (kind, used) in
+              if not (owns e) then raise e
+              else if searchBudget.available parent kind then ()
+              else searchBudget.charge parent kind
+            end
+        in run yielded end)
 
     (* Extend a yielded turn by its slice, and double the slice. *)
     fun refill turn (slice : force_slice ref) =
@@ -13204,12 +13238,13 @@ fun force_search schedule {own_budget} {vain, tableau_budget} budget cs
        slice := grow_slice (!slice))
 
     fun best_turn () =
-      case classicalLib.RESUME_FIRST_BEST_SESSION best_session of
+      in_slice budget best_budget (fn yielded =>
+        case classicalLib.RESUME_FIRST_BEST_SESSION best_session of
             classicalLib.BudgetProved {result, ...} =>
               forceScheduler.Proved result
           | classicalLib.BudgetExhausted => forceScheduler.Exhausted
-          | classicalLib.BudgetYielded {kind, ...} =>
-              (limit kind;
+          | classicalLib.BudgetYielded {kind, usage, ...} =>
+              (yielded (kind, usage);
                traceUtil.trace level 1
                  (fn () =>
                    "FORCE first-best resumes after a " ^
@@ -13220,9 +13255,8 @@ fun force_search schedule {own_budget} {vain, tableau_budget} budget cs
                    " turn");
                refill best_budget best_slice;
                forceScheduler.Yielded)
-          | classicalLib.BudgetLimitReached {kind, ...} =>
-              raise searchBudget.LimitReached
-                (kind, searchBudget.usage budget)
+          | classicalLib.BudgetLimitReached {kind, usage} =>
+              raise searchBudget.LimitReached (kind, usage))
 
     fun tableau_turn () =
       if blast_depth = 0 orelse
@@ -13247,8 +13281,8 @@ fun force_search schedule {own_budget} {vain, tableau_budget} budget cs
                     tableau_current := SOME current;
                     current
                   end
-        in
-          case resume () of
+          fun play yielded =
+            case resume () of
               blastSearch.BudgetFinished
                 {result = SOME (goals, validation), ...} =>
                 forceScheduler.Proved
@@ -13256,18 +13290,21 @@ fun force_search schedule {own_budget} {vain, tableau_budget} budget cs
                    tableau_validation o Portable.single o validation)
             | blastSearch.BudgetFinished {result = NONE, ...} =>
                 tableau_failed ()
-            | blastSearch.BudgetYielded {kind, resume, ...} =>
-                (if searchBudget.available tableau_budget kind then
-                   (traceUtil.trace level 1
-                      (fn () =>
-                        "FORCE tableau depth " ^
-                        Int.toString blast_depth ^
-                        " resumes after a bounded turn");
-                    refill turn tableau_slice;
-                    tableau_current := SOME (turn, resume);
-                    forceScheduler.Yielded)
-                 else if own_budget then tableau_failed ()
-                 else (limit kind; forceScheduler.Exhausted))
+            | blastSearch.BudgetYielded {kind, usage, resume, ...} =>
+                (yielded (kind, usage);
+                 traceUtil.trace level 1
+                   (fn () =>
+                     "FORCE tableau depth " ^ Int.toString blast_depth ^
+                     " resumes after a bounded turn");
+                 refill turn tableau_slice;
+                 tableau_current := SOME (turn, resume);
+                 forceScheduler.Yielded)
+          fun run () = in_slice tableau_budget turn play
+        in
+          if own_budget then
+            searchBudget.on_refusal tableau_budget (fn _ => tableau_failed ())
+              run
+          else run ()
         end
 
     fun depth_turn () =
@@ -13292,7 +13329,8 @@ fun force_search schedule {own_budget} {vain, tableau_budget} budget cs
                         current
                       end
             in
-              case classicalLib.RESUME_DEPTH_SESSION session of
+              in_slice budget turn (fn yielded =>
+                case classicalLib.RESUME_DEPTH_SESSION session of
                   classicalLib.DepthProved {result, ...} =>
                     forceScheduler.Proved result
                 | classicalLib.DepthExhausted =>
@@ -13301,15 +13339,15 @@ fun force_search schedule {own_budget} {vain, tableau_budget} budget cs
                      depth_slice := depth;
                      if null rest then forceScheduler.Exhausted
                      else forceScheduler.Yielded)
-                | classicalLib.DepthYielded {kind, ...} =>
-                    (limit kind;
+                | classicalLib.DepthYielded {kind, usage, ...} =>
+                    (yielded (kind, usage);
                      traceUtil.trace level 1
                        (fn () =>
                          "FORCE classical depth " ^
                          Int.toString bound ^
                          " resumes after a bounded turn");
                      refill turn depth_slice;
-                     forceScheduler.Yielded)
+                     forceScheduler.Yielded))
             end
 
     (* First-best may spend the call's budget in its first turn, on
@@ -13327,27 +13365,29 @@ fun force_search schedule {own_budget} {vain, tableau_budget} budget cs
           searchBudget.extend budget searchBudget.Normalization
             normalization
         val turn = searchBudget.child budget (slice_limits last_depth_turn)
-        fun stages [] = forceScheduler.Exhausted
-          | stages (bound :: rest) =
+        fun stages _ [] = forceScheduler.Exhausted
+          | stages yielded (bound :: rest) =
               case classicalLib.RESUME_DEPTH_SESSION
                      (classicalLib.CS_DEPTH_SESSION turn {dup = false} bound
                         search_cs goal ctxt) of
                   classicalLib.DepthProved {result, ...} =>
                     forceScheduler.Proved result
-                | classicalLib.DepthExhausted => stages rest
-                | classicalLib.DepthYielded _ => forceScheduler.Exhausted
+                | classicalLib.DepthExhausted => stages yielded rest
+                | classicalLib.DepthYielded {kind, usage, ...} =>
+                    (yielded (kind, usage); forceScheduler.Exhausted)
       in
-        stages (search_stages classical_depth)
-        handle searchBudget.LimitReached _ => forceScheduler.Exhausted
+        searchBudget.on_refusal budget (K forceScheduler.Exhausted)
+          (fn () => in_slice budget turn
+            (fn yielded => stages yielded (search_stages classical_depth)))
       end
 
     fun within_budget turn () =
       if Option.isSome (!spent) then forceScheduler.Exhausted
       else
-        turn ()
-        handle limit as searchBudget.LimitReached _ =>
-          (spent := SOME limit;
-           if own_budget then last_turn () else forceScheduler.Exhausted)
+        searchBudget.on_cutoff budget
+          (fn limit => (spent := SOME limit;
+                        if own_budget then last_turn ()
+                        else forceScheduler.Exhausted)) turn
   in
     case forceScheduler.run
            [within_budget best_turn, tableau_turn,
@@ -13505,15 +13545,16 @@ fun without_copies (given, _) =
 
 fun searching_in_turns name body =
   failing_when_spent name
-    (fn goal => fn ctxt =>
-       let val budget = normalization_budget ()
+    (fn guard => fn goal => fn ctxt =>
+       let
+         val budget = normalization_budget ()
+         val steps = search_budget ()
        in
-         searchTurns.taking_turns
-           {charge =
-              searchBudget.charge_many (search_budget ())
-                searchBudget.Application,
-            budget = budget}
-           (body (without_copies goal) budget) goal ctxt
+         guard steps (fn () => guard budget (fn () =>
+           searchTurns.taking_turns
+             {charge = searchBudget.charge_many steps searchBudget.Application,
+              budget = budget}
+             (body (without_copies goal) budget) goal ctxt))
        end)
 
 (* An existential conclusion whose witnesses the assumptions name is
@@ -13681,7 +13722,8 @@ fun CS_search name engine cs ss =
     (fn smaller => fn budget => fn turns =>
        CS_of_budget (fn () => budget) false
          (fn _ => deferred_bound_driver
-           (search_bound smaller budget name (engine turns))) cs ss)
+           (search_bound smaller budget name (engine turns))) cs ss
+         (fn _ => fn run => run ()))
 
 val fast_search = classicalLib.CS_FAST_TAC_IN_TURNS
 val slow_search = classicalLib.CS_SLOW_TAC_IN_TURNS
@@ -13735,29 +13777,32 @@ fun public_bound_using_budgeted budget =
    call proved its goal all the same. *)
 fun public_bound_using_callers budget consumer body start theorems
       goal ctxt =
-  let
-    val refused = searchBudget.refused_since budget
-    fun unless_refused result =
-      case refused () of SOME limit => raise limit | NONE => result ()
-  in
-    (case public_bound_using_budgeted budget consumer body start theorems
-            goal ctxt of
-         proof as ([], _) => proof
-       | answer => unless_refused (fn () => answer))
-    handle e as HOL_ERR _ => unless_refused (fn () => raise e)
-  end
+  searchBudget.with_cutoffs budget (fn refused =>
+    let
+      fun unless_refused result =
+        case refused () of SOME limit => raise limit | NONE => result ()
+    in
+      (case public_bound_using_budgeted budget consumer body start theorems
+              goal ctxt of
+           proof as ([], _) => proof
+         | answer => unless_refused (fn () => answer))
+      handle e as HOL_ERR _ => unless_refused (fn () => raise e)
+    end)
 
 fun public_bound_using_then name allocate consumer make_body finish start
       arguments =
   failing_when_spent name
-    (fn goal => fn ctxt =>
+    (fn guard => fn goal => fn ctxt =>
        let
          val budget = allocate ()
-         val body = make_body budget
-         val base = start ctxt
-         val answer = public_bound_using_checked true budget consumer
-           body (K base) arguments goal ctxt
-       in finish budget base arguments ctxt answer end)
+         fun invoke () =
+           let
+             val body = make_body budget
+             val base = start ctxt
+             val answer = public_bound_using_checked true budget consumer
+               body (K base) arguments goal ctxt
+           in finish budget base arguments ctxt answer end
+       in guard budget invoke end)
 
 fun public_bound_using_with name allocate consumer make_body =
   public_bound_using_then name allocate consumer make_body keep_answer
@@ -13968,11 +14013,11 @@ fun finish_bounds depth budget (cs,ss) arguments ctxt
         [g as (_::_,w)] =>
           if depth > 0 andalso null arguments andalso is_comb w andalso
              same_const (rator w) boolSyntax.existential then
-            let val (result,proved) = outcome (fn () =>
+            let val result = outcome budget (fn () =>
                   witnessed_allowance budget witnessed_share witnessed_share
                     (searchBudget.with_at_most budget searchBudget.Application
                        witnessed_share (trial g)))
-            in if proved then result () else answer end
+            in if proved result then answer_of result else answer end
           else answer
       | _ => answer
   end

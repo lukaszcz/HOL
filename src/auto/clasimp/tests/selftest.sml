@@ -4598,6 +4598,100 @@ val _ =
          leaves [goal] (Tactical.TRY tac) goal
        end)
 
+(* Charge only in the second spelling of the sum, irrespective of how
+   many safe steps the first spelling takes. The wrapper only delegates. *)
+val _ =
+  check
+    ("a wrapper cutoff in the sum retry cannot keep the first residue",
+     fn () =>
+       let
+         val def = new_definition
+           ("retry_sum_def", ``retry_sum (n:num) = T``)
+         val goal = ([], ``T /\ retry_sum (x + 1)``)
+         val ss = clasimpLib.clasimp_ss ()
+         fun run cap caller =
+           let
+             val other = searchBudget.create
+               {candidates=NONE, applications=cap, normalization=NONE}
+             val refused = searchBudget.refused_since other
+             val seen = ref false
+             fun meter step g ctxt =
+               (if isSome (clasetLib.reading_budget ctxt) then
+                  (seen := true;
+                   searchBudget.charge other searchBudget.Application)
+                else ();
+                step g ctxt)
+             val cs = clasetLib.add_safe_wrapper ("meter", meter)
+                        (clasetLib.the_claset ())
+             fun apply () =
+               let
+                 val tac =
+                   if caller then clasimpLib.CLARSIMP_TAC_BUDGETED
+                                    (searchBudget.unbounded ()) []
+                   else clasimpLib.CS_CLARSIMP_USING_TAC cs ss []
+                 val (gs, validate) = test_valid (Tactical.TRY tac) goal
+                 val expected = if isSome cap then goal
+                                else ([], ``retry_sum (SUC x)``)
+                 val th = validate (map (fn (_,t) =>
+                   Tactical.prove (t, Rewrite.REWRITE_TAC [def])) gs)
+               in
+                 not caller andalso boolSyntax.goals_eq gs [expected] andalso
+                 null (hyp th) andalso aconv (concl th) (#2 goal)
+               end
+               handle searchBudget.LimitReached (searchBudget.Application,u) =>
+                 caller andalso u = searchBudget.usage other
+           in
+             clasetLib.with_claset cs apply () andalso !seen andalso
+             isSome (refused ()) = isSome cap
+           end
+       in
+         run NONE false andalso run (SOME 0) false andalso run (SOME 0) true
+       end)
+
+(* The small proof-only trial omits the four inserted length laws. A
+   refusal here must not restart with those copies and prove the goal. *)
+val _ =
+  check
+    ("FASTFORCE propagates a wrapper cutoff in the trial without copies",
+     fn () =>
+       let
+         val p = ``(P:num -> bool) a``
+         val q = ``(Q:num -> bool) a``
+         val goal = ([p,q], ``?x:num. P x /\ Q x``)
+         val witness = Thm.EXISTS (#2 goal, ``a:num``)
+                         (Thm.CONJ (ASSUME p) (ASSUME q))
+         fun law i =
+           let
+             val f = ``f : num -> num``
+             val xs = funpow i (fn t => ``MAP ^f ^t``) ``xs : num list``
+           in Drule.GEN_ALL (Drule.ISPECL [xs,f] listTheory.LENGTH_MAP) end
+         val rules = List.tabulate (4,law)
+         val other = searchBudget.create
+           {candidates=NONE, applications=SOME 0, normalization=NONE}
+         val refused = searchBudget.refused_since other
+         fun meter step (g as (asl,_)) ctxt =
+           (if length asl <= 2 then
+              searchBudget.charge other searchBudget.Application
+            else ();
+            step g ctxt)
+         val cs = clasetLib.the_claset ()
+         fun tactic cs = clasimpLib.CS_FASTFORCE_USING_TAC cs
+                           (clasimpLib.clasimp_ss ()) rules
+         val guarded = tactic (clasetLib.add_safe_wrapper ("meter",meter) cs)
+         fun check_result tac goals proofs =
+           let val (gs, validate) = test_valid tac goal in
+             boolSyntax.goals_eq gs goals andalso
+             let val th = validate proofs in
+               aconv (concl th) (#2 goal) andalso
+               List.all (fn h => boolSyntax.tmem h (#1 goal)) (hyp th)
+             end
+           end
+       in
+         check_result (tactic cs) [] [] andalso
+         check_result (Tactical.TRY guarded) [goal] [witness] andalso
+         isSome (refused ())
+       end)
+
 (* DIV_P has an arbitrary predicate. Search can spend the whole
    normalization budget on its instances after stripping the goal. The
    next tactic must still get the stripped goal, not the original one. *)
@@ -7287,6 +7381,35 @@ val _ =
          at_most 200 (tried clasimpLib.CS_FORCE_TAC)
        end)
 
+(* A classical session reports even this one-off wrapper refusal as a
+   yield. It isn't a request to refill the engine's turn. *)
+val _ =
+  check
+    ("FORCE passes a wrapper refusal through a resumable search",
+     fn () =>
+       let
+         val goal = ([``!x. step_r 0 x ==> ?y. step_r x y``],
+                     ``?z. step_r z 2``)
+         val other = searchBudget.create
+           {candidates=SOME 0, applications=NONE, normalization=NONE}
+         val refused = searchBudget.refused_since other
+         fun meter step g ctxt =
+           (if isSome (refused ()) then ()
+            else searchBudget.charge other searchBudget.Candidate;
+            step g ctxt)
+         val cs = clasetLib.add_unsafe_wrapper ("meter",meter)
+                    (clasetLib.the_claset ())
+         fun run () =
+           let val tac = clasimpLib.FORCE_TAC_BUDGETED
+                           (searchBudget.unbounded ()) []
+           in outcome (Tactical.TRY tac) goal end
+       in
+         case clasetLib.with_claset cs run () of
+             Cutoff (searchBudget.Candidate,u) =>
+               isSome (refused ()) andalso u = searchBudget.usage other
+           | _ => false
+       end)
+
 fun transport_auto ss (intros, dests) =
   clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2}
     (add_dests dests (add_intros intros clasetLib.empty_cs)) ss
@@ -9030,6 +9153,29 @@ val _ =
            handle searchBudget.LimitReached _ => true
        in
          spent (SOME 0) andalso spent (SOME 1) andalso not (spent NONE)
+       end)
+
+(* Allow insertion of limited_rule; a zero allowance would stop there,
+   before the simplifier tries the condition. *)
+val _ =
+  check
+    ("a refusal in a condition stays visible through a caller's child",
+     fn () =>
+       let
+         val root = searchBudget.create
+           {candidates=NONE, applications=SOME 1, normalization=NONE}
+         val child = searchBudget.child root
+           {candidates=NONE, applications=NONE, normalization=NONE}
+         val refused = searchBudget.refused_since root
+         val goal = ([], ``limited_r (d:'a) ==> ?x. limited_g c x /\ x = d``)
+         val tac = clasimpLib.CLARSIMP_TAC_BUDGETED child [limited_rule]
+       in
+         case (outcome (Tactical.TRY tac) goal, refused ()) of
+             (Cutoff (searchBudget.Application, used),
+              SOME (searchBudget.LimitReached
+                      (searchBudget.Application, u))) =>
+               #applications used = 1 andalso used = u
+           | _ => false
        end)
 
 val force_witness_goals : (string * tactic * Abbrev.goal) list =
