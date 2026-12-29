@@ -1926,6 +1926,61 @@ local
     let val (terms, types) = Term.match_term (Thm.concl law) target
     in Thm.INST terms (Thm.INST_TYPE types law) end
 
+  (* R (if c then t else e) r = if c then R t r else R e r *)
+  val cond_lift_law =
+    let
+      val relation = Term.mk_var ("R",
+        Type.--> (Type.alpha, Type.--> (Type.beta, Type.bool)))
+      val condition = Term.mk_var ("c", Type.bool)
+      val then_term = Term.mk_var ("t", Type.alpha)
+      val else_term = Term.mk_var ("e", Type.alpha)
+      val right = Term.mk_var ("r", Type.beta)
+      val rand = Drule.SPECL [relation, condition, then_term, else_term]
+        (Thm.INST_TYPE
+          [{redex = Type.beta, residue = Type.--> (Type.beta, Type.bool)}]
+          boolTheory.COND_RAND)
+      val rator = Drule.ISPECL
+        [condition, Term.mk_comb (relation, then_term),
+         Term.mk_comb (relation, else_term), right]
+        boolTheory.COND_RATOR
+    in Thm.TRANS (Thm.AP_THM rand right) rator end
+
+  (* Keep only laws whose replacement caused a measured replay slowdown.
+     Names select candidates, while HOL checks the complete target. *)
+  val rare_laws : (string * Thm.thm) list =
+    List.map (fn (name, law) => (name, Drule.SPEC_ALL law))
+      [("arith-abs-eq", integerTheory.INT_ABS_EQ_ABS),
+       ("arith-abs-int-gt", HolSmtTheory.smt_int_abs_gt),
+       ("arith-geq-norm1-int", cpcRewriteTheory.int_geq_difference),
+       ("arith-geq-tighten", cpcRewriteTheory.int_not_geq),
+       ("arith-max-geq2", Drule.EQT_INTRO
+          (Drule.SPEC_ALL cpcRewriteTheory.int_max_cond_right)),
+       ("arith-geq-ite-lift", cond_lift_law),
+       ("arith-leq-ite-lift", cond_lift_law),
+       ("bool-double-not-elim", Thm.CONJUNCT1 boolTheory.NOT_CLAUSES),
+       ("bool-eq-false", List.nth
+          (Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.EQ_CLAUSES), 3)),
+       ("bool-eq-true", List.nth
+          (Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.EQ_CLAUSES), 1)),
+       ("bool-xor-comm", cpcRewriteTheory.xor_symmetric),
+       ("bool-xor-true", cpcRewriteTheory.xor_true_right),
+       ("bool-xor-false", cpcRewriteTheory.xor_false_right),
+       ("bv-extract-concat-1", cpcRewriteTheory.word_extract_concat_low),
+       ("bv-extract-whole", cpcRewriteTheory.word_extract_whole),
+       ("bv-lshr-by-const-1", cpcRewriteTheory.word_lsr_bv_concat),
+       ("bv-shl-by-const-1", cpcRewriteTheory.word_lsl_bv_concat),
+       ("bv-zero-extend-eliminate-0", wordsTheory.w2w_id),
+       ("distinct-binary-elim", Library.distinct_pair_law),
+       ("eq-symm", boolTheory.EQ_SYM_EQ),
+       ("ite-else-false", List.nth
+          (Drule.CONJUNCTS boolTheory.COND_BOOL_CLAUSES, 3)),
+       ("ite-then-false", List.nth
+          (Drule.CONJUNCTS boolTheory.COND_BOOL_CLAUSES, 2)),
+       ("eq-ite-lift", cond_lift_law),
+       ("ite-false-cond", List.nth
+          (Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.COND_CLAUSES), 1)),
+       ("ite-not-cond", HolSmtTheory.COND_NEG)]
+
   (* [target], with each distinct operand object that is not an atom
      abstracted to a fresh variable, proved by [prove] and instantiated
      back.  The walk stops at the operands, so [prove] sees only the
@@ -14680,6 +14735,34 @@ local
         case target () of
           SOME located => general_step located
         | NONE => unsupported_step step
+      fun prove_rare_stated () =
+        case (Lib.total (Lib.assoc (#name rule)) rare_laws, popped_hyp) of
+          (SOME law, NONE) =>
+            (case target () of
+               NONE => unsupported_step step
+             | SOME located =>
+                 (profile "CPC(step:rare-law)" (fn () =>
+                    let
+                      fun premise tm =
+                        List.find (fn th =>
+                          let val conclusion = Thm.concl th in
+                            Portable.pointer_eq (conclusion, tm) orelse
+                            (SmtSkeletonProve.small_comparison conclusion tm
+                             andalso Term.aconv conclusion tm)
+                          end) prems
+                      val endpoint = #term located
+                      val theorem = SmtWordRewrite.match_law premise law endpoint
+                      val _ =
+                        if SmtSkeletonProve.small_comparison
+                             (Thm.concl theorem) endpoint then ()
+                        else raise Conv.UNCHANGED
+                    in located_result "CPC rare law" theorem located end) ()
+                  handle Conv.UNCHANGED => general_step located
+                       | Feedback.HOL_ERR error =>
+                           if SmtResource.is_limit error
+                           then raise Feedback.HOL_ERR error
+                           else general_step located))
+        | _ => prove_stated ()
       fun recover fast_error =
         let
           val fallback = case target () of
@@ -15108,7 +15191,7 @@ local
                           else opaque theorem
                       | _ => opaque theorem)
                end
-           | HStepProve => prove_stated ()
+           | HStepProve => prove_rare_stated ()
            | HScope => unsupported_step step
       fun direct () =
         profile ("CPC(handler:" ^ namespace_name (#namespace rule) ^

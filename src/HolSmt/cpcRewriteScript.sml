@@ -1065,6 +1065,89 @@ Proof
       DECIDE ``0 < (d:num) ==> (j <= d - 1 <=> j < d)``, DIMINDEX_GT_0]
 QED
 
+Theorem word_extract_whole:
+  !h x:'a word. dimindex (:'a) - 1 <= h ==> ((h >< 0) x = x)
+Proof
+  simp [EXTRACT_ALL_BITS]
+QED
+
+Theorem word_extract_concat_low:
+  !x:'a word. !y:'b word. !h l.
+    FINITE (UNIV:'a set) /\ FINITE (UNIV:'b set) /\
+    dimindex (:'c) = dimindex (:'a) + dimindex (:'b) /\
+    h < dimindex (:'b) /\ dimindex (:'d) = h + 1 - l ==>
+    (((h >< l) ((x @@ y) :'c word)) :'d word) = (h >< l) y
+Proof
+  rpt strip_tac >>
+  `dimindex (:'a + 'b) = dimindex (:'c)` by simp [index_sum] >>
+  simp [CART_EQ] >> rpt strip_tac >>
+  `i + l <= h /\ i + l < dimindex (:'c) /\
+    i + l < dimindex (:'b)` by decide_tac >>
+  fs [word_extract_def, word_bits_def, word_concat_def, FCP_BETA, w2w,
+      word_join_index,
+      DECIDE ``0 < (d:num) ==> (j <= d - 1 <=> j < d)``, DIMINDEX_GT_0]
+QED
+
+Theorem word_lsl_bv_concat:
+  !x:'a word h k.
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) /\
+    dimindex (:'a) = dimindex (:'b) + dimindex (:'c) /\
+    h = dimindex (:'b) - 1 /\ k = dimindex (:'c) /\
+    k < dimword (:'a) ==>
+    word_lsl_bv x (n2w k) = ((h >< 0) x :'b word) @@ (0w:'c word)
+Proof
+  rpt strip_tac >> simp [word_lsl_bv_def, w2n_n2w, LESS_MOD] >>
+  irule lsl_concat_width >> simp []
+QED
+
+Theorem word_lsr_bv_concat:
+  !x:'a word h k.
+    FINITE (UNIV:'b set) /\ FINITE (UNIV:'c set) /\
+    dimindex (:'a) = dimindex (:'b) + dimindex (:'c) /\
+    h = dimindex (:'a) - 1 /\ k = dimindex (:'b) /\
+    k < dimword (:'a) ==>
+    word_lsr_bv x (n2w k) = (0w:'b word) @@ ((h >< k) x :'c word)
+Proof
+  rpt strip_tac >> simp [word_lsr_bv_def, w2n_n2w, LESS_MOD] >>
+  irule lsr_concat_width >> simp []
+QED
+
+Theorem xor_false_right:
+  !p. xor p F = p
+Proof
+  simp [xor_def]
+QED
+
+Theorem xor_true_right:
+  !p. xor p T = ~p
+Proof
+  simp [xor_def]
+QED
+
+Theorem xor_symmetric:
+  !p q. xor p q = xor q p
+Proof
+  Cases >> Cases >> simp [xor_def]
+QED
+
+Theorem int_not_geq:
+  !x y:int. (~(x >= y) = (y >= x + 1))
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem int_geq_difference:
+  !x y:int. (x >= y) = (x - y >= 0)
+Proof
+  intLib.ARITH_TAC
+QED
+
+Theorem int_max_cond_right:
+  !x y:int. (if x >= y then x else y) >= y
+Proof
+  rpt gen_tac >> COND_CASES_TAC >> intLib.ARITH_TAC
+QED
+
 Theorem word_laws =
   LIST_CONJ (map (CONV_RULE (DEPTH_CONV BETA_CONV) o REWRITE_RULE [LET_THM])
    [bv_mult_slt_mult_1, bv_mult_slt_mult_2,
