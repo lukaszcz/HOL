@@ -2076,6 +2076,24 @@ val _ =
       ``?x : num. parts_p x /\ parts_q x``,
       ``?x : num. parts_q x /\ parts_p x``)]
 
+val _ =
+  check
+    ("asm_full_simp names witnesses only from selected assumptions",
+     fn () =>
+       let
+         val goal = ([``(parts_p:num -> bool) a``,
+                      ``(parts_q:num -> bool) a``],
+                     ``?x:num. parts_p x /\ parts_q x``)
+         fun simp control =
+           clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [control]
+       in
+         List.all (fn control => leaves [goal] (simp control) goal)
+           [markerLib.NoAsms, markerLib.IgnAsm [QUOTE "parts_p a"],
+            BoundedRewrites.Once markerLib.NoAsms,
+            markerLib.mk_Req0 (markerLib.IgnAsm [QUOTE "parts_p a"])]
+         andalso valid_closes (simp (markerLib.IgnAsm [QUOTE "F"])) goal
+       end)
+
 (* A rule whose right-hand side names a variable only its condition
    binds rewrites, the condition naming the variable from the context:
    Isabelle's [x : A ==> F A = G x]. *)

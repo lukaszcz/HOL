@@ -8272,10 +8272,17 @@ val prepare_rewrite_arguments =
 
 fun prepare_invocation_rules ss facts arguments =
   let
-    val controls = List.filter
-      (fn theorem => is_requirement theorem orelse is_tactic_control theorem)
-      arguments
-    val stripped = map strip_requirements arguments
+    (* A bound on a directive is not a counted rewrite. Keep the
+       assumption policy separately from any requirement on it. *)
+    fun separate (th,(controls,rules)) =
+      let
+        val plain = markerLib.strip_wrappers th
+        val checks = if is_requirement th then th :: controls else controls
+      in
+        if is_tactic_control plain then (plain :: checks,rules)
+        else (checks,strip_requirements th :: rules)
+      end
+    val (controls,stripped) = List.foldr separate ([],[]) arguments
     (* A rule the witnessed reducer serves is not also made into HOL4's
        rewrites to T (see [witnessed_rules]).  The reducer does not count
        the uses of a rule, so one with a bound on them stays a rewrite. *)
@@ -9179,6 +9186,13 @@ fun has_application test term =
     has_application test (rand term)
   else is_abs term andalso has_application test (body term)
 
+(* The simplifier retains ignored assumptions in the residual goal.
+   A closing step can use only the assumptions selected for rewriting. *)
+fun from_selected [] close (goal as (asl,_)) ctxt = close asl goal ctxt
+  | from_selected controls close goal ctxt =
+      markerLib.process_taclist_then_bind {arg = controls}
+        (fn _ => fn _ => fn given => close (map concl given)) goal ctxt
+
 (* [SUC (SUC (SUC t))] and [t + 3] can still be the same argument
    after simplification. Compare in the simpset of just the sum laws:
    no supplied rewrite gets another use, nor can one undo the gathering.
@@ -9215,11 +9229,8 @@ fun close_sums policy ss controls (goal as (asl, w)) ctxt =
         if boolSyntax.is_eq target andalso
            aconv (boolSyntax.lhs target) (boolSyntax.rhs target) then
           close (Thm.REFL (boolSyntax.lhs target))
-        else if null controls then matching asl
-        else
-          markerLib.process_taclist_then_bind {arg = controls}
-            (fn _ => fn _ => fn selected => fn _ => fn _ =>
-               matching (map concl selected)) goal ctxt
+        else from_selected controls (fn given => fn _ => fn _ =>
+               matching given) goal ctxt
       end
     else Tactical.ALL_TAC goal ctxt
   end
@@ -9540,14 +9551,14 @@ fun witnessed_by_assumptions budget prover (assumptions, conclusion) =
    [x = t] among them has rewritten [x] in the conclusion already, so what
    the conclusion makes of it at the witness has the same term on both
    sides. *)
-fun close_by_parts_of_assumption budget goal (_ : Context.t) =
+fun close_by_parts_of_assumption budget given (_,w) (_ : Context.t) =
   let
     fun reflexive equation =
       let val (left, right) = boolSyntax.dest_eq equation
       in if Term.aconv left right then SOME (Thm.REFL left) else NONE end
   in
     witnessed_by_assumptions budget
-      {provable = boolSyntax.is_eq, prove = reflexive} goal
+      {provable = boolSyntax.is_eq, prove = reflexive} (given,w)
   end
 
 (* A conditional rewrite may read a set builder on its left but ask
@@ -9770,9 +9781,15 @@ fun standalone_simp name bound ss arguments =
 val asm_full_simp =
   standalone_simp "asm_full_simp"
     (fn budget => fn viewed => fn state =>
-      Tactical.THEN
-        (asm_full_simp_bound viewed state,
-         Tactical.TRY (close_by_parts_of_assumption budget)))
+      let
+        val BoundSimplification {rules=SuppliedRuleBinding data,...} = state
+        val selection = List.filter is_assumption_control (#controls data)
+      in
+        Tactical.THEN
+          (asm_full_simp_bound viewed state,
+           Tactical.TRY (from_selected selection
+             (close_by_parts_of_assumption budget)))
+      end)
 val safe_asm_full_simp =
   standalone_simp "safe_asm_full_simp" (K safe_asm_full_simp_bound)
 
