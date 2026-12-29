@@ -4238,6 +4238,15 @@ local
       handle OutsideGrammar => false
     end
 
+  (* Keep the earlier method outside identified Set targets and on
+     incomplete classification. The experiment changes only this rung. *)
+  fun def_axiom_set_prove target =
+    case SmtResource.optional_step_metadata
+      (SmtResource.with_resource_step_time "Array" "def-axiom-set-family"
+        SmtArrayProve.has_set_term) target of
+      SOME true => profile "def-axiom(step:set)" (SmtStepProve.prove []) target
+    | _ => SmtArrayProve.set_simp_prove target
+
   fun def_axiom_resimplify state target =
     let
       (* The original proof cache compares whole terms. Its optional
@@ -4261,7 +4270,7 @@ local
                  handle Feedback.HOL_ERR _ => raise Feedback.HOL_ERR error)
               else raise Feedback.HOL_ERR error
         in Thm.EQ_MP (Thm.SYM equality) theorem end
-      fun native () = SmtArrayProve.set_simp_prove target
+      fun native () = def_axiom_set_prove target
     in
       if is_propositional_circuit target andalso
          not (Option.isSome (SmtReplayImport.bounded_raw_size
@@ -4335,7 +4344,7 @@ local
             (def_axiom_clause_frontier keep_negated_disjunctions state
                max_def_axiom_boolean_spine_nodes)) t)
       fun legacy_fallback () =
-        def_axiom_legacy_fallback SmtArrayProve.set_simp_prove state t
+        def_axiom_legacy_fallback def_axiom_set_prove state t
       fun last_frontier () =
         legacy_fallback () handle error as Feedback.HOL_ERR _ =>
           SmtResource.or_else (frontier true) (fn () => raise error)
@@ -4440,7 +4449,8 @@ local
   fun z3_hypothesis_theorem t =
     z3_hypothesis_theorem_with
       replay_has_free_variables SmtStringProve.char_word_expansion_domain
-      SmtStringProve.char_prove Thm.ASSUME t
+      (profile "hypothesis(step:closed-char)" (SmtStepProve.prove []))
+      Thm.ASSUME t
 
   fun z3_hypothesis (state, t) =
       (state, z3_hypothesis_theorem t)
@@ -8444,11 +8454,7 @@ local
                   else raise ERR "z3_rewrite" "word-equation ablation") t)
               handle Feedback.HOL_ERR _ =>
 
-              (* E1(a): canonicalization decides polynomial normal
-                 forms. *)
-              (state, rewrite_profile "polynomial-normal-form"
-                "rewrite(7)(poly-normal-form)"
-                linear_arithmetic_rewrite_prove t)
+              (raise ERR "z3_rewrite" "polynomial rewrite ablation")
               handle Feedback.HOL_ERR _ =>
               let
                 fun proforma () = rewrite_profile "proforma-fastpaths"
@@ -8505,11 +8511,7 @@ local
 
     handle Feedback.HOL_ERR _ =>
 
-    (* |- ALL_DISTINCT ... /\ T = ... *)
-    (* E1(a): recursive expansion decides literal-list distinctness. *)
-    (state, rewrite_profile "datatype-literal-distinctness"
-      "rewrite(13)(all_distinct)"
-      rewrite_all_distinct (l, r))
+    (raise ERR "z3_rewrite" "list-distinctness rewrite ablation")
     handle Feedback.HOL_ERR _ =>
 
     let
