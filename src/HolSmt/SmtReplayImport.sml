@@ -144,9 +144,9 @@ struct
 
   (* Either traversal can supply the answer. Share the kernel result while
      adding it once to each traversal's own accumulator. *)
-  fun new_binder_union () =
+  fun new_binder_union cache =
     let
-      val inspect = binder_cache (fn variables =>
+      val inspect = cache (fn variables =>
         {variables = variables, dag = ref false, tree = ref false})
       fun add traversal (term, free) =
         let
@@ -237,7 +237,22 @@ struct
   val FVL_dag = free_variables Collect
 
   fun free_variables_dag root = free_variables
-    (CollectShared (new_binder_union ())) [root] Term.empty_tmset
+    (CollectShared (new_binder_union binder_cache)) [root] Term.empty_tmset
+
+  (* A binder is an opaque island in the application walk. Admit the
+     kernel's traversal before reading its exact lexical free variables. *)
+  fun free_variables_dag_using admit root =
+    let
+      fun cache new_entry =
+        let val seen = SmtPointerTable.new
+          {hint = pointer_code 4, initial = 31, plateau = 4093}
+        in fn binder => SmtPointerTable.memo seen binder (fn () =>
+          (admit binder; new_entry (Term.FVL [binder] Term.empty_tmset)))
+        end
+    in
+      free_variables (CollectShared (new_binder_union cache))
+        [root] Term.empty_tmset
+    end
 
   (* Repeated queries share the exact support of application nodes. Count
      retained mask words as well as the entries, so a proof with many

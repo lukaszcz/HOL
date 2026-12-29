@@ -615,7 +615,7 @@ in
     (``!(p:(int -> int) -> bool) (b:int -> num) x.
         p (\k. k + 1) ==> FINITE_BAG b ==> BAG_IN x b ==>
         (if &(b x) <= 0i then 0i else 1i) = 1i``, [thm_CVCp_ho, thm_Z3p]),
-    (Thm.concl combinTheory.UPDATE_def, [thm_Z3p]),
+    (Thm.concl combinTheory.UPDATE_def, [thm_Z3p, thm_CVCp]),
     (``(smt_set_of (a : 'a) = (s : 'b set)) /\ (a = b) ==>
         (s = smt_set_of b)``, [thm_Z3p_v4, thm_CVCp]),
     (* Sets in cvc5's array encoding: a singleton, an applied set and an
@@ -2784,7 +2784,7 @@ in
 
     (``!(x:real). 2 <= x /\ x <= 3 ==>
       0 < x - (x pow 3) / 6 + (x pow 5) / 120 - (x pow 7) / 5040``,
-        [(*thm_AUTO, thm_CVC,*) thm_Z3_v4(*, thm_Z3p_v4*)]),
+        [thm_Z3_v4, thm_CVCp]),
 
     (* Nested CPC applications in congruence sources. *)
     (``(if c then (f:int->int) else g) a = 1 ==> c ==> f a = 1``,
@@ -4850,6 +4850,171 @@ fun replay_cpc_fixture (assumptions, goal) make_steps =
 
 val _ = block (fn () =>
   let
+    fun check (label, quantifier, rule, (source, target)) =
+      let
+        val _ = testutils.tprint label
+        val steps =
+          "(assume-push @p0 (" ^ quantifier ^
+          " ((b (Bag Int))) " ^ source ^ "))" ^
+          "(step @p1 (" ^ quantifier ^
+          " ((c (Bag Int))) " ^ target ^ ") :rule " ^ rule ^
+          " :premises (@p0))(step-pop @p2 :rule scope :premises (@p1))" ^
+          "(assume @p3 (not true))" ^
+          "(step @p4 false :rule generic :premises (@p2 @p3))"
+        val premises =
+          [``FINITE_BAG (bb:int -> num)``, ``BAG_IN (2:int) (bb:int -> num)``]
+        val theorem = replay_cpc_fixture (premises, boolSyntax.T) (Lib.K steps)
+        val _ = check_oracle_tags label theorem
+      in
+        if null (Thm.hyp theorem) andalso Thm.concl theorem ~~ T
+        then testutils.OK () else die "unexpected quantified count theorem"
+      end
+    val single = ("(bag.member 2 b)", "(< 0 (bag.count 2 c))")
+    val compound =
+      ("(and (bag.member 2 b) (bag.member 3 b))",
+       "(and (< 0 (bag.count (+ 1 1) c)) (< 0 (bag.count 3 c)))")
+  in
+    List.app check
+      [("Scoped CPC existential count", "exists", "generic", single),
+       ("Scoped CPC universal count", "forall", "generic", single),
+       ("Scoped CPC existential count with trust", "exists", "trust", single),
+       ("Scoped CPC universal count with trust", "forall", "trust", single),
+       ("Scoped CPC compound existential count", "exists", "generic", compound),
+       ("Scoped CPC compound universal count", "forall", "trust", compound)]
+  end)
+
+val _ = block (fn () =>
+  let
+    val irrational = ["(<= 1.0 x)", "(<= x 2.0)", "(<= (* x x) 2.0)",
+                      "(<= 2.0 (* x x))"]
+    val contradiction = ["(<= 2.0 y)", "(<= y 3.0)", "(<= (* y y) 1.0)"]
+    val consistent = ["(<= 1.0 x)", "(<= x 2.0)", "(<= (* x x) 4.0)",
+                      "(<= 1.0 (* x x))"]
+    val root = "(@indexed_root_predicate 1 (< x 0.0) (- x 3.0))"
+    fun replay assumptions =
+      let
+        val scope = root :: assumptions
+        fun push (i,t) =
+          "(assume-push @a" ^ Int.toString i ^ " " ^ t ^ ")"
+        fun pop 0 premise steps = (premise, String.concat (List.rev steps))
+          | pop i premise steps =
+              let
+                val id = "@s" ^ Int.toString i
+                val step = "(step-pop " ^ id ^ " :rule scope :premises (" ^
+                           premise ^ "))"
+              in pop (i-1) id (step :: steps) end
+        val (last, pops) = pop (length scope) "@trust" []
+        val text = "(declare-const x Real)(declare-const y Real)" ^
+          String.concat (List.map push (Lib.enumerate 0 scope)) ^
+          "(step @trust false :rule trust)" ^ pops ^
+          "(assume @neg (not true))(step @done false :rule generic :premises (" ^
+          last ^ " @neg))"
+      in Timeout.apply (Time.fromSeconds 5)
+           (replay_cpc_fixture ([], T)) (Lib.K text) end
+    fun succeed label assumptions =
+      let
+        val _ = testutils.tprint label
+        val theorem = replay assumptions
+        val _ = check_oracle_tags label theorem
+      in
+        if null (Thm.hyp theorem) andalso Thm.concl theorem ~~ T
+        then testutils.OK () else die "unexpected scoped root theorem"
+      end
+    val _ = succeed "Scoped CPC root with feasible group pushed first"
+      (irrational @ contradiction)
+    val _ = succeed "Scoped CPC root with feasible group pushed last"
+      (contradiction @ irrational)
+    val _ = testutils.tprint "Scoped CPC root with consistent bounds"
+  in
+    (ignore (replay consistent); die "accepted consistent scoped root bounds")
+    handle Feedback.HOL_ERR error =>
+      if String.isSubstring "CPC step @trust" (Feedback.message_of error)
+      then testutils.OK () else raise Feedback.HOL_ERR error
+  end)
+
+val _ = block (fn () =>
+  let
+    val equality = "(= (@div_by_zero x) (/_total x 0.0))"
+    fun proof argument_only valid =
+      let
+        val assumptions = "(assume-push @p0 (or " ^ equality ^ " q))" ^
+          (if valid then "(assume-push @p1 (or " ^ equality ^ " (not q)))"
+           else "(assume-push @p1 q)")
+        val trust =
+          if argument_only then " :rule trust :args (" ^ equality ^ ")"
+          else " " ^ equality ^ " :rule trust"
+      in
+        "(declare-const x Real)(declare-const q Bool)" ^ assumptions ^
+        "(step @p2" ^ trust ^ " :premises (@p0 @p1))" ^
+        "(step-pop @p3 :rule scope :premises (@p2))" ^
+        "(step-pop @p4 :rule scope :premises (@p3))" ^
+        "(assume @p5 (not true))" ^
+        "(step @p6 false :rule generic :premises (@p4 @p5))"
+      end
+    fun replay argument_only valid =
+      replay_cpc_fixture ([], boolSyntax.T)
+        (Lib.K (proof argument_only valid))
+    fun check (label, argument_only) =
+      let
+        val _ = testutils.tprint label
+        val theorem = replay argument_only true
+        val _ = check_oracle_tags label theorem
+        val _ = if null (Thm.hyp theorem) andalso Thm.concl theorem ~~ T
+          then () else die "unexpected trust theorem"
+        val _ = (ignore (replay argument_only false);
+                 die "proved an unsupported division equality")
+          handle Feedback.HOL_ERR error =>
+            if String.isSubstring "CPC step @p2" (message_of error) then ()
+            else raise Feedback.HOL_ERR error
+      in testutils.OK () end
+  in
+    List.app check
+      [("Scoped CPC trust with printed target", false),
+       ("Scoped CPC trust with argument target", true)]
+  end)
+
+val _ = block (fn () =>
+  let
+    val proposition = ``p:bool``
+    val sources = [proposition, boolSyntax.mk_neg proposition]
+    fun check (label, declaration, definition) =
+      let
+        val _ = testutils.tprint label
+        fun steps translation =
+          let
+            val (_, names) = SmtLib.translation_dicts translation
+            val p = Redblackmap.find (names, (proposition, 0))
+          in
+            declaration ^
+            "(assume @p0 " ^ p ^ ")" ^
+            "(assume @p1 (not " ^ p ^ "))" ^
+            "(assume @p2 " ^ definition ^ ")" ^
+            "(step @p3 (and " ^ p ^ " " ^ definition ^
+              ") :rule and_intro :premises (@p0 @p2))" ^
+            "(step @p4 " ^ p ^
+              " :rule and_elim :premises (@p3) :args (0))" ^
+            "(step @p5 false :rule contra :premises (@p4 @p1))"
+          end
+        val theorem = replay_cpc_fixture (sources, boolSyntax.F) steps
+        val _ = check_oracle_tags label theorem
+      in
+        if Thm.concl theorem ~~ boolSyntax.F andalso
+           HOLset.equal (Thm.hypset theorem,
+             HOLset.addList (Term.empty_tmset, sources))
+        then testutils.OK () else die "unexpected CPC definition sequent"
+      end
+  in
+    List.app check
+      [("CPC isolated value definition",
+        "(declare-const fresh_value Int)", "(= fresh_value 7)"),
+       ("CPC isolated function definition",
+        "(declare-fun fresh_function (Int Int) Int)",
+        "(forall ((x Int)) (forall ((y Int))" ^
+        " (= (fresh_function x y) (+ x y))))")]
+  end)
+
+val _ = block (fn () =>
+  let
     fun check (rule, goal, expression, args) =
       let
         val _ = testutils.tprint ("CPC " ^ rule)
@@ -5147,7 +5312,7 @@ val _ = block (fn () =>
             val text = expression (fn v => Redblackmap.find (names, (v,0)))
           in
             "(assume @p1 (not " ^ text ^ "))" ^
-            "(step @p2 " ^ text ^ " :rule arith)" ^
+            "(step @p2 " ^ text ^ " :rule generic_arithmetic)" ^
             "(step @p3 false :rule contra :premises (@p2 @p1))"
           end
         val theorem = replay_cpc_fixture ([], goal) steps
