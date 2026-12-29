@@ -393,17 +393,167 @@ fun next_through limit
 fun BLAST_DEPTH_TAC depth theorems goal ctxt =
   invoke (fn made => fn cs => fixed_depth (made cs) depth) theorems goal ctxt
 
-fun deepening made cs goal ctxt =
+(* A safe split on each of [p ==> q1], ..., [p ==> qn] can leave
+   the very same [~p] to close in exponentially many branches before
+   the tableau ever tries an unsafe rule. For a conjunction, look for
+   a factored proof: project the assumptions once, prove each needed
+   antecedent once, and use modus ponens at the leaves. An existential
+   introduction can take its witness directly from an application.
+   No unification or chaining: a miss, including a different choice
+   of implication being needed, leaves the entire tableau to try. *)
+fun factored budget cs (asl, w) =
+  let
+    open boolSyntax
+    exception Miss
+    val restore = searchBudget.checkpoint budget
+    val {candidate, application, normalization} = searchBudget.charger budget
+    val steps = ref 0
+    val force = Portable.HOLSusp.force
+    val delay = Portable.HOLSusp.delay
+    (* Do not start replay until all leaves have proofs. *)
+    fun step build = delay (fn () =>
+      (application (); steps := !steps + 1; normalization (); build ()))
+    val rules = delay (fn () =>
+      (searchBudget.charge_many budget searchBudget.Candidate
+         (clasetLib.rule_count cs);
+       clasetLib.rules_of cs))
+    fun declared kind safe theorem =
+      let
+        val t = concl theorem
+        fun same (spec : clasetLib.rulespec, (_, thm)) =
+          (candidate (); #kind spec = kind andalso #safe spec = safe andalso
+           HOLset.isEmpty (Thm.hypset thm) andalso aconv (concl thm) t)
+      in
+        if List.exists same (force rules) then () else raise Miss
+      end
+    (* Bound the expanded keys before Termtab can compare them. Follow
+       applications one edge at a time: opening an abstraction could
+       first force a whole suspended substitution. The ordinary search
+       handles binders, including long-form existential predicates. *)
+    fun inspect_type ty =
+      (candidate ();
+       if Type.is_vartype ty then ()
+       else List.app inspect_type (#Args (Type.dest_thy_typeid ty)))
+    fun inspect tm =
+      (candidate ();
+       if is_abs tm then raise Miss
+       else if is_comb tm then
+         let val (f,x) = dest_comb tm in inspect f; inspect x end
+       else inspect_type (type_of tm))
+    fun get table key =
+      (candidate ();
+       case Termtab.lookup (!table) key of
+           SOME value => value
+         | NONE => raise Miss)
+    fun put table key value =
+      (candidate (); table := Termtab.update (key, value) (!table))
+    val atoms = ref Termtab.empty
+    val witnesses = ref Termtab.empty
+    val links = ref Termtab.empty
+    val proved = ref Termtab.empty
+    val shared = ref false
+    fun index tm proof =
+      (candidate ();
+       if is_conj tm then
+         let
+           val (l, r) = dest_conj tm
+           fun project take = step (fn () => take (force proof))
+         in index l (project CONJUNCT1); index r (project CONJUNCT2) end
+       else
+         (put atoms tm proof;
+          if is_comb tm then put witnesses (rator tm) (rand tm, proof)
+          else ();
+          if is_imp_only tm then
+            let val (p, q) = dest_imp_only tm in put links q (p, proof) end
+          else ()))
+    fun given tm = index tm (delay (fn () =>
+      (normalization (); ASSUME tm)))
+    fun witness tm =
+      if not (is_comb tm andalso same_const (rator tm) existential) then
+        raise Miss
+      else
+        let
+          val pred = rand tm
+          val (x, proof) = get witnesses pred
+        in
+          step (fn () =>
+            let
+              val intro =
+                Drule.ISPECL [pred, x] clasetSeedTheory.EXISTS_INTRO_THM
+              val th = MP intro (force proof)
+              val _ = normalization ()
+            in EQ_MP (Conv.RAND_CONV Drule.ETA_CONV (concl th)) th end)
+        end
+    fun assemble leaf tm =
+      (candidate ();
+       if is_conj tm then
+         let
+           val (l, r) = dest_conj tm
+           val left = assemble leaf l
+           val right = assemble leaf r
+         in step (fn () => CONJ (force left) (force right)) end
+       else (get atoms tm handle Miss => leaf tm))
+    fun consequence tm =
+      let
+        val (p, proof) = get links tm
+        val premise =
+          (get proved p before shared := true) handle Miss =>
+            let val th = assemble witness p
+            in put proved p th; th end
+      in step (fn () => MP (force proof) (force premise)) end
+    fun attempt () =
+      let
+        val _ = inspect w
+        val _ = List.app (fn tm => (inspect tm; given tm)) asl
+        val proof = assemble consequence w
+        val _ = if !shared then () else raise Miss
+        val _ = declared clasetRules.Intro true boolTheory.AND_INTRO_THM
+        val _ = declared clasetRules.Elim true clasetSeedTheory.CONJ_ELIM_THM
+        val _ = declared clasetRules.Elim true clasetSeedTheory.IMP_CELIM_THM
+        val _ = declared clasetRules.Intro false
+                  clasetSeedTheory.EXISTS_INTRO_THM
+        val th = force proof
+      in
+        searchWork.note_rule_applications (!steps);
+        SOME ([], fn [] => th | _ => raise Fail "factored: closed goal")
+      end handle Miss => NONE | HOL_ERR _ => NONE
+  in
+    (* Use the same candidate share as a witnessed rewrite trial. *)
+    case searchBudget.on_cutoff budget (fn _ => NONE)
+           (fn () => searchBudget.with_at_most budget searchBudget.Candidate
+                       10000 attempt ()) of
+        NONE => (restore (); NONE)
+      | result => result
+  end
+
+fun deepening private made cs (goal as (_, w)) ctxt =
   let
     val limit = !depth_limit
     val initial = if limit < 0 then NONE else SOME 0
+    val given = made cs
+    val shared =
+      if not private orelse limit < 1 orelse not (boolSyntax.is_conj w)
+      then NONE
+      else Option.mapPartial
+             (fn budget => factored budget (tableau_claset ctxt given) goal)
+             (clasetLib.reading_budget ctxt)
   in
-    run_depths (made cs) initial (next_through limit) goal ctxt
+    case shared of
+        NONE => run_depths given initial (next_through limit) goal ctxt
+      | SOME result =>
+          (traceUtil.trace (traceUtil.level_of blastRule.tracer ctxt) 2
+             (fn () => "Blast: proved by sharing implication premises");
+           result)
   end
 
-fun BLAST_TAC theorems = invoke deepening theorems
+(* A trial in an enclosing reading could prove one subgoal but spend
+   the allowance needed for its siblings. Only use our own reading. *)
+fun CS_BLAST_TAC cs theorems goal ctxt =
+  invoke_with (deepening (not (isSome (clasetLib.reading_budget ctxt))))
+    cs theorems goal ctxt
 
-fun CS_BLAST_TAC cs = invoke_with deepening cs
+fun BLAST_TAC theorems goal ctxt =
+  CS_BLAST_TAC (clasetLib.the_claset_of ctxt) theorems goal ctxt
 
 fun tryIt depth theorems goal =
   let

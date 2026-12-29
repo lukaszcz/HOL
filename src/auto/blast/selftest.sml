@@ -5311,6 +5311,28 @@ val _ =
    the state anything doing either is called in anyway. *)
 val _ = Theory.new_theory "blastSelftest"
 
+(* A shared antecedent need only be proved once. Splitting on every
+   implication before choosing the witnesses exhausts the reading. *)
+val _ =
+  let
+    val _ = Theory.new_constant ("left_pred", ``:num -> bool``)
+    val _ = Theory.new_constant ("right_pred", ``:num -> bool``)
+    val result = Definition.new_definition
+      ("joint_result_def",
+       ``joint_result (i:num) <=> ($? left_pred) /\ ($? right_pred)``)
+    fun fact n = #2 (EQ_IMP_RULE (SPEC (numSyntax.term_of_int n) result))
+    val facts = List.tabulate (12, fact)
+    val goal = list_mk_conj (map (snd o dest_imp_only o concl) facts)
+  in
+    test ("BLAST_TAC shares a proof between implications",
+          fn () => blast_solves (tableauLib.BLAST_TAC facts)
+                     ([``left_pred 3 /\ right_pred 4``], goal));
+    test ("BLAST_TAC needs witnesses for both conjuncts",
+          fn () => blast_fails (tableauLib.BLAST_TAC (List.take (facts, 2)))
+                     ([``left_pred 3``],
+                      ``joint_result 0 /\ joint_result 1``))
+  end
+
 (* What a branch opens first leaves less depth for the others, and is
    searched first.  In the first goal only the [order_need] opened first
    leaves the depth to use its instance, and the proof wants the second of

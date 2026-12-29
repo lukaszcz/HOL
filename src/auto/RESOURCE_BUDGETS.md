@@ -227,8 +227,14 @@ the total, so the second can overdraw it.
   limit is two to three seconds of the work that charges it.
   - Candidates limit the tableau, in BLAST_TAC and in AUTO's searches.  It
     charges what it does in a turn, for all depths together.  Most proofs
-    we know need less than 500000.  With the facts described at AUTO
-    below, BLAST_TAC needs 3273570 for six and 42800326 for eight.
+    we know need less than 500000. In its own second reading BLAST_TAC
+    can factor a common implication premise out of a conjunction proof.
+    As for witnessed rewrites, the trial has 10000 candidates. C counts
+    expanded term and type nodes, declarations, formula visits and index
+    operations. A counts logical steps; N counts assumptions, eta
+    conversions and step replay. A miss restores the reading checkpoint
+    before ordinary search. Without factoring, the examples described
+    at AUTO below took 3273570 candidates for six and 42800326 for eight.
   - Applications limit the classical engines, which have no limit where
     the user asks for them.  They charge three for each unit of work, so
     they have 4000000 units.  That is the work of each step (see below)
