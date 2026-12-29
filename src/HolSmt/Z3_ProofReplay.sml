@@ -5792,6 +5792,10 @@ local
                   else comparison_dag_open term
     in (count, is_open) end
 
+  fun rewrite16_boolean_equality target =
+    boolSyntax.is_eq target andalso
+    Term.type_of (boolSyntax.lhs target) = Type.bool
+
   fun rewrite16 rewrite_profile target =
     let
       (* The shared evaluator also handles closed word comparisons that
@@ -5800,10 +5804,8 @@ local
         if is_open ()
         then raise ERR "rewrite16" "word comparison is not closed"
         else Drule.EQT_ELIM (SmtReplayCanon.ground_reduce_conv equation)
-      val boolean_equality = boolSyntax.is_eq target andalso
-        Term.type_of (boolSyntax.lhs target) = Type.bool
       val (admit, require, name, arithmetic) =
-        if boolean_equality then
+        if rewrite16_boolean_equality target then
           let val (measure, is_open) = comparison_admission target in
             (SmtWordProve.bv_resource_prove_after_admission_using measure,
              Library.require_fastpath_using measure, "ground-word",
@@ -5943,7 +5945,9 @@ local
     in
       case route of
         DirectBV occurring =>
-          shared_circuit (SOME (word_arithmetic rewrite_profile))
+          shared_circuit
+            (if rewrite16_boolean_equality target then NONE
+             else SOME (word_arithmetic rewrite_profile))
             (if List.null occurring then
                rewrite18 "rewrite(18)"
              else
