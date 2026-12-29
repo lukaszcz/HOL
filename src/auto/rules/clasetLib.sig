@@ -88,6 +88,8 @@ sig
      other theorem as it is.  The tableau attempts a postponed premise where
      it is stated, against the branch, before reflexivity. *)
   val stated_rule : claset -> thm -> thm
+  (* The length of rules_of, without enumerating the declarations. *)
+  val rule_count : claset -> int
   (* Every declaration of the claset, in canonical declaration order. *)
   val rules_of : claset -> (rulespec * (string * thm)) list
   (* The claset's Norm declarations: [rules_of] filtered by kind,

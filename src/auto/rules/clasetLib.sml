@@ -691,6 +691,8 @@ fun stated_rule cs theorem =
       | _ => theorem
   end
 
+fun rule_count (CS {decls, ...}) = decl_count decls
+
 (* The name/theorem view of a retrieved declaration: what a caller that has
    no use for the canonicalisation sees, in the [rules_of] shape. *)
 fun rules_of (CS {decls, ...}) =

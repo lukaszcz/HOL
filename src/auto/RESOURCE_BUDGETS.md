@@ -281,6 +281,22 @@ the total, so the second can overdraw it.
   100000 normalization units.  It is part of the reading's budget.
   Spending it ends the reading in the same way, as does any goal that
   stays open, so at most one allowance is spent in vain.
+  A marked rule may use a hypothesis absent from the caller's goal.
+  Before leaving a branch that search proved, AUTO can discharge such
+  a hypothesis there, along implications between predicates applied to
+  the same arguments or by a projection in the working simpset. No
+  reducer is run again. All branches and views of an AUTO call share
+  at most 10000 candidates, applications and normalization units apiece
+  for these proofs. C pays for declarations, assumption and term scans,
+  types and index lookups; A for implications and projections used;
+  N for specialization, conversion and proof reconstruction. The charges
+  come out of the call, or of the goal's allowance in a closing reading.
+  A refusal ends the attempt without undoing completed discharges or
+  returning charges. Unproved hypotheses remain on the result. A
+  callback that has sliced its reading's budget retains that slice for
+  ordinary search and its continuation; AUTO makes no extra cuts there.
+  In an unsliced reading AUTO uses only the work left above one full
+  goal's allowance, so that another goal can still have that allowance.
   In the reading that can leave goals, each classical stage of AUTO uses
   DEEPEN's schedule for loose steps (`clasetSearch.depth_schedule`).
   Splitting a formula about an unknown predicate can make almost every

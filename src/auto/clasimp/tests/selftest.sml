@@ -9966,6 +9966,40 @@ fun in_new_theory name run () =
       (fn () => (Theory.new_theory name; run ())) ()
   end
 
+(* A destruction rule uses a permission which the surrounding
+   conjunction supplies. The search can reach the result before
+   deriving the permission, or meet it at a different spelling. *)
+val _ =
+  check
+    ("AUTO discharges a rule's hypothesis inside its own branch",
+     in_new_theory "branchPermission" (fn () =>
+       let
+         val _ = new_constant ("owner", ``:num``)
+         val _ = new_constant ("observed", ``:num -> bool``)
+         val _ = new_constant ("granted", ``:num -> bool``)
+         val auth = new_definition ("authorized_def",
+           ``authorized n <=> granted n``)
+         val stored = new_definition ("stored_def",
+           ``stored n <=> (granted owner ==> observed n)``)
+         val grant = Tactical.prove (``!x. granted x ==> authorized x``,
+           Rewrite.REWRITE_TAC [auth])
+         fun read h =
+           let val rule = Tactical.prove
+                 (``^h ==> !x. stored x ==> observed x``,
+                  Tactical.EVERY
+                    [Rewrite.REWRITE_TAC [auth,stored,arithmeticTheory.ADD_0],
+                     Tactic.DISCH_TAC, Rewrite.ASM_REWRITE_TAC []])
+           in clasetLib.Dest (Thm.MP rule (Thm.ASSUME h)) end
+         val shifted = ``authorized (owner + 0)``
+         fun follows marker = valid_closes
+           (clasimpLib.AUTO_TAC [read ``authorized owner``, marker grant])
+           ([], ``stored a /\ granted owner ==> observed a``)
+       in
+         valid_closes (clasimpLib.AUTO_TAC [read shifted])
+           ([], ``stored a /\ ^shifted ==> observed a``) andalso
+         List.all follows [clasetLib.Intro,clasetLib.Dest,clasetLib.Simp]
+       end))
+
 (* A case analysis on a walk leaves an equation that reproduces its own
    left-hand side among the assumptions.  Read as the invocation's own
    simpset reads it the pass stands it down, the canonicalisation
