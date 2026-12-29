@@ -7888,7 +7888,27 @@ local
                  The recursive obligations are its proper children; counting
                  their unfolded trees would destroy circuit sharing. *)
               val target = boolSyntax.mk_eq (left, right)
-              val (state', theorem) = rewrite (state, target)
+              fun native_child () = rewrite (state, target)
+              fun sequence_operand term =
+                SmtSeqProve.is_sequence_head (#1 (boolSyntax.strip_comb term))
+              fun eligible () = is_function_type (Term.type_of left) andalso
+                (sequence_operand left orelse sequence_operand right) andalso
+                not (keep_reglan_replay state target)
+              fun shared_child () =
+                case SmtResource.limited_rung SmtResource.max_split_query_time
+                    (prove_closed "rewrite(step:seq-child)") target
+                    SmtResource.Budgeted of
+                  SOME theorem =>
+                    if null (Thm.hyp theorem) then (state, theorem)
+                    else raise ERR "skeleton_congruence"
+                      "shared child proof has a hypothesis"
+                | NONE => raise ERR "skeleton_congruence"
+                    "shared child proof exceeded the trial budget"
+              val (state', theorem) =
+                if Option.getOpt
+                    (SmtResource.optional_step_metadata eligible (), false)
+                then SmtResource.or_else shared_child native_child
+                else native_child ()
               (* Reject a circular use when this residue is itself one of the
                  original assertions.  Checked definition hypotheses stay. *)
               val _ = List.exists (fn hypothesis =>
@@ -8478,10 +8498,7 @@ local
     let
       (* E1(b): the general String/regex procedure has a loud boundary. *)
       val thm = rewrite_profile "strings/regex" "rewrite(12)(string)"
-        (fn target =>
-          if Susp.force preserve_reglan then
-            SmtStringProve.string_rewrite_evaluation_prove target
-          else raise ERR "z3_rewrite" "String rewrite ablation") t
+        SmtStringProve.string_rewrite_evaluation_prove t
     in
       (state_cache_thm state thm, thm)
     end
@@ -10737,21 +10754,31 @@ local
       fun ordinary () =
         if SmtSeqProve.has_seq_type target then
           z3_th_lemma_native_seq (keep_reglan_replay state target) args
-        else if keep_reglan_replay state target then
-          case (SmtResource.or_else
-            (fn () => SOME (profile "th_lemma_seq(word-equations)"
-               SmtSeqEquations.cancel_prove target))
-            (fn () => SmtResource.or_else
-               (fn () =>
-                  SOME (SmtStringProve.replay_parametric_seq_prove target))
-               (fn () => NONE))) of
-            SOME theorem => (state, Drule.LIST_MP thms theorem)
-          | NONE => string_route ()
         else
-          (SmtStringProve.check_seq_type target;
-           raise ERR "z3_th_lemma_seq"
-             (unsupported_string_th_lemma_message "seq" state metadata
-               target))
+          let
+            val preserve_reglan = Susp.delay (fn () =>
+              keep_reglan_replay state target)
+            val result = SmtResource.or_else
+              (fn () => SOME (profile "th_lemma_seq(word-equations)"
+                 SmtSeqEquations.cancel_prove target))
+              (fn () =>
+                if Susp.force preserve_reglan then
+                  SmtResource.or_else
+                    (fn () => SOME
+                      (SmtStringProve.replay_parametric_seq_prove target))
+                    (fn () => NONE)
+                else NONE)
+          in
+            case result of
+              SOME theorem => (state, Drule.LIST_MP thms theorem)
+            | NONE =>
+                if Susp.force preserve_reglan then string_route ()
+                else
+                  (SmtStringProve.check_seq_type target;
+                   raise ERR "z3_th_lemma_seq"
+                     (unsupported_string_th_lemma_message "seq" state metadata
+                       target))
+          end
     in
       case direct of
         SOME result => result
