@@ -180,4 +180,43 @@ struct
         (fn () => SmtRegLanDecide.equiv_prove (left, right))
         (fn () => instantiate_congruence congruence_theorems [] target)
     end
+
+  fun is_conditional_equiv proposition =
+    case Lib.total dest_equiv proposition of
+      SOME (left, right) =>
+        boolSyntax.is_cond left orelse boolSyntax.is_cond right
+    | NONE => false
+
+  val conditional_rules = SmtSharedSimp.rules (simpLib.++
+    (simpLib.empty_ss,
+     simpLib.rewrites [boolTheory.COND_CLAUSES, boolTheory.COND_ID]))
+
+  (* Optional endpoint normalization. The ordinary RegLan prover still
+     receives the original terms at its existing call sites. *)
+  fun rewrite_conditional target =
+    let
+      val (left, right) = dest_equiv target
+      fun normalize term =
+        if boolSyntax.is_cond term then
+          SmtSharedSimp.normal_form conditional_rules [] term
+        else NONE
+    in
+      case (normalize left, normalize right) of
+        (NONE, NONE) => raise ERR "rewrite_conditional" "unchanged endpoints"
+      | (left_eq, right_eq) =>
+          let
+            val lth = Option.getOpt (left_eq, Thm.REFL left)
+            val rth = Option.getOpt (right_eq, Thm.REFL right)
+            val l = boolSyntax.rhs (Thm.concl lth)
+            val r = boolSyntax.rhs (Thm.concl rth)
+          in
+            if Portable.pointer_eq (l, r) then
+              from_equality (Thm.TRANS lth (Thm.SYM rth))
+            else
+              let
+                val bridge = Thm.MK_COMB (Thm.AP_TERM equiv_tm lth, rth)
+                val normalized = boolSyntax.rhs (Thm.concl bridge)
+              in Thm.EQ_MP (Thm.SYM bridge) (rewrite normalized) end
+          end
+    end
 end

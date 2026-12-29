@@ -1620,18 +1620,6 @@ local
     handle Feedback.HOL_ERR _ =>
       raise ERR name "could not prove the captured CPC rewrite shape"
 
-  fun xor_tautology target =
-    Tactical.TAC_PROOF (([], target),
-      Tactical.THEN
-        (profile "CPC(xor_tautology:simp)"
-           (bossLib.SIMP_TAC (bossLib.srw_ss())
-             [HolSmtTheory.xor_def]),
-         profile "CPC(xor_tautology:taut)" tautLib.TAUT_TAC))
-
-  fun tautological_consequence premise target =
-    Thm.MP (tautLib.TAUT_PROVE
-      (boolSyntax.mk_imp (Thm.concl premise, target))) premise
-
   (* The Seq RARE names have deliberately narrow, recorded schemas.  Keeping
      them out of the generic RARE ladder means an unrecognised Seq rule stays
      a named CPC obligation rather than becoming an accidental simplifier. *)
@@ -1733,7 +1721,6 @@ local
      and sets share the same prover because a set is a HOL predicate. *)
   fun replay_sets state name prems args =
     let
-      fun empty set = pred_setSyntax.mk_empty (pred_setSyntax.eltype set)
       fun singleton element = pred_setSyntax.mk_insert
         (element, pred_setSyntax.mk_empty (Term.type_of element))
       fun card set = Term.mk_comb
@@ -1829,54 +1816,8 @@ local
         | ("sets-card-singleton", [element]) =>
             boolSyntax.mk_eq (card (singleton element),
               intSyntax.term_of_int (Arbint.fromInt 1))
-        | ("sets-choose-singleton", [element]) =>
-            boolSyntax.mk_eq (pred_setSyntax.mk_choice (singleton element),
-              element)
         | ("sets-eval-op", [target]) => target
         | ("sets-insert-elim", [target]) => target
-        | ("sets-inter-comm", [left, right]) =>
-            boolSyntax.mk_eq (pred_setSyntax.mk_inter (left, right),
-              pred_setSyntax.mk_inter (right, left))
-        | ("sets-inter-member", [element, left, right]) =>
-            boolSyntax.mk_eq
-              (pred_setSyntax.mk_in
-                 (element, pred_setSyntax.mk_inter (left, right)),
-               boolSyntax.mk_conj (pred_setSyntax.mk_in (element, left),
-                 pred_setSyntax.mk_in (element, right)))
-        | ("sets-is-empty-elim", [set, _]) =>
-            let val is_empty = boolSyntax.mk_eq (set, empty set)
-            in boolSyntax.mk_eq (is_empty, is_empty) end
-        | ("sets-is-singleton-elim", [set]) =>
-            boolSyntax.mk_eq (pred_setSyntax.mk_sing set,
-              boolSyntax.mk_eq (set,
-                singleton (pred_setSyntax.mk_choice set)))
-        | ("sets-member-emp", [element, set, _]) =>
-            boolSyntax.mk_eq (pred_setSyntax.mk_in (element, set),
-              boolSyntax.F)
-        | ("sets-member-singleton", [element, singleton_element]) =>
-            boolSyntax.mk_eq
-              (pred_setSyntax.mk_in (element, singleton singleton_element),
-               boolSyntax.mk_eq (element, singleton_element))
-        | ("sets-minus-member", [element, left, right]) =>
-            boolSyntax.mk_eq
-              (pred_setSyntax.mk_in
-                 (element, pred_setSyntax.mk_diff (left, right)),
-               boolSyntax.mk_conj (pred_setSyntax.mk_in (element, left),
-                 boolSyntax.mk_neg (pred_setSyntax.mk_in (element, right))))
-        | ("sets-minus-self", [set, _]) =>
-            boolSyntax.mk_eq (pred_setSyntax.mk_diff (set, set), empty set)
-        | ("sets-subset-elim", [left, right]) =>
-            boolSyntax.mk_eq (pred_setSyntax.mk_subset (left, right),
-              boolSyntax.mk_eq (pred_setSyntax.mk_union (left, right), right))
-        | ("sets-union-comm", [left, right]) =>
-            boolSyntax.mk_eq (pred_setSyntax.mk_union (left, right),
-              pred_setSyntax.mk_union (right, left))
-        | ("sets-union-member", [element, left, right]) =>
-            boolSyntax.mk_eq
-              (pred_setSyntax.mk_in
-                 (element, pred_setSyntax.mk_union (left, right)),
-               boolSyntax.mk_disj (pred_setSyntax.mk_in (element, left),
-                 pred_setSyntax.mk_in (element, right)))
         | _ => raise ERR name
             "omitted conclusion has an unsupported recorded argument shape"
     in
@@ -1985,12 +1926,6 @@ local
     let val (terms, types) = Term.match_term (Thm.concl law) target
     in Thm.INST terms (Thm.INST_TYPE types law) end
 
-  (* Implication laws of the Boolean rewrites, specialised once *)
-  val imp_clauses = Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.IMP_CLAUSES)
-  val true_implies_law = List.nth (imp_clauses, 0)  (* (T ==> t) = t *)
-  val implies_true_law = List.nth (imp_clauses, 1)  (* (t ==> T) = T *)
-  val implies_false_law = List.nth (imp_clauses, 4)  (* (t ==> F) = ~t *)
-
   (* R (if c then t else e) r = if c then R t r else R e r *)
   val cond_lift_law =
     let
@@ -2010,88 +1945,41 @@ local
         boolTheory.COND_RATOR
     in Thm.TRANS (Thm.AP_THM rand right) rator end
 
-  (* ~~w = w *)
-  val not_not_law = Drule.SPEC_ALL wordsTheory.WORD_NOT_NOT
-
-  (* w ?? w = 0w *)
-  val xor_self_law = List.last
-    (Drule.CONJUNCTS (Drule.SPEC_ALL wordsTheory.WORD_XOR_CLAUSES))
-
-  (* w <<~ 0w = w, w >>>~ 0w = w and w >>~ 0w = w *)
-  val (lsl_zero_law, lsr_zero_law, asr_zero_law) =
-    let
-      val word = Term.mk_var ("w", wordsSyntax.mk_word_type Type.alpha)
-      val zero = wordsSyntax.mk_n2w (numSyntax.zero_tm, Type.alpha)
-      fun law definition = Conv.CONV_RULE (Conv.RAND_CONV
-          (Rewrite.REWRITE_CONV
-            [wordsTheory.word_0_n2w, wordsTheory.SHIFT_ZERO]))
-        (Drule.SPECL [word, zero] definition)
-    in
-      (law wordsTheory.word_lsl_bv_def, law wordsTheory.word_lsr_bv_def,
-       law wordsTheory.word_asr_bv_def)
-    end
-
-  (* Multi-operand laws, for Library.law_specl *)
-  val abs_gt_law = Library.specialised_law HolSmtTheory.smt_int_abs_gt
-  val ediv_total_eq_law =
-    Library.specialised_law HolSmtTheory.smt_ediv_total_eq_ediv
-  val emod_total_eq_law =
-    Library.specialised_law HolSmtTheory.smt_emod_total_eq_emod
-  val ediv_total_neg_law =
-    Library.specialised_law HolSmtTheory.smt_ediv_total_neg
-  val emod_total_neg_law =
-    Library.specialised_law HolSmtTheory.smt_emod_total_neg
-  val update_apply_law = Library.specialised_law combinTheory.UPDATE_APPLY1
-  val update_eq_law = Library.specialised_law combinTheory.UPDATE_EQ
-  val update_id_law = Library.specialised_law combinTheory.APPLY_UPDATE_ID
-
-  (* (a =+ b) f c = if c = a then b else f c *)
-  val update_split_law =
-    let
-      val (variables, law) =
-        Library.specialised_law combinTheory.APPLY_UPDATE_THM
-    in
-      (variables, Conv.CONV_RULE (Conv.RAND_CONV (Conv.RATOR_CONV
-         (Conv.RATOR_CONV (Conv.RAND_CONV Conv.SYM_CONV)))) law)
-    end
-
-  (* [(a = b) = F] |- (a =+ x) f b = f b *)
-  val update_other_law =
-    let
-      val (variables, law) = Library.specialised_law
-        (Thm.CONJUNCT2 combinTheory.UPDATE_APPLY)
-      val distinct = boolSyntax.dest_neg (#1 (boolSyntax.dest_imp
-        (Thm.concl law)))
-    in
-      (variables, Thm.MP law (Drule.EQF_ELIM (Thm.ASSUME
-         (boolSyntax.mk_eq (distinct, boolSyntax.F)))))
-    end
-
-  (* (a =+ f b) f b = f b *)
-  val update_read_back_law =
-    let
-      val f = Term.mk_var ("f", Type.--> (Type.alpha, Type.beta))
-      val a = Term.mk_var ("a", Type.alpha)
-      val b = Term.mk_var ("b", Type.alpha)
-      val read = Term.mk_comb (f, b)
-      val target = boolSyntax.mk_eq (Term.list_mk_comb
-        (combinSyntax.mk_update (a, read), [f, b]), read)
-    in
-      ([f, a, b], Drule.EQT_ELIM (Rewrite.REWRITE_CONV
-        [combinTheory.APPLY_UPDATE_THM, boolTheory.COND_ID] target))
-    end
-
-  (* [(b = a) = F] |- (a =+ c) ((b =+ d) f) = (b =+ d) ((a =+ c) f) *)
-  val update_commutes_law =
-    let
-      val (variables, law) =
-        Library.specialised_law combinTheory.UPDATE_COMMUTES
-      val (left, right) = boolSyntax.dest_eq (boolSyntax.dest_neg
-        (#1 (boolSyntax.dest_imp (Thm.concl law))))
-    in
-      (variables, Thm.MP law (Drule.NOT_EQ_SYM (Drule.EQF_ELIM (Thm.ASSUME
-         (boolSyntax.mk_eq (boolSyntax.mk_eq (right, left), boolSyntax.F))))))
-    end
+  (* Keep only laws whose replacement caused a measured replay slowdown.
+     Names select candidates, while HOL checks the complete target. *)
+  val rare_laws : (string * Thm.thm) list =
+    List.map (fn (name, law) => (name, Drule.SPEC_ALL law))
+      [("arith-abs-eq", integerTheory.INT_ABS_EQ_ABS),
+       ("arith-abs-int-gt", HolSmtTheory.smt_int_abs_gt),
+       ("arith-geq-norm1-int", cpcRewriteTheory.int_geq_difference),
+       ("arith-geq-tighten", cpcRewriteTheory.int_not_geq),
+       ("arith-max-geq2", Drule.EQT_INTRO
+          (Drule.SPEC_ALL cpcRewriteTheory.int_max_cond_right)),
+       ("arith-geq-ite-lift", cond_lift_law),
+       ("arith-leq-ite-lift", cond_lift_law),
+       ("bool-double-not-elim", Thm.CONJUNCT1 boolTheory.NOT_CLAUSES),
+       ("bool-eq-false", List.nth
+          (Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.EQ_CLAUSES), 3)),
+       ("bool-eq-true", List.nth
+          (Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.EQ_CLAUSES), 1)),
+       ("bool-xor-comm", cpcRewriteTheory.xor_symmetric),
+       ("bool-xor-true", cpcRewriteTheory.xor_true_right),
+       ("bool-xor-false", cpcRewriteTheory.xor_false_right),
+       ("bv-extract-concat-1", cpcRewriteTheory.word_extract_concat_low),
+       ("bv-extract-whole", cpcRewriteTheory.word_extract_whole),
+       ("bv-lshr-by-const-1", cpcRewriteTheory.word_lsr_bv_concat),
+       ("bv-shl-by-const-1", cpcRewriteTheory.word_lsl_bv_concat),
+       ("bv-zero-extend-eliminate-0", wordsTheory.w2w_id),
+       ("distinct-binary-elim", Library.distinct_pair_law),
+       ("eq-symm", boolTheory.EQ_SYM_EQ),
+       ("ite-else-false", List.nth
+          (Drule.CONJUNCTS boolTheory.COND_BOOL_CLAUSES, 3)),
+       ("ite-then-false", List.nth
+          (Drule.CONJUNCTS boolTheory.COND_BOOL_CLAUSES, 2)),
+       ("eq-ite-lift", cond_lift_law),
+       ("ite-false-cond", List.nth
+          (Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.COND_CLAUSES), 1)),
+       ("ite-not-cond", HolSmtTheory.COND_NEG)]
 
   (* [target], with each distinct operand object that is not an atom
      abstracted to a fresh variable, proved by [prove] and instantiated
@@ -2182,861 +2070,266 @@ local
              if SmtResource.is_limit detail then theorem
              else raise error
 
-  (* Whether [terms] unfold to far more application nodes than they have
-     distinct ones (SmtPointerTable.shared_enough from 16).  The fallback
-     uses the schematic proof only after the legacy tactic declines. *)
-  fun shared_operands terms =
-    SmtPointerTable.shared_enough 16
-      (fn term =>
-         if Term.is_comb term then [Term.rator term, Term.rand term]
-         else [])
-      {hint = SmtResource.pointer_code, same = Portable.pointer_eq} terms
-
-  (* A duplicated COND layer contributes at least five nodes besides
-     the two copies of its child. Check the first unfolded-size cutoff
-     without walking a tree or building a sharing table. *)
-  fun large_conditional_divisor term =
+  (* ALL_DISTINCT [x1; ...; xn] = R holds of any elements when R
+     conjoins ~(xi = xj) once for every pair i < j, in any nesting,
+     order and orientation.  One pass over R both checks that, by the
+     elements' objects, and rebuilds R over variables v1, ..., vn,
+     where the left side unfolds to C, the pairs in order; the pair
+     theorems of each side, oriented by NOT_EQ_SYM, assemble the
+     other, and INST puts the elements back, so the proof is linear
+     in the pairs and never opens an element.  R = F holds when two
+     positions hold one object, proved over the abstracted elements.
+     Any other R can depend on what the elements are, so goes to the
+     simplifier whole. *)
+  fun distinct_lemma target =
     let
-      fun large bound term =
-        bound <= 1 orelse
-        let val (_, left, right) = boolSyntax.dest_cond term
-        in Portable.pointer_eq (left, right) andalso
-           large ((bound - 4) div 2) left
-        end handle Feedback.HOL_ERR _ => false
-    in large (16 * 16 + 1) term end
-
-  local
-    open Thm boolSyntax
-
-    (* Use the actual registered theorem, with the three premise shapes
-       checked once. Its six independent variables are instantiated
-       together after the contextual conversions. Successive GEN/SPEC
-       of the opened rule would repeatedly rebuild the matched terms. *)
-    val conditional_rule = List.find (fn rule =>
+      fun prove goal = Tactical.TAC_PROOF (([], goal),
+        bossLib.SIMP_TAC (bossLib.srw_ss())
+          [HolSmtTheory.ALL_DISTINCT_NIL,
+           HolSmtTheory.ALL_DISTINCT_CONS])
+      (* |- ALL_DISTINCT [v1; ...; vn] = general, n >= 2 *)
+      fun expanded element_type variables general =
         let
-          val (_,body) = strip_forall (concl rule)
-          val (_,tail) = dest_imp body
-          val (_,tail) = dest_imp tail
-          val (_,result) = dest_imp tail
-        in is_cond (lhs result) end handle Feedback.HOL_ERR _ => false)
-      (#congs (simpLib.dest_ssfrag boolSimps.CONG_ss))
-
-    fun one_instantiation rule =
-      let
-        fun bind redex residue = {redex = redex, residue = residue}
-        val template = INST_TYPE [bind Type.alpha intSyntax.int_ty]
-          (Drule.GSPEC (Drule.GEN_ALL rule))
-        val (guard_eq, tail) = dest_imp (concl template)
-        val (left_imp, tail) = dest_imp tail
-        val (right_imp, result) = dest_imp tail
-        val (old, next) = dest_eq result
-        val (g,l,r) = dest_cond old
-        val (g',l',r') = dest_cond next
-        val vars = [g,l,r,g',l',r']
-        val valid = null (hyp template) andalso List.all Term.is_var vars
-          andalso HOLset.numItems (HOLset.fromList Term.compare vars) = 6
-          andalso Term.aconv guard_eq (mk_eq (g,g'))
-          andalso Term.aconv left_imp (mk_imp (g',mk_eq (l,l')))
-          andalso Term.aconv right_imp (mk_imp (mk_neg g',mk_eq (r,r')))
-        fun assemble depther (guard,left,right) =
-          let
-            fun evaluate assms t =
-              let val oper = Term.rator (Term.rator (mk_eq (t,t))) in
-                (depther (assms,oper) t, true)
-                handle Feedback.HOL_ERR _ => (REFL t,false)
-              end
-            val (guard_th, guard_changed) = evaluate [] guard
-            val guard' = rhs (concl guard_th)
-            val negative = mk_neg guard'
-            val (left_th,left_changed) = evaluate [ASSUME guard'] left
-            val negative_th = ASSUME negative
-            val right_context = Conv.CONV_RULE
-              (depther ([],equality)) negative_th
-              handle Feedback.HOL_ERR _ => negative_th
-            val (right_th,right_changed) = evaluate [right_context] right
-          in
-            if guard_changed orelse left_changed orelse right_changed then
-              let
-                val opened = INST [bind g guard, bind l left, bind r right,
-                  bind g' guard', bind l' (rhs (concl left_th)),
-                  bind r' (rhs (concl right_th))] template
-              in
-                MP (MP (MP opened guard_th) (DISCH guard' left_th))
-                  (DISCH negative right_th)
-              end
-            else raise Conv.UNCHANGED
-          end
-        fun replace (old : Opening.congproc) relation =
-          let val original = old relation in
-            fn (args as {depther,...}) => fn term =>
-              case Lib.total dest_cond term of
-                SOME (parts as (_,left,_)) =>
-                  if Type.compare (Term.type_of left,intSyntax.int_ty) = EQUAL
-                  then assemble depther parts
-                  else original args term
-              | NONE => original args term
-          end
-      in if valid then SOME (rule,replace) else NONE end
-      handle Feedback.HOL_ERR _ => NONE
-
-    val conditional = Option.mapPartial one_instantiation conditional_rule
-
-    fun extra_equality (preorder as Travrules.PREORDER (rel,_,_)) =
-      Term.same_const rel equality andalso
-      not (Portable.pointer_eq (preorder,Travrules.EQ_preorder))
-
-    fun relsimp_equality ({refl,...} : simpLib.relsimpdata) =
-      let val (_,body) = strip_forall (concl refl)
-      in Term.same_const (Term.rator (Term.rator body)) equality end
-  in
-    (* Native traversal orders congruences from the newest simpset
-       fragment to the oldest, then its default equality congruence.
-       Deletions affect the rewrite net, and weakeners add procedures
-       to the separate weakening list. Keep the actual procedures in
-       order and replace only the registered conditional. *)
-    fun q3_conditional_conv ss rules =
-      case conditional of
-        NONE => NONE
-      | SOME (rule,replace) =>
-          let
-            val {history,...} = simpLib.dest_simpset ss
-            val config = simpLib.traverseconfig_for_ss ss
-            val plain =
-              case config of
-                {subgoaler=NONE,solvers=[],cond_depth=NONE,term_ord=NONE} =>
-                  true
-              | _ => false
-            val {rewriters,dprocs,relation,travrules,limit} =
-              if plain then simpLib.traversedata_for_ss ss
-              else #1 (simpLib.xtraversedata_for_ss ss)
-            val Travrules.TRAVRULES {relations,congprocs,weakenprocs} =
-              travrules
-            fun sources [] = []
-              | sources (simpLib.FRAGMENT {fragment,...} :: rest) =
-                  let val {congs,threaded_congs,relsimps,...} =
-                        simpLib.dest_ssfrag fragment
-                  in
-                    if not (null threaded_congs) then
-                      raise ERR "q3_conditional_conv" "threaded congruences"
-                    else if List.exists relsimp_equality relsimps then
-                      raise ERR "q3_conditional_conv" "custom equality preorder"
-                    else congs @ sources rest
-                  end
-              | sources (simpLib.WEAKENER (rels,_,_) :: rest) =
-                  if List.exists extra_equality rels then
-                    raise ERR "q3_conditional_conv" "custom equality preorder"
-                  else sources rest
-              | sources (_ :: rest) = sources rest
-            fun corresponding installed [] [base] =
-                  if installed then SOME [base] else NONE
-              | corresponding installed (source::rest) (proc::tail) =
-                  if Portable.pointer_eq (source,rule) then
-                    Option.map (fn procs => replace proc :: procs)
-                      (corresponding true rest tail)
-                  else Option.map (fn procs => proc :: procs)
-                    (corresponding installed rest tail)
-              | corresponding _ _ _ = NONE
-            fun traverse congprocs =
-              let
-                val data =
-                  {rewriters=rewriters,dprocs=dprocs,relation=relation,
-                   limit=limit,travrules=Travrules.TRAVRULES
-                     {relations=relations,congprocs=congprocs,
-                      weakenprocs=weakenprocs}}
-              in
-                Conv.TRY_CONV
-                  (if plain then Traverse.TRAVERSE data rules
-                   else Traverse.XTRAVERSE (data,config) rules)
-              end
-          in
-            Option.map traverse
-              (corresponding false (sources (rev history)) congprocs)
-          end handle Feedback.HOL_ERR _ => NONE
-  end
-
-  (* [~(n = 0), n int_divides t] |- smt_emod_total t n = 0, with fewer
-     hypotheses where the simplifier decides the divisibility *)
-  fun divisible_elim n t =
-    let
-      val guard =
-        boolSyntax.mk_neg (boolSyntax.mk_eq (n, intSyntax.zero_tm))
-      val divisible = intSyntax.mk_divides (n, t)
-      val total_eq = Thm.MP (Library.law_specl emod_total_eq_law [t, n])
-        (Thm.ASSUME guard)
-      val ss = bossLib.srw_ss ()
-      val rules = [integerTheory.EMOD_DEF, integerTheory.INT_ABS]
-      val simp =
-        case if large_conditional_divisor n then q3_conditional_conv ss rules
-             else NONE of
-          SOME conv => Tactic.CONV_TAC conv
-        | NONE => bossLib.SIMP_TAC ss rules
-      val remainder_zero = Tactical.TAC_PROOF
-        (([guard, divisible],
-          boolSyntax.mk_eq
-            (SmtLib_Theories.mk_int_emod (t, n), intSyntax.zero_tm)),
-         Tactical.THEN
-           (simp,
-            Tactical.THEN (Tactic.COND_CASES_TAC,
-              metisLib.METIS_TAC
-                [integerTheory.INT_DIVIDES_MOD0,
-                 integerTheory.INT_DIVIDES_NEG])))
-    in
-      Thm.TRANS total_eq remainder_zero
-    end
-
-  (* The same over variables, so with both hypotheses *)
-  val divisible_elim_law = ThreadCell.new (fn () =>
-    let
-      val n = Term.mk_var ("n", intSyntax.int_ty)
-      val t = Term.mk_var ("t", intSyntax.int_ty)
-    in ([n, t], divisible_elim n t) end)
-
-  (* The laws of the arith-mod-over-mod rules, which hold of any operands
-     and context, so are applied without looking inside them *)
-  val emod_total_absorb_law =
-    Library.specialised_law HolSmtTheory.smt_emod_total_absorb
-  val emod_total_add_laws =
-    (Library.specialised_law HolSmtTheory.smt_emod_total_add_left,
-     Library.specialised_law HolSmtTheory.smt_emod_total_add_right)
-  val emod_total_mult_laws =
-    (Library.specialised_law HolSmtTheory.smt_emod_total_mult_left,
-     Library.specialised_law HolSmtTheory.smt_emod_total_mult_right)
-
-  fun replay_rare_rewrite name args =
-    let
-      val smt_emod_total_tm = Term.prim_mk_const
-        {Thy = "HolSmt", Name = "smt_emod_total"}
-      fun smt_emod_total (a, b) = Term.list_mk_comb
-        (smt_emod_total_tm, [a, b])
-      fun bool_xor (left, right) = Term.list_mk_comb
-        (Term.prim_mk_const {Thy = "HolSmt", Name = "xor"},
-         [left, right])
-      fun arith_leq (left, right) =
-        intSyntax.mk_leq (left, right)
-        handle Feedback.HOL_ERR _ => realSyntax.mk_leq (left, right)
-      fun arith_geq (left, right) =
-        intSyntax.mk_geq (left, right)
-        handle Feedback.HOL_ERR _ => realSyntax.mk_geq (left, right)
-      fun arith_ite_lift relation
-          [condition, then_term, else_term, right] =
-        law_instance cond_lift_law (boolSyntax.mk_eq
-          (relation
-             (boolSyntax.mk_cond (condition, then_term, else_term), right),
-           boolSyntax.mk_cond
-             (condition, relation (then_term, right),
-              relation (else_term, right))))
-        | arith_ite_lift _ _ =
-            raise ERR name "expected condition, branches, and right operand"
-      fun guard_not_zero term = boolSyntax.mk_neg
-        (boolSyntax.mk_eq (term, intSyntax.zero_tm))
-      fun guarded name guard target tactic =
-        let
-          val thm = Tactical.TAC_PROOF (([guard], target), tactic)
-        in
-          (Thm.MP thm
-             (Tactical.TAC_PROOF (([], guard), intLib.ARITH_TAC))
-           handle Feedback.HOL_ERR _ => thm)
-        end
-      fun guard_thm guard =
-        Tactical.TAC_PROOF (([], guard), intLib.ARITH_TAC)
-        handle Feedback.HOL_ERR _ => Thm.ASSUME guard
-      (* ALL_DISTINCT [x1; ...; xn] = R holds of any elements when R
-         conjoins ~(xi = xj) once for every pair i < j, in any nesting,
-         order and orientation.  One pass over R both checks that, by the
-         elements' objects, and rebuilds R over variables v1, ..., vn,
-         where the left side unfolds to C, the pairs in order; the pair
-         theorems of each side, oriented by NOT_EQ_SYM, assemble the
-         other, and INST puts the elements back, so the proof is linear
-         in the pairs and never opens an element.  R = F holds when two
-         positions hold one object, proved over the abstracted elements.
-         Any other R can depend on what the elements are, so goes to the
-         simplifier whole. *)
-      fun distinct_lemma target =
-        let
-          fun prove goal = Tactical.TAC_PROOF (([], goal),
-            bossLib.SIMP_TAC (bossLib.srw_ss())
-              [HolSmtTheory.ALL_DISTINCT_NIL,
-               HolSmtTheory.ALL_DISTINCT_CONS])
-          (* |- ALL_DISTINCT [v1; ...; vn] = general, n >= 2 *)
-          fun expanded element_type variables general =
-            let
-              val n = Vector.length variables
-              val index = Vector.foldli
-                (fn (i, variable, map) =>
-                   Redblackmap.insert (map, variable, i))
-                (Redblackmap.mkDict Term.compare) variables
-              fun pair term =
-                let val (left, right) =
-                  boolSyntax.dest_eq (boolSyntax.dest_neg term)
-                in
-                  (Redblackmap.find (index, left),
-                   Redblackmap.find (index, right))
-                end
-              fun slot (i, j) = Int.min (i, j) * n + Int.max (i, j)
-              val pairs = Array.array (n * n, boolTheory.TRUTH)
-              fun spread theorem term =
-                if boolSyntax.is_conj term then
-                  let val (left, right) = boolSyntax.dest_conj term in
-                    spread (Thm.CONJUNCT1 theorem) left;
-                    spread (Thm.CONJUNCT2 theorem) right
-                  end
-                else
-                  let val (i, j) = pair term in
-                    Array.update (pairs, slot (i, j),
-                      if i < j then theorem else Drule.NOT_EQ_SYM theorem)
-                  end
-              fun assemble term =
-                if boolSyntax.is_conj term then
-                  let val (left, right) = boolSyntax.dest_conj term in
-                    Thm.CONJ (assemble left) (assemble right)
-                  end
-                else
-                  let
-                    val (i, j) = pair term
-                    val theorem = Array.sub (pairs, slot (i, j))
-                  in
-                    if i < j then theorem else Drule.NOT_EQ_SYM theorem
-                  end
-              val unfolded = Library.all_distinct_unfolded (listSyntax.mk_list
-                (Vector.foldr op:: [] variables, element_type))
-              val ordered = boolSyntax.rhs (Thm.concl unfolded)
-              val _ = spread (Thm.ASSUME ordered) ordered
-              val forward = assemble general
-              val _ = spread (Thm.ASSUME general) general
-              val backward = assemble ordered
+          val n = Vector.length variables
+          val index = Vector.foldli
+            (fn (i, variable, map) =>
+               Redblackmap.insert (map, variable, i))
+            (Redblackmap.mkDict Term.compare) variables
+          fun pair term =
+            let val (left, right) =
+              boolSyntax.dest_eq (boolSyntax.dest_neg term)
             in
-              Thm.TRANS unfolded (Drule.IMP_ANTISYM_RULE
-                (Thm.DISCH ordered forward) (Thm.DISCH general backward))
+              (Redblackmap.find (index, left),
+               Redblackmap.find (index, right))
             end
-          fun lemma (elements, element_type) right =
+          fun slot (i, j) = Int.min (i, j) * n + Int.max (i, j)
+          val pairs = Array.array (n * n, boolTheory.TRUTH)
+          fun spread theorem term =
+            if boolSyntax.is_conj term then
+              let val (left, right) = boolSyntax.dest_conj term in
+                spread (Thm.CONJUNCT1 theorem) left;
+                spread (Thm.CONJUNCT2 theorem) right
+              end
+            else
+              let val (i, j) = pair term in
+                Array.update (pairs, slot (i, j),
+                  if i < j then theorem else Drule.NOT_EQ_SYM theorem)
+              end
+          fun assemble term =
+            if boolSyntax.is_conj term then
+              let val (left, right) = boolSyntax.dest_conj term in
+                Thm.CONJ (assemble left) (assemble right)
+              end
+            else
+              let
+                val (i, j) = pair term
+                val theorem = Array.sub (pairs, slot (i, j))
+              in
+                if i < j then theorem else Drule.NOT_EQ_SYM theorem
+              end
+          val unfolded = Library.all_distinct_unfolded (listSyntax.mk_list
+            (Vector.foldr op:: [] variables, element_type))
+          val ordered = boolSyntax.rhs (Thm.concl unfolded)
+          val _ = spread (Thm.ASSUME ordered) ordered
+          val forward = assemble general
+          val _ = spread (Thm.ASSUME general) general
+          val backward = assemble ordered
+        in
+          Thm.TRANS unfolded (Drule.IMP_ANTISYM_RULE
+            (Thm.DISCH ordered forward) (Thm.DISCH general backward))
+        end
+      fun lemma (elements, element_type) right =
+        let
+          val n = List.length elements
+          val positions = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4, initial = 7,
+             plateau = 4093}
+          fun place (term, (i, repeated)) =
+            if Option.isSome (SmtPointerTable.lookup positions term)
+            then (i + 1, true)
+            else (SmtPointerTable.insert positions term i;
+                  (i + 1, repeated))
+          val (_, repeated) = List.foldl place (0, false) elements
+          (* R over the variables, if R conjoins each pair once *)
+          fun generalised () =
             let
-              val n = List.length elements
-              val positions = SmtPointerTable.new
-                {hint = SmtReplayImport.pointer_code 4, initial = 7,
-                 plateau = 4093}
-              fun place (term, (i, repeated)) =
-                if Option.isSome (SmtPointerTable.lookup positions term)
-                then (i + 1, true)
-                else (SmtPointerTable.insert positions term i;
-                      (i + 1, repeated))
-              val (_, repeated) = List.foldl place (0, false) elements
-              (* R over the variables, if R conjoins each pair once *)
-              fun generalised () =
-                let
-                  val variables = Vector.fromList
-                    (List.map (fn _ => Term.genvar element_type) elements)
-                  val seen = Array.array (n * n, false)
-                  fun literal term =
-                    case Lib.total (boolSyntax.dest_eq o boolSyntax.dest_neg)
-                        term of
-                      SOME (left, right) =>
-                        (case (SmtPointerTable.lookup positions left,
-                               SmtPointerTable.lookup positions right) of
-                           (SOME i, SOME j) =>
-                             let val k = Int.min (i, j) * n + Int.max (i, j)
-                             in
-                               if i = j orelse Array.sub (seen, k) then NONE
-                               else
-                                 (Array.update (seen, k, true);
-                                  SOME (boolSyntax.mk_neg (boolSyntax.mk_eq
-                                    (Vector.sub (variables, i),
-                                     Vector.sub (variables, j)))))
-                             end
-                         | _ => NONE)
+              val variables = Vector.fromList
+                (List.map (fn _ => Term.genvar element_type) elements)
+              val seen = Array.array (n * n, false)
+              fun literal term =
+                case Lib.total (boolSyntax.dest_eq o boolSyntax.dest_neg)
+                    term of
+                  SOME (left, right) =>
+                    (case (SmtPointerTable.lookup positions left,
+                           SmtPointerTable.lookup positions right) of
+                       (SOME i, SOME j) =>
+                         let val k = Int.min (i, j) * n + Int.max (i, j)
+                         in
+                           if i = j orelse Array.sub (seen, k) then NONE
+                           else
+                             (Array.update (seen, k, true);
+                              SOME (boolSyntax.mk_neg (boolSyntax.mk_eq
+                                (Vector.sub (variables, i),
+                                 Vector.sub (variables, j)))))
+                         end
+                     | _ => NONE)
+                | NONE => NONE
+              fun rebuild term =
+                if boolSyntax.is_conj term then
+                  let val (left, right) = boolSyntax.dest_conj term in
+                    case rebuild left of
+                      SOME left' =>
+                        Option.map (fn right' =>
+                            boolSyntax.mk_conj (left', right'))
+                          (rebuild right)
                     | NONE => NONE
-                  fun rebuild term =
-                    if boolSyntax.is_conj term then
-                      let val (left, right) = boolSyntax.dest_conj term in
-                        case rebuild left of
-                          SOME left' =>
-                            Option.map (fn right' =>
-                                boolSyntax.mk_conj (left', right'))
-                              (rebuild right)
-                        | NONE => NONE
-                      end
-                    else literal term
-                in
-                  Option.map (fn general => (variables, general))
-                    (rebuild right)
-                end
-            in
-              if Term.same_const right boolSyntax.F then
-                (* a closed element stays: the simplifier evaluates it *)
-                schematic prove
-                  (if repeated
-                   then List.filter
-                     (Library.exists_shared_subterm Term.is_var) elements
-                   else [])
-                  target
-              else if repeated orelse
-                      List.length (boolSyntax.strip_conj right) <>
-                      n * (n - 1) div 2
-              then prove target
-              else
-                case generalised () of
-                  SOME (variables, general) =>
-                    Thm.INST
-                      (ListPair.map
-                         (fn (variable, element) =>
-                            {redex = variable, residue = element})
-                         (Vector.foldr op:: [] variables, elements))
-                      (expanded element_type variables general)
-                | NONE => prove target
-            end
-        in
-          case Lib.total boolSyntax.dest_eq target of
-            SOME (left, right) =>
-              (case Lib.total (listSyntax.dest_list o
-                     listSyntax.dest_all_distinct) left of
-                 SOME list => lemma list right
-               | NONE => prove target)
-          | NONE => prove target
-        end
-      fun total_eq_ediv a b = Library.law_specl ediv_total_eq_law [a, b]
-      fun total_eq_emod a b = Library.law_specl emod_total_eq_law [a, b]
-      fun list_terms term =
-        #1 (listSyntax.dest_list term)
-        handle Feedback.HOL_ERR _ =>
-          raise ERR name "expected a CPC :list argument"
-      fun fold_int operation terms =
-        case terms of
-          [] => intSyntax.zero_tm
-        | first :: rest => List.foldl
-            (fn (right, left) => operation (left, right)) first rest
-      (* [~(c = 0)] |- smt_emod_total (smt_emod_total r c) c =
-         smt_emod_total r c *)
-      fun absorbed c r =
-        Thm.MP (Library.law_specl emod_total_absorb_law [c, r])
-          (Thm.ASSUME (guard_not_zero c))
-      (* [~(c = 0)] |- smt_emod_total (fold (ts @ [smt_emod_total r c] @
-         ss)) c = smt_emod_total (fold (ts @ [r] @ ss)) c, from absorbed
-         by the congruence laws along the context: no operand is looked
-         inside *)
-      fun mod_congruence c ts r ss (left_law, right_law) operation =
-        let
-          val nonzero = Thm.ASSUME (guard_not_zero c)
-          fun congruence law (theorem, s) =
-            let
-              val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
-            in
-              Thm.MP (Thm.MP (Library.law_specl law
-                  [c, Term.rand (Term.rator left),
-                   Term.rand (Term.rator right), s])
-                nonzero)
-                theorem
-            end
-          val prefixed = case ts of
-              [] => absorbed c r
-            | _ => congruence right_law (absorbed c r, fold_int operation ts)
-        in
-          List.foldl (fn (s, theorem) => congruence left_law (theorem, s))
-            prefixed ss
-        end
-      fun mod_context c ts r ss laws operation =
-        let
-          val ts = list_terms ts
-          val ss = list_terms ss
-          val inner = smt_emod_total (r, c)
-          val left_context = fold_int operation (ts @ [inner] @ ss)
-          val right_context = fold_int operation (ts @ [r] @ ss)
-          val target = boolSyntax.mk_eq
-            (smt_emod_total (left_context, c),
-             smt_emod_total (right_context, c))
-          val guard = guard_not_zero c
-        in
-          guarded name guard target
-            (bossLib.ASM_SIMP_TAC (bossLib.srw_ss())
-              [HolSmtTheory.smt_emod_total_def,
-               integerTheory.EMOD_DEF,
-               integerTheory.INT_MOD_MOD,
-               integerTheory.INT_MOD_ADD_MULTIPLES])
-          handle primary as Feedback.HOL_ERR _ =>
-            if shared_operands (c :: r :: ts @ ss) then
-              (mod_congruence c ts r ss laws operation
-               handle Feedback.HOL_ERR _ => raise primary)
-            else raise primary
-        end
-      fun mod_context_add args =
-        (case args of
-           [c, ts, r, ss] => mod_context c ts r ss emod_total_add_laws intSyntax.mk_plus
-         | _ => raise ERR name "expected c, ts, r, ss arguments")
-      fun mod_context_mult args =
-        (case args of
-           [c, ts, r, ss] => mod_context c ts r ss emod_total_mult_laws intSyntax.mk_mult
-         | _ => raise ERR name "expected c, ts, r, ss arguments")
-    in case (name, args) of
-      ("exists-elim", [target]) =>
-        let
-        in
-          Tactical.TAC_PROOF (([], target),
-            bossLib.SIMP_TAC (bossLib.srw_ss()) [boolTheory.NOT_FORALL_THM])
-        end
-    | ("bool-double-not-elim", [p]) =>
-        let
-          val variable = Term.genvar Type.bool
-          val law = Thm.SPEC variable (Thm.CONJUNCT1 boolTheory.NOT_CLAUSES)
-        in observed_inst [{redex = variable, residue = p}] law end
-    | ("bool-impl-elim", [left, right]) =>
-        let
-          val left_variable = Term.genvar Type.bool
-          val right_variable = Term.genvar Type.bool
-          val law = Drule.SPECL [left_variable, right_variable]
-            boolTheory.IMP_DISJ_THM
-        in
-          observed_inst
-            [{redex = left_variable, residue = left},
-             {redex = right_variable, residue = right}] law
-        end
-    | ("bool-eq-false", [p]) =>
-        let
-          val variable = Term.genvar Type.bool
-          val law = List.nth (Drule.CONJUNCTS
-            (Thm.SPEC variable boolTheory.EQ_CLAUSES), 3)
-        in observed_inst [{redex = variable, residue = p}] law end
-    | ("bool-eq-true", [p]) =>
-        let
-          val variable = Term.genvar Type.bool
-          val law = List.nth (Drule.CONJUNCTS
-            (Thm.SPEC variable boolTheory.EQ_CLAUSES), 1)
-        in observed_inst [{redex = variable, residue = p}] law end
-    | ("bool-xor-comm", [left, right]) =>
-        let
-          val left_variable = Term.genvar Type.bool
-          val right_variable = Term.genvar Type.bool
-          val law = xor_tautology (boolSyntax.mk_eq
-            (bool_xor (left_variable, right_variable),
-             bool_xor (right_variable, left_variable)))
-        in
-          observed_inst
-            [{redex = left_variable, residue = left},
-             {redex = right_variable, residue = right}] law
-        end
-    | ("bool-xor-false", [p]) =>
-        let
-          val variable = Term.genvar Type.bool
-          val law = xor_tautology (boolSyntax.mk_eq
-            (bool_xor (variable, boolSyntax.F), variable))
-        in observed_inst [{redex = variable, residue = p}] law end
-    | ("bool-xor-true", [p]) =>
-        let
-          val variable = Term.genvar Type.bool
-          val law = xor_tautology (boolSyntax.mk_eq
-            (bool_xor (variable, boolSyntax.T),
-             boolSyntax.mk_neg variable))
-        in observed_inst [{redex = variable, residue = p}] law end
-    | ("bool-impl-false1", [p]) =>
-        law_instance implies_false_law (boolSyntax.mk_eq
-          (boolSyntax.mk_imp (p, boolSyntax.F), boolSyntax.mk_neg p))
-    | ("bool-impl-true1", [p]) =>
-        law_instance implies_true_law (boolSyntax.mk_eq
-          (boolSyntax.mk_imp (p, boolSyntax.T), boolSyntax.T))
-    | ("bool-impl-true2", [p]) =>
-        law_instance true_implies_law (boolSyntax.mk_eq
-          (boolSyntax.mk_imp (boolSyntax.T, p), p))
-    | ("bool-eq-nrefl", [p]) =>
-        law_instance HolSmtTheory.polarity_eq_neg (boolSyntax.mk_eq
-          (boolSyntax.mk_eq (p, boolSyntax.mk_neg p), boolSyntax.F))
-    | ("eq-symm", [left, right]) =>
-        let
-          val left_right = boolSyntax.mk_eq (left,right)
-          val right_left = boolSyntax.mk_eq (right,left)
-          val l = Term.genvar (Term.type_of left)
-          val r = Term.genvar (Term.type_of right)
-          val lr = boolSyntax.mk_eq (l,r)
-          val rl = boolSyntax.mk_eq (r,l)
-          val template = boolSyntax.mk_eq (lr,rl)
-          (* IMP_ANTISYM_RULE specializes twice. Do that on the small
-             template, not after inserting an already realized operand:
-             the second specialization otherwise rebuilds the first. *)
-          val small = Drule.IMP_ANTISYM_RULE
-            (Thm.DISCH lr (Thm.SYM (Thm.ASSUME lr)))
-            (Thm.DISCH rl (Thm.SYM (Thm.ASSUME rl)))
-          val theorem = observed_inst
-            [{redex=l,residue=left},{redex=r,residue=right}] small
-          val operands = [(l,left),(r,right)]
-          val target = CPC_ProducerCandidate.candidate template operands
-            (boolSyntax.mk_eq (left_right,right_left))
-        in retain_producer_conclusion template operands target theorem end
-    | ("bool-not-eq-elim2", [left, right]) =>
-        schematic (tautology name) [left, right] (boolSyntax.mk_eq
-          (boolSyntax.mk_neg (boolSyntax.mk_eq (left, right)),
-           boolSyntax.mk_eq (left, boolSyntax.mk_neg right)))
-    | ("bool-not-eq-elim1", [left, right]) =>
-        schematic (tautology name) [left, right] (boolSyntax.mk_eq
-          (boolSyntax.mk_neg (boolSyntax.mk_eq (left, right)),
-           boolSyntax.mk_eq (boolSyntax.mk_neg left, right)))
-    | ("distinct-elim", [target]) => distinct_lemma target
-    | ("distinct-false", [target]) => distinct_lemma target
-    | ("eq-ite-lift", operands as [_, _, _, _]) =>
-        arith_ite_lift boolSyntax.mk_eq operands
-    | ("arith-leq-ite-lift", operands) =>
-        arith_ite_lift arith_leq operands
-    | ("arith-geq-ite-lift", operands) =>
-        arith_ite_lift arith_geq operands
-    | ("bool-or-taut2", [prefix, atom, middle, suffix]) =>
-        let
-          fun disjuncts term =
-            if Term.aconv term boolSyntax.F then []
-            else boolSyntax.strip_disj term
-          val prefix = disjuncts prefix
-          val middle = disjuncts middle
-          val suffix = disjuncts suffix
-        in
-          schematic (tautology name) (atom :: prefix @ middle @ suffix)
-            (boolSyntax.mk_eq (boolSyntax.list_mk_disj (prefix @
-               [boolSyntax.mk_neg atom] @ middle @ [atom] @ suffix),
-             boolSyntax.T))
-        end
-    | ("bool-or-de-morgan", [left, right, rest]) =>
-        let
-          val tail = if Term.aconv rest boolSyntax.F then right
-            else boolSyntax.mk_disj (right, rest)
-        in
-          schematic (tautology name) [left, right, rest] (boolSyntax.mk_eq
-            (boolSyntax.mk_neg (boolSyntax.mk_disj (left, tail)),
-             boolSyntax.mk_conj (boolSyntax.mk_neg left, boolSyntax.mk_neg tail)))
-        end
-    | ("bool-and-de-morgan", [left, right, rest]) =>
-        let
-          val tail = if Term.aconv rest boolSyntax.T then right
-            else boolSyntax.mk_conj (right, rest)
-        in
-          schematic (tautology name) [left, right, rest] (boolSyntax.mk_eq
-            (boolSyntax.mk_neg (boolSyntax.mk_conj (left, tail)),
-             boolSyntax.mk_disj (boolSyntax.mk_neg left, boolSyntax.mk_neg tail)))
-        end
-    | ("bool-implies-de-morgan", [left, right]) =>
-        schematic (tautology name) [left, right] (boolSyntax.mk_eq
-          (boolSyntax.mk_neg (boolSyntax.mk_imp (left, right)),
-           boolSyntax.mk_conj (left, boolSyntax.mk_neg right)))
-    | ("distinct-binary-elim", [left, right]) =>
-        law_instance Library.distinct_pair_law (boolSyntax.mk_eq
-          (listSyntax.mk_all_distinct
-             (listSyntax.mk_list ([left, right], Term.type_of left)),
-           boolSyntax.mk_neg (boolSyntax.mk_eq (left, right))))
-    | ("array-read-over-write-split",
-       [array, index, value, update_index]) =>
-        (Library.law_specl update_split_law
-           [array, update_index, value, index]
-         handle Feedback.HOL_ERR holerr =>
-           raise ERR "array-read-over-write-split"
-             ("APPLY_UPDATE_THM instantiation failed: " ^
-              Feedback.message_of holerr))
-    | ("array-read-over-write", [array, index, value]) =>
-        Library.law_specl update_apply_law [index, value, array]
-    | ("array-read-over-write2", [array, update_index, index, value]) =>
-        (* writing the value read at [index] needs no guard *)
-        if Term.aconv value (Term.mk_comb (array, index)) then
-          Library.law_specl update_read_back_law [array, update_index, index]
-        else
-          Library.law_specl update_other_law
-            [update_index, index, value, array]
-    | ("array-store-overwrite", [array, index, old_value, new_value]) =>
-        Library.law_specl update_eq_law [array, index, old_value, new_value]
-    | ("array-store-self", [array, index]) =>
-        Library.law_specl update_id_law [array, index]
-    | ("array-store-swap",
-       [array, left_index, right_index, left_value, right_value]) =>
-        Library.law_specl update_commutes_law
-          [array, right_index, left_index, right_value, left_value]
-    | ("absorb", [target]) =>
-        if is_reglan_equiv target then SmtRegLanProve.rewrite target
-        else let
-          fun schematic_absorb () =
-            let
-              val (left, right) = boolSyntax.dest_eq target
-              val variable = Term.genvar Type.bool
-              fun instantiate law operand = observed_inst
-                [{redex = variable, residue = operand}] law
-              val conj_left_law = tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                (boolSyntax.mk_conj (boolSyntax.F, variable), boolSyntax.F))
-              val conj_right_law = tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                (boolSyntax.mk_conj (variable, boolSyntax.F), boolSyntax.F))
-              val disj_left_law = tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                (boolSyntax.mk_disj (boolSyntax.T, variable), boolSyntax.T))
-              val disj_right_law = tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                (boolSyntax.mk_disj (variable, boolSyntax.T), boolSyntax.T))
-              fun nested_absorb dest absorber left_law right_law term =
-                if Term.aconv term absorber then Thm.REFL term
-                else
-                  let
-                    val (first, second) = dest term
-                    val (application, _) = Term.dest_comb term
-                    val (operator, _) = Term.dest_comb application
-                    fun through_right theorem =
-                      let
-                        val congruence = Thm.MK_COMB
-                          (Thm.MK_COMB (Thm.REFL operator,
-                            Thm.REFL first), theorem)
-                        val congruence = Thm.TRANS
-                          (Thm.REFL term) congruence
-                      in Thm.TRANS congruence
-                        (instantiate right_law first) end
-                    fun through_left theorem =
-                      let
-                        val congruence = Thm.MK_COMB
-                          (Thm.MK_COMB (Thm.REFL operator, theorem),
-                            Thm.REFL second)
-                        val congruence = Thm.TRANS
-                          (Thm.REFL term) congruence
-                      in Thm.TRANS congruence
-                        (instantiate left_law second) end
-                  in
-                    through_right
-                      (nested_absorb dest absorber left_law right_law second)
-                    handle Feedback.HOL_ERR _ =>
-                      through_left
-                        (nested_absorb dest absorber left_law right_law first)
                   end
+                else literal term
             in
-              if Term.aconv right boolSyntax.F andalso
-                 Option.isSome (Lib.total boolSyntax.dest_conj left) then
-                nested_absorb boolSyntax.dest_conj boolSyntax.F
-                  conj_left_law conj_right_law left
-              else if Term.aconv right boolSyntax.T andalso
-                      Option.isSome (Lib.total boolSyntax.dest_disj left) then
-                nested_absorb boolSyntax.dest_disj boolSyntax.T
-                  disj_left_law disj_right_law left
-              else case Lib.total boolSyntax.dest_conj left of
-                SOME (first, second) =>
-                  if Term.aconv first boolSyntax.F andalso
-                     Term.aconv right boolSyntax.F then
-                    instantiate
-                      (tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                        (boolSyntax.mk_conj (boolSyntax.F, variable),
-                         boolSyntax.F))) second
-                  else if Term.aconv second boolSyntax.F andalso
-                          Term.aconv right boolSyntax.F then
-                    instantiate
-                      (tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                        (boolSyntax.mk_conj (variable, boolSyntax.F),
-                         boolSyntax.F))) first
-                  else raise ERR "absorb" "not conjunction absorption"
-              | NONE =>
-                  (case Lib.total boolSyntax.dest_disj left of
-                     SOME (first, second) =>
-                       if Term.aconv first boolSyntax.T andalso
-                          Term.aconv right boolSyntax.T then
-                         instantiate
-                           (tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                             (boolSyntax.mk_disj
-
-                                (boolSyntax.T, variable), boolSyntax.T)))
-                           second
-                       else if Term.aconv second boolSyntax.T andalso
-                               Term.aconv right boolSyntax.T then
-                         instantiate
-                           (tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                             (boolSyntax.mk_disj
-                                (variable, boolSyntax.T), boolSyntax.T)))
-                           first
-                       else raise ERR "absorb" "not disjunction absorption"
-                   | NONE => raise ERR "absorb" "not Boolean absorption")
+              Option.map (fn general => (variables, general))
+                (rebuild right)
             end
         in
-          schematic_absorb ()
-          handle Feedback.HOL_ERR _ =>
-            (profile "CPC(rung:RARE/absorb/simp)" Tactical.TAC_PROOF
-               (([], target), bossLib.SIMP_TAC boolSimps.bool_ss [])
-             handle Feedback.HOL_ERR _ =>
-               profile "CPC(rung:RARE/absorb/word_arith)"
-                 wordsLib.WORD_ARITH_PROVE target)
+          if Term.same_const right boolSyntax.F then
+            (* a closed element stays: the simplifier evaluates it *)
+            schematic prove
+              (if repeated
+               then List.filter
+                 (Library.exists_shared_subterm Term.is_var) elements
+               else [])
+              target
+          else if repeated orelse
+                  List.length (boolSyntax.strip_conj right) <>
+                  n * (n - 1) div 2
+          then prove target
+          else
+            case generalised () of
+              SOME (variables, general) =>
+                Thm.INST
+                  (ListPair.map
+                     (fn (variable, element) =>
+                        {redex = variable, residue = element})
+                     (Vector.foldr op:: [] variables, elements))
+                  (expanded element_type variables general)
+            | NONE => prove target
         end
-    | ("arith-div-total-zero-real", [term]) =>
-        law_instance SmtReplayCanon.real_div_zero_law (boolSyntax.mk_eq
-          (realSyntax.mk_div (term, realSyntax.zero_tm), realSyntax.zero_tm))
-    | ("arith-div-total-zero-int", [term]) =>
-        law_instance SmtReplayCanon.real_div_zero_law (boolSyntax.mk_eq
-          (realSyntax.mk_div (intrealSyntax.mk_real_of_int term,
-             realSyntax.zero_tm),
-           realSyntax.zero_tm))
-    | ("arith-int-div-total", [a, b]) =>
-        Thm.SYM
-          (Thm.MP (total_eq_ediv a b)
-            (guard_thm (guard_not_zero b)))
-    | ("arith-int-div-total-one", [a]) =>
-        Thm.SPEC a HolSmtTheory.smt_ediv_total_one
-    | ("arith-int-div-total-zero", [a]) =>
-        Thm.SPEC a HolSmtTheory.smt_ediv_total_zero
-    | ("arith-int-div-total-neg", [a, b]) =>
-        Thm.MP (Library.law_specl ediv_total_neg_law [a, b])
-          (guard_thm (intSyntax.mk_less (b, intSyntax.zero_tm)))
-    | ("arith-int-mod-total", [a, b]) =>
-        Thm.SYM
-          (Thm.MP (total_eq_emod a b)
-            (guard_thm (guard_not_zero b)))
-    | ("arith-int-mod-total-one", [a]) =>
-        Thm.SPEC a HolSmtTheory.smt_emod_total_one
-    | ("arith-int-mod-total-zero", [a]) =>
-        Thm.SPEC a HolSmtTheory.smt_emod_total_zero
-    | ("arith-int-mod-total-neg", [a, b]) =>
-        Thm.MP (Library.law_specl emod_total_neg_law [a, b])
-          (guard_thm (intSyntax.mk_less (b, intSyntax.zero_tm)))
-    | ("arith-divisible-elim", [n, t]) =>
-        (divisible_elim n t handle primary as Feedback.HOL_ERR _ =>
-          if shared_operands [n, t] then
-            (Library.law_specl (!(divisible_elim_law ())) [n, t]
-             handle Feedback.HOL_ERR _ => raise primary)
-          else raise primary)
-    | ("arith-mod-over-mod-1", [c, r]) =>
-        let
-          val guard = guard_not_zero c
-          val target = boolSyntax.mk_eq
-            (smt_emod_total (smt_emod_total (r, c), c),
-             smt_emod_total (r, c))
-        in
-          guarded name guard target
-            (bossLib.ASM_SIMP_TAC (bossLib.srw_ss())
-              [HolSmtTheory.smt_emod_total_def,
-               integerTheory.EMOD_DEF,
-               integerTheory.INT_MOD_MOD])
-        end
-    | ("arith-mod-over-mod", args) => mod_context_add args
-    | ("arith-mod-over-mod-mult", args) => mod_context_mult args
-    | _ => raise ERR name "unsupported CPC RARE rewrite argument shape"
-    end
-
-  fun rare_rewrite_provenance name (located_args : located_term list)
-      theorem =
-    let
-      fun semantic_provenance () =
-        conjunction_free_semantic_provenance
-          ("CPC RARE rewrite " ^ name ^
-           " produced a result containing an exact conjunction")
-          (Thm.concl theorem)
-      fun exact_argument_or_semantic located =
-        if Term.aconv (#term located) (Thm.concl theorem) then
-          #provenance located
-        else semantic_provenance ()
     in
-      case (name, located_args) of
-          ("bool-double-not-elim", [located]) =>
-            let val operand = #provenance located in
-              EqualityProvenance
-                (ApplicationProvenance ("not",
-                   [ApplicationProvenance ("not", [operand])]), operand)
-            end
-        | ("eq-symm", [left, right]) =>
-            let
-              val left_provenance = #provenance left
-              val right_provenance = #provenance right
-            in
-              EqualityProvenance
-                (EqualityProvenance
-                   (left_provenance, right_provenance),
-                 EqualityProvenance
-                   (right_provenance, left_provenance))
-            end
-        | ("bool-eq-false", [located]) =>
-            let val operand = #provenance located in
-              EqualityProvenance
-                (EqualityProvenance
-                   (operand, AtomicProvenance),
-                 ApplicationProvenance ("not", [operand]))
-            end
-        | (_, [located]) => exact_argument_or_semantic located
-        | _ => semantic_provenance ()
+      case Lib.total boolSyntax.dest_eq target of
+        SOME (left, right) =>
+          (case Lib.total (listSyntax.dest_list o
+                 listSyntax.dest_all_distinct) left of
+             SOME list => lemma list right
+           | NONE => prove target)
+      | NONE => prove target
     end
+
+  fun replay_absorb target =
+    if is_reglan_equiv target then SmtRegLanProve.rewrite target
+    else let
+      fun schematic_absorb () =
+        let
+          val (left, right) = boolSyntax.dest_eq target
+          val variable = Term.genvar Type.bool
+          fun instantiate law operand = observed_inst
+            [{redex = variable, residue = operand}] law
+          val conj_left_law = tautLib.TAUT_PROVE (boolSyntax.mk_eq
+            (boolSyntax.mk_conj (boolSyntax.F, variable), boolSyntax.F))
+          val conj_right_law = tautLib.TAUT_PROVE (boolSyntax.mk_eq
+            (boolSyntax.mk_conj (variable, boolSyntax.F), boolSyntax.F))
+          val disj_left_law = tautLib.TAUT_PROVE (boolSyntax.mk_eq
+            (boolSyntax.mk_disj (boolSyntax.T, variable), boolSyntax.T))
+          val disj_right_law = tautLib.TAUT_PROVE (boolSyntax.mk_eq
+            (boolSyntax.mk_disj (variable, boolSyntax.T), boolSyntax.T))
+          fun nested_absorb dest absorber left_law right_law term =
+            if Term.aconv term absorber then Thm.REFL term
+            else
+              let
+                val (first, second) = dest term
+                val (application, _) = Term.dest_comb term
+                val (operator, _) = Term.dest_comb application
+                fun through_right theorem =
+                  let
+                    val congruence = Thm.MK_COMB
+                      (Thm.MK_COMB (Thm.REFL operator,
+                        Thm.REFL first), theorem)
+                    val congruence = Thm.TRANS
+                      (Thm.REFL term) congruence
+                  in Thm.TRANS congruence
+                    (instantiate right_law first) end
+                fun through_left theorem =
+                  let
+                    val congruence = Thm.MK_COMB
+                      (Thm.MK_COMB (Thm.REFL operator, theorem),
+                        Thm.REFL second)
+                    val congruence = Thm.TRANS
+                      (Thm.REFL term) congruence
+                  in Thm.TRANS congruence
+                    (instantiate left_law second) end
+              in
+                through_right
+                  (nested_absorb dest absorber left_law right_law second)
+                handle Feedback.HOL_ERR _ =>
+                  through_left
+                    (nested_absorb dest absorber left_law right_law first)
+              end
+        in
+          if Term.aconv right boolSyntax.F andalso
+             Option.isSome (Lib.total boolSyntax.dest_conj left) then
+            nested_absorb boolSyntax.dest_conj boolSyntax.F
+              conj_left_law conj_right_law left
+          else if Term.aconv right boolSyntax.T andalso
+                  Option.isSome (Lib.total boolSyntax.dest_disj left) then
+            nested_absorb boolSyntax.dest_disj boolSyntax.T
+              disj_left_law disj_right_law left
+          else case Lib.total boolSyntax.dest_conj left of
+            SOME (first, second) =>
+              if Term.aconv first boolSyntax.F andalso
+                 Term.aconv right boolSyntax.F then
+                instantiate
+                  (tautLib.TAUT_PROVE (boolSyntax.mk_eq
+                    (boolSyntax.mk_conj (boolSyntax.F, variable),
+                     boolSyntax.F))) second
+              else if Term.aconv second boolSyntax.F andalso
+                      Term.aconv right boolSyntax.F then
+                instantiate
+                  (tautLib.TAUT_PROVE (boolSyntax.mk_eq
+                    (boolSyntax.mk_conj (variable, boolSyntax.F),
+                     boolSyntax.F))) first
+              else raise ERR "absorb" "not conjunction absorption"
+          | NONE =>
+              (case Lib.total boolSyntax.dest_disj left of
+                 SOME (first, second) =>
+                   if Term.aconv first boolSyntax.T andalso
+                      Term.aconv right boolSyntax.T then
+                     instantiate
+                       (tautLib.TAUT_PROVE (boolSyntax.mk_eq
+                         (boolSyntax.mk_disj
+
+                            (boolSyntax.T, variable), boolSyntax.T)))
+                       second
+                   else if Term.aconv second boolSyntax.T andalso
+                           Term.aconv right boolSyntax.T then
+                     instantiate
+                       (tautLib.TAUT_PROVE (boolSyntax.mk_eq
+                         (boolSyntax.mk_disj
+                            (variable, boolSyntax.T), boolSyntax.T)))
+                       first
+                   else raise ERR "absorb" "not disjunction absorption"
+               | NONE => raise ERR "absorb" "not Boolean absorption")
+        end
+    in
+      schematic_absorb ()
+      handle Feedback.HOL_ERR _ =>
+        (profile "CPC(rung:RARE/absorb/simp)" Tactical.TAC_PROOF
+           (([], target), bossLib.SIMP_TAC boolSimps.bool_ss [])
+         handle Feedback.HOL_ERR _ =>
+           profile "CPC(rung:RARE/absorb/word_arith)"
+             wordsLib.WORD_ARITH_PROVE target)
+    end
+
+  fun replay_exists_elim target =
+    Tactical.TAC_PROOF (([], target),
+      bossLib.SIMP_TAC (bossLib.srw_ss()) [boolTheory.NOT_FORALL_THM])
 
   fun arithmetic_endpoint_equality target =
     let
@@ -3315,158 +2608,6 @@ local
 
   val blast_word_rewrite = try_word_proof "CPC(rung:word/blast_rewrite)"
     Library.replay_BBLAST_PROVE
-
-  fun replay_bv_word_rewrite name args =
-    let
-      fun natural term = Arbint.toNat (intSyntax.int_of_term term)
-      fun extract high low word =
-        let
-          val hi = natural high
-          val lo = natural low
-          val _ = Arbnum.<= (lo, hi) orelse
-            raise ERR name "extraction lower bound exceeds upper bound"
-        in wordsSyntax.mk_word_extract
-          (numSyntax.mk_numeral hi, numSyntax.mk_numeral lo, word,
-           fcpLib.index_type (Arbnum.plus1 (Arbnum.- (hi, lo)))) end
-      fun literal value width = wordsSyntax.mk_word (value, width)
-      val zero_int = intSyntax.zero_tm
-      (* Each rewrite holds of any word operands given the literals *)
-      val (operands, target) =
-        case (name, args) of
-          ("bv-extract-whole", [word, high]) =>
-            let
-              val width = fcpLib.index_to_num (wordsSyntax.dim_of word)
-              val _ = natural high = Arbnum.- (width, Arbnum.one) orelse
-                raise ERR name "whole extraction must preserve the width"
-            in ([word], boolSyntax.mk_eq (extract high zero_int word, word))
-            end
-        | ("bv-extract-not", [word, low, high]) =>
-            let
-              val width = fcpLib.index_to_num (wordsSyntax.dim_of word)
-              val _ = Arbnum.< (natural high, width) orelse
-                raise ERR name "extraction exceeds the operand width"
-            in ([word], boolSyntax.mk_eq
-              (extract high low (wordsSyntax.mk_word_1comp word),
-               wordsSyntax.mk_word_1comp (extract high low word))) end
-        | ("bv-extract-concat-1", [word, prefix, upper, low, high]) =>
-            let
-              val _ = listSyntax.is_nil prefix orelse
-                raise ERR name "unsupported nonempty concatenation prefix"
-              val width = fcpLib.index_to_num (wordsSyntax.dim_of word)
-              val _ = Arbnum.< (natural high, width) orelse
-                raise ERR name "extraction reaches the upper concatenand"
-            in ([word, upper], boolSyntax.mk_eq
-              (extract high low (wordsSyntax.mk_word_concat (upper, word)),
-               extract high low word)) end
-        | (_, [word, amount, size, endpoint]) =>
-            let
-              val _ = name = "bv-shl-by-const-1" orelse
-                      name = "bv-lshr-by-const-1" orelse
-                raise ERR name "unsupported word rewrite"
-              val shift = natural amount
-              val width = fcpLib.index_to_num (wordsSyntax.dim_of word)
-              val left_shift = name = "bv-shl-by-const-1"
-              val _ = natural size = width andalso
-                      Arbnum.< (Arbnum.zero, shift) andalso
-                      Arbnum.< (shift, width) orelse
-                raise ERR name "invalid constant-shift width or amount"
-              val expected = if left_shift then
-                  Arbnum.- (width, Arbnum.plus1 shift)
-                else Arbnum.- (width, Arbnum.one)
-              val _ = natural endpoint = expected orelse
-                raise ERR name "incorrect constant-shift extraction endpoint"
-              val shifted =
-                (if left_shift then wordsSyntax.mk_word_lsl_bv
-                 else wordsSyntax.mk_word_lsr_bv)
-                  (word, literal shift width)
-              val zeros = literal Arbnum.zero shift
-              val sliced = if left_shift then
-                  wordsSyntax.mk_word_concat
-                    (extract endpoint zero_int word, zeros)
-                else wordsSyntax.mk_word_concat
-                    (zeros, extract endpoint amount word)
-            in ([word], boolSyntax.mk_eq (shifted, sliced)) end
-        | _ => raise ERR name "unsupported word rewrite argument shape"
-      fun prove goal =
-        Tactical.TAC_PROOF (([], goal),
-          Tactical.THEN
-            (bossLib.SIMP_TAC (bossLib.srw_ss())
-               [wordsTheory.word_lsl_bv_def,
-                wordsTheory.word_lsr_bv_def],
-             wordsLib.WORD_DECIDE_TAC))
-      (* A closed operand stays: the simplifier evaluates it, faster than
-         deciding the rewrite over a variable *)
-      val open_operands = List.filter
-        (Library.exists_shared_subterm Term.is_var) operands
-    in
-      if wordsSyntax.is_word_concat (boolSyntax.rhs target) then
-        schematic (blast_word_rewrite prove) open_operands target
-      else schematic prove open_operands target
-    end
-
-  fun zero_word_like word = wordsSyntax.mk_word
-    (Arbnum.zero, fcpLib.index_to_num (wordsSyntax.dim_of word))
-
-  fun replay_bv_xor_duplicate args =
-    case args of
-      word :: _ =>
-        law_instance xor_self_law (boolSyntax.mk_eq
-          (wordsSyntax.mk_word_xor (word, word), zero_word_like word))
-    | [] => raise ERR "bv-xor-duplicate" "expected a bit-vector argument"
-
-  fun replay_bv_not_idemp args =
-    let val word = expect_one_arg "bv-not-idemp" args in
-      law_instance not_not_law (boolSyntax.mk_eq
-        (wordsSyntax.mk_word_1comp (wordsSyntax.mk_word_1comp word), word))
-    end
-
-  (* ((_ zero_extend 0) x) = x, i.e. w2w x = x at x's own width. *)
-  fun replay_bv_zero_extend_eliminate_0 args =
-    Drule.ISPEC (expect_one_arg "bv-zero-extend-eliminate-0" args)
-      wordsTheory.w2w_id
-
-  fun replay_bv_shift_by_const_0 name shift law args =
-    case args of
-      word :: _ =>
-        law_instance law
-          (boolSyntax.mk_eq (shift (word, zero_word_like word), word))
-    | [] => raise ERR name "expected a bit-vector argument"
-
-  val replay_bv_shl_by_const_0 = replay_bv_shift_by_const_0
-    "bv-shl-by-const-0" wordsSyntax.mk_word_lsl_bv lsl_zero_law
-
-  (* The shell proof holds whenever the amount reaches the width; below it
-     the equation depends on the word itself. *)
-  fun replay_bv_shl_by_const_2 args =
-    case args of
-      word :: amount :: _ =>
-        let
-          val amount = numSyntax.dest_numeral
-            (intSyntax.dest_injected amount)
-          val width = fcpLib.index_to_num (wordsSyntax.dim_of word)
-          val amount_word = wordsSyntax.mk_word (amount, width)
-          val zero = wordsSyntax.mk_word (Arbnum.zero, width)
-          val target = boolSyntax.mk_eq
-            (wordsSyntax.mk_word_lsl_bv (word, amount_word), zero)
-          fun prove target =
-            Tactical.TAC_PROOF (([], target),
-              bossLib.SIMP_TAC (bossLib.srw_ss())
-                [wordsTheory.word_lsl_bv_def, wordsTheory.w2n_n2w,
-                 wordsTheory.LSL_LIMIT])
-        in
-          if Arbnum.<= (width,
-               Arbnum.mod (amount, Arbnum.pow (Arbnum.two, width)))
-          then schematic prove [word] target
-          else prove target
-        end
-    | _ => raise ERR "bv-shl-by-const-2"
-        "expected a bit-vector and a constant shift amount"
-
-  val replay_bv_ashr_by_const_0 = replay_bv_shift_by_const_0
-    "bv-ashr-by-const-0" wordsSyntax.mk_word_asr_bv asr_zero_law
-
-  val replay_bv_lshr_by_const_0 = replay_bv_shift_by_const_0
-    "bv-lshr-by-const-0" wordsSyntax.mk_word_lsr_bv lsr_zero_law
 
   (* Pure word producers can close their Boolean proof on graph names.
      Mixed FP field/LET/beta producers retain their separate local adapter. *)
@@ -5983,69 +5124,6 @@ local
     | replay_alpha_equiv [] =
         raise ERR "alpha_equiv" "expected a quantified source term"
 
-  (* If the branches of a Boolean conditional are complements, cvc5 rewrites
-     the conditional to equality between its condition and then-branch.  The
-     sole premise records that complement relation; propositional replay
-     checks the precise general shape. *)
-  (* (~y = x) ==> ((if c then x else y) = (c = x)) *)
-  val ite_neg_branch_law =
-    let
-      val c = Term.mk_var ("c", Type.bool)
-      val x = Term.mk_var ("x", Type.bool)
-      val y = Term.mk_var ("y", Type.bool)
-    in
-      ([c, x, y], tautLib.TAUT_PROVE (boolSyntax.mk_imp
-        (boolSyntax.mk_eq (boolSyntax.mk_neg y, x),
-         boolSyntax.mk_eq (boolSyntax.mk_cond (c, x, y),
-           boolSyntax.mk_eq (c, x)))))
-    end
-
-  (* The rule's own premise ~else = then, over the argument objects
-     themselves, is an instance of the law.  A premise of another shape,
-     or over copies of the arguments, may relate to them only through
-     their structure: the tautology checker sees that. *)
-  fun replay_ite_neg_branch (args : located_term list) prems =
-    case args of
-      [condition_arg, then_arg, else_arg] =>
-        let
-          val condition = #term condition_arg
-          val then_term = #term then_arg
-          val else_term = #term else_arg
-          val premise = expect_one_premise "ite-neg-branch" prems
-          val rule_premise =
-            case Lib.total boolSyntax.dest_eq (Thm.concl premise) of
-              SOME (negation, positive) =>
-                Portable.pointer_eq (positive, then_term) andalso
-                (case Lib.total boolSyntax.dest_neg negation of
-                   SOME negated => Portable.pointer_eq (negated, else_term)
-                 | NONE => false)
-            | NONE => false
-          val theorem =
-            if rule_premise then
-              Thm.MP (Library.law_specl ite_neg_branch_law
-                [condition, then_term, else_term]) premise
-            else
-              let
-                val target = boolSyntax.mk_eq
-                  (boolSyntax.mk_cond (condition, then_term, else_term),
-                   boolSyntax.mk_eq (condition, then_term))
-              in
-                tautological_consequence premise target
-                handle Feedback.HOL_ERR _ =>
-                  raise ERR "ite-neg-branch"
-                    "premise does not establish complementary Boolean branches"
-              end
-          val c = #provenance condition_arg
-          val x = #provenance then_arg
-          val y = #provenance else_arg
-        in
-          exact_result
-            (EqualityProvenance (ApplicationProvenance ("ite", [c, x, y]),
-               EqualityProvenance (c, x))) theorem
-        end
-    | _ => raise ERR "ite-neg-branch"
-        "expected condition, then-branch, and else-branch arguments"
-
   fun mk_disj_terms [tm] = tm
     | mk_disj_terms (tm :: rest) = boolSyntax.mk_disj (tm, mk_disj_terms rest)
     | mk_disj_terms [] = boolSyntax.F
@@ -7172,48 +6250,6 @@ local
 
   val arith_prove_from_prems = prove_from_prems arith_prove
 
-  fun replay_arith_abs_eq args =
-    case args of
-      [left, right] =>
-        if Lib.equal (Term.type_of left) intSyntax.int_ty then
-          let
-            val target = boolSyntax.mk_eq
-              (boolSyntax.mk_eq
-                (intSyntax.mk_absval left, intSyntax.mk_absval right),
-               boolSyntax.mk_disj
-                 (boolSyntax.mk_eq (left, right),
-                  boolSyntax.mk_eq (left, intSyntax.mk_negated right)))
-            val instantiation =
-              Term.match_term
-                (Thm.concl integerTheory.INT_ABS_EQ_ABS) target
-          in
-            Drule.INST_TY_TERM instantiation integerTheory.INT_ABS_EQ_ABS
-          end
-        else
-          let
-            val target = boolSyntax.mk_eq
-              (boolSyntax.mk_eq
-                (realSyntax.mk_absval left, realSyntax.mk_absval right),
-               boolSyntax.mk_disj
-                 (boolSyntax.mk_eq (left, right),
-                  boolSyntax.mk_eq (left, realSyntax.mk_negated right)))
-            fun closed side =
-              not (Library.exists_shared_subterm Term.is_var side)
-          in
-            (* Equal sides, or a closed one, go whole: the prover evaluates
-               them faster than it decides the law over variables *)
-            if Term.aconv left right orelse closed left orelse closed right
-            then arith_prove target
-            else schematic arith_prove [left, right] target
-          end
-    | _ => raise ERR "arith-abs-eq" "expected two arithmetic arguments"
-
-  fun replay_arith_abs_int_gt args =
-    case args of
-      [_, _] => Library.law_specl abs_gt_law args
-    | _ => raise ERR "arith-abs-int-gt"
-        "expected two integer arguments"
-
   (* cvc5 uses the same CPC arithmetic rules over Int and Real.  The HOL
      constructors are type-specific, so select the integer form first and
      fall back to the real form while retaining the certificate's shape. *)
@@ -7552,126 +6588,8 @@ local
     in intSyntax.zero_tm end
     handle Feedback.HOL_ERR _ => realSyntax.zero_tm
 
-  fun replay_arith_max_geq1 args =
-    case args of
-      [left, right] =>
-        let
-          val maximum = boolSyntax.mk_cond
-            (arith_geq (left, right), left, right)
-          val target = boolSyntax.mk_eq
-            (arith_geq (maximum, left), boolSyntax.T)
-        in
-          schematic arith_prove [left, right] target
-        end
-    | _ => raise ERR "arith-max-geq1" "expected two arithmetic arguments"
-
-  fun replay_arith_max_geq2 args =
-    case args of
-      [left, right] =>
-        let
-          val maximum = boolSyntax.mk_cond
-            (arith_geq (left, right), left, right)
-          val target = boolSyntax.mk_eq
-            (arith_geq (maximum, right), boolSyntax.T)
-        in
-          schematic arith_prove [left, right] target
-        end
-    | _ => raise ERR "arith-max-geq2" "expected two arithmetic arguments"
-
-  fun replay_arith_min_lt2 args =
-    case args of
-      [left, right] =>
-        let
-          val minimum = boolSyntax.mk_cond
-            (arith_less (left, right), left, right)
-          val target = boolSyntax.mk_eq
-            (arith_leq (minimum, right), boolSyntax.T)
-        in
-          schematic arith_prove [left, right] target
-        end
-    | _ => raise ERR "arith-min-lt2" "expected two arithmetic arguments"
-
-  fun replay_arith_int_geq_tighten (integer, real_bound, rounded) =
-    let
-      fun real_of_int_leq (left, right) =
-        let
-          val target = boolSyntax.mk_eq
-            (realSyntax.mk_leq (intrealSyntax.mk_real_of_int left,
-              intrealSyntax.mk_real_of_int right),
-             intSyntax.mk_leq (left, right))
-        in
-          Drule.INST_TY_TERM
-            (Term.match_term (Thm.concl intrealTheory.real_of_int_le) target)
-            intrealTheory.real_of_int_le
-        end
-      val left = realSyntax.mk_geq
-        (intrealSyntax.mk_real_of_int integer, real_bound)
-      val right = intSyntax.mk_geq (integer, rounded)
-      val not_right = boolSyntax.mk_neg right
-      val predecessor = intSyntax.mk_minus (rounded, intSyntax.one_tm)
-      val integer_at_most_predecessor = Tactical.TAC_PROOF
-        (([not_right], intSyntax.mk_leq (integer, predecessor)),
-         intLib.ARITH_TAC)
-      val real_at_most_predecessor = Thm.EQ_MP (Thm.SYM
-        (real_of_int_leq (integer, predecessor)))
-        integer_at_most_predecessor
-      val left_normalization = Conv.REWR_CONV realTheory.real_ge left
-      val bound_lt_real_predecessor = Tactical.TAC_PROOF
-        (([], realSyntax.mk_less
-          (intrealSyntax.mk_real_of_int predecessor, real_bound)),
-         Tactical.THEN
-           (bossLib.SIMP_TAC (bossLib.srw_ss()) [realTheory.real_div],
-            Tactic.CONV_TAC RealField.REAL_RAT_REDUCE_CONV))
-      val q_at_integer = Thm.EQ_MP left_normalization (Thm.ASSUME left)
-      val q_at_most_predecessor = Drule.PROVE_HYP q_at_integer
-        (Drule.PROVE_HYP real_at_most_predecessor
-          (Tactical.TAC_PROOF
-            (([Thm.concl q_at_integer, Thm.concl real_at_most_predecessor],
-              realSyntax.mk_leq (real_bound,
-                intrealSyntax.mk_real_of_int predecessor)),
-             metisLib.METIS_TAC [realTheory.REAL_LE_TRANS])))
-      val no_q_at_most_predecessor = Drule.PROVE_HYP
-        bound_lt_real_predecessor
-        (Tactical.TAC_PROOF
-          (([Thm.concl bound_lt_real_predecessor],
-            boolSyntax.mk_neg (Thm.concl q_at_most_predecessor)),
-           metisLib.METIS_TAC [realTheory.REAL_NOT_LE]))
-      val contradiction = Thm.MP (Thm.NOT_ELIM no_q_at_most_predecessor)
-        q_at_most_predecessor
-      val forward = Thm.DISCH left
-        (Thm.MP (Thm.SPEC right HolSmtTheory.NOT_NOT_ELIM)
-          (Thm.NOT_INTRO (Thm.DISCH not_right contradiction)))
-      val right_normalization = Conv.REWR_CONV integerTheory.int_ge right
-      val real_at_least_rounded = Thm.EQ_MP (Thm.SYM
-        (real_of_int_leq (rounded, integer)))
-        (Thm.EQ_MP right_normalization (Thm.ASSUME right))
-      val bound_at_most_rounded = Tactical.TAC_PROOF
-        (([], realSyntax.mk_leq
-          (real_bound, intrealSyntax.mk_real_of_int rounded)),
-         Tactical.THEN
-           (bossLib.SIMP_TAC (bossLib.srw_ss()) [realTheory.real_div],
-            Tactic.CONV_TAC RealField.REAL_RAT_REDUCE_CONV))
-      val reverse = Thm.DISCH right
-        (Thm.EQ_MP (Thm.SYM left_normalization)
-          (Drule.PROVE_HYP bound_at_most_rounded
-            (Drule.PROVE_HYP real_at_least_rounded
-              (Tactical.TAC_PROOF
-                (([Thm.concl bound_at_most_rounded,
-                   Thm.concl real_at_least_rounded],
-                  boolSyntax.rhs (Thm.concl left_normalization)),
-                 metisLib.METIS_TAC [realTheory.REAL_LE_TRANS])))))
-    in Drule.IMP_ANTISYM_RULE forward reverse end
-    handle Feedback.HOL_ERR holerr =>
-      raise ERR "arith-int-geq-tighten" (Feedback.message_of holerr)
-    | exn => raise ERR "arith-int-geq-tighten" (General.exnMessage exn)
-
   fun replay_arith_rule_schema name args =
-    if name = "arith-int-geq-tighten" then
-      (case args of
-         [integer, real_bound, rounded] =>
-           replay_arith_int_geq_tighten (integer, real_bound, rounded)
-       | _ => raise ERR name "unsupported CPC arithmetic rule argument shape")
-    else if name = "arith-elim-lt" then
+    if name = "arith-elim-lt" then
       (case args of
          [left, right] => Drule.SPECL [left, right]
            (if Lib.equal (Term.type_of left) intSyntax.int_ty then
@@ -7697,19 +6615,6 @@ local
               (boolSyntax.mk_eq (left, right),
                boolSyntax.mk_conj
                  (intSyntax.mk_geq (left, right), intSyntax.mk_leq (left, right)))
-        | ("arith-geq-norm1-int", [left, right]) =>
-            boolSyntax.mk_eq (intSyntax.mk_geq (left, right),
-              intSyntax.mk_geq
-                (intSyntax.mk_minus (left, right), intSyntax.zero_tm))
-        | ("arith-geq-norm1-real", [left, right]) =>
-            boolSyntax.mk_eq (realSyntax.mk_geq (left, right),
-              realSyntax.mk_geq
-                (realSyntax.mk_minus (left, right), realSyntax.zero_tm))
-        | ("arith-geq-tighten", [left, right]) =>
-            boolSyntax.mk_eq
-              (boolSyntax.mk_neg (intSyntax.mk_geq (left, right)),
-               intSyntax.mk_geq
-                 (right, intSyntax.mk_plus (left, intSyntax.one_tm)))
         | _ => raise ERR name "unsupported CPC arithmetic rule argument shape"
     in
       if name = "arith_poly_norm" then
@@ -7733,7 +6638,7 @@ local
     end
 
   fun replay_arith_rule name args =
-    if name = "arith-int-geq-tighten" orelse name = "arith_poly_norm" then
+    if name = "arith_poly_norm" then
       replay_arith_rule_schema name args
     else
       let
@@ -7839,72 +6744,6 @@ local
     in
       prove_from_prems SmtArrayProve.array_steered prems (omitted_target ())
     end
-
-  val ite_rewrite_laws =
-    let
-      fun generalize law =
-        Thm.GENL (Term.free_vars_lr (Thm.concl law)) law
-      val cond_clauses =
-        Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.COND_CLAUSES)
-      val bool_clauses = Drule.CONJUNCTS boolTheory.COND_BOOL_CLAUSES
-      val else_true = Conv.RIGHT_CONV_RULE
-        (Conv.REWR_CONV boolTheory.IMP_DISJ_THM)
-        (Drule.SPEC_ALL (List.nth (bool_clauses, 1)))
-    in
-      List.map (fn (name, law) => (name, Library.specialised_law law))
-        [("ite-true-cond", generalize (List.nth (cond_clauses, 0))),
-         ("ite-false-cond", generalize (List.nth (cond_clauses, 1))),
-         ("ite-not-cond", generalize HolSmtTheory.COND_NEG),
-         ("ite-eq-branch", boolTheory.COND_ID),
-         ("ite-then-lookahead", HolSmtTheory.cond_then_lookahead),
-         ("ite-else-lookahead", generalize HolSmtTheory.r024),
-         ("ite-then-neg-lookahead", HolSmtTheory.cond_then_neg_lookahead),
-         ("ite-else-neg-lookahead", HolSmtTheory.cond_else_neg_lookahead),
-         ("ite-then-true", List.nth (bool_clauses, 0)),
-         ("ite-then-false", List.nth (bool_clauses, 2)),
-         ("ite-else-false", List.nth (bool_clauses, 3)),
-         ("ite-else-true", generalize else_true),
-         ("ite-then-lookahead-self", HolSmtTheory.cond_then_lookahead_self),
-         ("ite-else-lookahead-self", HolSmtTheory.cond_else_lookahead_self),
-         ("ite-then-lookahead-not-self",
-          HolSmtTheory.cond_then_lookahead_not_self),
-         ("ite-else-lookahead-not-self",
-          HolSmtTheory.cond_else_lookahead_not_self),
-         ("ite-expand", boolTheory.COND_EXPAND)]
-    end
-
-  fun replay_ite_rewrite name prems (args : located_term list) =
-    let
-      val law as (variables, schematic) = Lib.assoc name ite_rewrite_laws
-      val _ = if null prems andalso length args = length variables then ()
-        else raise ERR name
-          ("expected no premises and " ^ Int.toString (length variables) ^
-           " arguments")
-      val equality = Library.law_specl law (List.map #term args)
-      val (_, _, operand_type) = boolSyntax.dest_eq_ty (Thm.concl equality)
-      val theorem = if operand_type = reglan_ty
-        then Drule.MATCH_MP smtstringTheory.reglan_eq_imp_equiv equality
-        else equality
-      val slots = ListPair.zip (variables, List.map #provenance args)
-      (* Recover the fixed law's constructors and reuse the parsed
-         occurrences at its holes. HOL terms erase binder-block boundaries. *)
-      fun provenance term =
-        case List.find (fn (variable, _) => Term.aconv variable term) slots of
-          SOME (_, source) => source
-        | NONE =>
-            case boolSyntax.strip_comb term of
-              (_, []) => AtomicProvenance
-            | (head, operands) =>
-                case (#Name (Term.dest_thy_const head),
-                      List.map provenance operands) of
-                  ("=", [left, right]) => EqualityProvenance (left, right)
-                | ("COND", parts) => ApplicationProvenance ("ite", parts)
-                | ("~", parts) => ApplicationProvenance ("not", parts)
-                | ("\\/", parts) => ApplicationProvenance ("or", parts)
-                | ("/\\", parts) =>
-                    ConjunctionProvenance (ParsedConjunction, parts)
-                | _ => raise ERR name "unexpected conditional law constructor"
-    in exact_result (provenance (Thm.concl schematic)) theorem end
 
   (* cvc5 can emit a TRUST_THEORY_REWRITE equating its unconstrained
      division-by-zero term with HOL's total division.  That equality is not
@@ -15449,22 +14288,7 @@ local
       discharge_rare_inventory_contract name prems theorem
     end
 
-  fun validate_rare_inventory_contract name prems conclusion synthesized =
-    let
-      val declared = case conclusion of
-          SOME declared => declared
-        | NONE => raise ERR name
-            ("cvc5-1.3.4 RARE rule " ^ name ^
-             " requires an explicit declared conclusion")
-      val _ = Term.aconv (Thm.concl synthesized) declared orelse
-        raise ERR name
-          ("cvc5-1.3.4 RARE rule " ^ name ^
-           " conclusion does not match its synthesized theorem")
-    in
-      discharge_rare_inventory_contract name prems synthesized
-    end
-
-  fun replay_rare_inventory admit name prems located_args from_printed opaque =
+  fun replay_rare_inventory admit name prems located_args opaque =
     case rare_inventory_lookup name of
       NONE => raise ERR "rare_inventory"
         ("internal cvc5-1.3.4 RARE inventory drift: " ^ name)
@@ -15478,12 +14302,9 @@ local
         in
           case #replay_kind entry of
             RareArgumentRewrite =>
-              from_printed (fn conclusion =>
-                validate_rare_inventory_contract name prems conclusion
-                  (replay_rare_rewrite name args))
+              raise ERR name "unregistered array inventory rewrite"
           | RareRecursiveArgumentRewrite =>
-              opaque (discharge_rare_inventory_contract name prems
-                (replay_rare_rewrite name args))
+              raise ERR name "unregistered array inventory rewrite"
           | RareSourceRecipe recipe =>
               opaque (replay_rare_source_recipe admit (#family entry) name
                 recipe prems (source_args recipe))
@@ -15914,6 +14735,34 @@ local
         case target () of
           SOME located => general_step located
         | NONE => unsupported_step step
+      fun prove_rare_stated () =
+        case (Lib.total (Lib.assoc (#name rule)) rare_laws, popped_hyp) of
+          (SOME law, NONE) =>
+            (case target () of
+               NONE => unsupported_step step
+             | SOME located =>
+                 (profile "CPC(step:rare-law)" (fn () =>
+                    let
+                      fun premise tm =
+                        List.find (fn th =>
+                          let val conclusion = Thm.concl th in
+                            Portable.pointer_eq (conclusion, tm) orelse
+                            (SmtSkeletonProve.small_comparison conclusion tm
+                             andalso Term.aconv conclusion tm)
+                          end) prems
+                      val endpoint = #term located
+                      val theorem = SmtWordRewrite.match_law premise law endpoint
+                      val _ =
+                        if SmtSkeletonProve.small_comparison
+                             (Thm.concl theorem) endpoint then ()
+                        else raise Conv.UNCHANGED
+                    in located_result "CPC rare law" theorem located end) ()
+                  handle Conv.UNCHANGED => general_step located
+                       | Feedback.HOL_ERR error =>
+                           if SmtResource.is_limit error
+                           then raise Feedback.HOL_ERR error
+                           else general_step located))
+        | _ => prove_stated ()
       fun recover fast_error =
         let
           val fallback = case target () of
@@ -16084,7 +14933,7 @@ local
                        | _ => raw_unavailable_result
                            "reordering lacks one recorded target" theorem end
                end
-           | HExistsElim => opaque ( replay_rare_rewrite "exists-elim" args)
+           | HExistsElim => opaque (replay_exists_elim (expect_one_arg "exists-elim" args))
            | HSplit =>
                (case (prems, args) of
                   ([], [p]) =>
@@ -16112,14 +14961,9 @@ local
            | HArithRule =>
                replay_arith_rule_result (#name rule) located_args
            | HArithRel => opaque (replay_arith_rel prems args)
-           | HArithAbsEq => opaque ( replay_arith_abs_eq args)
-           | HArithAbsIntGt => opaque ( replay_arith_abs_int_gt args)
            | HArraysSelectConst => opaque ( replay_arrays_select_const args)
            | HArraysReadOverWrite => opaque (
                replay_arrays_read_over_write (#name rule) prems args)
-           | HIteNegBranch => replay_ite_neg_branch located_args prems
-           | HIteRewrite =>
-               replay_ite_rewrite (#name rule) prems located_args
            | HTrust =>
                let
                  val prove = replay_trust_admitted datatype_admit
@@ -16217,9 +15061,6 @@ local
                  val (theorem, provenance) =
                    replay_arith_reduction target located_args
                in exact_result provenance theorem end
-           | HArithMaxGeq1 => opaque ( replay_arith_max_geq1 args)
-           | HArithMaxGeq2 => opaque ( replay_arith_max_geq2 args)
-           | HArithMinLt2 => opaque ( replay_arith_min_lt2 args)
            | HIntTightLb => opaque ( replay_int_tight_lb prems)
            | HIntTightUb => opaque ( replay_int_tight_ub prems)
            | HModusPonens => opaque (replay_modus_ponens prems)
@@ -16255,16 +15096,6 @@ local
                 | _ => unavailable_result
                     "aci_norm lacks one exact target occurrence"
                     (replay_aci_norm_admitted datatype_admit args))
-           | HBvWordRewrite => opaque
-               (replay_bv_word_rewrite (#name rule) args)
-           | HBvXorDuplicate => opaque ( replay_bv_xor_duplicate args)
-           | HBvNotIdemp => opaque ( replay_bv_not_idemp args)
-           | HBvZeroExtendEliminate0 =>
-               opaque (replay_bv_zero_extend_eliminate_0 args)
-           | HBvShlByConst0 => opaque ( replay_bv_shl_by_const_0 args)
-           | HBvShlByConst2 => opaque ( replay_bv_shl_by_const_2 args)
-           | HBvLshrByConst0 => opaque ( replay_bv_lshr_by_const_0 args)
-           | HBvAshrByConst0 => opaque ( replay_bv_ashr_by_const_0 args)
            | HBvBitwiseSlicing =>
                let val theorem = replay_bv_bitwise_slicing args in
                  case located_args of
@@ -16287,7 +15118,7 @@ local
                replay_seq_rewrite datatype_admit (#name rule) prems args)
            | HRareInventory =>
                replay_rare_inventory datatype_admit (#name rule)
-                 prems located_args from_printed opaque
+                 prems located_args opaque
            | HArraysExt =>
                if List.null args then
                  opaque (replay_ext "arrays_ext" prems)
@@ -16296,13 +15127,25 @@ local
            | HSetsRewrite => opaque (
                replay_sets state (#name rule) prems args)
            | HRewrite =>
-               let
-                 val theorem = replay_rare_rewrite (#name rule) args
-               in
-                 exact_result
-                   (rare_rewrite_provenance (#name rule) located_args
-                      theorem) theorem
-               end
+               (case located_args of
+                  [located] =>
+                    let
+                      val proof =
+                        case #name rule of
+                          "absorb" => replay_absorb
+                        | "distinct-elim" => distinct_lemma
+                        | "distinct-false" => distinct_lemma
+                        | _ => raise ERR (#name rule)
+                            "unsupported CPC rewrite"
+                      val theorem = proof (#term located)
+                    in
+                      if Term.aconv (#term located) (Thm.concl theorem) then
+                        exact_result (#provenance located) theorem
+                      else exact_result (conjunction_free_semantic_provenance
+                        ("CPC rewrite " ^ #name rule) (Thm.concl theorem))
+                        theorem
+                    end
+                | _ => raise ERR (#name rule) "expected one CPC argument")
            | HDatatype => opaque ( replay_datatype datatype_admit args)
            | HDtSplit => opaque
                (replay_dt_split_with_admission datatype_admit args)
@@ -16348,7 +15191,7 @@ local
                           else opaque theorem
                       | _ => opaque theorem)
                end
-           | HStepProve => prove_stated ()
+           | HStepProve => prove_rare_stated ()
            | HScope => unsupported_step step
       fun direct () =
         profile ("CPC(handler:" ^ namespace_name (#namespace rule) ^
@@ -16438,9 +15281,7 @@ local
              "CPC(handler:ProofRule/cnf_or_neg)",
              "CPC(chain:refute)",
              "CPC(trans:shared/compare)",
-             "CPC(trans:shared/nodewise)",
-             "CPC(xor_tautology:simp)_OK",
-             "CPC(xor_tautology:taut)_OK"]
+             "CPC(trans:shared/nodewise)"]
           val ranked = Listsort.sort
             (fn ((_, left), (_, right)) =>
               Time.compare (#usr right, #usr left)) results
