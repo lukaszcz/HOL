@@ -348,6 +348,46 @@ struct
     in INST [operand |-> source] law end
     handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
 
+  fun compose_signed_divisors target =
+    let
+      val admission = Susp.delay SmtWordGraph.new_type_admission
+      fun split term =
+        case binary_parts term of
+          SOME (head, operand, divisor) =>
+            if same_const head sdiv andalso is_word_literal divisor then
+              SOME (operand, dest_word_literal divisor)
+            else NONE
+        | NONE => NONE
+      fun instance (source,m,n) =
+        let
+          val _ = SmtWordGraph.word_width (Susp.force admission)
+            (type_of source)
+          val operand = genvar (type_of source)
+          val law = INST_TYPE [Type.alpha |-> dim_of source]
+            HolSmtTheory.SMT_BVSDIV_COMPOSE_POS
+          val theorem = Drule.SPECL
+            [operand,numSyntax.mk_numeral m,numSyntax.mk_numeral n] law
+          val guard = computeLib.EVAL_CONV (#1 (dest_imp (concl theorem)))
+        in
+          if not (Teq (right guard)) then NONE
+          else
+            let
+              val result = MP theorem (Drule.EQT_ELIM guard)
+              val literal = Conv.RAND_CONV computeLib.EVAL_CONV
+              val result = Conv.CONV_RULE (Conv.RAND_CONV literal) result
+            in SOME (INST [operand |-> source] result) end
+        end
+        handle Conv.UNCHANGED => NONE | Feedback.HOL_ERR _ => NONE
+      fun compose outer =
+        case split outer of
+          SOME (inner,n) =>
+            (case split inner of
+               SOME (source,m) => instance (source,m,n)
+             | NONE => NONE)
+        | NONE => NONE
+    in SmtReplayCanon.rewrite_shared {whole=Lib.K NONE,node=compose} target end
+    handle Feedback.HOL_ERR _ => NONE
+
   type elimination = {goal : term, dividers : divider list, bridge : thm}
 
   fun eliminate_using reduce_self ({lookup, ...} : cache) rules target
@@ -497,7 +537,38 @@ struct
       (elimination as {dividers,...} : elimination) =
     prove (decide word_prove retained (not (null dividers))) elimination
 
-  fun prove_division cache words retained target =
+  fun reflexive_goal goal =
+    let
+      val changed = ref false
+      fun reflexive term =
+        let val equation = SmtReplayCanon.reflexive_equality_conv term
+        in changed := true; equation end
+      val conversion = SmtReplayCanon.dag_orientation_conv reflexive goal
+    in if !changed then SOME conversion else NONE end
+
+  (* Composition can leave a closed Boolean claim about the native bits.
+     In that case the checked proof needs no restoring definitions. *)
+  fun close_composed equation budget =
+    let
+      fun close () =
+        let
+          val simplified = case reflexive_goal (right equation) of
+              SOME conversion => conversion
+            | NONE => raise ERR "close_composed" "no reflexive equality"
+          val goal = right simplified
+          val _ = if contains_division goal then
+              raise ERR "close_composed" "division remains" else ()
+          val bridge = TRANS equation simplified
+          val theorem = SmtSkeletonProve.propositional_prove goal
+        in ({goal=goal,dividers=[],bridge=bridge} : elimination,
+            EQ_MP (SYM bridge) theorem) end
+    in
+      SmtResource.limited_wall_rung SmtResource.max_skeleton_replay_step_time
+        (Profile.profile_with_exn_name "word-divider/reflexive-closure" close)
+        () budget
+    end
+
+  fun division_rungs cache words retained target =
     let
       val ordinary = Susp.delay (fn () => eliminate_cached cache [] target)
       fun word_prove residue =
@@ -509,22 +580,11 @@ struct
            let
              val elimination as {goal,bridge,...} = Susp.force ordinary
              fun check_reflexive () =
-               let
-                 val changed = ref false
-                 fun reflexive term =
-                   let val equality =
-                     SmtReplayCanon.reflexive_equality_conv term
-                   in changed := true; equality end
-                 val conversion = SmtReplayCanon.dag_orientation_conv
-                   reflexive goal
-               in
-                 if !changed then
-                   let val simplified = SmtSkeletonProve.propositional_prove
-                     (right conversion)
-                   in SOME (EQ_MP (SYM bridge)
-                     (EQ_MP (SYM conversion) simplified)) end
-                 else NONE
-               end
+               Option.map (fn conversion =>
+                 let val proof = SmtSkeletonProve.propositional_prove
+                   (right conversion) in
+                   EQ_MP (SYM bridge) (EQ_MP (SYM conversion) proof)
+                 end) (reflexive_goal goal)
                handle Feedback.HOL_ERR _ => NONE
              val quick = if null (#dividers elimination) then NONE else
                SmtResource.try_cpu_slice SmtResource.speculative_word_time
@@ -547,7 +607,27 @@ struct
              val _ = if null (ordered_equations elimination) then
                raise ERR "prove_matched" "no restoring levels" else ()
            in SOME (elimination,prove_matched cache words elimination) end) ()
-    in SmtResource.budget_ladder whole [matched] end
+    in (whole,matched) end
+
+  fun prove_division cache words retained target =
+    let
+      val (whole,matched) = division_rungs cache words retained target
+      fun transport equation rung budget =
+        Option.map (fn (({goal,dividers,bridge} : elimination),theorem) =>
+          ({goal=goal,dividers=dividers,bridge=TRANS equation bridge},
+           EQ_MP (SYM equation) theorem)) (rung budget)
+    in
+      case compose_signed_divisors target of
+        NONE => SmtResource.budget_ladder whole [matched]
+      | SOME equation =>
+          let val (combined_whole,combined_match) =
+            division_rungs cache words retained (right equation)
+          in
+            SmtResource.budget_ladder (close_composed equation)
+              [transport equation combined_whole,
+               transport equation combined_match,whole,matched]
+          end
+    end
 
   (* Existential elimination removes each owner after its dependents.
      Only its defining equality is instantiated. *)

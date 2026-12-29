@@ -19,6 +19,8 @@ sig
   (* Singleton queries reuse the kernel result for shared binders. *)
   val free_variables_dag : Term.term -> Term.term HOLset.set
   (* The caller admits native work before each shared binder is visited. *)
+  val free_variables_dag_ordered : (Term.term -> unit) ->
+    (Term.term * Term.term -> order) -> Term.term -> Term.term HOLset.set
   val free_variables_dag_using : (Term.term -> unit) -> Term.term ->
     Term.term HOLset.set
   val new_free_variable_cache : int -> Term.term -> Term.term HOLset.set

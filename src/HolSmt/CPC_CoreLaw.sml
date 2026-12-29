@@ -507,21 +507,19 @@ struct
 
   val word_unroll_conversion = Susp.delay (fn () =>
     computeLib.CBV_CONV (computeLib.add_thms
-      (cpcCoreTheory.bit_pair_scan_compute ::
-       cpcCoreTheory.word_bit_sum_compute ::
-       index_laws) (computeLib.copy reduceLib.num_compset)))
+      (cpcCoreTheory.bit_pair_scan_compute :: index_laws)
+      (computeLib.copy reduceLib.num_compset)))
 
   fun word_unroll tm = Susp.force word_unroll_conversion tm
 
   fun ubv_to_int_elim source target =
     let
-      val operand = wordsSyntax.dest_w2n (intSyntax.dest_injected source)
+      val operand = SmtWordProve.dest_unsigned_int source
       val variable = fresh operand
-      val formal = intSyntax.mk_injected (wordsSyntax.mk_w2n variable)
+      val formal = Term.subst [{redex = operand, residue = variable}] source
       val projected = project_circuit (extract_slots [(operand, variable)])
         (Lib.K false) target
-      val theorem = word_law cpcCoreTheory.ubv_to_int_bits formal
-      val expanded = Conv.CONV_RULE (Conv.RHS_CONV word_unroll) theorem
+      val expanded = SmtWordProve.unsigned_bit_sum_conv formal
       val reduce = simpLib.SIMP_CONV
         (simpLib.++ (bossLib.srw_ss (), bossLib.ARITH_ss))
         ([cpcCoreTheory.word_bit_extract_one,
