@@ -1962,8 +1962,9 @@ struct
      those applications or identifies their arguments. *)
   val simplify_zero_instance = simpLib.SIMP_CONV boolSimps.bool_ss
     [integerTheory.INT_LT, integerTheory.INT_LE, integerTheory.INT_GT,
-     integerTheory.INT_GE, prim_recTheory.NOT_LESS_0,
-     arithmeticTheory.ZERO_LESS_EQ]
+     integerTheory.INT_GE, integerTheory.NUM_OF_INT,
+     prim_recTheory.NOT_LESS_0, arithmeticTheory.ZERO_LESS_EQ,
+     arithmeticTheory.ADD_CLAUSES]
 
   fun false_at_zero target =
     let
@@ -2019,13 +2020,13 @@ struct
             (on_compact_arithmetic conditional_polynomial_decision)
             (on_compact_arithmetic conditional_bounds_decision)
             atoms) t
-      fun split atom rest failure =
+      fun guard conditional =
+        let val (condition, _, _) = boolSyntax.dest_cond conditional in
+          if boolSyntax.is_neg condition
+          then boolSyntax.dest_neg condition else condition
+        end
+      fun split atom rest =
         let
-          fun guard conditional =
-            let val (condition, _, _) = boolSyntax.dest_cond conditional
-            in if boolSyntax.is_neg condition
-               then boolSyntax.dest_neg condition else condition
-            end
           val pivot = guard atom
           val order = SmtSkeletonProve.new_semantic_order ()
           fun same_guard conditional = order (pivot, guard conditional) = EQUAL
@@ -2042,25 +2043,34 @@ struct
           if List.all same_guard rest then
             profile "arith(common-conditional-guard)"
               (on_compact_arithmetic prove) t
-          else raise failure
+          else raise ERR "prove" "conditionals have distinct guards"
         end
+      fun exposes condition target =
+        Term.aconv condition target orelse
+        (case SmtSkeletonProve.skeleton_children target of
+           SOME children => List.exists (exposes condition) children
+         | NONE => false)
       fun schedule [] = ordinary ()
         | schedule (atoms as atom :: rest) =
             if List.null rest andalso not (expensive_sharing t) andalso
                not (nested_conditional atom) then
-              (* Opaque and ordinary arithmetic can settle a simple
-                 conditional before constructing its branches. *)
-              (check_points ();
-               if Library.small_arithmetic_target t andalso false_at_zero t
-               then raise Counterexample
-               else
-                 (abstract atoms handle error as Feedback.HOL_ERR _ =>
-                   (ordinary () handle Feedback.HOL_ERR _ =>
-                      split atom rest error)))
+              let
+                val small = Library.small_arithmetic_target t
+                val () = check_points ()
+              in
+                if small andalso false_at_zero t then raise Counterexample
+                (* An exposed guard can settle the same case in the outer
+                   proposition and in its arithmetic conditional. *)
+                else if small andalso exposes (guard atom) t then
+                  (split atom rest handle Feedback.HOL_ERR _ =>
+                    (abstract atoms handle Feedback.HOL_ERR _ => ordinary ()))
+                else
+                  (abstract atoms handle Feedback.HOL_ERR _ =>
+                    (ordinary () handle Feedback.HOL_ERR _ => split atom rest))
+              end
             else
-              (abstract atoms handle error as Feedback.HOL_ERR _ =>
-                (split atom rest error
-                 handle Feedback.HOL_ERR _ => ordinary ()))
+              (abstract atoms handle Feedback.HOL_ERR _ =>
+                (split atom rest handle Feedback.HOL_ERR _ => ordinary ()))
     in
       direct t handle Feedback.HOL_ERR _ =>
         if Library.contains_conditional t then
@@ -2156,8 +2166,7 @@ struct
     else
       case reading t of
         Decides => SOME (boolSyntax.strip_comb t)
-      | Partly => reject_quantifiers t
-      | Unread => NONE
+      | _ => NONE
 
   fun linear_leaf t =
     Term.is_var t orelse Library.is_numeric_literal t
@@ -2242,6 +2251,8 @@ struct
         raise ERR "prove_quantified_linear" "open arithmetic projection"
     in SmtSkeletonProve.exact_conclusion t (Thm.INST (!substitutions) theorem)
     end
+
+  val prove_projected_linear = abstract_linear_quantifiers
 
   (* Omega can eliminate genuine integer and natural quantifiers. Admit
      just the linear fragment it understands, keeping the binders intact.
@@ -2330,10 +2341,25 @@ struct
         search plan s
         handle error as Feedback.HOL_ERR _ => case_prover () error s
       val prove_cases = decide with_cases
+      fun ordinary () =
+        case without_boolean_premises prove_cases t of
+          SOME theorem => theorem
+        | NONE => prove_cases t
+      fun opaque operand =
+        reading operand = Partly orelse boolSyntax.is_select operand
+      val (_, conclusion) = boolSyntax.strip_imp_only t
+      fun projected () =
+        if (SmtReplayCanon.is_order conclusion orelse
+            SmtReplayCanon.is_dual_order conclusion) andalso
+           List.exists opaque (#2 (boolSyntax.strip_comb conclusion)) andalso
+           Library.small_arithmetic_target t then
+          SmtResource.try_cpu_slice (Time.fromReal SmtThreadClock.tick)
+            (profile "arith(linear-order-projection)" prove_projected_linear) t
+        else NONE
     in
-      case without_boolean_premises prove_cases t of
+      case Option.join (SmtResource.optional_step_metadata projected ()) of
         SOME theorem => theorem
-      | NONE => prove_cases t
+      | NONE => ordinary ()
     end
     handle Counterexample =>
       raise ERR "prove" "the goal is false for some values of its variables"
