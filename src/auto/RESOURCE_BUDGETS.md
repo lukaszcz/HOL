@@ -494,8 +494,12 @@ the total, so the second can overdraw it.
   and the search still has all the assumptions.
   When counted rules compete with witnessed equations, a search with
   its own budget can first use one such share to try just the equations
-  once on the goal and its assumptions. Each modus ponens attempt and
-  each attempted rewrite costs a normalization. No counted rule is used;
+  once on the goal and its assumptions. A private search also tries
+  this where modus ponens supplies a fact before simplification, without
+  counted rules. This direct trial looks for one implied condition,
+  charging C for premises, equations and each context entry tried to
+  name the variables. In both trials, each modus ponens attempt and
+  attempted rewrite costs a normalization. No counted rule is used;
   if the goal stays open the trial returns its charges.
   AUTO uses one such share after the first tableau fails. When a sum
   meets a successor, it tries the successor as an offset. Where a cited
