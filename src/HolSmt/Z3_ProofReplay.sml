@@ -5922,53 +5922,28 @@ local
           (rewrite17 unfold_translation_definitions word_decide_raw
             definitions)
           target
-      fun rewrite18 case_id boolean_residue target =
+      fun rewrite18 case_id target =
         SmtWordProve.bv_resource_prove_after_admission case_id
-          (fn target =>
-            let
-              (* A Boolean consequence of lowered word atoms can be proved
-                 without expanding the atoms.  SAT's checked propositional
-                 proof is only a preflight for the lowered Boolean route;
-                 a counterexample to the abstraction is inconclusive. *)
-              fun propositional target =
-                rewrite_profile "rewrite(18)(lowered-boolean-sat)"
-                  (SmtResource.with_resource_step_time "Skeleton"
-                    "z3-lowered-bv-propositional"
-                    (fn target =>
-                      (SmtResource.check_nodes "z3-lowered-bv-propositional"
-                         SmtResource.term_nodes_up_to
-                         SmtResource.max_bitblast_term_nodes target;
-                       SmtSkeletonProve.checked_sat_prove target))) target
-                handle Feedback.HOL_ERR _ =>
-                  raise ERR "bv_rewrite_prove"
-                    "lowered Boolean abstraction declined"
-              (* Congruence can isolate a small word rewrite inside any
-                 shared application skeleton.  BBLAST remains complete. *)
-              val word_route = bv_next_rung decompose_once
-                (rewrite_profile "rewrite(18)(BBLAST)"
-                  (SmtNonlinearAbstract.prove
-                    (HOLFlags.with_bflags
-                      [(blastLib.print_counterexamples, false)]
-                      (bblast target))))
-            in
-              if boolean_residue then
-                bv_next_rung propositional word_route target
-              else word_route target
-            end) target
+          (bv_next_rung decompose_once
+            (rewrite_profile "rewrite(18)(BBLAST)"
+              (SmtNonlinearAbstract.prove
+                (HOLFlags.with_bflags
+                  [(blastLib.print_counterexamples, false)]
+                  (bblast target))))) target
     in
       case route of
         DirectBV occurring =>
           shared_circuit (SOME (word_arithmetic rewrite_profile))
             (if List.null occurring then
-               rewrite18 "rewrite(18)" false
+               rewrite18 "rewrite(18)"
              else
                bv_next_rung (rewrite17_production occurring)
-                 (rewrite18 "rewrite(18)" false)) target
+                 (rewrite18 "rewrite(18)")) target
       | LoweredBV =>
           (* Boolean fpa2bv residue bypasses inapplicable WORD_ARITH and
              definition scans, but uses the same gated complete BBLAST. *)
           shared_circuit NONE
-            (rewrite18 "rewrite(18)(lowered-bv)" true) target
+            (rewrite18 "rewrite(18)(lowered-bv)") target
       | DefinedBV occurring => rewrite17_production occurring target
       | OutsideBV =>
           raise ERR "bv_rewrite_prove" "goal is outside the BV rewrite family"
@@ -7831,19 +7806,6 @@ local
     val free_vars = Susp.delay (fn () => replay_free_variables t)
     fun variables () = Susp.force free_vars
     val (l, r) = boolSyntax.dest_eq t
-    fun paired is_op = is_op l andalso is_op r
-    fun is_quantifier term =
-      boolSyntax.is_forall term orelse boolSyntax.is_exists term
-    fun paired_quantifier_operands dest =
-      paired (fn term =>
-        case Lib.total dest term of
-          SOME (left, right) => is_quantifier left orelse is_quantifier right
-        | NONE => false)
-    fun quantified_context () =
-      (under_binder andalso Term.type_of l = Type.bool) orelse
-      paired boolSyntax.is_forall orelse paired boolSyntax.is_exists orelse
-      paired_quantifier_operands boolSyntax.dest_conj orelse
-      paired_quantifier_operands boolSyntax.dest_disj
     val attempts = ref ([] : string list)
     val first_failure = ref (NONE : exn option)
     fun remember_failure failure =
@@ -7852,7 +7814,6 @@ local
     val deferred_unification = ref (NONE : (thm * term list) option)
     val checked_normalization =
       ref (NONE : (thm * term * thm option Susp.susp) option)
-    val deferred_array = ref (NONE : (term -> thm) option)
     val pre_bblast_skeleton_attempted = ref false
     val earlier_refusals = ref (false,NONE : exn option)
     val pre_bblast_state = ref (NONE : state option)
@@ -7867,16 +7828,6 @@ local
       else attempts := !attempts @ [fragment]
     fun rewrite_profile fragment name prove input =
       (record_attempt fragment; profile name prove input)
-    fun array_rewrite name prove =
-      let
-        val thm = rewrite_profile "arrays/set" name prove t
-      in
-        (state_cache_thm state thm, thm)
-      end
-    fun deferred_array_rewrite () =
-      case !deferred_array of
-        SOME prove => array_rewrite "rewrite(25b)(deferred-array-set)" prove
-      | NONE => raise ERR "z3_rewrite" "Array replay was not deferred"
     fun skeleton_congruence rewrite_child =
       let
         fun same_head (left, right) =
@@ -8400,135 +8351,63 @@ local
      else earlier_boolean ())
     handle Feedback.HOL_ERR _ =>
 
-    (* A propositional identity can contain atoms of floating-point type. *)
     (if SmtFpProve.has_fp_theory_term t then
-      (let
-        fun bounded_propositional target =
-          rewrite_profile "propositional"
-            "rewrite(fp-preflight)(skeleton)"
-            (SmtResource.with_resource_step_time
-              "Skeleton" "z3-rewrite-propositional"
-              (fn target =>
-                let
-                  val measure = admitted_def_axiom_measure
-                    SmtSkeletonProve.term_measure target
-                in
-                  (* This rung decides only propositional identities:
-                     theory atoms remain opaque.  A SAT abstraction declines
-                     to the FP procedure, not to a tree-expanding tautology
-                     search or an unrelated theory reduction. *)
-                  case SmtSkeletonProve.attempt_with_owners
-                      (def_axiom_skeleton_context state)
-                      def_axiom_skeleton_owners measure target of
-                    SmtSkeletonProve.Proved result => #theorem result
-                  | SmtSkeletonProve.Declined =>
-                      raise ERR "bounded_propositional"
-                        "rewrite requires floating-point theory semantics"
-                end)) target
-      in
-      (SmtResource.or_else
-         (fn () => (state, bounded_propositional t))
-         (fn () =>
-           ((* E1(c): exact FP theorem reuse is a redundant performance
-               cache. *)
-            (state, rewrite_profile "cached-checked-theorems"
-               "rewrite(3)(cache-fp)"
-               (fn target =>
-                 Library.require_fastpath "Z3 rewrite FP theorem cache" target
-                   (state_exact_cached_thm state) target) t)
-            handle Feedback.HOL_ERR _ =>
-              rewrite_profile "floating-point" "rewrite(4)(fp)"
-                (fp_rewrite refuted state) t)))
-      end handle failure as Feedback.HOL_ERR _ => remember_failure failure)
+      (rewrite_profile "floating-point" "rewrite(4)(fp)"
+        (fp_rewrite refuted state) t
+       handle failure as Feedback.HOL_ERR _ => remember_failure failure)
     else raise ERR "z3_rewrite" "no floating-point theory term")
     handle Feedback.HOL_ERR _ =>
 
-      (* The bag encoding uses pointwise integer lambdas. Try the count-array
-         prover, then the native sequence prover, before generic proformas. *)
       SmtResource.or_else
-        (fn () =>
-          (let
-             (* E1(b): the general Bag prover, on its family.  The
-                ladder drops the error of a decline, so the family test
-                comes first and the prover's diagnostic, which prints the
-                whole term, is not built. *)
-             val thm = rewrite_profile "bags" "rewrite(5)(bag)"
-               (fn t =>
-                  if SmtBagProve.has_bag_encoding t then
-                    SmtBagProve.prove SmtStepProve.prove_multiplicities t
-                  else raise ERR "z3_rewrite" "no bag encoding") t
-           in
-             (state_cache_thm state thm, thm)
-           end
-           handle Feedback.HOL_ERR _ =>
-             (SmtResource.or_else
-                (fn () =>
-                  let
-                    (* E1(b): the general Seq prover, on its family,
-                       tested first as for bags. *)
-                    val thm = rewrite_profile "sequences" "rewrite(6)(seq)"
-                      (fn t =>
-                         if SmtSeqProve.has_seq_type t then
-                           SmtSeqProve.typed_seq_prove_with_admission
-                             (datatype_admit state) t
-                         else raise ERR "z3_rewrite" "no sequence operation")
-                      t
-                  in
-                    (state_cache_thm state thm, thm)
-                  end)
-                (fn () =>
-                  (* Equations between concatenations of strings, before
-                     the rungs below search on their constructors. *)
-                  (state, rewrite_profile "strings/regex"
-                    "rewrite(6a)(word-equations)"
-                    SmtStringProve.word_normalization_prove t)
-                  handle Feedback.HOL_ERR _ =>
+        (fn () => SmtResource.or_else
+            (fn () =>
+              let
+                (* E1(b): the general Seq prover, on its family,
+                   tested first as for bags. *)
+                val thm = rewrite_profile "sequences" "rewrite(6)(seq)"
+                  (fn t =>
+                     if SmtSeqProve.has_seq_type t then
+                       SmtSeqProve.typed_seq_prove_with_admission
+                         (datatype_admit state) t
+                     else raise ERR "z3_rewrite" "no sequence operation")
+                  t
+              in
+                (state_cache_thm state thm, thm)
+              end)
+            (fn () =>
+              (* Equations between concatenations of strings, before
+                 the rungs below search on their constructors. *)
+              (state, rewrite_profile "strings/regex"
+                "rewrite(6a)(word-equations)"
+                SmtStringProve.word_normalization_prove t)
+              handle Feedback.HOL_ERR _ =>
 
-                  (* E1(a): canonicalization decides polynomial normal
-                     forms. *)
-                  (state, rewrite_profile "polynomial-normal-form"
-                    "rewrite(7)(poly-normal-form)"
-                    linear_arithmetic_rewrite_prove t)
-                  handle Feedback.HOL_ERR _ =>
-                  let
-                    fun proforma () = rewrite_profile "proforma-fastpaths"
-                      "rewrite(9)(proforma)"
-                      (native_rewrite_retry "rewrite(proforma)" t
-                        (Library.require_fastpath "Z3 rewrite proforma" t
-                          Z3_ProformaThms.prove_rewrite)) t
-                  in (state, budgeted_rewrite proforma_retry proforma) end
-                  handle Feedback.HOL_ERR _ =>
-                  (* Shared application structure is a kernel congruence
-                     obligation even when its result has function type.  Try
-                     that checked decomposition before admitting the equality
-                     as an Array extensionality problem. *)
-                  (if is_function_type (Term.type_of l) andalso
-                      Term.is_comb l andalso Term.is_comb r then
-                     (pre_bblast_skeleton_attempted := true;
-                      rewrite_profile "boolean/binder-skeleton"
-                        "rewrite(9a)(skeleton-congruence)"
-                        prove_skeleton ())
-                   else raise ERR "z3_rewrite"
-                     "no function-valued application congruence")
-                  handle Feedback.HOL_ERR _ =>
-                  (case SmtArrayProve.classify_rewrite
-                          (quantified_context ()) t of
-                     SmtArrayProve.EarlyArray =>
-                       array_rewrite "rewrite(10)(array-set)"
-                         SmtArrayProve.admitted_rewrite_prove
-                   | SmtArrayProve.EarlySimplifiers =>
-                       (array_rewrite "rewrite(10)(array-set)"
-                          SmtArrayProve.admitted_rewrite_simplify
-                        handle error as Feedback.HOL_ERR _ =>
-                          (deferred_array :=
-                             SOME SmtArrayProve.admitted_rewrite_reduce;
-                           raise error))
-                   | SmtArrayProve.DeferredArray =>
-                       (deferred_array :=
-                          SOME SmtArrayProve.admitted_rewrite_prove;
-                        raise ERR "z3_rewrite" "deferred Array replay")
-                   | SmtArrayProve.NoArray =>
-                       raise ERR "z3_rewrite" "no Array rewrite")))))
+              (* E1(a): canonicalization decides polynomial normal
+                 forms. *)
+              (state, rewrite_profile "polynomial-normal-form"
+                "rewrite(7)(poly-normal-form)"
+                linear_arithmetic_rewrite_prove t)
+              handle Feedback.HOL_ERR _ =>
+              let
+                fun proforma () = rewrite_profile "proforma-fastpaths"
+                  "rewrite(9)(proforma)"
+                  (native_rewrite_retry "rewrite(proforma)" t
+                    (Library.require_fastpath "Z3 rewrite proforma" t
+                      Z3_ProformaThms.prove_rewrite)) t
+              in (state, budgeted_rewrite proforma_retry proforma) end
+              handle Feedback.HOL_ERR _ =>
+              (* Shared application structure is a kernel congruence
+                 obligation even when its result has function type.  Try
+                 that checked decomposition before admitting the equality
+                 as an Array extensionality problem. *)
+              (if is_function_type (Term.type_of l) andalso
+                  Term.is_comb l andalso Term.is_comb r then
+                 (pre_bblast_skeleton_attempted := true;
+                  rewrite_profile "boolean/binder-skeleton"
+                    "rewrite(9a)(skeleton-congruence)"
+                    prove_skeleton ())
+               else raise ERR "z3_rewrite"
+                 "no function-valued application congruence")))
         (fn () =>
     (* E1(c): theorem reuse is a redundant performance cache. *)
       (state, rewrite_profile "cached-checked-theorems"
@@ -8609,17 +8488,13 @@ local
           rewrite_profile "floating-point/bit-vectors"
             "rewrite(15)(packed-bits)"
             (bit_definition_prove state (definitions_of state free_vars)) t)
-        (fn () => SmtResource.or_else
-          (fn () =>
-            if Redblackmap.numItems (#packed_words state) < 2 then
-              raise ERR "packed_word_alias_prove" "no pair of packed words"
-            else rewrite_profile "bit-vectors" "rewrite(15a)(packed-alias)"
-              (SmtWordProve.bv_resource_prove_after_admission
-                "packed-word-alias"
-                (packed_word_alias_prove state free_vars)) t)
-          (fn () =>
-            rewrite_profile "bit-vectors" "rewrite(15b)(conditional-BBLAST)"
-              bounded_conditional_word_prove t))
+        (fn () =>
+          if Redblackmap.numItems (#packed_words state) < 2 then
+            raise ERR "packed_word_alias_prove" "no pair of packed words"
+          else rewrite_profile "bit-vectors" "rewrite(15a)(packed-alias)"
+            (SmtWordProve.bv_resource_prove_after_admission
+              "packed-word-alias"
+              (packed_word_alias_prove state free_vars)) t)
     in
       (state_cache_thm state thm, thm)
     end
@@ -8734,15 +8609,6 @@ local
             else raise ERR "z3_rewrite" "no arithmetic term") t
 
         )
-        handle Feedback.HOL_ERR _ =>
-
-        (* E1(b): the TypeBase-driven simplification/cases/exhaustiveness/
-           acyclicity procedure is general for selected registered datatype
-           facts and fails loudly outside those shapes. *)
-        rewrite_profile "datatypes" "rewrite(21)(datatype)"
-          (SmtDatatypeProve.datatype_prove_without_metis_with_admission
-            (datatype_admit state)) t
-
     in
       (case !pre_bblast_state of
          SOME state' => (state', thm)
@@ -8786,32 +8652,11 @@ local
           in
             (state_cache_thm state' thm, thm)
           end
-        (* When only one side had a redex, the other side still has Z3's
-           own skeleton, which the normalization of the reduced side need
-           not reproduce: try congruence on the original target before
-           replaying the normalized equality through the full ladder. *)
-        fun original_skeleton () =
-          if !pre_bblast_skeleton_attempted orelse
-             not (Term.aconv l l' orelse Term.aconv r r') then NONE
-          else
-            (pre_bblast_skeleton_attempted := true;
-             SOME (rewrite_profile "boolean/binder-skeleton"
-               "rewrite(21a)(skeleton-first)" prove_skeleton ()))
-            handle Feedback.HOL_ERR _ => NONE
       in
         if Term.aconv l' r' then transport (state, Thm.REFL l')
-        else
-          let val target = boolSyntax.mk_eq (l', r')
-          in
-            case (SOME (z3_commutativity (state, target))
-                  handle Feedback.HOL_ERR _ => NONE) of
-              SOME result => transport result
-            | NONE =>
-                case original_skeleton () of
-                  SOME result => result
-                | NONE => with_children (fn rewrite_child =>
-                    transport (rewrite_child under_binder (state, target)))
-          end
+        else with_children (fn rewrite_child =>
+          transport (rewrite_child under_binder
+            (state, boolSyntax.mk_eq (l', r'))))
       end) ()
     handle Feedback.HOL_ERR _ =>
 
@@ -8887,9 +8732,6 @@ local
      else
        rewrite_profile "boolean/binder-skeleton"
          "rewrite(25a)(skeleton-congruence)" prove_skeleton ())
-    handle Feedback.HOL_ERR _ =>
-
-    deferred_array_rewrite ()
     handle Feedback.HOL_ERR _ =>
 
     (* Proof-local terms have already reached the general unifier before the
@@ -9878,18 +9720,8 @@ local
      nevertheless so the bag route has the same cache/proforma discipline and
      profile identity as every other checked theory re-prover. *)
   val z3_th_lemma_bag =
-    th_lemma_wrapper D1PerformanceCache "bag" (fn (state, t) =>
-    let
-      (* E1(b): the general Bag prover fails loudly outside its family. *)
-      val thm = profile "th_lemma[bag](2)(bag_prove)"
-        (SmtBagProve.prove SmtStepProve.prove_multiplicities) t
-    in
-      (state_cache_thm state thm, thm)
-    end)
-
-  fun arith_bv_fallback t fallback holerr =
-    if SmtWordProve.has_word_atom t then fallback t
-    else raise Feedback.HOL_ERR holerr
+    th_lemma_wrapper D1PerformanceCache "bag" (fn _ =>
+      raise ERR "z3_th_lemma_bag" "unsupported th-lemma shape: theory=bag")
 
   (* The single production entry for TASK_19's propositionally-valid modulo
      atom-expansion class.  Admission is a code-level precondition in the
@@ -10218,11 +10050,6 @@ local
         end
       fun ordinary_arithmetic () =
         profile "th_lemma[arith](3)" SmtArithProve.prove normalized
-        handle Feedback.HOL_ERR holerr =>
-          (* E1(a): legacy arith-tagged BV failures end in complete
-             BBLAST. *)
-          arith_bv_fallback normalized
-            (profile "th_lemma[arith](4)(bv)" SmtWordProve.prove) holerr
       fun generic_normalized () =
         if not (SmtResource.exists_dag (Term.same_const SmtReplayCanon.emod_tm)
               normalized) then ordinary_arithmetic ()
@@ -10312,12 +10139,8 @@ local
       z3_th_lemma_array_generic args
 
   val z3_th_lemma_basic =
-    th_lemma_wrapper D1PerformanceCache "basic" (fn (state, t) =>
-      let val theorem = profile "th_lemma[basic](2)(TAUT_PROVE)"
-            (bounded_taut_prove "z3-basic-taut") t
-      in (state_cache_thm state theorem, theorem) end
-      handle Feedback.HOL_ERR _ => raise ERR "z3_th_lemma_basic"
-        "unsupported th-lemma shape: theory=basic")
+    th_lemma_wrapper D1PerformanceCache "basic" (fn _ =>
+      raise ERR "z3_th_lemma_basic" "unsupported th-lemma shape: theory=basic")
 
   val z3_th_lemma_bv =
     th_lemma_wrapper D1PerformanceCache "bv" (fn (state, t) =>
@@ -10504,11 +10327,7 @@ local
       | NONE =>
         let
           fun general () =
-            case skeleton_general_attempt state t' of
-              SmtSkeletonDispatch.Proved result =>
-                (true, skeleton_general_success result)
-            | SmtSkeletonDispatch.Declined =>
-                (false, profile "th_lemma[fp](1)" circuit_or_symbolic t')
+            (false, profile "th_lemma[fp](1)" circuit_or_symbolic t')
           fun packed () =
             (false, profile "th_lemma[fp](packed-atom)"
               (rewrite_fp_packed_atom_in (#fp_context state)) t')
