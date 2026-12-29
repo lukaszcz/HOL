@@ -932,10 +932,27 @@ struct
           end
     in SmtReplayCanon.rewrite_shared {whole = Lib.K NONE, node = node} tm end
 
-  fun prove_bit_sums target =
+  fun normalize_word_multiplication tm =
+    let
+      fun node term =
+        if wordsSyntax.is_word_mul term then
+          (SOME (Library.replay_minus_one_mul_conv term)
+           handle Conv.UNCHANGED => NONE
+                | Feedback.HOL_ERR error =>
+                    if SmtResource.is_limit error then
+                      raise Feedback.HOL_ERR error
+                    else NONE)
+        else NONE
+    in
+      case SmtReplayCanon.rewrite_shared {whole = Lib.K NONE, node = node} tm of
+        SOME theorem => theorem
+      | NONE => Thm.REFL tm
+    end
+
+  fun prove_bit_sums_raw target =
     let
       val expand = Conv.THENC
-        (Conv.RAND_CONV Library.replay_word_normalize_conv, unsigned_bit_sum_conv)
+        (Conv.RAND_CONV normalize_word_multiplication, unsigned_bit_sum_conv)
       fun wholly tm =
         if is_unsigned_int tm then SOME (SOME (expand tm)) else NONE
       fun proof goal =
@@ -970,6 +987,50 @@ struct
     end
 
   val smt_int2bv_tm = Term.prim_mk_const {Thy="HolSmt", Name="smt_int2bv"}
+
+  (* An unsigned expansion can repeat an opaque word in every summand.
+     First try the proof with shared opaque operands kept schematic. *)
+  fun prove_bit_sums target =
+    let
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val operands = ref (HOLset.empty (SmtSkeletonProve.new_semantic_order ()))
+      fun children term =
+        if Term.is_comb term then [Term.rator term, Term.rand term] else []
+      fun opaque word = Term.is_comb word andalso not
+        (decides word orelse boolSyntax.is_cond word orelse
+         integer_wordSyntax.is_i2w word orelse
+         Term.same_const (Term.rator word) smt_int2bv_tm)
+      fun remember word =
+        if SmtPointerTable.mark seen word andalso opaque word andalso
+           SmtPointerTable.shared_enough 8 children
+             {hint = SmtResource.pointer_code, same = Portable.pointer_eq}
+             [word] then
+          operands := HOLset.add (!operands, word)
+        else ()
+      val _ = SmtResource.app_dag
+        (fn term => if is_unsigned_int term then
+            remember (dest_unsigned_int term)
+          else ()) target
+    in
+      case HOLset.listItems (!operands) of
+        [] => prove_bit_sums_raw target
+      | words =>
+          let
+            fun schematic goal = SmtReplayTermBridge.align_conclusion goal
+              (prove_abstractly prove_bit_sums_raw words goal)
+          in
+            SmtResource.or_else
+              (fn () => case SmtResource.limited_rung
+                  SmtResource.max_split_query_time
+                  (profile "word-bit-sums(shared-operands)" schematic)
+                  target SmtResource.Budgeted of
+                  SOME theorem => theorem
+                | NONE => raise ERR "prove_bit_sums"
+                    "shared operand proof exceeded its trial")
+              (fn () => prove_bit_sums_raw target)
+          end
+    end
+
   fun is_int_word_conversion tm =
     is_unsigned_int tm orelse integer_wordSyntax.is_i2w tm orelse
     (Term.is_comb tm andalso Term.same_const (Term.rator tm) smt_int2bv_tm)
@@ -987,7 +1048,7 @@ struct
       fun right theorem = boolSyntax.rhs (Thm.concl theorem)
       fun direct () =
         let
-          val words = Library.replay_word_normalize_conv target
+          val words = normalize_word_multiplication target
           val simplified = Option.getOpt
             (SmtSharedSimp.normal_form conversion_rewrite_rules []
                (right words),
