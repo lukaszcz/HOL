@@ -873,30 +873,42 @@ struct
       fun guard_equality guard other =
         if Term.aconv guard other then SOME (Thm.ALPHA guard other)
         else Lib.total bv_th_lemma_prove_raw (boolSyntax.mk_eq (guard, other))
+      fun aligned term =
+        let
+          val (guard, yes, no) = boolSyntax.dest_cond term
+          val key = (intSyntax.int_of_term yes, intSyntax.int_of_term no)
+          val known = Option.getOpt
+            (Redblackmap.peek (!representatives, key), [])
+        in
+          if List.exists (Term.aconv guard) known then NONE
+          else case Lib.get_first (guard_equality guard) known of
+            SOME theorem => SOME (Thm.MK_COMB
+              (Thm.MK_COMB (Thm.AP_TERM
+                (#1 (boolSyntax.strip_comb term)) theorem, Thm.REFL yes),
+               Thm.REFL no))
+          | NONE =>
+              (representatives := Redblackmap.insert
+                 (!representatives, key, guard :: known); NONE)
+        end
       fun node term =
         if Term.type_of term <> intSyntax.int_ty orelse
            not (boolSyntax.is_cond term) then NONE
         else
-          let val (guard, yes, no) = boolSyntax.dest_cond term in
+          let val (_, yes, no) = boolSyntax.dest_cond term in
             if not (intSyntax.is_int_literal yes andalso
                     intSyntax.is_int_literal no) then NONE
-            else
+            else if Arbint.< (intSyntax.int_of_term yes,
+                              intSyntax.int_of_term no) then
               let
-                val key = (intSyntax.int_of_term yes, intSyntax.int_of_term no)
-                val known = Option.getOpt
-                  (Redblackmap.peek (!representatives, key), [])
-                val exact = List.find (Term.aconv guard) known
+                val swapped = Conv.REWR_CONV (Conv.GSYM HolSmtTheory.COND_NEG)
+                  term
+                val rhs = boolSyntax.rhs (Thm.concl swapped)
               in
-                if Option.isSome exact then NONE
-                else case Lib.get_first (guard_equality guard) known of
-                  SOME theorem => SOME (Thm.MK_COMB
-                    (Thm.MK_COMB (Thm.AP_TERM
-                      (#1 (boolSyntax.strip_comb term)) theorem, Thm.REFL yes),
-                     Thm.REFL no))
-                | NONE =>
-                    (representatives := Redblackmap.insert
-                       (!representatives, key, guard :: known); NONE)
+                SOME (case aligned rhs of
+                    SOME same => Thm.TRANS swapped same
+                  | NONE => swapped)
               end
+            else aligned term
           end
     in SmtReplayCanon.rewrite_shared {whole = Lib.K NONE, node = node} tm end
 
@@ -936,6 +948,73 @@ struct
             (proof (boolSyntax.rhs (Thm.concl normalized))) end
     end
 
+  val smt_int2bv_tm = Term.prim_mk_const {Thy="HolSmt", Name="smt_int2bv"}
+  fun is_int_word_conversion tm =
+    is_unsigned_int tm orelse integer_wordSyntax.is_i2w tm orelse
+    (Term.is_comb tm andalso Term.same_const (Term.rator tm) smt_int2bv_tm)
+
+  val numeric_word_rules =
+    let
+      open wordsTheory integerTheory cpcCoreTheory HolSmtTheory
+      val word_rewrites =
+        [smt_bv2nat_def, smt_int2bv_def, unsigned_value_equality,
+         cpcRewriteTheory.uf_int2bv_bvult_equiv,
+         cpcRewriteTheory.uf_int2bv_bvule_equiv,
+         integer_wordTheory.w2n_i2w, integer_wordTheory.i2w_w2n,
+         unsigned_value_conditional, unsigned_value_negate,
+         unsigned_value_udiv, unsigned_value_umod,
+         unsigned_value_bits, cpcRewriteTheory.concat_as_word,
+         word_add_def, word_sub_def, word_mul_def, w2n_n2w, w2w_def,
+         w2n_lsr, word_extract_def, combinTheory.o_THM, bitTheory.BITS_THM,
+         smt_bvsdiv_smtlib, WORD_MSB_INT_MIN_LS, word_L_def, INT_MIN_def,
+         UINT_MAX_def,
+         w2w_id, Conv.GSYM INT_ADD, Conv.GSYM INT_MUL,
+         INT_NUM_EDIV, INT_NUM_EMOD,
+         INT_MOD_EMOD, smt_emod_total_eq_emod, smt_ediv_total_eq_ediv,
+         INT_GE, INT_GT, INT_NOT_LE, ZERO_LT_dimword, w2n_lt]
+      open simpLib
+      infix 8 ++
+    in SmtSharedSimp.rules (boolSimps.bool_ss ++ wordsLib.SIZES_ss ++
+         numSimps.REDUCE_ss ++ intReduce.INT_REDUCE_ss ++
+         rewrites word_rewrites)
+    end
+
+  fun integer_word_prove target =
+    let
+      fun right theorem = boolSyntax.rhs (Thm.concl theorem)
+      fun simplify tm = Option.getOpt
+        (SmtSharedSimp.normal_form numeric_word_rules [] tm, Thm.REFL tm)
+      val normalized = simplify target
+      val normalized = Thm.TRANS normalized
+        (Conv.QCONV SmtReplayCanon.polynomial_components_conv
+          (right normalized))
+      val normalized = Thm.TRANS normalized (simplify (right normalized))
+      val body = right normalized
+      fun prove () =
+        let
+          val bounds = ref Term.empty_tmset
+          val free = SmtReplayImport.free_variables_dag body
+          fun collect tm =
+            (if is_unsigned_int tm andalso
+                HOLset.isSubset (SmtReplayImport.free_variables_dag tm, free)
+             then bounds := HOLset.add (!bounds, dest_unsigned_int tm)
+             else ();
+             false)
+          val _ = SmtResource.exists_dag collect body
+          fun fact word = Conv.CONV_RULE simplify
+            (Drule.ISPEC word cpcCoreTheory.unsigned_value_range)
+          val facts = List.map fact (HOLset.listItems (!bounds))
+          val implication = boolSyntax.list_mk_imp
+            (List.map Thm.concl facts, body)
+          val theorem = SmtResource.or_else
+            (fn () => SmtArithProve.prove implication)
+            (fn () => SmtArithProve.conditional_prove implication)
+        in Drule.LIST_MP facts theorem end
+    in
+      Thm.EQ_MP (Thm.SYM normalized)
+        (if Term.aconv body boolSyntax.T then boolTheory.TRUTH else prove ())
+    end
+
   fun prove target =
     let
       val quantified = boolSyntax.is_forall target
@@ -959,10 +1038,13 @@ struct
                  | NONE => raise ERR "bv-th-lemma"
                      "no shared names reduce the unfolded term"))
       in
-        if SmtResource.exists_dag is_unsigned_int target then
+        if SmtResource.exists_dag is_int_word_conversion target then
           SmtResource.or_else
             (fn () => bv_dag_resource_prove_after_admission
-              "word-bit-sums" prove_bit_sums target) ordinary
+              "integer-word" integer_word_prove target)
+            (fn () => SmtResource.or_else
+              (fn () => bv_dag_resource_prove_after_admission
+                "word-bit-sums" prove_bit_sums target) ordinary)
         else ordinary ()
       end
     end

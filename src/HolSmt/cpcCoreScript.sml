@@ -270,6 +270,70 @@ Proof
   irule SUM_FUN_EQUAL >> simp [word_bit]
 QED
 
+Theorem unsigned_value_range:
+  !x:'a word. (0 <= (&w2n x :int)) /\ (&w2n x :int) < &dimword(:'a)
+Proof
+  simp [w2n_lt]
+QED
+
+Theorem unsigned_value_equality:
+  !x y:'a word. (x = y) <=> ((&w2n x :int) = &w2n y)
+Proof
+  simp []
+QED
+
+Theorem unsigned_value_conditional:
+  !p (x y:'a word).
+    (&w2n (if p then x else y) :int) = if p then &w2n x else &w2n y
+Proof
+  Cases >> simp []
+QED
+
+Theorem unsigned_value_negate:
+  !x:'a word. (&w2n (-x) :int) =
+    smt_emod_total (&dimword(:'a) - &w2n x) (&dimword(:'a))
+Proof
+  gen_tac >> ‘dimword(:'a) <> 0’ by simp [dimword_def] >>
+  simp [word_2comp_def, w2n_n2w, INT_NUM_EMOD, smt_emod_total_eq_emod,
+        INT_SUB, LESS_IMP_LESS_OR_EQ, w2n_lt]
+QED
+
+Theorem unsigned_value_udiv:
+  !x y:'a word. (&w2n (smt_bvudiv x y) :int) =
+    if w2n y = 0 then &UINT_MAX(:'a)
+    else smt_ediv_total (&w2n x) (&w2n y)
+Proof
+  rpt gen_tac >> Cases_on ‘y = 0w’
+  >- simp [smt_bvudiv_smtlib, word_T_def, w2n_n2w, LESS_MOD, BOUND_ORDER] >>
+  ‘0 < w2n y’ by fs [GSYM NOT_ZERO_LT_ZERO] >>
+  ‘w2n x DIV w2n y < dimword(:'a)’ by
+    metis_tac [DIV_LESS_EQ, w2n_lt, LESS_EQ_LESS_TRANS] >>
+  fs [smt_bvudiv_smtlib, w2n_n2w, LESS_MOD, INT_NUM_EDIV,
+      smt_ediv_total_eq_ediv]
+QED
+
+Theorem unsigned_value_umod:
+  !x y:'a word. (&w2n (word_mod x y) :int) =
+    if w2n y = 0 then &w2n x else smt_emod_total (&w2n x) (&w2n y)
+Proof
+  rpt gen_tac >> Cases_on ‘y = 0w’ >- simp [word_mod_smtlib] >>
+  ‘0 < w2n y’ by fs [GSYM NOT_ZERO_LT_ZERO] >>
+  ‘w2n x MOD w2n y < dimword(:'a)’ by
+    metis_tac [MOD_LESS, w2n_lt, LESS_TRANS] >>
+  fs [word_mod_smtlib, w2n_n2w, LESS_MOD, INT_NUM_EMOD,
+      smt_emod_total_eq_emod]
+QED
+
+Theorem unsigned_value_bits:
+  !h l (x:'a word).
+    (h -- l) x = n2w (BITS (MIN h (dimindex(:'a) - 1)) l (w2n x))
+Proof
+  rpt gen_tac >>
+  ‘(h -- l) x = (h -- l) (n2w (w2n x))’ by simp [] >>
+  pop_assum (fn th => CONV_TAC (LAND_CONV (REWR_CONV th))) >>
+  REWRITE_TAC [word_bits_n2w]
+QED
+
 Theorem bit_mod_threshold[local]:
   BIT i a <=> 2 ** i <= a MOD 2 ** SUC i
 Proof

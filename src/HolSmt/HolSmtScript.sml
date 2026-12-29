@@ -2611,10 +2611,8 @@ Definition smt_bvsmod_def:
   smt_bvsmod (s :'a word) t = if t = 0w then s else integer_word$word_smod s t
 End
 
-(* SMT-LIB's conversions between Int and bit-vectors: bv2nat (ubv_to_int)
-   and int2bv (int_to_bv).  Only the oracle tactics emit them; checked
-   replay has no rules for them, so the checked tactics keep w2n, w2i and
-   i2w uninterpreted. *)
+(* SMT-LIB's native conversions between Int and bit-vectors,
+   bv2nat (ubv_to_int) and int2bv (int_to_bv). *)
 Definition smt_bv2nat_def:
   smt_bv2nat (w :'a word) = (&w2n w) :int
 End
