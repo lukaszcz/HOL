@@ -12087,6 +12087,8 @@ fun bound_argument_fixture () =
            tactic_fails (simp base [markerLib.mk_Req0 exhausted]) direct,
            closes (simp base [markerLib.mk_ReqD reducer]) direct,
            tactic_fails (simp base [markerLib.mk_ReqD exhausted]) direct,
+           tactic_fails (simp base [markerLib.mk_ReqD exhausted,
+                                    markerLib.mk_Req0 ambient_source]) direct,
            closes (simp with_reducer
              [markerLib.mk_Req0 (BoundedRewrites.Once supplied_source)])
              ([],``ba_c (ba_h a) = ba_k a``),

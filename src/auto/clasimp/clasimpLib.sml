@@ -9321,7 +9321,7 @@ fun bound_global_simp config safe viewed
     apart_from_hypotheses
       (Tactical.THEN
          (redexes_reduced viewed state,
-          markerLib.mk_require_tac (fn _ => step) required))
+          markerLib.mk_require_all_tac (fn _ => step) required))
   end
 
 fun instance_simp_bound use viewed
