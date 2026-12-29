@@ -1020,7 +1020,7 @@ local
          | NONE => NONE)
     | _ => NONE
 
-  fun state_inst_cached_thm (s : state) (t : Term.term) : Thm.thm =
+  fun state_inst_cached_net (s : state) (t : Term.term) : Thm.thm =
     let
       val available = available_hypotheses s
       fun instantiate thm =
@@ -1028,22 +1028,23 @@ local
           if available thm then thm
           else raise ERR "state_inst_cached_thm" "unavailable hypothesis"
         end
-      fun lookup_net () =
-        Lib.tryfind instantiate (Net.match t (#thm_cache s))
     in
-      if not (List.null (#large_thm_cache s)) andalso
-         SmtResource.term_nodes_up_to 16384 t > 16384 then
-        let
-          val order = SmtSkeletonProve.new_semantic_order ()
-          fun exact_large (saved, thm) =
-            order (saved,t) = EQUAL andalso available thm
-        in
-          case List.find exact_large (#large_thm_cache s) of
-            SOME (_, thm) => SmtSkeletonProve.exact_conclusion t thm
-          | NONE => lookup_net ()
-        end
-      else lookup_net ()
+      Lib.tryfind instantiate (Net.match t (#thm_cache s))
     end
+
+  fun state_inst_cached_thm (s : state) (t : Term.term) : Thm.thm =
+    if not (List.null (#large_thm_cache s)) andalso
+       SmtResource.term_nodes_up_to 16384 t > 16384 then
+      let
+        val order = SmtSkeletonProve.new_semantic_order ()
+        fun exact_large (saved, thm) =
+          order (saved,t) = EQUAL andalso available_hypotheses s thm
+      in
+        case List.find exact_large (#large_thm_cache s) of
+          SOME (_, thm) => SmtSkeletonProve.exact_conclusion t thm
+        | NONE => state_inst_cached_net s t
+      end
+    else state_inst_cached_net s t
 
   (* FP decomposition theorems carry proof-local packed-word definitions.
      Instantiating one cached decomposition at a different FP/BV pair creates
@@ -1234,45 +1235,6 @@ local
       (* |- ALL_DISTINCT [] = T *)
       Thm.INST_TYPE [Type.alpha |-> listSyntax.dest_nil list]
         ALL_DISTINCT_NIL
-  end
-
-  (* returns |- (x = y) = (y = x), provided ``y = x`` is LESS than ``x
-     = y`` wrt. Term.compare; fails if applied to a term that is not
-     an equation; may raise Conv.UNCHANGED *)
-  fun REORIENT_SYM_CONV tm =
-  let
-    val tm' = boolSyntax.mk_eq (Lib.swap (boolSyntax.dest_eq tm))
-  in
-    if Term.compare (tm', tm) = LESS then
-      Conv.SYM_CONV tm
-    else
-      raise Conv.UNCHANGED
-  end
-
-  (* returns |- ALL_DISTINCT ... /\ T = ... *)
-  fun rewrite_all_distinct (l, r) =
-  let
-    fun ALL_DISTINCT_AND_T_CONV t =
-      ALL_DISTINCT_CONV t
-        handle Feedback.HOL_ERR _ =>
-          let
-            val all_distinct = Lib.fst (boolSyntax.dest_conj t)
-            val all_distinct_th = ALL_DISTINCT_CONV all_distinct
-          in
-            Thm.TRANS (Thm.SPEC all_distinct AND_T) all_distinct_th
-          end
-    val REORIENT_CONV = Conv.ONCE_DEPTH_CONV REORIENT_SYM_CONV
-    (* since ALL_DISTINCT may be present in both 'l' and 'r', we
-       normalize both 'l' and 'r' *)
-    val l_eq_l' = Conv.THENC (ALL_DISTINCT_AND_T_CONV, REORIENT_CONV) l
-    val r_eq_r' = Conv.THENC (fn t => ALL_DISTINCT_AND_T_CONV t
-      handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED, REORIENT_CONV) r
-      handle Conv.UNCHANGED => Thm.REFL r
-    (* get rid of parentheses *)
-    val l'_eq_r' = Drule.CONJUNCTS_AC (boolSyntax.rhs (Thm.concl l_eq_l'),
-      boolSyntax.rhs (Thm.concl r_eq_r'))
-  in
-    Thm.TRANS (Thm.TRANS l_eq_l' l'_eq_r') (Thm.SYM r_eq_r')
   end
 
   (* Returns a proof of `t` given a list of theorems as inputs. It relies on
@@ -5945,6 +5907,7 @@ local
     in
       case route of
         DirectBV occurring =>
+          (* Ring proofs avoid bit-blasting symbolic word products. *)
           shared_circuit
             (if rewrite16_boolean_equality target then NONE
              else SOME (word_arithmetic rewrite_profile))
@@ -7119,33 +7082,6 @@ local
     in
       Thm.TRANS lhs_normalized
         (Thm.TRANS unified (Thm.SYM rhs_normalized))
-    end
-
-  fun has_arithmetic_operator target =
-    SmtResource.contains (fn tm =>
-      Term.is_const tm andalso
-      let val {Thy, ...} = Term.dest_thy_const tm in
-        Thy = "integer" orelse Thy = "real" orelse Thy = "intreal"
-      end) target
-
-  fun linear_arithmetic_rewrite_prove target =
-    let
-      fun arithmetic_variable variable =
-        SmtReplayCanon.is_arith_type (Term.type_of variable)
-      val _ = HOLset.foldl (fn (variable, accepted) =>
-        accepted andalso arithmetic_variable variable) true
-        (replay_free_variables target) orelse
-        raise ERR "linear_arithmetic_rewrite_prove"
-          "rewrite has a non-arithmetic variable"
-      val _ = has_arithmetic_operator target orelse
-        raise ERR "linear_arithmetic_rewrite_prove"
-          "rewrite has no integer or real operator"
-      val _ = not (SmtResource.contains boolSyntax.is_cond target) orelse
-        raise ERR "linear_arithmetic_rewrite_prove"
-          "conditional rewrite is outside polynomial normal form"
-    in
-      SmtReplayCanon.arith_poly_norm_prove
-        SmtArithProve.prove_with_cases target
     end
 
   fun unsupported_rewrite version attempts target =
@@ -8458,8 +8394,6 @@ local
                   else raise ERR "z3_rewrite" "word-equation ablation") t)
               handle Feedback.HOL_ERR _ =>
 
-              (raise ERR "z3_rewrite" "polynomial rewrite ablation")
-              handle Feedback.HOL_ERR _ =>
               let
                 fun proforma () = rewrite_profile "proforma-fastpaths"
                   "rewrite(9)(proforma)"
@@ -8468,6 +8402,7 @@ local
                       Z3_ProformaThms.prove_rewrite)) t
               in (state, budgeted_rewrite proforma_retry proforma) end
               handle Feedback.HOL_ERR _ =>
+              (* Early congruence speeds dropping-mode recursive Seq replay. *)
               (* Shared application structure is a kernel congruence
                  obligation even when its result has function type.  Try
                  that checked decomposition before admitting the equality
@@ -8499,7 +8434,7 @@ local
           case state_exact_proposed_thm state target of
             SOME theorem => theorem
           | NONE => Library.require_fastpath "Z3 rewrite theorem cache" target
-              (state_inst_cached_thm state) target) t)
+              (state_inst_cached_net state) target) t)
 
     handle Feedback.HOL_ERR _ =>
 
@@ -8513,9 +8448,6 @@ local
       (state_cache_thm state thm, thm)
     end
 
-    handle Feedback.HOL_ERR _ =>
-
-    (raise ERR "z3_rewrite" "list-distinctness rewrite ablation")
     handle Feedback.HOL_ERR _ =>
 
     let
@@ -8647,12 +8579,6 @@ local
     handle Feedback.HOL_ERR _ =>
 
     let
-      fun smt_rdiv_prove () =
-        (* E1(a): proved normalization decides side-condition-closed rdiv. *)
-        rewrite_profile "linear-real-division" "rewrite(19)(smt-rdiv)"
-          (fn t => rewrite_operand_law t
-             handle Feedback.HOL_ERR _ =>
-               SmtReplayCanon.smt_rdiv_simp_prove t) t
       fun word_arithmetic rewrite_profile target =
         budgeted_rewrite word_arith_retry
           (fn () => rewrite16 rewrite_profile target)
@@ -8666,11 +8592,6 @@ local
             budgeted_rewrite (SOME divider_retry)
               (fn () => divider_word_prove state false target))) t
          handle Feedback.HOL_ERR _ =>
-
-        (* Before arithmetic, use the semantic bridge whenever simp can
-           discharge the non-zero divisor condition. *)
-        smt_rdiv_prove ()
-        handle Feedback.HOL_ERR _ =>
 
         (* Treat an applied lambda as part of the surrounding congruence
            before translating that entire equality into arithmetic cases. *)
