@@ -9722,6 +9722,12 @@ local
         if allow_defer andalso Susp.force scoped_root = Ordinary
         then raise OrdinaryTrustTail
         else specialist ()
+      fun ordinary_closed_front () =
+        allow_defer andalso not force_fp andalso
+        Susp.force scoped_root = Ordinary
+      fun ordinary_fp_lemma () =
+        if ordinary_closed_front () andalso boolSyntax.is_imp target then NONE
+        else direct_fp_lemma ()
       fun specialized () =
       if allow_defer andalso Option.isSome (#private_const_hyps state)
           andalso has_private_const target then
@@ -9738,7 +9744,7 @@ local
           (fn () => profile "CPC(rung:trust/fp_deferred)"
             deferred_fp_trust ())
       else if force_fp orelse fp_term_dag target then
-        (case direct_fp_lemma () of
+        (case ordinary_fp_lemma () of
            SOME proof => proof
          | NONE =>
         if direct_fp_equality_target () then
@@ -9763,34 +9769,39 @@ local
               SmtResource.dag_nodes_up_to 2001 target > 2000) then
             profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
           else
-            checked_next_fp
-              (fn () => profile "CPC(rung:trust/boolean-case-rewrite)"
-                replay_boolean_case_rewrite ())
-              (fn () => checked_next_fp
-                (fn () => profile "CPC(rung:trust/fp-eq-components)"
-                  replay_fp_eq_components ())
-                (fn () =>
-                  let
-                    fun native () = profile "CPC(rung:trust/fp)"
-                      replay_fp ()
-                    fun bridge () =
-                      profile "CPC(rung:trust/fp-atom-bridge)"
-                        replay_fp_atom_bridge ()
-                    fun defer () =
-                      profile "CPC(rung:trust/fp_deferred)"
-                        deferred_fp_trust ()
-                    val large = SmtResource.dag_nodes_up_to
-                      (max_cached_theorem_dag_nodes + 1) target >
-                      max_cached_theorem_dag_nodes
-                  in
-                    (* A large FP operand is schematic in the checked atom
-                       bridge.  Try that bounded route before asking the
-                       native prover to expand its full bit circuit. *)
-                    if large then checked_next_fp bridge
-                      (fn () => checked_next_fp native defer)
-                    else checked_next_fp native
-                      (fn () => checked_next_fp bridge defer)
-                  end))
+            let
+              fun remaining () =
+                let
+                  fun native () = profile "CPC(rung:trust/fp)"
+                    replay_fp ()
+                  fun bridge () =
+                    profile "CPC(rung:trust/fp-atom-bridge)"
+                      replay_fp_atom_bridge ()
+                  fun defer () =
+                    profile "CPC(rung:trust/fp_deferred)"
+                      deferred_fp_trust ()
+                  val large = SmtResource.dag_nodes_up_to
+                    (max_cached_theorem_dag_nodes + 1) target >
+                    max_cached_theorem_dag_nodes
+                in
+                  (* A large FP operand is schematic in the checked atom
+                     bridge.  Try that bounded route before asking the
+                     native prover to expand its full bit circuit. *)
+                  if large then checked_next_fp bridge
+                    (fn () => checked_next_fp native defer)
+                  else checked_next_fp native
+                    (fn () => checked_next_fp bridge defer)
+                end
+              fun component_or_remaining () =
+                if ordinary_closed_front () then remaining ()
+                else checked_next_fp
+                  (fn () => profile "CPC(rung:trust/fp-eq-components)"
+                    replay_fp_eq_components ()) remaining
+            in
+              checked_next_fp
+                (fn () => profile "CPC(rung:trust/boolean-case-rewrite)"
+                  replay_boolean_case_rewrite ()) component_or_remaining
+            end
         else if SmtResource.dag_nodes_up_to 257 target > 256 then
           if not allow_defer then
             checked_next_fp
