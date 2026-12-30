@@ -609,24 +609,32 @@ struct
       fun arithmetic tm =
         let val ty = Term.type_of tm
         in ty = intSyntax.int_ty orelse ty = realSyntax.real_ty end
-      val split_limit = SmtResource.scaled arith_split_max_target_nodes
-      val nodes = SmtResource.term_nodes_up_to split_limit t
-      val small = not (SmtResource.exceeds_effective split_limit nodes)
-      val normalize_tac =
-        if small andalso SmtResource.contains arithmetic t
-        then bossLib.RW_TAC else simpLib.SIMP_TAC
       fun has_prefix 0 _ = true
         | has_prefix count term =
             boolSyntax.is_imp_only term andalso
             has_prefix (count - 1) (Term.rand term)
-      val int_arith =
-        if nodes > SmtResource.scaled arith_guard_target_nodes andalso
-           has_prefix (SmtResource.scaled arith_guard_premise_count) t
-        then
-          (SmtResource.step_breached ();
-           guarded_arithmetic omit_failed_search)
-        else if small then intSimps.INT_ARITH_ss
-        else guarded_arithmetic omit_unconditional_failure
+      fun polynomial_normalize goal ctxt =
+        let
+          val split_limit = SmtResource.scaled arith_split_max_target_nodes
+          val nodes = SmtResource.term_nodes_up_to split_limit t
+          val small = not (SmtResource.exceeds_effective split_limit nodes)
+          val normalize_tac =
+            if small andalso SmtResource.contains arithmetic t
+            then bossLib.RW_TAC else simpLib.SIMP_TAC
+          val int_arith =
+            if nodes > SmtResource.scaled arith_guard_target_nodes andalso
+               has_prefix (SmtResource.scaled arith_guard_premise_count) t
+            then
+              (SmtResource.step_breached ();
+               guarded_arithmetic omit_failed_search)
+            else if small then intSimps.INT_ARITH_ss
+            else guarded_arithmetic omit_unconditional_failure
+        in
+          normalize_tac
+            (bossLib.arith_ss ++ intSimps.INT_RWTS_ss ++
+             int_arith ++ realSimps.REAL_ARITH_ss)
+            [Conv.GSYM integerTheory.INT_NEG_MINUS1] goal ctxt
+        end
     in
       exact_conclusion t (Tactical.TAC_PROOF (([], t),
         profile_tactic "arith-linear(1)(unfold-div-mod)"
@@ -643,10 +651,7 @@ struct
         (* The arithmetic simpsets decide polynomial normalization,
            case-splitting small targets only. *)
         >> profile_tactic "arith-linear(4)(polynomial-normalize)"
-          (normalize_tac
-            (bossLib.arith_ss ++ intSimps.INT_RWTS_ss ++
-             int_arith ++ realSimps.REAL_ARITH_ss)
-            [Conv.GSYM integerTheory.INT_NEG_MINUS1])
+          polynomial_normalize
         (* Bounded evaluation decides closed arithmetic subterms. *)
         >> TRY (Tactic.CONV_TAC profiled_ground_subterm_eval_conv)
         (* The final ARITH pass decides the remaining linear goal. *)
@@ -698,6 +703,10 @@ struct
                          else Arbrat.ceil q)
       end
     fun emod (a, b) = Arbrat.- (a, Arbrat.* (b, ediv (a, b)))
+    (* HOL integer division rounds down, so a nonzero remainder has
+       the divisor's sign. *)
+    fun int_div (a, b) = Arbrat.fromAInt (Arbrat.floor (quotient (a, b)))
+    fun int_mod (a, b) = Arbrat.- (a, Arbrat.* (b, int_div (a, b)))
     (* A sample is only a filter.  Skip powers when the estimated bit
        length of the numerator or denominator exceeds this budget. *)
     val sample_power_bits = Arbnum.fromInt 4096
@@ -733,6 +742,10 @@ struct
           Number (Arbrat.- (number a, number b))),
        (intSyntax.mult_tm, fn (a, b) =>
           Number (Arbrat.* (number a, number b))),
+       (intSyntax.div_tm, fn (a, b) =>
+          Number (int_div (number a, number b))),
+       (intSyntax.mod_tm, fn (a, b) =>
+          Number (int_mod (number a, number b))),
        (realSyntax.plus_tm, fn (a, b) =>
           Number (Arbrat.+ (number a, number b))),
        (realSyntax.minus_tm, fn (a, b) =>
@@ -1344,9 +1357,12 @@ struct
       not (intSyntax.is_int_literal a orelse intSyntax.is_int_literal b)
     end)
 
-  val has_symbolic_divisor = SmtResource.exists_dag (fn tm =>
-    SmtReplayCanon.is_euclidean_application tm andalso
-    not (intSyntax.is_int_literal (Term.rand tm)))
+  fun has_euclidean_divisor admits = SmtResource.exists_dag (fn tm =>
+    SmtReplayCanon.is_euclidean_application tm andalso admits (Term.rand tm))
+
+  val has_symbolic_divisor =
+    has_euclidean_divisor (not o intSyntax.is_int_literal)
+  val has_literal_divisor = has_euclidean_divisor intSyntax.is_int_literal
 
   (* Estimated duplication steers shared goals toward compact projection
      and decides when to try the native linear and nonlinear routes. *)
@@ -1389,9 +1405,33 @@ struct
     boolSyntax.is_eq tm andalso
     Term.type_of (boolSyntax.lhs tm) = intSyntax.int_ty)
 
-  fun mixed_integer_ring target =
+  fun integer_ring target =
     if has_integer_equation target then Library.int_ring_prove target
-    else raise ERR "mixed_integer_ring" "no integer equality"
+    else raise ERR "integer_ring" "no integer equality"
+
+  fun compact_arithmetic_goal expensive target =
+    let
+      fun compact_polynomial goal =
+        if SmtReplayCanon.shared goal then
+          Lib.total SmtReplayCanon.shared_polynomial_form goal
+        else NONE
+    in
+      case if boolSyntax.is_imp_only target andalso expensive () then
+             SmtNonlinearProve.project_implications target
+           else NONE of
+        NONE => compact_polynomial target
+      | SOME (goal, restore) =>
+          (* Projecting premises can leave a shared polynomial conclusion. *)
+          (case compact_polynomial goal of
+             NONE => SOME (goal, restore)
+           | SOME (compact, transport) => SOME (compact, restore o transport))
+    end
+
+  fun on_compact_arithmetic prove target =
+    case compact_arithmetic_goal (fn () => expensive_sharing target) target of
+      SOME (goal, restore) =>
+        exact_conclusion target (restore (prove goal))
+    | NONE => prove target
 
   (* The shape determines the order of the applicable methods. A timed
      search resumes only if the other methods decline. *)
@@ -1407,15 +1447,8 @@ struct
       val brief = if nonlinear then Time.fromReal SmtThreadClock.tick
                   else trial
       val shared = Susp.delay (fn () => expensive_sharing t)
-      val compact = Susp.delay (fn () =>
-        case if boolSyntax.is_imp_only t andalso Susp.force shared then
-               SmtNonlinearProve.project_implications t
-             else NONE of
-          SOME projection => SOME projection
-        | NONE =>
-            if SmtReplayCanon.shared t then
-              Lib.total SmtReplayCanon.shared_polynomial_form t
-            else NONE)
+      val compact = Susp.delay
+        (fn () => compact_arithmetic_goal (fn () => Susp.force shared) t)
       val native_goal = Susp.delay (fn () =>
         let val (target, restore) = project () in
           case if not (mixed ()) andalso Portable.pointer_eq (t, target) then
@@ -1473,7 +1506,7 @@ struct
     in
       if mixed () then
         SmtResource.budget_ladder refuter
-          (SmtResource.limited_rung trial (native mixed_integer_ring) () ::
+          (SmtResource.limited_rung trial (native integer_ring) () ::
            limited trial "arith(total-and-casts)" normalized ::
            first :: (early @ later))
       else if ((nonlinear orelse euclidean ()) andalso Susp.force shared)
@@ -1813,36 +1846,51 @@ struct
     (* Only the operators that require additional arithmetic normalization
        trigger this pass.  Its output is decided by the usual provers. *)
     fun normalise_arithmetic t =
-      if not (SmtResource.exists_dag
-                (fn term => List.exists (Term.same_const term)
-                  [cast, floor, SmtReplayCanon.smt_ediv_total_tm,
-                   SmtReplayCanon.smt_emod_total_tm]) t)
-      then raise ERR "normalise_arithmetic" "no mixed casts or total division"
-      else
-        let
-          val reduce_mod = modular_normalization ()
-          fun node term =
-            case reduce_mod term of
-              SOME theorem => SOME theorem
-            | NONE => SOME (cast_rewrite term)
-                handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
-          val structural =
-            case SmtReplayCanon.rewrite_shared {whole = fn _ => NONE,
-                                                  node = node} t of
+      let
+        val quotient = ref false
+        val integrality = ref false
+        fun structural_operator term =
+          if Term.same_const term SmtReplayCanon.smt_ediv_total_tm then
+            (quotient := true; false)
+          else if Term.same_const term is_int then (integrality := true; false)
+          else List.exists (Term.same_const term)
+            [cast, floor, SmtReplayCanon.smt_emod_total_tm]
+        val needs_structure = SmtResource.exists_dag structural_operator t
+        val _ = needs_structure orelse !quotient orelse
+          raise ERR "normalise_arithmetic" "no mixed casts or total division"
+        fun structural_normal_form () =
+          let
+            val reduce_mod = Susp.delay modular_normalization
+            fun node term =
+              case if SmtReplayCanon.is_total_application term andalso
+                      Term.same_const (Term.rator (Term.rator term))
+                        SmtReplayCanon.smt_emod_total_tm
+                   then Susp.force reduce_mod term
+                   else NONE of
+                SOME theorem => SOME theorem
+              | NONE => SOME (cast_rewrite term)
+                  handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
+          in
+            case SmtReplayCanon.rewrite_shared {whole = Lib.K NONE,
+                                                 node = node} t of
               SOME theorem => theorem
             | NONE => Thm.REFL t
-          val normalized =
-            case SmtSharedSimp.normal_form rules []
-                   (boolSyntax.rhs (Thm.concl structural)) of
-              SOME theorem => Thm.TRANS structural theorem
-            | NONE => structural
-        in
-          if SmtReplayCanon.equality_operands_alpha_equal
-               (Thm.concl normalized)
-          then raise ERR "normalise_arithmetic"
-            "normalization made no progress"
-          else normalized
-        end
+          end
+        val structural = if needs_structure orelse !integrality then
+            structural_normal_form ()
+          else Thm.REFL t
+        val normalized =
+          case SmtSharedSimp.normal_form rules []
+                 (boolSyntax.rhs (Thm.concl structural)) of
+            SOME theorem => Thm.TRANS structural theorem
+          | NONE => structural
+      in
+        if SmtReplayCanon.equality_operands_alpha_equal
+             (Thm.concl normalized)
+        then raise ERR "normalise_arithmetic"
+          "normalization made no progress"
+        else normalized
+      end
   end
 
   fun normalized_prove t =
@@ -1851,7 +1899,8 @@ struct
       val target = boolSyntax.rhs (Thm.concl equality)
       val theorem =
         if Term.aconv target boolSyntax.T then boolTheory.TRUTH
-        else linear_rungs target
+        else on_compact_arithmetic integer_ring target
+          handle Feedback.HOL_ERR _ => linear_rungs target
     in Thm.EQ_MP (Thm.SYM equality) theorem end
 
   fun search (plan : SmtNonlinearProve.plan) t =
@@ -1862,27 +1911,6 @@ struct
     in
       search_using search_target t
     end
-
-  fun decide method t =
-    direct t handle Feedback.HOL_ERR _ =>
-      let
-        val plan = SmtNonlinearProve.plan t
-        fun normalized () = profile "arith(total-and-casts)" normalized_prove t
-        fun ordinary () =
-          let
-            fun prove target =
-              method (if Portable.pointer_eq (target, t) then plan
-                      else SmtNonlinearProve.plan target) target
-          in
-            check_at_points t;
-            by_directions (literal_equivalence plan) prove t
-          end
-      in
-        if #mixed plan () then (check_at_points t; method plan t)
-        else if SmtReplayCanon.shared t then
-          ordinary () handle Feedback.HOL_ERR _ => normalized ()
-        else normalized () handle Feedback.HOL_ERR _ => ordinary ()
-      end
 
   (* A case is simplified once per shared node.  The equation is later
      used to transport the proof of the residual goal and its hypotheses. *)
@@ -1906,6 +1934,158 @@ struct
     in
       SmtReplayCanon.new_shared_rewriter SmtReplayTermBridge.exact_left
       {whole = whole, node = node} t
+    end
+
+  fun split_conditional_guard solve guard target =
+    let
+      fun branch truth intro prop =
+        let
+          val assumption = Thm.ASSUME prop
+          val equality =
+            case simplify_case guard truth target of
+              SOME equality => Drule.PROVE_HYP (intro assumption) equality
+            | NONE => raise ERR "conditional_prove"
+                "guard substitution made no progress"
+          val residue = boolSyntax.rhs (Thm.concl equality)
+        in Thm.EQ_MP (Thm.SYM equality) (solve assumption residue) end
+    in
+      Thm.DISJ_CASES (Thm.SPEC guard boolTheory.EXCLUDED_MIDDLE)
+        (branch boolSyntax.T Drule.EQT_INTRO guard)
+        (branch boolSyntax.F Drule.EQF_INTRO (boolSyntax.mk_neg guard))
+    end
+
+  (* An integer equation can transport a relation between equal
+     polynomials. Ring reasoning uses it on the opaque projection. *)
+  fun conditional_polynomial_decision target =
+    integer_ring target
+    handle Feedback.HOL_ERR _ => linear_decision target
+
+  (* The refuter uses a linear certificate across all real branch bounds. *)
+  fun conditional_bounds_decision t =
+    if Library.term_contains_real_ty t then
+      (SmtNonlinearProve.prove t
+       handle Feedback.HOL_ERR _ => linear_decision t)
+    else linear_decision t
+
+  (* Arithmetic samples leave opaque applications unevaluated. A checked
+     zero instance can still refute a small goal if simplification erases
+     those applications or identifies their arguments. *)
+  val simplify_zero_instance = simpLib.SIMP_CONV boolSimps.bool_ss
+    [integerTheory.INT_LT, integerTheory.INT_LE, integerTheory.INT_GT,
+     integerTheory.INT_GE, integerTheory.NUM_OF_INT,
+     prim_recTheory.NOT_LESS_0, arithmeticTheory.ZERO_LESS_EQ,
+     arithmeticTheory.ADD_CLAUSES]
+
+  fun false_at_zero target =
+    let
+      fun replacement v =
+        let
+          val ty = Term.type_of v
+          val value =
+            if ty = intSyntax.int_ty then SOME intSyntax.zero_tm
+            else if ty = numSyntax.num then SOME numSyntax.zero_tm
+            else if ty = realSyntax.real_ty then SOME realSyntax.zero_tm
+            else if ty = Type.bool then SOME boolSyntax.F else NONE
+        in Option.map (fn residue => {redex = v, residue = residue}) value end
+      val variables = HOLset.listItems
+        (SmtReplayImport.free_variables_dag target)
+      val instance = Term.subst (List.mapPartial replacement variables) target
+      val eq = simplify_zero_instance instance
+    in Term.term_eq (boolSyntax.rhs (Thm.concl eq)) boolSyntax.F end
+    handle Conv.UNCHANGED => false
+         | error as Feedback.HOL_ERR detail =>
+             if SmtResource.is_limit detail then raise error else false
+
+  (* The arithmetic collector stops at the outer numeric conditional.
+     Inspect its guard and both branches in one shared walk. *)
+  fun nested_conditional atom =
+    Library.exists_shared_subterm (fn term =>
+      not (Portable.pointer_eq (term, atom)) andalso
+      Term.is_comb term andalso boolSyntax.is_cond term) atom
+
+  fun decide method t =
+    let
+      val point_check = Susp.delay (fn () => check_at_points t)
+      fun check_points () = Susp.force point_check
+      fun ordinary () =
+        let
+          val plan = SmtNonlinearProve.plan t
+          fun normalized () =
+            profile "arith(total-and-casts)" normalized_prove t
+          fun prove target =
+            method (if Portable.pointer_eq (target, t) then plan
+                    else SmtNonlinearProve.plan target) target
+          fun checked () =
+            (check_points ();
+             by_directions (literal_equivalence plan) prove t)
+        in
+          if #mixed plan () then (check_points (); method plan t)
+          else if SmtReplayCanon.shared t then
+            checked () handle Feedback.HOL_ERR _ => normalized ()
+          else normalized () handle Feedback.HOL_ERR _ => checked ()
+        end
+      fun abstract atoms =
+        profile "arith(abstract-conditionals)"
+          (Library.arith_prove_abstracted_conditionals
+            (on_compact_arithmetic conditional_polynomial_decision)
+            (on_compact_arithmetic conditional_bounds_decision)
+            atoms) t
+      fun guard conditional =
+        let val (condition, _, _) = boolSyntax.dest_cond conditional in
+          if boolSyntax.is_neg condition
+          then boolSyntax.dest_neg condition else condition
+        end
+      fun split atom rest =
+        let
+          val pivot = guard atom
+          val order = SmtSkeletonProve.new_semantic_order ()
+          fun same_guard conditional = order (pivot, guard conditional) = EQUAL
+          fun assume fact residue =
+            Thm.MP (decide method
+              (boolSyntax.mk_imp (Thm.concl fact, residue))) fact
+          fun prove goal =
+            if Portable.pointer_eq (goal, t) orelse
+               List.exists same_guard (Library.arith_conditional_atoms goal)
+            then split_conditional_guard assume pivot goal
+            (* Normalization can cancel all uses of the guard. *)
+            else decide method goal
+        in
+          if List.all same_guard rest then
+            profile "arith(common-conditional-guard)"
+              (on_compact_arithmetic prove) t
+          else raise ERR "prove" "conditionals have distinct guards"
+        end
+      fun exposes condition target =
+        Term.aconv condition target orelse
+        (case SmtSkeletonProve.skeleton_children target of
+           SOME children => List.exists (exposes condition) children
+         | NONE => false)
+      fun schedule [] = ordinary ()
+        | schedule (atoms as atom :: rest) =
+            if List.null rest andalso not (expensive_sharing t) andalso
+               not (nested_conditional atom) then
+              let
+                val small = Library.small_arithmetic_target t
+                val () = check_points ()
+              in
+                if small andalso false_at_zero t then raise Counterexample
+                (* An exposed guard can settle the same case in the outer
+                   proposition and in its arithmetic conditional. *)
+                else if small andalso exposes (guard atom) t then
+                  (split atom rest handle Feedback.HOL_ERR _ =>
+                    (abstract atoms handle Feedback.HOL_ERR _ => ordinary ()))
+                else
+                  (abstract atoms handle Feedback.HOL_ERR _ =>
+                    (ordinary () handle Feedback.HOL_ERR _ => split atom rest))
+              end
+            else
+              (abstract atoms handle Feedback.HOL_ERR _ =>
+                (split atom rest handle Feedback.HOL_ERR _ => ordinary ()))
+    in
+      direct t handle Feedback.HOL_ERR _ =>
+        if Library.contains_conditional t then
+          schedule (Library.arith_conditional_atoms t)
+        else ordinary ()
     end
 
   fun case_prover () =
@@ -1996,8 +2176,7 @@ struct
     else
       case reading t of
         Decides => SOME (boolSyntax.strip_comb t)
-      | Partly => reject_quantifiers t
-      | Unread => NONE
+      | _ => NONE
 
   fun linear_leaf t =
     Term.is_var t orelse Library.is_numeric_literal t orelse
@@ -2291,7 +2470,101 @@ struct
     in List.foldr (fn (premise, proof) => Thm.DISCH premise proof)
          theorem premises end
 
-  val prove_arithmetic = with_prepared linear_with_quantified_atoms (fn t =>
+  (* A timed or resource-limited whole-goal attempt can be resumed if
+     ordinary arithmetic declines. A rejected proof has no retry. *)
+  fun compact_linear_rung limit primary target budget =
+    case SmtResource.limited_rung limit
+           (fn () => SmtResource.budget_rung (fn () => primary target)
+             budget) () budget of
+      SOME NONE =>
+        (SmtResource.step_breached ();
+         SmtResource.budget_breached ();
+         NONE)
+    | result => Option.join result
+
+  fun compact_linear_method target =
+    let
+      val (premises, conclusion) = boolSyntax.strip_imp_only target
+      val brief = Time.fromReal (3.0 * SmtThreadClock.tick)
+      fun arithmetic_literal term =
+        is_atom (if boolSyntax.is_neg term then boolSyntax.dest_neg term
+                 else term)
+      fun arithmetic_equivalence term =
+        case Lib.total boolSyntax.dest_eq term of
+          SOME (left, right) =>
+            if Term.type_of left = Type.bool andalso
+               arithmetic_literal left andalso arithmetic_literal right
+            then SOME (left, right) else NONE
+        | NONE => NONE
+      fun opaque operand =
+        reading operand = Partly orelse boolSyntax.is_select operand
+      fun project () =
+        SOME (brief, profile "arith(linear-relation-projection)"
+          prove_projected_linear)
+      fun supported (left, right) =
+        let
+          val facts = List.foldl (fn (premise, known) =>
+            HOLset.union (known, SmtReplayImport.free_variables_dag premise))
+            Term.empty_tmset premises
+          fun support term =
+            HOLset.union (facts, SmtReplayImport.free_variables_dag term)
+        in HOLset.equal (support left, support right) end
+      fun raw goal =
+        Library.arith_prove_raw_using Library.int_ring_prove
+          (fn _ => raise ERR "prove" "nonlinear compact relation") goal
+      fun whole sides =
+        if not (Option.isSome (SmtReplayImport.bounded_raw_size
+            arith_split_max_target_nodes target)) then NONE
+        (* Repeated nonlinear operands can still support a linear proof
+           after projection. Leave nonlinear search to ordinary arithmetic. *)
+        else if Library.is_nonlinear target then project ()
+        (* Try the existing whole-goal literal decision before entering
+           arithmetic conditional abstraction. *)
+        else if has_literal_divisor target andalso
+                not (has_symbolic_divisor target) then
+          let
+            fun literal goal =
+              case literal_equivalence (SmtNonlinearProve.plan goal) goal of
+                SOME theorem => theorem
+              | NONE => raise ERR "prove" "literal equivalence declined"
+          in
+            if List.null premises then SOME (Time.+ (brief, brief), literal)
+            else NONE
+          end
+        else
+          let
+            val supplied = List.exists arithmetic_literal premises
+          in
+            (* The ordinary real methods simplify supplied arithmetic
+               equalities and abstract numeric conditionals before decision. *)
+            if supplied andalso Library.term_contains_real_ty conclusion then
+              NONE
+            else
+              let
+                val conditional = Library.contains_conditional target andalso
+                  not (List.null (Library.arith_conditional_atoms target))
+              in
+                (* An independent conditional operand may need facts from a
+                   later replay rung. Leave that target to ordinary replay. *)
+                if conditional andalso not (supported sides) then NONE
+                else
+                  SOME (if supplied andalso conditional
+                        then SmtResource.max_split_query_time else brief,
+                        profile "arith(whole-linear-relation)" raw)
+              end
+          end
+    in
+      case arithmetic_equivalence conclusion of
+        SOME sides => whole sides
+      | NONE =>
+          if (SmtReplayCanon.is_order conclusion orelse
+              SmtReplayCanon.is_dual_order conclusion) andalso
+             List.exists opaque (#2 (boolSyntax.strip_comb conclusion))
+             andalso Library.small_arithmetic_target target
+          then project () else NONE
+    end
+
+  fun prove_unquantified t =
     let
       fun with_cases plan s =
         search plan s
@@ -2325,15 +2598,112 @@ struct
                 {native_fallback = false} linear_decision atoms target
           | _ => raise ERR "prove" "no conditional linear combination"
         end
+      fun has_conditional () = Library.contains_conditional t
+      val projection = SmtResource.limited_rung
+        SmtResource.max_split_query_time opaque t
+      fun guarded_projection budget =
+        if has_conditional () then projection budget
+        else raise ERR "prove" "no conditional linear combination"
+      fun fallback _ = SOME (ordinary ())
     in
-      if Library.contains_conditional t then
-        SmtResource.budget_ladder
-          (SmtResource.limited_rung SmtResource.max_split_query_time opaque t)
-          [fn _ => SOME (ordinary ())]
-      else ordinary ()
+      case compact_linear_method t of
+        SOME (limit, method) =>
+          SmtResource.budget_ladder (compact_linear_rung limit method t)
+            [guarded_projection, fallback]
+      | NONE =>
+          if has_conditional () then
+            SmtResource.budget_ladder projection [fallback]
+          else ordinary ()
     end
     handle Counterexample =>
-      raise ERR "prove" "the goal is false for some values of its variables")
+      raise ERR "prove" "the goal is false for some values of its variables"
+
+  (* Open each universal under the preceding assumptions. Reclose those
+     assumptions in their original scopes and order. *)
+  fun prove_guarded_foralls t =
+    let
+      val variables =
+        Susp.delay (fn () => SmtReplayImport.free_variables_dag t)
+      fun fresh ty =
+        let val v = Term.genvar ty in
+          if HOLset.member (Susp.force variables, v) then fresh ty else v
+        end
+      fun prove under premises target =
+        if boolSyntax.is_imp_only target then
+          let val (premise, body) = boolSyntax.dest_imp_only target
+          in Thm.DISCH premise (prove under (premise :: premises) body) end
+        else if boolSyntax.is_forall target then
+          let
+            val binder = Term.rand target
+            val () = if under then ()
+                     else SmtResource.admit_binder_opening binder
+            val (ty, _) = Type.dom_rng (Term.type_of binder)
+            val variable = fresh ty
+            val body = boolSyntax.rhs (Thm.concl
+              (Thm.Beta (Thm.REFL (Term.mk_comb (binder, variable)))))
+          in Thm.GEN variable (prove true premises body) end
+        else if under then
+          let
+            val premises = List.rev premises
+            val implication = boolSyntax.list_mk_imp (premises, target)
+            val proof = with_prepared reject_quantifiers prove_unquantified
+              implication
+          in Drule.LIST_MP (List.map Thm.ASSUME premises) proof end
+        else reject_quantifiers target
+    in exact_conclusion t (prove false [] t) end
+
+  val total_division_definitions =
+    [HolSmtTheory.smt_ediv_total_def, HolSmtTheory.smt_emod_total_def]
+
+  val unfold_total_division = Rewrite.GEN_REWRITE_CONV Lib.I
+    Rewrite.empty_rewrites total_division_definitions
+
+  (* Simplify total operators in scope. If quantified linear normalization
+     declines, the native integer decision can reason about their guards. *)
+  fun prove_quantified_total t =
+    if SmtResource.exists_dag SmtReplayCanon.is_total_application t then
+      let
+        val () = SmtResource.admit_binder_opening t
+        fun prove_normalized () =
+          let
+            val normalization =
+              simpLib.SIMP_CONV (bossLib.srw_ss ())
+                               total_division_definitions t
+            val target = boolSyntax.rhs (Thm.concl normalization)
+            val theorem =
+              if SmtReplayCanon.equality_operands_alpha_equal
+                   (Thm.concl normalization) then reject_quantifiers t
+              else if Term.aconv target boolSyntax.T then boolTheory.TRUTH
+              else with_prepared linear_with_quantified_atoms
+                prove_unquantified target
+          in Thm.EQ_MP (Thm.SYM normalization) theorem end
+          handle Conv.UNCHANGED => reject_quantifiers t
+        fun prove_unfolded () =
+          let
+            fun node term =
+              if SmtReplayCanon.is_total_application term then
+                SOME (unfold_total_division term)
+              else NONE
+            val equality =
+              case SmtReplayCanon.rewrite_shared {whole = Lib.K NONE,
+                                                   node = node} t of
+                SOME theorem => theorem
+              | NONE => reject_quantifiers t
+            val target = boolSyntax.rhs (Thm.concl equality)
+            val () = SmtResource.admit_binder_opening target
+          in Thm.EQ_MP (Thm.SYM equality) (intLib.ARITH_PROVE target) end
+      in prove_normalized () handle Feedback.HOL_ERR _ => prove_unfolded () end
+    else reject_quantifiers t
+
+  fun prove_quantified t =
+    linear_with_quantified_atoms t
+    handle error as Feedback.HOL_ERR _ =>
+      (profile "arith(guarded-foralls)" prove_guarded_foralls t
+       handle Feedback.HOL_ERR _ =>
+         profile "arith(quantified-total-division)" prove_quantified_total t
+       handle Feedback.HOL_ERR _ => raise error)
+
+  val prove_arithmetic = with_prepared prove_quantified prove_unquantified
 
   fun prove target =
     SmtResource.or_else (fn () => prove_nonintegral_cast target)
@@ -2389,7 +2759,7 @@ struct
           val trial = SmtResource.max_split_query_time
           val native = SmtResource.limited_rung trial (project cases) ()
           val ring = SmtResource.limited_rung trial
-            (project mixed_integer_ring) ()
+            (project integer_ring) ()
           val alternatives = (if mixed then [ring] else []) @
             (native :: (if Susp.force nonlinear then [sos] else []))
         in SmtResource.budget_ladder refuter alternatives end
@@ -2414,27 +2784,9 @@ struct
             (arithmetic
               (boolSyntax.list_mk_imp (List.map Thm.concl premises, term)))
         | conditional :: _ =>
-            let
-              val (guard, _, _) = boolSyntax.dest_cond conditional
-              fun branch truth intro prop =
-                let
-                  val assumption = Thm.ASSUME prop
-                  val equality =
-                    case simplify_case guard truth term of
-                      SOME equality => Drule.PROVE_HYP (intro assumption)
-                        equality
-                    | NONE => raise ERR "conditional_prove"
-                        "guard substitution made no progress"
-                  val residue = boolSyntax.rhs (Thm.concl equality)
-                in
-                  Thm.EQ_MP (Thm.SYM equality)
-                    (solve (assumption :: premises) residue)
-                end
-            in
-              Thm.DISJ_CASES (Thm.SPEC guard boolTheory.EXCLUDED_MIDDLE)
-                (branch boolSyntax.T Drule.EQT_INTRO guard)
-                (branch boolSyntax.F Drule.EQF_INTRO (boolSyntax.mk_neg guard))
-            end
+            let val (guard, _, _) = boolSyntax.dest_cond conditional
+            in split_conditional_guard (fn fact => solve (fact :: premises))
+              guard term end
     in
       Thm.EQ_MP (Thm.SYM normal)
         (solve [] (boolSyntax.rhs (Thm.concl normal)))
@@ -2474,20 +2826,32 @@ struct
         [] => raise ERR "on_conditional_atoms" "no numeric conditional"
       | atoms => method atoms target)
 
-  (* Give ordinary arithmetic a brief chance to use the conditionals as
-     opaque values. Bound its trial so it cannot starve branch reasoning.
-     Bounds handle independent guards; splitting uses shared cases. *)
+  (* Simple opaque values need only a brief ordinary trial. For nested
+     conditionals, allow the native compact branch schedule the same
+     budget as the individual shared branch rungs. *)
   fun step_conditional_rungs target =
     let
       val brief = Time.fromReal SmtThreadClock.tick
       val trial = SmtResource.max_split_query_time
+      val nested = Susp.delay (fn () => Option.getOpt
+        (SmtResource.optional_step_metadata
+           (List.exists nested_conditional o Library.arith_conditional_atoms)
+           target, false))
+      fun ordinary budget = SmtResource.limited_rung
+        (if Susp.force nested then trial else brief) prove target budget
+      (* A false instance of the abstract bounds residue rules out that
+         proof. An exact branch can still establish the source goal. *)
+      fun bound_residue residue =
+        (check_at_points residue; nonlinear_cases residue)
+        handle Counterexample => raise ERR "conditional_bounds"
+          "the bounds residue is false for some values of its variables"
     in
-      {ordinary = SmtResource.limited_rung brief prove target,
+      {ordinary = ordinary,
        opaque = SmtResource.limited_rung trial
          (on_conditional_atoms (Library.prove_abstracting_atoms prove)) target,
        bounds = SmtResource.limited_rung trial
          (on_conditional_atoms
-           (Library.arith_prove_conditional_bounds nonlinear_cases)) target,
+           (Library.arith_prove_conditional_bounds bound_residue)) target,
        split = SmtResource.limited_rung trial
          (with_prepared reject_quantifiers conditional_prove) target}
     end

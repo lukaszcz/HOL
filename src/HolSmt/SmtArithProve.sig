@@ -24,7 +24,7 @@ sig
   (* Checked linear proof for goals with nested quantifiers. *)
   val prove_quantified_linear : Term.term -> Thm.thm
 
-  (* Checked linear arithmetic over opaque operands and propositions. *)
+  (* Checked linear consequences over opaque values outside binders. *)
   val prove_projected_linear : Term.term -> Thm.thm
 
   (* Checked linear normalization of integer casts into real arithmetic. *)

@@ -12,6 +12,85 @@ struct
   fun array_fastpath name component prove t =
     Library.require_fastpath component t (profile name prove) t
 
+  fun dest_card_lower_bound target =
+    let
+      val (injected_card, lower) =
+        if intSyntax.is_geq target then intSyntax.dest_geq target
+        else
+          let val (lower, injected_card) = intSyntax.dest_leq target
+          in (injected_card, lower) end
+      val set = pred_setSyntax.dest_card (intSyntax.dest_injected injected_card)
+    in (set, lower) end
+
+  fun is_card_lower_bound target =
+    (intSyntax.is_geq target orelse intSyntax.is_leq target) andalso
+    (case Lib.total dest_card_lower_bound target of
+       SOME (_, lower) => Term.aconv lower intSyntax.zero_tm orelse
+         Term.aconv lower intSyntax.one_tm
+     | NONE => false)
+
+  fun prove_card_lower_bound premises target =
+    let
+      val (set, lower) = dest_card_lower_bound target
+      val number = pred_setSyntax.mk_card set
+      val context = List.map Thm.concl premises
+      fun discharge theorem =
+        List.foldl (fn (premise, result) => Drule.PROVE_HYP premise result)
+          theorem premises
+      val theorem =
+        if Term.aconv lower intSyntax.zero_tm then
+          let
+            val n = Term.genvar numSyntax.num
+            val proof = Tactical.TAC_PROOF
+              (([], intSyntax.mk_geq
+                 (Term.mk_comb (intSyntax.int_injection, n), lower)),
+               intLib.ARITH_TAC)
+          in Thm.INST [{redex = n, residue = number}] proof end
+        else
+          let
+            val _ = Term.aconv lower intSyntax.one_tm orelse
+              raise ERR "prove_card_lower_bound"
+                "expected cardinality lower bound one"
+            fun member_of_set tm =
+              case Lib.total pred_setSyntax.dest_in tm of
+                SOME (_, member_set) => Term.aconv member_set set
+              | NONE => false
+            val membership =
+              case List.find member_of_set context of
+                SOME tm => tm
+              | NONE => raise ERR "prove_card_lower_bound"
+                  "missing Set membership premise"
+            val (element, _) = pred_setSyntax.dest_in membership
+            val finite = Tactical.TAC_PROOF
+              ((context, pred_setSyntax.mk_finite set),
+               bossLib.ASM_SIMP_TAC (bossLib.srw_ss ()) [])
+            val s = Term.genvar (Term.type_of set)
+            val x = Term.genvar (Term.type_of element)
+            val member = pred_setSyntax.mk_in (x, s)
+            val nonzero = boolSyntax.mk_neg
+              (boolSyntax.mk_eq
+                (pred_setSyntax.mk_card s, numSyntax.zero_tm))
+            val nonzero_proof = Tactical.TAC_PROOF
+              (([member, pred_setSyntax.mk_finite s], nonzero),
+               bossLib.METIS_TAC
+                 [pred_setTheory.CARD_EQ_0,
+                  pred_setTheory.MEMBER_NOT_EMPTY])
+            val positive = Tactical.TAC_PROOF
+              (([nonzero], intSyntax.mk_geq
+                 (Term.mk_comb (intSyntax.int_injection,
+                    pred_setSyntax.mk_card s), intSyntax.one_tm)),
+               intLib.ARITH_TAC)
+            val instantiated = Thm.INST [{redex = s, residue = set},
+                 {redex = x, residue = element}]
+              (Drule.PROVE_HYP nonzero_proof positive)
+          in
+            discharge (Drule.PROVE_HYP finite instantiated)
+          end
+    in
+      if intSyntax.is_geq target then theorem
+      else Conv.CONV_RULE (Conv.REWR_CONV integerTheory.int_ge) theorem
+    end
+
   fun unsupported t =
     raise ERR "array_prove"
       ("unsupported th-lemma shape: theory=array; checked replay is only " ^
@@ -367,13 +446,15 @@ struct
   (* Normalization of quantified Boolean formulas stays local to the
      existing array ladder, whose predicate applications can be opaque. *)
   fun general_prove t =
-    if boolSyntax.is_eq t andalso
-       Term.type_of (boolSyntax.lhs t) = Type.bool andalso
-       SmtResource.exists_dag
-         (fn s => boolSyntax.is_forall s orelse boolSyntax.is_exists s) t then
-      quantified_simplify t
-      handle Feedback.HOL_ERR _ => general_array_prove t
-    else general_array_prove t
+    (if boolSyntax.is_eq t andalso
+        Term.type_of (boolSyntax.lhs t) = Type.bool andalso
+        SmtResource.exists_dag
+          (fn s => boolSyntax.is_forall s orelse boolSyntax.is_exists s) t then
+       quantified_simplify t
+       handle Feedback.HOL_ERR _ => general_array_prove t
+     else general_array_prove t)
+    handle Conv.UNCHANGED =>
+      raise ERR "general_prove" "array normalization made no change"
 
   val update_tm = Term.prim_mk_const {Thy = "combin", Name = "UPDATE"}
   val const_array_tm = Term.prim_mk_const {Thy = "combin", Name = "K"}

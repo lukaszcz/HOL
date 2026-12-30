@@ -830,7 +830,23 @@ struct
   (* General arithmetic reads a string atom as an arbitrary truth value.  A
      step with such atoms is a lemma about strings, so arithmetic is tried on
      it only after the string methods, the search among them. *)
-  fun prove_under premises conclusion =
+  fun on_ordinary_refusal work recover =
+    let
+      fun attempt () = Exn.Res (work ())
+        handle error as Feedback.HOL_ERR _ => Exn.Exn error
+      val ((result, breached), limited) = SmtResource.track_local_limits
+        (SmtResource.track_step_breach attempt) ()
+    in
+      case result of
+        Exn.Res theorem => theorem
+      | Exn.Exn (error as Feedback.HOL_ERR details) =>
+          if breached orelse limited orelse SmtResource.is_limit details
+          then raise error
+          else recover error
+      | Exn.Exn error => raise error
+    end
+
+  fun prove_under skip_card card_context premises conclusion =
     let
       val target = boolSyntax.list_mk_imp (List.map Thm.concl premises,
         conclusion)
@@ -885,7 +901,28 @@ struct
           [profile "finite-collection" (SmtResource.limited_rung
              SmtResource.max_split_query_time prove_finite_collection ())]
         else []
+      fun card_lower_bound () =
+        let
+          fun prove facts =
+            SmtArrayProve.prove_card_lower_bound facts conclusion
+        in
+          case card_context of
+            NONE => prove premises
+          | SOME (additional, refused) =>
+              on_ordinary_refusal (fn () => prove premises)
+              (fn error =>
+                case additional () of
+                  [] => raise error
+                | assumptions => on_ordinary_refusal
+                    (fn () => prove (premises @ assumptions))
+                    (fn error => (refused := true; raise error)))
+        end
       val early =
+        when (not skip_card andalso
+          SmtArrayProve.is_card_lower_bound conclusion)
+          "arrays/sets:card-lower-bound"
+          (SmtResource.with_resource_step_time "Set" "contextual"
+            card_lower_bound) @
         (if bag_premises andalso conditional andalso not string_atoms andalso
             boolSyntax.is_eq conclusion andalso
             List.exists (Lib.equal ArraysSets) theories andalso
@@ -925,7 +962,43 @@ struct
            "; last method: " ^ Feedback.message_of failure)
     end
 
-  fun prove premises target =
-    SmtSeqEquations.with_cancellation_cache (prove_under premises) target
+  fun eligible_word_congruence_child target =
+    boolSyntax.is_eq target andalso
+    Term.type_of (boolSyntax.lhs target) = Type.bool andalso
+    SmtResource.term_nodes_up_to 257 target > 256 andalso
+    not (SmtResource.exists_dag Term.is_abs target) andalso
+    SmtWordProve.has_word_atom target
+
+  fun prove_shared_word_graph target =
+    if SmtResource.exists_dag Term.is_abs target then
+      raise ERR "prove_shared_word_graph"
+        "graph proof requires binder-free input"
+    else SmtResource.or_else
+      (fn () => SmtWordRewrite.prove target)
+      (fn () => profile "word-congruence-graph"
+        SmtWordProve.prove_congruence_graph target)
+
+  fun prove_using skip_card card_context premises target =
+    SmtSeqEquations.with_cancellation_cache
+      (prove_under skip_card card_context premises) target
+
+  val prove = prove_using false NONE
+
+  fun prove_with_context premises context target =
+    let
+      val context = Susp.delay (fn () => Exn.Res (context ())
+        handle error as Feedback.HOL_ERR _ => Exn.Exn error)
+      fun supplied () = Exn.release (Susp.force context)
+      (* Both attempts use the same explicit premises and supplied facts. *)
+      val card_refused = ref false
+    in
+      on_ordinary_refusal
+        (fn () => prove_using false (SOME (supplied, card_refused)) premises target)
+        (fn error =>
+          case supplied () of
+            [] => raise error
+          | assumptions =>
+              prove_using (!card_refused) NONE (premises @ assumptions) target)
+    end
 
 end

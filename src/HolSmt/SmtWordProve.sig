@@ -64,5 +64,16 @@ sig
 
   (* The full prover after rewriting has already been tried on this target. *)
   val prove_after_rewrite : Term.term -> Thm.thm
+  val concat_compact_conv : Conv.conv
+  val concat_normalization : Conv.conv
+  (* Raw graph proof. The caller owns the BitVector step envelope. *)
+  val graph_proof_body : Term.term -> Thm.thm
+  val prove_with_graph_normalization :
+    Conv.conv -> (Term.term -> Thm.thm) -> Term.term -> Thm.thm
+  val prove_congruence_graph : Term.term -> Thm.thm
+  val schedule_rewrite_graph :
+    bool -> (Term.term -> Thm.thm) -> (Term.term -> Thm.thm) ->
+    (Term.term -> Thm.thm) option -> (Term.term -> Thm.thm) ->
+    Term.term -> Thm.thm
 
 end

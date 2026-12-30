@@ -837,6 +837,110 @@ struct
       fun leave previous = ThreadLocal.set (divider_context, previous)
     in Portable.bracket enter leave (fn _ => proof target) end
 
+  (* Whether [target] has at most [limit] nodes, a word literal being one:
+     its digits add nothing to the circuit that the target denotes. *)
+  fun circuit_nodes_within limit target =
+    let
+      fun walk _ [] = true
+        | walk 0 _ = false
+        | walk left (term :: rest) =
+            walk (left - 1)
+              (if wordsSyntax.is_word_literal term then rest
+               else if Term.is_comb term then
+                 Term.rator term :: Term.rand term :: rest
+               else if Term.is_abs term then Term.body term :: rest
+               else rest)
+    in walk limit [target] end
+
+  (* Given the caller's checked native continuations, choose when to try
+     the graph proof. Binder congruence stays ahead of bit blast. *)
+  fun schedule_rewrite_graph binder_graph graph decompose arithmetic native
+      target =
+    let
+      fun next first second t =
+        SmtResource.or_else (fn () => first t) (fn () => second t)
+      val legacy = case arithmetic of NONE => native | SOME a => next a native
+      val small = SmtResource.term_nodes_up_to 257 target <= 256
+      fun large () = case arithmetic of
+          SOME a =>
+            if circuit_nodes_within 256 target then next a (next graph native)
+            else next graph legacy
+        | NONE => next graph legacy
+    in
+      if not small andalso SmtResource.contains Term.is_abs target then
+        let val continuation = if binder_graph then next graph legacy
+                               else legacy
+        in next decompose continuation target end
+      else if small then next legacy graph target
+      else large () target
+    end
+
+  (* Preserve contiguous slices as one extraction instead of expanding a
+     separate word-width schema for every node in a long concat spine. *)
+  fun concat_extract_conv term =
+    let
+      val (left, right) = wordsSyntax.dest_word_concat term
+      val (high, left_low, source, _) = wordsSyntax.dest_word_extract left
+      val (middle, low, other_source, _) = wordsSyntax.dest_word_extract right
+      val _ = Term.aconv source other_source andalso
+        numSyntax.dest_numeral left_low =
+          Arbnum.plus1 (numSyntax.dest_numeral middle) orelse
+        raise Conv.UNCHANGED
+      (* Simplify only the bounded schema, before inserting a shared word. *)
+      val variable = Term.genvar (Term.type_of source)
+      val theorem = Drule.ISPECL [high, middle, low, variable]
+        (Thm.INST_TYPE
+          [{redex = Type.beta, residue = wordsSyntax.dim_of left},
+           {redex = Type.gamma, residue = wordsSyntax.dim_of right},
+           {redex = Type.delta, residue = wordsSyntax.dim_of term}]
+          wordsTheory.CONCAT_EXTRACT)
+      val theorem = simpLib.SIMP_RULE
+        (simpLib.++ (bossLib.arith_ss, wordsLib.SIZES_ss)) [] theorem
+      val theorem = Thm.INST [{redex = variable, residue = source}] theorem
+      val _ = Term.aconv (boolSyntax.lhs (Thm.concl theorem)) term orelse
+        raise Conv.UNCHANGED
+    in theorem end
+    handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+
+  fun concat_compact_conv term =
+    let val (left, right) = wordsSyntax.dest_word_concat term
+    in
+      if wordsSyntax.is_word_literal left andalso
+         wordsSyntax.is_word_literal right then wordsLib.WORD_EVAL_CONV term
+      else concat_extract_conv term
+    end
+    handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+
+  fun concat_normalization target =
+    if SmtResource.exists_dag wordsSyntax.is_word_concat target then
+      SmtReplayCanon.dag_rewrite_conv concat_compact_conv target
+    else Thm.REFL target
+
+  fun word_graph_context () =
+    case Option.join (ThreadLocal.get divider_context) of
+      SOME (_, words) => words
+    | NONE => SmtWordGraph.new_context ()
+
+  fun graph_proof_body target =
+    SmtWordGraph.prove_in (word_graph_context ()) target
+
+  fun circuit_step proof =
+    SmtResource.with_resource_step_time "BitVector" "word-circuit-replay"
+      (SmtNonlinearAbstract.prove proof)
+
+  val prove_congruence_graph = circuit_step graph_proof_body
+
+  fun prove_with_graph_normalization normalize proof =
+    circuit_step (fn target =>
+      let
+        val normalization = normalize target
+        val (left,right) = boolSyntax.dest_eq (Thm.concl normalization)
+        val _ = if Term.aconv left target then ()
+          else raise ERR "prove_with_graph_normalization" "wrong input bridge"
+        val theorem = proof right
+        val restored = Thm.EQ_MP (Thm.SYM normalization) theorem
+      in restored end)
+
   fun divider_prove target =
     let
       val (cache,words) = case Option.join (ThreadLocal.get divider_context) of
@@ -1373,6 +1477,17 @@ struct
         SmtReplayTermBridge.admit_count_type "bv-th-lemma" work target
       else work target
     end
+
+    handle original as Feedback.HOL_ERR error =>
+      if SmtResource.is_limit error andalso
+         Feedback.top_function_of error = "term_children" then
+        (profile "word-prove(retained-binders)"
+          (SmtResource.with_resource_step_time "BitVector"
+            "word-retained-binders"
+            (SmtWordGraph.prove_retained_binders_in (word_graph_context ())))
+          target
+         handle Feedback.HOL_ERR _ => raise original)
+      else raise original
 
   val prove = prove_with_rewrite true
   val prove_after_rewrite = prove_with_rewrite false

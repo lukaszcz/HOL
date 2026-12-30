@@ -5392,6 +5392,33 @@ val _ = block (fn () =>
                     (if ~p then 1 else 0) = 1``
       (fn name => "(= (+ (ite " ^ name p ^ " 1 0) (ite (not " ^
                   name p ^ ") 1 0)) 1)")
+    val x = ``x:int``
+    val y = ``y:int``
+    val z = ``z:int``
+    val guards = List.tabulate (12, fn i =>
+      Term.mk_var ("p" ^ Int.toString i, Type.bool))
+    val sum = List.foldl (fn (guard, acc) =>
+      intSyntax.mk_plus (acc, boolSyntax.mk_cond (guard, x, y)))
+      intSyntax.zero_tm guards
+    val base = ``12 * x:int``
+    val _ = arith (boolSyntax.mk_imp (intSyntax.mk_leq (x,y),
+      intSyntax.mk_geq (boolSyntax.mk_cond (``0 <= z:int``,sum,base),base)))
+      (fn name =>
+        let
+          val total = List.foldl (fn (p, acc) =>
+            "(+ " ^ acc ^ " (ite " ^ name p ^ " " ^ name x ^ " " ^
+            name y ^ "))") "0" guards
+          val bound = "(* 12 " ^ name x ^ ")"
+        in
+          "(=> (<= " ^ name x ^ " " ^ name y ^ ") (>= (ite (<= 0 " ^
+          name z ^ ") " ^ total ^ " " ^ bound ^ ") " ^ bound ^ "))"
+        end)
+    val _ = arith
+      ``0 <= if (if p then (x:int) <= y else x < y) then y - x else x - y``
+      (fn name => "(<= 0 (ite (ite " ^ name p ^ " (<= " ^ name x ^ " " ^
+                  name y ^ ") (< " ^ name x ^ " " ^ name y ^ ")) (- " ^
+                  name y ^ " " ^ name x ^ ") (- " ^ name x ^ " " ^ name y ^
+                  ")))")
   in
     testutils.OK ();
     proves cvc ([],

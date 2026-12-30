@@ -6168,31 +6168,7 @@ local
     replay_equiv_elim ClausalPlan.EquivElim1
       equiv_elim1_contradiction prems
 
-  fun arith_prove target =
-    profile "CPC(rung:arith/cases)" SmtArithProve.prove_with_cases target
-    handle Feedback.HOL_ERR _ =>
-      profile "CPC(rung:arith/full_simp)" Tactical.TAC_PROOF
-        (([], target), bossLib.FULL_SIMP_TAC bossLib.arith_ss [])
-    handle Feedback.HOL_ERR _ =>
-      profile "CPC(rung:arith/int_arith)" Tactical.TAC_PROOF
-        (([], target), intLib.ARITH_TAC)
-    handle error as Feedback.HOL_ERR _ =>
-      (* The rungs above treat totalized div/mod as opaque atoms, but
-         cvc5 steps can rely on their definitions, e.g. that
-         smt_emod_total a 0 = a. *)
-      let
-        val unfolding = Rewrite.PURE_REWRITE_CONV
-          [HolSmtTheory.smt_ediv_total_def,
-           HolSmtTheory.smt_emod_total_def] target
-          handle Conv.UNCHANGED => raise error
-        val unfolded = boolSyntax.rhs (Thm.concl unfolding)
-      in
-        Thm.EQ_MP (Thm.SYM unfolding)
-          (profile "CPC(rung:arith/total_div_mod)" Tactical.TAC_PROOF
-            (([], unfolded), intLib.ARITH_TAC))
-      end
-
-  val arith_prove_from_prems = prove_from_prems arith_prove
+  val arith_prove_from_prems = prove_from_prems SmtArithProve.prove
 
   (* cvc5 uses the same CPC arithmetic rules over Int and Real.  The HOL
      constructors are type-specific, so select the integer form first and
@@ -6578,7 +6554,7 @@ local
             (Conv.RAND_CONV (Conv.REWR_CONV integerTheory.int_ge),
              Conv.REWR_CONV integerTheory.INT_NOT_LE) right
         in Thm.TRANS le_lt (Thm.SYM not_ge) end
-      else arith_prove target
+      else SmtArithProve.prove target
     end
 
   fun replay_arith_rule name args =
@@ -8395,65 +8371,13 @@ local
           val context =
             HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
             List.map Thm.concl prems
-          fun card_lower_bound () =
-            let
-              val (injected_card, lower) = intSyntax.dest_geq target
-              val number = intSyntax.dest_injected injected_card
-              val set = pred_setSyntax.dest_card number
-            in
-              if Term.aconv lower intSyntax.zero_tm then
-                let
-                  val n = Term.genvar numSyntax.num
-                  val proof = Tactical.TAC_PROOF
-                    (([], intSyntax.mk_geq
-                       (Term.mk_comb (intSyntax.int_injection, n), lower)),
-                     intLib.ARITH_TAC)
-                in Thm.INST [{redex = n, residue = number}] proof end
-              else
-                let
-                  val _ = Term.aconv lower intSyntax.one_tm orelse
-                    raise ERR "trust" "expected cardinality lower bound one"
-                  fun member_of_set tm =
-                    case Lib.total pred_setSyntax.dest_in tm of
-                      SOME (_, member_set) => Term.aconv member_set set
-                    | NONE => false
-                  val membership =
-                    case List.find member_of_set context of
-                      SOME tm => tm
-                    | NONE => raise ERR "trust" "missing Set membership premise"
-                  val (element, _) = pred_setSyntax.dest_in membership
-                  val finite = Tactical.TAC_PROOF
-                    ((context, pred_setSyntax.mk_finite set),
-                     bossLib.ASM_SIMP_TAC (bossLib.srw_ss ()) [])
-                  val s = Term.genvar (Term.type_of set)
-                  val x = Term.genvar (Term.type_of element)
-                  val member = pred_setSyntax.mk_in (x, s)
-                  val nonzero = boolSyntax.mk_neg
-                    (boolSyntax.mk_eq
-                      (pred_setSyntax.mk_card s, numSyntax.zero_tm))
-                  val nonzero_proof = Tactical.TAC_PROOF
-                    (([member, pred_setSyntax.mk_finite s], nonzero),
-                     bossLib.METIS_TAC
-                       [pred_setTheory.CARD_EQ_0,
-                        pred_setTheory.MEMBER_NOT_EMPTY])
-                  val positive = Tactical.TAC_PROOF
-                    (([nonzero], intSyntax.mk_geq
-                       (Term.mk_comb (intSyntax.int_injection,
-                          pred_setSyntax.mk_card s), intSyntax.one_tm)),
-                     intLib.ARITH_TAC)
-                  val instantiated = Thm.INST [{redex = s, residue = set},
-                       {redex = x, residue = element}]
-                    (Drule.PROVE_HYP nonzero_proof positive)
-                in
-                  Drule.PROVE_HYP finite instantiated
-                end
-            end
           fun contextual () =
             SmtResource.or_else
               (fn () =>
                 Tactical.TAC_PROOF ((context, target),
                   bossLib.ASM_SIMP_TAC (bossLib.srw_ss ()) []))
-              card_lower_bound
+              (fn () => SmtArrayProve.prove_card_lower_bound
+                (List.map Thm.ASSUME context) target)
           val limit = SmtResource.max_bitblast_term_nodes
           fun budgeted () =
             if List.exists (fn term =>
@@ -8496,7 +8420,7 @@ local
       fun replay_fp () =
         SmtFpProve.fp_prove_with_atom_lowering
           (SmtFpGraph.lower_atom_in (Portable.HOLSusp.force fp_lowering))
-          arith_prove [] target
+          SmtArithProve.prove [] target
       fun replay_fp_word_bridge () =
         let
           val sources = fp_bridge_sources target
@@ -9545,7 +9469,7 @@ local
         end
       fun replay_fp_contextual () =
         let
-          val context = SmtSkeletonDispatch.new_context arith_prove
+          val context = SmtSkeletonDispatch.new_context SmtArithProve.prove
           fun without_hypotheses () =
             #theorem (SmtSkeletonDispatch.prove context target)
           fun with_hypotheses () =
@@ -9632,7 +9556,7 @@ local
           val thm =
             SmtStringProve.string_rewrite_prove target
             handle Feedback.HOL_ERR _ =>
-              SmtStringProve.string_prove arith_prove target
+              SmtStringProve.string_prove SmtArithProve.prove target
             handle Feedback.HOL_ERR _ =>
               SmtStringProve.string_contextual_prove context target
         in
@@ -9807,25 +9731,49 @@ local
         handle Feedback.HOL_ERR _ => false
       val force_fp = force_fp orelse
         (not allow_defer andalso fp_term_dag target)
-      fun scoped_bounds () =
-        let
-          val root = Term.prim_mk_const {Thy = "HolSmt", Name = "smt_real_root"}
-          val scope = #scope_hyps state
-          val _ = List.exists (SmtResource.exists_dag (Term.same_const root))
-              (scope @ List.map Thm.concl prems) orelse
-            raise ERR "trust" "no scoped real-root contradiction"
-        in
-          (* An inconsistent interval suffices independently of any
-             additional bounds stated using indexed algebraic roots. *)
-          SmtNonlinearProve.refute_bounded (List.map Thm.ASSUME scope @ prems)
-        end
+      datatype scoped_root_admission = IndexedRoot | Ordinary | ScanDeclined
+      val scoped_root = Susp.delay (fn () =>
+        if Term.aconv target boolSyntax.F andalso
+           not (null (#scope_hyps state)) then
+          let
+            val root =
+              Term.prim_mk_const {Thy = "HolSmt", Name = "smt_real_root"}
+          in
+            (if List.exists (SmtResource.exists_dag (Term.same_const root))
+                  (#scope_hyps state @ List.map Thm.concl prems)
+             then IndexedRoot else Ordinary)
+            handle Feedback.HOL_ERR _ => ScanDeclined
+          end
+        else Ordinary)
+      (* An inconsistent interval suffices independently of any
+         additional bounds stated using indexed algebraic roots. *)
+      fun scoped_bounds () = SmtNonlinearProve.refute_bounded
+        (List.map Thm.ASSUME (#scope_hyps state) @ prems)
       fun general () =
         exact (profile "CPC(rung:trust/step)" (SmtStepProve.prove prems) target)
+      fun additional_context () =
+        let
+          val known = HOLset.fromList Term.compare (List.map Thm.concl prems)
+          fun collect (tm, (seen, assumed)) =
+            if HOLset.member (seen, tm) then (seen, assumed)
+            else (HOLset.add (seen, tm), Thm.ASSUME tm :: assumed)
+          val context =
+            HOLset.listItems (#asserted_hyps state) @ #scope_hyps state
+          val (_, assumed) = List.foldl collect (known, []) context
+        in List.rev assumed end
+      fun general_in_context () =
+        exact (profile "CPC(rung:trust/step)"
+          (SmtStepProve.prove_with_context prems additional_context) target)
       fun arithmetic () =
         SmtResource.or_else
           (checked (profile "CPC(rung:trust/scoped_arithmetic)"
              prove_scoped_arithmetic))
           (checked (profile "CPC(rung:trust/rdiv)" replay_rdiv))
+      exception OrdinaryTrustTail
+      fun typed_trust specialist () =
+        if allow_defer andalso Susp.force scoped_root = Ordinary
+        then raise OrdinaryTrustTail
+        else specialist ()
       fun specialized () =
       if allow_defer andalso Option.isSome (#private_const_hyps state)
           andalso has_private_const target then
@@ -9918,46 +9866,36 @@ local
                 (fn () => profile "CPC(rung:trust/fp)" replay_fp ())
                 (fn () => profile "CPC(rung:trust/fp_deferred)"
                   deferred_fp_trust ()))))
-      else if (case Lib.total boolSyntax.dest_eq target of
-                 SOME (left, _) =>
-                   ((let
-                       val (variable, body) = boolSyntax.dest_forall left
-                       val condition = boolSyntax.dest_neg
-                         (Lib.fst (boolSyntax.dest_disj body))
-                       val (operand, value) = boolSyntax.dest_eq condition
-                     in wordsSyntax.is_word_type (Term.type_of variable)
-                       andalso Term.aconv operand
-                         (wordsSyntax.mk_word_1comp variable)
-                       andalso not (Term.free_in variable value)
-                     end) handle Feedback.HOL_ERR _ => false)
-               | NONE => false) then
-        profile "CPC(rung:trust/word-involution)"
-          (fn () => Tactical.TAC_PROOF (([], target),
-             metisLib.METIS_TAC [wordsTheory.WORD_NOT_NOT])) ()
       else if SmtSeqProve.has_seq_type target then
-        profile "CPC(rung:trust/seq)" replay_seq ()
+        typed_trust (profile "CPC(rung:trust/seq)" replay_seq) ()
       else if string_context () then
-        profile "CPC(rung:trust/string)" replay_string ()
+        typed_trust (profile "CPC(rung:trust/string)" replay_string) ()
       else if bag_context () then
-        SmtResource.budget_ladder
+        typed_trust (fn () => SmtResource.budget_ladder
           (profile "CPC(rung:trust/bag)" (checked_rung replay_bag))
-          [profile "CPC(rung:trust/bag_context)" (checked_rung prove_scoped_bag)]
+          [profile "CPC(rung:trust/bag_context)"
+            (checked_rung prove_scoped_bag)]) ()
       else if set_context () then
-        profile "CPC(rung:trust/set)" replay_set ()
+        typed_trust (profile "CPC(rung:trust/set)" replay_set) ()
       else if fp_context () then
         profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
-      else if allow_defer then arithmetic ()
+      else if allow_defer then
+        (* Scoped arithmetic speeds refusal of feasible indexed-root bounds. *)
+        (case Susp.force scoped_root of
+           Ordinary => raise OrdinaryTrustTail
+         | _ => arithmetic ())
       else SmtResource.or_else arithmetic general
       fun attempt () =
-        (if Term.aconv target boolSyntax.F andalso
-            not (null (#scope_hyps state)) then
+        (if Susp.force scoped_root = IndexedRoot then
            SmtResource.or_else (checked scoped_bounds) (checked specialized)
          else checked specialized ())
         handle Conv.UNCHANGED => raise ERR "trust" "conversion did not apply"
     in
       (* Closure of a previously deferred step retains its own checked
          ladder and may leave an assumption for the source-context proof. *)
-      if allow_defer then SmtResource.or_else attempt general
+      if allow_defer then
+        (attempt () handle OrdinaryTrustTail => general_in_context ()
+                         | Feedback.HOL_ERR _ => general ())
       else checked specialized ()
     end)
 
@@ -10098,7 +10036,7 @@ local
                   val normalized_tm = boolSyntax.rhs (Thm.concl tm_norm)
                   val normalized_result =
                     boolSyntax.rhs (Thm.concl result_norm)
-                  val middle = arith_prove
+                  val middle = SmtArithProve.prove
                     (boolSyntax.mk_eq (normalized_tm, normalized_result))
                 in
                   Thm.TRANS tm_norm
@@ -10499,7 +10437,7 @@ local
              result)
         in
           derive_arith_mult_monotone true target
-          handle Feedback.HOL_ERR _ => arith_prove target
+          handle Feedback.HOL_ERR _ => SmtArithProve.prove target
         end
     | _ => raise ERR "arith_mult_neg"
       "expected a coefficient and an arithmetic relation"
@@ -10539,7 +10477,7 @@ local
              result)
         in
           derive_arith_mult_monotone false target
-          handle Feedback.HOL_ERR _ => arith_prove target
+          handle Feedback.HOL_ERR _ => SmtArithProve.prove target
         end
     | _ => raise ERR "arith_mult_pos"
       "expected a coefficient and a non-negative arithmetic literal"
@@ -12216,7 +12154,7 @@ local
           SmtStringProve.string_rewrite_prove target
         handle Feedback.HOL_ERR _ =>
         profile "CPC(rung:string/theory)"
-          (SmtStringProve.string_prove arith_prove) target
+          (SmtStringProve.string_prove SmtArithProve.prove) target
         handle Feedback.HOL_ERR _ =>
         profile "CPC(rung:string/contextual)" contextual_prove ()
         handle Feedback.HOL_ERR _ =>
