@@ -8420,6 +8420,7 @@ local
 
     handle Feedback.HOL_ERR _ =>
 
+    (* Late propositional replay speeds rewrites in word-division proofs. *)
     ordinary_propositional ()
     handle Feedback.HOL_ERR _ =>
 
@@ -9458,12 +9459,11 @@ local
             fun binder_limit error =
               SmtResource.is_limit error andalso
               Feedback.top_function_of error = "term_children"
-            datatype admission = Fits | Oversized | BinderLimit | Unknown
+            datatype admission = Fits | Oversized | Unknown
             val admitted =
               (if #fits_word_dag (#fp_context state) target
                then Fits else Oversized)
-              handle Feedback.HOL_ERR error =>
-                if binder_limit error then BinderLimit else Unknown
+              handle Feedback.HOL_ERR _ => Unknown
             fun recover_binders () =
               profile "th_lemma[bv](retained-word-binders)"
                 (SmtResource.with_resource_step_time "BitVector"
@@ -9493,14 +9493,6 @@ local
                  handle Feedback.HOL_ERR _ => general ())
             | Oversized =>
                 (general () handle Feedback.HOL_ERR error => retry error)
-            | BinderLimit =>
-                (* General replay starts with its own admission. Recover
-                   only if that original attempt also ends at this fence. *)
-                (general () handle Feedback.HOL_ERR error =>
-                  if binder_limit error then
-                    (accept (recover_binders ())
-                     handle Feedback.HOL_ERR _ => raise Feedback.HOL_ERR error)
-                  else raise Feedback.HOL_ERR error)
             | Unknown => general ()
           end
       end

@@ -897,11 +897,13 @@ struct
       SmtReplayCanon.dag_rewrite_conv concat_compact_conv target
     else Thm.REFL target
 
+  fun word_graph_context () =
+    case Option.join (ThreadLocal.get divider_context) of
+      SOME (_, words) => words
+    | NONE => SmtWordGraph.new_context ()
+
   fun graph_proof_body target =
-    let val context = case Option.join (ThreadLocal.get divider_context) of
-          SOME (_, words) => words
-        | NONE => SmtWordGraph.new_context ()
-    in SmtWordGraph.prove_in context target end
+    SmtWordGraph.prove_in (word_graph_context ()) target
 
   fun circuit_step proof =
     SmtResource.with_resource_step_time "BitVector" "word-circuit-replay"
@@ -1450,6 +1452,16 @@ struct
         else scalar ()
       end
     end
+    handle original as Feedback.HOL_ERR error =>
+      if SmtResource.is_limit error andalso
+         Feedback.top_function_of error = "term_children" then
+        (profile "word-prove(retained-binders)"
+          (SmtResource.with_resource_step_time "BitVector"
+            "word-retained-binders"
+            (SmtWordGraph.prove_retained_binders_in (word_graph_context ())))
+          target
+         handle Feedback.HOL_ERR _ => raise original)
+      else raise original
 
   val prove = prove_with_rewrite true
   val prove_after_rewrite = prove_with_rewrite false
