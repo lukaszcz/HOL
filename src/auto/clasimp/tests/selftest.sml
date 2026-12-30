@@ -2087,6 +2087,38 @@ val _ =
            ([a],boolSyntax.mk_conj (d,boolSyntax.mk_conj (c,b)))
        end)
 
+(* Beta reduction in the standard kernel can leave a binder over a free
+   variable of the same name, and the witness matcher must tell the two
+   apart. *)
+val _ =
+  check
+    ("AUTO's reordered witness keeps free namesakes of binders apart",
+     fn () =>
+       let
+         val l = beta_conv ``(\a x. (r : num -> num -> bool) a x) x``
+         val m = beta_conv ``(\a y. (r : num -> num -> bool) a y) y``
+         val goal =
+           ([``?x:num. P x /\ Q x``],
+            ``(?y:num. Q y /\ P y) /\ (^l = ^m)``)
+       in not (null (residual (clasimpLib.AUTO_TAC []) goal)) end)
+
+val _ =
+  check
+    ("AUTO's reordered witness ignores the names of binders",
+     fn () =>
+       let
+         val xs = listSyntax.mk_list
+           (List.tabulate (1300, fn _ => ``a:num``), numSyntax.num)
+         val l = beta_conv ``(\a x. (r : num -> num -> bool) a x) z``
+         val m = beta_conv ``(\a z. (r : num -> num -> bool) a z) z``
+         val a = ``?y:num. y IN {m+1 | m<n} /\ R y ^xs /\ held ^l /\ y+1<=2*n``
+         val b = ``?x:num. x+1<=2*n /\ R x ^xs /\ held ^m /\ x IN {m+1 | m<n}``
+         val c = ``?q:num. held ^m /\ R q ^xs /\ q+1<=2*n /\ q IN {p+1 | p<n}``
+       in
+         valid_closes (clasimpLib.AUTO_TAC [])
+           ([a],boolSyntax.mk_conj (c,b))
+       end)
+
 (* An assumption [?x. P x] is taken apart, and Isabelle's is not: it
    closes a goal whose conclusion comes to the same. *)
 val _ =

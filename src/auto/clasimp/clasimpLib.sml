@@ -17364,6 +17364,17 @@ fun bound_prover budget ctxt scan assumptions given =
       end
   in (plan,finish) end
 
+(* Whether raw_fold shows a bound occurrence as its binder's variable,
+   as the experimental kernel does, rather than as an index. *)
+val bound_as_variable =
+  let val x = mk_var ("x", Type.bool)
+  in
+    raw_fold
+      {atom = fn _ => fn _ => true, bv = fn _ => fn _ => false,
+       comb = fn _ => fn _ => fn x => x, abs = fn _ => fn _ => fn b => b}
+      0 (mk_abs (x, x))
+  end
+
 (* Simplifying a witness can destroy the common form of two statements.
    Search the unsimplified sequent for one direct logical proof. Each
    existential introduction uses the witness from an elimination with
@@ -17399,8 +17410,6 @@ fun stated_witness budget cs (asl,w) =
               types := Redblackmap.insert (!types,ty,n);
               n
             end
-    (* The experimental kernel shows a bound occurrence as its binder's
-       variable, not as an index. *)
     datatype shape = Name of int * term | Index of int
                    | Abs of int * term * shape | App of shape * shape
     fun shape visit = raw_fold
@@ -17408,6 +17417,7 @@ fun stated_witness budget cs (asl,w) =
        bv = fn _ => fn i => (visit (); Index i),
        comb = fn _ => fn f => fn x => App (f,x),
        abs = fn _ => fn v => fn b => Abs (number (type_of v),v,b)} 0
+    fun bind pair bound = if bound_as_variable then pair::bound else bound
     fun same_var [] t u = fst (dest_var t) = fst (dest_var u)
       | same_var ((v,w)::bound) t u =
           if aconv t v then aconv u w
@@ -17418,7 +17428,7 @@ fun stated_witness budget cs (asl,w) =
            else is_const u andalso same_const t u)
       | same _ (Index i) (Index j) = i = j
       | same bound (Abs (s,v,b)) (Abs (t,w,c)) =
-          s = t andalso same ((v,w)::bound) b c
+          s = t andalso same (bind (v,w) bound) b c
       | same bound (App (f,x)) (App (g,y)) =
           same bound f g andalso same bound x y
       | same _ _ _ = false
@@ -17450,7 +17460,7 @@ fun stated_witness budget cs (asl,w) =
         val _ = case ps of _::_::_ => () | _ => fail ()
         fun matches a =
           let val (u,w,qs) = conjuncts (shape next (rand a))
-          in s = u andalso null (List.foldl (take [(v,w)]) qs ps) end
+          in s = u andalso null (List.foldl (take (bind (v,w) [])) qs ps) end
       in (!n,matches) end
     fun apply f (n,make) = (n+1,fn () => f (make ()))
     fun sources t make rest =
