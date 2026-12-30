@@ -1237,3 +1237,294 @@ QED
 (* Shared representation equations for proofs over String literals. *)
 Theorem cpc_rep_extract = rep_extract
 Theorem cpc_rep_replace = rep_replace_bridge
+
+(* In the Eo overlap test an empty suffix is never a candidate. *)
+Definition cpc_no_overlap_def:
+  (cpc_no_overlap ([] : 'a list) d <=> T) /\
+  (cpc_no_overlap (h::c) d <=>
+    ~IS_PREFIX (h::c) d /\ ~IS_PREFIX d (h::c) /\ cpc_no_overlap c d)
+End
+
+Theorem cpc_all_lt_suc[local]:
+  (!i. i < SUC n ==> P i) <=> P 0 /\ (!i. i < n ==> P (SUC i))
+Proof
+  metis_tac [num_CASES, LESS_MONO_EQ, SUC_POS]
+QED
+
+Theorem cpc_no_overlap_iff:
+  !c d. cpc_no_overlap c d <=>
+    !i. i < LENGTH (c : 'a list) ==>
+      ~IS_PREFIX (DROP i c) d /\ ~IS_PREFIX d (DROP i c)
+Proof
+  Induct >> simp [cpc_no_overlap_def, cpc_all_lt_suc, CONJ_ASSOC]
+QED
+
+Theorem cpc_no_overlap_suffix[local]:
+  !p c d. cpc_no_overlap (p ++ (c : 'a list)) d ==> cpc_no_overlap c d
+Proof
+  Induct >> simp [cpc_no_overlap_def]
+QED
+
+Theorem cpc_no_overlap_empty[local]:
+  cpc_no_overlap (c : 'a list) [] <=> c = []
+Proof
+  Cases_on `c` >> simp [cpc_no_overlap_def, IS_PREFIX]
+QED
+
+Theorem cpc_no_overlap_prefix[local]:
+  c <> [] /\ cpc_no_overlap c d ==> ~IS_PREFIX ((c : 'a list) ++ s) (d ++ t)
+Proof
+  strip_tac >>
+  `~IS_PREFIX c d /\ ~IS_PREFIX d c` by
+    (Cases_on `c` >> fs [cpc_no_overlap_def]) >>
+  metis_tac [IS_PREFIX_APPEND1, IS_PREFIX_APPEND2]
+QED
+
+Theorem cpc_no_overlap_prefix_split[local]:
+  cpc_no_overlap d c /\ IS_PREFIX ((t : 'a list) ++ (c ++ s)) d ==>
+  IS_PREFIX t d
+Proof
+  strip_tac >>
+  spose_not_then assume_tac >>
+  `IS_PREFIX d t` by metis_tac [IS_PREFIX_APPEND2] >>
+  `?u. d = t ++ u` by metis_tac [IS_PREFIX_APPEND] >>
+  pop_assum SUBST_ALL_TAC >>
+  `cpc_no_overlap u c` by metis_tac [cpc_no_overlap_suffix] >>
+  `IS_PREFIX (c ++ s) u` by fs [GSYM APPEND_ASSOC] >>
+  `IS_PREFIX c u \/ IS_PREFIX u c` by metis_tac [IS_PREFIX_APPEND2] >>
+  Cases_on `u` >> fs [cpc_no_overlap_def]
+QED
+
+Theorem overlap_sublist_cons[local]:
+  IS_SUBLIST ((h : 'a)::s) d <=> IS_PREFIX (h::s) d \/ IS_SUBLIST s d
+Proof
+  Cases_on `d` >> simp [IS_PREFIX, IS_SUBLIST]
+QED
+
+Theorem seq_overlap_contains_front[local]:
+  !c s d t. cpc_no_overlap c d ==>
+    (IS_SUBLIST ((c : 'a list) ++ s) (d ++ t) <=> IS_SUBLIST s (d ++ t))
+Proof
+  Induct >> simp [] >>
+  rpt gen_tac >> strip_tac >>
+  `~IS_PREFIX ((h::c) ++ s) (d ++ t)` by
+    metis_tac [cpc_no_overlap_prefix, NOT_CONS_NIL] >>
+  fs [cpc_no_overlap_def, overlap_sublist_cons]
+QED
+
+Theorem seq_overlap_contains_back[local]:
+  cpc_no_overlap (REVERSE c) (REVERSE d) ==>
+  (IS_SUBLIST ((s : 'a list) ++ c) (t ++ d) <=> IS_SUBLIST s (t ++ d))
+Proof
+  strip_tac >>
+  mp_tac (Q.SPECL [`REVERSE c`, `REVERSE s`, `REVERSE d`, `REVERSE t`]
+    seq_overlap_contains_front) >>
+  asm_rewrite_tac [GSYM REVERSE_APPEND, IS_SUBLIST_REVERSE]
+QED
+
+Theorem seq_contained_prefix_split[local]:
+  !t c s d. cpc_no_overlap d c ==>
+    (IS_SUBLIST ((t : 'a list) ++ (c ++ s)) d <=>
+     IS_SUBLIST t d \/ IS_SUBLIST (c ++ s) d)
+Proof
+  Induct >- (Cases_on `d` >> simp [IS_SUBLIST]) >>
+  simp [] >> rpt gen_tac >> strip_tac >>
+  `IS_PREFIX ((h::t) ++ (c ++ s)) d <=> IS_PREFIX (h::t) d` by
+    metis_tac [cpc_no_overlap_prefix_split, IS_PREFIX_APPEND, APPEND_ASSOC] >>
+  fs [overlap_sublist_cons] >> metis_tac []
+QED
+
+Theorem seq_overlap_split_contains:
+  cpc_no_overlap c d /\ cpc_no_overlap d c ==>
+  (IS_SUBLIST (((t : 'a list) ++ c) ++ s) d <=>
+   IS_SUBLIST t d \/ IS_SUBLIST s d)
+Proof
+  strip_tac >>
+  `IS_SUBLIST (c ++ s) d <=> IS_SUBLIST s d` by
+    (mp_tac (Q.SPECL [`c`, `s`, `d`, `[]`] seq_overlap_contains_front) >>
+     ASM_REWRITE_TAC [APPEND_NIL]) >>
+  PURE_REWRITE_TAC [GSYM APPEND_ASSOC] >>
+  ASM_SIMP_TAC bool_ss [seq_contained_prefix_split]
+QED
+
+Theorem seq_overlap_endpoints_contains:
+  cpc_no_overlap c1 d1 /\ cpc_no_overlap (REVERSE c2) (REVERSE d2) ==>
+  (IS_SUBLIST (((c1 : 'a list) ++ s) ++ c2) ((d1 ++ t) ++ d2) <=>
+   IS_SUBLIST s ((d1 ++ t) ++ d2))
+Proof
+  strip_tac >>
+  `IS_SUBLIST (s ++ c2) ((d1 ++ t) ++ d2) <=>
+   IS_SUBLIST s ((d1 ++ t) ++ d2)` by
+    metis_tac [seq_overlap_contains_back] >>
+  RULE_ASSUM_TAC (PURE_REWRITE_RULE [GSYM APPEND_ASSOC]) >>
+  PURE_REWRITE_TAC [GSYM APPEND_ASSOC] >>
+  ASM_SIMP_TAC bool_ss [seq_overlap_contains_front]
+QED
+
+Theorem seq_overlap_prefix_back[local]:
+  cpc_no_overlap (REVERSE c) (REVERSE d) ==>
+    (IS_PREFIX ((s : 'a list) ++ c) (t ++ d) <=> IS_PREFIX s (t ++ d))
+Proof
+  strip_tac >> EQ_TAC
+  >- (strip_tac >> spose_not_then assume_tac >>
+      `IS_PREFIX (t ++ d) s` by metis_tac [IS_PREFIX_APPEND2] >>
+      `?u. t ++ d = s ++ u` by metis_tac [IS_PREFIX_APPEND] >>
+      `u <> []` by metis_tac [APPEND_NIL, IS_PREFIX_REFL] >>
+      `?p. c = u ++ p` by metis_tac [IS_PREFIX_APPEND, IS_PREFIX_APPENDS] >>
+      `cpc_no_overlap (REVERSE u) (REVERSE d)` by
+        metis_tac [REVERSE_APPEND, cpc_no_overlap_suffix] >>
+      `IS_PREFIX (REVERSE d ++ REVERSE t) (REVERSE u)` by
+        metis_tac [REVERSE_APPEND, IS_PREFIX_APPEND3] >>
+      `IS_PREFIX (REVERSE u) (REVERSE d) \/
+       IS_PREFIX (REVERSE d) (REVERSE u)` by metis_tac [IS_PREFIX_APPEND2] >>
+      Cases_on `REVERSE u` >> fs [cpc_no_overlap_def]) >>
+  metis_tac [IS_PREFIX_APPEND, APPEND_ASSOC]
+QED
+
+Theorem cpc_seq_indexof_aux_none[local]:
+  !s t n. smt_seq_indexof_aux (t : 'a list) n s = NONE <=> ~IS_SUBLIST s t
+Proof
+  Induct
+  >- simp [smt_seq_indexof_aux_def, IS_SUBLIST_APPEND] >>
+  Cases_on `t` >> simp [smt_seq_indexof_aux_def, IS_SUBLIST] >>
+  metis_tac []
+QED
+
+Theorem seq_overlap_aux_back[local]:
+  !s n c t d. cpc_no_overlap (REVERSE c) (REVERSE d) ==>
+    smt_seq_indexof_aux ((t : 'a list) ++ d) n (s ++ c) =
+    smt_seq_indexof_aux (t ++ d) n s
+Proof
+  Induct
+  >- (rpt gen_tac >> strip_tac >>
+      Cases_on `t ++ d = []`
+      >- (`d = []` by fs [] >>
+          fs [cpc_no_overlap_empty, smt_seq_indexof_aux_def]) >>
+      `~IS_SUBLIST c (t ++ d)` by
+        (mp_tac (Q.INST [`s` |-> `[]`] seq_overlap_contains_back) >>
+         simp [IS_SUBLIST_APPEND]) >>
+      simp [smt_seq_indexof_aux_def, cpc_seq_indexof_aux_none]) >>
+  rpt gen_tac >> strip_tac >>
+  `IS_PREFIX (h::(s ++ c)) (t ++ d) <=> IS_PREFIX (h::s) (t ++ d)` by
+    (mp_tac (Q.INST [`s` |-> `h::s`] seq_overlap_prefix_back) >> simp []) >>
+  fs [smt_seq_indexof_aux_def]
+QED
+
+Theorem seq_overlap_aux_front[local]:
+  !c s n t d. cpc_no_overlap c d ==>
+    smt_seq_indexof_aux (d ++ t) n ((c : 'a list) ++ s) =
+    smt_seq_indexof_aux (d ++ t) (LENGTH c + n) s
+Proof
+  Induct >> simp [] >>
+  rpt gen_tac >> strip_tac >>
+  `~IS_PREFIX ((h::c) ++ s) (d ++ t)` by
+    metis_tac [cpc_no_overlap_prefix, NOT_CONS_NIL] >>
+  fs [smt_seq_indexof_aux_def, cpc_no_overlap_def, ADD_CLAUSES]
+QED
+
+Theorem seq_overlap_aux_shift[local]:
+  !s t n k. smt_seq_indexof_aux (t : 'a list) (n + k) s =
+    OPTION_MAP ($+ k) (smt_seq_indexof_aux t n s)
+Proof
+  Induct
+  >- rw [smt_seq_indexof_aux_def, ADD_COMM] >>
+  rpt gen_tac >>
+  simp [smt_seq_indexof_aux_def] >>
+  Cases_on `IS_PREFIX (h::s) t`
+  >- simp [ADD_COMM] >>
+  first_x_assum (qspecl_then [`t`, `SUC n`, `k`] mp_tac) >>
+  simp [ADD_CLAUSES]
+QED
+
+Theorem seq_overlap_endpoints_indexof:
+  cpc_no_overlap (REVERSE c) (REVERSE d) ==>
+  smt_seq_indexof ((s : 'a list) ++ c) (t ++ d) 0 =
+  smt_seq_indexof s (t ++ d) 0
+Proof
+  simp [smt_seq_indexof_def, seq_overlap_aux_back]
+QED
+
+Theorem seq_overlap_endpoints_replace:
+  cpc_no_overlap c1 d1 /\ cpc_no_overlap (REVERSE c2) (REVERSE d2) ==>
+  smt_seq_replace (((c1 : 'a list) ++ s) ++ c2) ((d1 ++ t) ++ d2) r =
+    (c1 ++ smt_seq_replace s ((d1 ++ t) ++ d2) r) ++ c2
+Proof
+  strip_tac >>
+  qabbrev_tac `d = (d1 ++ t) ++ d2` >>
+  `smt_seq_indexof_aux d 0 ((c1 ++ s) ++ c2) =
+    smt_seq_indexof_aux d (LENGTH c1) (s ++ c2)` by
+    (unabbrev_all_tac >>
+     PURE_REWRITE_TAC [GSYM APPEND_ASSOC] >>
+     mp_tac (Q.SPECL [`c1`, `s ++ c2`, `0`, `t ++ d2`, `d1`]
+       seq_overlap_aux_front) >>
+     ASM_REWRITE_TAC [ADD_CLAUSES]) >>
+  `smt_seq_indexof_aux d (LENGTH c1) (s ++ c2) =
+    smt_seq_indexof_aux d (LENGTH c1) s` by
+    (unabbrev_all_tac >>
+     mp_tac (Q.SPECL [`s`, `LENGTH c1`, `c2`, `d1 ++ t`, `d2`]
+       seq_overlap_aux_back) >>
+     ASM_REWRITE_TAC []) >>
+  `smt_seq_indexof_aux d (LENGTH c1) s =
+    OPTION_MAP ($+ (LENGTH c1)) (smt_seq_indexof_aux d 0 s)` by
+    (mp_tac (Q.SPECL [`s`, `d`, `0`, `LENGTH c1`] seq_overlap_aux_shift) >>
+     simp []) >>
+  Cases_on `smt_seq_indexof_aux d 0 s` >>
+  fs [smt_seq_replace_def, smt_seq_replace_raw_def] >>
+  rename1 `smt_seq_indexof_aux d 0 s = SOME k` >>
+  `k + LENGTH d <= LENGTH s` by
+    (mp_tac (Q.SPECL [`s`, `0`, `k`]
+       (Q.INST [`t` |-> `d`] seq_indexof_aux_bound)) >> simp []) >>
+  `TAKE (LENGTH c1 + k) ((c1 ++ s) ++ c2) = c1 ++ TAKE k s` by
+    (`LENGTH c1 + k <= LENGTH (c1 ++ s) /\
+      LENGTH c1 <= LENGTH c1 + k` by fs [] >>
+     simp [TAKE_APPEND1, TAKE_APPEND2]) >>
+  `DROP (LENGTH c1 + k + LENGTH d) ((c1 ++ s) ++ c2) =
+    DROP (k + LENGTH d) s ++ c2` by
+    (`LENGTH c1 + (k + LENGTH d) <= LENGTH (c1 ++ s)` by fs [] >>
+     simp [GSYM ADD_ASSOC, DROP_APPEND1, DROP_APPEND2]) >>
+  `k + LENGTH c1 = LENGTH c1 + k /\
+    k + (LENGTH c1 + LENGTH d) = LENGTH c1 + k + LENGTH d` by decide_tac >>
+  ASM_REWRITE_TAC [APPEND_ASSOC]
+QED
+
+Theorem str_overlap_split_contains:
+  cpc_no_overlap (smtstr_rep c) (smtstr_rep d) /\
+  cpc_no_overlap (smtstr_rep d) (smtstr_rep c) ==>
+  (smtstr_contains (smtstr_concat (smtstr_concat t c) s) d <=>
+   smtstr_contains t d \/ smtstr_contains s d)
+Proof
+  simp [smtstr_contains_def, seq_overlap_split_contains]
+QED
+
+Theorem str_overlap_endpoints_contains:
+  cpc_no_overlap (smtstr_rep c1) (smtstr_rep d1) /\
+  cpc_no_overlap (REVERSE (smtstr_rep c2)) (REVERSE (smtstr_rep d2)) ==>
+  (smtstr_contains (smtstr_concat (smtstr_concat c1 s) c2)
+     (smtstr_concat (smtstr_concat d1 t) d2) <=>
+   smtstr_contains s (smtstr_concat (smtstr_concat d1 t) d2))
+Proof
+  simp [smtstr_contains_def, seq_overlap_endpoints_contains]
+QED
+
+Theorem str_overlap_endpoints_indexof:
+  cpc_no_overlap (REVERSE (smtstr_rep c)) (REVERSE (smtstr_rep d)) ==>
+  smtstr_indexof (smtstr_concat s c) (smtstr_concat t d) 0 =
+  smtstr_indexof s (smtstr_concat t d) 0
+Proof
+  simp [str_indexof_bridge, seq_overlap_endpoints_indexof]
+QED
+
+Theorem str_overlap_endpoints_replace:
+  cpc_no_overlap (smtstr_rep c1) (smtstr_rep d1) /\
+  cpc_no_overlap (REVERSE (smtstr_rep c2)) (REVERSE (smtstr_rep d2)) ==>
+  smtstr_replace (smtstr_concat (smtstr_concat c1 s) c2)
+    (smtstr_concat (smtstr_concat d1 t) d2) r =
+  smtstr_concat
+    (smtstr_concat c1 (smtstr_replace s
+      (smtstr_concat (smtstr_concat d1 t) d2) r)) c2
+Proof
+  strip_tac >>
+  PURE_REWRITE_TAC
+    [GSYM smtstr_rep_11, rep_replace_bridge, smtstr_rep_concat] >>
+  MATCH_MP_TAC seq_overlap_endpoints_replace >> ASM_REWRITE_TAC []
+QED

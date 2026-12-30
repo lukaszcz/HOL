@@ -55,6 +55,14 @@ struct
         [[cpc_count_contains, cpc_str_count_contains,
           cpc_count_extract_upper, cpc_str_count_extract_upper,
           cpc_count_replace_upper, cpc_str_count_replace_upper]]
+    | schemas StringOverlapSplitContains =
+        forms seq_overlap_split_contains str_overlap_split_contains
+    | schemas StringOverlapEndpointsContains =
+        forms seq_overlap_endpoints_contains str_overlap_endpoints_contains
+    | schemas StringOverlapEndpointsIndexof =
+        forms seq_overlap_endpoints_indexof str_overlap_endpoints_indexof
+    | schemas StringOverlapEndpointsReplace =
+        forms seq_overlap_endpoints_replace str_overlap_endpoints_replace
     | schemas _ = []
 
   fun handles law = not (null (schemas law))
@@ -63,6 +71,10 @@ struct
   fun equation_rule ArithStringPredEntail = true
     | equation_rule ArithStringPredSafeApprox = true
     | equation_rule StringContainsMultisetSubset = true
+    | equation_rule StringOverlapSplitContains = true
+    | equation_rule StringOverlapEndpointsContains = true
+    | equation_rule StringOverlapEndpointsIndexof = true
+    | equation_rule StringOverlapEndpointsReplace = true
     | equation_rule _ = false
 
   fun records_result ConcatEq = true
@@ -745,6 +757,20 @@ struct
       val absurd = Lib.tryfind refute candidates
     in Drule.EQF_INTRO (Thm.NOT_INTRO (Thm.DISCH contains absurd)) end
 
+  fun overlap law equation =
+    let
+      val (_, operands) = strip_comb (lhs equation)
+      val subject =
+        case operands of
+          s :: _ => carrier (Term.type_of s)
+        | [] => raise ERR "overlap" "expected a contains, indexof or replace"
+      val instance = Drule.PART_MATCH (#2 o dest_imp)
+        (schema law subject false) equation
+      val (condition, _) = dest_imp (Thm.concl instance)
+      val () = if null (Term.free_vars condition) then ()
+               else raise ERR "overlap" "expected literal overlap endpoints"
+    in Thm.MP instance (Drule.EQT_ELIM (bossLib.EVAL condition)) end
+
   fun prove law {premise_sources, record_result} premises args =
     let
       fun endpoints () = concat_endpoints (premise_sources ())
@@ -793,6 +819,14 @@ struct
       | (ArithStringPredSafeApprox, [], [equation]) =>
           arith_entail true equation
       | (StringContainsMultisetSubset, [], [equation]) => multiset equation
+      | (StringOverlapSplitContains, [], [equation]) =>
+          overlap law equation
+      | (StringOverlapEndpointsContains, [], [equation]) =>
+          overlap law equation
+      | (StringOverlapEndpointsIndexof, [], [equation]) =>
+          overlap law equation
+      | (StringOverlapEndpointsReplace, [], [equation]) =>
+          overlap law equation
       | _ => raise ERR "prove" "unexpected premises or arguments"
     end
 end
