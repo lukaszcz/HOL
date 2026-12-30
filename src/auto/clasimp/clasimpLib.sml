@@ -4552,7 +4552,13 @@ fun carries_decisions ss =
 fun strip_decisions ss =
   case List.find (fn (derived, _) => Portable.pointer_eq (derived, ss))
          (!derived_decision_bases) of
-      SOME (_, base) => Susp.force base
+      SOME (_, base) =>
+        (* Deriving the same layer twice can install two counters. A
+           suspension uses the actual history, and an unmasked use
+           must spend the very same surviving counters. *)
+        if unbounded_rewrites ss andalso
+           visible_maker (#history (simpLib.dest_simpset ss))
+        then Susp.force base else replayed_decision_base ss
     | NONE => replayed_decision_base ss
 
 fun supplied_view_associations entries = List.mapPartial
@@ -7153,6 +7159,21 @@ type converse_inventory =
    positions : abstraction_position HOLset.set,
    patterns : rewrite_pattern_index}
 
+(* A separately derived layer may have the same equations under
+   different handles. Only an installation that carries the original
+   handles can answer a suspension without replaying the history. *)
+fun carries_sources wanted ss =
+  let
+    fun all missing [] = HOLset.isEmpty missing
+      | all missing (h::hs) =
+          case HOLset.peek (missing,h) of
+              SOME source =>
+                simpLib.same_rewrite_source (source,h) andalso
+                (HOLset.numItems missing = 1 orelse
+                 all (HOLset.delete (missing,h)) hs)
+            | NONE => all missing hs
+  in all wanted (simpLib.rewrite_source_handles ss) end
+
 fun make_supplied_converse_cache decision_base_of =
   let
     val inventories = ref ([] : converse_inventory list)
@@ -7207,8 +7228,10 @@ fun make_supplied_converse_cache decision_base_of =
           SOME (_,_,base) => base
         | NONE =>
             let
+              val plain = decision_base_of (#simpset data)
               val {stripped,order,linarith,reads,solver} =
-                decision_base_of (#simpset data)
+                if carries_sources suspended (#stripped plain) then plain
+                else replayed_decision_base (#simpset data)
               val base =
                 {stripped = simpLib.suspend_rewrite_sources
                    (HOLset.listItems suspended) stripped,
@@ -7332,13 +7355,6 @@ fun make_supplied_view_cache_after () =
                     #positions table
                   else positions_of_sources
                     (#1 (simpLib.rewrite_sources ss []))
-                (* ss is the table's simpset, or without its decision
-                   procedures the suspension of that by `suspended`: the
-                   converse binding suspends exactly those sources of the
-                   ambient one.  So the base is the table's base,
-                   suspended the same way, which has been done already
-                   where the derivation is the table's simpset and has no
-                   such procedures. *)
                 val base =
                   if Portable.pointer_eq (ss,#simpset table) then #base table
                   else Susp.delay (fn () =>
@@ -7353,9 +7369,15 @@ fun make_supplied_view_cache_after () =
                         else simpLib.suspend_rewrite_sources
                           (HOLset.listItems suspended) (Susp.force full))
                     in
-                      {core = suspend core,derivation = suspend derivation,
-                       procedures = procedures, reads = reads,
-                       ordered = ordered}
+                      if HOLset.isEmpty suspended orelse
+                         carries_sources suspended (Susp.force derivation)
+                      then
+                        {core = suspend core,derivation = suspend derivation,
+                         procedures = procedures, reads = reads,
+                         ordered = ordered}
+                      else strip_view_procedures
+                        (simpLib.suspend_rewrite_sources
+                           (HOLset.listItems suspended) (#simpset table))
                     end)
                 val next = update_lhs_view_table_with_positions
                   (SOME (ambient,Susp.delay (fn () =>
@@ -11443,8 +11465,15 @@ val simp_bottom_up_rewrites : thm list Context.Data.slot = Context.Data.new
 val installed_bottom_up : simpLib.ssfrag option Context.Data.slot =
   Context.Data.new {name = "clasimp.bottom_up_fragment", empty = NONE,
                     pp = fn _ => "<bottom-up fragment>"}
+(* The order solver receives normal operands. Even a simpset with no
+   subgoaler must not walk them again on each enclosing operator. *)
+val flat_cong = Thm.REFL (boolSyntax.lhs (concl
+  (Drule.SPEC_ALL linarithSeedTheory.FlatOrder_def)))
 fun bottom_up_fragment rewrites =
-  ho_rewrite_fragment bottom_up_fragment_name rewrites
+  simpLib.SSFRAG
+    {name=SOME bottom_up_fragment_name, ac=[], convs=[], filter=NONE,
+     rewrs=[], congs=[flat_cong],
+     dprocs=[ho_rewrite_reducer bottom_up_fragment_name rewrites]}
 
 fun bottom_up_fragment_present () =
   let

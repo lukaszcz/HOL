@@ -512,6 +512,125 @@ fun terminates_within seconds = within seconds (fn _ => true)
 
 val _ =
   check
+    ("a supplied converse of the absolute quotient law is respected",
+     fn () =>
+       let
+         val reverse = Conv.GSYM realTheory.REAL_ABS_DIV
+         val simp = clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+         val goal = ([``P (abs (x / y:real)):bool``],
+                     ``P (abs x / abs y):bool``)
+       in
+         closes_within 20 (simp [reverse]) goal andalso
+         closes_within 20 (simp []) goal
+       end)
+
+val _ =
+  check
+    ("quotient bounds use the dividend without unfolding division",
+     fn () =>
+       let
+         val cases =
+           [([``4n <= a``], ``2 <= a DIV 2``),
+            ([``a DIV 2 <= 1``, ``4n <= a``], ``F``),
+            ([``4i <= a``], ``2i <= a / 2``)]
+       in
+         List.all (fn tac => List.all (closes_within 20 tac) cases)
+           [clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [],
+            clasimpLib.AUTO_TAC [], clasimpLib.FORCE_TAC []]
+       end)
+
+val _ =
+  check
+    ("nested min/max contractions reach predicate hypotheses",
+     fn () =>
+       List.all
+         (fn tac => List.all (solved tac)
+           [``P (int_min x (int_max (int_min x x) y)) ==> P x``,
+            ``P (max (max x y) (min y (max y z))) ==> P (max x y : real)``])
+         [clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [],
+          clasimpLib.AUTO_TAC [], clasimpLib.FORCE_TAC []])
+
+val _ =
+  check
+    ("real absolute values simplify under a predicate without sign facts",
+     fn () =>
+       let
+         val goals =
+           [([``abs x <= (0:real)``, ``(P:real -> bool) x``],
+             ``(P:real -> bool) 0``),
+            ([``(P:real -> bool) (abs (abs x + abs y))``],
+             ``(P:real -> bool) (abs x + abs y)``),
+            ([``(P:real -> bool) (abs (x / y))``],
+             ``(P:real -> bool) (abs x / abs y)``),
+            ([``(P:real -> bool) (abs (inv x))``],
+             ``(P:real -> bool) (inv (abs x))``),
+            ([``(P:real -> bool) (abs (abs x + abs (inv y)))``],
+             ``(P:real -> bool) (abs x + inv (abs y))``)]
+       in
+         List.all (fn tac => List.all (closes_within 20 tac) goals)
+           [clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [],
+            clasimpLib.AUTO_TAC [], clasimpLib.FORCE_TAC []]
+       end)
+
+val _ =
+  check
+    ("integer ABS cancels at squares, sums of magnitudes and divisibility",
+     fn () =>
+       let
+         val reduce = Conv.QCONV (SIMP_CONV (BasicProvers.srw_ss ()) [])
+         fun normal (t, expected) =
+           aconv (boolSyntax.rhs (concl (reduce t))) expected
+       in
+         List.all normal
+           [(``ABS (ABS x + ABS y)``, ``ABS x + ABS y``),
+            (``ABS x * ABS x``, ``(x:int) * x``),
+            (``ABS (x * x)``, ``(x:int) * x``),
+            (``ABS (-x) ** 2``, ``(x:int) ** 2``),
+            (``ABS (x ** 2)``, ``(x:int) ** 2``),
+            (``ABS x < 1``, ``(x:int) = 0``),
+            (``ABS m int_divides ABS k``, ``m int_divides k``),
+            (``ABS x * ABS y``, ``ABS x * ABS y``)]
+       end)
+
+val _ =
+  check
+    ("integer ABS normalization feeds substitution and multiple witnesses",
+     fn () =>
+       List.all
+         (fn tac => List.all (solved tac)
+           [``ABS x < 1 ==> P x ==> P 0``,
+            ``ABS m int_divides ABS k ==> ?q. k = m * q``])
+         [clasimpLib.AUTO_TAC [], clasimpLib.FORCE_TAC []])
+
+val _ =
+  check
+    ("orders select normal operands in hypotheses under a predicate",
+     fn () =>
+       let
+         val simp = clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) []
+       in
+         List.all (closes_within 20 simp)
+           [([``f x <= (y:int)``, ``P (int_max (f x) y):bool``],
+             ``P (y:int):bool``),
+            ([``x < y:real``, ``P (abs (x - y:real)):bool``],
+             ``P (y - x:real):bool``),
+            ([``x <= y:int``, ``y <= z:int``, ``P (int_max x z):bool``],
+             ``P (z:int):bool``),
+            ([``y < x:int``, ``P (int_min x y):bool``], ``P (y:int):bool``),
+            ([``a <= 0:int``, ``P (ABS (a:int)):bool``],
+             ``P (-(a:int)):bool``),
+            ([``3 <= a:int``, ``P (ABS (ABS a - 2):int):bool``],
+             ``P (a - 2:int):bool``),
+            ([``x < y:real``, ``P (max x y:real):bool``], ``P (y:real):bool``),
+            ([``P (min (x + 1) (x + 2):real):bool``], ``P (x + 1:real):bool``),
+            ([``a < 0:real``, ``P (abs (a:real)):bool``],
+             ``P (-(a:real)):bool``),
+            ([``3 <= a:real``, ``P (abs (a - 2:real)):bool``],
+             ``P (a - 2:real):bool``)]
+       end)
+
+val _ =
+  check
     ("SAFE can keep an image's witness bound in both directions",
      fn () =>
        closes_within 20 (classicalLib.SAFE_TAC [])

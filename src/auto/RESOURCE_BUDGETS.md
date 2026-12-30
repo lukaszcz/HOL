@@ -90,6 +90,12 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   too, so a failed alternative always means the same thing. A caller
   cutoff is not a failure to cache; a local cutoff goes on to the
   original search. Neither refunds work.
+  The installed solver uses the same ceiling for a direct order test
+  on normal operands. It can also try one round of atom facts after
+  a miss, or to replace an answer needing extra hypotheses. In the
+  latter case it stops at the remaining allowance. Only completed
+  answers on statements are shared, separately from the native cache;
+  the current premises pay for discharge even on a hit.
 - Clasimp child-first traversal (the `charge` of a
   `Traverse.child_first_policy`).  N: each traversal step, one of them
   for each decision procedure asked about a term.  Whether a read

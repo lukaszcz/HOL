@@ -2401,12 +2401,29 @@ val (budgeted_cached, clear_budgeted_components, budgeted_proofs,
 
 val budgeted_answers = ref (NONE : (envelope * answers) option)
 
+(* These tables hold proofs on the ordered premise statements, not
+   proofs depending on how they were established. Local and supplied
+   premises have different priority, hence separate keys. *)
+fun direct_answers () =
+  let
+    fun same (gen : int,rows,sources) (other,more,fixed) =
+      gen = other andalso memoUtil.same_statements rows more andalso
+      memoUtil.same_statements sources fixed
+  in
+    memoUtil.answer_tables recent_contexts same :
+      int * thm list * thm list -> (bool * thm) option Termtab.table ref
+  end
+val direct_global = ref (direct_answers ())
+val direct_budgeted = ref (direct_answers ())
+
 fun clear_budgeted_caches () =
-  (budgeted_answers := NONE; budgeted_proofs := Termtab.empty;
+  (direct_budgeted := direct_answers ();
+   budgeted_answers := NONE; budgeted_proofs := Termtab.empty;
    clear_budgeted_components ())
 
 fun clear_linarith_caches () =
-  (global_answers := NONE; global_proofs := Termtab.empty; clear_components ();
+  (direct_global := direct_answers ();
+   global_answers := NONE; global_proofs := Termtab.empty; clear_components ();
    clear_budgeted_caches ())
 
 (* The result cache is derived from the instance and injection
@@ -2840,9 +2857,9 @@ local
   (* A fixed ceiling on the extra search, not an allowance on top of
      the caller's. A local cutoff leaves the native search to answer.
      A caller cutoff must escape: no miss may stand for that question. *)
-  val ceiling = {candidates=SOME 65536, applications=SOME 2048,
-                 normalization=SOME 4096}
 in
+  val operand_limits =
+    {candidates=SOME 65536, applications=SOME 2048, normalization=SOME 4096}
   fun with_operands remember ctxt parent context tm run =
     if boolSyntax.is_disj tm orelse
        not (is_comb tm andalso is_comb (rator tm)) then run ()
@@ -2854,8 +2871,8 @@ in
         else
           let
             val budget = case parent of
-                NONE => searchBudget.create ceiling
-              | SOME b => searchBudget.child b ceiling
+                NONE => searchBudget.create operand_limits
+              | SOME b => searchBudget.child b operand_limits
             val work = budget_work budget
                          (traceUtil.level_of linarithData.tracer ctxt)
             fun attempt check =
@@ -3131,6 +3148,15 @@ fun LINARITH_ss_with facts =
    too, because shell_relevant reads the registry.  The fact list is
    returned as stored, so a hit hands the search the same list and its
    caches keyed on that list hit too. *)
+fun compound tm =
+  let
+    val body = if boolSyntax.is_neg tm then rand tm else tm
+    fun binary t = is_comb t andalso is_comb (rator t)
+  in
+    binary body andalso not (boolSyntax.is_eq body) andalso
+    (binary (rand body) orelse binary (rand (rator body)))
+  end
+
 val solver_facts =
   memo_facts
     (fn theorems =>
@@ -3139,7 +3165,8 @@ val solver_facts =
           List.filter context_fact
             (List.concat (map CONJUNCTS theorems))
       in
-        (facts, List.exists (shell_relevant o Thm.concl) facts)
+        (facts, List.exists (shell_relevant o Thm.concl) facts,
+         List.exists (compound o Thm.concl) facts)
       end)
 
 (* Negating two alternative bounds supplies two rows in one system.
@@ -3150,6 +3177,204 @@ fun arithmetic_alternatives tm =
   linarithDecomp.is_relevant (rand (rator tm)) andalso
   linarithDecomp.is_relevant (rand tm)
 
+(* A bottom-up order test has normal operands. Ask for a certificate
+   without simplifying them again or splitting on the operators. A
+   different use of the same search is a last try for an ordinary
+   order or contradiction: an atom fact, e.g. the division algorithm,
+   may connect two rows the component cache sees as independent. *)
+local
+  val law = Drule.SPEC_ALL linarithSeedTheory.FlatOrder_def
+  val marker = rator (boolSyntax.lhs (concl law))
+  val unfold_order = Conv.REWR_CONV law
+  fun is_order_test tm = is_comb tm andalso same_const (rator tm) marker
+
+  fun order tm =
+    case linarithDecomp.decomp tm of
+        SOME (row as linarithSolve.Decomp {rel,...}) =>
+          if rel = linarithSolve.REL_LE orelse rel = linarithSolve.REL_LT
+          then SOME row else NONE
+      | NONE => NONE
+
+  fun checked work tm =
+    (candidate work; normalization work; order tm)
+  fun atoms work (linarithSolve.Decomp {lhs,rhs,...}) =
+    let fun atom (t,_) = (candidate work; t)
+    in map atom lhs @ map atom rhs end
+
+  (* Index rows by their atoms. In particular do not put unrelated
+     bounds in every coefficient matrix for a nested min/max. For a
+     contradiction try each augmented component once. *)
+  fun connected work rows =
+    let
+      fun enter ((th,vars),index) =
+        let val entry = (ref false,th,vars)
+            fun add (v,tab) =
+              (candidate work;
+               Termtab.map_default (v,[]) (fn es => entry::es) tab)
+        in List.foldl add index vars end
+      val index = List.foldl enter Termtab.empty rows
+      val seen = ref Termtab.empty
+      fun visit (v,found) =
+        if (candidate work; Termtab.defined (!seen) v) then found
+        else
+          (seen := Termtab.insert_set v (!seen);
+           List.foldl collect found
+             (getOpt (Termtab.lookup index v,[])))
+      and collect ((used,th,vars),found) =
+        if (candidate work; !used) then found
+        else (used := true; List.foldl visit (th::found) vars)
+    in List.foldl visit [] end
+
+  fun search work context_of marked facts question =
+    let
+      val refute = not marked andalso aconv question boolSyntax.F
+      val goal_row = if refute then NONE else checked work question
+      val roots = case goal_row of
+          SOME row => atoms work row
+        | NONE => if refute then [] else decline ""
+      fun possible () =
+        let
+          fun nonnegative t =
+            (candidate work; normalization work;
+             linarithDecomp.is_nonnegative t)
+        in
+          linarithDecomp.constant_difference (valOf goal_row) orelse
+          List.exists nonnegative roots
+        end
+      fun usable th =
+        if (candidate work; boolSyntax.is_eq (concl th)) then NONE
+        else Option.map (fn row => (th,atoms work row))
+               (checked work (concl th))
+      val orders = List.mapPartial usable facts
+      val extra =
+        if marked then []
+        else
+          let
+            val (_,_,added) = augmentation_round_with work
+              Termtab.empty Termtab.empty (question::map (concl o #1) orders)
+            fun link th =
+              (normalization work;
+               case linarithDecomp.decomp (concl th) of
+                   SOME row => SOME (th,atoms work row)
+                 | NONE => NONE)
+          in if null added then decline "" else List.mapPartial link added end
+      val select = connected work (orders @ extra)
+      fun prove vars =
+        let
+          val rows = select vars
+          val _ = if null rows andalso (refute orelse not (possible ()))
+                  then decline "" else ()
+          val goal = (map concl rows,question)
+          val _ = application work
+        in
+          case linarithSolve.finish
+                 (refutation_with false work default_config goal) of
+              NONE => decline ""
+            | SOME tac =>
+                let
+                  val _ = normalization work
+                  val (_,validate) = tac goal (context_of ())
+                  val _ = normalization work
+                  fun discharge (th,_) result =
+                    (candidate work; normalization work;
+                     discharge_used th result)
+                in Lib.rev_itlist discharge extra (validate []) end
+        end
+    in
+      if not refute then prove roots
+      else case Lib.get_first (attempt prove o #2) extra of
+          SOME th => th
+        | NONE => decline ""
+    end
+
+  (* Replay against today's proofs of the rows. A conditional source
+     must not displace a local proof just because a different source
+     is needed too. *)
+  fun apply_rows work context fixed raw =
+    let
+      fun discharge th result =
+        if (candidate work; HOLset.member (Thm.hypset result,concl th)) then
+          (normalization work; Drule.PROVE_HYP th result)
+        else result
+      val apply_local = Lib.rev_itlist discharge context
+      val th = apply_local raw
+    in
+      if null fixed orelse HOLset.isEmpty (Thm.hypset th) then th
+      else
+        let
+          fun add (row,hs) = (candidate work; HOLset.union (Thm.hypset row,hs))
+          val support = List.foldl add Term.empty_tmset context
+          fun needed row result =
+            if (candidate work; HOLset.member (support,concl row))
+            then result else discharge row result
+        in apply_local (Lib.rev_itlist needed fixed th) end
+    end
+
+  (* When the native answer uses extra hypotheses, even a failed
+     attempt to replace it must leave that answer available. *)
+  fun optional_limits b =
+    let
+      fun cap kind bound =
+        case searchBudget.remaining b kind of
+            NONE => bound
+          | SOME n => SOME (Int.min (n,valOf bound))
+    in
+      {candidates = cap searchBudget.Candidate (#candidates operand_limits),
+       applications = cap searchBudget.Application
+                        (#applications operand_limits),
+       normalization = cap searchBudget.Normalization
+                         (#normalization operand_limits)}
+    end
+
+  fun direct_order context_of parent source optional context tm =
+    let
+      val marked = is_order_test tm
+      val question = if marked then rand tm else tm
+      val fixed = if optional then [] else source ()
+      val tables = if isSome parent then direct_budgeted else direct_global
+      val table = (!tables) (linarithData.generation (),context,fixed)
+      val budget = case parent of
+          NONE => searchBudget.create operand_limits
+        | SOME b => searchBudget.child b
+                      (if optional then optional_limits b else operand_limits)
+      val work = budget_work budget traceUtil.silent
+      fun compute () =
+        let val find = search work context_of marked
+        in
+          case attempt (find context) question of
+              SOME th => SOME (false,th)
+            | NONE =>
+                if null fixed then NONE
+                else Option.map (fn th => (true,th))
+                       (attempt (find (fixed @ context)) question)
+        end
+      fun replay (both,raw) =
+        let
+          val sources = if both then fixed else []
+          val proof = apply_rows work context sources raw
+          val _ = normalization work
+        in
+          if marked then EQ_MP (SYM (unfold_order tm)) proof
+          else EQ_MP (ALPHA (concl proof) tm) proof
+        end
+      fun cold check =
+        let
+          val raw = compute ()
+          val answer = Option.map replay raw
+          val _ = case check () of NONE => () | SOME e => raise e
+          val kept = if Termtab.size (!table) < #capacity cache_size
+                     then !table else Termtab.empty
+        in table := Termtab.update (tm,raw) kept; answer end
+      fun run () =
+        case Termtab.lookup (!table) tm of
+            SOME result => Option.map replay result
+          | NONE => searchBudget.with_cutoffs budget cold
+    in
+      case searchBudget.on_refusal budget (K NONE) run of
+          SOME th => th
+        | NONE => decline ""
+    end
+in
 (* Mirrors Isabelle's solver setup at lin_arith.ML:949.  Arithmetic side
    conditions share the reducer's cache. Only the provability of the
    condition is asked: a solver has no use for
@@ -3170,16 +3395,28 @@ fun arithmetic_alternatives tm =
    every session that declares a single [arith] fact, and send every
    non-arithmetic side condition through a contradiction search that
    cannot succeed. *)
-fun linarith_solver_core prove : Traverse.ssolver =
+fun linarith_solver_core test prove : Traverse.ssolver =
   {name = linarith_solver_name,
    solve = fn {context_thms, ...} => fn tm =>
      let
-       val (context, refutable) = solver_facts context_thms
+       val (context,refutable,has_compound) = solver_facts context_thms
+       fun relevant () =
+         if aconv tm boolSyntax.F then has_compound
+         else compound tm andalso isSome (order tm)
+       fun native () =
+         case attempt (prove context) tm of
+             NONE => if relevant () then test false context tm else decline ""
+           | SOME th =>
+               if null context orelse HOLset.isEmpty (Thm.hypset th) orelse
+                  not (relevant ()) orelse
+                  memoUtil.within_hypotheses context th then th
+               else test true context tm handle Declined _ => th
        fun contradiction () =
          if refutable then CONTR tm (prove context boolSyntax.F)
          else raise ERR linarith_solver_name "no arithmetic in the context"
      in
-       (if cache_check tm then prove context tm
+       (if is_order_test tm then test false context tm
+        else if cache_check tm then native ()
         else if arithmetic_alternatives tm then
           if refutable then
             (contradiction () handle Declined _ => prove context tm)
@@ -3189,7 +3426,10 @@ fun linarith_solver_core prove : Traverse.ssolver =
      end}
 
 fun linarith_solver_from source =
-  linarith_solver_core (cached_with_source source)
+  linarith_solver_core
+    (direct_order Context.snapshot NONE
+       (fn () => #source_facts (source ())))
+    (cached_with_source source)
 
 fun linarith_solver_with_facts facts =
   linarith_solver_from (fixed_envelope facts)
@@ -3197,7 +3437,16 @@ fun linarith_solver_with_facts facts =
 val linarith_solver = linarith_solver_from global_envelope
 
 fun linarith_solver_budgeted ctxt budget =
-  linarith_solver_core (memo_budgeted_with_arith ctxt budget)
+  let
+    val facts = linarithData.arith_facts_of ctxt
+  in
+    linarith_solver_core
+      (direct_order (K ctxt) (SOME budget)
+         (fn () => #source_facts (arith_envelope facts)))
+      (memo_budgeted_with_arith ctxt budget)
+  end
+
+end
 
 (* num is registered here, not at the foot of linarithNum the way the
    int, real and rat instances register themselves.  Those live in

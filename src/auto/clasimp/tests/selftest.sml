@@ -11840,6 +11840,31 @@ fun supplied_converse_fixture () =
             ([],``cx_q (cx_r a) (cx_r b)``) andalso
           ambient_quota ``cx_r x`` andalso ambient_quota ``cx_r x`` andalso
           ambient_quota ``cx_l x``
+        (* An unrelated suspension must not renew an installed use. *)
+        fun shared hidden first second =
+          let
+            fun once (th,_) = [(th,BoundedRewrites.BOUNDED (ref 1))]
+            val maker = simpLib.SSFRAG
+              {name=NONE,convs=[],rewrs=[],ac=[],filter=SOME once,
+               dprocs=[],congs=[]}
+            val (parent,rules) =
+              if hidden then
+                (simpLib.clear_rules (simpLib.++ (pureSimps.pure_ss,maker)),
+                 [forward,sibling])
+              else (named "cx_parent" forward pureSimps.pure_ss,
+                    [BoundedRewrites.Once sibling])
+            val layer = simpLib.rewrites rules
+            fun extend ss = simpLib.++ (ss,layer)
+            val _ = clasimpLib.derive_simpset extend parent
+            val ss = clasimpLib.derive_simpset extend parent
+            val goal = ([],``cx_q (cx_s b) T``)
+            fun spent () = aconv (boolSyntax.rhs (concl (Conv.QCONV
+              (simpLib.SIMP_CONV ss []) ``cx_s b``))) ``cx_s b``
+          in
+            leaves_term ``cx_q (cx_t b) T`` (simp ss first) goal andalso
+            leaves_term ``cx_q (cx_s b) T`` (simp ss second) goal andalso
+            spent ()
+          end
         val box = ([],``cx_q (cx_box (cx_r a)) T``)
         val boxed = ``cx_q (cx_dst a) T``
         val checks =
@@ -11864,7 +11889,8 @@ fun supplied_converse_fixture () =
            leaves_term oriented
              (simp (simpLib.++ (ambient,simpLib.rewrites [p]))
                 [conditional_reverse]) both,
-           quota]
+           quota, shared false [reverse] [], shared false [] [reverse],
+           shared true [reverse] [], shared true [] [reverse]]
         (* Budgets, in a context that holds the ambient rules: a repeated
            invocation charges as the first; a cycle longer than one
            rewrite, and a conditional ambient converse, are not

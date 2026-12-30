@@ -1,6 +1,6 @@
 Theory realAutoSeed
 Ancestors
-  real rat
+  real rat linarithSeed
 Libs
   clasetLib clasimpLib seedCollections RealField
 
@@ -27,6 +27,88 @@ Theorem REAL_LT_TRANS_ARITH[arith] = realTheory.REAL_LT_TRANS
 Theorem REAL_LE_TRANS_ARITH[arith] = realTheory.REAL_LE_TRANS
 Theorem REAL_LT_IMP_LE_ARITH[arith] = realTheory.REAL_LT_IMP_LE
 Theorem REAL_EQ_IMP_LE_ARITH[arith] = realTheory.REAL_EQ_IMP_LE
+
+(* src/HOL/Lattices.thy:20-27,351-355,552-554 @ f7e02b7e.
+   Take left idempotence from the ACI laws. Use associativity only
+   to prove right idempotence, leaving unrelated operands in place. *)
+Theorem REAL_MIN_IDEM_AUTO[simp_bottom_up] = realTheory.REAL_MIN_REFL
+Theorem REAL_MAX_IDEM_AUTO[simp_bottom_up] = realTheory.REAL_MAX_REFL
+
+Theorem REAL_MIN_LEFT_IDEM_AUTO[simp_bottom_up] =
+  cj 5 (SPEC_ALL realTheory.REAL_MIN_ACI)
+
+Theorem REAL_MAX_LEFT_IDEM_AUTO[simp_bottom_up] =
+  cj 5 (SPEC_ALL realTheory.REAL_MAX_ACI)
+
+Theorem REAL_MIN_RIGHT_IDEM_AUTO[simp_bottom_up]:
+  min (min x y) y = min x y : real
+Proof
+  simp [cj 2 realTheory.REAL_MIN_ACI, realTheory.REAL_MIN_REFL]
+QED
+
+Theorem REAL_MAX_RIGHT_IDEM_AUTO[simp_bottom_up]:
+  max (max x y) y = max x y : real
+Proof
+  simp [cj 2 realTheory.REAL_MAX_ACI, realTheory.REAL_MAX_REFL]
+QED
+
+Theorem REAL_MIN_MAX_ABSORB_AUTO[simp_bottom_up]:
+  min x (max x y) = x : real
+Proof
+  simp [realTheory.REAL_MIN_ALT, realTheory.REAL_LE_MAX1]
+QED
+
+Theorem REAL_MAX_MIN_ABSORB_AUTO[simp_bottom_up]:
+  max x (min x y) = x : real
+Proof
+  simp [realTheory.REAL_MAX_ALT, realTheory.REAL_MIN_LE1]
+QED
+
+(* src/HOL/Groups.thy:1228 and src/HOL/Fields.thy:593,606 @ f7e02b7e. *)
+Theorem REAL_ABS_LE0_AUTO[simp] = realTheory.REAL_ABS_LE0
+
+(* Test the normalized summands, not their original abs heads.
+   REAL_LE_INV_EQ and ABS_POS already handle inv (abs y). *)
+Theorem REAL_ABS_ADD_NONNEG_AUTO[simp_bottom_up]:
+  !x y : real. 0 <= x /\ 0 <= y ==> abs (x + y) = x + y
+Proof
+  metis_tac [realTheory.REAL_LE_ADD, realTheory.ABS_REDUCE]
+QED
+
+Theorem REAL_ABS_DIV_NONNEG_AUTO[simp_bottom_up]:
+  !x y : real. 0 <= abs x / abs y <=> T
+Proof
+  REWRITE_TAC [GSYM realTheory.REAL_ABS_DIV, realTheory.ABS_POS]
+QED
+
+Theorem REAL_ABS_DIV_AUTO[clasimp_simp] = realTheory.REAL_ABS_DIV
+
+(* REAL_ABS_DIV includes a zero denominator, unlike ABS_DIV. *)
+Theorem REAL_ABS_INV_AUTO[clasimp_simp]:
+  !x : real. abs (inv x) = inv (abs x)
+Proof
+  REWRITE_TAC [realTheory.REAL_INV_1OVER, realTheory.REAL_ABS_DIV,
+               realTheory.ABS_1]
+QED
+
+(* As in integerAutoSeed, limit the comparison to a direct order proof. *)
+val flat_order = CONV_RULE (LAND_CONV (REWR_CONV (GSYM FlatOrder_def)))
+
+Theorem REAL_MIN_ABSORB1_AUTO[simp_bottom_up] =
+  flat_order (cj 1 (SPEC_ALL realTheory.REAL_MIN_ALT))
+Theorem REAL_MIN_ABSORB2_AUTO[simp_bottom_up] =
+  flat_order (cj 2 (SPEC_ALL realTheory.REAL_MIN_ALT))
+Theorem REAL_MAX_ABSORB1_AUTO[simp_bottom_up] =
+  flat_order (cj 1 (SPEC_ALL realTheory.REAL_MAX_ALT))
+Theorem REAL_MAX_ABSORB2_AUTO[simp_bottom_up] =
+  flat_order (cj 2 (SPEC_ALL realTheory.REAL_MAX_ALT))
+Theorem REAL_ABS_OF_NONNEG_AUTO[simp_bottom_up] =
+  flat_order (SPEC_ALL realTheory.ABS_REDUCE)
+Theorem REAL_ABS_OF_NONPOS_AUTO[simp_bottom_up] =
+  flat_order (SPEC_ALL realTheory.ABS_EQ_NEG')
+
+(* Finish the nonpositive case without swapping operands under abs. *)
+Theorem REAL_NEG_SUB_AUTO[simp_bottom_up] = realTheory.REAL_NEG_SUB
 
 (* src/HOL/Groups.thy:221-341,563-612 @ f7e02b7e.  The rat rules live
    here too: there is no separate rational seed. *)

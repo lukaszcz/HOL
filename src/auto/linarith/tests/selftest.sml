@@ -5358,6 +5358,23 @@ val _ =
 
 val _ =
   check
+    ("dividend bounds suffice despite a conditional quotient fact",
+     fn () =>
+       let
+         val target = ``2 <= x DIV 2``
+         val premise = ``4n <= x``
+         val solver =
+           linarithLib.linarith_solver_with_facts [Thm.ASSUME target]
+         val th = #solve solver
+           {stack = [], context_thms = [Thm.ASSUME premise],
+            recurse = Conv.NO_CONV} target
+       in
+         Term.aconv (Thm.concl th) target andalso
+         Lib.list_eq Term.aconv (Thm.hyp th) [premise]
+       end)
+
+val _ =
+  check
     ("a conditional duplicate preserves local support after regrouping",
      fn () =>
        let

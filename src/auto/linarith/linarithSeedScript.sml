@@ -2,6 +2,12 @@ Theory linarithSeed
 Ancestors
   arithmetic
 
+(* A direct comparison of already normal operands. Ask the solver,
+   without first simplifying both sides of the comparison again. *)
+Definition FlatOrder_def:
+  FlatOrder (p:bool) = p
+End
+
 Theorem NUM_LT_ADD2:
   !m n p q. m < p /\ n < q ==> m + n < p + q
 Proof

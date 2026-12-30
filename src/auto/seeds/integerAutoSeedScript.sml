@@ -1,6 +1,6 @@
 Theory integerAutoSeed
 Ancestors
-  integer
+  integer linarithSeed
 Libs
   clasetLib clasimpLib seedCollections
 
@@ -71,6 +71,132 @@ Theorem DIVIDES_TRANS_AUTO[elim] =
 
 Theorem INT_DIVIDES_TRANS_AUTO[elim] =
   integerTheory.INT_DIVIDES_TRANS |> SPEC_ALL |> CONV_RULE ANTE_CONJ_CONV
+
+(* src/HOL/Lattices.thy:20-27,351-355,552-554 @ f7e02b7e.
+   Both definitions test the same comparison. Split it once in the
+   proof; install only contractions, each to a proper subterm. *)
+Theorem INT_MIN_MAX_LAWS[local]:
+  int_min x x = x /\
+  int_max x x = x /\
+  int_min x (int_min x y) = int_min x y /\
+  int_max x (int_max x y) = int_max x y /\
+  int_min (int_min x y) y = int_min x y /\
+  int_max (int_max x y) y = int_max x y /\
+  int_min x (int_max x y) = x /\
+  int_max x (int_min x y) = x
+Proof
+  Cases_on `x < y` >>
+  ASM_SIMP_TAC bool_ss [integerTheory.INT_MIN, integerTheory.INT_MAX]
+QED
+
+Theorem INT_MIN_IDEM_AUTO[simp_bottom_up] = cj 1 INT_MIN_MAX_LAWS
+Theorem INT_MAX_IDEM_AUTO[simp_bottom_up] = cj 2 INT_MIN_MAX_LAWS
+Theorem INT_MIN_LEFT_IDEM_AUTO[simp_bottom_up] = cj 3 INT_MIN_MAX_LAWS
+Theorem INT_MAX_LEFT_IDEM_AUTO[simp_bottom_up] = cj 4 INT_MIN_MAX_LAWS
+Theorem INT_MIN_RIGHT_IDEM_AUTO[simp_bottom_up] = cj 5 INT_MIN_MAX_LAWS
+Theorem INT_MAX_RIGHT_IDEM_AUTO[simp_bottom_up] = cj 6 INT_MIN_MAX_LAWS
+Theorem INT_MIN_MAX_ABSORB_AUTO[simp_bottom_up] = cj 7 INT_MIN_MAX_LAWS
+Theorem INT_MAX_MIN_ABSORB_AUTO[simp_bottom_up] = cj 8 INT_MIN_MAX_LAWS
+
+(* src/HOL/Int.thy:225, Rings.thy:2714,2757,2760 and Power.thy:770,773
+   @ f7e02b7e.  Cancel ABS only where the sign is immaterial.  Let an
+   inner ABS normalize first: e.g. (ABS (-a)) ** 2 should become a ** 2,
+   not (-a) ** 2. *)
+Theorem INT_ABS_LT_1_AUTO[simp_bottom_up]:
+  !a. ABS a < 1 <=> a = 0
+Proof
+  rewrite_tac [GSYM integerTheory.INT_ABS_LE0, integerTheory.INT_LE_LT1,
+               integerTheory.INT_ADD_LID]
+QED
+
+Theorem INT_ABS_DIVIDES_AUTO[simp_bottom_up]:
+  !m k. ABS m int_divides k <=> m int_divides k
+Proof
+  rw [integerTheory.INT_ABS, integerTheory.INT_DIVIDES_NEG]
+QED
+
+Theorem INT_DIVIDES_ABS_AUTO[simp_bottom_up]:
+  !m k. m int_divides ABS k <=> m int_divides k
+Proof
+  rw [integerTheory.INT_ABS, integerTheory.INT_DIVIDES_NEG]
+QED
+
+(* With ABS on the outside, remove it before simplifying the summands
+   or factors.  The product form also covers an expanded square. *)
+Theorem INT_ABS_ADD_ABS_AUTO[simp]:
+  !a b. ABS (ABS a + ABS b) = ABS a + ABS b
+Proof
+  rpt gen_tac >> rewrite_tac [integerTheory.INT_ABS_EQ_ID] >>
+  match_mp_tac integerTheory.INT_LE_ADD >> simp []
+QED
+
+Theorem INT_ABS_SQUARE_AUTO[simp]:
+  !a. ABS (a * a) = a * a
+Proof
+  rewrite_tac [integerTheory.INT_ABS_EQ_ID, integerTheory.INT_LE_SQUARE]
+QED
+
+Theorem INT_ABS_MUL_SELF_AUTO[simp_bottom_up]:
+  !a. ABS a * ABS a = a * a
+Proof
+  rewrite_tac [integerTheory.INT_ABS_MUL, INT_ABS_SQUARE_AUTO]
+QED
+
+Theorem INT_POW2_AUTO[local]:
+  !a : int. a ** 2 = a * a
+Proof
+  gen_tac >> intLib.INT_RING_TAC
+QED
+
+Theorem INT_ABS_POW2_AUTO[simp]:
+  !a. ABS (a ** 2) = a ** 2
+Proof
+  rewrite_tac [INT_POW2_AUTO, INT_ABS_SQUARE_AUTO]
+QED
+
+Theorem INT_POW2_ABS_AUTO[simp_bottom_up]:
+  !a. ABS a ** 2 = a ** 2
+Proof
+  rewrite_tac [INT_POW2_AUTO, INT_ABS_MUL_SELF_AUTO]
+QED
+
+(* Lattices.thy:556-559 and Groups.thy:1193,1274 @ f7e02b7e.
+   Compare normal operands once, not by simplifying them recursively. *)
+Theorem INT_MIN_ABSORB1_AUTO[simp_bottom_up]:
+  !x y. FlatOrder (x <= y) ==> int_min x y = x
+Proof
+  rw [FlatOrder_def, integerTheory.INT_MIN] >> intLib.ARITH_TAC
+QED
+
+Theorem INT_MIN_ABSORB2_AUTO[simp_bottom_up]:
+  !x y. FlatOrder (y <= x) ==> int_min x y = y
+Proof
+  rw [FlatOrder_def, integerTheory.INT_MIN] >> intLib.ARITH_TAC
+QED
+
+Theorem INT_MAX_ABSORB1_AUTO[simp_bottom_up]:
+  !x y. FlatOrder (y <= x) ==> int_max x y = x
+Proof
+  rw [FlatOrder_def, integerTheory.INT_MAX] >> intLib.ARITH_TAC
+QED
+
+Theorem INT_MAX_ABSORB2_AUTO[simp_bottom_up]:
+  !x y. FlatOrder (x <= y) ==> int_max x y = y
+Proof
+  rw [FlatOrder_def, integerTheory.INT_MAX] >> intLib.ARITH_TAC
+QED
+
+Theorem INT_ABS_OF_NONNEG_AUTO[simp_bottom_up]:
+  !a. FlatOrder (0 <= a) ==> ABS a = a
+Proof
+  rw [FlatOrder_def, integerTheory.INT_ABS] >> intLib.ARITH_TAC
+QED
+
+Theorem INT_ABS_OF_NONPOS_AUTO[simp_bottom_up]:
+  !a. FlatOrder (a <= 0) ==> ABS a = -a
+Proof
+  rw [FlatOrder_def, integerTheory.INT_ABS] >> intLib.ARITH_TAC
+QED
 
 (* Conservative arithmetic facts, never claset transitivity rules. *)
 Theorem INT_LT_TOTAL_ARITH[arith] = integerTheory.INT_LT_TOTAL
