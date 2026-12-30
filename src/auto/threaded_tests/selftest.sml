@@ -158,20 +158,53 @@ fun pairs_derived () =
     !count
   end
 
+fun fork compute =
+  Standard_Thread.fork
+    {name = "tactics", stack_limit = NONE, interrupts = true} compute
+
 fun on_new_thread compute =
   let
     val slot = ref NONE
   in
-    Standard_Thread.join
-      (Standard_Thread.fork
-         {name = "tactics", stack_limit = NONE, interrupts = true}
-         (fn () => slot := SOME (compute ())));
+    Standard_Thread.join (fork (fn () => slot := SOME (compute ())));
     valOf (!slot)
   end
 
 val own = (pairs_derived (), pairs_derived ())
 val others = List.tabulate (40, fn _ => on_new_thread pairs_derived)
 val own_after = pairs_derived ()
+
+fun meeting count =
+  let val arrived = Sref.new 0
+  in
+    fn () =>
+      (Sref.update arrived (fn n => n + 1);
+       while Sref.value arrived < count do
+         OS.Process.sleep (Time.fromMilliseconds 1))
+  end
+
+(* Two threads ask for a simpset's derived value before it is there, and
+   each then writes in its own part of what it got.  Both must find that
+   again, as a tactic finds the rewrites it has spent. *)
+val kept =
+  let
+    val deriving = meeting 2
+    val wrote = meeting 2
+    val {get, ...} =
+      BasicProvers.make_simpset_derived_value "threaded_selftest.shared"
+        (fn _ => fn _ =>
+           (deriving (); memoUtil.per_thread_held (fn () => ref false)))
+        (fn () => ref false)
+    fun write slot =
+      fork (fn () => (get () () := true; wrote (); slot := !(get () ())))
+    val slots = [ref false, ref false]
+    val _ = List.app Standard_Thread.join (map write slots)
+  in
+    List.all (op !) slots
+  end
+
+val _ = tprint "threads deriving a simpset's value together share it"
+val _ = if kept then OK () else die "a thread lost what it wrote"
 
 type report =
   {finished : int, cut : int, wrong : string list, names : string list}
@@ -224,9 +257,7 @@ val reports =
   let
     val slots = List.tabulate (thread_count, fn _ => ref NONE)
     fun start (index, slot) =
-      Standard_Thread.fork
-        {name = "tactics", stack_limit = NONE, interrupts = true}
-        (fn () => slot := SOME (worker index : report))
+      fork (fn () => slot := SOME (worker index : report))
     val threads = Lib.mapi (fn i => fn slot => start (i, slot)) slots
     val _ = List.app Standard_Thread.join threads
   in
