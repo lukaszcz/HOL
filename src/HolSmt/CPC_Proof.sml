@@ -295,9 +295,6 @@ struct
   fun rare_entry family replay_kind name : rare_inventory_entry =
     {name = name, family = family, replay_kind = replay_kind}
 
-  fun unsupported_source_entry family recipe name reason =
-    rare_entry family (RareSourceUnsupported (recipe, reason)) name
-
   fun string_entry family recipe =
     rare_entry family (RareStringRecipe recipe)
       (rare_string_recipe_name recipe)
@@ -1591,44 +1588,17 @@ struct
   ]
 
 
-  val cvc134_rare_unsupported_source_reasons = [
-    ("str-indexof-re-none",
-     "no replay rule covers str.indexof_re"),
-    ("str-indexof-re-emp-re",
-     "no replay rule covers str.indexof_re"),
-    ("str-to-lower-concat",
-     "no replay rule covers str.to_lower"),
-    ("str-to-upper-concat",
-     "no replay rule covers str.to_upper"),
-    ("str-to-lower-upper",
-     "no replay rule covers str.to_lower/str.to_upper"),
-    ("str-to-upper-lower",
-     "no replay rule covers str.to_upper/str.to_lower"),
-    ("str-to-lower-len",
-     "no replay rule covers str.to_lower"),
-    ("str-to-upper-len",
-     "no replay rule covers str.to_upper"),
-    ("str-to-lower-from-int",
-     "no replay rule covers str.to_lower"),
-    ("str-to-upper-from-int",
-     "no replay rule covers str.to_upper")
+  (* Keep their source recipes in the inventory and register these rules
+     through the generated generic conclusion path. *)
+  val cvc134_rare_string_law_names = [
+    "str-indexof-re-none", "str-indexof-re-emp-re", "str-to-lower-concat",
+    "str-to-upper-concat", "str-to-lower-upper", "str-to-upper-lower",
+    "str-to-lower-len", "str-to-upper-len", "str-to-lower-from-int",
+    "str-to-upper-from-int"
   ]
 
-  fun classify_source_entry (entry : rare_inventory_entry) =
-    case List.find (fn (name, _) => name = #name entry)
-        cvc134_rare_unsupported_source_reasons of
-      NONE => entry
-    | SOME (_, reason) =>
-        (case #replay_kind entry of
-           RareSourceRecipe recipe =>
-             unsupported_source_entry (#family entry) recipe
-               (#name entry) reason
-         | _ => raise Fail
-             "unsupported TASK24 source disposition lacks its recipe")
-
   val cvc134_rare_rewrite_inventory =
-    cvc134_rare_first_tranche @
-    List.map classify_source_entry cvc134_rare_source_recipe_table
+    cvc134_rare_first_tranche @ cvc134_rare_source_recipe_table
 
   fun index_first_by_name name_of entries =
     List.foldr (fn (entry, index) =>
@@ -1651,21 +1621,24 @@ struct
       | RareSourceUnsupported ({formals, ...}, _) =>
           List.all compatible_aggregate formals
       | _ => true
-    val unsupported = List.map #1 cvc134_rare_unsupported_source_reasons
-    fun classified name =
-      case Redblackmap.peek (inventory_index, name) of
-        SOME {replay_kind = RareSourceUnsupported _, ...} => true
-      | _ => false
+    val law_names = HOLset.addList (HOLset.empty String.compare,
+      cvc134_rare_string_law_names)
+    fun valid_law_name name =
+      CPC_RareInstance.is_rule name andalso
+      (case Redblackmap.peek (inventory_index, name) of
+         SOME {replay_kind = RareSourceRecipe _, ...} => true
+       | _ => false)
     val _ =
       if Redblackmap.numItems inventory_index =
            List.length cvc134_rare_rewrite_inventory andalso
-         HOLset.numItems (HOLset.addList (HOLset.empty String.compare,
-           unsupported)) = List.length unsupported andalso
-         List.all classified unsupported andalso
+         HOLset.numItems law_names =
+           List.length cvc134_rare_string_law_names andalso
+         List.all valid_law_name cvc134_rare_string_law_names andalso
          List.all valid_entry cvc134_rare_rewrite_inventory then ()
       else raise Fail "cvc5-1.3.4 RARE inventory is not closed and unique"
   in
     fun rare_inventory_lookup name = Redblackmap.peek (inventory_index, name)
+    fun uses_string_laws name = HOLset.member (law_names, name)
   end
 
   fun rare_unsupported_diagnostic name =
@@ -1679,7 +1652,8 @@ struct
   val rare_inventory_rules = List.map
     (fn entry : rare_inventory_entry =>
       mk_rule RareRewrite (#name entry, HRareInventory))
-    cvc134_rare_rewrite_inventory
+    (List.filter (not o uses_string_laws o #name)
+       cvc134_rare_rewrite_inventory)
 
   (* The registry selects specialized handlers for the measured CPC dialect.
      A rewrite from CPC_RareRules without a specialized handler uses the

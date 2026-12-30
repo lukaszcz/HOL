@@ -14708,6 +14708,7 @@ local
           in (outer, SOME hyp) end
         else (state, NONE)
       exception TargetError of Feedback.hol_error
+      exception InventoryLawLimit of Feedback.hol_error
       fun read_target read input =
         read input handle Feedback.HOL_ERR error => raise TargetError error
       fun from_printed prove =
@@ -15117,8 +15118,28 @@ local
            | HSeqRewrite => opaque (
                replay_seq_rewrite datatype_admit (#name rule) prems args)
            | HRareInventory =>
-               replay_rare_inventory datatype_admit (#name rule)
-                 prems located_args opaque
+               let
+                 fun legacy () =
+                   replay_rare_inventory datatype_admit (#name rule)
+                     prems located_args opaque
+                 fun checked_law () =
+                   case target () of
+                     NONE => legacy ()
+                   | SOME located =>
+                       (located_result "CPC string law"
+                         (profile "CPC(rare:string/laws)"
+                           (SmtLawMatch.string_laws prems) (#term located))
+                         located
+                        handle Feedback.HOL_ERR error =>
+                          if SmtResource.is_limit error then
+                            raise InventoryLawLimit error
+                          else legacy ())
+               in
+                 case rare_inventory_lookup (#name rule) of
+                   SOME {family = RareArray, ...} => legacy ()
+                 | SOME _ => checked_law ()
+                 | NONE => legacy ()
+               end
            | HArraysExt =>
                if List.null args then
                  opaque (replay_ext "arrays_ext" prems)
@@ -15231,6 +15252,7 @@ local
             ("CPC step " ^ id ^ " (rule " ^ #name rule ^
              ") failed: proof-producing conversion reported unchanged")
         | TargetError holerr => report holerr
+        | InventoryLawLimit holerr => report holerr
         | Feedback.HOL_ERR holerr => report holerr
       val state = cache_step state_after id (#name rule) result
     in

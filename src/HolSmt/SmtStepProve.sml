@@ -902,6 +902,11 @@ struct
         when (SmtRegLanProve.is_conditional_equiv conclusion)
           "strings:reglan-conditional"
           (fn () => SmtRegLanProve.rewrite_conditional conclusion) @
+        when (List.exists
+                (fn theory => theory = Strings orelse theory = Sequences)
+                theories)
+          "strings:laws"
+            (fn () => SmtLawMatch.string_laws premises conclusion) @
         when (List.exists (Lib.equal Strings) theories andalso
               Option.getOpt (SmtResource.optional_step_metadata
                 SmtStringProve.states_occurrence target, false))
