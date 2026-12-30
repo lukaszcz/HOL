@@ -235,7 +235,8 @@ local
                       let
                         val summaries = List.map summarize operands
                         val block = List.exists #3 summaries
-                        val concat = head = "str.++" orelse head = "seq.++"
+                        val concat = head = "str.++" orelse head = "seq.++" orelse
+                          head = "re.++"
                         val droppable = not concat andalso List.all #2 summaries
                         val compact = if droppable andalso not block then
                             AtomicProvenance
@@ -11495,85 +11496,11 @@ local
               end
           | _ => unsupported ()
         end
-      fun instantiate_exact theorem target =
-        let val generic = Drule.SPEC_ALL theorem in
-          Drule.INST_TY_TERM
-            (Term.match_term (Thm.concl generic) target) generic
-        end
-      fun fixed_regex_length_theorem string regex =
-        let
-          fun membership string regex = smt_in_re string regex
-          fun implication length = boolSyntax.mk_imp
-            (membership string regex,
-             boolSyntax.mk_eq
-               (Term.mk_comb
-                  (Term.prim_mk_const
-                    {Thy = "smtstring", Name = "smtstr_len"}, string),
-                length))
-          val (head, operands) = boolSyntax.strip_comb regex
-        in
-          if same_const "smtstring" "reglan_range" head then
-            instantiate_exact smtstringTheory.smt_in_re_range_length
-              (implication (intSyntax.mk_injected
-                (numSyntax.mk_numeral Arbnum.one)))
-          else if same_const "smtstring" "reglan_allchar" head andalso
-                  List.null operands then
-            instantiate_exact
-              (Drule.iffLR smtstringTheory.smt_in_re_allchar_len)
-              (implication (intSyntax.mk_injected
-                (numSyntax.mk_numeral Arbnum.one)))
-          else if same_const "smtstring" "reglan_to_re" head then
-            (case operands of
-               [literal] => instantiate_exact
-                 smtstringTheory.smt_in_re_to_re_length
-                 (implication (Term.mk_comb
-                   (Term.prim_mk_const
-                     {Thy = "smtstring", Name = "smtstr_len"}, literal)))
-             | _ => raise ERR "string_eager_reduction"
-                 "str.to_re has wrong arity")
-          else if same_const "smtstring" "reglan_concat" head then
-            (case operands of
-               [left, right] =>
-                 let
-                   val smtstr_type = Type.mk_thy_type
-                     {Thy = "smtstring", Tyop = "smtstr", Args = []}
-                   val left_string = Term.variant
-                     (Term.free_vars regex @ Term.free_vars string)
-                     (Term.mk_var ("fixed_left", smtstr_type))
-                   val right_string = Term.variant
-                     (left_string :: Term.free_vars regex @
-                      Term.free_vars string)
-                     (Term.mk_var ("fixed_right", smtstr_type))
-                   val left_theorem = Thm.GEN left_string
-                     (fixed_regex_length_theorem left_string left)
-                   val right_theorem = Thm.GEN right_string
-                     (fixed_regex_length_theorem right_string right)
-                   val (_, left_result) = boolSyntax.dest_imp
-                     (Thm.concl (Thm.SPEC left_string left_theorem))
-                   val (_, left_length) = boolSyntax.dest_eq left_result
-                   val (_, right_result) = boolSyntax.dest_imp
-                     (Thm.concl (Thm.SPEC right_string right_theorem))
-                   val (_, right_length) = boolSyntax.dest_eq right_result
-                   val target = implication
-                     (intSyntax.mk_plus (left_length, right_length))
-                   val premise = Thm.CONJ left_theorem right_theorem
-                   val generic = Drule.SPEC_ALL
-                     smtstringTheory.smt_in_re_concat_fixed_length
-                   val specialized = Drule.INST_TY_TERM
-                     (Term.match_term (Thm.concl generic)
-                       (boolSyntax.mk_imp (Thm.concl premise, target)))
-                     generic
-                 in Thm.MP specialized premise end
-             | _ => raise ERR "string_eager_reduction"
-                 "re.++ has wrong arity")
-          else raise ERR "string_eager_reduction"
-            "regular expression has no checked fixed-length schema"
-        end
       fun string_eager_reduction_theorem argument =
         case boolSyntax.strip_comb argument of
           (head, [string, regex]) =>
             if same_const "smtstring" "smt_in_re" head then
-              fixed_regex_length_theorem string regex
+              CPC_RegexLaw.fixed_membership string regex
             else raise ERR "string_eager_reduction"
               "argument is not regular-expression membership"
         | (head, [string]) =>

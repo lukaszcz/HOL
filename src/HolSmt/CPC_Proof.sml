@@ -27,6 +27,18 @@ struct
     | StringCodeInj
     | StringSeqUnitInj
     | StringExt
+    | ReInter
+    | ReConcat
+    | ReUnfoldNeg
+    | ReUnfoldNegConcatFixed
+    | ReEqElim
+    | ReInterInclusion
+    | ReUnionInclusion
+    | StrInReConsume
+    | StrInReConcatStarChar
+    | StrInReSigma
+    | StrInReSigmaStar
+    | StrIndexofReEval
     | BvRepeatElim
     | BvUmuloElim
     | BvSmuloElim
@@ -272,6 +284,30 @@ struct
     mk_rule ProofRule ("string_ext", HCoreLaw StringExt),
     mk_rule ProofRule ("concat_unify", HString),
     mk_rule ProofRule ("re_unfold_pos", HString),
+    mk_rule ProofRule ("re_inter",
+      HCoreLaw ReInter),
+    mk_rule ProofRule ("re_concat",
+      HCoreLaw ReConcat),
+    mk_rule ProofRule ("re_unfold_neg",
+      HCoreLaw ReUnfoldNeg),
+    mk_rule ProofRule ("re_unfold_neg_concat_fixed",
+      HCoreLaw ReUnfoldNegConcatFixed),
+    mk_rule RareRewrite ("re-eq-elim",
+      HCoreLaw ReEqElim),
+    mk_rule RareRewrite ("re-inter-inclusion",
+      HCoreLaw ReInterInclusion),
+    mk_rule RareRewrite ("re-union-inclusion",
+      HCoreLaw ReUnionInclusion),
+    mk_rule RareRewrite ("str-in-re-consume",
+      HCoreLaw StrInReConsume),
+    mk_rule RareRewrite ("str-in-re-concat-star-char",
+      HCoreLaw StrInReConcatStarChar),
+    mk_rule RareRewrite ("str-in-re-sigma",
+      HCoreLaw StrInReSigma),
+    mk_rule RareRewrite ("str-in-re-sigma-star",
+      HCoreLaw StrInReSigmaStar),
+    mk_rule RareRewrite ("str-indexof-re-eval",
+      HCoreLaw StrIndexofReEval),
     mk_rule ProofRule ("aci_norm", HAciNorm),
     mk_rule ProofRule ("bv-repeat-elim", HCoreLaw BvRepeatElim),
     mk_rule ProofRule ("bv-umulo-elim", HCoreLaw BvUmuloElim),
