@@ -677,6 +677,7 @@ struct
     | WordEquation of (Term.term -> Term.term -> Thm.thm)
     | WordPolynomialEquality
     | SequenceLaw of CPC_Proof.law
+    | RegexLaw of CPC_Proof.law
 
   fun method PairwiseCong = Congruence
     | method DistinctTrue = Distinct
@@ -688,6 +689,7 @@ struct
     | method BvPolyNormEq = WordPolynomialEquality
     | method law =
         if CPC_StringLaw.handles law then SequenceLaw law
+        else if CPC_RegexLaw.handles law then RegexLaw law
         else Schematic (theorems law)
 
   fun specialized {congruence, distinct_value, premise_sources, record_result}
@@ -696,6 +698,17 @@ struct
       SequenceLaw law => exact target (CPC_StringLaw.prove law
         {premise_sources = premise_sources, record_result = record_result}
         premises args)
+    | RegexLaw law =>
+        let
+          val theorem = CPC_RegexLaw.prove law premise_sources
+            premises args target
+        in
+          case target of
+            NONE => theorem
+          | SOME tm =>
+              Thm.EQ_MP (CPC_ProofParser.align_cpc_binders
+                (Thm.concl theorem) tm) theorem
+        end
     | Congruence => exact target (congruence ())
     | Distinct =>
         (case target of
@@ -727,6 +740,8 @@ struct
 
   fun argument_equation Congruence _ = NONE
     | argument_equation (SequenceLaw _) _ = NONE
+    | argument_equation (RegexLaw law) [tm] =
+        if CPC_RegexLaw.premise_rule law then NONE else SOME tm
     | argument_equation _ [tm] =
         if boolSyntax.is_eq tm then SOME tm else NONE
     | argument_equation _ _ = NONE
@@ -783,6 +798,10 @@ struct
           if CPC_StringLaw.records_result law then
             prove_target services method premises args (stated ())
           else ordinary ()
+      | RegexLaw _ =>
+          let
+            val goal = case stated () of SOME tm => SOME tm | NONE => target
+          in prove_target services method premises args goal end
       | _ => ordinary ()
     end
 end

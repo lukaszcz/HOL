@@ -1228,3 +1228,347 @@ QED
 
 Theorem string_reduction_update_unit =
   expand_reduction string_reduction_update_unit_aux
+Definition cpc_re_length_def:
+  (cpc_re_length reglan_none = NONE) /\
+  (cpc_re_length reglan_all = NONE) /\
+  (cpc_re_length reglan_allchar = SOME 1) /\
+  (cpc_re_length (reglan_to_re s) = SOME (LENGTH (smtstr_rep s))) /\
+  (cpc_re_length (reglan_range lo hi) = SOME 1) /\
+  (cpc_re_length (reglan_concat r s) =
+    case (cpc_re_length r, cpc_re_length s) of
+      (SOME m, SOME n) => SOME (m + n)
+    | _ => NONE) /\
+  (cpc_re_length (reglan_union r s) =
+    if r = reglan_none then cpc_re_length s
+    else if s = reglan_none then cpc_re_length r
+    else if cpc_re_length r = cpc_re_length s then cpc_re_length r
+    else NONE) /\
+  (cpc_re_length (reglan_inter r s) =
+    case (cpc_re_length r, cpc_re_length s) of
+      (SOME m, SOME n) => if m = n then SOME m else NONE
+    | (SOME m, NONE) => SOME m
+    | (NONE, SOME n) => SOME n
+    | _ => NONE) /\
+  (cpc_re_length (reglan_diff r s) = cpc_re_length r) /\
+  (cpc_re_length (reglan_comp r) = NONE) /\
+  (cpc_re_length (reglan_star r) =
+    if cpc_re_length r = SOME 0 then SOME 0 else NONE) /\
+  (cpc_re_length (reglan_plus r) =
+    if cpc_re_length r = SOME 0 then SOME 0 else NONE) /\
+  (cpc_re_length (reglan_opt r) =
+    if cpc_re_length r = SOME 0 then SOME 0 else NONE) /\
+  (cpc_re_length (reglan_power r n) =
+    if n = 0 then SOME 0 else OPTION_MAP ($* n) (cpc_re_length r)) /\
+  (cpc_re_length (reglan_loop r lo hi) =
+    if lo <> hi then NONE
+    else if hi = 0 then SOME 0
+    else OPTION_MAP ($* hi) (cpc_re_length r))
+End
+
+Theorem length_flat_fixed[local]:
+  !ws. EVERY (\w. LENGTH w = n) ws ==>
+       LENGTH (FLAT ws) = LENGTH ws * n
+Proof
+  Induct >> simp [MULT, MULT_SUC, ADD_COMM]
+QED
+
+Theorem repeat_fixed_length[local]:
+  (!w. p w ==> LENGTH w = n) /\ reglan_repeat p k u ==>
+  LENGTH u = k * n
+Proof
+  rw [reglan_repeat_def] >>
+  irule length_flat_fixed >>
+  fs [EVERY_MEM]
+QED
+
+Theorem star_zero_length[local]:
+  (!w. p w ==> LENGTH w = 0) /\ reglan_kstar p u ==> LENGTH u = 0
+Proof
+  rw [reglan_kstar_def] >>
+  Cases_on `ss` >> fs [] >>
+  metis_tac [LENGTH_EQ_0]
+QED
+
+Theorem cpc_re_length_sound:
+  !r n u. cpc_re_length r = SOME n /\ re_lang r u ==> LENGTH u = n
+Proof
+  Induct >>
+  simp [cpc_re_length_def, re_lang_def, reglan_dot_def,
+        reglan_loop_lang_bounds] >>
+  rpt strip_tac >>
+  TRY (BasicProvers.every_case_tac >> gvs [re_lang_def]) >>
+  TRY (imp_res_tac star_zero_length >> gvs [LENGTH_EQ_0]) >>
+  TRY (gvs [reglan_repeat_zero]) >>
+  TRY (imp_res_tac repeat_fixed_length >> simp []) >>
+  `j = n` by decide_tac >> fs []
+QED
+
+Theorem cpc_re_length_membership:
+  cpc_re_length r = SOME n ==>
+  smt_in_re s r ==> smtstr_len s = &n
+Proof
+  simp [smt_in_re_rep, smtstr_len_def] >>
+  metis_tac [cpc_re_length_sound]
+QED
+
+Theorem cpc_re_inter:
+  smt_in_re s r ==> smt_in_re s t ==> smt_in_re s (reglan_inter r t)
+Proof
+  simp [smt_in_re_rep, re_lang_def]
+QED
+
+Theorem cpc_re_concat:
+  smt_in_re x r ==> smt_in_re y t ==>
+  smt_in_re (smtstr_concat x y) (reglan_concat r t)
+Proof
+  simp [smt_in_re_concat] >>
+  metis_tac []
+QED
+
+Theorem cpc_re_concat_empty:
+  smt_in_re (SmtStr []) (reglan_to_re (SmtStr []))
+Proof
+  simp [smt_in_re_to_re]
+QED
+
+Theorem smtstr_len_substr_input_bound[local]:
+  smtstr_len (smtstr_substr s i n) <= smtstr_len s
+Proof
+  rw [smtstr_len_substr, smtstr_len_def, MIN_DEF] >>
+  simp []
+QED
+
+Theorem cpc_re_unfold_neg_concat:
+  ~smt_in_re s (reglan_concat r t) ==>
+  !i. i < 0 \/ smtstr_len s < i \/
+      ~smt_in_re (smtstr_substr s 0 i) r \/
+      ~smt_in_re (smtstr_substr s i (smtstr_len s - i)) t
+Proof
+  strip_tac >> gen_tac >> CCONTR_TAC >>
+  fs [] >>
+  `0 <= i /\ smtstr_len s >= i` by (fs [int_ge] >> intLib.ARITH_TAC) >>
+  drule_all str_decompose >> simp [] >>
+  metis_tac [cpc_re_concat]
+QED
+
+Theorem cpc_re_star_empty[local]:
+  smt_in_re (SmtStr []) (reglan_star r)
+Proof
+  simp [smt_in_re_rep, re_lang_def, smtstr_rep_def, reglan_kstar_def] >>
+  qexists_tac `[]` >> simp []
+QED
+
+Theorem cpc_re_star_cons[local]:
+  smt_in_re a r /\ smt_in_re b (reglan_star r) ==>
+  smt_in_re (smtstr_concat a b) (reglan_star r)
+Proof
+  simp [smt_in_re_rep, re_lang_def, smtstr_rep_concat, reglan_kstar_relaxed] >>
+  rw [] >> qexists_tac `smtstr_rep a :: ss` >> simp []
+QED
+
+Theorem cpc_re_unfold_neg_star:
+  ~smt_in_re s (reglan_star r) ==>
+  s <> SmtStr [] /\
+  !i. i <= 0 \/ smtstr_len s < i \/
+      ~smt_in_re (smtstr_substr s 0 i) r \/
+      ~smt_in_re (smtstr_substr s i (smtstr_len s - i)) (reglan_star r)
+Proof
+  strip_tac >> conj_tac
+  >- metis_tac [cpc_re_star_empty] >>
+  gen_tac >> CCONTR_TAC >> fs [] >>
+  `0 <= i /\ smtstr_len s >= i` by (fs [int_ge] >> intLib.ARITH_TAC) >>
+  drule_all str_decompose >> simp [] >>
+  metis_tac [cpc_re_star_cons]
+QED
+
+Theorem cpc_re_unfold_neg_fixed:
+  cpc_re_length r = SOME n ==>
+  ~smt_in_re s (reglan_concat r t) ==>
+  ~smt_in_re (smtstr_substr s 0 (&n)) r \/
+  ~smt_in_re (smtstr_substr s (&n) (smtstr_len s - &n)) t
+Proof
+  strip_tac >> strip_tac >>
+  CCONTR_TAC >> fs [] >>
+  `smtstr_len (smtstr_substr s 0 (&n)) = &n` by
+    metis_tac [cpc_re_length_membership] >>
+  `&n <= smtstr_len s` by
+    metis_tac [smtstr_len_substr_input_bound] >>
+  `0 <= (&n : int) /\ smtstr_len s >= &n` by simp [int_ge] >>
+  drule_all str_decompose >> simp [] >>
+  metis_tac [cpc_re_concat]
+QED
+
+Theorem cpc_re_unfold_neg_fixed_rev:
+  cpc_re_length r = SOME n ==>
+  ~smt_in_re s (reglan_concat t r) ==>
+  ~smt_in_re (smtstr_substr s (smtstr_len s - &n) (&n)) r \/
+  ~smt_in_re (smtstr_substr s 0 (smtstr_len s - &n)) t
+Proof
+  strip_tac >> strip_tac >>
+  CCONTR_TAC >> fs [] >>
+  `smtstr_len (smtstr_substr s (smtstr_len s - &n) (&n)) = &n` by
+    metis_tac [cpc_re_length_membership] >>
+  `&n <= smtstr_len s` by
+    metis_tac [smtstr_len_substr_input_bound] >>
+  `0 <= (&n : int) /\ smtstr_len s >= &n` by simp [int_ge] >>
+  drule_all str_decompose_rev >> simp [] >>
+  metis_tac [cpc_re_concat]
+QED
+
+Theorem kstar_as_repeat[local]:
+  reglan_kstar p u <=> ?k. reglan_repeat p k u
+Proof
+  simp [reglan_kstar_relaxed, reglan_repeat_def] >>
+  metis_tac []
+QED
+
+Theorem star_singletons[local]:
+  (!w. p w <=> ?c. q c /\ w = [c]) ==>
+  (reglan_kstar p u <=> EVERY q u)
+Proof
+  strip_tac >>
+  `p = (\w. ?c. q c /\ w = [c])` by simp [FUN_EQ_THM] >>
+  simp [kstar_as_repeat, reglan_repeat_singletons]
+QED
+
+Theorem cpc_re_star_chars[local]:
+  cpc_re_length r = SOME 1 ==>
+  !u. re_lang (reglan_star r) u <=> EVERY (\c. re_lang r [c]) u
+Proof
+  strip_tac >> gen_tac >>
+  PURE_REWRITE_TAC [re_lang_def] >>
+  irule star_singletons >>
+  simp [] >> metis_tac [cpc_re_length_sound, LENGTH_EQ_1]
+QED
+
+Theorem cpc_re_concat_star_char:
+  cpc_re_length r = SOME 1 ==>
+  (smt_in_re (smtstr_concat a b) (reglan_star r) <=>
+   smt_in_re a (reglan_star r) /\ smt_in_re b (reglan_star r))
+Proof
+  simp [smt_in_re_rep, smtstr_rep_concat, cpc_re_star_chars]
+QED
+
+Definition cpc_sigma_size_def:
+  cpc_sigma_size reglan_allchar = SOME (T, 1 : num) /\
+  cpc_sigma_size (reglan_star r) =
+    (if r = reglan_allchar then SOME (F, 0) else NONE) /\
+  cpc_sigma_size (reglan_concat r s) =
+    (case (cpc_sigma_size r, cpc_sigma_size s) of
+       (SOME (a, m), SOME (b, n)) => SOME (a /\ b, m + n)
+     | _ => NONE) /\
+  cpc_sigma_size _ = NONE
+End
+
+Definition cpc_sigma_word_def:
+  cpc_sigma_word exact n (u : num list) <=>
+    (if exact then LENGTH u = n else n <= LENGTH u) /\
+    EVERY (\c. c <= 196607) u
+End
+
+Theorem cpc_sigma_concat[local]:
+  reglan_dot (cpc_sigma_word a m) (cpc_sigma_word b n) u <=>
+  cpc_sigma_word (a /\ b) (m + n) u
+Proof
+  simp [reglan_dot_def, cpc_sigma_word_def] >> eq_tac
+  >- (strip_tac >> Cases_on `a` >> Cases_on `b` >> fs []) >>
+  strip_tac >>
+  qabbrev_tac `k = if b then LENGTH u - n else m` >>
+  `m <= k /\ k <= LENGTH u` by
+    (Cases_on `a` >> Cases_on `b` >> fs [Abbr `k`]) >>
+  qexistsl [`TAKE k u`, `DROP k u`] >>
+  simp [EVERY_TAKE, EVERY_DROP, LENGTH_DROP, TAKE_DROP] >>
+  Cases_on `a` >> Cases_on `b` >> fs [Abbr `k`]
+QED
+
+Theorem sigma_allchar[local]:
+  cpc_sigma_word T 1 = re_lang reglan_allchar
+Proof
+  PURE_REWRITE_TAC [FUN_EQ_THM, re_lang_def, cpc_sigma_word_def] >>
+  gen_tac >> simp [LENGTH_EQ_1] >> rw [EQ_IMP_THM] >> fs []
+QED
+
+Theorem sigma_concat_language[local]:
+  re_lang r = cpc_sigma_word a m /\ re_lang s = cpc_sigma_word b n ==>
+  re_lang (reglan_concat r s) = cpc_sigma_word (a /\ b) (m + n)
+Proof
+  strip_tac >>
+  PURE_REWRITE_TAC [FUN_EQ_THM, re_lang_def] >>
+  CONV_TAC (DEPTH_CONV ETA_CONV) >>
+  asm_rewrite_tac [cpc_sigma_concat]
+QED
+
+Theorem cpc_sigma_size_sound[local]:
+  !r exact n. cpc_sigma_size r = SOME (exact, n) ==>
+  re_lang r = cpc_sigma_word exact n
+Proof
+  Induct >> simp [cpc_sigma_size_def] >> rpt strip_tac
+  >- ACCEPT_TAC sigma_allchar
+  >- (Cases_on `cpc_sigma_size r` >> fs [] >>
+      rename1 `cpc_sigma_size r = SOME first` >> PairCases_on `first` >>
+      Cases_on `cpc_sigma_size r'` >> fs [] >>
+      rename1 `cpc_sigma_size r' = SOME second` >> PairCases_on `second` >>
+      gvs [] >> irule sigma_concat_language >> simp []) >>
+  simp [FUN_EQ_THM, re_lang_def, cpc_sigma_word_def, reglan_kstar_allchar]
+QED
+
+Theorem cpc_re_sigma:
+  cpc_sigma_size r = SOME (exact, n) ==>
+  (smt_in_re s r <=>
+   if exact then smtstr_len s = &n else smtstr_len s >= &n)
+Proof
+  strip_tac >> drule cpc_sigma_size_sound >> strip_tac >>
+  Cases_on `exact` >>
+  simp [smt_in_re_rep, smtstr_len_def, cpc_sigma_word_def, int_ge]
+QED
+
+Theorem repeat_sigma[local]:
+  !k. reglan_repeat (cpc_sigma_word T n) k = cpc_sigma_word T (k * n)
+Proof
+  Induct
+  >- (simp [FUN_EQ_THM, reglan_repeat_zero, cpc_sigma_word_def,
+            LENGTH_EQ_0] >> rw [EQ_IMP_THM] >> fs []) >>
+  PURE_REWRITE_TAC [FUN_EQ_THM, reglan_repeat_suc] >>
+  CONV_TAC (DEPTH_CONV ETA_CONV) >>
+  asm_rewrite_tac [cpc_sigma_concat, MULT, AND_CLAUSES] >>
+  metis_tac [ADD_COMM]
+QED
+
+Theorem cpc_re_sigma_star:
+  cpc_sigma_size r = SOME (T, n) ==> n <> 0 ==>
+  (smt_in_re s (reglan_star r) <=>
+   emod (smtstr_len s) (&n) = 0)
+Proof
+  strip_tac >> drule cpc_sigma_size_sound >> strip_tac >> strip_tac >>
+  `0 < n` by simp [] >>
+  asm_rewrite_tac [smt_in_re_rep, re_lang_def, ETA_AX,
+                   kstar_as_repeat, repeat_sigma] >>
+  simp [smtstr_len_def, cpc_sigma_word_def, EMOD_DEF,
+        INT_MOD, MOD_EQ_0_DIVISOR]
+QED
+
+Theorem cpc_re_eq_elim:
+  reglan_equiv r t <=> !s. smt_in_re s r <=> smt_in_re s t
+Proof
+  eq_tac >- metis_tac [smt_in_re_equiv] >>
+  strip_tac >> simp [reglan_equiv_def] >> gen_tac >>
+  Cases_on `EVERY (\c. c <= 196607) u`
+  >- (first_x_assum (qspec_then `SmtStr u` mp_tac) >>
+      simp [smt_in_re_rep, smtstr_rep_def]) >>
+  metis_tac [re_lang_wf]
+QED
+
+Theorem cpc_re_inter_inclusion:
+  (!u. re_lang r u ==> re_lang t u) ==>
+  reglan_equiv (reglan_inter r (reglan_comp t)) reglan_none
+Proof
+  simp [reglan_equiv_def, re_lang_def] >> metis_tac []
+QED
+
+Theorem cpc_re_union_inclusion:
+  (!u. re_lang t u ==> re_lang r u) ==>
+  reglan_equiv (reglan_union r (reglan_comp t)) (reglan_star reglan_allchar)
+Proof
+  simp [reglan_equiv_def, re_lang_def, reglan_kstar_allchar] >>
+  metis_tac [re_lang_wf]
+QED
