@@ -779,6 +779,10 @@ struct
              (SmtReplayCanon.is_finite_bag, array_sets)]
         end) ()
 
+  (* The slice steers closure back to the checked implication proof.
+     Allow one tick beyond the clock's two ticks of counter rounding. *)
+  val propositional_closure_trial = Time.fromReal (3.0 * SmtThreadClock.tick)
+
   (* Applying an implication proof can introduce unused premises.
      First try Boolean simplification on the supplied theorems so the
      checked result keeps the hypotheses of the rules it used. *)
@@ -804,10 +808,7 @@ struct
                   then Drule.CONTR conclusion proof else next ()
                 end
             end
-      (* Leave one tick for simplification after allowing for the clock's
-         two ticks of rounding in the user and system counters. *)
-      fun attempt () = SmtResource.try_cpu_slice
-        (Time.fromReal (3.0 * SmtThreadClock.tick))
+      fun attempt () = SmtResource.try_cpu_slice propositional_closure_trial
         (profile "propositional:assumptions" (simplify [])) premises
     in
       if List.exists relevant premises then
