@@ -74,8 +74,17 @@ val aesop_value_of_srw =
                      [linarithLib.linarith_solver_with_facts facts])
          end})
 
+(* Kept with srw_ss and derived by each thread, as
+   clasimpLib.clasimp_ss is. *)
+val {get = _, get_of = aesop_held_of} =
+  BasicProvers.make_simpset_derived_value
+    "aesopData.aesop_ss"
+    (fn ss => fn _ =>
+       memoUtil.per_thread_held (fn () => aesop_value_of_srw ss))
+    (fn () => fn _ => simpLib.empty_ss)
+
 fun aesop_ss_of ctxt =
-  aesop_value_of_srw (BasicProvers.srw_ss_of ctxt)
+  aesop_held_of ctxt ()
     (aesop_simp_rewrites_of ctxt, clasimpLib.clasimp_simp_rewrites_of ctxt,
      linarithData.arith_facts_of ctxt)
 

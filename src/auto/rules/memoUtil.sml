@@ -17,6 +17,43 @@ fun per_thread_function make =
   let val own = per_thread make
   in fn argument => own () argument end
 
+val next_thread = Portable.make_counter {init = 0, inc = 1}
+val thread_number = per_thread next_thread
+
+val held_threads = 32
+
+(* The values are an immutable list, the thread that came last first, so
+   it is read without the lock that guards an update. *)
+fun per_thread_held make =
+  let
+    val held = Sref.new []
+    fun switch_to me =
+      let
+        val value =
+          case List.find (fn (thread, _) => thread = me) (Sref.value held) of
+              SOME (_, value) => value
+            | NONE => make ()
+        fun to_front entries =
+          let val others = List.filter (fn (thread, _) => thread <> me) entries
+          in
+            (me, value) ::
+            List.take (others, Int.min (length others, held_threads - 1))
+          end
+      in
+        Sref.update held to_front;
+        value
+      end
+  in
+    fn () =>
+      let val me = thread_number ()
+      in
+        case Sref.value held of
+            (thread, value) :: _ =>
+              if thread = me then value else switch_to me
+          | [] => switch_to me
+      end
+  end
+
 (* A false key comparison costs a recomputation and nothing else, so the
    cache cell needs no more synchronization than the source it is read
    against. *)

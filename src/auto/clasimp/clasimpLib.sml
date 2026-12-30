@@ -7985,10 +7985,25 @@ val clasimp_value_of_srw =
                   (derive_clasimp_value core plain base)
               end)})
 
-(* Derived by each thread for itself: what a derivation notes about its
-   simpsets is kept per thread. *)
-fun clasimp_derived_of ctxt =
-  clasimp_value_of_srw (BasicProvers.srw_ss_of ctxt)
+(* Kept with srw_ss, so that restoring a context restores the simpset
+   itself.  Each thread derives its own: what a derivation notes about
+   its simpsets is kept per thread. *)
+val {get = _, get_of = clasimp_held_of} =
+  BasicProvers.make_simpset_derived_value "clasimpLib.clasimp_ss"
+    (fn ss => fn _ =>
+       memoUtil.per_thread_held (fn () => clasimp_value_of_srw ss))
+    (fn () => fn _ => fn _ =>
+       {full = simpLib.empty_ss, positions = no_positions,
+        working = owned_working_simpset
+                    (Susp.delay (fn () =>
+                       {core = Susp.delay (fn () => simpLib.empty_ss),
+                        derivation = Susp.delay (fn () => simpLib.empty_ss),
+                        procedures = Susp.delay (fn () => []),
+                        ordered = Susp.delay (fn () => false),
+                        reads = SOME (K [])}))
+                    simpLib.empty_ss})
+
+fun clasimp_derived_of ctxt = clasimp_held_of ctxt ()
 
 val selected_default =
   memoUtil.per_thread (fn () => ref (NONE : working_simpset option))

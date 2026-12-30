@@ -51,7 +51,9 @@ type distinct_source =
    constructors : term vector, cases : thm vector,
    constructor_positions :
      (KernelSig.kernelid, int list) Redblackmap.dict Portable.HOLSusp.susp,
-   cache : (int * int, aesop_rule) Redblackmap.dict ref}
+   (* The pairs derived so far.  A search is charged for those it
+      derives, so each thread keeps its own. *)
+   cache : unit -> (int * int, aesop_rule) Redblackmap.dict ref}
 type distinct_entry = {source : distinct_source, first : int}
 type distinct_table = (string * string, distinct_entry) Redblackmap.dict
 
@@ -369,8 +371,9 @@ fun reconcile_distinct tyi (cs as CS {decls, wrappers, index, distinct}) =
                  constructor_positions = Portable.HOLSusp.delay
                    (fn () => index_constructors constructors),
                  cases = Vector.fromList (CONJUNCTS case_def),
-                 cache = ref (Redblackmap.mkDict
-                   (Lib.pair_compare (Int.compare, Int.compare)))}
+                 cache = memoUtil.per_thread_held (fn () =>
+                   ref (Redblackmap.mkDict
+                     (Lib.pair_compare (Int.compare, Int.compare))))}
               end
           in
             add_distinct_source key case_def make_source cs
@@ -395,8 +398,9 @@ fun distinct_pair {checkpoint, derive}
   let
     val _ = checkpoint ()
     val n = Vector.length constructors
+    val derived = cache ()
     val rule =
-      case Redblackmap.peek (!cache, (i, j)) of
+      case Redblackmap.peek (!derived, (i, j)) of
           SOME rule => rule
         | NONE =>
             let
@@ -441,7 +445,7 @@ fun distinct_pair {checkpoint, derive}
                 {name = pair_name, spec = selim_spec,
                  thm = #orig decl, info = #info decl}
             in
-              cache := Redblackmap.insert (!cache, (i, j), rule);
+              derived := Redblackmap.insert (!derived, (i, j), rule);
               rule
             end
   in

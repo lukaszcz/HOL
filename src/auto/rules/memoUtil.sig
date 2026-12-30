@@ -12,6 +12,12 @@ sig
   (* per_thread_function make is a function that applies the calling
      thread's own [make ()], as a memo wants. *)
   val per_thread_function : (unit -> 'a -> 'b) -> 'a -> 'b
+  (* per_thread_held make is per_thread for an owner made while tactics
+     run, such as a value kept with a simpset: each thread's [make ()]
+     lives and dies with the owner and takes no thread-local slot.  The
+     owner keeps the values of the 32 threads that asked most lately; a
+     thread beyond those makes its value afresh. *)
+  val per_thread_held : (unit -> 'a) -> unit -> 'a
 
   (* keyed_memo same compute caches the value compute returned for the
      key it last saw, and reuses it for as long as same reports the key

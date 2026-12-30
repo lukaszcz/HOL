@@ -71,6 +71,21 @@ val derived_after =
 val derived_restored =
   rewrite_rhs (aesopData.aesop_ss ()) derived_lhs
 
+(* More other simpsets than the derivation memos hold entries. *)
+val _ =
+  List.app
+    (fn index =>
+      BasicProvers.with_simpset_updates
+        (fn ss =>
+          simpLib.++
+            (ss,
+             simpLib.named_rewrites
+               ("aesop-selftest-other-" ^ Int.toString index)
+               [derived_rule]))
+        (fn () => ignore (aesopData.aesop_ss ()))
+        ())
+    (List.tabulate (5, fn index => index))
+
 val _ =
   check
     ("aesop simpset cache derives from srw_ss updates",

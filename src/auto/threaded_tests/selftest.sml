@@ -139,6 +139,39 @@ fun skolem_names () =
     map fst (Redblackmap.listItems (blastRule.goalFrees cache))
   end
 
+(* A search is charged for each constructor pair it derives, so what
+   one thread has derived is not free to another. *)
+fun pairs_derived () =
+  let
+    val equality = ``(x:'a option) = y``
+    val count = ref 0
+    fun none () = ()
+    val _ =
+      clasetLib.unify_elim_candidates_with
+        {checkpoint = none, derive = fn () => count := !count + 1}
+        (clasetLib.safe0_part (clasetLib.the_claset ()))
+        (clasetNet.termView none is_genvar true) (equality, [])
+        (SOME
+           {q = equality, qvars = Term.FVL [equality] Term.empty_tmset,
+            flexible_type = K true})
+  in
+    !count
+  end
+
+fun on_new_thread compute =
+  let
+    val slot = ref NONE
+  in
+    Standard_Thread.join
+      (Standard_Thread.fork
+         {name = "tactics", stack_limit = NONE, interrupts = true}
+         (fn () => slot := SOME (compute ())));
+    valOf (!slot)
+  end
+
+val own = (pairs_derived (), pairs_derived ())
+val another = on_new_thread pairs_derived
+
 type report =
   {finished : int, cut : int, wrong : string list, names : string list}
 
@@ -232,3 +265,9 @@ val _ = tprint "no Skolem name is handed out twice"
 val _ =
   if distinct = length names then OK ()
   else die (Int.toString (length names - distinct) ^ " repeats")
+
+val _ = tprint "each thread derives the constructor pairs it is charged for"
+val _ =
+  if #2 own = 0 andalso another > 0 then OK ()
+  else die ("derived again: " ^ Int.toString (#2 own) ^
+            ", on a new thread: " ^ Int.toString another)

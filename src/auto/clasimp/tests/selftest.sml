@@ -3513,6 +3513,7 @@ val _ =
            | _ => false
        end)
 
+val derived_base_identity = clasimpLib.clasimp_ss ()
 val derived_lhs = ``clasimp_derived_lhs:'a``
 val derived_rhs = ``clasimp_derived_rhs:'a``
 val derived_rule = ASSUME (boolSyntax.mk_eq (derived_lhs, derived_rhs))
@@ -3537,6 +3538,28 @@ val derived_after =
 val derived_restored =
   Conv.QCONV
     (simpLib.SIMP_CONV (clasimpLib.clasimp_ss ()) []) derived_lhs
+
+(* More other simpsets than the derivation memos hold entries. *)
+val _ =
+  List.app
+    (fn index =>
+      BasicProvers.with_simpset_updates
+        (fn ss =>
+          simpLib.++
+            (ss,
+             simpLib.named_rewrites
+               ("clasimp-selftest-other-" ^ Int.toString index)
+               [derived_rule]))
+        (fn () => ignore (clasimpLib.clasimp_ss ()))
+        ())
+    (List.tabulate (5, fn index => index))
+
+val _ =
+  check
+    ("restoring a context restores the exact clasimpset",
+     fn () =>
+       Portable.pointer_eq
+         (derived_base_identity, clasimpLib.clasimp_ss ()))
 
 val _ =
   check
