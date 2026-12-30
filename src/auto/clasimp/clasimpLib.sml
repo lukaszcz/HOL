@@ -1978,6 +1978,8 @@ local
     ThreadLocal.new ()
   fun current () = Option.join (ThreadLocal.get simplification)
 in
+  fun in_simplification () = isSome (current ())
+
   fun goal_predicates () =
     case current () of
         SOME {predicates, ...} => predicates
@@ -4536,8 +4538,16 @@ type transport_table =
    dependencies : int dependency_index}
 (* Positions from the oldest end of the raw rewrite history. Newer
    rewrites do not displace the ones already indexed. *)
+type transport_retry =
+  {source : thm, exemption : clasetRules.spine_exemption,
+   omitted : int HOLset.set, reached : int HOLset.set,
+   steps : int, used : int, cost : int}
+type retry_plan =
+  {arithmetic : arithmetic_data, trials : transport_retry list,
+   declared : (string, context_reads) Binarymap.dict}
 type exclusion_index =
-  {statements : thm vector, exact : int list Termtab.table,
+  {retries : retry_plan option ref,
+   statements : thm vector, exact : int list Termtab.table,
    sides : (int * term option list) list Termtab.table}
 type converse_rewriter = simpLib.rewrite_source * conv Susp.susp option
 type rewrite_pattern_index = (converse_rewriter * hol_type) Net.net
@@ -7472,7 +7482,7 @@ datatype bound_simplification = BoundSimplification of
   {rules : supplied_rule_binding,policy : Traverse.child_first_policy,
    own_budget : bool,budget : searchBudget.budget,
    checkpoint : checkpoint option, root : root_turn option ref,
-   familiar : bool,
+   familiar : bool, plain_runtime : bool,
    flags : bool -> {limited : bool, beta : bool,
                     history : simpLib.history_entry list},
    initial : simpLib.simpset,viewed : simpLib.simpset Susp.susp,
@@ -7513,7 +7523,7 @@ val filtered_ambient =
 fun bound_simplification_in budgeting runtime provide_table early =
   let
     val (prepared, filter_base) = runtime
-    val {own_budget,budget,checkpoint,familiar,root} = budgeting
+    val {own_budget,budget,checkpoint,familiar,plain_runtime,root} = budgeting
     val supplied as SuppliedRuleBinding {rules,witnessed,originals,...} =
       supplied_converse_rules early
     fun without_facts facts =
@@ -7571,7 +7581,8 @@ fun bound_simplification_in budgeting runtime provide_table early =
   in BoundSimplification
        {rules=supplied,policy=supplied_converse_policy early,
         own_budget=own_budget,budget=budget,checkpoint=checkpoint,root=root,
-        familiar=familiar,flags=bound_flags initial viewed,initial=initial,
+        familiar=familiar,plain_runtime=plain_runtime,
+        flags=bound_flags initial viewed,initial=initial,
         viewed=viewed,filtered=filtered,
         pairs={initial=Susp.delay (fn () => pairs_of initial),
                viewed=Susp.delay (fn () => pairs_of (Susp.force viewed))},
@@ -8388,7 +8399,7 @@ val rewrite_inventory =
 
 fun simpset_counts_uses ss = #1 (rewrite_inventory ss)
 
-fun prepare_bound_rules own_budget level runtime budget ambient
+fun prepare_bound_rules own_budget level (plain,runtime) budget ambient
       (rules as SuppliedRuleBinding {counters,pending,...}) =
   let
     val early =
@@ -8418,7 +8429,7 @@ fun prepare_bound_rules own_budget level runtime budget ambient
     val working = working_simpset_of ambient
   in make_bound_simplification
        {own_budget=own_budget,budget=budget,checkpoint=checkpoint,
-        familiar=familiar,root=root} runtime
+        familiar=familiar,root=root,plain_runtime=plain} runtime
        (fn () => working_view_table working) early end
 
 fun prepare_bound_simplification own_budget level runtime budget ss facts
@@ -9568,7 +9579,7 @@ fun resolved_simp use arguments =
 
 fun simp_state own_budget ctxt budget ss resolved =
   prepare_bound_simplification own_budget (traceUtil.level_of tracer ctxt)
-    (budgeted_decisions ctxt budget) budget ss []
+    (false, budgeted_decisions ctxt budget) budget ss []
     resolved
 
 fun counters_of (BoundSimplification {rules,...}) =
@@ -11820,6 +11831,10 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
        actual statements at every retained position. *)
     val total = Vector.length entries
     fun position i = total - 1 - i
+    val recent = ref ([] : transport_retry list)
+    val next = ref ([] : transport_retry list)
+    val save = ref NONE
+    val declared = !declared_reads
     val stated = Susp.delay (fn () =>
       let
         val BoundSimplification data = state
@@ -11857,13 +11872,46 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
             val (exact, sides) =
               Vector.foldri enter (Termtab.empty, Termtab.empty) statements
             val index =
-              {statements = statements, exact = exact, sides = sides}
+              {statements = statements, exact = exact, sides = sides,
+               retries = ref NONE}
           in cache := SOME index; index end
-        val {exact, sides, ...} =
+        val {exact, sides, retries, ...} =
           case !cache of
               SOME index =>
                 if current (#statements index) then index else build ()
             | NONE => build ()
+        (* The table's own simpset has a stable numbering of the
+           omitted entries. Remember the last call's observations of
+           conflicting groups there, not in an extension by facts. *)
+        val _ =
+          if viewed andalso own_budget andalso #plain_runtime data andalso
+             not (in_simplification ()) andalso
+             isSome (#cond_depth (simpLib.traverseconfig_for_ss ss)) andalso
+             isSome (#checkpoint data) andalso #familiar data andalso
+             supplied_rules_empty (#rules data) andalso
+             not (isSome (clasetLib.reading_budget ctxt)) andalso
+             not (isSome (searchBudget.remaining budget
+                            searchBudget.Candidate)) andalso
+             not (isSome (searchBudget.remaining budget
+                            searchBudget.Application)) then
+            let
+              val arithmetic = arithmetic_data ctxt
+              fun remember () =
+                if Portable.pointer_eq (declared, !declared_reads) then
+                  retries := SOME {arithmetic = arithmetic,
+                                   declared = declared, trials = rev (!next)}
+                else ()
+            in
+              save := SOME remember;
+              case !retries of
+                  SOME old =>
+                    if Portable.pointer_eq (declared, #declared old) andalso
+                       same_arithmetic (#arithmetic old) arithmetic then
+                      recent := #trials old
+                    else ()
+                | NONE => ()
+            end
+          else ()
         fun extend i index =
           if i = total then index
           else extend (i + 1) (enter (i, statement i, index))
@@ -11988,7 +12036,7 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
                      cut = cut, omitted = omitted}
                 else ()
             | NONE => ()
-      in (view, store) end
+      in (view, store, anywhere) end
     val normalize_ordinary = Susp.delay (fn () =>
       let
         val prepare =
@@ -12003,7 +12051,7 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
             (Int.max (view_allowance_steps, steps_for theorem))
         fun convert () =
           let
-            val (view, store) =
+            val (view, store, _) =
               converted steps (Susp.force normalize_ordinary)
                 (theorem, clasetLib.transport_rule_exemption source)
           in store []; viewed_rule rule view end
@@ -12056,6 +12104,9 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
             val covered =
               memoUtil.bounded_memo 1 (Lib.curry Portable.pointer_eq)
                 (fn saved => subset (Susp.force omitted) saved)
+            val same_group =
+              memoUtil.bounded_memo 1 (Lib.curry Portable.pointer_eq)
+                (fn omitted => HOLset.equal (omitted, out))
             val effects = Susp.delay (fn () =>
               rewrite_effects ss (reduced out) (entries_at out))
             val reached = ref no_entries
@@ -12085,34 +12136,69 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
                 val key = (theorem, clasetLib.transport_rule_exemption source)
                 val alone = HOLset.isSubset (out, excluded)
                 val kept = find key
+                fun retry () =
+                  (take_back ();
+                   (views,
+                    {index = index, source = source, theorem = theorem,
+                     excluded = excluded, needed = all_needed ()} :: others))
                 fun run () =
                   let
                     val normalize =
                       Susp.force (if alone then exact else observed)
-                    val (view, store) =
+                    val start = searchBudget.usage budget
+                    val refused = searchBudget.refused_since budget
+                    val (view, store, anywhere) =
                       searchBudget.on_cutoff budget
                         (fn e => if settled () then raise e
-                                 else (NONE, K ()))
+                                 else (NONE, K (), false))
                         (fn () => converted steps normalize key)
                   in
                     if settled () then
                       (store (Susp.force omitted);
                        (viewed_rule rule view :: views, others))
                     else
-                      (take_back ();
-                       (views,
-                        {index = index, source = source, theorem = theorem,
-                         excluded = excluded, needed = all_needed ()} ::
-                        others))
+                      (if anywhere andalso isSome keep andalso
+                          isSome (!save) andalso not (isSome (refused ())) then
+                         let val {normalization,...} =
+                               usage_between start (searchBudget.usage budget)
+                         in
+                           next :=
+                             {source = theorem, exemption = #2 key,
+                              omitted = out, reached = !reached,
+                              steps = steps, used = #used allowance (),
+                              cost = normalization} :: !next
+                         end
+                       else ();
+                       retry ())
                   end
+                (* A rejected trial gives back its charges but not the
+                   state of the shared allowance: exhaustion reduces
+                   the next grant. Replay both effects. *)
+                fun trial () =
+                  case !recent of
+                      [] => run ()
+                    | old :: rest =>
+                        if isSome keep andalso #steps old = steps andalso
+                           #exemption old = #2 key andalso
+                           Portable.pointer_eq (#source old, theorem) andalso
+                           same_group (#omitted old) andalso
+                           Portable.pointer_eq (declared, !declared_reads)
+                           andalso Option.getOpt
+                             (Option.map (fn n => n >= #cost old) (left ()),
+                              true) then
+                          (recent := rest; next := old :: !next;
+                           #count allowance (#used old);
+                           reached := #reached old;
+                           retry ())
+                        else run ()
               in
                 case kept of
                     SOME kept =>
                       if answers steps kept andalso
                          (alone orelse covered (!(#omitted kept))) then
                         (use_kept steps (rule, kept) :: views, others)
-                      else run ()
-                  | NONE => run ()
+                      else trial ()
+                  | NONE => trial ()
               end
             val (views, others) =
               if affords_rebuild () then
@@ -12142,6 +12228,7 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
           Lib.can (HolKernel.find_term numSyntax.is_suc) (concl view)
       | successor_view _ = false
     fun has_successor () = List.exists successor_view derived
+    val _ = Option.app (fn remember => remember ()) (!save)
   in
     Option.map (fn extended => (extended, has_successor))
       (#1 (List.foldl add (NONE, 0) derived))
@@ -12715,7 +12802,8 @@ fun add_bound_fact_aliases [] state = state
            {rules= #rules data,policy= #policy data,
             own_budget= #own_budget data,budget= #budget data,
             checkpoint= #checkpoint data,root= #root data,
-            familiar= #familiar data,flags=bound_flags raw later,
+            familiar= #familiar data,plain_runtime=false,
+            flags=bound_flags raw later,
             initial=raw,viewed=later,
             filtered=fn viewed => Option.map install o #filtered data viewed,
             pairs={initial=and_aliases initial,viewed=and_aliases viewed},
@@ -15339,7 +15427,7 @@ fun CS_of_budget_then finish allocate safe_only body cs ss guard goal ctxt =
                 val body = run budget
                 fun ordinary observe = process_clasimp_bound_fact_views
                   (K false) true consumer true budget
-                  (budgeted_decisions ctxt budget)
+                  (false, budgeted_decisions ctxt budget)
                   (fn reading => fn state =>
                      (observe state; body reading state))
                   cs ss [] goal ctxt
@@ -15356,7 +15444,8 @@ fun CS_of_budget_then finish allocate safe_only body cs ss guard goal ctxt =
                       goal ctxt
                     val state = prepare_bound_rules true
                       (traceUtil.level_of tracer ctxt)
-                      (budgeted_decisions ctxt budget) budget ambient rules
+                      (false, budgeted_decisions ctxt budget)
+                      budget ambient rules
                   in active := SOME (budget,state); state end
           in guard budget (fn () =>
                bound_fact_views (K false) true consumer true budget
@@ -16019,7 +16108,8 @@ fun public_bound_using_unchecked own_budget budget consumer body start
       budgeted_decisions ctxt budget I decisions
     fun make defer base =
       process_clasimp_bound_fact_views defer true consumer own_budget budget
-        runtime (fn reading => fn state => fn cs => fn _ =>
+        (null theorems andalso null (!callback_bindings), runtime)
+        (fn reading => fn state => fn cs => fn _ =>
           body reading state cs) cs base theorems
     val (goals,validation) =
       sum_reading own_budget budget ss theorems make goal ctxt
