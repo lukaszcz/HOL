@@ -739,7 +739,8 @@ struct
     in first apply laws end
 
   fun argument_equation Congruence _ = NONE
-    | argument_equation (SequenceLaw _) _ = NONE
+    | argument_equation (SequenceLaw law) [tm] =
+        if CPC_StringLaw.equation_rule law then SOME tm else NONE
     | argument_equation (RegexLaw law) [tm] =
         if CPC_RegexLaw.premise_rule law then NONE else SOME tm
     | argument_equation _ [tm] =

@@ -837,3 +837,288 @@ Proof
   simp [reglan_equiv_def, re_lang_def, reglan_kstar_allchar] >>
   metis_tac [re_lang_wf]
 QED
+
+(* Integer bounds used by the CPC length approximation rules. *)
+Theorem seq_length_lower:
+  0 <= (&(LENGTH (s : 'a list)) : int)
+Proof
+  simp []
+QED
+
+Theorem seq_extract_len_take[local]:
+  &(LENGTH (smt_seq_extract (s : 'a list) i n)) =
+    if 0 <= i /\ 0 <= n /\ i <= &(LENGTH s) then
+      if n <= &(LENGTH s) - i then n else &(LENGTH s) - i
+    else (0 : int)
+Proof
+  rw [smt_seq_extract_def, LENGTH_TAKE_EQ, LENGTH_DROP] >>
+  fs [MIN_DEF, GSYM INT_ADD, INT_OF_NUM, INT_SUB] >>
+  intLib.ARITH_TAC
+QED
+
+Theorem seq_extract_len_count_lower:
+  0 <= i /\ i + n <= &(LENGTH (s : 'a list)) ==>
+  n <= &(LENGTH (smt_seq_extract s i n))
+Proof
+  rw [seq_extract_len_take] >> intLib.ARITH_TAC
+QED
+
+Theorem seq_extract_len_count_upper:
+  0 <= n ==> &(LENGTH (smt_seq_extract (s : 'a list) i n)) <= n
+Proof
+  rw [seq_extract_len_take] >> intLib.ARITH_TAC
+QED
+
+Theorem seq_extract_len_source_upper:
+  &(LENGTH (smt_seq_extract (s : 'a list) i n)) <= (&(LENGTH s) : int)
+Proof
+  rw [smt_seq_extract_def] >>
+  simp [LENGTH_TAKE_EQ, LENGTH_DROP, MIN_DEF] >>
+  decide_tac
+QED
+
+Theorem seq_extract_len_remaining_lower:
+  0 <= i /\ &(LENGTH (s : 'a list)) <= i + n ==>
+  &(LENGTH s) - i <= &(LENGTH (smt_seq_extract s i n))
+Proof
+  rw [seq_extract_len_take] >> intLib.ARITH_TAC
+QED
+
+Theorem seq_extract_len_remaining_upper:
+  i <= &(LENGTH (s : 'a list)) ==>
+  &(LENGTH (smt_seq_extract s i n)) <= &(LENGTH s) - i
+Proof
+  rw [seq_extract_len_take] >> intLib.ARITH_TAC
+QED
+
+Theorem str_extract_len_count_lower:
+  0 <= i /\ i + n <= smtstr_len s ==> n <= smtstr_len (smtstr_substr s i n)
+Proof
+  simp [smtstr_len_def, rep_extract, seq_extract_len_count_lower]
+QED
+
+Theorem str_extract_len_count_upper:
+  0 <= n ==> smtstr_len (smtstr_substr s i n) <= n
+Proof
+  simp [smtstr_len_def, rep_extract, seq_extract_len_count_upper]
+QED
+
+Theorem str_extract_len_source_upper:
+  smtstr_len (smtstr_substr s i n) <= smtstr_len s
+Proof
+  simp [smtstr_len_def, rep_extract, seq_extract_len_source_upper]
+QED
+
+Theorem str_extract_len_remaining_lower:
+  0 <= i /\ smtstr_len s <= i + n ==>
+  smtstr_len s - i <= smtstr_len (smtstr_substr s i n)
+Proof
+  simp [smtstr_len_def, rep_extract, seq_extract_len_remaining_lower]
+QED
+
+Theorem str_extract_len_remaining_upper:
+  i <= smtstr_len s ==> smtstr_len (smtstr_substr s i n) <= smtstr_len s - i
+Proof
+  simp [smtstr_len_def, rep_extract, seq_extract_len_remaining_upper]
+QED
+
+Theorem seq_indexof_aux_bound[local]:
+  !s i k. smt_seq_indexof_aux (t : 'a list) i s = SOME k ==>
+    k + LENGTH t <= i + LENGTH s
+Proof
+  Induct >> rw [smt_seq_indexof_aux_def] >>
+  imp_res_tac IS_PREFIX_LENGTH >>
+  res_tac >> fs []
+QED
+
+Theorem seq_indexof_lower:
+  -1 <= smt_seq_indexof (s : 'a list) t i
+Proof
+  rw [smt_seq_indexof_def] >> BasicProvers.every_case_tac >> simp []
+QED
+
+Theorem seq_indexof_remaining_upper:
+  (&(LENGTH (t : 'a list)) : int) <= &(LENGTH s) ==>
+  smt_seq_indexof s t i <= &(LENGTH s) - &(LENGTH t)
+Proof
+  rw [smt_seq_indexof_def] >>
+  BasicProvers.every_case_tac >> fs [] >>
+  imp_res_tac seq_indexof_aux_bound >>
+  fs [LENGTH_DROP, INT_SUB]
+QED
+
+Theorem seq_indexof_source_upper:
+  smt_seq_indexof (s : 'a list) t i <= &(LENGTH s)
+Proof
+  rw [smt_seq_indexof_def] >>
+  BasicProvers.every_case_tac >> fs [] >>
+  imp_res_tac seq_indexof_aux_bound >>
+  fs [LENGTH_DROP, INT_SUB]
+QED
+
+Theorem indexof_aux_bridge[local]:
+  !s t i. smtstr_indexof_aux t i s = smt_seq_indexof_aux t i s
+Proof
+  Induct >> simp [smtstr_indexof_aux_def, smt_seq_indexof_aux_def]
+QED
+
+Theorem str_indexof_bridge[local]:
+  smtstr_indexof s t i = smt_seq_indexof (smtstr_rep s) (smtstr_rep t) i
+Proof
+  simp [smtstr_indexof_def, smt_seq_indexof_def, indexof_aux_bridge]
+QED
+
+Theorem str_indexof_lower:
+  -1 <= smtstr_indexof s t i
+Proof
+  simp [str_indexof_bridge, seq_indexof_lower]
+QED
+
+Theorem str_indexof_source_upper:
+  smtstr_indexof s t i <= smtstr_len s
+Proof
+  simp [str_indexof_bridge, smtstr_len_def, seq_indexof_source_upper]
+QED
+
+Theorem str_indexof_remaining_upper:
+  smtstr_len t <= smtstr_len s ==>
+  smtstr_indexof s t i <= smtstr_len s - smtstr_len t
+Proof
+  simp [str_indexof_bridge, smtstr_len_def, seq_indexof_remaining_upper]
+QED
+
+Theorem rep_replace_bridge[local]:
+  smtstr_rep (smtstr_replace s t r) =
+    smt_seq_replace (smtstr_rep s) (smtstr_rep t) (smtstr_rep r)
+Proof
+  simp [smt_seq_replace_def, smt_seq_replace_raw_def,
+        smtstr_replace_raw_def, indexof_aux_bridge]
+QED
+
+Theorem seq_replace_len_hit[local]:
+  smt_seq_indexof_aux (t : 'a list) 0 s = SOME k ==>
+  &(LENGTH (smt_seq_replace s t r)) =
+    &(LENGTH s) - &(LENGTH t) + (&(LENGTH r) : int)
+Proof
+  strip_tac >> imp_res_tac seq_indexof_aux_bound >>
+  fs [smt_seq_replace_def, smt_seq_replace_raw_def, LENGTH_TAKE_EQ,
+      LENGTH_DROP, MIN_DEF, INT_ADD, INT_SUB] >>
+  decide_tac
+QED
+
+Theorem seq_replace_len_source_lower:
+  ((&(LENGTH (t : 'a list)) : int) <= &(LENGTH r) \/
+   (&(LENGTH s) : int) <= &(LENGTH r)) ==>
+  (&(LENGTH s) : int) <= &(LENGTH (smt_seq_replace s t r))
+Proof
+  Cases_on `smt_seq_indexof_aux (t : 'a list) 0 s` >>
+  simp [smt_seq_replace_def, smt_seq_replace_raw_def] >>
+  imp_res_tac seq_indexof_aux_bound >>
+  fs [LENGTH_TAKE_EQ, LENGTH_DROP, MIN_DEF] >>
+  decide_tac
+QED
+
+Theorem seq_replace_len_source_upper:
+  (&(LENGTH (r : 'a list)) : int) <= &(LENGTH t) ==>
+  (&(LENGTH (smt_seq_replace s t r)) : int) <= &(LENGTH s)
+Proof
+  Cases_on `smt_seq_indexof_aux (t : 'a list) 0 s` >>
+  simp [smt_seq_replace_def, smt_seq_replace_raw_def] >>
+  imp_res_tac seq_indexof_aux_bound >>
+  fs [LENGTH_TAKE_EQ, LENGTH_DROP, MIN_DEF] >>
+  decide_tac
+QED
+
+Theorem seq_replace_len_sum_upper:
+  (&(LENGTH (smt_seq_replace (s : 'a list) t r)) : int) <=
+    &(LENGTH s) + &(LENGTH r)
+Proof
+  Cases_on `smt_seq_indexof_aux (t : 'a list) 0 s`
+  >- simp [smt_seq_replace_def, smt_seq_replace_raw_def, INT_ADD] >>
+  drule seq_replace_len_hit >> disch_then (fn th => rw [th]) >>
+  simp [INT_LE_SUB_RADD, INT_ADD]
+QED
+
+Theorem seq_replace_len_diff_lower:
+  &(LENGTH (s : 'a list)) - &(LENGTH t) <=
+  (&(LENGTH (smt_seq_replace s t r)) : int)
+Proof
+  Cases_on `smt_seq_indexof_aux (t : 'a list) 0 s`
+  >- simp [smt_seq_replace_def, smt_seq_replace_raw_def,
+           INT_LE_SUB_RADD, INT_ADD] >>
+  drule seq_replace_len_hit >> disch_then (fn th => rw [th]) >>
+  simp []
+QED
+
+Theorem str_replace_len_source_lower:
+  (smtstr_len t <= smtstr_len r \/ smtstr_len s <= smtstr_len r) ==>
+  smtstr_len s <= smtstr_len (smtstr_replace s t r)
+Proof
+  REWRITE_TAC [smtstr_len_def, rep_replace_bridge] >>
+  MATCH_ACCEPT_TAC seq_replace_len_source_lower
+QED
+
+Theorem str_replace_len_source_upper:
+  smtstr_len r <= smtstr_len t ==>
+  smtstr_len (smtstr_replace s t r) <= smtstr_len s
+Proof
+  REWRITE_TAC [smtstr_len_def, rep_replace_bridge] >>
+  MATCH_ACCEPT_TAC seq_replace_len_source_upper
+QED
+
+Theorem str_replace_len_sum_upper:
+  smtstr_len (smtstr_replace s t r) <= smtstr_len s + smtstr_len r
+Proof
+  REWRITE_TAC [smtstr_len_def, rep_replace_bridge] >>
+  MATCH_ACCEPT_TAC seq_replace_len_sum_upper
+QED
+
+Theorem str_replace_len_diff_lower:
+  smtstr_len s - smtstr_len t <= smtstr_len (smtstr_replace s t r)
+Proof
+  REWRITE_TAC [smtstr_len_def, rep_replace_bridge] >>
+  MATCH_ACCEPT_TAC seq_replace_len_diff_lower
+QED
+
+Theorem str_from_int_len_positive_upper:
+  0 < n ==> smtstr_len (smtstr_from_int n) <= n
+Proof
+  strip_tac >>
+  `0 <= n /\ Num n <> 0` by intLib.ARITH_TAC >>
+  `LOG 10 (Num n) < Num n` by
+    (mp_tac (Q.INST [`b` |-> `10`, `x` |-> `Num n`] X_LT_EXP_X) >>
+     simp [logrootTheory.LT_EXP_LOG]) >>
+  `LOG 10 (Num n) + 1 <= Num n` by decide_tac >>
+  `(&(Num n) : int) = n` by simp [] >>
+  `(&(LOG 10 (Num n) + 1) : int) <= &(Num n)` by simp [] >>
+  pop_assum (mp_tac o SUBS [Q.ASSUME `(&(Num n) : int) = n`]) >>
+  simp [smtstr_from_int_ascii, smtstr_len_def, smtstr_rep_def,
+        ASCIInumbersTheory.LENGTH_num_to_dec_string, INT_ADD]
+QED
+
+Theorem str_from_int_len_upper:
+  0 <= n ==> smtstr_len (smtstr_from_int n) <= n + 1
+Proof
+  Cases_on `n = 0`
+  >- simp [smtstr_from_int_ascii, smtstr_len_def,
+           ASCIInumbersTheory.LENGTH_num_to_dec_string] >>
+  strip_tac >>
+  `0 < n` by intLib.ARITH_TAC >>
+  imp_res_tac str_from_int_len_positive_upper >>
+  intLib.ARITH_TAC
+QED
+
+Theorem str_from_int_len_lower:
+  0 <= n ==> 1 <= smtstr_len (smtstr_from_int n)
+Proof
+  strip_tac >> imp_res_tac smtstr_from_int_nonempty >>
+  fs [GSYM smtstr_len_eq_zero] >>
+  mp_tac (Q.INST [`s` |-> `smtstr_from_int n`] smtstr_len_nonnegative) >>
+  intLib.ARITH_TAC
+QED
+
+Theorem str_to_int_lower:
+  -1 <= smtstr_to_int s
+Proof
+  rw [smtstr_to_int_def] >> intLib.ARITH_TAC
+QED

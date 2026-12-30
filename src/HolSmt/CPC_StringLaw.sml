@@ -34,10 +34,31 @@ struct
     | schemas StringCodeInj = [[str_code_inj]]
     | schemas StringSeqUnitInj = [[seq_unit_inj]]
     | schemas StringExt = forms seq_ext str_ext
+    | schemas ArithStringPredEntail =
+        forms seq_length_lower smtstringTheory.smtstr_len_nonnegative
+    | schemas ArithStringPredSafeApprox =
+        [[seq_extract_len_count_lower, str_extract_len_count_lower,
+          seq_extract_len_count_upper, str_extract_len_count_upper,
+          seq_extract_len_source_upper, str_extract_len_source_upper,
+          seq_extract_len_remaining_lower, str_extract_len_remaining_lower,
+          seq_extract_len_remaining_upper, str_extract_len_remaining_upper,
+          seq_replace_len_source_lower, str_replace_len_source_lower,
+          seq_replace_len_source_upper, str_replace_len_source_upper,
+          seq_replace_len_sum_upper, str_replace_len_sum_upper,
+          seq_replace_len_diff_lower, str_replace_len_diff_lower,
+          str_from_int_len_positive_upper, str_from_int_len_upper,
+          str_from_int_len_lower, seq_indexof_lower, str_indexof_lower,
+          seq_indexof_source_upper, str_indexof_source_upper,
+          seq_indexof_remaining_upper, str_indexof_remaining_upper,
+          str_to_int_lower]]
     | schemas _ = []
 
   fun handles law = not (null (schemas law))
   fun theorems law = List.concat (schemas law)
+
+  fun equation_rule ArithStringPredEntail = true
+    | equation_rule ArithStringPredSafeApprox = true
+    | equation_rule _ = false
 
   fun records_result ConcatEq = true
     | records_result ConcatCsplit = true
@@ -440,6 +461,167 @@ struct
   fun unit_operand (ApplicationProvenance ("seq.unit", [operand])) = operand
     | unit_operand _ = unknown_source
 
+  (* The guarded cases below are the bounds in programs.Strings.eo.
+     Guard discharge uses only the ordinary facts about lengths. *)
+  fun side take tm =
+    let val (_, result) = strip_imp tm
+    in take (intSyntax.dest_leq result) end
+
+  val lower = side #2
+  val upper = side #1
+
+  fun bounds_for tm =
+    let
+      val (opn, _) = strip_comb tm
+      fun named name tm =
+        Term.is_const tm andalso #Name (Term.dest_thy_const tm) = name
+      fun length_cases word =
+        let val (head, _) = strip_comb word in
+          if named "smtstr_substr" head then
+            [(lower, str_extract_len_count_lower),
+             (upper, str_extract_len_count_upper),
+             (upper, str_extract_len_source_upper),
+             (lower, str_extract_len_remaining_lower),
+             (upper, str_extract_len_remaining_upper)]
+          else if named "smt_seq_extract" head then
+            [(lower, seq_extract_len_count_lower),
+             (upper, seq_extract_len_count_upper),
+             (upper, seq_extract_len_source_upper),
+             (lower, seq_extract_len_remaining_lower),
+             (upper, seq_extract_len_remaining_upper)]
+          else if named "smtstr_replace" head then
+            [(lower, str_replace_len_source_lower),
+             (upper, str_replace_len_source_upper),
+             (upper, str_replace_len_sum_upper),
+             (lower, str_replace_len_diff_lower)]
+          else if named "smt_seq_replace" head then
+            [(lower, seq_replace_len_source_lower),
+             (upper, seq_replace_len_source_upper),
+             (upper, seq_replace_len_sum_upper),
+             (lower, seq_replace_len_diff_lower)]
+          else if named "smtstr_from_int" head then
+            [(upper, str_from_int_len_positive_upper),
+             (upper, str_from_int_len_upper),
+             (lower, str_from_int_len_lower)]
+          else []
+        end
+    in
+      case Lib.total length_operand tm of
+        SOME word => length_cases word
+      | NONE =>
+          if named "smtstr_indexof" opn then
+            [(lower, str_indexof_lower), (upper, str_indexof_source_upper),
+             (upper, str_indexof_remaining_upper)]
+          else if named "smt_seq_indexof" opn then
+            [(lower, seq_indexof_lower), (upper, seq_indexof_source_upper),
+             (upper, seq_indexof_remaining_upper)]
+          else if named "smtstr_to_int" opn then [(lower, str_to_int_lower)]
+          else []
+    end
+
+  fun length_facts tm =
+    case Lib.total length_operand tm of
+      SOME word =>
+        let val is_string = #string (carrier (Term.type_of word))
+        in [Drule.PART_MATCH lower
+          (if is_string then smtstringTheory.smtstr_len_nonnegative
+           else seq_length_lower) tm] end
+    | NONE => []
+
+  fun subterms root =
+    let
+      val terms = ref []
+      val () = SmtResource.app_dag (fn tm => terms := tm :: !terms) root
+    in !terms end
+
+  fun literal_length tm =
+    let
+      val word = length_operand tm
+      val (head, _) = strip_comb word
+    in
+      if Term.same_const head string_ctor andalso null (Term.free_vars word)
+      then bossLib.EVAL tm
+      else raise ERR "literal_length" "expected a String literal"
+    end
+
+  fun distinct_facts facts =
+    let
+      fun add (fact, (seen, out)) =
+        let val tm = Thm.concl fact in
+          if HOLset.member (seen, tm) then (seen, out)
+          else (HOLset.add (seen, tm), fact :: out)
+        end
+    in
+      List.rev (#2 (List.foldl add (HOLset.empty Term.compare, []) facts))
+    end
+
+  val normalize_lengths = SmtReplayCanon.dag_rewrite_conv
+    (Conv.FIRST_CONV
+      (literal_length :: List.map Conv.REWR_CONV
+        ([smtstringTheory.smtstr_len_concat, listTheory.LENGTH_APPEND,
+          arithmeticTheory.ADD1, Conv.GSYM integerTheory.INT_ADD,
+          integerTheory.int_ge] @ Drule.CONJUNCTS listTheory.LENGTH)))
+
+  fun prove_arithmetic solve facts goal =
+    let
+      val facts = distinct_facts facts
+      val formula = list_mk_imp (List.map Thm.concl facts, goal)
+      val normalized = normalize_lengths formula
+      val body = rhs (Thm.concl normalized)
+      val nonneg = distinct_facts
+        (List.concat (List.map length_facts (subterms body)))
+      val proof = Drule.LIST_MP nonneg
+        (solve (list_mk_imp (List.map Thm.concl nonneg, body)))
+    in Drule.LIST_MP facts (Thm.EQ_MP (Thm.SYM normalized) proof) end
+
+  fun solve_length tm =
+    SmtArithProve.prove_projected_linear tm
+    handle e as Feedback.HOL_ERR _ =>
+      if Library.is_nonlinear tm then SmtArithProve.prove tm else raise e
+
+  val prove_base = prove_arithmetic solve_length []
+  val prove_with_bounds = prove_arithmetic solve_length
+
+  fun length_bounds terms =
+    let
+      fun discharge theorem =
+        if is_imp (Thm.concl theorem) then
+          let val (guard, _) = dest_imp (Thm.concl theorem)
+          in Thm.MP theorem (prove_base guard) end
+        else theorem
+      fun bound tm (pick, schema) =
+        Lib.total (discharge o (fn law => Drule.PART_MATCH pick law tm))
+          schema
+    in List.concat (List.map (fn tm =>
+         List.mapPartial (bound tm) (bounds_for tm)) terms) end
+
+  fun nonnegative tm =
+    let val (n, z) = intSyntax.dest_geq tm in
+      if Term.aconv z zero then n
+      else raise ERR "nonnegative" "expected comparison against zero"
+    end
+
+  fun arith_entail approximation equation =
+    let
+      val (left, right) = dest_eq equation
+      val n = nonnegative left
+      val terms = subterms equation
+    in
+      if approximation then
+        let
+          val m = nonnegative right
+          val right_proof = prove_base right
+          val relation = intSyntax.mk_geq (n, m)
+          val relation_proof =
+            prove_with_bounds (length_bounds terms) relation
+          val left_proof = prove_with_bounds [relation_proof, right_proof] left
+        in Thm.TRANS (Drule.EQT_INTRO left_proof)
+             (Thm.SYM (Drule.EQT_INTRO right_proof))
+        end
+      else if Term.aconv right T then Drule.EQT_INTRO (prove_base left)
+      else raise ERR "arith_entail" "expected equality to true"
+    end
+
   fun prove law {premise_sources, record_result} premises args =
     let
       fun endpoints () = concat_endpoints (premise_sources ())
@@ -484,6 +666,9 @@ struct
           in record_checked record_result provenance (apply seq_unit_inj [fact])
           end
       | (StringExt, [fact], []) => ext fact
+      | (ArithStringPredEntail, [], [equation]) => arith_entail false equation
+      | (ArithStringPredSafeApprox, [], [equation]) =>
+          arith_entail true equation
       | _ => raise ERR "prove" "unexpected premises or arguments"
     end
 end
