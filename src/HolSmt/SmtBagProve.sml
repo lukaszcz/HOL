@@ -451,8 +451,8 @@ struct
   fun is_native_count_constant tm =
     is_bag_constant tm orelse named "bag" ["FINITE_BAG"] tm
 
-  (* The scan limit steers the optional premise-free count projection.
-     The full premise-based ladder remains available if the scan stops. *)
+  (* The scan limit steers the isolated-read shortcuts. An incomplete
+     scan leaves the full premise-based ladder available. *)
   val unmatched_read_scan_limit = SmtResource.max_skeleton_replay_dag_nodes
 
   fun unmatched_membership_read premises target =
@@ -903,7 +903,8 @@ struct
       fun children _ t = if Term.is_abs t then []
                         else SmtResource.term_children t
       val _ = if Thm.kernelid = "expknl" then
-          ignore (SmtResource.walk_dag children check_binder (Lib.K true) result)
+          ignore (SmtResource.walk_dag children check_binder (Lib.K true)
+            result)
         else ()
       val subst = List.filter (fn {redex, ...} =>
         not (HOLset.member (!held, redex))) values
@@ -911,36 +912,48 @@ struct
         HOLset.member (!held, redex)) values
     in (Term.subst subst result, remaining) end
 
-  (* Keep large values out of the beta conversions used for
-     observation matching. This does not admit the original count proof. *)
-  fun schematic_let_observation check fits tm =
+  (* Open only the LET's lexical prefix. Large non-atomic arguments
+     stay schematic until the observation needs them. *)
+  fun schematic_let_observation check tm =
     let
-      val (operator, argument) = Term.dest_comb tm
-      val (function, _) = boolSyntax.dest_let tm
-      val _ = if fits function then () else raise Conv.UNCHANGED
-      val (pattern, _) = pairSyntax.dest_pabs function
-      val application = SmtReplayLeafProof.application
-      val _ = check (Term.type_of operator)
+      val (function, argument) = boolSyntax.dest_let tm
       val values = ref []
-      fun template (pattern, value) =
-        (check (Term.type_of value);
-         if pairSyntax.is_pair pattern andalso pairSyntax.is_pair value then
-           let
-             val (left_pattern, right_pattern) = pairSyntax.dest_pair pattern
-             val (left_application, right) = Term.dest_comb value
-             val (pair, left) = Term.dest_comb left_application
-             val l = template (left_pattern, left)
-             val r = template (right_pattern, right)
-           in application (application pair l) r end
-         else
-           let val hole = Term.genvar (Term.type_of value) in
-             values := {redex = hole, residue = value} :: !values;
-             hole
-           end)
-      val input = application operator (template (pattern, argument))
-      val _ = if fits input then () else raise Conv.UNCHANGED
-      val result = boolSyntax.rhs (Thm.concl (PairedLambda.GEN_LET_CONV input))
-    in restore_observation fits (!values) result end
+      fun value_for function value =
+        let
+          val ty = Term.type_of value
+          val _ = check ty
+          fun fresh () =
+            let val hole = Term.genvar ty in
+              if Term.free_in hole function then fresh () else hole
+            end
+        in
+          if Term.is_var value orelse Term.is_const value then value
+          else
+            let val hole = fresh () in
+              values := {redex = hole, residue = value} :: !values;
+              hole
+            end
+        end
+      fun apply function value =
+        if Term.is_abs function then
+          let
+            val _ = check (Term.type_of function)
+            val redex = SmtReplayLeafProof.application
+              function (value_for function value)
+          in boolSyntax.rhs (Thm.concl (Thm.Beta (Thm.REFL redex))) end
+        else if Term.is_comb function andalso
+                Term.same_const (Term.rator function) pairSyntax.uncurry_tm
+        then
+          let
+            val (left, right) =
+              if pairSyntax.is_pair value then pairSyntax.dest_pair value
+              else
+                (check (Term.type_of value);
+                 (pairSyntax.mk_fst value, pairSyntax.mk_snd value))
+          in apply (apply (Term.rand function) left) right end
+        else raise Conv.UNCHANGED
+      val result = apply function argument
+    in (result, !values) end
 
   fun count_observation check fits open_binder tm =
     let
@@ -951,7 +964,7 @@ struct
          Native transport still checks the original source and target. *)
       fun project tm =
         SmtResource.optional_step_metadata
-          (schematic_let_observation check fits) tm
+          (schematic_let_observation check) tm
         handle Conv.UNCHANGED => NONE
       (* The newest substitutions can refer to values from an outer LET.
          Keep the batches in the order needed to restore an observation. *)
@@ -961,10 +974,15 @@ struct
             SOME (result, []) => project_lets held result
           | SOME (result, values) => project_lets (values :: held) result
           | NONE => (tm, held)
+        else if boolSyntax.is_cond tm then
+          let val (test, yes, no) = boolSyntax.dest_cond tm in
+            if Term.same_const test boolSyntax.T then project_lets held yes
+            else if Term.same_const test boolSyntax.F then project_lets held no
+            else (tm, held)
+          end
         else (tm, held)
       val (atom, held) = project_lets [] atom
       val (head, args) = boolSyntax.strip_comb atom
-      fun close term = boolSyntax.list_mk_abs (List.map #2 binders, term)
       fun comparison term =
         let
           val term =
@@ -976,7 +994,7 @@ struct
                                         term)
         in
           if Term.is_comb selected andalso Term.type_of selected = numSyntax.num
-          then Comparison (close selected) else OtherObservation
+          then Comparison selected else OtherObservation
         end
       fun literal t = numSyntax.is_numeral t orelse intSyntax.is_int_literal t
       val ordering = List.exists (Term.same_const head)
@@ -985,7 +1003,7 @@ struct
          intSyntax.greater_tm, intSyntax.geq_tm, boolSyntax.equality]
       val observed =
         case membership_read atom of
-          SOME read => Membership (close read)
+          SOME read => Membership read
         | NONE =>
             case args of
               [left, right] =>
@@ -993,7 +1011,7 @@ struct
                 else if ordering andalso literal right then comparison left
                 else OtherObservation
             | _ => OtherObservation
-    in (List.map #1 binders, observed, held) end
+    in (binders, observed, held) end
 
   fun prove_count_assumption premises target =
     let
@@ -1002,7 +1020,8 @@ struct
       val (check, fits, open_binder) = new_count_admission ()
       val aliases = Susp.delay (fn () => count_aliases order premises)
       val conversion = Susp.delay (fn () => count_conversion order
-        (Susp.force aliases) open_binder (target :: List.map Thm.concl premises))
+        (Susp.force aliases) open_binder
+        (target :: List.map Thm.concl premises))
       fun relevant tm = #1 (Susp.force conversion) tm
       fun convert tm = #2 (Susp.force conversion) tm
       fun fallback tm = #3 (Susp.force conversion) tm
@@ -1051,42 +1070,52 @@ struct
           val (target_binders, target_observation, target_held) =
             Susp.force target_shape
           fun restore values term =
-            List.foldl (fn (batch, current) =>
-              #1 (restore_observation fits batch current)) term values
-          fun matches (left, right) =
             let
+              fun apply (batch, (current, incomplete)) =
+                (case SmtResource.optional_step_metadata
+                        (restore_observation fits batch) current of
+                   SOME (result, pending) =>
+                     (result, incomplete orelse not (null pending))
+                 | NONE => (current, true))
+                handle Conv.UNCHANGED => (current, true)
+            in List.foldl apply (term, false) values end
+          fun close scope term =
+            boolSyntax.list_mk_abs (List.map (fn (_, v) => v) scope, term)
+          fun compare (left, right) =
+            let
+              val (left, left_pending) = restore held left
+              val (right, right_pending) = restore target_held right
               val compare =
-                if null held andalso null target_held then order
-                else Susp.force typed_shape
+                if left_pending orelse right_pending then Susp.force typed_shape
+                else order
             in
-              if null binders then
-                order (restore held (Term.rand left),
-                       restore target_held (Term.rand right)) = EQUAL andalso
-                compare (Term.rator left, Term.rator right) = EQUAL
-              else compare (left, right) = EQUAL
+              compare (close binders left, close target_binders right) = EQUAL
             end
-        in binders = target_binders andalso
+          fun matches (left, right) =
+            if null binders then
+              compare (Term.rand left, Term.rand right) andalso
+              compare (Term.rator left, Term.rator right)
+            else compare (left, right)
+        in List.map #1 binders = List.map #1 target_binders andalso
           (case (observation, target_observation) of
              (Membership source, Comparison target) => matches (source, target)
            | (Comparison source, Membership target) => matches (source, target)
            | _ => false)
         end
       fun matched source =
-        transport exact (Susp.force matched_goal)
-          (Conv.CONV_RULE count_echo_conv source)
+        let val normalized = Conv.CONV_RULE count_echo_conv source in
+          transport exact (Susp.force matched_goal) normalized
+        end
       fun observe source = count_observation check fits open_binder
         (Thm.concl source)
       (* After a refusal, try the matching LET before opening unrelated
          scopes at the enlarged allowance. Use the same checked conversion. *)
+      fun root_let tm = boolSyntax.is_let
+        (if boolSyntax.is_neg tm then boolSyntax.dest_neg tm else tm)
       fun retry_let source =
-        let
-          val root = Thm.concl source
-          val body = if boolSyntax.is_neg root then boolSyntax.dest_neg root
-                     else root
-        in
-          if boolSyntax.is_let body andalso eligible (observe source)
-          then matched source else raise ERR "no matching count LET"
-        end
+        if (root_let (Thm.concl source) orelse root_let target) andalso
+           eligible (observe source)
+        then matched source else raise ERR "no matching count LET"
       val direct_native = Susp.delay (fn () => Lib.total
         (Lib.tryfind (transport exact (Susp.force native_goal))) premises)
       fun attempt source shape =
@@ -1103,7 +1132,8 @@ struct
         if scoped_pair (Thm.concl source) then matched source
         else raise ERR "no matching typed count scope"
       fun transport_alias source =
-        transport (Susp.force alias_match) (Susp.force goal) (Conv.CONV_RULE convert source)
+        transport (Susp.force alias_match) (Susp.force goal)
+          (Conv.CONV_RULE convert source)
         handle Feedback.HOL_ERR _ =>
           transport (Susp.force alias_match) (Susp.force native_goal)
             (Conv.CONV_RULE fallback source)
