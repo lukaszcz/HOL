@@ -4331,6 +4331,36 @@ local
         end
     in inspect context empty Lib.I raw end
 
+  fun parse_string_reduction_argument dicts_ref get_token =
+    let
+      val raw = read_raw_term get_token
+      val located = elaborate_located_term dicts_ref raw
+      fun atom name (ArithmeticSource (SourceAtom token, _)) = token = name
+        | atom _ _ = false
+      fun unit (ArithmeticSource (SourceCall ("seq.unit", [_]), _)) = true
+        | unit _ = false
+      (* $str_value_len only inspects values. In particular, keep the raw
+         operator of a closed expression even if its HOL value is known. *)
+      fun value (ArithmeticSource (SourceAtom token, _)) =
+            Option.isSome (SmtLib_Parser.proof_string_token token)
+        | value (ArithmeticSource (SourceCall ("seq.unit", [_]), _)) = true
+        | value (ArithmeticSource (SourceCall ("as", [head, _]), _)) =
+            atom "seq.empty" (head ())
+        | value (ArithmeticSource (SourceCall (head, operands), _)) =
+            (head = "seq.++" orelse head = "str.++") andalso units operands
+        | value _ = false
+      and units [] = false
+        | units [last] = value (last ())
+        | units (head :: tail) = unit (head ()) andalso units tail
+    in
+      case arithmetic_source (term_context dicts_ref) raw of
+        ArithmeticSource (SourceCall (_, [_, _, replacement]), _) =>
+          if value (replacement ()) then
+            {term = #term located, provenance = StringReductionValueOperand}
+          else located
+      | _ => located
+    end
+
   fun parse_reduction_argument dicts_ref get_token =
     let
       val raw = read_raw_term get_token
@@ -5450,7 +5480,10 @@ local
                  Feedback.message_of holerr)
           fun term_argument tokens =
             (if #replay_handler rule = HArithReduction then
-               parse_reduction_argument else parse_argument) dicts_ref
+               parse_reduction_argument
+             else if rule_name = "string_reduction" then
+               parse_string_reduction_argument
+             else parse_argument) dicts_ref
               (Library.undo_look_ahead tokens get_token)
             handle Feedback.HOL_ERR holerr =>
               raise ERR "parse_step"

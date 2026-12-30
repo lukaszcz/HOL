@@ -712,7 +712,7 @@ Proof
         rich_listTheory.IS_PREFIX_APPEND]
 QED
 
-Theorem smt_seq_indexof_aux_none[local]:
+Theorem smt_seq_indexof_aux_none:
   !s t n.
     (smt_seq_indexof_aux (t : 'a list) n s = NONE) <=>
     ~IS_SUBLIST s t
@@ -851,7 +851,7 @@ Proof
         smt_seq_indexof_aux_self]
 QED
 
-Theorem smt_seq_indexof_aux_split[local]:
+Theorem smt_seq_indexof_aux_split:
   !s t n k.
     (smt_seq_indexof_aux (t : 'a list) n s = SOME k) ==>
     ?pre post. (s = pre ++ t ++ post) /\ (LENGTH pre + n = k)
@@ -1847,7 +1847,7 @@ Proof
              smt_seq_replace_find, listTheory.APPEND_ASSOC]
 QED
 
-Theorem smt_seq_indexof_aux_suc[local]:
+Theorem smt_seq_indexof_aux_suc:
   !s t n.
     smt_seq_indexof_aux t (SUC n) s =
     OPTION_MAP SUC (smt_seq_indexof_aux t n s)
@@ -1927,7 +1927,7 @@ Proof
              smt_seq_replace_target_equal_length_reverse]
 QED
 
-Theorem smt_seq_indexof_aux_first[local]:
+Theorem smt_seq_indexof_aux_first:
   !s t n.
     (smt_seq_indexof_aux t 0 s = SOME n) ==>
     IS_PREFIX (DROP n s) t /\
