@@ -992,7 +992,8 @@ struct
       val card_refused = ref false
     in
       on_ordinary_refusal
-        (fn () => prove_using false (SOME (supplied, card_refused)) premises target)
+        (fn () =>
+          prove_using false (SOME (supplied, card_refused)) premises target)
         (fn error =>
           case supplied () of
             [] => raise error
