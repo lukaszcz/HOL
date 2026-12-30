@@ -845,7 +845,7 @@ struct
       | Exn.Exn error => raise error
     end
 
-  fun prove_under card_context premises conclusion =
+  fun prove_under skip_card card_context premises conclusion =
     let
       val target = boolSyntax.list_mk_imp (List.map Thm.concl premises,
         conclusion)
@@ -907,14 +907,18 @@ struct
         in
           case card_context of
             NONE => prove premises
-          | SOME additional => on_ordinary_refusal (fn () => prove premises)
+          | SOME (additional, refused) =>
+              on_ordinary_refusal (fn () => prove premises)
               (fn error =>
                 case additional () of
                   [] => raise error
-                | assumptions => prove (premises @ assumptions))
+                | assumptions => on_ordinary_refusal
+                    (fn () => prove (premises @ assumptions))
+                    (fn error => (refused := true; raise error)))
         end
       val early =
-        when (SmtArrayProve.is_card_lower_bound conclusion)
+        when (not skip_card andalso
+          SmtArrayProve.is_card_lower_bound conclusion)
           "arrays/sets:card-lower-bound"
           (SmtResource.with_resource_step_time "Set" "contextual"
             card_lower_bound) @
@@ -973,24 +977,27 @@ struct
       (fn () => profile "word-congruence-graph"
         SmtWordProve.prove_congruence_graph target)
 
-  fun prove_using card_context premises target =
+  fun prove_using skip_card card_context premises target =
     SmtSeqEquations.with_cancellation_cache
-      (prove_under card_context premises) target
+      (prove_under skip_card card_context premises) target
 
-  val prove = prove_using NONE
+  val prove = prove_using false NONE
 
   fun prove_with_context premises context target =
     let
       val context = Susp.delay (fn () => Exn.Res (context ())
         handle error as Feedback.HOL_ERR _ => Exn.Exn error)
       fun supplied () = Exn.release (Susp.force context)
+      (* Both attempts use the same explicit premises and supplied facts. *)
+      val card_refused = ref false
     in
       on_ordinary_refusal
-        (fn () => prove_using (SOME supplied) premises target)
+        (fn () => prove_using false (SOME (supplied, card_refused)) premises target)
         (fn error =>
           case supplied () of
             [] => raise error
-          | assumptions => prove (premises @ assumptions) target)
+          | assumptions =>
+              prove_using (!card_refused) NONE (premises @ assumptions) target)
     end
 
 end
