@@ -11104,8 +11104,21 @@ local
   fun replay_datatype admit args =
     case args of
       [left, right] =>
-        prove_distinct_value admit (boolSyntax.mk_neg (boolSyntax.mk_eq
-          (left, right)))
+        let
+          val target = boolSyntax.mk_neg (boolSyntax.mk_eq (left, right))
+          fun ground () = Drule.EQT_ELIM
+            (SmtReplayCanon.ground_reduce_conv target)
+        in
+          prove_distinct_value admit target
+          handle Feedback.HOL_ERR error =>
+            if SmtResource.is_limit error then raise Feedback.HOL_ERR error
+            else (profile "CPC(rung:datatype/ground)" ground ()
+                  handle Feedback.HOL_ERR ground_error =>
+                    raise Feedback.HOL_ERR
+                      (if SmtResource.is_limit ground_error then ground_error
+                       else error)
+                       | Conv.UNCHANGED => raise Feedback.HOL_ERR error)
+        end
     | _ => raise ERR "datatype" "expected two constructor values"
 
   fun replay_dt_split_with_admission admit args =
