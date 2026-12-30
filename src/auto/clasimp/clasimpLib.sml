@@ -16851,9 +16851,128 @@ fun auto_answer depth budget (base as (cs,ss)) arguments (goal as (_,w))
       end
   end
 
-fun auto_depth name bounds =
-  public_bound_using_then name normalization_budget clasetLib.SearchFacts
-    (auto_body false bounds) (auto_answer (#depth bounds))
+(* The ordinary answer is now final. At this point solving some of
+   its goals can no longer consume uses, suppress a later reading or
+   change the rules selected for transport. *)
+fun solve_siblings limit (cs,ss,pieces,facts) (gs,v) ctxt =
+  let
+    val {candidate,application,normalization} = searchBudget.charger limit
+    val scan = scan_rigid candidate
+    val history = #history (traversal_flags ss)
+    val _ = if own_pieces candidate history pieces then ()
+            else raise ERR "solve_siblings" "prepared rewrites"
+    val path = intro_paths limit cs [] ctxt
+    fun successor (simpLib.FRAGMENT {fragment,...}) =
+          (candidate (); Portable.pointer_eq (fragment,successor_ss))
+      | successor _ = (candidate (); false)
+    val spell = Susp.delay (fn () => List.exists successor history)
+    fun offset t =
+      (candidate ();
+       if has_offset t then (application (); normalization (); offset_conv t)
+       else raise Conv.UNCHANGED)
+    fun premise fact =
+      let
+        val _ = candidate ()
+        val th = #theorem (clasetFacts.literal_view fact)
+        val w = concl th
+      in
+        if HOLset.isEmpty (Thm.hypset th) andalso boolSyntax.is_imp_only w
+        then
+          (scan w;
+           if has_application has_offset w andalso Susp.force spell then
+             (normalization ();
+              Conv.CONV_RULE (Conv.DEPTH_CONV offset) th)
+           else th)
+        else raise ERR "solve_siblings" "not a closed implication"
+      end
+    val rules = map premise facts
+    val inputs = map concl rules
+    fun discharge (th,result) =
+      (application (); normalization (); Drule.PROVE_HYP th result)
+    val answers = ref Termtab.empty
+    fun prove (asl,w) =
+      let
+        val _ = (scan w; List.app scan asl)
+        fun try () =
+          case (List.app (fn _ => candidate ()) inputs;
+                path (inputs @ asl,w)) of
+              NONE => NONE
+            | SOME th =>
+                let val proof = List.foldl discharge th rules
+                in
+                  if supported candidate [] asl proof then
+                    (answers := Termtab.update (w,proof) (!answers);
+                     SOME proof)
+                  else NONE
+                end
+      in
+        case Termtab.lookup (!answers) w of
+            SOME th => if supported candidate [] asl th then SOME th
+                       else try ()
+          | NONE => try ()
+      end
+    (* A growing path on one branch must not take the whole trial. *)
+    val _ = List.app (fn _ => candidate ()) gs
+    fun close g _ =
+      let
+        val left = valOf (searchBudget.remaining limit searchBudget.Candidate)
+        fun attempt () = searchBudget.with_at_most limit
+          searchBudget.Candidate (left div 2) prove g
+      in
+        case searchBudget.on_refusal limit (K NONE) attempt of
+            SOME th => ([],K th)
+          | NONE => Tactical.ALL_TAC g ctxt
+      end
+    val (next,finish) = Tactical.ALLGOALS close gs ctxt
+  in (next,v o finish) end
+
+fun auto_depth name bounds start arguments goal ctxt =
+  let
+    (* Keep the invocation's own declarations and literal facts, not
+       views prepared under the assumptions of a closing branch. *)
+    val saved = ref NONE
+    fun prepare budget =
+      let
+        val body = auto_body false bounds budget
+        fun act (reading as {closing,facts}) state cs =
+          let
+            val BoundSimplification {rules=SuppliedRuleBinding data,initial,
+              own_budget,checkpoint,familiar,...} = state
+          in
+            if not (isSome (!saved)) andalso not (isSome closing) andalso
+               not (null facts) andalso own_budget andalso familiar andalso
+               isSome checkpoint andalso null (#controls data) andalso
+               null (#witnessed data) andalso null (#counters data) andalso
+               not (in_simplification ()) andalso private_trial cs initial ctxt
+            then saved := SOME (cs,initial,#pieces data,facts)
+            else ();
+            body reading state cs
+          end
+      in act end
+    fun finish budget base args original context ordinary =
+      let val answer = auto_answer (#depth bounds) budget base args original
+                         context ordinary
+      in
+        case (answer,!saved) of
+            ((_::_::_,_),SOME input) =>
+              if #depth bounds > 0 andalso #blast bounds > 0 then
+                let
+                  val limit = searchBudget.child budget
+                    {candidates=SOME witnessed_share,
+                     applications=SOME witnessed_share,
+                     normalization=SOME witnessed_share}
+                in
+                  searchBudget.on_cutoff limit (K answer)
+                    (fn () => solve_siblings limit input answer context
+                              handle HOL_ERR _ => answer)
+                end
+              else answer
+          | _ => answer
+      end
+  in
+    public_bound_using_then name normalization_budget clasetLib.SearchFacts
+      prepare finish start arguments goal ctxt
+  end
 
 fun cs_auto name close_only bounds cs ss =
   let

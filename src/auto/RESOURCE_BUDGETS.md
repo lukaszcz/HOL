@@ -347,6 +347,12 @@ the total, so the second can overdraw it.
   goals reach `THENL`. Use `CS_AUTO_CLOSE_TAC` to opt in on a particular
   goal and require a proof. It does not rerun the callback or restore
   charges on a miss.
+  Once all readings have finished, standalone AUTO with closed
+  implications can also prove individual remaining siblings by matching.
+  This uses one witnessed share of C, A and N in total, at most half
+  the remaining C for any one branch. C also pays for inspecting terms
+  and the simpset; A and N pay for restating sums as successors and
+  discharging the actual citations. No callback or counted use is tried.
   Before a deeper tableau on each residual goal, AUTO follows matching
   introduction paths, sharing instances across branches but proving all
   premises in the current branch. Parameters local to the remaining

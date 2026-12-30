@@ -14457,6 +14457,11 @@ val _ =
          val first = clasetLib.Intro (prove
            ``!x. pointP1 x /\ pointP10 x ==> pointP0 x``)
          val split = rule :: first :: List.drop (rules,2)
+         fun leaves_one pair =
+           case residual (clasimpLib.AUTO_TAC split)
+                  ([boolSyntax.mk_disj pair,at 10],goal) of
+               [g] => boolSyntax.goal_eq g ([at 10],goal)
+             | _ => false
          val either = clasetLib.Intro (Tactical.prove
            (``!x. pointP1 x \/ pointP10 x ==> pointP0 x``,
             Rewrite.REWRITE_TAC (boolTheory.OR_CLAUSES :: defs)))
@@ -14500,6 +14505,8 @@ val _ =
          closes rules [at 9] goal andalso
          closes (rules @ [link 10 0,link 11 1]) [choices] goal andalso
          closes split [at 9,at 10] goal andalso
+         leaves_one (at 9,``b:bool``) andalso
+         leaves_one (``b:bool``,at 9) andalso
          closes rules [at 7] ``?z. pointR z`` andalso
          closes viewed [at 5] goal andalso
          closes (zero :: short) [] ``pointP0 0`` andalso
