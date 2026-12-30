@@ -16,6 +16,17 @@ struct
     | DistinctTrue
     | DistinctCardConflict
     | BvPolyNormEq
+    | StringLengthNonEmpty
+    | ConcatEq
+    | ConcatCsplit
+    | ConcatSplit
+    | ConcatLprop
+    | ConcatCprop
+    | StringDecompose
+    | ExistsStringLength
+    | StringCodeInj
+    | StringSeqUnitInj
+    | StringExt
     | BvRepeatElim
     | BvUmuloElim
     | BvSmuloElim
@@ -248,6 +259,17 @@ struct
     mk_rule ProofRule ("string_eager_reduction", HString),
     mk_rule ProofRule ("string_length_pos", HString),
     mk_rule ProofRule ("string_reduction", HString),
+    mk_rule ProofRule ("string_length_non_empty", HCoreLaw StringLengthNonEmpty),
+    mk_rule ProofRule ("concat_eq", HCoreLaw ConcatEq),
+    mk_rule ProofRule ("concat_csplit", HCoreLaw ConcatCsplit),
+    mk_rule ProofRule ("concat_split", HCoreLaw ConcatSplit),
+    mk_rule ProofRule ("concat_lprop", HCoreLaw ConcatLprop),
+    mk_rule ProofRule ("concat_cprop", HCoreLaw ConcatCprop),
+    mk_rule ProofRule ("string_decompose", HCoreLaw StringDecompose),
+    mk_rule ProofRule ("exists_string_length", HCoreLaw ExistsStringLength),
+    mk_rule ProofRule ("string_code_inj", HCoreLaw StringCodeInj),
+    mk_rule ProofRule ("string_seq_unit_inj", HCoreLaw StringSeqUnitInj),
+    mk_rule ProofRule ("string_ext", HCoreLaw StringExt),
     mk_rule ProofRule ("concat_unify", HString),
     mk_rule ProofRule ("re_unfold_pos", HString),
     mk_rule ProofRule ("aci_norm", HAciNorm),
@@ -451,6 +473,39 @@ struct
         conjunction_source * term_provenance list
     | UnavailableProvenance of string
     | AmbiguousProvenance of string
+
+  val provenance_bucket_count = 4093
+
+  fun provenance_bucket item =
+    let
+      (* Bucket hints must stay cheap on wide occurrences or long names:
+         a shared occurrence can be looked up once per incoming edge. *)
+      fun string_hash string =
+        let
+          val limit = Int.min (String.size string, 32)
+          fun loop index hash =
+            if index = limit then hash
+            else loop (index + 1)
+              ((hash * 33 + Char.ord (String.sub (string, index))) mod
+               provenance_bucket_count)
+        in loop 0 5381 end
+      fun arity 0 _ = 0
+        | arity _ [] = 0
+        | arity left (_ :: rest) = 1 + arity (left - 1) rest
+      val code = case item of
+          AtomicProvenance => 0
+        | ParameterProvenance name => 59 * string_hash name
+        | ArithmeticReductionProvenance _ => 61
+        | ApplicationProvenance (head, operands) =>
+            17 * string_hash head + arity 8 operands
+        | BinderProvenance (head, _) => 31 * string_hash head + 1
+        | BinderBlockProvenance (head, size, _) =>
+            37 * string_hash head + size
+        | EqualityProvenance _ => 41
+        | ConjunctionProvenance (_, operands) => 43 + arity 8 operands
+        | UnavailableProvenance reason => 47 * string_hash reason
+        | AmbiguousProvenance reason => 53 * string_hash reason
+    in code mod provenance_bucket_count end
 
   type located_term = {
     term : Term.term,
