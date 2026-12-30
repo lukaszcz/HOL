@@ -531,6 +531,7 @@ struct
   fun new_count_admission () =
     let
       val bindings = SmtReplayCanon.new_pointer_table ()
+      val observations = SmtReplayCanon.new_pointer_table ()
       val check = SmtReplayArithmetic.new_type_check (fn () => ())
       fun fits t = Option.isSome
         (SmtReplayImport.bounded_raw_size_with_type_check check
@@ -538,7 +539,11 @@ struct
       fun open_binder t = SmtPointerTable.memo bindings t (fn () =>
         if fits t then SOME (SmtReplayImport.dest_abs_preserving_names t)
         else NONE)
-    in (check, fits, open_binder) end
+      (* Role discovery may leave a binder opaque. Actual conversion
+         still uses open_binder and owns its required Type refusal. *)
+      fun peek_binder t = SmtPointerTable.memo observations t (fn () =>
+        Option.join (SmtResource.optional_step_metadata open_binder t))
+    in (check, fits, open_binder, peek_binder) end
 
   fun count_aliases order premises =
     let
@@ -562,7 +567,7 @@ struct
 
   (* Carrier roles are scope-local syntax. An alias can designate a count
      carrier here without putting an equality into a normalization proof. *)
-  fun count_conversion order aliases open_binder roots =
+  fun count_conversion order aliases open_binder peek_binder roots =
     let
       val free_vars = SmtReplayCanon.new_pointer_table ()
       fun body_vars t = SmtPointerTable.memo free_vars t (fn () =>
@@ -613,7 +618,7 @@ struct
                     val parts =
                       if Term.is_abs term then
                         Option.getOpt (Option.join
-                          (Option.map count_arrays (open_binder term)), [])
+                          (Option.map count_arrays (peek_binder term)), [])
                       else case Lib.total boolSyntax.dest_cond term of
                         SOME (_, yes, no) => [yes, no]
                       | NONE =>
@@ -632,7 +637,7 @@ struct
                      mark (List.filter (avoids bound) (carrier_operands tm))
                    else ())
                 else if Term.is_abs tm then
-                  (case open_binder tm of
+                  (case peek_binder tm of
                      SOME (variable, body) => scanner (variable :: bound) body
                    | NONE => ())
                 else ())
@@ -645,7 +650,7 @@ struct
              native_count_node tm orelse constructed tm))
           and constructed tm =
             if Term.is_abs tm then
-              (case Option.join (Option.map count_arrays (open_binder tm)) of
+              (case Option.join (Option.map count_arrays (peek_binder tm)) of
                  SOME arrays => List.all carrier arrays
                | NONE => false)
             else
@@ -676,6 +681,7 @@ struct
             else if Term.is_comb tm then
               relevant (Term.rator tm) orelse relevant (Term.rand tm)
             else if Term.is_abs tm then
+              Option.isSome (peek_binder tm) andalso
               (case inner tm of
                  SOME (_, body, (has_count, _, _)) => has_count body
                | NONE => false)
@@ -918,16 +924,15 @@ struct
     let
       val (function, argument) = boolSyntax.dest_let tm
       val values = ref []
-      fun value_for function value =
+      fun value_for function domain value =
         let
-          val ty = Term.type_of value
-          val _ = check ty
           fun fresh () =
-            let val hole = Term.genvar ty in
+            let val hole = Term.genvar domain in
               if Term.free_in hole function then fresh () else hole
             end
         in
-          if Term.is_var value orelse Term.is_const value then value
+          if (Term.is_var value orelse Term.is_const value) andalso
+             Portable.pointer_eq (domain, Term.type_of value) then value
           else
             let val hole = fresh () in
               values := {redex = hole, residue = value} :: !values;
@@ -937,10 +942,16 @@ struct
       fun apply function value =
         if Term.is_abs function then
           let
-            val _ = check (Term.type_of function)
+            val (domain, range) = Type.dom_rng (Term.type_of function)
             val redex = SmtReplayLeafProof.application
-              function (value_for function value)
-          in boolSyntax.rhs (Thm.concl (Thm.Beta (Thm.REFL redex))) end
+              function (value_for function domain value)
+          in
+            if Option.isSome (SmtResource.optional_step_metadata
+                 SmtReplayTermBridge.admit_type range)
+            then boolSyntax.rhs (Thm.concl (Thm.Beta (Thm.REFL redex)))
+            (* Observation syntax needs no equality at the result Type. *)
+            else Term.beta_conv redex
+          end
         else if Term.is_comb function andalso
                 Term.same_const (Term.rator function) pairSyntax.uncurry_tm
         then
@@ -1017,10 +1028,10 @@ struct
     let
       val ERR = ERR "count_assumption_prove"
       val order = SmtSkeletonProve.new_semantic_order ()
-      val (check, fits, open_binder) = new_count_admission ()
+      val (check, fits, open_binder, peek_binder) = new_count_admission ()
       val aliases = Susp.delay (fn () => count_aliases order premises)
       val conversion = Susp.delay (fn () => count_conversion order
-        (Susp.force aliases) open_binder
+        (Susp.force aliases) open_binder peek_binder
         (target :: List.map Thm.concl premises))
       fun relevant tm = #1 (Susp.force conversion) tm
       fun convert tm = #2 (Susp.force conversion) tm
@@ -1031,8 +1042,8 @@ struct
       val native_goal = Susp.delay (fn () => fallback target)
       val matched_goal = Susp.delay (fn () => count_echo_conv target)
       val target_shape = Susp.delay (fn () =>
-        count_observation check fits open_binder target)
-      val target_scopes = Susp.delay (fn () => count_scopes open_binder target)
+        count_observation check fits peek_binder target)
+      val target_scopes = Susp.delay (fn () => count_scopes peek_binder target)
       val scope_evidence = SmtReplayCanon.new_pointer_table ()
       fun native body = SmtPointerTable.memo scope_evidence body
         (fn () => has_native_bag_encoding body)
@@ -1046,7 +1057,7 @@ struct
             | NONE => false
         in
           Redblackmap.numItems targets > 0 andalso
-          Redblackmap.existsi matches (count_scopes open_binder source)
+          Redblackmap.existsi matches (count_scopes peek_binder source)
         end
       fun transport bridge equality theorem =
         let val wanted = boolSyntax.rhs (Thm.concl equality)
@@ -1065,6 +1076,7 @@ struct
           SmtReplayTermBridge.free_variable_order
           (fn types => fn (left, right) =>
             types (Term.type_of left, Term.type_of right)) ())
+      val sort_order = Susp.delay SmtReplayTermBridge.new_type_order
       fun eligible (binders, observation, held) =
         let
           val (target_binders, target_observation, target_held) =
@@ -1082,6 +1094,8 @@ struct
           fun close scope term =
             boolSyntax.list_mk_abs (List.map (fn (_, v) => v) scope, term)
           fun compare (left, right) =
+            Susp.force sort_order (Term.type_of left, Term.type_of right) =
+              EQUAL andalso
             let
               val (left, left_pending) = restore held left
               val (right, right_pending) = restore target_held right
@@ -1106,7 +1120,7 @@ struct
         let val normalized = Conv.CONV_RULE count_echo_conv source in
           transport exact (Susp.force matched_goal) normalized
         end
-      fun observe source = count_observation check fits open_binder
+      fun observe source = count_observation check fits peek_binder
         (Thm.concl source)
       (* After a refusal, try the matching LET before opening unrelated
          scopes at the enlarged allowance. Use the same checked conversion. *)
