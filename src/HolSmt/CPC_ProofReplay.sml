@@ -8320,65 +8320,13 @@ local
           val context =
             HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
             List.map Thm.concl prems
-          fun card_lower_bound () =
-            let
-              val (injected_card, lower) = intSyntax.dest_geq target
-              val number = intSyntax.dest_injected injected_card
-              val set = pred_setSyntax.dest_card number
-            in
-              if Term.aconv lower intSyntax.zero_tm then
-                let
-                  val n = Term.genvar numSyntax.num
-                  val proof = Tactical.TAC_PROOF
-                    (([], intSyntax.mk_geq
-                       (Term.mk_comb (intSyntax.int_injection, n), lower)),
-                     intLib.ARITH_TAC)
-                in Thm.INST [{redex = n, residue = number}] proof end
-              else
-                let
-                  val _ = Term.aconv lower intSyntax.one_tm orelse
-                    raise ERR "trust" "expected cardinality lower bound one"
-                  fun member_of_set tm =
-                    case Lib.total pred_setSyntax.dest_in tm of
-                      SOME (_, member_set) => Term.aconv member_set set
-                    | NONE => false
-                  val membership =
-                    case List.find member_of_set context of
-                      SOME tm => tm
-                    | NONE => raise ERR "trust" "missing Set membership premise"
-                  val (element, _) = pred_setSyntax.dest_in membership
-                  val finite = Tactical.TAC_PROOF
-                    ((context, pred_setSyntax.mk_finite set),
-                     bossLib.ASM_SIMP_TAC (bossLib.srw_ss ()) [])
-                  val s = Term.genvar (Term.type_of set)
-                  val x = Term.genvar (Term.type_of element)
-                  val member = pred_setSyntax.mk_in (x, s)
-                  val nonzero = boolSyntax.mk_neg
-                    (boolSyntax.mk_eq
-                      (pred_setSyntax.mk_card s, numSyntax.zero_tm))
-                  val nonzero_proof = Tactical.TAC_PROOF
-                    (([member, pred_setSyntax.mk_finite s], nonzero),
-                     bossLib.METIS_TAC
-                       [pred_setTheory.CARD_EQ_0,
-                        pred_setTheory.MEMBER_NOT_EMPTY])
-                  val positive = Tactical.TAC_PROOF
-                    (([nonzero], intSyntax.mk_geq
-                       (Term.mk_comb (intSyntax.int_injection,
-                          pred_setSyntax.mk_card s), intSyntax.one_tm)),
-                     intLib.ARITH_TAC)
-                  val instantiated = Thm.INST [{redex = s, residue = set},
-                       {redex = x, residue = element}]
-                    (Drule.PROVE_HYP nonzero_proof positive)
-                in
-                  Drule.PROVE_HYP finite instantiated
-                end
-            end
           fun contextual () =
             SmtResource.or_else
               (fn () =>
                 Tactical.TAC_PROOF ((context, target),
                   bossLib.ASM_SIMP_TAC (bossLib.srw_ss ()) []))
-              card_lower_bound
+              (fn () => SmtArrayProve.prove_card_lower_bound
+                (List.map Thm.ASSUME context) target)
           val limit = SmtResource.max_bitblast_term_nodes
           fun budgeted () =
             if List.exists (fn term =>

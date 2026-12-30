@@ -885,6 +885,10 @@ struct
              SmtResource.max_split_query_time prove_finite_collection ())]
         else []
       val early =
+        when (SmtArrayProve.is_card_lower_bound conclusion)
+          "arrays/sets:card-lower-bound"
+          (fn () => SmtResource.with_resource_step_time "Set" "contextual"
+            (SmtArrayProve.prove_card_lower_bound premises) conclusion) @
         (if bag_premises andalso conditional andalso not string_atoms andalso
             boolSyntax.is_eq conclusion andalso
             List.exists (Lib.equal ArraysSets) theories andalso
