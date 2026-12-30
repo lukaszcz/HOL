@@ -6396,9 +6396,103 @@ local
          null solvers andalso unbounded_rewrites stripped andalso
          visible_maker history andalso List.all known history
        end)
+
+  (* A condition on the same predicate as the guarded rule can only
+     pass the question on. In the absence of a base case, simplifying
+     its argument, even to an entirely different term, cannot give a
+     finite proof. Follow renamings; any other rule or procedure that
+     might rewrite the head or its application counts as an exit. *)
+  fun predicate t =
+    is_comb t andalso is_const (rator t) andalso type_of t = Type.bool
+    andalso can Type.dom_rng (type_of (rand t))
+  fun passes_on th =
+    let
+      val (ps,body) = boolSyntax.strip_imp_only
+                        (snd (boolSyntax.strip_forall (concl th)))
+      val (l,r) = if boolSyntax.is_eq body then boolSyntax.dest_eq body
+                  else (body,boolSyntax.T)
+      fun recursive p = predicate p andalso aconv (rator l) (rator p)
+                        andalso aconv r boolSyntax.T
+    in
+      if not (predicate l) then NONE
+      else if null ps andalso predicate r andalso is_var (rand l) andalso
+              aconv (rand l) (rand r) then SOME (rator l, rator r)
+      else if (case ps of [p] => recursive p
+                 | [g,p] => is_read_at g andalso recursive p
+                 | _ => false) then SOME (rator l, rator l)
+      else NONE
+    end
+  fun head_id h = #Name (Term.dest_thy_constid h)
+  fun link (a,b) edges =
+    if same_const a b then edges
+    else
+      let val key = head_id a
+      in
+        Binarymap.insert (edges,key,
+          b :: getOpt (Binarymap.peek (edges,key),[]))
+      end
+  val no_heads = HOLset.empty KernelSig.id_compare
+  val exits_of = memoized_source_fold
+    (fn (th,(edges,other)) =>
+       case passes_on th of
+           NONE => (edges,add_left (th,other))
+         | SOME e => (link e edges,other))
+    (Binarymap.mkDict KernelSig.id_compare,(false,no_heads))
+  val exits = memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+    (fn ss => exits_of (#1 (simpLib.rewrite_sources ss [])))
+
+  fun no_base stripped ss context (root,nested) head =
+    let
+      val (rules,(unknown,other)) = exits ss
+      (* A context equation can be oriented in either direction. A
+         complex fact can give rise to further rules; do not guess. *)
+      fun closed edges =
+        let
+          fun walk seen [] = HOLset.member (seen,head_id root)
+            | walk seen (h::rest) =
+                let val key = head_id h in
+                  if HOLset.member (seen,key) then walk seen rest
+                  else not (HOLset.member (Susp.force nested,key)) andalso
+                       not (HOLset.member (other,key)) andalso
+                       not (accepts stripped h) andalso
+                       not (same_const h boolSyntax.existential) andalso
+                       not (same_const h boolSyntax.universal) andalso
+                       walk (HOLset.add (seen,key))
+                         (getOpt (Binarymap.peek (edges,key),[]) @ rest)
+                end
+        in walk no_heads [head] end
+      fun inspect [] edges = closed edges
+        | inspect (th::ths) edges =
+            if is_const (concl th) andalso not (aconv (concl th) boolSyntax.F)
+            then inspect ths edges
+            else case passes_on th of
+                     SOME (a,b) => inspect ths (link (a,b) (link (b,a) edges))
+                   | NONE => false
+    in not unknown andalso inspect context rules end
 in
-  fun rigid_conditions blocked pure stripped (subgoaler : Traverse.subgoaler)
-        : Traverse.subgoaler =
+  (* A reading inside the argument of a question can have the same
+     head and condition stack. Do not shorten such a nested reading.
+     Check the original citations too: a fact temporarily absent from
+     the context can supply a base in a later reading. *)
+  fun predicate_root (t,theorems) =
+    if not (predicate t) orelse
+       not (List.all (fn th => isSome (passes_on
+              (getOpt (clasetLib.destSimp th,th)))) theorems) then NONE
+    else
+      let
+        fun nested () =
+          let
+            val found = ref no_heads
+            fun note _ c =
+              if is_const c then found := HOLset.add (!found,head_id c)
+              else ()
+            val _ = raw_fold
+              {atom=note, bv=K (K ()), comb=K (K I), abs=K (K I)} 0 (rand t)
+          in !found end
+      in SOME (rator t,Susp.delay nested) end
+
+  fun rigid_conditions root blocked pure stripped
+        (subgoaler : Traverse.subgoaler) : Traverse.subgoaler =
     let
       val supported = Susp.delay (fn () => transparent stripped)
       fun inspect ss (prover : Traverse.simp_prover_ctxt) term =
@@ -6408,8 +6502,18 @@ in
           fun assumed th =
             aconv (concl th) term andalso List.exists (aconv term) (hyp th)
           val fact = List.find assumed ths
+          fun recursive (SOME h) [guard,condition] =
+                is_read_at guard andalso aconv condition term andalso
+                (case Lib.total pairSyntax.dest_pair (rand guard) of
+                     SOME (left,_) => predicate left andalso
+                                      aconv (rator left) (rator term)
+                   | NONE => false) andalso
+                Susp.force supported andalso
+                no_base stripped ss ths h (rator term)
+            | recursive _ _ = false
         in
-          if not (reading orelse Option.isSome fact) orelse
+          if recursive root (#stack prover) then Thm.REFL term
+          else if not (reading orelse Option.isSome fact) orelse
              not (Susp.force supported) orelse accepts ss (rator term) orelse
              blocked term then
             subgoaler prover term
@@ -7698,16 +7802,22 @@ fun has_conditional_reading rules =
 fun make_bound_simplification budgeting prepare_runtime provide_table early =
   let
     val decisions = supplied_converse_decisions early
-    val SuppliedRuleBinding {controls,counters,originals,rules,...} =
+    val SuppliedRuleBinding
+          {controls,counters,originals,rules,witnessed,...} =
       supplied_converse_rules early
     val bounded = Susp.delay (fn () =>
       bounded_redex (List.filter is_bounded originals))
     fun blocked term =
       List.exists (fn r => !r > 0) counters andalso
       can (find_term (Susp.force bounded)) term
-    val guard =
+    fun guard target =
       if null controls andalso has_conditional_reading rules then
-        rigid_conditions blocked false (#stripped decisions)
+        rigid_conditions
+          (if #own_budget budgeting andalso null counters andalso
+              null witnessed andalso #familiar budgeting andalso
+              isSome (#checkpoint budgeting)
+           then Option.mapPartial predicate_root (target ()) else NONE)
+          blocked false (#stripped decisions)
       else I
     val prepare = prepare_runtime guard decisions
     val base = #stripped decisions
@@ -8370,7 +8480,7 @@ fun budgeted_decisions ctxt budget guard
       case #subgoaler (simpLib.traverseconfig_for_ss base) of
           SOME sub =>
             if Portable.pointer_eq (sub, witness_subgoaler) then
-              let val use = guard sub in
+              let val use = guard (K NONE) sub in
                 if Portable.pointer_eq (use,sub) then base
                 else simpLib.set_subgoaler use base
               end
@@ -9757,7 +9867,7 @@ fun read_throughout charge ss rules equations (goal as (asl, w)) ctxt =
        else shorten tm)
     val read = Conv.QCONV (Conv.DEPTH_CONV step)
     val pure = simpLib.set_subgoaler
-      (rigid_conditions (K false) true pure #recurse) pure
+      (rigid_conditions NONE (K false) true pure #recurse) pure
     val normalize = #normalize (simpLib.prepare_child_first policy pure)
     val facts = map (Conv.CONV_RULE read) (map Thm.ASSUME asl @ rules)
     (* Keep the facts as stated as well as under the call's equations:
@@ -16380,9 +16490,15 @@ fun public_bound_using_unchecked own_budget budget consumer body start
       if List.exists controlled theorems orelse counts_uses ss theorems
       then witness_subgoaler
       else conjuncts_in_turn witness_subgoaler
+    (* Only the outer, privately owned question. The absence of a
+       base at one site says nothing about a sibling or a callback. *)
+    fun root () =
+      if List.all is_const (#1 goal) andalso not (in_simplification ()) andalso
+         private_trial cs ss ctxt then SOME (target,theorems)
+      else NONE
     fun runtime guard decisions =
-      simpLib.set_subgoaler (guard subgoaler) o
-      budgeted_decisions ctxt budget I decisions
+      simpLib.set_subgoaler (guard root subgoaler) o
+      budgeted_decisions ctxt budget (K I) decisions
     fun make defer base =
       process_clasimp_bound_fact_views defer true consumer own_budget budget
         (null theorems andalso null (!callback_bindings), runtime)

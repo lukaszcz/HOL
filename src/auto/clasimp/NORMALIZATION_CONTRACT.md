@@ -63,6 +63,11 @@ described in `../RESOURCE_BUDGETS.md`.
   can act on the predicate, it leaves the condition to the solvers
   without expanding its argument. Unknown procedures, filters, user
   solvers and applicable counted rewrites keep the ordinary traversal.
+  A private call on a single predicate can also leave a recursive
+  question to the solvers where every rule for it just asks another
+  question about the same predicate. Check the original citations,
+  active rewrites and local facts, following predicate renamings. Any
+  possible base case, even one on a different argument, rules this out.
   Where the premise calls the same operator under a different predicate,
   the `Walked` congruence used by witnessed rules can also keep arguments
   already in normal form here. It rechecks their context and dependencies
