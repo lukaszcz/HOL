@@ -629,13 +629,13 @@ struct
           end
     end
 
-  (* Existential elimination removes each owner after its dependents.
-     Only its defining equality is instantiated. *)
-  fun discharge_in_order equations_rev theorem =
+  fun discharge_using _ [] _ theorem = theorem
+    | discharge_using equation_of entries close theorem =
     let
       val owners = List.foldl
-        (fn (eq, index) => Redblackmap.insert (index, lhs eq, []))
-        (Redblackmap.mkDict Term.var_compare) equations_rev
+        (fn (entry, index) =>
+          Redblackmap.insert (index, lhs (equation_of entry), []))
+        (Redblackmap.mkDict Term.var_compare) entries
       fun remember (premise, index) =
         if is_eq premise andalso Term.is_var (lhs premise) then
           let val head = lhs premise in
@@ -647,29 +647,59 @@ struct
         else index
       val candidates = List.foldl remember owners (hyp theorem)
       val order = SmtSkeletonProve.new_semantic_order ()
-      fun active eq = List.find (fn premise => order (eq,premise) = EQUAL)
-        (Redblackmap.find (candidates,lhs eq))
-      val used = List.mapPartial active equations_rev
-      fun close (equation,proof) =
-        let val (owner,rhs) = dest_eq equation
-            val exists = EXISTS (mk_exists (owner,equation),rhs) (REFL rhs)
-        in CHOOSE (owner,exists) proof end
+      fun active entry =
+        let val eq = equation_of entry
+        in Option.map (fn premise => (premise,entry))
+          (List.find (fn premise => order (eq,premise) = EQUAL)
+            (Redblackmap.find (candidates,lhs eq)))
+        end
+      val used = List.mapPartial active entries
     in
       if null used then theorem
       else SmtResource.with_word_tree_limit
         (fn limit => fn proof => List.all (SmtResource.word_tree_within limit)
           (concl proof :: hyp proof))
         "word-divider-discharge" "unfolded term exceeds discharge limit"
-        (fn proof => List.foldl close proof used) theorem
+        (close used) theorem
+    end
+
+  (* Existential elimination removes each owner after its dependents. *)
+  fun choose_definition (equation,proof) =
+    let val (owner,rhs) = dest_eq equation
+        val exists = EXISTS (mk_exists (owner,equation),rhs) (REFL rhs)
+    in CHOOSE (owner,exists) proof end
+
+  fun choose_definitions used proof =
+    List.foldl (fn ((premise,_),th) => choose_definition (premise,th))
+      proof used
+
+  (* Supplied definitions can also occur in retained hypotheses or the
+     conclusion. Substitute their checked witnesses in construction order. *)
+  fun instantiate_definitions used theorem =
+    let
+      fun prepare ((eq,(_,witness)), (substitution,facts)) =
+        let val witness = Thm.INST substitution witness
+        in ((lhs eq |-> left witness) :: substitution, witness :: facts) end
+      val (substitution,facts) = List.foldl prepare ([],[]) (List.rev used)
+    in
+      List.foldl (fn (witness,proof) => Drule.PROVE_HYP witness proof)
+        (Thm.INST substitution theorem) facts
     end
 
   fun discharge dividers theorem =
-    discharge_in_order
-      (List.foldl (fn (divider : divider, equations) =>
-        List.revAppend (List.map #1 (#definitions divider),equations))
-        [] dividers)
-      theorem
+    let
+      val definitions_rev = List.foldl (fn (divider : divider, definitions) =>
+        List.revAppend (#definitions divider,definitions)) [] dividers
+      fun close used proof =
+        choose_definitions used proof
+        handle error as Feedback.HOL_ERR details =>
+          if top_structure_of details = "Thm" andalso
+             top_function_of details = "CHOOSE" then
+            instantiate_definitions used proof
+          else raise error
+    in discharge_using #1 definitions_rev close theorem end
 
   fun discharge_registered ({equations_rev,...} : cache) theorem =
-    discharge_in_order (!equations_rev) theorem
+    discharge_using (fn equation => equation) (!equations_rev)
+      choose_definitions theorem
 end
