@@ -335,6 +335,17 @@ the total, so the second can overdraw it.
   its allowance; otherwise the next turn resumes the shared search where
   its last turn ended.  AUTO's second view goes
   on with what the call has earned since.
+  On a repeated depth the deeper tableau may reuse a completed cut
+  without replay. It translates the input anew, requiring identical
+  ordered formulas, rule lookups, poll counts and resident templates.
+  A hit debits the exact C, A and N of the remaining traversal and
+  reports its work, including alternate orders. On insufficient credit,
+  tracing, suspension, replay, fresh names or cold templates it does not
+  reuse that traversal. Uncached conversions of rules with hypotheses
+  require the identical stated rule and no access to the goal variable
+  map or canonical memo. At most one certificate is checked per depth;
+  at most 64 are kept per call, each holding at most 256 dependencies
+  and candidate entries combined.
   Before repeating ordinary search with transported facts, private AUTO
   can try introduction paths on the whole goal. The ground antecedents
   of closed transported implications are additional questions. Only
@@ -355,8 +366,15 @@ the total, so the second can overdraw it.
   goals reach `THENL`. Use `CS_AUTO_CLOSE_TAC` to opt in on a particular
   goal and require a proof. It does not rerun the callback or restore
   charges on a miss.
-  Once all readings have finished, standalone AUTO with closed
-  implications can also prove individual remaining siblings by matching.
+  Standalone AUTO with closed implications can prove siblings by
+  matching. It can start after ordinary safe steps expose several
+  copies of one existential. Only a proof of all but at most one goal
+  is taken; with cited hypotheses, all goals must be proved. The branch
+  discharger above can cut the hypotheses of the resulting proof.
+  A miss restores both accounts. A hit can be reused on the same ordered
+  list of sequents (C per comparison). The final trial on any remaining
+  siblings after all readings draws on the same allowance. A growth
+  retry rolls back the trial state together with its charges.
   This uses one witnessed share of C, A and N in total, at most half
   the remaining C for any one branch. C also pays for inspecting terms
   and the simpset. For both this and the transported-fact trial,

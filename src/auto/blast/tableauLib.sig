@@ -45,6 +45,11 @@ sig
     goal -> Context.t ->
     (goal list * validation) blastSearch.budget_outcome
 
+  val CS_BLAST_DEEPER_SHARING :
+    blastSearch.cuts -> searchBudget.budget -> clasetLib.claset -> int ->
+    goal -> Context.t ->
+    (goal list * validation) blastSearch.budget_outcome
+
   val depth_limit : int ref
 
   (* Fixed-depth tableau search only, with no reconstruction.  The result

@@ -1461,7 +1461,7 @@ datatype order = Usual | LastFirst | OwnLastFirst
 type front = {orders_differ : bool, open_branches : int, only_safe : bool}
 
 (* [step] is called before each step of the search. *)
-fun runGoal {trace_level, keep_history, resumable, order, step}
+fun runGoal {trace_level, keep_history, resumable, order, step, reportWork}
     rule_cache cleanup_policy instrumentation claset depth translate cont =
   let
     exception INTERRUPTED
@@ -2541,7 +2541,9 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                      still to be tried with them at no less depth. *)
                   fun retry _ [] = exhausted ()
                     | retry retry_lim (index :: rest) =
-                        case blastRule.rotatePremises index rule of
+                        (* Rotation constructs a kernel theorem. *)
+                        case (blastRule.forget rule_cache;
+                              blastRule.rotatePremises index rule) of
                             NONE => retry retry_lim rest
                           | SOME variant =>
                               (rollbackAt unified;
@@ -3016,7 +3018,7 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
            remaining_trail_assignments = trailSize state,
            phase = phase}
         val _ =
-          searchWork.note_tableau
+          reportWork
             {depth = depth, branches = !created,
              inferences = inferences}
       in
@@ -3094,6 +3096,70 @@ fun stepOn ({safe, opened} : way) ({open_branches, only_safe, ...} : front) =
         | leave [] = [(open_branches, 1)]
     in {safe = leave safe, opened = 0} end
 
+type cuts =
+  (int * pterm list * (claset -> bool) * searchBudget.usage *
+   (int * int)) list ref
+
+fun newCuts () : cuts = ref []
+exception RepeatedCut
+
+(* Only AUTO's private deepening uses this table. It discards the
+   statistics of a completed cut and tries the next depth. Translate
+   each reading afresh (including its polls): eta-contraction can give
+   the same closed, ordered pterms at different cost. No proof, replay,
+   fresh name, suspension or cold template is shared. *)
+fun remembering (cuts : cuts) budget depth cs cache initial totals search =
+  let
+    val finish = if length (!cuts) >= 64 then Lib.K NONE
+                 else blastRule.observe cache
+    val formulas = initial ()
+    val start = searchBudget.usage budget
+    fun fits kind units =
+      case searchBudget.remaining budget kind of
+          SOME left => units <= left
+        | NONE => false
+    fun matches (d, key, _, cost : searchBudget.usage, _) =
+      d = depth andalso
+      fits searchBudget.Candidate (#candidates cost) andalso
+      fits searchBudget.Application (#applications cost) andalso
+      fits searchBudget.Normalization (#normalization cost) andalso
+      key = formulas
+  in
+    (* Validate at most one certificate, even if a rule change
+       invalidated several previous attempts on the same goal. *)
+    case Option.mapPartial
+           (fn (_, _, valid, cost, work) =>
+              if valid cs then SOME (cost,work) else NONE)
+           (List.find matches (!cuts)) of
+        SOME (cost, (branches, inferences)) =>
+          let val pay = searchBudget.charge_many budget
+          in
+            pay searchBudget.Candidate (#candidates cost);
+            pay searchBudget.Application (#applications cost);
+            pay searchBudget.Normalization (#normalization cost);
+            searchWork.note_tableau
+              {depth = depth, branches = branches, inferences = inferences};
+            raise RepeatedCut
+          end
+      | NONE =>
+          let
+            val result = search ()
+            val used = searchBudget.usage budget
+            fun delta field = field used - field start
+          in
+            (case (finish (), result) of
+                 (SOME valid, RunDone {result = NONE, completion = Completed,
+                    statistics = {cut_by_depth = true, ...}, ...}) =>
+                   cuts :=
+                     (depth, formulas, valid,
+                      {candidates = delta #candidates,
+                       applications = delta #applications,
+                       normalization = delta #normalization}, !totals) :: !cuts
+               | _ => ());
+            result
+          end
+  end
+
 (* A formula that a branch opens leaves less depth for the others, and what
    comes of it is searched before them; it is not taken back.  So one order
    may prove a goal at a depth where the other does not, or long before it.
@@ -3112,11 +3178,21 @@ fun stepOn ({safe, opened} : way) ({open_branches, only_safe, ...} : front) =
    The other searches are run from within a step of the first, or after it,
    and charge no search steps. Replay can exhaust the budget in any
    order, even during the last turn. *)
-fun searchInTurns ctxt resumable allowance claset depth goal accept =
+fun searchInTurns memo ctxt resumable allowance claset depth goal accept =
   let
     exception OTHER_PROVED
     val trace_level = traceUtil.level_of blastRule.tracer ctxt
     val rule_cache = blastRule.newCache trace_level
+    val prepared = ref NONE
+    (* Include completed runs in the alternate orders too. *)
+    val totals = ref (0, 0)
+    fun reportWork (work as {depth, branches, inferences}) =
+      let val (b, i) = !totals
+      in
+        searchWork.note_tableau work;
+        if isSome memo then totals := (b + branches, i + inferences)
+        else ()
+      end
 
     (* Every charged checkpoint is already counted by the budget, as
        a candidate or a normalization. Read those counters at the ends
@@ -3146,7 +3222,9 @@ fun searchInTurns ctxt resumable allowance claset depth goal accept =
               fun pause () =
                 (total := count ();
                  fn () => initial := searchBudget.usage budget)
-              fun replay proof = Portable.finally (pause ()) accept proof
+              fun replay proof =
+                (blastRule.forget rule_cache;
+                 Portable.finally (pause ()) accept proof)
             in
               (On {debug = false, checks = Charge (turn, count)},
                pause, replay, #flush turn)
@@ -3155,11 +3233,14 @@ fun searchInTurns ctxt resumable allowance claset depth goal accept =
     (* Depths share the crossing of the goal. The orders at this depth
        also share the translation of its variables via rule_cache. *)
     fun translate check cache =
-      blastRule.initialBranchMeasured check cache goal
+      case !prepared of
+          SOME formulas => (prepared := NONE; formulas)
+        | NONE => blastRule.initialBranchMeasured check cache goal
     fun run instrumentation {resumable, order, step} =
       runGoal
         {trace_level = trace_level, keep_history = false,
-         resumable = resumable, order = order, step = step}
+         resumable = resumable, order = order, step = step,
+         reportWork = reportWork}
         rule_cache Restore instrumentation claset depth translate cont
 
     (* Only a private pause ends a turn early. A replay refusal leaves
@@ -3256,10 +3337,22 @@ fun searchInTurns ctxt resumable allowance claset depth goal accept =
                 last (#last_turn own_last_first ()) (fn () => failed))
             else failed
         | finished => finished
+    fun search () =
+      Portable.finally flush first (fn () =>
+        run instrumentation
+          {resumable = resumable, order = Usual, step = first_step})
+    fun initial budget () =
+      let
+        val formulas = translate (#candidate (searchBudget.charger budget))
+                         rule_cache
+      in prepared := SOME formulas; formulas end
   in
-    Portable.finally flush first (fn () =>
-      run instrumentation
-        {resumable = resumable, order = Usual, step = first_step})
+    case (memo, allowance) of
+        (SOME cuts, SOME budget) =>
+          if traceUtil.enabled trace_level 1 then search ()
+          else remembering cuts budget depth claset rule_cache
+                 (initial budget) totals search
+      | _ => search ()
   end
 
 (* Every entry point runs at the blast.trace level of the context
@@ -3272,7 +3365,8 @@ fun searchGoalMeasured ctxt {debug, stop} claset depth goal cont =
   in
     case runGoal
            {trace_level = trace_level, keep_history = true,
-            resumable = false, order = Usual, step = fn _ => ()}
+            resumable = false, order = Usual, step = fn _ => (),
+            reportWork = searchWork.note_tableau}
            (blastRule.newCache trace_level) AbandonOwned
            (On {debug = debug, checks = Poll stop})
            claset depth translate cont of
@@ -3280,7 +3374,7 @@ fun searchGoalMeasured ctxt {debug, stop} claset depth goal cont =
       | _ => raise Fail "unbudgeted tableau yielded"
   end
 
-fun searchGoalResumableForReplay ctxt budget claset depth goal cont =
+fun resumableForReplay memo ctxt budget claset depth goal cont =
   let
     fun once resume =
       let val used = ref false
@@ -3303,22 +3397,28 @@ fun searchGoalResumableForReplay ctxt budget claset depth goal cont =
             {kind = kind, usage = usage,
              trail_assignments = trail_assignments,
              resume = once (fn () => convert (resume ()))}
-    fun start () =
+    fun start memo =
       convert
-        (searchInTurns ctxt true (SOME budget) claset depth goal cont)
+        (searchInTurns memo ctxt true (SOME budget) claset depth goal cont)
       handle searchBudget.LimitReached (kind, usage) =>
         BudgetYielded
           {kind = kind, usage = usage, trail_assignments = 0,
-           resume = once start}
+           resume = once (fn () => start NONE)}
   in
-    start ()
+    start memo
   end
+
+fun searchGoalResumableForReplay ctxt = resumableForReplay NONE ctxt
+
+fun searchDeeper cuts ctxt budget claset depth goal cont =
+  SOME (resumableForReplay (SOME cuts) ctxt budget claset depth goal cont)
+  handle RepeatedCut => NONE
 
 fun searchGoalForReplay ctxt claset depth goal cont =
   let
     val allowance = clasetLib.reading_budget ctxt
   in
-    case searchInTurns ctxt false allowance claset depth goal cont of
+    case searchInTurns NONE ctxt false allowance claset depth goal cont of
         RunDone finished =>
           {result = #result finished,
            statistics = #statistics finished}
