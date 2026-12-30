@@ -11252,6 +11252,10 @@ local
        cpcStringTheory.string_reduction_replace,
      string_schema "HolSmt" "smt_seq_replace"
        cpcStringTheory.seq_reduction_replace,
+     string_schema "smtstring" "smtstr_replace_all"
+       cpcStringTheory.string_reduction_replace_all,
+     string_schema "HolSmt" "smt_seq_replace_all"
+       cpcStringTheory.seq_reduction_replace_all,
      string_schema "HolSmt" "smt_seq_nth" cpcStringTheory.string_reduction_nth,
      string_schema_with_guard "smtstring" "smtstr_update"
        cpcStringTheory.string_reduction_update
