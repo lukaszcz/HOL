@@ -5618,9 +5618,13 @@ local
         | NONE =>
             if cpc_simple_symbol rule_token then rule_token
             else raise ERR "parse_step" "expected a CPC rule name"
-      val unsupported_diagnostic = rare_unsupported_diagnostic rule_name
+      val registered = lookup_rule version rule_name
+      val unsupported_diagnostic =
+        case registered of
+          SOME {replay_handler = HStepProve, ...} => NONE
+        | _ => rare_unsupported_diagnostic rule_name
       val rule =
-        case (lookup_rule version rule_name, raw_conclusion,
+        case (registered, raw_conclusion,
               unsupported_diagnostic) of
           (SOME rule, _, NONE) => rule
         | (_, SOME _, _) => mk_rule ProofRule (rule_name, HStepProve)
@@ -5988,8 +5992,7 @@ local
             exists_elim_args ()
           else if rule_name = "cnf_and_pos" orelse rule_name = "cnf_or_neg" then
             connective_index ()
-          else if handler = CPC_Proof.HRareInventory orelse
-                  handler = CPC_Proof.HSplit then
+          else if handler = CPC_Proof.HSplit then
             (* Preserve list arguments and aliases as HOL list wrappers
                so the replay contract can check their type and arity. *)
             structured_terms []

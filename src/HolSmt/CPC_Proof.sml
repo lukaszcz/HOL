@@ -42,7 +42,7 @@ struct
       | HModusPonens | HNotAnd | HNotEquivElim1 | HNotEquivElim2
       | HNotImpliesElim1 | HNotImpliesElim2 | HNotIteElim1 | HNotIteElim2
       | HNotNotElim | HNotOrElim | HProcessScope | HQuantDtSplit
-      | HQuantRewrite | HQuantUnusedVars | HRareInventory | HRefl
+      | HQuantRewrite | HQuantUnusedVars | HRefl
       | HReordering | HResolution | HRewrite | HScope | HSeqRewrite
       | HSetsExt | HSetsRewrite | HSkolemize | HSplit | HStepProve | HString
       | HSymm | HTrans
@@ -109,7 +109,6 @@ struct
     | HQuantDtSplit => "quant_dt_split"
     | HQuantRewrite => "quant_rewrite"
     | HQuantUnusedVars => "quant_unused_vars"
-    | HRareInventory => "rare_inventory"
     | HRefl => "refl"
     | HReordering => "reordering"
     | HResolution => "resolution"
@@ -1638,7 +1637,6 @@ struct
       else raise Fail "cvc5-1.3.4 RARE inventory is not closed and unique"
   in
     fun rare_inventory_lookup name = Redblackmap.peek (inventory_index, name)
-    fun uses_string_laws name = HOLset.member (law_names, name)
   end
 
   fun rare_unsupported_diagnostic name =
@@ -1648,12 +1646,6 @@ struct
     | SOME {replay_kind = RareUnsupported diagnostic, ...} =>
         SOME diagnostic
     | _ => NONE
-
-  val rare_inventory_rules = List.map
-    (fn entry : rare_inventory_entry =>
-      mk_rule RareRewrite (#name entry, HRareInventory))
-    (List.filter (not o uses_string_laws o #name)
-       cvc134_rare_rewrite_inventory)
 
   (* The registry selects specialized handlers for the measured CPC dialect.
      A rewrite from CPC_RareRules without a specialized handler uses the
@@ -1816,7 +1808,7 @@ struct
     mk_rule RareRewrite ("dt-cons-eq-clash", HDatatypeEq),
     mk_rule RareRewrite ("dt-collapse-updater", HDatatypeEq),
     mk_rule RareRewrite ("dt-updater-elim", HDatatypeEq)
-  ] @ rare_inventory_rules
+  ]
 
   val unknown_cvc_version = "<unknown>"
 
