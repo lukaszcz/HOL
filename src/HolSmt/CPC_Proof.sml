@@ -16,6 +16,10 @@ struct
     | DistinctTrue
     | DistinctCardConflict
     | BvPolyNormEq
+    | ConcatCsplit
+    | ConcatSplit
+    | ConcatLprop
+    | StringDecompose
     | BvRepeatElim
     | BvUmuloElim
     | BvSmuloElim
@@ -1698,6 +1702,10 @@ struct
     mk_rule ProofRule ("string_eager_reduction", HString),
     mk_rule ProofRule ("string_length_pos", HString),
     mk_rule ProofRule ("string_reduction", HString),
+    mk_rule ProofRule ("concat_csplit", HCoreLaw ConcatCsplit),
+    mk_rule ProofRule ("concat_split", HCoreLaw ConcatSplit),
+    mk_rule ProofRule ("concat_lprop", HCoreLaw ConcatLprop),
+    mk_rule ProofRule ("string_decompose", HCoreLaw StringDecompose),
     mk_rule ProofRule ("concat_unify", HString),
     mk_rule ProofRule ("re_unfold_pos", HString),
     mk_rule ProofRule ("aci_norm", HAciNorm),

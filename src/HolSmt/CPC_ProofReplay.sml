@@ -198,10 +198,9 @@ local
   fun definitely_no_conjunction AtomicProvenance = true
     | definitely_no_conjunction root = not (may_hold_conjunction root)
 
-  (* Live metadata retains equality endpoints and source binder blocks because
-     semantic rules consume those exact boundaries even when no conjunction
-     occurs below them.  Other conjunction-irrelevant application and binder
-     shells can still be collapsed to keep large arithmetic proofs bounded. *)
+  (* Keep equality endpoints, source binder blocks, and concatenation arity
+     for rules that consume their exact source boundaries. Other application
+     and binder shells can collapse when they contain no conjunction. *)
   fun compact_live_provenance AtomicProvenance = AtomicProvenance
     | compact_live_provenance (item as UnavailableProvenance _) = item
     | compact_live_provenance (item as AmbiguousProvenance _) = item
@@ -272,7 +271,9 @@ local
                         val summaries = List.map summarize operands
                         val clear = List.all #2 summaries
                         val block = List.exists #3 summaries
-                        val compact = if clear andalso not block then
+                        val concat = head = "str.++" orelse head = "seq.++"
+                        val compact = if clear andalso not block andalso
+                            not concat then
                             AtomicProvenance
                           else ApplicationProvenance
                             (head, List.map #1 summaries)
@@ -15089,9 +15090,37 @@ local
                      located_target := located;
                      Option.map (fn (tm : located_term) => #term tm) located
                    end
+                 fun core_law_result law theorem =
+                   case law of
+                     ConcatSplit =>
+                       exact_result (recovered_checked_provenance
+                         "concat_split" (Thm.concl theorem)) theorem
+                   | ConcatLprop =>
+                       exact_result (recovered_checked_provenance
+                         "concat_lprop" (Thm.concl theorem)) theorem
+                   | StringDecompose =>
+                       exact_result (recovered_checked_provenance
+                         "string_decompose" (Thm.concl theorem)) theorem
+                   | _ => opaque theorem
+                 fun concat_arities () =
+                   let
+                     fun arity (ApplicationProvenance (head, operands)) =
+                           if head = "str.++" orelse head = "seq.++" then
+                             SOME (List.length operands)
+                           else NONE
+                       | arity _ = NONE
+                   in
+                     case premise_steps of
+                       first :: _ =>
+                         (case #provenance (step_located first) of
+                            EqualityProvenance (left, right) =>
+                              (arity left, arity right)
+                          | _ => (NONE, NONE))
+                     | [] => (NONE, NONE)
+                   end
                  val theorem = CPC_CoreLaw.prove_lazy law
                    {premises = prems, args = args, stated = stated,
-                    congruence = congruence,
+                    congruence = congruence, concat_arities = concat_arities,
                     distinct_value = prove_distinct_value datatype_admit}
                in
                  case (!positional_result, !located_target) of
@@ -15104,8 +15133,8 @@ local
                           if Library.same_term (#term located)
                               (Thm.concl theorem)
                           then located_result (#name rule) theorem located
-                          else opaque theorem
-                      | _ => opaque theorem)
+                          else core_law_result law theorem
+                      | _ => core_law_result law theorem)
                end
            | HStepProve => prove_rare_stated ()
            | HScope => unsupported_step step

@@ -12,5 +12,6 @@ sig
   val prove_lazy : CPC_Proof.law ->
     {premises : Thm.thm list, args : Term.term list,
      stated : unit -> Term.term option,
-     congruence : unit -> Thm.thm, distinct_value : Term.term -> Thm.thm} -> Thm.thm
+     congruence : unit -> Thm.thm, distinct_value : Term.term -> Thm.thm,
+     concat_arities : unit -> int option * int option} -> Thm.thm
 end
