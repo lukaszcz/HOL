@@ -8232,6 +8232,7 @@ local
               handle Feedback.HOL_ERR _ =>
 
               let
+                (* Proforma schemas speed arithmetic and word rewrites. *)
                 fun proforma () = rewrite_profile "proforma-fastpaths"
                   "rewrite(9)(proforma)"
                   (native_rewrite_retry "rewrite(proforma)" t
@@ -8254,6 +8255,7 @@ local
                  "no function-valued application congruence")
               handle Feedback.HOL_ERR _ =>
               (case SmtArrayProve.classify_rewrite (quantified_context ()) t of
+                 (* Early Array replay avoids search on update commutations. *)
                  SmtArrayProve.EarlyArray =>
                    let
                      val thm = rewrite_profile "arrays/set"
@@ -8270,6 +8272,7 @@ local
         (fn target =>
           case state_exact_proposed_thm state target of
             SOME theorem => theorem
+          (* Net hits avoid redundant word-graph proofs. *)
           | NONE => Library.require_fastpath "Z3 rewrite theorem cache" target
               (state_inst_cached_net state) target) t)
 
@@ -8279,6 +8282,7 @@ local
        ground `str.*` evaluation, and regex normalization. *)
     let
       (* E1(b): the general String/regex procedure has a loud boundary. *)
+      (* Checked String lengths avoid deferred symbolic assertion search. *)
       val thm = rewrite_profile "strings/regex" "rewrite(12)(string)"
         SmtStringProve.string_rewrite_evaluation_prove t
     in
@@ -8441,6 +8445,7 @@ local
         handle Feedback.HOL_ERR _ =>
 
         (* E1(b): arithmetic combines complete linear and loud NLA routes. *)
+        (* Arithmetic closes String-length rewrites before deferred search. *)
         rewrite_profile "linear/nonlinear-arithmetic" "rewrite(20)(arith)"
           (fn t =>
             if SmtStepProve.mentions_arithmetic t then SmtArithProve.prove t
@@ -9519,6 +9524,7 @@ local
               else raise Feedback.HOL_ERR error
           in
             case admitted of
+              (* Shared proofs speed word-sum comparisons and packed lemmas. *)
               Fits =>
                 ((state, profile "th_lemma[bv](shared-word)"
                    (SmtResource.with_resource_step_time
@@ -9889,6 +9895,7 @@ local
                       (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
                     [integerTheory.int_ge])))
         end
+      (* Direct arithmetic speeds guarded natural subtraction lemmas. *)
       fun ordinary_arithmetic () =
         profile "th_lemma[arith](3)" SmtArithProve.prove normalized
       fun generic_normalized () =
@@ -10527,6 +10534,7 @@ local
             val preserve_reglan = Susp.delay (fn () =>
               keep_reglan_replay state target)
             val result = SmtResource.or_else
+              (* Cancellation avoids repeated symbolic String search. *)
               (fn () => SOME (profile "th_lemma_seq(word-equations)"
                  SmtSeqEquations.cancel_prove target))
               (fn () =>
