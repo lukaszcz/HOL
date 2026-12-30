@@ -974,11 +974,12 @@ fun normalise_rule_name s =
    part of the memo's key: a bare name is read in the current theory. *)
 local
   val remove_spellings =
-    memoUtil.bounded_memo 8
-      (fn (cs, name, key) => fn (cs', name', key') =>
-         Portable.pointer_eq (cs, cs') andalso name = name' andalso
-         key = key')
-      (fn (cs, name, key) => remove_rule name (remove_rule key cs))
+    memoUtil.per_thread_function (fn () =>
+      memoUtil.bounded_memo 8
+        (fn (cs, name, key) => fn (cs', name', key') =>
+           Portable.pointer_eq (cs, cs') andalso name = name' andalso
+           key = key')
+        (fn (cs, name, key) => remove_rule name (remove_rule key cs)))
 in
 fun remove_named_rule name cs =
   remove_spellings (cs, name, normalise_rule_name name)
@@ -1266,14 +1267,15 @@ fun update_claset f = #update_global_value adresult (modify f)
    state stays pending -- a proof's snapshot -- replays it once rather
    than at every read. *)
 val caught_up =
-  memoUtil.keyed_memo
-    (fn (state, elts, contributions) =>
-     fn (state', elts', contributions') =>
-       Portable.pointer_eq (state, state') andalso
-       Portable.pointer_eq (contributions, contributions') andalso
-       Lib.list_eq (Lib.curry Portable.pointer_eq) elts elts')
-    (fn (state, elts, contributions) =>
-       init_state_of elts contributions state)
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.keyed_memo
+      (fn (state, elts, contributions) =>
+       fn (state', elts', contributions') =>
+         Portable.pointer_eq (state, state') andalso
+         Portable.pointer_eq (contributions, contributions') andalso
+         Lib.list_eq (Lib.curry Portable.pointer_eq) elts elts')
+      (fn (state, elts, contributions) =>
+         init_state_of elts contributions state))
 
 (* The claset of the context given.  A state still pending is caught up
    in that context, reading its TypeBase (the theorems its deltas name
@@ -1737,7 +1739,9 @@ val Del_t = mk_marker_const "Del"
    rule the search never uses then costs a call nothing. *)
 fun theorem_memo derive =
   let
-    val memo = memoUtil.identity_memo clasetRules.rule_memo_size Term.compare
+    val memo =
+      memoUtil.per_thread_function (fn () =>
+        memoUtil.identity_memo clasetRules.rule_memo_size Term.compare)
   in
     fn theorem => memo (concl theorem) theorem derive
   end

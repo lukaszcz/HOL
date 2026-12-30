@@ -13,7 +13,7 @@ val zero : work =
   {expansions = 0, tableau_depth = 0, tableau_branches = 0,
    inferences = 0, rule_applications = 0}
 
-val current = ref zero
+val current = memoUtil.per_thread (fn () => ref zero)
 
 fun total ({expansions, tableau_branches, inferences,
             rule_applications, ...} : work) =
@@ -27,7 +27,7 @@ fun render ({expansions, tableau_depth, tableau_branches, inferences,
   ", inferences=" ^ Int.toString inferences ^
   ", rule_applications=" ^ Int.toString rule_applications
 
-fun read () = !current
+fun read () = !(current ())
 
 fun combine (left : work, right : work) : work =
   {expansions = #expansions left + #expansions right,
@@ -38,11 +38,11 @@ fun combine (left : work, right : work) : work =
 
 fun measure body =
   let
-    val enclosing = !current
-    val _ = current := zero
+    val enclosing = !(current ())
+    val _ = current () := zero
     fun restore () =
-      let val inner = !current
-      in current := combine (enclosing, inner); inner
+      let val inner = !(current ())
+      in current () := combine (enclosing, inner); inner
       end
     val result =
       body ()
@@ -53,9 +53,9 @@ fun measure body =
 
 fun note_expansion () =
   let val {expansions, tableau_depth, tableau_branches, inferences,
-           rule_applications} = !current
+           rule_applications} = !(current ())
   in
-    current :=
+    current () :=
       {expansions = expansions + 1, tableau_depth = tableau_depth,
        tableau_branches = tableau_branches, inferences = inferences,
        rule_applications = rule_applications}
@@ -63,9 +63,9 @@ fun note_expansion () =
 
 fun note_tableau {depth, branches, inferences = new_inferences} =
   let val {expansions, tableau_depth, tableau_branches, inferences,
-           rule_applications} = !current
+           rule_applications} = !(current ())
   in
-    current :=
+    current () :=
       {expansions = expansions,
        tableau_depth = Int.max (tableau_depth, depth),
        tableau_branches = tableau_branches + branches,
@@ -75,9 +75,9 @@ fun note_tableau {depth, branches, inferences = new_inferences} =
 
 fun note_rule_applications count =
   let val {expansions, tableau_depth, tableau_branches, inferences,
-           rule_applications} = !current
+           rule_applications} = !(current ())
   in
-    current :=
+    current () :=
       {expansions = expansions, tableau_depth = tableau_depth,
        tableau_branches = tableau_branches, inferences = inferences,
        rule_applications = rule_applications + count}

@@ -303,12 +303,11 @@ fun templatesTaken (Cache {taken, ...}) = !taken
 fun hitCount (Cache {hits, ...}) = !hits
 
 (* Skolem identity is name identity in blastTerm.  A session-global supply
-   therefore prevents separate node caches from accidentally sharing one. *)
-val skolem_names = ref 0
+   therefore prevents separate node caches from accidentally sharing one,
+   and threads search at once, so it is the one supply for the session. *)
+val next_skolem = Portable.make_counter {init = 1, inc = 1}
 
-fun freshName _ prefix =
-  (skolem_names := !skolem_names + 1;
-   prefix ^ Int.toString (!skolem_names))
+fun freshName _ prefix = prefix ^ Int.toString (next_skolem ())
 
 val tracer =
     traceUtil.create {group = "blast", max = 7, emit = Feedback.HOL_MESG}
@@ -741,9 +740,10 @@ type canonical_data =
    cells : cells Portable.HOLSusp.susp}
 
 val canonical_memo :
-  (bool * hol_term, canonical_data) Redblackmap.dict ref =
-  ref (Redblackmap.mkDict
-         (Portable.pair_compare (bool_compare, Term.compare)))
+  unit -> (bool * hol_term, canonical_data) Redblackmap.dict ref =
+  memoUtil.per_thread (fn () =>
+    ref (Redblackmap.mkDict
+           (Portable.pair_compare (bool_compare, Term.compare))))
 
 fun copy_canonical checkpoint
       ({outer, hol_conclusion, premises, conclusion, cells}
@@ -836,7 +836,7 @@ fun canonical_dataMeasured checkpoint (Cache {goal_terms, ...}) is_elim
       val key = (is_elim, Thm.concl theorem)
       val _ = checkpoint ()
     in
-      case Redblackmap.peek (!canonical_memo, key) of
+      case Redblackmap.peek (!(canonical_memo ()), key) of
           SOME data => copy_canonical checkpoint data
         | NONE =>
             let
@@ -844,8 +844,8 @@ fun canonical_dataMeasured checkpoint (Cache {goal_terms, ...}) is_elim
                 compute_canonical_data checkpoint no_fixed is_elim theorem
               val stored = copy_canonical checkpoint data
             in
-              canonical_memo :=
-                Redblackmap.insert (!canonical_memo, key, stored);
+              canonical_memo () :=
+                Redblackmap.insert (!(canonical_memo ()), key, stored);
               data
             end
     end
@@ -1770,20 +1770,22 @@ fun template rule : template =
 type template_entry =
   {weight : int, is_elim : bool, known : (thm * template conversion) list}
 
-val rule_templates = ref (Array.array (0, []) : template_entry list Array.array)
+val rule_templates =
+  memoUtil.per_thread (fn () =>
+    ref (Array.array (0, []) : template_entry list Array.array))
 
 fun template_slot index =
   if index < 0 then ~2 * index - 1 else 2 * index
 
 fun slot_templates slot =
-  let val table = !rule_templates
+  let val table = !(rule_templates ())
   in
     if slot < Array.length table then Array.sub (table, slot) else []
   end
 
 fun store_templates slot entries =
   let
-    val table = !rule_templates
+    val table = !(rule_templates ())
     val table =
       if slot < Array.length table then table
       else
@@ -1792,7 +1794,7 @@ fun store_templates slot entries =
             Array.array (Int.max (slot + 1, 2 * Array.length table), [])
         in
           Array.copy {src = table, dst = grown, di = 0};
-          rule_templates := grown;
+          rule_templates () := grown;
           grown
         end
   in

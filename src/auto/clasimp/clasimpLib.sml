@@ -1946,7 +1946,8 @@ fun witness_subgoaler_with charge (arithmetic : Traverse.ssolver)
   end
 
 val witness_subgoaler : Traverse.subgoaler =
-  witness_subgoaler_with (fn _ => ()) linarithLib.linarith_solver
+  memoUtil.per_thread_function (fn () =>
+    witness_subgoaler_with (fn _ => ()) linarithLib.linarith_solver)
 end
 
 fun witness_subgoaler_budgeted ctxt budget =
@@ -2017,16 +2018,17 @@ in
   (* Both questions recur at each step of a search, with the same
      simpset. Neither depends on the state of a bounded rewrite. *)
   val traversal_flags =
-    memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
-      (fn ss =>
-         let
-           val {history,limit,...} = simpLib.dest_simpset ss
-           fun beta (simpLib.FRAGMENT {fragment,...}) =
-                 List.exists (fn {cd,...} => #name cd = "BETA_CONV")
-                   (#convs (simpLib.dest_ssfrag fragment))
-             | beta _ = false
-         in {limited = Option.isSome limit, beta = List.exists beta history}
-         end)
+    memoUtil.per_thread_function (fn () =>
+      memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+        (fn ss =>
+           let
+             val {history,limit,...} = simpLib.dest_simpset ss
+             fun beta (simpLib.FRAGMENT {fragment,...}) =
+                   List.exists (fn {cd,...} => #name cd = "BETA_CONV")
+                     (#convs (simpLib.dest_ssfrag fragment))
+               | beta _ = false
+           in {limited = Option.isSome limit, beta = List.exists beta history}
+           end))
 
   fun simplifying_goal ss (tactic : tactic) goal ctxt =
     let
@@ -2200,30 +2202,31 @@ fun same_in_any_order statements statements' =
    solvers either is left so, for the simplifier to see that it does not
    read the context. *)
 val remembering_with_reads =
-  memoUtil.bounded_memo 8
-    (fn (r,ss) => fn (r',ss') => r = r' andalso Portable.pointer_eq (ss,ss'))
-    (fn (reuse,ss) =>
-       let
-         val {subgoaler, solvers, ...} = simpLib.traverseconfig_for_ss ss
-         fun with_answers how subgoaler =
-           let val answer = remembering_subgoaler how subgoaler in
-             simpLib.set_subgoaler answer
-               (if not reuse then ss
-                else simpLib.++ (ss, simpLib.SSFRAG
-                  {name=NONE, ac=[], convs=[], dprocs=[], filter=NONE,
-                   rewrs=[], congs=[walked_congruence]}))
-           end
-       in
-         case (subgoaler, #limit (simpLib.dest_simpset ss)) of
-             (SOME subgoaler, NONE) =>
-               with_answers {same = memoUtil.same_statements, least = 1}
-                 subgoaler
-           | (NONE, NONE) =>
-               if null solvers then ss
-               else
-                 with_answers {same = same_in_any_order, least = 16} #recurse
-           | _ => ss
-       end)
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.bounded_memo 8
+      (fn (r,ss) => fn (r',ss') => r = r' andalso Portable.pointer_eq (ss,ss'))
+      (fn (reuse,ss) =>
+         let
+           val {subgoaler, solvers, ...} = simpLib.traverseconfig_for_ss ss
+           fun with_answers how subgoaler =
+             let val answer = remembering_subgoaler how subgoaler in
+               simpLib.set_subgoaler answer
+                 (if not reuse then ss
+                  else simpLib.++ (ss, simpLib.SSFRAG
+                    {name=NONE, ac=[], convs=[], dprocs=[], filter=NONE,
+                     rewrs=[], congs=[walked_congruence]}))
+             end
+         in
+           case (subgoaler, #limit (simpLib.dest_simpset ss)) of
+               (SOME subgoaler, NONE) =>
+                 with_answers {same = memoUtil.same_statements, least = 1}
+                   subgoaler
+             | (NONE, NONE) =>
+                 if null solvers then ss
+                 else
+                   with_answers {same = same_in_any_order, least = 16} #recurse
+             | _ => ss
+         end))
 
 fun remembering_simpset ss = remembering_with_reads (false,ss)
 
@@ -3570,11 +3573,11 @@ fun memoized_source_fold (step : thm * 'a -> 'a) initial
   let
     (* Each entry is a source list, its length, its last cell and its
        summary. *)
-    val cache = ref []
+    val cache = memoUtil.per_thread (fn () => ref [])
     fun cached rules =
       List.find
         (fn (previous, _, _, _) => Portable.pointer_eq (previous, rules))
-        (!cache)
+        (!(cache ()))
     (* The tail of [sources] that [other] shares, where it has more than
        [floor] cells, with its length.  The search reads no more cells of
        either list than [sources] has above [floor], which are the cells
@@ -3616,7 +3619,7 @@ fun memoized_source_fold (step : thm * 'a -> 'a) initial
                (fn (_, other_size, other_last, _) =>
                   other_size > found_size andalso
                   Portable.pointer_eq (other_last, last))
-               (!cache))
+               (!(cache ())))
         val (bases, result) =
           case base of
               NONE => ([], List.foldl step found added)
@@ -3641,16 +3644,16 @@ fun memoized_source_fold (step : thm * 'a -> 'a) initial
             (fn (key, _, _, _) =>
                not (Portable.pointer_eq (key, sources)) andalso
                not (anchored key))
-            (!cache)
+            (!(cache ()))
         val room = 31 - length anchors
         val retained = List.take (previous, Int.min (room, length previous))
       in
-        cache := (sources, size, last, result) :: (anchors @ retained);
+        cache () := (sources, size, last, result) :: (anchors @ retained);
         result
       end
   in
     fn sources =>
-      case !cache of
+      case !(cache ()) of
           (previous, _, _, result) :: _ =>
             if Portable.pointer_eq (previous, sources) then result
             else summarize sources
@@ -3668,10 +3671,11 @@ val positions_of_sources : (simpLib.thname option * thm) list ->
    the same rules, so the join is kept and is the same set each time.
    The simpset's positions are kept summaries, compared by identity. *)
 val joined_positions =
-  memoUtil.bounded_memo 8
-    (fn (few, many) => fn (few', many') =>
-       Portable.pointer_eq (many, many') andalso HOLset.equal (few, few'))
-    HOLset.union
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.bounded_memo 8
+      (fn (few, many) => fn (few', many') =>
+         Portable.pointer_eq (many, many') andalso HOLset.equal (few, few'))
+      HOLset.union)
 
 (* The traversal contracts an abstraction argument with ETA_CONV, which
    instantiates ETA_AX before it finds that a body is not an eta-redex;
@@ -4027,9 +4031,10 @@ fun procedure_history [] = []
    [procedures] were last found not to read, under the declarations
    [declared].  Scopes of one simpset share most fragments. *)
 val unread_fragments =
-  ref (NONE : {procedures : simpLib.ssfrag list,
-               declared : (string, context_reads) Binarymap.dict,
-               unread : simpLib.ssfrag list} option)
+  memoUtil.per_thread (fn () =>
+    ref (NONE : {procedures : simpLib.ssfrag list,
+                 declared : (string, context_reads) Binarymap.dict,
+                 unread : simpLib.ssfrag list} option))
 
 (* The core and the derivation are made when first needed, the core by
    one replay of the simpset's history: an update that finds nothing
@@ -4100,7 +4105,7 @@ fun strip_view_procedures ss : view_base =
         val seen = from_oldest_procedure (List.rev fragments)
         val declared = !declared_reads
         val known =
-          case !unread_fragments of
+          case !(unread_fragments ()) of
               SOME {procedures, declared = known_declared, unread} =>
                 if ListPair.allEq Portable.pointer_eq (procedures, named)
                    andalso Portable.pointer_eq (declared, known_declared)
@@ -4120,7 +4125,7 @@ fun strip_view_procedures ss : view_base =
         val result = check seen known
       in
         if result then
-          unread_fragments :=
+          unread_fragments () :=
             SOME {procedures = named, declared = declared, unread = seen}
         else ();
         result
@@ -4142,7 +4147,8 @@ fun strip_view_procedures ss : view_base =
   end
 
 val view_derivation_base =
-  memoUtil.keyed_memo (Lib.curry Portable.pointer_eq) strip_view_procedures
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.keyed_memo (Lib.curry Portable.pointer_eq) strip_view_procedures)
 
 fun stripped_view_base ss : view_base Susp.susp =
   Susp.delay (fn () => view_derivation_base ss)
@@ -4280,16 +4286,19 @@ fun known_filter fragment =
 
 (* A bundle may have been compiled with a different rewrite maker. *)
 val unbounded_rewrites =
-  memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
-    (fn ss =>
-       let
-         val {history,limit,...} = simpLib.dest_simpset ss
-         fun independent (simpLib.FRAGMENT {fragment,has_prepared_rules}) =
-               not has_prepared_rules andalso
-               Option.isSome (known_filter fragment) andalso
-               not (List.exists is_bounded (simpLib.frag_rewrites fragment))
-           | independent _ = true
-       in not (Option.isSome limit) andalso List.all independent history end)
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+      (fn ss =>
+         let
+           val {history,limit,...} = simpLib.dest_simpset ss
+           fun independent (simpLib.FRAGMENT {fragment,has_prepared_rules}) =
+                 not has_prepared_rules andalso
+                 Option.isSome (known_filter fragment) andalso
+                 not (List.exists is_bounded (simpLib.frag_rewrites fragment))
+             | independent _ = true
+         in
+           not (Option.isSome limit) andalso List.all independent history
+         end))
 
 (* A view restates a source with its left-hand side's arguments in the
    normal form of [base].  Every source of the inventory is a candidate,
@@ -4451,17 +4460,18 @@ fun prepare_lhs_view_derivation_with_positions caller_charge base positions =
 (* The decision bases [derive_simpset] made with the simpsets it derived,
    the most recent first. *)
 val derived_decision_bases =
-  ref ([] : (simpLib.simpset * decision_base Susp.susp) list)
+  memoUtil.per_thread (fn () =>
+    ref ([] : (simpLib.simpset * decision_base Susp.susp) list))
 
 fun note_decision_base ss base =
-  derived_decision_bases :=
+  derived_decision_bases () :=
     (ss, base) ::
-    List.take (!derived_decision_bases,
-               Int.min (31, length (!derived_decision_bases)))
+    List.take (!(derived_decision_bases ()),
+               Int.min (31, length (!(derived_decision_bases ()))))
 
 fun noted_decision_base ss =
   List.exists (fn (derived, _) => Portable.pointer_eq (derived, ss))
-    (!derived_decision_bases)
+    (!(derived_decision_bases ()))
 
 (* Decision-fragment replay must retain consumed native rewrite controls. *)
 fun replayed_decision_base ss =
@@ -4493,7 +4503,7 @@ fun carries_decisions ss =
 
 fun strip_decisions ss =
   case List.find (fn (derived, _) => Portable.pointer_eq (derived, ss))
-         (!derived_decision_bases) of
+         (!(derived_decision_bases ())) of
       SOME (_, base) => Susp.force base
     | NONE => replayed_decision_base ss
 
@@ -4545,7 +4555,7 @@ datatype lhs_view_table = LHSViewTable of
 
 fun lhs_view_table_entries (LHSViewTable data) = #entries data
 
-val view_generation = ref 0
+val next_view_generation = Portable.make_counter {init = 1, inc = 1}
 val source_compare = simpLib.rewrite_source_compare
 val no_sources = HOLset.empty source_compare
 val no_numbers = HOLset.empty Int.compare
@@ -5132,12 +5142,11 @@ fun update_lhs_view_table_with_positions previous base ss positions =
       Susp.delay (fn () =>
         table_dependency_index
           (Susp.force (#ordered (Susp.force base))) entries)
-    val _ = view_generation := !view_generation + 1
   in
     LHSViewTable
       {simpset=ss,base=base,sources=sources,entries=entries,index=index,
        dependencies=dependencies,positions=positions,
-       generation= !view_generation,
+       generation=next_view_generation (),
        transports=ref NONE,exclusions=ref NONE}
   end
 
@@ -6155,38 +6164,39 @@ local
      make further rewrites of a context theorem when it becomes an
      assumption. Leave unknown filters the whole condition. *)
   val simpset_conjunctions : simpLib.simpset -> conjunctions =
-    memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
-      (fn ss =>
-         let
-           val {history,limit,...} = simpLib.dest_simpset ss
-           val parts = simpLib.ssfrags_of ss
-           val fragments = List.mapPartial known_filter parts
-           val {solvers, ...} = simpLib.traverseconfig_for_ss ss
-           val congruences =
-             List.concat
-               (map (fn {congs, threaded_congs, ...} =>
-                       congs @ threaded_congs) fragments)
-           fun is_linarith ({name, ...} : Traverse.ssolver) =
-             name = linarithLib.linarith_solver_name
-         in
-           {taken_whole =
-              not (visible_maker history) orelse Option.isSome limit orelse
-              length fragments <> length parts orelse
-              not (List.all is_linarith solvers) orelse
-              List.exists is_conjunction_cong congruences orelse
-              List.exists
-                (fn {name, convs, dprocs, ...} =>
-                   not (List.all has_pattern convs andalso
-                        List.all (is_known name) dprocs)) fragments,
-            operands =
-              Susp.delay (fn () =>
-                List.foldl
-                  (fn ({convs, dprocs, ...}, operands) =>
-                     List.foldl add_reducer
-                       (List.foldl add_conversion operands convs) dprocs)
-                  (operands_of_sources
-                     (#1 (simpLib.rewrite_sources ss []))) fragments)}
-         end)
+    memoUtil.per_thread_function (fn () =>
+      memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+        (fn ss =>
+           let
+             val {history,limit,...} = simpLib.dest_simpset ss
+             val parts = simpLib.ssfrags_of ss
+             val fragments = List.mapPartial known_filter parts
+             val {solvers, ...} = simpLib.traverseconfig_for_ss ss
+             val congruences =
+               List.concat
+                 (map (fn {congs, threaded_congs, ...} =>
+                         congs @ threaded_congs) fragments)
+             fun is_linarith ({name, ...} : Traverse.ssolver) =
+               name = linarithLib.linarith_solver_name
+           in
+             {taken_whole =
+                not (visible_maker history) orelse Option.isSome limit orelse
+                length fragments <> length parts orelse
+                not (List.all is_linarith solvers) orelse
+                List.exists is_conjunction_cong congruences orelse
+                List.exists
+                  (fn {name, convs, dprocs, ...} =>
+                     not (List.all has_pattern convs andalso
+                          List.all (is_known name) dprocs)) fragments,
+              operands =
+                Susp.delay (fn () =>
+                  List.foldl
+                    (fn ({convs, dprocs, ...}, operands) =>
+                       List.foldl add_reducer
+                         (List.foldl add_conversion operands convs) dprocs)
+                    (operands_of_sources
+                       (#1 (simpLib.rewrite_sources ss []))) fragments)}
+           end))
 
   (* What the arithmetic solver may prove. *)
   fun is_arithmetic term =
@@ -6276,15 +6286,18 @@ local
       if Portable.pointer_eq (fragment, boolSimps.ETA_ss) then with_congs
       else List.foldl scan with_congs convs
     end
-  val accepts = memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
-    (fn ss =>
-       let
-         val seen = heads_of_sources (#1 (simpLib.rewrite_sources ss []))
-         val (any,heads) = List.foldl add_fragment seen (simpLib.ssfrags_of ss)
-       in
-         fn head => any orelse
-           HOLset.member (heads, #Name (Term.dest_thy_constid head))
-       end)
+  val accepts =
+    memoUtil.per_thread_function (fn () =>
+      memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+        (fn ss =>
+           let
+             val seen = heads_of_sources (#1 (simpLib.rewrite_sources ss []))
+             val (any,heads) =
+               List.foldl add_fragment seen (simpLib.ssfrags_of ss)
+           in
+             fn head => any orelse
+               HOLset.member (heads, #Name (Term.dest_thy_constid head))
+           end))
   fun may_address head th =
     let
       fun at tm =
@@ -6302,32 +6315,34 @@ local
   (* Inspect the base before adding the invocation's own order and
      arithmetic procedures. A user solver may need the reduced argument.
      A cleared simpset can retain a rewrite maker with no fragment. *)
-  val transparent = memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
-    (fn stripped =>
-       let
-         val {solvers,...} = simpLib.traverseconfig_for_ss stripped
-         val {history,...} = simpLib.dest_simpset stripped
-         fun known (simpLib.WEAKENER _) = false
-           | known (simpLib.FRAGMENT {fragment,...}) =
-               let
-                 fun familiar red =
-                   case #initial (Traverse.dest_reducer red) of
-                       bottom_up_context _ => true
-                     | bounded_membership_context => true
-                     | _ => Portable.pointer_eq
-                              (fragment,patternMatchesLib.PMATCH_SIMP_ss)
-                 val {relsimps,dprocs,...} = simpLib.dest_ssfrag fragment
-               in
-                 (null relsimps orelse
-                  Portable.pointer_eq (fragment,numSimps.MOD_ss)) andalso
-                 List.all familiar dprocs
-               end
-           | known _ = true
-       in
-         null solvers andalso unbounded_rewrites stripped andalso
-         visible_maker history andalso List.all known history
-       end)
-in
+  val transparent =
+    memoUtil.per_thread_function (fn () =>
+      memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+        (fn stripped =>
+           let
+             val {solvers,...} = simpLib.traverseconfig_for_ss stripped
+             val {history,...} = simpLib.dest_simpset stripped
+             fun known (simpLib.WEAKENER _) = false
+               | known (simpLib.FRAGMENT {fragment,...}) =
+                   let
+                     fun familiar red =
+                       case #initial (Traverse.dest_reducer red) of
+                           bottom_up_context _ => true
+                         | bounded_membership_context => true
+                         | _ => Portable.pointer_eq
+                                  (fragment,patternMatchesLib.PMATCH_SIMP_ss)
+                     val {relsimps,dprocs,...} = simpLib.dest_ssfrag fragment
+                   in
+                     (null relsimps orelse
+                      Portable.pointer_eq (fragment,numSimps.MOD_ss)) andalso
+                     List.all familiar dprocs
+                   end
+               | known _ = true
+           in
+             null solvers andalso unbounded_rewrites stripped andalso
+             visible_maker history andalso List.all known history
+           end))
+  in
   fun rigid_conditions blocked pure stripped (subgoaler : Traverse.subgoaler)
         : Traverse.subgoaler =
     let
@@ -7406,7 +7421,9 @@ datatype bound_simplification = BoundSimplification of
    additions : call_additions Susp.susp,
    without_facts : thm list -> bound_simplification}
 
-val bound_supplied_views = make_supplied_view_cache_after ()
+val bound_supplied_views =
+  memoUtil.per_thread_function (fn () =>
+    make_supplied_view_cache_after ())
 
 fun simpset_rewrites ss =
   List.concat (map simpLib.frag_rewrites (simpLib.ssfrags_of ss))
@@ -7419,13 +7436,14 @@ fun retained_rewrite excluded th =
   not (List.exists (fn other => Portable.pointer_eq (th, other)) excluded)
 
 val filtered_ambient =
-  memoUtil.bounded_memo 8
-    (fn (ss, ths) => fn (ss', ths') =>
-       Portable.pointer_eq (ss, ss') andalso
-       ListPair.allEq Portable.pointer_eq (ths, ths'))
-    (fn (ss, excluded) =>
-       simpLib.filter_rewrites_preserving_controls
-         (retained_rewrite excluded o #2) ss)
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.bounded_memo 8
+      (fn (ss, ths) => fn (ss', ths') =>
+         Portable.pointer_eq (ss, ss') andalso
+         ListPair.allEq Portable.pointer_eq (ths, ths'))
+      (fn (ss, excluded) =>
+         simpLib.filter_rewrites_preserving_controls
+           (retained_rewrite excluded o #2) ss))
 
 (* [#without_facts state facts] is [state] prepared without the rewrites
    of these facts of the call, the policy as it was.  Taking them out of
@@ -7667,7 +7685,9 @@ fun make_working_simpset_cache_of_base () =
             in states := state::kept; state end
   in get end
 
-val cached_working_simpset = make_working_simpset_cache_of_base ()
+val cached_working_simpset =
+  memoUtil.per_thread_function (fn () =>
+    make_working_simpset_cache_of_base ())
 
 (* The working state a clasimp-derived value owns, for the simpset [ss]
    whose LHS views derive from [base].  The shared bounded cache keeps
@@ -7758,16 +7778,17 @@ fun remove_clasimp_simp name =
    reaches them as it reaches srw_ss's.  One table gives one list, so
    the simpsets derived from it can be keyed on the list's identity. *)
 val rewrites_of_table =
-  memoUtil.bounded_memo 1 (Lib.curry Portable.pointer_eq)
-    (fn table =>
-       Symtab.fold_rev
-         (fn (key, theorem) => fn rewrites =>
-            case String.fields (equal #"$") key of
-                thy :: name =>
-                  ({Thy = thy, Name = String.concatWith "$" name}, theorem)
-                  :: rewrites
-              | [] => rewrites)
-         table [])
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.bounded_memo 1 (Lib.curry Portable.pointer_eq)
+      (fn table =>
+         Symtab.fold_rev
+           (fn (key, theorem) => fn rewrites =>
+              case String.fields (equal #"$") key of
+                  thy :: name =>
+                    ({Thy = thy, Name = String.concatWith "$" name}, theorem)
+                    :: rewrites
+                | [] => rewrites)
+           table []))
 
 fun clasimp_simp_rewrites_of ctxt =
   rewrites_of_table (#get_global_value_of clasimp_simp_data ctxt)
@@ -7849,11 +7870,12 @@ local
            declared}
     end
   val simpset_decision =
-    memoUtil.bounded_memo 4
-      (fn (declared, ss) => fn (declared', ss') =>
-         Portable.pointer_eq (declared, declared') andalso
-         Portable.pointer_eq (ss, ss'))
-      by_simpset
+    memoUtil.per_thread_function (fn () =>
+      memoUtil.bounded_memo 4
+        (fn (declared, ss) => fn (declared', ss') =>
+           Portable.pointer_eq (declared, declared') andalso
+           Portable.pointer_eq (ss, ss'))
+        by_simpset)
   fun starts_on met (left, _) =
     List.exists
       (can (find_term (can (ho_match_term [] empty_tmset left)))) met
@@ -7877,14 +7899,15 @@ local
            declared)
     end
   val filtered =
-    memoUtil.bounded_memo 4
-      (fn (names, ss) => fn (names', ss') =>
-         names = names' andalso Portable.pointer_eq (ss, ss'))
-      (fn (names, ss) =>
-         simpLib.filter_rewrites
-           (fn (SOME name, _) => not (List.exists (equal name) names)
-             | (NONE, _) => true)
-           ss)
+    memoUtil.per_thread_function (fn () =>
+      memoUtil.bounded_memo 4
+        (fn (names, ss) => fn (names', ss') =>
+           names = names' andalso Portable.pointer_eq (ss, ss'))
+        (fn (names, ss) =>
+           simpLib.filter_rewrites
+             (fn (SOME name, _) => not (List.exists (equal name) names)
+               | (NONE, _) => true)
+             ss))
 in
   fun withhold_undone_clasimp_simps ctxt arguments ss =
     case clasimp_simp_rewrites_of ctxt of
@@ -7937,57 +7960,50 @@ fun derive_clasimp_value core plain base facts =
   end
 
 val clasimp_value_of_srw =
-  layered_srw_derivation
-    {base = fn srw =>
-       let val (core, plain) = clasimp_cores srw
-       in
-         (core,
-          if carries_decisions srw then NONE else SOME plain,
-          Susp.delay (fn () => strip_view_procedures core))
-       end,
-     layered = fn derived => fn add_layer =>
-       memoUtil.bounded_memo 2 (Lib.curry same_rewrites)
-         (fn rewrites =>
-            let
-              val add = clasimp_simp_layer rewrites o add_layer
-              val core = Susp.delay (fn () => add (#1 (Susp.force derived)))
-              val plain = Susp.delay (fn () =>
-                Option.map (add o Susp.force) (#2 (Susp.force derived)))
-              val base = Susp.delay (fn () =>
-                layered_view_base add (Susp.force (#3 (Susp.force derived))))
-            in
-              memoUtil.bounded_memo 4
-                (Lib.list_eq (Lib.curry Portable.pointer_eq))
-                (derive_clasimp_value core plain base)
-            end)}
+  memoUtil.per_thread_function (fn () =>
+    layered_srw_derivation
+      {base = fn srw =>
+         let val (core, plain) = clasimp_cores srw
+         in
+           (core,
+            if carries_decisions srw then NONE else SOME plain,
+            Susp.delay (fn () => strip_view_procedures core))
+         end,
+       layered = fn derived => fn add_layer =>
+         memoUtil.bounded_memo 2 (Lib.curry same_rewrites)
+           (fn rewrites =>
+              let
+                val add = clasimp_simp_layer rewrites o add_layer
+                val core = Susp.delay (fn () => add (#1 (Susp.force derived)))
+                val plain = Susp.delay (fn () =>
+                  Option.map (add o Susp.force) (#2 (Susp.force derived)))
+                val base = Susp.delay (fn () =>
+                  layered_view_base add (Susp.force (#3 (Susp.force derived))))
+              in
+                memoUtil.bounded_memo 4
+                  (Lib.list_eq (Lib.curry Portable.pointer_eq))
+                  (derive_clasimp_value core plain base)
+              end)})
 
-val {get = _, get_of = clasimp_derived_of} =
-  BasicProvers.make_simpset_derived_value "clasimpLib.clasimp_ss"
-    (fn ss => fn _ => clasimp_value_of_srw ss)
-    (fn _ => fn _ =>
-       {full = simpLib.empty_ss, positions = no_positions,
-        working = owned_working_simpset
-                    (Susp.delay (fn () =>
-                       {core = Susp.delay (fn () => simpLib.empty_ss),
-                        derivation = Susp.delay (fn () => simpLib.empty_ss),
-                        procedures = Susp.delay (fn () => []),
-                        ordered = Susp.delay (fn () => false),
-                        reads = SOME (K [])}))
-                    simpLib.empty_ss})
+(* Derived by each thread for itself: what a derivation notes about its
+   simpsets is kept per thread. *)
+fun clasimp_derived_of ctxt =
+  clasimp_value_of_srw (BasicProvers.srw_ss_of ctxt)
 
-val selected_default = ref (NONE : working_simpset option)
+val selected_default =
+  memoUtil.per_thread (fn () => ref (NONE : working_simpset option))
 
 fun clasimp_value_of ctxt =
   let val value =
         clasimp_derived_of ctxt (clasimp_simp_rewrites_of ctxt)
           (linarithData.arith_facts_of ctxt)
-  in selected_default := SOME (#working value); value end
+  in selected_default () := SOME (#working value); value end
 
 fun clasimp_ss_of ctxt = #full (clasimp_value_of ctxt)
 fun clasimp_ss () = clasimp_ss_of (Context.snapshot ())
 
 fun working_simpset_of ss =
-  case !selected_default of
+  case !(selected_default ()) of
       SOME state =>
         if Portable.pointer_eq (ss,working_original state) then state
         else cached_working_simpset (stripped_view_base ss) ss
@@ -8005,20 +8021,23 @@ fun working_simpset_of ss =
    first.  [derive] reaches the stripped simpset only
    when an invocation first forces the base, so one that fails there
    falls back to the replay rather than failing the invocation. *)
-val derivations = ref ([] : (simpLib.simpset * int ref) list)
+val derivations =
+  memoUtil.per_thread (fn () => ref ([] : (simpLib.simpset * int ref) list))
 
 fun record_derivation derive ss derived =
   let
     val count =
       case List.find (fn (source, _) => Portable.pointer_eq (source, ss))
-             (!derivations) of
+             (!(derivations ())) of
           SOME (_, count) => count
         | NONE =>
             let val count = ref 0
             in
-              derivations :=
+              derivations () :=
                 (ss, count) ::
-                List.take (!derivations, Int.min (31, length (!derivations)));
+                List.take
+                  (!(derivations ()),
+                   Int.min (31, length (!(derivations ()))));
               count
             end
     val _ = count := !count + 1
@@ -8200,8 +8219,9 @@ fun budgeted_decisions ctxt budget guard
   in configure o with_solver o with_linarith o with_order end
 
 val bound_converses =
-  make_supplied_converse_cache
-    (working_plain_decision_base o working_simpset_of)
+  memoUtil.per_thread_function (fn () =>
+    make_supplied_converse_cache
+      (working_plain_decision_base o working_simpset_of))
 
 fun strip_requirements theorem =
   let
@@ -8251,7 +8271,9 @@ val prepare_rewrite_arguments =
         prepared
       end
   in
-    Lib.curry (memoUtil.bounded_memo 4 same prepare)
+    Lib.curry
+      (memoUtil.per_thread_function (fn () =>
+         memoUtil.bounded_memo 4 same prepare))
   end
 
 fun prepare_invocation_rules ss facts arguments =
@@ -8285,8 +8307,9 @@ fun prepare_invocation_rules ss facts arguments =
 (* Whether the simpset itself has a rewrite whose uses are counted: a pass
    that is made again would find them used up. *)
 val simpset_counts_uses =
-  memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
-    (List.exists is_bounded o simpset_rewrites)
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+      (List.exists is_bounded o simpset_rewrites))
 
 fun prepare_bound_rules own_budget level runtime budget ambient
       (rules as SuppliedRuleBinding {counters,...}) =
@@ -8327,17 +8350,18 @@ type callback_binding =
    base_cs : clasetLib.claset,controls : thm list,
    active : (searchBudget.budget * bound_simplification) option ref}
 
-val callback_bindings = ref ([] : callback_binding list)
+val callback_bindings =
+  memoUtil.per_thread (fn () => ref ([] : callback_binding list))
 
 fun callback_binding_for ss = List.find
   (fn binding => Portable.pointer_eq (ss,#simpset binding))
-  (!callback_bindings)
+  (!(callback_bindings ()))
 
 fun with_callback_binding binding action =
-  let val saved = !callback_bindings
+  let val saved = !(callback_bindings ())
   in
-    callback_bindings := binding::saved;
-    Portable.finally (fn () => callback_bindings := saved) action ()
+    callback_bindings () := binding::saved;
+    Portable.finally (fn () => callback_bindings () := saved) action ()
   end
 
 (* Where the two sides are sets -- functions into bool -- the pointwise
@@ -9269,10 +9293,14 @@ local
 
   fun of_sources sources =
     List.mapPartial (of_rule o #2 o simpLib.source_rewrite) sources
-  val ambient = memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
-    of_sources
-  val views = memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
-    (List.mapPartial (of_rule o #2) o supplied_view_associations)
+  val ambient =
+    memoUtil.per_thread_function (fn () =>
+      memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+        of_sources)
+  val views =
+    memoUtil.per_thread_function (fn () =>
+      memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+        (List.mapPartial (of_rule o #2) o supplied_view_associations))
 
   fun of_conversion ({cd={key,...},...} :
                       {thypart:string option, cd:simpLib.convdata}) =
@@ -9594,8 +9622,10 @@ fun with_read_conditions views
    goal. In particular this retry belongs outside both readings of the
    facts: spending their allowance between them can lose the second
    reading's proof. Do not recompile a rewrite with a bound on its uses. *)
-val keep_sums = memoUtil.keyed_memo (Lib.curry Portable.pointer_eq)
-  (remove_present_frags ["SUCCESSOR"])
+val keep_sums =
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.keyed_memo (Lib.curry Portable.pointer_eq)
+      (remove_present_frags ["SUCCESSOR"]))
 
 fun sum_reading own_budget budget ss arguments make =
   let
@@ -10951,8 +10981,9 @@ fun steps_of_rewrites theorems =
 (* A simpset gives the same list at each call.  The memo keeps that list
    and not the simpset. *)
 val steps_of_sources =
-  memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
-    (steps_of_rewrites o map snd)
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
+      (steps_of_rewrites o map snd))
 
 fun simpset_steps ss =
   [steps_of_sources (#1 (simpLib.rewrite_sources ss []))]
@@ -11782,8 +11813,9 @@ local
           (List.filter (not o is_equation_head) right, left)
       in (forward, adjacency_of (map reverse bridges)) end
     val rewrite_links =
-      memoUtil.keyed_memo (Lib.list_eq (Lib.curry Portable.pointer_eq))
-        rewrite_maps
+      memoUtil.per_thread_function (fn () =>
+        memoUtil.keyed_memo (Lib.list_eq (Lib.curry Portable.pointer_eq))
+          rewrite_maps)
     (* The heads that a declaration applies to, and those of what it then
        leaves.  One that applies to a variable has none of the first, and
        may apply to any goal.  What it says of the variable is an instance of
@@ -11817,7 +11849,8 @@ local
     fun same_rule (exemption, statement) (other, term) =
       exemption = other andalso Portable.pointer_eq (statement, term)
     val rule_links =
-      memoUtil.keyed_memo (Lib.list_eq same_rule) (map rule_link)
+      memoUtil.per_thread_function (fn () =>
+        memoUtil.keyed_memo (Lib.list_eq same_rule) (map rule_link))
     fun connected (maps as (forward, backward), links, presented) =
       let
         val relevant = reached backward presented
@@ -11843,8 +11876,10 @@ local
     fun same_links (maps, links, heads) (maps', links', heads') =
       Portable.pointer_eq (maps, maps') andalso
       Portable.pointer_eq (links, links') andalso HOLset.equal (heads, heads')
-    val closure = memoUtil.keyed_memo same_links connected
-in
+    val closure =
+      memoUtil.per_thread_function (fn () =>
+        memoUtil.keyed_memo same_links connected)
+  in
 fun transport_candidates simplified budget ss goals candidates =
   let
     val rewrites = simpset_rewrites ss
@@ -13956,7 +13991,7 @@ fun finish_bounds depth budget (cs,ss) arguments ctxt
         val _ = candidate ()
         val _ = if not (clasetLib.has_wrappers cs) andalso
                    not (isSome (clasetLib.reading_budget ctxt)) andalso
-                   null (!callback_bindings) andalso
+                   null (!(callback_bindings ())) andalso
                    not (#limited (traversal_flags ss)) andalso
                    enabled (concl clasetSeedTheory.EXISTS_INTRO_THM) andalso
                    enabled (concl boolTheory.AND_INTRO_THM) andalso

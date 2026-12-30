@@ -39,6 +39,7 @@ src/auto/examples
 !src/auto/linarith/instances/tests
 !src/auto/clasimp/tests
 !src/auto/aesop/tests
+[poly]!src/auto/threaded_tests
 !src/auto/seeds/tests
 !src/auto/rules/theory_tests
 !src/auto/linarith/theory_tests

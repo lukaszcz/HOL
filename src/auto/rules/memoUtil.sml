@@ -1,6 +1,22 @@
 structure memoUtil :> memoUtil =
 struct
 
+fun per_thread make =
+  let
+    val cell = ThreadLocal.new ()
+  in
+    fn () =>
+      case ThreadLocal.get cell of
+          SOME state => state
+        | NONE =>
+            let val state = make ()
+            in ThreadLocal.set (cell, state); state end
+  end
+
+fun per_thread_function make =
+  let val own = per_thread make
+  in fn argument => own () argument end
+
 (* A false key comparison costs a recomputation and nothing else, so the
    cache cell needs no more synchronization than the source it is read
    against. *)

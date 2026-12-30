@@ -133,27 +133,29 @@ fun reading_conv theorems =
 (* The [set_former] table is an immutable value the context owns, so its
    identity keys its reading. *)
 val reading_of =
-  memoUtil.bounded_memo 4 (Lib.curry Portable.pointer_eq)
-    (fn table =>
-       case Symtab.fold_rev (fn (_, theorem) => fn theorems =>
-                               theorem :: theorems)
-              table []
-       of
-           [] => NONE
-         | theorems => SOME (reading_conv theorems))
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.bounded_memo 4 (Lib.curry Portable.pointer_eq)
+      (fn table =>
+         case Symtab.fold_rev (fn (_, theorem) => fn theorems =>
+                                 theorem :: theorems)
+                table []
+         of
+             [] => NONE
+           | theorems => SOME (reading_conv theorems)))
 
 (* Which of the facts mention a former, or NONE where none does.  An
    invocation's facts are mostly the same statements call after call,
    rebuilt or not, so the answer is kept for the few most recent lists;
    it depends on the statements alone. *)
 val facts_mentioning =
-  memoUtil.bounded_memo 4
-    (fn (mentions, facts) => fn (mentions', facts') =>
-       Portable.pointer_eq (mentions, mentions') andalso
-       memoUtil.same_statements facts facts')
-    (fn (mentions, facts) =>
-       let val flags = map (mentions o concl) facts
-       in if List.exists Lib.I flags then SOME flags else NONE end)
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.bounded_memo 4
+      (fn (mentions, facts) => fn (mentions', facts') =>
+         Portable.pointer_eq (mentions, mentions') andalso
+         memoUtil.same_statements facts facts')
+      (fn (mentions, facts) =>
+         let val flags = map (mentions o concl) facts
+         in if List.exists Lib.I flags then SOME flags else NONE end))
 
 (* The goal in its reading, with the step back: the conclusion read
    backwards, each assumption read forwards where the proof uses it. *)
@@ -191,16 +193,17 @@ fun read_goal conversion (assumptions, conclusion) =
    claset changes rarely, so the restated one is kept for the few most
    recent clasets and readings. *)
 val read_claset =
-  memoUtil.bounded_memo 4
-    (fn (cs, conversion) => fn (cs', conversion') =>
-       Portable.pointer_eq (cs, cs') andalso
-       Portable.pointer_eq (conversion, conversion'))
-    (fn (cs, conversion) =>
-       clasetLib.restate_rules
-         (fn theorem =>
-            SOME (EQ_MP (conversion (concl theorem)) theorem)
-            handle Conv.UNCHANGED => NONE)
-         cs)
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.bounded_memo 4
+      (fn (cs, conversion) => fn (cs', conversion') =>
+         Portable.pointer_eq (cs, cs') andalso
+         Portable.pointer_eq (conversion, conversion'))
+      (fn (cs, conversion) =>
+         clasetLib.restate_rules
+           (fn theorem =>
+              SOME (EQ_MP (conversion (concl theorem)) theorem)
+              handle Conv.UNCHANGED => NONE)
+           cs))
 
 (* The one invocation the classical engines share with the tableau: the
    place where the goal, its assumptions, the facts the user supplies and

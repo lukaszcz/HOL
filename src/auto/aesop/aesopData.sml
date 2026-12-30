@@ -50,37 +50,32 @@ fun aesop_base ss =
    than appends: a solver installed in the base must not precede aesop's
    choice during safe normalisation's side-condition traversal. *)
 val aesop_value_of_srw =
-  clasimpLib.layered_srw_derivation
-    {base = aesop_base,
-     layered = fn derived => fn add =>
-       let val base = Susp.delay (fn () => add (Susp.force derived))
-       in
-         memoUtil.keyed_memo
-           (fn (rewrites, layer, facts) => fn (rewrites', layer', facts') =>
-              Portable.pointer_eq (rewrites, rewrites') andalso
-              Portable.pointer_eq (layer, layer') andalso
-              Lib.list_eq (Lib.curry Portable.pointer_eq) facts facts')
-           (fn (rewrites, layer, facts) =>
-              let
-                val layered =
-                  clasimpLib.clasimp_simp_layer layer (Susp.force base)
-              in
-                case rewrites of
-                    [] => layered
-                  | _ => simpLib.++ (layered, simpLib.rewrites rewrites)
-              end
-              |> simpLib.set_unsafe_solvers
-                   [linarithLib.linarith_solver_with_facts facts])
-       end}
-
-val {get = _, get_of = aesop_derived_of} =
-  BasicProvers.make_simpset_derived_value
-    "aesopData.aesop_ss"
-    (fn ss => fn _ => aesop_value_of_srw ss)
-    (fn _ => simpLib.empty_ss)
+  memoUtil.per_thread_function (fn () =>
+    clasimpLib.layered_srw_derivation
+      {base = aesop_base,
+       layered = fn derived => fn add =>
+         let val base = Susp.delay (fn () => add (Susp.force derived))
+         in
+           memoUtil.keyed_memo
+             (fn (rewrites, layer, facts) => fn (rewrites', layer', facts') =>
+                Portable.pointer_eq (rewrites, rewrites') andalso
+                Portable.pointer_eq (layer, layer') andalso
+                Lib.list_eq (Lib.curry Portable.pointer_eq) facts facts')
+             (fn (rewrites, layer, facts) =>
+                let
+                  val layered =
+                    clasimpLib.clasimp_simp_layer layer (Susp.force base)
+                in
+                  case rewrites of
+                      [] => layered
+                    | _ => simpLib.++ (layered, simpLib.rewrites rewrites)
+                end
+                |> simpLib.set_unsafe_solvers
+                     [linarithLib.linarith_solver_with_facts facts])
+         end})
 
 fun aesop_ss_of ctxt =
-  aesop_derived_of ctxt
+  aesop_value_of_srw (BasicProvers.srw_ss_of ctxt)
     (aesop_simp_rewrites_of ctxt, clasimpLib.clasimp_simp_rewrites_of ctxt,
      linarithData.arith_facts_of ctxt)
 

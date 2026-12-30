@@ -983,39 +983,40 @@ local
   (* Derive the views from the effective claset, after local deletions.
      They are not declarations in the claset used for search. *)
   val with_inversions =
-    memoUtil.keyed_memo (Lib.curry Portable.pointer_eq)
-      (fn cs =>
-         let
-           val derived = ref Term.empty_tmset
-           fun add kind th current =
-             let
-               val name = clasetLib.fresh_rule_name
-                 {prefix = "__inverse_", from = 0} current
-               val spec = {kind = kind, safe = true, prio = NONE}
-               val rule = Drule.GEN_ALL th
-               val _ = derived := HOLset.add (!derived, concl rule)
-             in clasetLib.add_derived_rule spec (name, rule) current end
-           fun install eq current =
-             let val (out, back) = Thm.EQ_IMP_RULE eq
-             in
-               (* Use the contrapositive on a negative fact before the
-                  swapped introduction can exchange it with the goal. *)
-               current |> add clasetRules.Intro back
-                       |> add clasetRules.Dest out
-                       |> add clasetRules.Dest (Drule.CONTRAPOS back)
-             end
-           fun derive (({kind, safe, ...} : clasetLib.rulespec, (_, th)),
-                       current) =
-             if not safe orelse kind = clasetRules.Intro orelse
-                not (null (hyp th)) then current
-             else
-               case Option.mapPartial (inversion cs)
-                      (expose kind (Drule.SPEC_ALL th))
-                      handle HOL_ERR _ => NONE of
-                   NONE => current
-                 | SOME eq => install eq current
-           val extra = List.foldr derive cs (clasetLib.rules_of cs)
-         in (extra, !derived) end)
+    memoUtil.per_thread_function (fn () =>
+      memoUtil.keyed_memo (Lib.curry Portable.pointer_eq)
+        (fn cs =>
+           let
+             val derived = ref Term.empty_tmset
+             fun add kind th current =
+               let
+                 val name = clasetLib.fresh_rule_name
+                   {prefix = "__inverse_", from = 0} current
+                 val spec = {kind = kind, safe = true, prio = NONE}
+                 val rule = Drule.GEN_ALL th
+                 val _ = derived := HOLset.add (!derived, concl rule)
+               in clasetLib.add_derived_rule spec (name, rule) current end
+             fun install eq current =
+               let val (out, back) = Thm.EQ_IMP_RULE eq
+               in
+                 (* Use the contrapositive on a negative fact before the
+                    swapped introduction can exchange it with the goal. *)
+                 current |> add clasetRules.Intro back
+                         |> add clasetRules.Dest out
+                         |> add clasetRules.Dest (Drule.CONTRAPOS back)
+               end
+             fun derive (({kind, safe, ...} : clasetLib.rulespec, (_, th)),
+                         current) =
+               if not safe orelse kind = clasetRules.Intro orelse
+                  not (null (hyp th)) then current
+               else
+                 case Option.mapPartial (inversion cs)
+                        (expose kind (Drule.SPEC_ALL th))
+                        handle HOL_ERR _ => NONE of
+                     NONE => current
+                   | SOME eq => install eq current
+             val extra = List.foldr derive cs (clasetLib.rules_of cs)
+           in (extra, !derived) end))
 
   (* A safe rule can take the existential back to a larger instance of
      the very question that exposed it. No goal need repeat. Use the
