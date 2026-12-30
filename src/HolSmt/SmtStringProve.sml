@@ -2373,8 +2373,9 @@ struct
                   (case Lib.total intSyntax.dest_mult negative_sum of
                     SOME (factor, sum) =>
                       if Term.aconv factor negative_one andalso
-                         order (code, actual_code) = EQUAL andalso
-                         weighted_sum sum
+                         weighted_sum sum andalso
+                         SmtResource.optional_step_metadata order
+                           (code, actual_code) = SOME EQUAL
                       then SOME (premise, sum) else NONE
                   | NONE => NONE)
               | NONE => NONE
