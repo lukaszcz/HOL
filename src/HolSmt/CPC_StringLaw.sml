@@ -51,6 +51,10 @@ struct
           seq_indexof_source_upper, str_indexof_source_upper,
           seq_indexof_remaining_upper, str_indexof_remaining_upper,
           str_to_int_lower]]
+    | schemas StringContainsMultisetSubset =
+        [[cpc_count_contains, cpc_str_count_contains,
+          cpc_count_extract_upper, cpc_str_count_extract_upper,
+          cpc_count_replace_upper, cpc_str_count_replace_upper]]
     | schemas _ = []
 
   fun handles law = not (null (schemas law))
@@ -58,6 +62,7 @@ struct
 
   fun equation_rule ArithStringPredEntail = true
     | equation_rule ArithStringPredSafeApprox = true
+    | equation_rule StringContainsMultisetSubset = true
     | equation_rule _ = false
 
   fun records_result ConcatEq = true
@@ -622,6 +627,124 @@ struct
       else raise ERR "arith_entail" "expected equality to true"
     end
 
+  val count_const = Term.prim_mk_const {Thy = "cpcString", Name = "cpc_count"}
+  val rep_const = Term.prim_mk_const {Thy = "smtstring", Name = "smtstr_rep"}
+  val string_contains =
+    Term.prim_mk_const {Thy = "smtstring", Name = "smtstr_contains"}
+  val seq_contains =
+    Term.prim_mk_const {Thy = "rich_list", Name = "IS_SUBLIST"}
+
+  fun literal_rep tm =
+    let val (operator, word) = Term.dest_comb tm in
+      if Term.same_const operator rep_const andalso
+         Term.same_const (#1 (strip_comb word)) string_ctor andalso
+         null (Term.free_vars word)
+      then bossLib.EVAL tm
+      else raise ERR "literal_rep" "expected the representation of a literal"
+    end
+
+  val normalize_rep = SmtReplayCanon.dag_rewrite_conv
+    (Conv.FIRST_CONV (literal_rep :: List.map Conv.REWR_CONV
+      [cpc_rep_extract, cpc_rep_replace, smtstringTheory.smtstr_rep_concat]))
+
+  fun word_parts predicate root =
+    let
+      val found = ref (HOLset.empty Term.compare)
+      val () = SmtResource.app_dag (fn tm =>
+        if predicate tm then found := HOLset.add (!found, tm) else ()) root
+    in HOLset.listItems (!found) end
+
+  fun element_count x word = list_mk_icomb (count_const, [x, word])
+
+  fun count_bounds x word =
+    let
+      fun schemas tm =
+        case strip_comb tm of
+          (head, [_, _, _]) =>
+            (case Term.dest_thy_const head of
+               {Thy = "HolSmt", Name = "smt_seq_extract", ...} =>
+                 [cpc_count_extract_upper]
+             | {Thy = "HolSmt", Name = "smt_seq_replace", ...} =>
+                 [cpc_count_replace_upper]
+             | _ => [])
+        | _ => []
+      fun facts tm =
+        let
+          val count = element_count x tm
+          val laws = if Term.is_const (#1 (strip_comb tm)) then schemas tm
+                     else []
+        in
+          Drule.PART_MATCH lower cpc_count_nonnegative count ::
+          List.map (fn law => Drule.PART_MATCH upper law count) laws
+        end
+    in List.concat (List.map facts
+         (word_parts (fn tm => Term.type_of tm = Term.type_of word) word)) end
+
+  fun count_test x tm =
+    let
+      val (a, b) = dest_eq tm
+      val () = if Term.aconv a x then ()
+               else raise ERR "count_test" "expected a comparison with x"
+    in
+      if Term.aconv a b then Drule.EQT_INTRO (Thm.REFL a)
+      else if numSyntax.is_numeral a andalso numSyntax.is_numeral b then
+        bossLib.EVAL tm
+      else Drule.EQF_INTRO (SmtStepProve.prove [] (mk_neg tm))
+    end
+
+  val count_rewrites = List.map Conv.REWR_CONV
+    ([cpc_count_nil, cpc_count_cons, cpc_count_append] @
+     Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.COND_CLAUSES))
+
+  fun multiset equation =
+    let
+      val (contains, falsity) = dest_eq equation
+      val (head, _) = strip_comb contains
+      val subject = Thm.ASSUME contains
+      val subject =
+        if Term.same_const head string_contains then
+          Conv.CONV_RULE (Conv.REWR_CONV smtstringTheory.smtstr_contains_def)
+            subject
+        else subject
+      val (operator, terms) = strip_comb (Thm.concl subject)
+      val (haystack, needle) =
+        case terms of
+          [haystack, needle] =>
+            if Term.aconv falsity F andalso
+               Term.same_const operator seq_contains then (haystack, needle)
+            else raise ERR "multiset" "expected contains = false"
+        | _ => raise ERR "multiset" "expected a binary contains predicate"
+      val haystack_eq = normalize_rep haystack
+      val needle_eq = normalize_rep needle
+      val haystack = rhs (Thm.concl haystack_eq)
+      val needle = rhs (Thm.concl needle_eq)
+      val subject = Thm.EQ_MP
+        (Thm.MK_COMB (Thm.AP_TERM operator haystack_eq, needle_eq)) subject
+      val items = word_parts
+        (fn tm => Term.type_of tm = Term.type_of needle andalso
+                  listSyntax.is_cons tm) needle
+      val candidates = HOLset.listItems (List.foldl
+        (fn (tm, xs) => HOLset.add (xs, #1 (listSyntax.dest_cons tm)))
+        (HOLset.empty Term.compare) items)
+      val containment = Drule.MATCH_MP cpc_count_contains subject
+      fun refute x =
+        let
+          val bound = Drule.ISPEC x containment
+          val facts = distinct_facts
+            (bound :: (count_bounds x haystack @ count_bounds x needle))
+          val formula = list_mk_imp (List.map Thm.concl facts, F)
+          fun test tm =
+            if is_cond tm then Conv.RATOR_CONV (Conv.RATOR_CONV
+              (Conv.RAND_CONV (count_test x))) tm
+            else raise ERR "multiset" "expected a count conditional"
+          val conv = SmtReplayCanon.dag_rewrite_conv
+            (Conv.FIRST_CONV (test :: count_rewrites))
+          val norm = conv formula
+          val proof = SmtArithProve.prove (rhs (Thm.concl norm))
+        in Drule.LIST_MP facts (Thm.EQ_MP (Thm.SYM norm) proof) end
+      val absurd = Lib.tryfind refute candidates
+    in Drule.EQF_INTRO (Thm.NOT_INTRO (Thm.DISCH contains absurd)) end
+
   fun prove law {premise_sources, record_result} premises args =
     let
       fun endpoints () = concat_endpoints (premise_sources ())
@@ -669,6 +792,7 @@ struct
       | (ArithStringPredEntail, [], [equation]) => arith_entail false equation
       | (ArithStringPredSafeApprox, [], [equation]) =>
           arith_entail true equation
+      | (StringContainsMultisetSubset, [], [equation]) => multiset equation
       | _ => raise ERR "prove" "unexpected premises or arguments"
     end
 end

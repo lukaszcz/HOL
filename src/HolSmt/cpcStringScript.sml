@@ -1122,3 +1122,118 @@ Theorem str_to_int_lower:
 Proof
   rw [smtstr_to_int_def] >> intLib.ARITH_TAC
 QED
+
+Definition cpc_count_def:
+  cpc_count x (s : 'a list) = (&(LENGTH (FILTER ($= x) s)) : int)
+End
+
+Theorem cpc_count_nonnegative:
+  0 <= cpc_count x s
+Proof
+  simp [cpc_count_def]
+QED
+
+Theorem cpc_count_nil:
+  cpc_count x [] = 0
+Proof
+  simp [cpc_count_def]
+QED
+
+Theorem cpc_count_cons:
+  cpc_count x (y::s) = (if x = y then 1 else 0) + cpc_count x s
+Proof
+  rw [cpc_count_def] >> simp [ADD1, INT_ADD]
+QED
+
+Theorem cpc_count_append:
+  cpc_count x (s ++ t) = cpc_count x s + cpc_count x t
+Proof
+  simp [cpc_count_def, FILTER_APPEND, INT_ADD]
+QED
+
+Theorem cpc_count_take_drop[local]:
+  cpc_count x (TAKE n s) + cpc_count x (DROP n s) = cpc_count x s
+Proof
+  simp [GSYM cpc_count_append]
+QED
+
+Theorem cpc_count_take_upper[local]:
+  cpc_count x (TAKE i s) <= cpc_count x s
+Proof
+  mp_tac (Q.INST [`s` |-> `DROP i s`] cpc_count_nonnegative) >>
+  mp_tac (Q.INST [`n` |-> `i`] cpc_count_take_drop) >>
+  intLib.ARITH_TAC
+QED
+
+Theorem cpc_count_drop_upper[local]:
+  cpc_count x (DROP i s) <= cpc_count x s
+Proof
+  mp_tac (Q.INST [`s` |-> `TAKE i s`] cpc_count_nonnegative) >>
+  mp_tac (Q.INST [`n` |-> `i`] cpc_count_take_drop) >>
+  intLib.ARITH_TAC
+QED
+
+Theorem cpc_count_extract_upper:
+  cpc_count x (smt_seq_extract s i n) <= cpc_count x s
+Proof
+  rw [smt_seq_extract_def] >>
+  simp [cpc_count_nil, cpc_count_nonnegative] >>
+  irule INT_LE_TRANS >>
+  qexists `cpc_count x (DROP (Num i) s)` >>
+  simp [cpc_count_take_upper, cpc_count_drop_upper]
+QED
+
+Theorem cpc_count_replace_upper:
+  cpc_count x (smt_seq_replace s t r) <= cpc_count x s + cpc_count x r
+Proof
+  Cases_on `smt_seq_indexof_aux t 0 s` >>
+  simp [smt_seq_replace_def, smt_seq_replace_raw_def, cpc_count_append]
+  >- (mp_tac (Q.INST [`s` |-> `r`] cpc_count_nonnegative) >>
+      intLib.ARITH_TAC) >>
+  rename1 `smt_seq_indexof_aux t 0 s = SOME i` >>
+  `DROP (i + LENGTH t) s = DROP (LENGTH t) (DROP i s)` by
+    simp [DROP_DROP_T, ADD_COMM] >>
+  `cpc_count x (DROP (i + LENGTH t) s) <= cpc_count x (DROP i s)` by
+    asm_rewrite_tac [cpc_count_drop_upper] >>
+  mp_tac (Q.INST [`n` |-> `i`] cpc_count_take_drop) >>
+  intLib.ARITH_TAC
+QED
+
+Theorem cpc_count_factor[local]:
+  cpc_count x t <= cpc_count x (pre ++ (t ++ post))
+Proof
+  REWRITE_TAC [cpc_count_append] >>
+  `0 <= cpc_count x pre /\ 0 <= cpc_count x post` by
+    simp [cpc_count_nonnegative] >>
+  intLib.ARITH_TAC
+QED
+
+Theorem cpc_count_contains:
+  !x. IS_SUBLIST s t ==> cpc_count x t <= cpc_count x s
+Proof
+  metis_tac [IS_SUBLIST_APPEND, cpc_count_factor]
+QED
+
+Theorem cpc_str_count_extract_upper:
+  cpc_count x (smtstr_rep (smtstr_substr s i n)) <= cpc_count x (smtstr_rep s)
+Proof
+  REWRITE_TAC [rep_extract] >> MATCH_ACCEPT_TAC cpc_count_extract_upper
+QED
+
+Theorem cpc_str_count_replace_upper:
+  cpc_count x (smtstr_rep (smtstr_replace s t r)) <=
+  cpc_count x (smtstr_rep s) + cpc_count x (smtstr_rep r)
+Proof
+  REWRITE_TAC [rep_replace_bridge] >> MATCH_ACCEPT_TAC cpc_count_replace_upper
+QED
+
+Theorem cpc_str_count_contains:
+  smtstr_contains s t ==> cpc_count x (smtstr_rep t) <=
+                         cpc_count x (smtstr_rep s)
+Proof
+  simp [smtstr_contains_def, cpc_count_contains]
+QED
+
+(* Shared representation equations for proofs over String literals. *)
+Theorem cpc_rep_extract = rep_extract
+Theorem cpc_rep_replace = rep_replace_bridge

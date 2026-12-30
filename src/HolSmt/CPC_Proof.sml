@@ -29,6 +29,7 @@ struct
     | StringExt
     | ArithStringPredEntail
     | ArithStringPredSafeApprox
+    | StringContainsMultisetSubset
     | ReInter
     | ReConcat
     | ReUnfoldNeg
@@ -298,6 +299,8 @@ struct
       HCoreLaw ArithStringPredEntail),
     mk_rule RareRewrite ("arith-string-pred-safe-approx",
       HCoreLaw ArithStringPredSafeApprox),
+    mk_rule RareRewrite ("str-ctn-multiset-subset",
+      HCoreLaw StringContainsMultisetSubset),
     mk_rule RareRewrite ("re-eq-elim",
       HCoreLaw ReEqElim),
     mk_rule RareRewrite ("re-inter-inclusion",
