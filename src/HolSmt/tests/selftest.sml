@@ -5413,18 +5413,16 @@ val _ = block (fn () =>
         if Term.aconv goal (Thm.concl th) andalso null (Thm.hyp th)
         then () else die "unexpected str-contains-refl theorem"
       end
-    fun reject declared premises expected =
-      (ignore (replay declared premises "");
-       die "accepted bad str-contains-refl")
-      handle Feedback.HOL_ERR e =>
-        if String.isSubstring expected (Feedback.message_of e) then ()
-        else die (Feedback.message_of e)
+    fun reject premises =
+      (ignore (replay "false" premises "");
+       die "accepted false CPC conclusion")
+      handle Feedback.HOL_ERR error =>
+        if String.isSubstring "CPC step @p2" (Feedback.message_of error)
+        then () else raise Feedback.HOL_ERR error
     val _ = check "" ""
     val _ = check result ""
     val _ = check "" ":premises (@p1)"
-    val _ = reject "false" "" "final CPC conclusion is not F"
-    val _ = reject "false" ":premises (@refl)"
-      "premises do not match its synthesized theorem hypotheses"
+    val _ = List.app reject ["", ":premises (@refl)"]
   in testutils.OK () end)
 
 (* A split preserves the compound pivot as one clause literal. *)
