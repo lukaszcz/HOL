@@ -529,13 +529,19 @@ fun is_search (Node {search, ...}) = Option.isSome search
 fun with_omissions misses leaving
   (node as Node {goals, goal_count, store, replay, level, paths, readings,
                  untouched, avoids, forms, redexes, tried, written, search,
-                 context, safe_done, ...}) =
+                 context, safe_done, rendering, undetermined, ...}) =
   case search of
       NONE => node
     | SOME _ =>
-        make_node (forms, redexes, tried, SOME leaving, context) goals
-          goal_count store replay level paths
-          (misses safe_done) readings untouched written avoids
+        (* Omissions affect safe misses, not the state key or its metas. *)
+        Node {goals = goals, goal_count = goal_count, store = store,
+              replay = replay, size = ref NONE, level = level, paths = paths,
+              safe_done = misses safe_done, untouched = untouched,
+              avoids = avoids, rendering = rendering, readings = readings,
+              spellings = ref Inttab.empty, written_forms = ref Inttab.empty,
+              undetermined = undetermined, forms = forms, redexes = redexes,
+              tried = tried, written = written, search = SOME leaving,
+              context = context}
 
 val leaving_out = with_omissions not_safe_done
 
