@@ -75,7 +75,7 @@ val instance : linarithData.linarith_instance =
 
 val _ = linarithPost.register
   [realSimps.REAL_REDUCE_ss,realSimps.RMULCANON_ss,
-   realSimps.RMULRELNORM_ss] instance
+   realSimps.RMULRELNORM_ss] [] instance
 
 val _ =
   linarithData.register_injection

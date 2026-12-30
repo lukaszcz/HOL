@@ -135,10 +135,16 @@ sig
      operators. Only the instance's explicit theorems, injections and
      ambient rules declare operators, not the contents of closures.
      The procedures must not call user code with side effects. This
-     neither installs fragments nor changes the instance. Use plain
-     registration, including for replacement, if in doubt. *)
+     does not install fragments. Comparisons are hypothesis-free,
+     monomorphic equivalences reading a binary comparison of x with
+     f y (in either order) as another binary comparison on those
+     variables. Only the cached solver tries this alternative, not
+     simp or the native arithmetic search. Plain registration also
+     withdraws these readings. *)
   val register_instance_with :
-    simpLib.ssfrag list -> linarith_instance -> unit
+    {reductions : simpLib.ssfrag list, comparisons : thm list} ->
+    linarith_instance -> unit
+  val instance_comparisons : linarith_instance -> thm list
   val instance_reductions : linarith_instance -> simpLib.ssfrag list option
   val instance_for : hol_type -> linarith_instance option
   val all_instances : unit -> linarith_instance list

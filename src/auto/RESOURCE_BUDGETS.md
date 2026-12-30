@@ -80,7 +80,16 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   question and each context theorem only after the arithmetic
   applicability check.  A: row-pair eliminations, disequality branches,
   search nodes.  N: decomposition, row construction, preprocessing,
-  augmentation, justification replay.
+  augmentation, justification replay. Before the native component
+  search a fresh query can try rows on operands hidden by a registered
+  split, including an alternate comparison across a projection. This
+  local proof has a ceiling of 65,536 C, 2,048 A and 4,096 N within
+  the same account. That accommodates the two-carrier bounds with
+  nested splits (about 50,000 C, 1,100 A and 1,700 N), while cutting
+  off larger cross-products. The ceiling applies to unbudgeted calls
+  too, so a failed alternative always means the same thing. A caller
+  cutoff is not a failure to cache; a local cutoff goes on to the
+  original search. Neither refunds work.
 - Clasimp child-first traversal (the `charge` of a
   `Traverse.child_first_policy`).  N: each traversal step, one of them
   for each decision procedure asked about a term.  Whether a read

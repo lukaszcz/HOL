@@ -909,8 +909,8 @@ val _ =
                (linarithSolve.Asm 0, linarithSolve.Asm 1))
          val theorem = replay ()
            handle exn =>
-             (linarithData.register_instance intLinarith.instance; raise exn)
-         val _ = linarithData.register_instance intLinarith.instance
+             (intLinarith.register (); raise exn)
+         val _ = intLinarith.register ()
        in
          Term.aconv (Thm.concl theorem) boolSyntax.F andalso !side_calls = 0
        end)
@@ -1007,8 +1007,9 @@ val _ =
              (fn message => warnings := message :: !warnings)
          fun restore () = Feedback.WARNING_outstream := saved
          val _ =
-           (List.app linarithData.register_instance
-              [int_instance, real_instance, rat_instance];
+           (intLinarith.register ();
+            List.app linarithData.register_instance
+              [real_instance,rat_instance];
             List.app linarithData.register_injection
               (List.rev old_injections);
             restore ())
@@ -1102,6 +1103,56 @@ val _ =
          valid_closes tactic
            ([qleq qx qy, qleq qy qz], conditional_goal (qleq qx qz))
        end)
+
+val _ =
+  check
+    ("LINARITH_ss reaches the operands of split operators",
+     fn () =>
+       let
+         val tac = simpLib.ASM_SIMP_TAC side_ss []
+         val facts = [``(i:int) < j``,``(x:int) < y``]
+       in
+         valid_closes tac (facts,``int_min i j < int_max i j``) andalso
+         valid_closes tac (List.rev facts,``int_max (i - j) 0 <= 0``)
+       end)
+
+val _ =
+  check
+    ("LINARITH_ss combines bounds across the Num projection",
+     fn () =>
+       let
+         val facts = [``(i:int) <> j``,``(a:num) <> b``,
+                      ``a < (2:num)``,``b < (2:num)``]
+       in
+         valid_closes (simpLib.ASM_SIMP_TAC side_ss [])
+           (facts,``a + b <= Num (int_max (ABS i) (ABS j))``)
+       end)
+
+val _ =
+  check
+    ("a cached comparison uses the current proof of a local bound",
+     fn () =>
+       let
+         val row = ``(i:int) < j``
+         val first = ``(i:int) + 1 < j``
+         val next = ``(i:int) + 2 < j``
+         val outer = ``(i:int) + 3 < j``
+         fun derive a b =
+           Thm.MP (linarithLib.LINARITH_PROVE (boolSyntax.mk_imp (a,b)))
+                  (Thm.ASSUME a)
+         val query = ``int_min i j < int_max i j``
+         val solver = linarithLib.linarith_solver_with_facts
+                        [derive outer first]
+         fun uses term =
+           let
+             val th = #solve solver
+               {context_thms=[derive term row], stack=[], recurse=Conv.NO_CONV}
+               query
+           in
+             aconv (concl th) query andalso
+             Lib.list_eq aconv (hyp th) [term]
+           end
+       in uses first andalso uses next end)
 
 (* Translation of the 20 lemma goals in Isabelle's Arith_Examples.thy at
    f7e02b7e1f31 that need int, real or rat syntax, in source order.  The
@@ -1282,8 +1333,8 @@ val _ =
          val result =
            valid_closes (linarithLib.LINARITH_TAC []) renamed_goal
            handle error =>
-             (linarithData.register_instance int_instance; raise error)
-         val _ = linarithData.register_instance int_instance
+             (intLinarith.register (); raise error)
+         val _ = intLinarith.register ()
        in
          ordinary_declines andalso result
        end)
@@ -1303,7 +1354,7 @@ val _ =
            in null (Thm.hyp th) andalso Term.aconv (Thm.concl th) tm end
          val _ = linarithData.register_instance renamed_instance
          val warm = Portable.finally
-           (fn () => linarithData.register_instance int_instance)
+           intLinarith.register
            solves (numSyntax.mk_leq (m,m))
        in warm andalso solves (Thm.concl square) end)
 
@@ -1592,7 +1643,7 @@ val _ =
            valid_closes (linarithLib.LINARITH_TAC [])
              ([``100 <= (c : int)``, ``0 % 5 = (c : int)``], boolSyntax.F)
            handle Feedback.HOL_ERR _ => false
-         val _ = linarithData.register_instance int_instance
+         val _ = intLinarith.register ()
        in
          proved
        end)

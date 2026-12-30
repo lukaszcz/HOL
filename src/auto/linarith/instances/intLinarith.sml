@@ -164,8 +164,22 @@ val instance : linarithData.linarith_instance =
       linarithInstTheory.INT_ABS_SPLIT],
    atom_facts = atom_facts}
 
-val _ = linarithPost.register
-  [intReduce.INT_REDUCE_ss] instance
+(* Reflect the comparison, then read the round trip through Num as
+   absolute value. Keep the original reading under nested operators. *)
+val comparisons =
+  let
+    val n = Term.mk_var ("n",numSyntax.num)
+    val i = Term.mk_var ("i",intSyntax.int_ty)
+    val v = intSyntax.mk_Num i
+    fun project args =
+      GEN_ALL (Rewrite.PURE_REWRITE_RULE [integerTheory.Num_EQ_ABS]
+                 (SYM (SPECL args integerTheory.INT_LE)))
+  in map project [[n,v],[v,n]] end
+
+fun register () =
+  linarithPost.register [intReduce.INT_REDUCE_ss] comparisons instance
+
+val _ = register ()
 
 val _ =
   linarithData.register_injection

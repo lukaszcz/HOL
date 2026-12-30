@@ -2201,9 +2201,10 @@ fun component_caches procedure =
         val recent = if narrow then !reduced else !full
         val offered = Portable.HOLSusp.delay (fn () => counts context)
       in recent (ref Termtab.empty, offered) context end
-  in (query, clear, proved) end
+  in (query, clear, proved, remember) end
 
-val (unguarded_cached_linarith, clear_components, global_proofs) =
+val (unguarded_cached_linarith, clear_components, global_proofs,
+     remember_global) =
   component_caches cache_visible_procedure
 
 (* The answers given under the last few contexts, each answer by its
@@ -2393,7 +2394,8 @@ fun asked_conversion () =
       SOME (SOME conversion) => conversion
     | _ => decline_component
 
-val (budgeted_cached, clear_budgeted_components, budgeted_proofs) =
+val (budgeted_cached, clear_budgeted_components, budgeted_proofs,
+     remember_budgeted) =
   component_caches (fn limited => fn context => fn tm =>
     asked_conversion () limited context tm)
 
@@ -2694,17 +2696,199 @@ fun answers_for clear latest (envelope : envelope) =
              use_answers answers)
   end
 
+(* A component sees an arithmetic atom as one variable. For example,
+   i < j is in neither component of min i j < max i j. Splitting the
+   operators exposes both variables. Try the local rows on just those
+   operands before asking RCACHE its original question. Do not join
+   components in the cache: even one extra split can cost a proof. *)
+local
+  val comparisons = linarithData.memo (fn () =>
+    let
+      fun prepare th =
+        let
+          val (relation,left,right) = linarithDecomp.binary_parts
+            (boolSyntax.lhs (snd (boolSyntax.strip_forall (concl th))))
+          val on_left = is_comb left
+          val operator = rator (if on_left then left else right)
+        in (relation,operator,on_left,Conv.REWR_CONV th) end
+    in
+      List.concat (map (map prepare o linarithData.instance_comparisons)
+                     (linarithData.all_instances ()))
+    end)
+
+  (* A reading changes only the question being proved, never the
+     premises, an answer left open by simp, or the native search. *)
+  fun reading work rules (relation,left,right) =
+    let
+      fun fits (rel,opn,on_left,convert) =
+        let val side = if on_left then left else right
+        in
+          candidate work;
+          same_const relation rel andalso is_comb side andalso
+          same_const opn (rator side)
+        end
+    in
+      case List.filter fits rules of [one] => SOME one | _ => NONE
+    end
+
+  exception Skip
+  fun require true = ()
+    | require false = raise Skip
+
+  fun local_rows work direct translated context question =
+    let
+      val exposed = ref Termtab.empty
+      val visible = ref Termtab.empty
+      val remaining = ref (#split_limit default_config)
+      fun visit hidden atom =
+        (candidate work;
+         if is_var atom then
+           if hidden then exposed := Termtab.insert_set atom (!exposed)
+           else visible := Termtab.insert_set atom (!visible)
+         else
+           let
+             val _ = require (!remaining > 0)
+             val _ = remaining := !remaining - 1
+             fun inspect operand =
+               (normalization work;
+                List.app (visit true)
+                  (linarithDecomp.expression_atoms operand))
+           in
+             if direct atom then List.app inspect (#2 (strip_comb atom))
+             else require (case translated of
+                       NONE => false
+                     | SOME opn => is_comb atom andalso
+                                   same_const opn (rator atom))
+           end)
+      val _ = normalization work
+      val _ = List.app (visit false) (decomp_atoms question)
+      val reached = ref false
+      fun contains vars atom = Termtab.defined (!vars) atom
+      fun relevant atom =
+        (candidate work; contains visible atom orelse contains exposed atom)
+      fun hidden atom =
+        (candidate work; not (contains visible atom))
+      fun select (th,rows) =
+        let
+          val _ = candidate work
+          val _ = normalization work
+          val tm = concl th
+          (* Keep exclusions between variables. A derived exclusion
+             introduces a branch of its own even if the two simpler
+             rows already suffice. The native search keeps them all. *)
+          fun simple tm =
+            case Lib.total boolSyntax.dest_neg tm of
+                SOME body =>
+                  (case Lib.total boolSyntax.dest_eq body of
+                       SOME (a,b) => is_var a andalso is_var b
+                     | NONE => true)
+              | NONE => true
+          val atoms = if simple tm then decomp_atoms tm else []
+        in
+          if null atoms orelse not (List.all relevant atoms) then rows
+          else
+            (if List.all hidden atoms then reached := true else ();
+             th :: rows)
+        end
+      val rows = List.foldl select [] context
+      val _ = require (!reached orelse isSome translated andalso null rows)
+    in rows end
+
+  fun projected work ctxt context tm parts =
+    let
+      val bridge = reading work (comparisons ()) parts
+      val (_,left,right) = parts
+      (* Leave a comparison already in the context, even a stricter
+         one, to the native search in its original carrier. *)
+      fun same_sides th =
+        let val row = concl th
+        in
+          candidate work;
+          is_comb row andalso is_comb (rator row) andalso
+          aconv (rand row) right andalso aconv (rand (rator row)) left
+        end
+      val _ = require (isSome bridge orelse not (null context))
+      val (opn,change,question) =
+        case bridge of
+            NONE => (NONE,NONE,tm)
+          | SOME (_,opn,on_left,convert) =>
+              let
+                val _ = require (is_comb (rand (if on_left then left
+                                                else right)))
+                val _ = normalization work
+                val th = convert tm handle HOL_ERR _ => raise Skip
+              in (SOME opn,SOME th,boolSyntax.rhs (concl th)) end
+      val direct = #has_direct (cached_splitter ctxt) work
+      val _ = require (direct (rand question) orelse
+                       direct (rand (rator question)))
+      val _ = require (not (List.exists same_sides context))
+      val rows = local_rows work direct opn context question
+      val proof =
+        case forward_prove_with Supporting work "projected" ctxt
+               (map Thm.concl rows) question of
+            SOME th => th
+          | NONE => raise Skip
+      (* Keep the statement proof too. A later context can give the
+         very same rows with different external hypotheses. *)
+      val raw = case change of
+          NONE => proof
+        | SOME th => (normalization work; EQ_MP (SYM th) proof)
+      fun discharge th result =
+        (normalization work; discharge_used th result)
+    in (raw,Lib.rev_itlist discharge rows raw) end
+
+  (* A fixed ceiling on the extra search, not an allowance on top of
+     the caller's. A local cutoff leaves the native search to answer.
+     A caller cutoff must escape: no miss may stand for that question. *)
+  val ceiling = {candidates=SOME 65536, applications=SOME 2048,
+                 normalization=SOME 4096}
+in
+  fun with_operands remember ctxt parent context tm run =
+    if not (is_comb tm andalso is_comb (rator tm)) then run ()
+    else
+      let val parts as (_,left,right) = linarithDecomp.binary_parts tm
+      in
+        if not (is_comb left orelse is_comb right) orelse aconv left right
+        then run ()
+        else
+          let
+            val budget = case parent of
+                NONE => searchBudget.create ceiling
+              | SOME b => searchBudget.child b ceiling
+            val work = budget_work budget
+                         (traceUtil.level_of linarithData.tracer ctxt)
+            fun attempt check =
+              let
+                val result = SOME (projected work ctxt context tm parts)
+                             handle Skip => NONE
+              in
+                case check () of NONE => result | SOME e => raise e
+              end
+            fun try () = searchBudget.with_cutoffs budget attempt
+          in
+            case searchBudget.on_refusal budget (K NONE) try of
+                SOME (raw,th) => (remember tm raw; th)
+              | NONE => run ()
+          end
+      end
+end
+
 (* The conversion and solver screen queries before calling this. *)
 fun cached_with_source source context tm =
   let
-    val _ = discard_stale_results (Context.snapshot ())
+    val ctxt = Context.snapshot ()
+    val _ = discard_stale_results ctxt
     val envelope = source ()
     val answers = answers_for clear_components global_answers envelope
     val reached = reached_by (#variables envelope) context tm
   in
     with_envelope clear_components global_proofs envelope answers reached tm
       (fn narrow => fn combined => fn () =>
-         EQT_ELIM (cached_prove narrow combined tm))
+         let fun run () = EQT_ELIM (cached_prove narrow combined tm)
+         in
+           if narrow then run ()
+           else with_operands remember_global ctxt NONE reached tm run
+         end)
   end
 
 (* [cache_check] admits [~tm] exactly when [tm] decomposes: [~tm] is
@@ -2823,8 +3007,11 @@ fun memo_budgeted_with_arith ctxt budget =
               if numeric then linarithNum.order_forest charge combined tm
               else (charge (); List.app (fn _ => charge ()) combined; false)
           in
-            prove (if model then decline_component else conversion)
-              narrow combined
+            if model then prove decline_component narrow combined
+            else if narrow then prove conversion narrow combined
+            else fn () =>
+              with_operands remember_budgeted ctxt (SOME budget) reached tm
+                (prove conversion narrow combined)
           end
       in
         (* A remembered answer does no work, so it charges none. *)
@@ -3001,6 +3188,7 @@ fun linarith_solver_budgeted ctxt budget =
    the load is that client's request for the carrier; num is the carrier
    this library ships with and has to be there for everyone who opens
    it. *)
-val _ = linarithData.register_instance_with [] linarithNum.instance
+val _ = linarithData.register_instance_with
+          {reductions=[],comparisons=[]} linarithNum.instance
 
 end

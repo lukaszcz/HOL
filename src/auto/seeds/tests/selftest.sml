@@ -164,6 +164,14 @@ val _ =
 
 val _ =
   check
+    ("FORCE compares projected integer sums within its budget",
+     fn () =>
+       solved (clasimpLib.FORCE_TAC [])
+         ``Num (int_max ((i:int) + j) 0) <=
+           Num (int_max i 0) + Num (int_max j 0)``)
+
+val _ =
+  check
     ("integer multiples use known divisibility and retain witnesses",
      fn () =>
        List.all

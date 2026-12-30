@@ -6,6 +6,8 @@ sig
 
   val demult :
     Term.term * Arbrat.rat -> Term.term option * Arbrat.rat
+  (* The non-cancelled atoms of a single arithmetic expression. *)
+  val expression_atoms : Term.term -> Term.term list
   val decomp : Term.term -> linarithSolve.decomp option
   val constant_difference : linarithSolve.decomp -> bool
   val vacuous : linarithSolve.decomp -> bool

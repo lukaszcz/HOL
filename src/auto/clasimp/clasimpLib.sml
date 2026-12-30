@@ -16785,12 +16785,13 @@ local
       fun injection ({injection={inj,hom={le,lt,eq,add,mul},...},...}
                      : linarithData.derived_injection) =
         (charge (); walk inj; List.app record [le,lt,eq,add,mul])
-      fun carrier ({kit,discrete,pre_split,nnf_rules,...}
+      fun carrier (instance as {kit,discrete,pre_split,nnf_rules,...}
                    : linarithData.linarith_instance) =
         let val {add_mono,mult_mono,not_le,not_less,neqE,...} = kit
         in
           charge (); List.app record [not_le,not_less,neqE];
           List.app (List.app record) [add_mono,mult_mono,pre_split,nnf_rules];
+          List.app record (linarithData.instance_comparisons instance);
           Option.app (List.app record o #lessD) discrete
         end
       val _ = if strict then

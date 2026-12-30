@@ -283,6 +283,8 @@ fun poly tm : polynomial =
     (List.foldl collect [] newest, constant)
   end
 
+fun expression_atoms tm = map #1 (#1 (poly tm))
+
 fun relation tm =
   case Lib.total boolSyntax.dest_eq tm of
       SOME (left, right) => SOME (linarithSolve.REL_EQ, left, right)

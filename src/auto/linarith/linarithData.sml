@@ -164,6 +164,7 @@ type instance_implications = {
 
 type instance_derived = {
   reductions : simpLib.ssfrag list option,
+  comparisons : thm list,
   implications : instance_implications,
   compound_ops : (term -> bool) list
 }
@@ -191,8 +192,9 @@ fun derive_implications (instance : linarith_instance) =
      lessD = List.concat (map implications lessD)}
   end
 
-fun derive_instance reductions instance =
-  {reductions = reductions, implications = derive_implications instance,
+fun derive_instance (reductions,comparisons) instance =
+  {reductions = reductions, comparisons = comparisons,
+   implications = derive_implications instance,
    compound_ops = build_compound_ops instance}
 
 val instance_registry =
@@ -200,11 +202,11 @@ val instance_registry =
 
 fun instance_entries () = Sref.value instance_registry
 
-fun register reductions instance =
+fun register config instance =
   let
     val ty = #ty instance
     fun same_carrier (entry, _) = same_type ty (#ty entry)
-    val entry = (instance, derive_instance reductions instance)
+    val entry = (instance, derive_instance config instance)
     val replaced =
       Sref.gen_update instance_registry
         (fn entries =>
@@ -220,8 +222,35 @@ fun register reductions instance =
       ()
   end
 
-val register_instance = register NONE
-fun register_instance_with fragments = register (SOME fragments)
+val register_instance = register (NONE,[])
+
+(* The left side is a binary comparison with one unary projection.
+   Rewriting it must not introduce a parameter or a hypothesis. *)
+fun check_comparison th =
+  let
+    val (_,body) = boolSyntax.strip_forall (concl th)
+    val (left,right) = boolSyntax.dest_eq body
+    fun ordinary tm =
+      case strip_comb tm of
+          (head,[a,b]) => is_const head andalso type_of tm = Type.bool
+        | _ => false
+    fun projection (a,b) =
+      is_var a andalso is_comb b andalso is_const (rator b) andalso
+      is_var (rand b)
+    fun form tm =
+      let val a = rand (rator tm) and b = rand tm
+      in projection (a,b) orelse projection (b,a) end
+  in
+    if null (hyp th) andalso null (type_vars_in_term body) andalso
+       ordinary left andalso ordinary right andalso form left andalso
+       HOLset.isSubset (Term.FVL [right] Term.empty_varset,
+                        Term.FVL [left] Term.empty_varset)
+    then () else raise ERR "register_instance_with" "bad comparison"
+  end
+
+fun register_instance_with {reductions,comparisons} instance =
+  (List.app check_comparison comparisons;
+   register (SOME reductions,comparisons) instance)
 
 (* Decomposition asks for the carrier of every subterm it examines, so
    the registry is indexed rather than scanned; register_instance keeps
@@ -256,12 +285,17 @@ fun registered_instance (instance : linarith_instance) =
 fun derived_instance instance =
   case registered_instance instance of
       SOME derived => derived
-    | NONE => derive_instance NONE instance
+    | NONE => derive_instance (NONE,[]) instance
 
 fun instance_reductions instance =
   case registered_instance instance of
       SOME derived => #reductions derived
     | NONE => NONE
+
+fun instance_comparisons instance =
+  case registered_instance instance of
+      SOME derived => #comparisons derived
+    | NONE => []
 
 fun instance_implications instance = #implications (derived_instance instance)
 
