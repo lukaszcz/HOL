@@ -9750,6 +9750,7 @@ local
           (checked (profile "CPC(rung:trust/scoped_arithmetic)"
              prove_scoped_arithmetic))
           (checked (profile "CPC(rung:trust/rdiv)" replay_rdiv))
+      exception OrdinaryTrustTail
       fun specialized () =
       if allow_defer andalso Option.isSome (#private_const_hyps state)
           andalso has_private_const target then
@@ -9867,7 +9868,7 @@ local
         profile "CPC(rung:trust/set)" replay_set ()
       else if fp_context () then
         profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
-      else if allow_defer then arithmetic ()
+      else if allow_defer then raise OrdinaryTrustTail
       else SmtResource.or_else arithmetic general
       fun attempt () =
         (if Term.aconv target boolSyntax.F andalso
@@ -9878,7 +9879,9 @@ local
     in
       (* Closure of a previously deferred step retains its own checked
          ladder and may leave an assumption for the source-context proof. *)
-      if allow_defer then SmtResource.or_else attempt general
+      if allow_defer then
+        (attempt () handle OrdinaryTrustTail => general ()
+                         | Feedback.HOL_ERR _ => general ())
       else checked specialized ()
     end)
 
