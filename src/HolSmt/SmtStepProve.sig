@@ -20,6 +20,10 @@ sig
      called under [SmtResource.scoped_rung] with [Budgeted]. *)
   val prove : Thm.thm list -> Term.term -> Thm.thm
 
+  (* Supply additional checked premises only after an ordinary refusal. *)
+  val prove_with_context :
+    Thm.thm list -> (unit -> Thm.thm list) -> Term.term -> Thm.thm
+
   (* Arithmetic on projected counts, with congruence in the element theory. *)
   val prove_multiplicities : Term.term -> Thm.thm
 

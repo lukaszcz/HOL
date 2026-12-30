@@ -943,4 +943,23 @@ struct
   fun prove premises target =
     SmtSeqEquations.with_cancellation_cache (prove_under premises) target
 
+  fun prove_with_context premises context target =
+    let
+      fun attempt () = Exn.Res (prove premises target)
+        handle error as Feedback.HOL_ERR _ => Exn.Exn error
+      val ((result, breached), limited) = SmtResource.track_local_limits
+        (SmtResource.track_step_breach attempt) ()
+    in
+      case result of
+        Exn.Res theorem => theorem
+      | Exn.Exn (error as Feedback.HOL_ERR details) =>
+          if breached orelse limited orelse SmtResource.is_limit details
+          then raise error
+          else
+            (case context () of
+               [] => raise error
+             | assumptions => prove (premises @ assumptions) target)
+      | Exn.Exn error => raise error
+    end
+
 end

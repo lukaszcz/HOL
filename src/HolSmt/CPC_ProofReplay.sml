@@ -9743,11 +9743,9 @@ local
              additional bounds stated using indexed algebraic roots. *)
           SmtNonlinearProve.refute_bounded (List.map Thm.ASSUME scope @ prems)
         end
-      fun shared premises =
-        exact (profile "CPC(rung:trust/step)" (SmtStepProve.prove premises)
-          target)
-      fun general () = shared prems
-      fun general_in_context () =
+      fun general () =
+        exact (profile "CPC(rung:trust/step)" (SmtStepProve.prove prems) target)
+      fun additional_context () =
         let
           val known = HOLset.fromList Term.compare (List.map Thm.concl prems)
           fun collect (tm, (seen, assumed)) =
@@ -9756,7 +9754,10 @@ local
           val context =
             HOLset.listItems (#asserted_hyps state) @ #scope_hyps state
           val (_, assumed) = List.foldl collect (known, []) context
-        in shared (prems @ List.rev assumed) end
+        in List.rev assumed end
+      fun general_in_context () =
+        exact (profile "CPC(rung:trust/step)"
+          (SmtStepProve.prove_with_context prems additional_context) target)
       fun arithmetic () =
         SmtResource.or_else
           (checked (profile "CPC(rung:trust/scoped_arithmetic)"
