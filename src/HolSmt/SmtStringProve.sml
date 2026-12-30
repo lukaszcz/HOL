@@ -2598,7 +2598,8 @@ struct
           NONE => NONE
         | SOME (candidate as (_, is_lower, _, code)) =>
             Option.map (prove candidate)
-              (Portable.first_opt (fn _ => difference is_lower code) logical_inputs))
+              (Portable.first_opt (fn _ => difference is_lower code)
+                logical_inputs))
         antecedents
     end
 
