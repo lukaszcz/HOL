@@ -13,5 +13,7 @@ sig
     {premises : Thm.thm list, args : Term.term list,
      stated : unit -> Term.term option,
      congruence : unit -> Thm.thm, distinct_value : Term.term -> Thm.thm,
-     concat_arities : unit -> int option * int option} -> Thm.thm
+     concat_endpoints : unit -> CPC_Proof.term_provenance *
+                                  CPC_Proof.term_provenance,
+     record_concat : CPC_Proof.located_term -> unit} -> Thm.thm
 end

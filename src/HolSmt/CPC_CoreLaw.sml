@@ -690,11 +690,12 @@ struct
         if CPC_StringLaw.handles law then SequenceLaw law
         else Schematic (theorems law)
 
-  fun specialized {congruence, distinct_value, concat_arities}
+  fun specialized {congruence, distinct_value, concat_endpoints, record_concat}
       method premises args target =
     case method of
-      SequenceLaw law => exact target
-        (CPC_StringLaw.prove law concat_arities premises args)
+      SequenceLaw law => exact target (CPC_StringLaw.prove law
+        {concat_endpoints = concat_endpoints, record_concat = record_concat}
+        premises args)
     | Congruence => exact target (congruence ())
     | Distinct =>
         (case target of
@@ -749,28 +750,36 @@ struct
         | NONE => argument_equation method args
       val services =
         {congruence = fn () => pairwise_cong premises args,
-         concat_arities = fn () => (NONE, NONE),
+         concat_endpoints = fn () => (AtomicProvenance, AtomicProvenance),
+         record_concat = ignore,
          distinct_value = SmtDatatypeProve.datatype_prove_with_admission
            (SmtDatatypeProve.default_admission ())}
     in prove_target services method premises args target end
 
   fun prove_lazy law
-      {premises, args, stated, congruence, distinct_value, concat_arities} =
+      {premises, args, stated, congruence, distinct_value, concat_endpoints,
+       record_concat} =
     let
-      val services = {congruence = congruence, distinct_value = distinct_value,
-                      concat_arities = concat_arities}
+      val services =
+        {congruence = congruence, distinct_value = distinct_value,
+         concat_endpoints = concat_endpoints, record_concat = record_concat}
       val method = method law
       val target = argument_equation method args
     in
-      case attempt (fn () => specialized services method premises args target) of
-        SOME theorem => theorem
-      | NONE =>
-          case stated () of
-            NONE => fallback premises target
-          | printed =>
-              (case (method, target) of
-                 (Congruence, _) => fallback premises printed
-               | (_, SOME _) => fallback premises printed
-               | _ => prove_target services method premises args printed)
+      case method of
+        SequenceLaw ConcatEq => prove_target services method premises args
+          (stated ())
+      | _ =>
+          (case attempt (fn () =>
+                  specialized services method premises args target) of
+             SOME theorem => theorem
+           | NONE =>
+               case stated () of
+                 NONE => fallback premises target
+               | printed =>
+                   (case (method, target) of
+                      (Congruence, _) => fallback premises printed
+                    | (_, SOME _) => fallback premises printed
+                    | _ => prove_target services method premises args printed))
     end
 end

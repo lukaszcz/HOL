@@ -65,6 +65,14 @@ struct
         else raise ERR "length_operand" "expected a String or Seq length"
       end
 
+  fun concat_source (ApplicationProvenance (head, operands)) =
+        if head = "str.++" orelse head = "seq.++" then
+          SOME (head, operands)
+        else NONE
+    | concat_source _ = NONE
+
+  fun arity source = Option.map (List.length o #2) (concat_source source)
+
   (* The parser associates the outer argument list to the left. Source
      arity keeps explicitly nested operands opaque. *)
   fun components ({dest, empty, ...} : carrier) arity tm =
@@ -109,29 +117,53 @@ struct
     Drule.LIST_MP premises (SmtSeqEquations.prove
       (list_mk_imp (List.map Thm.concl premises, target)))
 
-  fun concat_eq arities equality reverse =
+  (* Pair the outer terms with their source occurrences before stripping
+     either edge. A remaining singleton can expose its own concat boundary. *)
+  fun concat_occurrence (carrier as {dest, empty, ...} : carrier) source tm =
+    case concat_source source of
+      SOME (head, operands) =>
+        let val terms = components carrier (SOME (List.length operands)) tm
+        in (head, ListPair.zip (terms, operands)) end
+    | NONE =>
+        let val head = if #string carrier then "str.++" else "seq.++" in
+          if Term.aconv tm empty then (head, [])
+          else if Lib.can dest tm then
+            raise ERR "concat_eq" "missing source concatenation operands"
+          else (head, [(tm, source)])
+        end
+
+  fun concat_eq endpoints record equality reverse =
     let
       val (left, right) = dest_eq (Thm.concl equality)
       val carrier = carrier (Term.type_of left)
-      val (left_arity, right_arity) = arities ()
+      val (left_source, right_source) = endpoints ()
+      val (left_head, left_parts) = concat_occurrence carrier left_source left
+      val (right_head, right_parts) =
+        concat_occurrence carrier right_source right
       val orient = if reverse then List.rev else fn xs => xs
-      fun strip (l as a :: xs, r as b :: ys) =
+      fun strip (l as (a, _) :: xs, r as (b, _) :: ys) =
             if Term.aconv a b then strip (xs, ys) else (l, r)
         | strip pair = pair
-      val (lhs, rhs) = strip
-        (orient (components carrier left_arity left),
-         orient (components carrier right_arity right))
-    in
-      let
-        val left = join carrier (orient lhs)
-        val right = join carrier (orient rhs)
-        val target = mk_eq (left, right)
-      in
+      val (lhs, rhs) = strip (orient left_parts, orient right_parts)
+      fun residual head parts =
+        let
+          val (terms, sources) = ListPair.unzip (orient parts)
+          val source =
+            case sources of
+              [] => AtomicProvenance
+            | [one] => one
+            | _ => ApplicationProvenance (head, sources)
+        in (join carrier terms, source) end
+      val (left, left_source) = residual left_head lhs
+      val (right, right_source) = residual right_head rhs
+      val target = mk_eq (left, right)
+      val theorem =
         if Term.aconv (Thm.concl equality) target then equality
         else if Term.aconv left right then Thm.REFL left
         else prove_equation [equality] target
-      end
-    end
+      val () = record {term = target,
+        provenance = EqualityProvenance (left_source, right_source)}
+    in theorem end
 
   fun length_pair dest fact =
     let val (left, right) = dest (Thm.concl fact)
@@ -151,13 +183,13 @@ struct
 
   fun nonzero_length th = length_operand (lhs (dest_neg (Thm.concl th)))
 
-  fun csplit arities equality guard rev =
+  fun csplit endpoints equality guard rev =
     let
       val left = nonzero_length guard
       val carrier = carrier (Term.type_of left)
       val reverse = direction rev
       val right_word = rhs (Thm.concl equality)
-      val pieces = components carrier (#2 (arities ())) right_word
+      val pieces = components carrier (arity (#2 (endpoints ()))) right_word
       val right =
         case (if reverse then List.rev pieces else pieces) of
           first :: _ => first
@@ -191,7 +223,7 @@ struct
       join carrier (List.map (fn x =>
         listSyntax.mk_list ([x], Term.type_of x)) items)
 
-  fun cprop arities equality guard rev =
+  fun cprop endpoints equality guard rev =
     let
       val left = nonzero_length guard
       val carrier = carrier (Term.type_of left)
@@ -200,9 +232,9 @@ struct
       val orient = if reverse then List.rev else fn xs => xs
       fun attach x y = if reverse then mk (y, x) else mk (x, y)
       val (source, target) = dest_eq (Thm.concl equality)
-      val (left_arity, right_arity) = arities ()
-      val adjacent = orient (components carrier left_arity source)
-      val constants = orient (components carrier right_arity target)
+      val (left_source, right_source) = endpoints ()
+      val adjacent = orient (components carrier (arity left_source) source)
+      val constants = orient (components carrier (arity right_source) target)
       val (next, constant) =
         case (adjacent, constants) of
           (_ :: next :: _, constant :: _) => (next, constant)
@@ -265,22 +297,22 @@ struct
       val ty = Term.type_of (lhs (dest_neg (Thm.concl fact)))
     in apply (schema StringExt (carrier ty) false) [fact] end
 
-  fun prove law arities premises args =
+  fun prove law {concat_endpoints, record_concat} premises args =
     case (law, premises, args) of
       (StringLengthNonEmpty, [fact], []) =>
         let
           val ty = Term.type_of (lhs (dest_neg (Thm.concl fact)))
         in apply (schema law (carrier ty) false) [fact] end
     | (ConcatEq, [equation], [rev]) =>
-        concat_eq arities equation (direction rev)
+        concat_eq concat_endpoints record_concat equation (direction rev)
     | (ConcatCsplit, [equation, guard], [rev]) =>
-        csplit arities equation guard rev
+        csplit concat_endpoints equation guard rev
     | (ConcatSplit, [equation, guard], [rev]) =>
         split law equation guard rev
     | (ConcatLprop, [equation, guard], [rev]) =>
         split law equation guard rev
     | (ConcatCprop, [equation, guard], [rev]) =>
-        cprop arities equation guard rev
+        cprop concat_endpoints equation guard rev
     | (StringDecompose, [positive, bound], [rev]) =>
         let
           val (len, _) = intSyntax.dest_geq (Thm.concl bound)

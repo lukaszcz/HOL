@@ -15102,30 +15102,26 @@ local
                        exact_result (recovered_checked_provenance
                          "string_decompose" (Thm.concl theorem)) theorem
                    | _ => opaque theorem
-                 fun concat_arities () =
-                   let
-                     fun arity (ApplicationProvenance (head, operands)) =
-                           if head = "str.++" orelse head = "seq.++" then
-                             SOME (List.length operands)
-                           else NONE
-                       | arity _ = NONE
-                   in
-                     case premise_steps of
-                       first :: _ =>
-                         (case #provenance (step_located first) of
-                            EqualityProvenance (left, right) =>
-                              (arity left, arity right)
-                          | _ => (NONE, NONE))
-                     | [] => (NONE, NONE)
-                   end
+                 val concat_result = ref NONE
+                 fun concat_endpoints () =
+                   case premise_steps of
+                     first :: _ =>
+                       (case step_provenance first of
+                          EqualityProvenance pair => pair
+                        | _ => (AtomicProvenance, AtomicProvenance))
+                   | [] => (AtomicProvenance, AtomicProvenance)
                  val theorem = CPC_CoreLaw.prove_lazy law
                    {premises = prems, args = args, stated = stated,
-                    congruence = congruence, concat_arities = concat_arities,
+                    congruence = congruence,
+                    concat_endpoints = concat_endpoints,
+                    record_concat = fn source => concat_result := SOME source,
                     distinct_value = prove_distinct_value datatype_admit}
                in
-                 case (!positional_result, !located_target) of
-                   (SOME result, _) => result
-                 | (_, SOME located) =>
+                 case (!positional_result, !located_target, !concat_result) of
+                   (SOME result, _, _) => result
+                 | (_, SOME located, _) =>
+                     located_result (#name rule) theorem located
+                 | (_, _, SOME located) =>
                      located_result (#name rule) theorem located
                  | _ =>
                      (case located_args of
