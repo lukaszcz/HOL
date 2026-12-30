@@ -27,6 +27,10 @@ struct
     | StringCodeInj
     | StringSeqUnitInj
     | StringExt
+    | ReInter
+    | ReConcat
+    | ReUnfoldNeg
+    | ReUnfoldNegConcatFixed
     | BvRepeatElim
     | BvUmuloElim
     | BvSmuloElim
@@ -272,6 +276,14 @@ struct
     mk_rule ProofRule ("string_ext", HCoreLaw StringExt),
     mk_rule ProofRule ("concat_unify", HString),
     mk_rule ProofRule ("re_unfold_pos", HString),
+    mk_rule ProofRule ("re_inter",
+      HCoreLaw ReInter),
+    mk_rule ProofRule ("re_concat",
+      HCoreLaw ReConcat),
+    mk_rule ProofRule ("re_unfold_neg",
+      HCoreLaw ReUnfoldNeg),
+    mk_rule ProofRule ("re_unfold_neg_concat_fixed",
+      HCoreLaw ReUnfoldNegConcatFixed),
     mk_rule ProofRule ("aci_norm", HAciNorm),
     mk_rule ProofRule ("bv-repeat-elim", HCoreLaw BvRepeatElim),
     mk_rule ProofRule ("bv-umulo-elim", HCoreLaw BvUmuloElim),
