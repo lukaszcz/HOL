@@ -149,13 +149,17 @@ sig
      uses. *)
   val counts_uses : simpLib.simpset -> thm list -> bool
 
-  (* The safe form for the goals of one search, prepared once.  A goal has
-     all the uses of a counted rewrite among the theorems, unless an earlier
-     use made a term of it that such a rewrite may rewrite again: then it
-     has the uses left.  The uses of a rewrite in the simpset are for the
-     whole search.  With [anew] each simplification has all the uses of both.
-     Where the theorems have a counted rewrite, the conclusion is tried alone
-     first, as the assumptions might take its uses.  [simplify]
+  (* The safe form for the goals of one search, prepared once. A goal
+     gets a fresh count for each bounded theorem argument unless it
+     contains a term made by an earlier use that such an argument can
+     rewrite again. Then it continues with the remaining uses. With
+     [anew] even that goal gets fresh counts. A bounded rewrite already
+     installed in the simpset shares its remaining uses wherever that
+     simpset is used, regardless of [anew]. To give each simplification
+     its own count, pass the rewrite as a theorem argument with [anew].
+     When such arguments are present, a separate attempt to close the
+     conclusion alone gets fresh argument counts before the assumptions
+     can consume them. Only closure is kept from this attempt. [simplify]
      gives each goal a small work allowance.  [whole] gives the budget of an
      application of the other forms to a goal for which that was too little,
      and fails at every other.  The first goal has that budget at once if

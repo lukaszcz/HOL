@@ -10358,10 +10358,10 @@ fun remembered_simplification simplify =
 
 (* The simplification of the goals of one search that has no work budget of
    its own.  It is prepared once, so that what it finds out about a side
-   condition serves the goals to come.  The uses of a rewrite that has them
-   counted (Once, Ntimes) are then for the whole search.  With [anew] such
-   a rewrite has them again at each simplification, which is prepared for
-   it.
+   condition serves the goals to come. With [anew] even a goal that
+   continues a rewrite chain gets fresh counts for the theorem arguments.
+   Rebuilding the state does not renew a bounded rewrite in the incoming
+   simpset: that count belongs to its installation.
 
    An assumption that sends the simplifier astray would use up a whole
    normalization budget at each goal that has it.  So [simplify] gives a
