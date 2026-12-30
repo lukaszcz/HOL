@@ -5699,6 +5699,14 @@ local
           | NONE => if Term.aconv pattern part then NONE else mismatch ()
     in walk pattern part end
 
+  fun direct_concat_source (ApplicationProvenance (head, _)) =
+        head = "str.++" orelse head = "seq.++"
+    | direct_concat_source _ = false
+
+  fun concat_source_boundary (EqualityProvenance (left, right)) =
+        direct_concat_source left orelse direct_concat_source right
+    | concat_source_boundary source = direct_concat_source source
+
   (* cvc5's [cong] and [nary_cong]: premise i rewrites operand i of the
      source.  Where the translation of the source puts that operand follows
      from the source's metadata: its operand count for a conjunction or
@@ -5722,7 +5730,9 @@ local
           val theorem = retain_application_endpoints
             (SmtSkeletonProve.anchor_left term theorem)
         in
-          if needs_provenance (Thm.concl theorem) then
+          if needs_provenance (Thm.concl theorem) orelse
+             concat_source_boundary provenance orelse
+             concat_source_boundary right then
             exact_result (EqualityProvenance (provenance, right)) theorem
           else raw_unavailable_result "congruence checked by position" theorem
         end
