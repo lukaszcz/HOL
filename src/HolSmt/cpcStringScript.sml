@@ -360,9 +360,9 @@ Theorem seq_split:
     let k = if (&(LENGTH t) : int) >= &(LENGTH s) then
             smt_seq_extract t (&(LENGTH s)) (&(LENGTH t) - &(LENGTH s))
           else smt_seq_extract s (&(LENGTH t)) (&(LENGTH s) - &(LENGTH t)) in
-      (t = s ++ k \/ s = t ++ k) /\ k <> [] /\ (0 : int) < &(LENGTH k)
+      (t = s ++ k \/ s = t ++ k) /\ k <> [] /\ (&(LENGTH k) : int) > 0
 Proof
-  simp [int_ge] >> strip_tac >>
+  simp [int_ge, int_gt] >> strip_tac >>
   Cases_on `LENGTH (s : 'a list) <= LENGTH (t : 'a list)` >> simp []
   >- (`LENGTH (s : 'a list) < LENGTH (t : 'a list)` by decide_tac >>
       metis_tac [SIMP_RULE (srw_ss()) [] seq_prefix_remainder])
@@ -375,9 +375,9 @@ Theorem seq_split_rev:
     let k = if (&(LENGTH t) : int) >= &(LENGTH s) then
             smt_seq_extract t 0 (&(LENGTH t) - &(LENGTH s))
           else smt_seq_extract s 0 (&(LENGTH s) - &(LENGTH t)) in
-      (t = k ++ s \/ s = k ++ t) /\ k <> [] /\ (0 : int) < &(LENGTH k)
+      (t = k ++ s \/ s = k ++ t) /\ k <> [] /\ (&(LENGTH k) : int) > 0
 Proof
-  simp [int_ge] >> strip_tac >>
+  simp [int_ge, int_gt] >> strip_tac >>
   Cases_on `LENGTH (s : 'a list) <= LENGTH (t : 'a list)` >> simp []
   >- (`LENGTH (s : 'a list) < LENGTH (t : 'a list)` by decide_tac >>
       metis_tac [SIMP_RULE (srw_ss()) [] seq_suffix_remainder])
@@ -398,12 +398,12 @@ Theorem str_split:
             smtstr_substr t (smtstr_len s) (smtstr_len t - smtstr_len s)
           else smtstr_substr s (smtstr_len t) (smtstr_len s - smtstr_len t) in
       (t = smtstr_concat s k \/ s = smtstr_concat t k) /\
-      k <> SmtStr [] /\ 0 < smtstr_len k
+      k <> SmtStr [] /\ smtstr_len k > 0
 Proof
   ONCE_REWRITE_TAC [GSYM smtstr_rep_11] >>
   simp [smtstr_len_def, Excl "smtstr_rep_11", smtstr_rep_concat,
-        rep_cond, rep_extract, smtstr_rep_def] >>
-  metis_tac [SIMP_RULE (srw_ss()) [] seq_split]
+        rep_cond, rep_extract, smtstr_rep_def, int_gt] >>
+  metis_tac [SIMP_RULE (srw_ss()) [int_gt] seq_split]
 QED
 
 Theorem str_split_rev:
@@ -412,12 +412,12 @@ Theorem str_split_rev:
             smtstr_substr t 0 (smtstr_len t - smtstr_len s)
           else smtstr_substr s 0 (smtstr_len s - smtstr_len t) in
       (t = smtstr_concat k s \/ s = smtstr_concat k t) /\
-      k <> SmtStr [] /\ 0 < smtstr_len k
+      k <> SmtStr [] /\ smtstr_len k > 0
 Proof
   ONCE_REWRITE_TAC [GSYM smtstr_rep_11] >>
   simp [smtstr_len_def, Excl "smtstr_rep_11", smtstr_rep_concat,
-        rep_cond, rep_extract, smtstr_rep_def] >>
-  metis_tac [SIMP_RULE (srw_ss()) [] seq_split_rev]
+        rep_cond, rep_extract, smtstr_rep_def, int_gt] >>
+  metis_tac [SIMP_RULE (srw_ss()) [int_gt] seq_split_rev]
 QED
 
 Theorem seq_lprop:
@@ -425,7 +425,7 @@ Theorem seq_lprop:
     let k = if (&(LENGTH t) : int) >= &(LENGTH s) then
             smt_seq_extract t (&(LENGTH s)) (&(LENGTH t) - &(LENGTH s))
           else smt_seq_extract s (&(LENGTH t)) (&(LENGTH s) - &(LENGTH t)) in
-      t = s ++ k /\ k <> [] /\ (0 : int) < &(LENGTH k)
+      t = s ++ k /\ k <> [] /\ (&(LENGTH k) : int) > 0
 Proof
   simp [int_ge, int_gt] >> strip_tac >>
   `LENGTH (s : 'a list) <= LENGTH (t : 'a list)` by decide_tac >> simp [] >>
@@ -437,7 +437,7 @@ Theorem seq_lprop_rev:
     let k = if (&(LENGTH t) : int) >= &(LENGTH s) then
             smt_seq_extract t 0 (&(LENGTH t) - &(LENGTH s))
           else smt_seq_extract s 0 (&(LENGTH s) - &(LENGTH t)) in
-      t = k ++ s /\ k <> [] /\ (0 : int) < &(LENGTH k)
+      t = k ++ s /\ k <> [] /\ (&(LENGTH k) : int) > 0
 Proof
   simp [int_ge, int_gt] >> strip_tac >>
   `LENGTH (s : 'a list) <= LENGTH (t : 'a list)` by decide_tac >> simp [] >>
@@ -450,12 +450,12 @@ Theorem str_lprop:
             smtstr_substr t (smtstr_len s) (smtstr_len t - smtstr_len s)
           else smtstr_substr s (smtstr_len t) (smtstr_len s - smtstr_len t) in
       t = smtstr_concat s k /\
-      k <> SmtStr [] /\ 0 < smtstr_len k
+      k <> SmtStr [] /\ smtstr_len k > 0
 Proof
   ONCE_REWRITE_TAC [GSYM smtstr_rep_11] >>
   simp [smtstr_len_def, Excl "smtstr_rep_11", smtstr_rep_concat,
-        rep_cond, rep_extract, smtstr_rep_def] >>
-  metis_tac [SIMP_RULE (srw_ss()) [] seq_lprop]
+        rep_cond, rep_extract, smtstr_rep_def, int_gt] >>
+  metis_tac [SIMP_RULE (srw_ss()) [int_gt] seq_lprop]
 QED
 
 Theorem str_lprop_rev:
@@ -464,12 +464,12 @@ Theorem str_lprop_rev:
             smtstr_substr t 0 (smtstr_len t - smtstr_len s)
           else smtstr_substr s 0 (smtstr_len s - smtstr_len t) in
       t = smtstr_concat k s /\
-      k <> SmtStr [] /\ 0 < smtstr_len k
+      k <> SmtStr [] /\ smtstr_len k > 0
 Proof
   ONCE_REWRITE_TAC [GSYM smtstr_rep_11] >>
   simp [smtstr_len_def, Excl "smtstr_rep_11", smtstr_rep_concat,
-        rep_cond, rep_extract, smtstr_rep_def] >>
-  metis_tac [SIMP_RULE (srw_ss()) [] seq_lprop_rev]
+        rep_cond, rep_extract, smtstr_rep_def, int_gt] >>
+  metis_tac [SIMP_RULE (srw_ss()) [int_gt] seq_lprop_rev]
 QED
 
 Theorem str_cprop:
