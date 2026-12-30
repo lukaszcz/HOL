@@ -523,6 +523,7 @@ struct
        tester, as the proof writes it. *)
     | ParameterProvenance of string
     | ArithmeticReductionProvenance of reduction_source
+    | StringReductionValueOperand
     | BinderProvenance of string * term_provenance
     | BinderBlockProvenance of string * int * term_provenance
     | EqualityProvenance of term_provenance * term_provenance
@@ -553,6 +554,7 @@ struct
           AtomicProvenance => 0
         | ParameterProvenance name => 59 * string_hash name
         | ArithmeticReductionProvenance _ => 61
+        | StringReductionValueOperand => 67
         | ApplicationProvenance (head, operands) =>
             17 * string_hash head + arity 8 operands
         | BinderProvenance (head, _) => 31 * string_hash head + 1

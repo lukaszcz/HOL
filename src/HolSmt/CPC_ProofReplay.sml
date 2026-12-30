@@ -57,6 +57,8 @@ local
             (emit "parameter("; emit name; emit ")")
         | visit (ArithmeticReductionProvenance _) =
             emit "arithmetic reduction operand syntax"
+        | visit StringReductionValueOperand =
+            emit "string reduction value operand"
         | visit (ApplicationProvenance (head, operands)) =
             (emit "application("; emit head; emit ",";
              visit_operands operands; emit ")")
@@ -194,6 +196,7 @@ local
                     AtomicProvenance => (AtomicProvenance, true, false)
                   | ParameterProvenance _ => (item, true, false)
                   | ArithmeticReductionProvenance _ => (item, true, false)
+                  | StringReductionValueOperand => (item, true, false)
                   | UnavailableProvenance _ => (item, false, false)
                   | AmbiguousProvenance _ => (item, false, false)
                   | EqualityProvenance (left, right) =>
@@ -10283,6 +10286,7 @@ local
                   "atomic occurrence may contain a skolem substitution"
               | ParameterProvenance _ => provenance
               | ArithmeticReductionProvenance _ => provenance
+              | StringReductionValueOperand => provenance
               | ApplicationProvenance (head, operands) =>
                   ApplicationProvenance (head, List.map substituted operands)
               | BinderProvenance (head, body) =>
@@ -11219,7 +11223,106 @@ local
             (Thm.hypset result, allowed ())))))
     end
 
-  fun replay_string admit state name prems args =
+  fun string_schema theory operator theorem =
+    (Term.prim_mk_const {Thy = theory, Name = operator},
+     (Library.specialised_law theorem, NONE))
+
+  fun string_schema_with_guard theory operator theorem guarded =
+    (Term.prim_mk_const {Thy = theory, Name = operator},
+     (Library.specialised_law theorem, SOME (Library.specialised_law guarded)))
+
+  val string_reduction_schemas =
+    [string_schema "smtstring" "smtstr_substr"
+       cpcStringTheory.string_reduction_substr,
+     string_schema "HolSmt" "smt_seq_extract"
+       cpcStringTheory.seq_reduction_substr,
+     string_schema "smtstring" "smtstr_contains"
+       cpcStringTheory.string_reduction_contains,
+     string_schema "rich_list" "IS_SUBLIST"
+       cpcStringTheory.seq_reduction_contains,
+     string_schema "smtstring" "smtstr_indexof"
+       cpcStringTheory.string_reduction_indexof,
+     string_schema "HolSmt" "smt_seq_indexof"
+       cpcStringTheory.seq_reduction_indexof,
+     string_schema "smtstring" "smtstr_replace"
+       cpcStringTheory.string_reduction_replace,
+     string_schema "HolSmt" "smt_seq_replace"
+       cpcStringTheory.seq_reduction_replace,
+     string_schema "HolSmt" "smt_seq_nth" cpcStringTheory.string_reduction_nth,
+     string_schema_with_guard "smtstring" "smtstr_update"
+       cpcStringTheory.string_reduction_update
+       cpcStringTheory.string_reduction_update_unit,
+     string_schema_with_guard "HolSmt" "smt_seq_update"
+       cpcStringTheory.seq_reduction_update
+       cpcStringTheory.seq_reduction_update_unit,
+     string_schema "smtstring" "smtstr_le" cpcStringTheory.string_reduction_le,
+     string_schema "smtstring" "smtstr_to_lower"
+       cpcStringTheory.string_reduction_to_lower,
+     string_schema "smtstring" "smtstr_to_upper"
+       cpcStringTheory.string_reduction_to_upper,
+     string_schema "smtstring" "smtstr_rev"
+       cpcStringTheory.string_reduction_rev,
+     string_schema "list" "REVERSE" cpcStringTheory.seq_reduction_rev]
+
+  val string_eager_schemas =
+    [string_schema "smtstring" "smtstr_to_code"
+       cpcStringTheory.string_eager_to_code,
+     string_schema "smtstring" "smtstr_from_code"
+       cpcStringTheory.string_eager_from_code,
+     string_schema "smtstring" "smtstr_to_int"
+       cpcStringTheory.string_eager_to_int,
+     string_schema "smtstring" "smtstr_contains"
+       cpcStringTheory.string_eager_contains,
+     string_schema "rich_list" "IS_SUBLIST" cpcStringTheory.seq_eager_contains,
+     string_schema "smtstring" "smtstr_indexof"
+       cpcStringTheory.string_eager_indexof,
+     string_schema "HolSmt" "smt_seq_indexof"
+       cpcStringTheory.seq_eager_indexof]
+
+  (* Sequence values may contain symbolic elements, so simplify their
+     lengths structurally. A string literal guard is ground and uses the
+     replay engine's checked representation reduction. *)
+  val string_value_length_conv = simpLib.SIMP_CONV
+    (simpLib.++
+       (simpLib.++ (boolSimps.bool_ss, numSimps.REDUCE_ss),
+        intSimps.INT_REDUCE_ss))
+    [listTheory.LENGTH, listTheory.LENGTH_APPEND]
+
+  fun prove_string_value_length condition =
+    Drule.EQT_ELIM (Conv.QCONV string_value_length_conv condition)
+    handle Feedback.HOL_ERR _ =>
+      Drule.EQT_ELIM (SmtReplayCanon.ground_reduce_conv condition)
+
+  fun lookup_string_schema schemas value_operand (head, operands) =
+    let
+      fun candidate (_, (regular, NONE)) =
+            Library.law_specl regular operands
+        | candidate (_, (regular, SOME guarded)) =
+            let
+              fun ordinary () = Library.law_specl regular operands
+              fun use_guard () =
+                let
+                  val raw = Library.law_specl guarded operands
+                  val (condition, _) = boolSyntax.dest_imp (Thm.concl raw)
+                  val proof = prove_string_value_length condition
+                in Thm.MP raw proof end
+            in
+              if value_operand then
+                (use_guard ()
+                 handle Feedback.HOL_ERR _ => ordinary ()
+                      | Conv.UNCHANGED => ordinary ())
+              else ordinary ()
+            end
+      fun accepts (operator, ((variables, _), _)) =
+        Term.same_const head operator andalso
+        List.length variables = List.length operands
+    in
+      if Term.is_const head then Option.map candidate
+        (List.find accepts schemas)
+      else NONE
+    end
+
+  fun replay_string admit state value_operand name prems args =
     let
       fun same_const thy name tm =
         case Lib.total Term.dest_thy_const tm of
@@ -11464,61 +11567,27 @@ local
                  listSyntax.is_nil chars
              | NONE => false)
         | _ => false
-      (* [str.substr], or [seq.extract] on another sequence. *)
-      fun substring_reduction_theorem substring =
-        let
-          fun unsupported () = raise ERR "string_reduction"
-            "expected a substring argument"
-          val (head, operands) = boolSyntax.strip_comb substring
-        in
-          case operands of
-            [sequence, start, count] =>
-              let
-                val sequence_ty = Term.type_of sequence
-                val theorem =
-                  if same_const "smtstring" "smtstr_substr" head then
-                    smtstringTheory.smtstr_substr_reduction
-                  else if same_const "HolSmt" "smt_seq_extract" head then
-                    Thm.INST_TYPE
-                      [{redex = Type.alpha,
-                        residue = listSyntax.dest_list_type sequence_ty}]
-                      HolSmtTheory.smt_seq_extract_reduction
-                  else unsupported ()
-              in
-                observed_inst
-                  [{redex = Term.mk_var ("s", sequence_ty),
-                    residue = sequence},
-                   {redex = Term.mk_var ("i", intSyntax.int_ty),
-                    residue = start},
-                   {redex = Term.mk_var ("n", intSyntax.int_ty),
-                    residue = count}]
-                  theorem
-              end
-          | _ => unsupported ()
-        end
+      fun string_reduction_theorem argument =
+        case lookup_string_schema string_reduction_schemas value_operand
+               (boolSyntax.strip_comb argument) of
+          SOME predicate => Thm.CONJ predicate (Thm.REFL argument)
+        | NONE => raise ERR "string_reduction"
+            "argument has no checked reduction schema"
       fun string_eager_reduction_theorem argument =
-        case boolSyntax.strip_comb argument of
-          (head, [string, regex]) =>
-            if same_const "smtstring" "smt_in_re" head then
-              CPC_RegexLaw.fixed_membership string regex
-            else raise ERR "string_eager_reduction"
-              "argument is not regular-expression membership"
-        | (head, [string]) =>
-            if same_const "smtstring" "smtstr_to_code" head then
-              let
-                (* CPC spells the lower bound as (>= (str.to_code s) 0). *)
-                val generic = Rewrite.PURE_REWRITE_RULE
-                  [Conv.GSYM integerTheory.INT_GE]
-                  (Drule.SPEC_ALL smtstringTheory.smtstr_to_code_eager_reduction)
-                val variable = Lib.singleton_of_list
-                  (Term.free_vars (Thm.concl generic))
-              in
-                observed_inst [{redex = variable, residue = string}] generic
-              end
-            else raise ERR "string_eager_reduction"
-              "unary argument has no checked eager-reduction schema"
-        | _ => raise ERR "string_eager_reduction"
-            "argument has no checked eager-reduction schema"
+        let val application = boolSyntax.strip_comb argument
+        in
+          case lookup_string_schema string_eager_schemas false application of
+            SOME predicate => predicate
+          | NONE =>
+              (case application of
+                 (head, [string, regex]) =>
+                   if same_const "smtstring" "smt_in_re" head then
+                     CPC_RegexLaw.fixed_membership string regex
+                   else raise ERR "string_eager_reduction"
+                     "argument has no checked eager-reduction schema"
+               | _ => raise ERR "string_eager_reduction"
+                   "argument has no checked eager-reduction schema")
+        end
       fun string_length_pos_theorem string =
         let
           val generic = Drule.SPEC_ALL
@@ -11534,16 +11603,22 @@ local
         in
           observed_inst [{redex = variable, residue = string}] generic
         end
+      val direct_theorem =
+        case (name, args) of
+          ("string_reduction", [argument]) =>
+            SOME (profile "CPC(rung:string/string_reduction)"
+              string_reduction_theorem argument)
+        | ("string_eager_reduction", [argument]) =>
+            SOME (profile "CPC(rung:string/string_eager_reduction)"
+              string_eager_reduction_theorem argument)
+        | ("string_length_pos", [argument]) =>
+            SOME (profile "CPC(rung:string/string_length_pos)"
+              string_length_pos_theorem argument)
+        | _ => NONE
       fun inferred_target () =
         case (name, args) of
           ("concat_unify", [_]) => concat_unify_target ()
         | ("re_unfold_pos", []) => re_unfold_pos_target ()
-        | ("string_reduction", [substring]) =>
-            Thm.concl (substring_reduction_theorem substring)
-        | ("string_eager_reduction", [argument]) =>
-            Thm.concl (string_eager_reduction_theorem argument)
-        | ("string_length_pos", [string]) =>
-            Thm.concl (string_length_pos_theorem string)
         | (_, [target]) =>
             if Type.compare (Term.type_of target, Type.bool) = EQUAL then
               target
@@ -11561,7 +11636,9 @@ local
                 "re_unfold_pos expects no explicit arguments"
             else ()
         in
-        inferred_target ()
+          case direct_theorem of
+            SOME theorem => Thm.concl theorem
+          | NONE => inferred_target ()
         end
       (* Only this rung needs the assertion set, and it is reached only after
          the cheaper string rungs have failed, so the flattening stays behind
@@ -11999,40 +12076,9 @@ local
                   "re_unfold_pos expects star or concatenation membership"
             end
         | _ => raise ERR "string" "re_unfold_pos expects one premise"
-      fun string_reduction_prove () =
-        case args of
-          [substring] =>
-            let
-              val theorem = substring_reduction_theorem substring
-              val normalized_theorem = Rewrite.PURE_REWRITE_RULE
-                [integerTheory.int_ge, integerTheory.int_gt] theorem
-              val normalization = Rewrite.PURE_REWRITE_CONV
-                [integerTheory.int_ge, integerTheory.int_gt] target
-              val normalized = boolSyntax.rhs (Thm.concl normalization)
-            in
-              if Term.aconv (Thm.concl normalized_theorem) normalized then
-                Thm.EQ_MP (Thm.SYM normalization) normalized_theorem
-              else raise ERR "string_reduction"
-                ("certificate conclusion differs from the checked schema: " ^
-                 Library.term_to_string target ^ "; normalized to: " ^
-                 Library.term_to_string normalized ^ "; expected: " ^
-                 Library.term_to_string (Thm.concl normalized_theorem))
-            end
-        | _ => raise ERR "string_reduction"
-            "expected exactly one substring argument"
       fun re_loop_elim_prove () =
         if List.null prems then SmtRegLanProve.loop_expansion target
         else raise ERR "re-loop-elim" "expected no premises"
-      val is_substring_reduction =
-        name = "string_reduction" andalso
-        (case args of
-           [substring] => Lib.can substring_reduction_theorem substring
-         | _ => false)
-      val is_string_eager_reduction =
-        name = "string_eager_reduction" andalso
-        (case args of
-           [argument] => Lib.can string_eager_reduction_theorem argument
-         | _ => false)
     in
       (* `str` is cvc5's macro name for both String and Seq theory steps.
          Dispatch on HOL's carrier, rather than the macro spelling, so the
@@ -12045,16 +12091,7 @@ local
       else if name = "re_unfold_pos" then
         profile "CPC(rung:string/re_unfold_pos)"
           re_unfold_pos_prove ()
-      else if is_substring_reduction then
-        profile "CPC(rung:string/string_reduction)"
-          string_reduction_prove ()
-      else if is_string_eager_reduction then
-        profile "CPC(rung:string/string_eager_reduction)"
-          string_eager_reduction_theorem (List.hd args)
-      else if name = "string_length_pos" then
-        profile "CPC(rung:string/string_length_pos)"
-          (fn string => string_length_pos_theorem string)
-          (expect_one_arg "string_length_pos" args)
+      else if Option.isSome direct_theorem then Option.valOf direct_theorem
       else if name = "re-loop-elim" then
         profile "CPC(rung:string/re-loop-elim)"
           re_loop_elim_prove ()
@@ -12914,8 +12951,16 @@ local
            | HDtCycle => datatype_result replay_dt_cycle
            | HDatatypeEq => datatype_result replay_datatype_eq
            | HResolution => checked_resolution ()
-           | HString => opaque (
-               replay_string datatype_admit state (#name rule) prems args)
+           | HString =>
+               let
+                 val value_operand =
+                   case located_args of
+                     [{provenance = StringReductionValueOperand, ...}] => true
+                   | _ => false
+               in opaque
+                 (replay_string datatype_admit state value_operand
+                   (#name rule) prems args)
+               end
            | HCoreLaw law =>
                let
                  val located_target = ref NONE

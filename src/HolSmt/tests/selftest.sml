@@ -7731,6 +7731,22 @@ val _ = block (fn () =>
          (smtstring$reglan_loop
            (smtstring$reglan_to_re (smtstring$SmtStr [97])) 3 1)``])
 
+
+(* Symbolic goals whose cvc5 proofs expand these operators with
+   string_reduction. Literal evaluation would bypass the replay schemas. *)
+val _ = block (fn () =>
+  List.app (fn goal => proves cvc ([], goal))
+    [``smtstr_contains x y /\ 0 < smtstr_len y ==>
+       smtstr_len (smtstr_replace x y z) =
+         (smtstr_len x - smtstr_len y) + smtstr_len z``,
+     ``smtstr_contains (smtstr_substr x n (smtstr_len x - n)) y /\
+       0 < smtstr_len y /\ 0 <= n /\ n <= smtstr_len x ==>
+       smtstr_indexof x y n <> -1``,
+     ``0 <= n /\ n < smtstr_len x /\ 0 < smtstr_len y ==>
+       smtstr_substr (smtstr_update x n y) n 1 = smtstr_substr y 0 1``,
+     ``0 <= n /\ n < &(LENGTH (a : int list)) ==>
+       smt_seq_extract a n 1 = [smt_seq_nth a n]``])
+
 val () =
   case List.rev (!failures) of
     [] => print "\n done, all tests successful.\n"
