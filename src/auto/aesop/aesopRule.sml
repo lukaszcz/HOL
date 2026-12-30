@@ -596,7 +596,7 @@ fun opening_tactic close implications (assumptions, conclusion) ctxt =
 (* Batch all the candidates of one percentage. Only an immediate proof
    should precede the swaps: adding assumptions first could fill the
    queue with forward consequences before a useful swap is made. *)
-fun opening_rules ctxt close assumptions conclusion candidates =
+fun opening_rules ctxt {close, prefer} assumptions conclusion candidates =
   let
     fun implication ({declaration, opening, ...} : candidate) =
       Option.map (fn theorem => (declaration, theorem)) opening
@@ -622,7 +622,7 @@ fun opening_rules ctxt close assumptions conclusion candidates =
        apply = RenderedTactic
          (NTactical.LIFT (opening_tactic close (List.rev implications)))}
     val (early, late) =
-      if close then List.partition (List.exists matches o #2) groups
+      if prefer then List.partition (List.exists matches o #2) groups
       else ([], groups)
   in
     (map rule early, map rule late)
@@ -933,12 +933,15 @@ fun claset_rules_core split_last
         | (SOME _, SOME types) =>
             SOME (candidate_rule_with (choosing_type types) mode candidate)
         | _ => SOME (candidate_rule mode candidate)
-    (* Where only the negated conclusion calls for the individual
-       openings, let a batch that proves the goal do so before trying
-       a separate swap for every matching assumption. *)
-    val close = HOLset.isEmpty qvars andalso not (isSome choices)
+    (* Take a batch's proof even when there are no individual swaps.
+       Adding the proved conclusion as an assumption instead can lose
+       it to simplification, e.g. by opening an existential. Only look
+       ahead for such a proof when it could precede individual swaps. *)
+    val prefer = HOLset.isEmpty qvars andalso not (isSome choices)
+    val close = prefer orelse choices = SOME []
     val (closing, opening) =
-      opening_rules ctxt close assumptions conclusion unsafe_candidates
+      opening_rules ctxt {close = close, prefer = prefer}
+        assumptions conclusion unsafe_candidates
     val (first, later) =
       if null closing then (unsafe_candidates, [])
       else List.partition (not o isSome o #opening) unsafe_candidates

@@ -3823,6 +3823,16 @@ val _ =
 fun aesop_closes proposition =
   null (residual (aesopLib.AESOP_TAC []) ([], proposition))
 
+(* Each direction introduces a parameter named [a], but at opposite
+   ends of [f]. Replay must combine the proofs at their distinct types. *)
+val _ =
+  check
+    ("AESOP_TAC replays both directions of IMAGE membership without seeds",
+     fn () =>
+       aesop_closes
+         ``(!a. a IN IMAGE (f : 'a -> 'b) s ==> p a) <=>
+           !a. a IN s ==> p (f a)``)
+
 val list_strength_ss =
   simpLib.named_rewrites "aesop-selftest-list-strength"
     [listTheory.APPEND, listTheory.LENGTH, listTheory.REVERSE_DEF,
@@ -5508,6 +5518,7 @@ val _ =
 
 local
   val _ = new_constant ("counted_s", ``:num -> bool``)
+  val _ = new_constant ("counted_t", ``:num -> bool``)
   val counted_R_def =
     new_definition ("counted_R_def", ``counted_R (e:num) (z:num) = T``)
   val counted_G_def = new_definition ("counted_G_def", ``counted_G = T``)
@@ -5542,7 +5553,6 @@ val _ =
     ("AESOP_TAC can use a bounded fact in separate conjuncts",
      fn () =>
        let
-         val _ = new_constant ("counted_t", ``:num -> bool``)
          val rules =
            [BoundedRewrites.Once (Conv.GSYM pred_setTheory.MEMBER_NOT_EMPTY),
             clasetLib.Dest
@@ -5562,6 +5572,21 @@ val _ =
                 goal)
            [1, 2]
        end)
+
+(* The rewrite supplies a member of the first set. The opening of the
+   second nonemptiness assumption proves the existential itself. *)
+val _ =
+  check
+    ("AESOP_TAC uses the existential proved by an opening after Iff Once",
+     fn () =>
+       valid_closes
+         (aesopLib.AESOP_TAC
+            [clasetLib.Iff
+               (BoundedRewrites.Once
+                  (Conv.GSYM pred_setTheory.MEMBER_NOT_EMPTY))])
+         ([``counted_s <> {}``],
+          ``(?e. e IN counted_s) /\
+            (counted_t <> {} ==> ?e. e IN counted_t)``))
 end
 
 (* The first simplification spends the one use on the assumption, and what
