@@ -11223,16 +11223,77 @@ local
             (Thm.hypset result, allowed ())))))
     end
 
+  (* Sequence values may contain symbolic elements, so simplify their
+     lengths structurally. A string literal guard is ground and uses the
+     replay engine's checked representation reduction. *)
+  val string_value_length_conv = simpLib.SIMP_CONV
+    (simpLib.++
+       (simpLib.++ (boolSimps.bool_ss, numSimps.REDUCE_ss),
+        intSimps.INT_REDUCE_ss))
+    [listTheory.LENGTH, listTheory.LENGTH_APPEND]
+
+  fun prove_string_value_length condition =
+    Drule.EQT_ELIM (Conv.QCONV string_value_length_conv condition)
+    handle Feedback.HOL_ERR _ =>
+      Drule.EQT_ELIM (SmtReplayCanon.ground_reduce_conv condition)
+
+  fun string_schema_entry theory operator arity apply =
+    (Term.prim_mk_const {Thy = theory, Name = operator}, arity, apply)
+
+  fun string_theorem_schema theory operator theorem apply =
+    let val law as (variables, _) = Library.specialised_law theorem
+    in
+      string_schema_entry theory operator (length variables)
+        (fn operands => apply (Library.law_specl law operands))
+    end
+
   fun string_schema theory operator theorem =
-    (Term.prim_mk_const {Thy = theory, Name = operator},
-     (Library.specialised_law theorem, NONE))
+    string_theorem_schema theory operator theorem (fn predicate => fn _ => predicate)
+
+  fun discharge_string_schema prove theorem =
+    let val (condition, _) = boolSyntax.dest_imp (Thm.concl theorem)
+    in Thm.MP theorem (prove condition) end
+
+  fun prove_string_side_condition condition =
+    let
+      fun prove term =
+        Drule.EQT_ELIM (SmtReplayCanon.ground_reduce_conv term)
+        handle Feedback.HOL_ERR _ => SmtStepProve.prove [] term
+             | Conv.UNCHANGED => SmtStepProve.prove [] term
+    in
+      case Lib.total boolSyntax.dest_disj condition of
+        NONE => prove condition
+      | SOME (left, right) =>
+          (Thm.DISJ1 (prove left) right
+           handle Feedback.HOL_ERR _ => Thm.DISJ2 left (prove right))
+    end
 
   fun string_schema_with_guard theory operator theorem guarded =
-    (Term.prim_mk_const {Thy = theory, Name = operator},
-     (Library.specialised_law theorem, SOME (Library.specialised_law guarded)))
+    let
+      val ordinary = Library.specialised_law theorem
+      val conditional = Library.specialised_law guarded
+    in
+      string_schema_entry theory operator (length (#1 ordinary))
+        (fn operands => fn value_operand =>
+          if value_operand then
+            (discharge_string_schema prove_string_value_length
+               (Library.law_specl conditional operands)
+             handle Feedback.HOL_ERR _ => Library.law_specl ordinary operands
+                  | Conv.UNCHANGED => Library.law_specl ordinary operands)
+          else Library.law_specl ordinary operands)
+    end
+
+  fun fixed_regex_membership [string, regex] _ =
+        CPC_RegexLaw.fixed_membership string regex
+    | fixed_regex_membership _ _ =
+        raise ERR "string_eager_reduction" "expected string and regular expression"
 
   val string_reduction_schemas =
-    [string_schema "smtstring" "smtstr_substr"
+    [string_schema "smtstring" "smtstr_from_int"
+       cpcStringTheory.string_reduction_from_int,
+     string_schema "smtstring" "smtstr_to_int"
+       cpcStringTheory.string_reduction_to_int,
+     string_schema "smtstring" "smtstr_substr"
        cpcStringTheory.string_reduction_substr,
      string_schema "HolSmt" "smt_seq_extract"
        cpcStringTheory.seq_reduction_substr,
@@ -11248,6 +11309,18 @@ local
        cpcStringTheory.string_reduction_replace,
      string_schema "HolSmt" "smt_seq_replace"
        cpcStringTheory.seq_reduction_replace,
+     string_schema "smtstring" "smtstr_replace_all"
+       cpcStringTheory.string_reduction_replace_all,
+     string_schema "HolSmt" "smt_seq_replace_all"
+       cpcStringTheory.seq_reduction_replace_all,
+     string_theorem_schema "smtstring" "smtstr_replace_re"
+       cpcStringTheory.string_reduction_replace_re
+       (fn theorem => fn _ => discharge_string_schema
+          prove_string_side_condition theorem),
+     string_schema "smtstring" "smtstr_replace_re_all"
+       cpcStringTheory.string_reduction_replace_re_all,
+     string_schema "smtstring" "smtstr_indexof_re"
+       cpcStringTheory.string_reduction_indexof_re,
      string_schema "HolSmt" "smt_seq_nth" cpcStringTheory.string_reduction_nth,
      string_schema_with_guard "smtstring" "smtstr_update"
        cpcStringTheory.string_reduction_update
@@ -11277,48 +11350,20 @@ local
      string_schema "smtstring" "smtstr_indexof"
        cpcStringTheory.string_eager_indexof,
      string_schema "HolSmt" "smt_seq_indexof"
-       cpcStringTheory.seq_eager_indexof]
-
-  (* Sequence values may contain symbolic elements, so simplify their
-     lengths structurally. A string literal guard is ground and uses the
-     replay engine's checked representation reduction. *)
-  val string_value_length_conv = simpLib.SIMP_CONV
-    (simpLib.++
-       (simpLib.++ (boolSimps.bool_ss, numSimps.REDUCE_ss),
-        intSimps.INT_REDUCE_ss))
-    [listTheory.LENGTH, listTheory.LENGTH_APPEND]
-
-  fun prove_string_value_length condition =
-    Drule.EQT_ELIM (Conv.QCONV string_value_length_conv condition)
-    handle Feedback.HOL_ERR _ =>
-      Drule.EQT_ELIM (SmtReplayCanon.ground_reduce_conv condition)
+       cpcStringTheory.seq_eager_indexof,
+     string_schema "smtstring" "smtstr_indexof_re"
+       cpcStringTheory.string_eager_indexof_re,
+     string_schema_entry "smtstring" "smt_in_re" 2 fixed_regex_membership]
 
   fun lookup_string_schema schemas value_operand (head, operands) =
     let
-      fun candidate (_, (regular, NONE)) =
-            Library.law_specl regular operands
-        | candidate (_, (regular, SOME guarded)) =
-            let
-              fun ordinary () = Library.law_specl regular operands
-              fun use_guard () =
-                let
-                  val raw = Library.law_specl guarded operands
-                  val (condition, _) = boolSyntax.dest_imp (Thm.concl raw)
-                  val proof = prove_string_value_length condition
-                in Thm.MP raw proof end
-            in
-              if value_operand then
-                (use_guard ()
-                 handle Feedback.HOL_ERR _ => ordinary ()
-                      | Conv.UNCHANGED => ordinary ())
-              else ordinary ()
-            end
-      fun accepts (operator, ((variables, _), _)) =
-        Term.same_const head operator andalso
-        List.length variables = List.length operands
+      val arity = length operands
+      fun accepts (operator, expected, _) =
+        Term.same_const head operator andalso arity = expected
     in
-      if Term.is_const head then Option.map candidate
-        (List.find accepts schemas)
+      if Term.is_const head then
+        Option.map (fn (_, _, apply) => apply operands value_operand)
+          (List.find accepts schemas)
       else NONE
     end
 
@@ -11574,20 +11619,11 @@ local
         | NONE => raise ERR "string_reduction"
             "argument has no checked reduction schema"
       fun string_eager_reduction_theorem argument =
-        let val application = boolSyntax.strip_comb argument
-        in
-          case lookup_string_schema string_eager_schemas false application of
-            SOME predicate => predicate
-          | NONE =>
-              (case application of
-                 (head, [string, regex]) =>
-                   if same_const "smtstring" "smt_in_re" head then
-                     CPC_RegexLaw.fixed_membership string regex
-                   else raise ERR "string_eager_reduction"
-                     "argument has no checked eager-reduction schema"
-               | _ => raise ERR "string_eager_reduction"
-                   "argument has no checked eager-reduction schema")
-        end
+        case lookup_string_schema string_eager_schemas false
+               (boolSyntax.strip_comb argument) of
+          SOME predicate => predicate
+        | NONE => raise ERR "string_eager_reduction"
+            "argument has no checked eager-reduction schema"
       fun string_length_pos_theorem string =
         let
           val generic = Drule.SPEC_ALL

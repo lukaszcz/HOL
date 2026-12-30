@@ -3357,6 +3357,11 @@ local
       cpc_skolem_error "cpc_string_skolem_parsefn"
         (token ^ " does not accept indices")
     else
+      let
+        fun application name operands =
+          Term.list_mk_comb
+            (Term.prim_mk_const {Thy = "cpcString", Name = name}, operands)
+      in
       case (token, args) of
         ("@re_unfold_pos_component", [string, regex, index]) =>
           (cpc_expect_smtstr token string;
@@ -3371,41 +3376,55 @@ local
                 cpcStringTheory.cpc_seq_deq_diff_def, args))
       | ("@strings_stoi_result", [string]) =>
           (cpc_expect_smtstr token string;
-          cpc_opaque_skolem token
-            (Type.--> (intSyntax.int_ty, intSyntax.int_ty)) args)
+           application "cpc_stoi_result" args)
       | ("@strings_stoi_non_digit", [string]) =>
           (cpc_expect_smtstr token string;
-           cpc_opaque_skolem token intSyntax.int_ty args)
+           application "cpc_stoi_non_digit" args)
       | ("@strings_itos_result", [integer]) =>
           (cpc_expect_int token integer;
-          cpc_opaque_skolem token
-            (Type.--> (intSyntax.int_ty, intSyntax.int_ty)) args)
+           application "cpc_itos_result" args)
       | ("@strings_num_occur", [left, right]) =>
           (cpc_expect_same_sequence token left right;
-           cpc_opaque_skolem token intSyntax.int_ty args)
+           Term.list_mk_comb
+             (cpc_string_law_const (Term.type_of left)
+                cpcStringTheory.cpc_str_num_occur_def
+                cpcStringTheory.cpc_seq_num_occur_def, args))
       | ("@strings_num_occur_re", [string, regex]) =>
           (cpc_expect_smtstr token string;
            cpc_expect_reglan token regex;
-           cpc_opaque_skolem token intSyntax.int_ty args)
+           application "cpc_num_occur_re" args)
       | ("@strings_occur_index", [left, right]) =>
           (cpc_expect_same_sequence token left right;
-          cpc_opaque_skolem token
-            (Type.--> (intSyntax.int_ty, intSyntax.int_ty)) args)
+           Term.list_mk_comb
+             (cpc_string_law_const (Term.type_of left)
+                cpcStringTheory.cpc_str_occur_index_def
+                cpcStringTheory.cpc_seq_occur_index_def, args))
       | ("@strings_occur_index_re", [string, regex]) =>
           (cpc_expect_smtstr token string;
            cpc_expect_reglan token regex;
-          cpc_opaque_skolem token
-            (Type.--> (intSyntax.int_ty, intSyntax.int_ty)) args)
-      | ("@strings_replace_all_result", [sequence]) =>
-          (ignore (cpc_sequence_element token sequence);
-           cpc_opaque_skolem token
-             (Type.--> (intSyntax.int_ty, Term.type_of sequence)) args)
+           application "cpc_occur_index_re" args)
+      | ("@strings_replace_all_result", [whole]) =>
+          (case boolSyntax.strip_comb whole of
+             (head, operands as [source, _, _]) =>
+               if cpc_same_const "smtstring" "smtstr_replace_all" head orelse
+                  cpc_same_const "HolSmt" "smt_seq_replace_all" head then
+                 Term.list_mk_comb
+                   (cpc_string_law_const (Term.type_of source)
+                      cpcStringTheory.cpc_str_replace_all_result_def
+                      cpcStringTheory.cpc_seq_replace_all_result_def, operands)
+               else if cpc_same_const "smtstring" "smtstr_replace_re_all" head
+               then application "cpc_replace_all_result_re" operands
+               else cpc_skolem_error "cpc_string_skolem_parsefn"
+                      "expected a replace-all application"
+           | _ => cpc_skolem_error "cpc_string_skolem_parsefn"
+                    "expected a replace-all application")
       | ("@witness_string_length", [sort_marker]) =>
           cpc_string_law_const (Term.type_of sort_marker)
             cpcStringTheory.cpc_str_witness_length_def
             cpcStringTheory.cpc_seq_witness_length_def
       | _ => cpc_skolem_error "cpc_string_skolem_parsefn"
           ("malformed parameterized String skolem " ^ token)
+      end
 
   (* [parse] takes the [parameters] parameters of the skolem.  A skolem whose
      value is a function is printed applied to further arguments. *)
