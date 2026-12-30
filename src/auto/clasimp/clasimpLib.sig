@@ -222,7 +222,9 @@ sig
      Isabelle's miniscoping laws are the family: fired above a
      quantifier's body, as HOL4's order would fire an ordinary rewrite,
      such a law pushes the quantifier past a side whose own antecedent
-     the body had not yet been read with. *)
+     the body had not yet been read with. A conditional equation is
+     tried only on an empty rewrite-condition stack, with the
+     traversal's solver and side-condition depth. *)
   val remove_simp_bottom_up : string -> unit
 
   (* Retracts a [clasimp_simp] declaration: a rewrite clasimp_ss carries
@@ -256,7 +258,10 @@ sig
      above every rule about the subject's own head; in this fragment it
      is offered the subject the other rules have finished with, which is
      the only subject Isabelle's order ever offers it.  The rewrites are
-     unconditional equations, as the declaration's are. *)
+     oriented, unbounded equations, possibly with antecedents. As for
+     [simp_bottom_up], a conditional equation needs an empty rewrite-
+     condition stack. Its left side must determine the parameters and
+     the caller is responsible for termination. *)
   val normalised_subject_fragment : thm list -> simpLib.ssfrag
 
   (* Whether the simplifier can make a rewrite of this argument that is

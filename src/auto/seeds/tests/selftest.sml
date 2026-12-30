@@ -1667,6 +1667,19 @@ val _ =
          ([], ``!(predicate : num -> bool) n.
                   0 < n ==> predicate (SUC (n - 1)) ==> predicate n``))
 
+val _ =
+  check
+    ("a natural difference vanishes under a known bound",
+     fn () =>
+       List.all
+         (fn tac => List.all (solved tac)
+           [``(x:num) < y /\ P (x - y) ==> P 0``,
+            ``(a:num) < b /\ c < d ==> a - b = c - d``,
+            ``(x:num) <= y ==> y <= z ==> f (x - z) = (f 0:num)``])
+         [clasimpLib.AUTO_TAC [], clasimpLib.FORCE_TAC [],
+          clasimpLib.FASTFORCE_TAC [],
+          clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) []])
+
 (* src/HOL/List.thy:2258 @ f7e02b7e, [length_take], with
    [min_less_iff_conj] of src/HOL/Lattices.thy:573.  The goal is not a
    corpus entry and is not a rule: an index known only to be inside a

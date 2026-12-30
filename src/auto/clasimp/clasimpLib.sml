@@ -2019,25 +2019,32 @@ in
         SOME {predicates, ...} => boolSyntax.tmem set predicates
       | NONE => true
 
-  fun applied_predicates (assumptions, conclusion) =
+  (* An assumption, including a stripped premise, can install a named
+     fragment for just one traversal. It may bring its own counters.
+     Notice such markers in the same pass that finds the predicates. *)
+  val fragment_marker = Term.prim_mk_const {Thy="marker", Name="FRAG"}
+  fun inspect_goal (assumptions, conclusion) =
     let
+      val local_rules = ref false
       fun applied bound term found =
         case Term.dest_term term of
             COMB (operator, operand) =>
-              applied bound operand
+              (if same_const fragment_marker operator then local_rules := true
+               else ();
+               applied bound operand
                 (applied bound operator
                    (if is_var operator andalso
                        not (boolSyntax.tmem operator bound) andalso
                        type_of term = Type.bool
                     then HOLset.add (found, operator)
-                    else found))
+                    else found)))
           | LAMB (variable, body) => applied (variable :: bound) body found
           | _ => found
-    in
-      HOLset.listItems
-        (List.foldl (fn (term, found) => applied [] term found)
-           Term.empty_tmset (conclusion :: assumptions))
-    end
+      val found = List.foldl (fn (term, set) => applied [] term set)
+                    Term.empty_tmset (conclusion :: assumptions)
+    in (HOLset.listItems found, !local_rules) end
+
+  fun applied_predicates goal = #1 (inspect_goal goal)
 
   (* Both questions recur at each step of a search, with the same
      simpset. Neither depends on the state of a bounded rewrite. *)
@@ -2057,11 +2064,14 @@ in
   fun simplifying_goal ss (tactic : tactic) goal ctxt =
     let
       val outer = current ()
-      val simpset = if #limited (traversal_flags ss) then NONE else SOME ss
+      val (predicates,local_rules) = inspect_goal goal
+      val simpset =
+        if local_rules orelse #limited (traversal_flags ss) then NONE
+        else SOME ss
     in
       ThreadLocal.set
         (simplification,
-         SOME {predicates = applied_predicates goal, simpset = simpset});
+         SOME {predicates = predicates, simpset = simpset});
       Portable.finally
         (fn () => ThreadLocal.set (simplification, outer))
         (fn () =>
@@ -2102,7 +2112,9 @@ end
 
    A simpset with a rewrite limit gets no memory: the simplifier answers
    a condition it ran out of rewrites on as it stands, and that answer
-   would outlast the limit.  So would an answer that the work budget cut
+   would outlast the limit. Likewise, callers avoid this cache for
+   counted rewrites: a condition may have spent a use of one.
+   Nor do we want to remember an answer that the work budget cut
    short (see [keeping_answers_unless]). *)
 
 (* A table of answers for each of the 8 contexts most recently asked
@@ -2166,8 +2178,9 @@ fun remembering_subgoaler reuse {same, least} (subgoaler : Traverse.subgoaler)
   in
     fn (prover as {stack, context_thms, ...} : Traverse.simp_prover_ctxt) =>
       fn term =>
-        if is_walked term then on_walked prover term else
-        let
+        if is_walked term then on_walked prover term
+        else if not (isSome (goal_simpset ())) then subgoaler prover term
+        else let
           val table = tables context_thms
           val asked = question term
           val conditions = above asked stack
@@ -9543,14 +9556,20 @@ fun bound_global_simp config safe viewed
               not (same_const head (#1 (strip_comb premise))) andalso
               free_in head premise
             end
+    (* A condition can spend a use even when it fails. Do not look up
+       or keep answers with counted ambient rules (no checkpoint),
+       counted supplied rules or temporary permutation instances. *)
+    val uncounted =
+      Option.isSome checkpoint andalso null (#counters data) andalso
+      null extras
     val reuse =
-      Option.isSome checkpoint andalso null extras andalso
-      null (#counters data) andalso null (#controls data) andalso
+      uncounted andalso null (#controls data) andalso
       null (#witnessed data) andalso
       List.exists (List.exists returns o #2) (#rules data)
     val step = simplifying_goal ss
       (simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST_BOUND
-         policy {safe=safe} config (remembering_with_reads (reuse,ss))
+         policy {safe=safe} config
+         (if uncounted then remembering_with_reads (reuse,ss) else ss)
          (#bundle data) (controls @ extras))
     val selection = List.filter is_assumption_control controls
     val step = Tactical.THEN (step, close_sums policy ss selection)
@@ -10435,11 +10454,22 @@ val asm_full_simp =
 val safe_asm_full_simp =
   standalone_simp "safe_asm_full_simp" (K safe_asm_full_simp_bound)
 
+(* This wrapper passes the arguments on unprepared. A named fragment
+   can install counted rewrites too. *)
 fun cascade_safe_simp policy ss arguments =
-  simplifying_goal ss
-    (simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST
-       policy {safe = true} cascade_simp_config (remembering_simpset ss)
-       arguments)
+  let
+    fun may_count th =
+      case markerLib.dest_directive (strip_requirements th) of
+          SOME (markerLib.DBounded _) => true
+        | SOME (markerLib.DFRAG _) => true
+        | _ => false
+    val base = if simpset_counts_uses ss orelse List.exists may_count arguments
+               then ss else remembering_simpset ss
+  in
+    simplifying_goal ss
+      (simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST
+         policy {safe = true} cascade_simp_config base arguments)
+  end
 
 (* A search simplifies the same goal at many of its nodes: every branch
    that the same rule leaves with the same premises meets it again, and a
@@ -11297,36 +11327,61 @@ fun iff_finaliser {thyname} deltas db =
    so the rule would be silently inert on every other goal. *)
 fun ho_rewrite_reducer name rewrites =
   let
+    (* A conditional equation sees an already normal subject. Do not
+       try it again on a nonempty rewrite-condition stack: one test
+       could otherwise visit a nested difference exponentially often.
+       Use the ordinary conditional matcher, limit and term order. *)
+    fun prepare rewrite =
+      let
+        val _ = if is_bounded rewrite then
+                  raise ERR "ho_rewrite_reducer" "bounded bottom-up rule"
+                else ()
+        val th = Drule.SPEC_ALL rewrite
+        val (conditions,equation) = boolSyntax.strip_imp_only (concl th)
+        val convert =
+          if null conditions then Lib.K (Conv.HO_REWR_CONV th)
+          else
+            let
+              val rule = Cond_rewr.prepare (name,th) BoundedRewrites.UNBOUNDED
+              val apply = #configured (Cond_rewr.runners rule)
+            in
+              fn config =>
+                if null (#stack config) then apply config else Conv.NO_CONV
+            end
+      in (boolSyntax.lhs equation,convert) end
     (* Prepare the matchers once, at the first reduction attempt.  The
        traversal offers the reducer every node, so a net picks the rules
        whose left-hand side can match, tried in declaration order. *)
     val net = Susp.delay (fn () =>
       List.foldl
         (fn ((index, rewrite), net) =>
-          let val rewrite = Drule.SPEC_ALL rewrite
+          let val (subject,convert) = prepare rewrite
           in
             Ho_Net.enter
-              (Term.free_varsl (Thm.hyp rewrite),
-               boolSyntax.lhs (Thm.concl rewrite),
-               (index, Conv.HO_REWR_CONV rewrite)) net
+              (Term.free_varsl (Thm.hyp rewrite),subject,(index,convert)) net
           end)
         Ho_Net.empty
         (Lib.enumerate 0 rewrites))
   in
-    Traverse.REDUCER
+    Traverse.CONFIG_REDUCER
       {name = SOME name,
        initial = bottom_up_context rewrites,
        addcontext = fn (context, _) => context,
-       apply = fn _ => fn term =>
-         case Ho_Net.lookup term (Susp.force net) of
-             [] => raise ERR "ho_rewrite_reducer" "no rule matches"
-           | [(_, conversion)] => conversion term
-           | candidates =>
-               Conv.FIRST_CONV
-                 (map #2 (Listsort.sort
-                            (fn (a, b) =>
-                              Int.compare (#1 a, #1 b)) candidates))
-                 term}
+       apply = fn {solver,stack,cond_depth,term_ord,...} => fn term =>
+         let
+           fun convert (_,rule) =
+             rule {solver=solver, stack=stack, cond_depth=cond_depth,
+                   term_ord=term_ord}
+         in
+           case Ho_Net.lookup term (Susp.force net) of
+               [] => raise ERR "ho_rewrite_reducer" "no rule matches"
+             | [candidate] => convert candidate term
+             | candidates =>
+                 Conv.FIRST_CONV
+                   (map convert (Listsort.sort
+                      (fn (a, b) => Int.compare (#1 a, #1 b)) candidates))
+                   term
+         end}
   end
 
 fun ho_rewrite_fragment name rewrites =

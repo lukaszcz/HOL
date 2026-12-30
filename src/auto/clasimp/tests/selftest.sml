@@ -5738,6 +5738,97 @@ val _ =
 
 val _ =
   check
+    ("a bottom-up equation uses the available condition depth",
+     fn () =>
+       let
+         val rule = Thm.DISCH ``force_kA`` (Drule.SPEC_ALL force_kB_def)
+         val subject = ``force_kB n``
+         val layer = clasimpLib.normalised_subject_fragment [rule]
+         fun reduce depth facts =
+           let val ss = simpLib.++ (boolSimps.bool_ss,layer)
+           in
+             clasimp_bu_reduce
+               (simpLib.set_cond_depth depth
+                  (simpLib.++ (ss,simpLib.rewrites facts))) subject
+           end
+       in
+         aconv (reduce 1 [force_kA_def]) boolSyntax.T andalso
+         aconv (reduce 0 [force_kA_def]) subject andalso
+         aconv (reduce 1 []) subject
+       end)
+
+val _ =
+  check
+    ("bottom-up conditions do not nest under another rewrite condition",
+     fn () =>
+       let
+         val inner = Drule.SPEC_ALL force_kB_def
+         val outer = Thm.DISCH ``force_kB 0`` (Drule.SPEC_ALL force_kE_def)
+         val subject = ``force_kE 1 2``
+         fun reduce rule =
+           let
+             val base = simpLib.++ (boolSimps.bool_ss,
+               simpLib.rewrites [force_kA_def,outer])
+             val ss = simpLib.++ (base,
+               clasimpLib.normalised_subject_fragment [rule])
+           in
+             clasimp_bu_reduce (simpLib.set_cond_depth 2 ss) subject
+           end
+       in
+         aconv (reduce (Thm.DISCH ``force_kA`` inner)) subject andalso
+         aconv (reduce inner) boolSyntax.T
+       end)
+
+val _ =
+  check
+    ("a repeated condition pays for each use of a counted rewrite",
+     fn () =>
+       let
+         val rule = Thm.DISCH ``force_kA`` (Drule.SPEC_ALL force_kB_def)
+         val goal = ``(h:bool -> bool -> bool) (force_kB m) (force_kB n)``
+         val expected = ``h T (force_kB n) : bool``
+         val once = BoundedRewrites.Once force_kA_def
+         fun check_layer layer =
+           let
+             val base = simpLib.++ (boolSimps.bool_ss,layer)
+             val ss = simpLib.set_subgoaler #recurse base
+             fun test ss args result =
+               leaves_term result (clasimpLib.asm_full_simp ss args) ([],goal)
+           in
+             test ss [once] expected andalso
+             test (simpLib.++ (ss,simpLib.rewrites [once])) [] expected andalso
+             test ss [force_kA_def] ``h T T : bool``
+           end
+       in
+         List.all check_layer
+           [simpLib.rewrites [rule],
+            clasimpLib.normalised_subject_fragment [rule]]
+       end)
+
+val _ =
+  check
+    ("an assumed fragment counts uses inside a rewrite condition",
+     fn () =>
+       let
+         val inner = Thm.DISCH ``force_kA`` (Drule.SPEC_ALL force_kB_def)
+         val outer = Thm.DISCH ``force_kB m <=> force_kB n``
+                       (Drule.SPEC_ALL force_kE_def)
+         val base = simpLib.++ (boolSimps.bool_ss,simpLib.rewrites [inner])
+         val layer = clasimpLib.normalised_subject_fragment [outer]
+         val ss = simpLib.set_cond_depth 2 (simpLib.++ (base,layer))
+         val step = clasimpLib.asm_full_simp
+                      (simpLib.set_subgoaler #recurse ss)
+         val arg = simpLib.SF (simpLib.named_rewrites "condition_uses"
+                     [BoundedRewrites.Once force_kA_def])
+         val subject = ``force_kE 1 2``
+         val goal = ([concl arg],subject)
+       in
+         leaves [goal] (step []) goal andalso
+         leaves [goal] (step []) ([],boolSyntax.mk_imp (concl arg,subject))
+       end)
+
+val _ =
+  check
     ("a bottom-up fragment with an invalid rule declines reduction",
      fn () =>
        let

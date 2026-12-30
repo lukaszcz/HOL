@@ -215,7 +215,12 @@ described in `../RESOURCE_BUDGETS.md`.
   declarations are installed in `srw_ss` as one low-priority
   higher-order rewrite reducer, the `clasimp-bottom-up` fragment, which
   is offered a term only after the ordinary rewrites leave it alone; the
-  fragment is replaced when the declarations change.
+  fragment is replaced when the declarations change. Conditional
+  equations use the traversal's solver, depth limit and term order.
+  They require an empty rewrite-condition stack: their operands have
+  already been simplified, and retrying failed comparisons in each
+  enclosing comparison can take exponential time. Supply terminating,
+  unbounded equations whose left side determines all parameters.
   `normalised_subject_fragment` is the same reducer for rules supplied
   to one invocation (used by the parity benchmark recipes).
 - **Layer-only rewrites** (`[clasimp_simp]`).  The declarations are

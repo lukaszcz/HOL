@@ -37,6 +37,15 @@ QED
    both does not terminate. *)
 Theorem SUB_SUB_LEFT_AUTO[simp] = GSYM arithmeticTheory.SUB_PLUS
 
+(* src/HOL/Nat.thy:1265 @ f7e02b7e, [diff_is_0_eq'].  SUB_EQ_0 reads
+   the equation [m - n = 0].  The conditional form rewrites the
+   difference itself, even under an arbitrary function or predicate. *)
+Theorem SUB_ZERO_AUTO[simp_bottom_up]:
+  !m n : num. m <= n ==> m - n = 0
+Proof
+  DECIDE_TAC
+QED
+
 (* Isabelle has no predecessor constant: src/HOL/Nat.thy writes the
    predecessor as [n - 1] throughout, so every goal translated from the
    source spells an index one below another that way, while HOL4's own
