@@ -68,6 +68,19 @@ described in `../RESOURCE_BUDGETS.md`.
   question about the same predicate. Check the original citations,
   active rewrites and local facts, following predicate renamings. Any
   possible base case, even one on a different argument, rules this out.
+
+  Standalone AUTO and CLARSIMP can also separate a closed recursive
+  predicate from a compound goal. Check the vocabulary of declarations,
+  rewrites and hypotheses. Each exposed occurrence must have a proof
+  from the citations alone. An unrelated predicate may occur once,
+  positively, with no occurrence in the citations. Keep the positive
+  fact, including its ordinary simplification: the normalized fact can
+  name a witness. Omit inserted copies of the recursive steps and leave
+  the recursive condition on the base itself to the solvers. The step
+  rewrites still serve nested conditions, including one in which that
+  witness names the predicate. Explicit simpsets, controlled calls and
+  callbacks do not use this separation.
+
   Where the premise calls the same operator under a different predicate,
   the `Walked` congruence used by witnessed rules can also keep arguments
   already in normal form here. It rechecks their context and dependencies

@@ -463,6 +463,14 @@ the total, so the second can overdraw it.
   close an existential with the witnesses its assumptions give. As for
   CLARSIMP, a remaining conjunct can be proved by safe simplification at
   the witness. That simplification comes out of the same share.
+  When standalone AUTO or CLARSIMP separates a recursive predicate,
+  the first fact reading has one trial of at most 10,000 C, A and N
+  apiece. C counts citations, term and type scans and lookup; A counts
+  leaf proofs; N counts conversions and replay. Building an index of
+  the ambient vocabulary costs a separate scan on the call's unbounded
+  candidate account, capped at the normalization limit in nodes and
+  entries. Only complete indices are cached. A miss restores the trial's
+  checkpoint. A later premise reading can use the same closed proofs.
   For a non-equation, standalone AUTO without arguments can use the
   first root normalization for a single structural proof replay rather
   than trying a function-equation conversion. It pays the same one N at

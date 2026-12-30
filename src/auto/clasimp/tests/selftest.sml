@@ -5074,6 +5074,27 @@ val _ =
                           clasimpLib.FORCE_TAC_BUDGETED]
        end)
 
+val _ =
+  check
+    ("a recursive citation settles one side of a conjunction",
+     fn () =>
+       let
+         val _ = new_constant ("given_set", ``:num -> bool``)
+         val _ = new_constant ("other_part", bool)
+         val d = new_definition ("reaches_set_def",
+           ``reaches_set (s:num -> bool) = T``)
+         fun prove t = Tactical.prove (t,Rewrite.REWRITE_TAC [d])
+         val step = prove
+           ``!P. reaches_set (IMAGE SUC {x | P x}) ==> reaches_set {x | P x}``
+         val base = prove
+           ``reaches_set
+               (IMAGE SUC {x | x IN IMAGE SUC {y | y IN given_set}})``
+         val goal = ([], ``reaches_set given_set /\ other_part``)
+         fun partial tac = leaves_term ``other_part`` (tac [step,base]) goal
+       in
+         partial clasimpLib.CLARSIMP_TAC andalso partial clasimpLib.AUTO_TAC
+       end)
+
 (* The procedure is asked while the outer goal's term is being read, and
    simplifies a goal that needs a read statement itself. *)
 val _ =

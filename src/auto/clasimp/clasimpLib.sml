@@ -6470,6 +6470,9 @@ local
                    | NONE => false
     in not unknown andalso inspect context rules end
 in
+  val recursive_predicate = passes_on
+  val predicate_atom = predicate
+  fun private_predicate ss h = transparent ss andalso not (accepts ss h)
   (* A reading inside the argument of a question can have the same
      head and condition stack. Do not shorten such a nested reading.
      Check the original citations too: a fact temporarily absent from
@@ -9845,7 +9848,7 @@ fun close_by_parts_of_assumption budget given (_,w) (_ : Context.t) =
    spelling throughout, on the conclusion alone.  The facts, too, are
    read that way, not themselves simplified with the growing rules.
    No residual goal in this spelling is returned. *)
-fun read_throughout charge ss rules equations (goal as (asl, w)) ctxt =
+fun read_throughout close charge ss rules equations (goal as (asl, w)) ctxt =
   let
     val policy = Traverse.charge_only charge
     val pure =
@@ -9895,7 +9898,8 @@ fun read_throughout charge ss rules equations (goal as (asl, w)) ctxt =
         else NONE
       end
     val answer = Drule.EQT_ELIM
-      (if aconv left boolSyntax.T orelse aconv left view then result
+      (if not close orelse aconv left boolSyntax.T orelse aconv left view then
+         result
        else case Lib.get_first closing (simpLib.rewrite_source_handles ss) of
                 SOME th => Thm.TRANS result th
               | NONE => result)
@@ -9932,7 +9936,7 @@ fun with_read_conditions views
                      (map (#2 o simpLib.source_rewrite) sources)
               else []
           in
-            read_throughout (#charge policy) initial (map literal rules)
+            read_throughout true (#charge policy) initial (map literal rules)
               (List.concat (map equations rules)) goal ctxt
           end
       in try_proof saved read (fn () => step goal ctxt) end
@@ -16474,6 +16478,193 @@ val CS_FASTFORCE_TAC = CS_search "CS_FASTFORCE_TAC" fast_search
 val CS_SLOWSIMP_TAC = CS_search "CS_SLOWSIMP_TAC" slow_search
 val CS_BESTSIMP_TAC = CS_search "CS_BESTSIMP_TAC" best_search
 
+(* The remaining question must not need the predicate through an
+   ambient rewrite (even through its conditions), a context rule or a
+   hypothesis. Index all constants, not just rewrite heads. Conversions
+   keyed below an atom may still change its argument: do not try them
+   here or depend on its normal form. Reject user strategies and any
+   other unfamiliar conversion, including on an enclosing connective. *)
+local
+  fun same (c,s,r,a) (cs,ss,srw,arithmetic) =
+    Portable.pointer_eq (c,cs) andalso Portable.pointer_eq (s,ss) andalso
+    Portable.pointer_eq (r,srw) andalso same_arithmetic a arithmetic
+  val tables = memoUtil.bounded_memo 4 same
+    (fn (_ : clasetLib.claset, _ : simpLib.simpset, _ : simpLib.simpset, _) =>
+       ref (NONE : KernelSig.kernelid HOLset.set option))
+  fun inventory charge cs ss srw ({facts,splits,...} : arithmetic_data) =
+    let
+      fun argument ({key=SOME (_,pat),...} : simpLib.convdata) =
+            let val h = #1 (strip_comb pat)
+            in is_const h andalso
+               (same_const h pred_setSyntax.gspec_tm orelse
+                same_const h pred_setSyntax.in_tm) end
+        | argument _ = false
+      fun known (simpLib.FRAGMENT {fragment,has_prepared_rules=false}) =
+            let val {has_extensions,convs,...} = simpLib.dest_ssfrag fragment
+            in
+              charge ();
+              not has_extensions andalso
+              (List.all (fn {cd,...} => (charge (); argument cd)) convs orelse
+               List.exists (fn f => Portable.pointer_eq (fragment,f))
+                 [boolSimps.BOOL_ss,boolSimps.UNWIND_ss,boolSimps.ABBREV_ss,
+                  boolSimps.NORMEQ_ss,numSimps.REDUCE_ss,listSimps.LIST_EQ_ss])
+            end
+        | known (simpLib.RULE_EXCLUSIONS _) = (charge (); true)
+        | known _ = false
+      val _ = if List.all known (#history (simpLib.dest_simpset srw)) then ()
+              else raise ERR "inventory" "unknown simplification strategy"
+      val heads = ref (HOLset.empty KernelSig.id_compare)
+      fun atom _ a =
+        (charge ();
+         if is_const a then
+           heads := HOLset.add (!heads,#Name (Term.dest_thy_constid a))
+         else ())
+      val walk = raw_fold
+        {atom=atom,bv=fn _ => fn _ => charge (),
+         comb=fn _ => fn _ => fn _ => charge (),
+         abs=fn _ => fn _ => fn _ => charge ()} 0
+      fun record th = (charge (); walk (concl th); List.app walk (hyp th))
+      fun fragment f =
+        let
+          val _ = charge ()
+          val {congs,threaded_congs,dprocs,ac,relsimps,...} =
+            simpLib.dest_ssfrag f
+          fun pair (l,r) = (record l; record r)
+          fun relational {refl,trans,weakenings,subsets,rewrs} =
+            (record refl; record trans; List.app record weakenings;
+             List.app record subsets; List.app record rewrs)
+          fun rules p =
+            case #initial (Traverse.dest_reducer p) of
+                bottom_up_context ths => List.app record ths
+              | _ => ()
+        in
+          List.app pair ac; List.app relational relsimps;
+          List.app rules dprocs; List.app record congs;
+          List.app record threaded_congs
+        end
+      val _ = List.app record facts
+      val _ = List.app record splits
+      val _ = List.app (record o #2) (#1 (simpLib.rewrite_sources ss []))
+      val _ = List.app fragment (simpLib.ssfrags_of ss)
+      val _ = List.app (fn (_,(_,th)) => record th) (clasetLib.rules_of cs)
+    in !heads end
+in
+  fun isolated_heads charge cs ss ctxt =
+    let
+      val srw = BasicProvers.srw_ss_of ctxt
+      val arithmetic = arithmetic_data ctxt
+      val table = tables (cs,ss,srw,arithmetic)
+      val heads = case !table of
+          SOME ids => ids
+        | NONE =>
+            let val ids = inventory charge cs ss srw arithmetic
+            in table := SOME ids; ids end
+    in fn h => not (HOLset.member (heads,#Name (Term.dest_thy_constid h))) end
+end
+
+(* With no declarations about any of the atoms, a closed recursive
+   predicate and its base form an independent component. Settle every
+   occurrence by a proof from those citations alone. Simplifying the
+   base against the steps can itself generate a growing sequence of
+   questions even where the goal only asks about a different predicate.
+   Keep the positive fact in full. Its normalized copy can still supply
+   a witness to an unrelated condition, which in turn can need a step. *)
+fun fold_predicate index budget cs ss rules (asl,w) arguments ctxt =
+  let
+    val {candidate,normalization,application} = searchBudget.charger budget
+    fun miss () = raise ERR "fold_predicate" "no closed reading"
+    fun check b = if b then () else miss ()
+    val _ = check (own_pieces candidate (#history (traversal_flags ss)) [])
+    val scan = specialization_scan candidate
+      (searchBudget.charge_many budget searchBudget.Candidate) []
+    fun closed th =
+      (candidate (); ignore (scan (concl th));
+       check (HOLset.isEmpty (Thm.hypset th)))
+    val _ = List.app closed arguments
+    fun plain th = not (boolSyntax.is_forall (concl th)) andalso
+                   predicate_atom (concl th)
+    val (facts,rest) = List.partition plain arguments
+    val fact = case facts of [f] => f | _ => miss ()
+    val root = rator (concl fact)
+    val _ = check (null (free_vars (concl fact)) andalso
+                   not (same_const root boolSyntax.existential))
+    fun active th =
+      List.exists (fn (u,sources) =>
+        (candidate (); not (null sources) andalso Portable.pointer_eq (th,u)))
+        rules
+    fun link th =
+      case recursive_predicate th of
+          SOME (a,b) => (check (aconv a root); b)
+        | NONE => miss ()
+    fun split (th,(steps,names)) =
+      (normalization ();
+       case clasetLib.destSimp th of
+           SOME eq =>
+             (check (boolSyntax.is_eq (concl eq)); (steps,link eq::names))
+         | NONE =>
+             (check (boolSyntax.is_forall (concl th) andalso
+                     aconv (link th) root andalso null (free_vars (concl th)));
+              (th::steps,names)))
+    val (steps,names) = List.foldr split ([],[]) rest
+    val cited = fact::steps
+    val _ = check (not (null steps) andalso List.all active cited)
+    val heads = HOLset.addList (HOLset.empty KernelSig.id_compare,
+      map (#Name o Term.dest_thy_constid) (root::names))
+    fun related t = is_const t andalso
+                    HOLset.member (heads,#Name (Term.dest_thy_constid t))
+    val fresh = isolated_heads index cs ss ctxt
+    fun separate h = (candidate (); check (fresh h))
+    val _ = List.app separate asl
+    val _ = List.app (fn h => (separate h; check (private_predicate ss h)))
+              (root::names)
+    fun disjoint t = not (can (find_term related) t)
+    val _ = check (disjoint (rand (concl fact)))
+    val _ = ignore (scan w)
+    val needed = ref false
+    val independent = ref (HOLset.empty KernelSig.id_compare)
+    val operands = ref []
+    fun passive t =
+      let val h = rator t and id = #Name (Term.dest_thy_constid (rator t))
+      in
+        separate h;
+        check (private_predicate ss h andalso disjoint t andalso
+               not (HOLset.member (!independent,id)));
+        independent := HOLset.add (!independent,id);
+        operands := rand t :: !operands;
+        Thm.REFL t
+      end
+    fun prove t =
+      let
+        val _ = (check (is_const (rand t)); needed := true; application ())
+        val (_,v) = read_throughout false normalization ss cited [] ([],t) ctxt
+        val th = v []
+      in check (HOLset.isEmpty (Thm.hypset th)); Drule.EQT_INTRO th end
+    fun visit t =
+      (normalization ();
+       if boolSyntax.is_conj t orelse boolSyntax.is_disj t then
+         Thm.MK_COMB (Conv.RAND_CONV visit (rator t),visit (rand t))
+       else if boolSyntax.is_imp_only t andalso is_const (rand (rator t))
+       then (separate (rand (rator t)); Conv.RAND_CONV visit t)
+       else if predicate_atom t andalso aconv (rator t) root then prove t
+       else if is_const t then (separate t; Thm.REFL t)
+       else if predicate_atom t then passive t else miss ())
+    val eq = visit w
+    fun touches t = is_const t andalso
+      HOLset.member (!independent,#Name (Term.dest_thy_constid t))
+    (* A passive predicate occurs just once, positively, and nowhere
+       in the citations. Its argument still gets the full traversal. *)
+    val _ = check (!needed orelse
+                   not (HOLset.isEmpty (!independent)) andalso null names)
+    val _ = check (not (List.exists (can (find_term touches))
+                          (!operands @ map concl cited)))
+    (* A pair of passes over the inserted copies, in the ordinary
+       and the premise reading. The original assumptions are constants. *)
+    val _ = List.app (fn _ => (candidate (); candidate (); normalization ()))
+              cited
+    val _ = normalization ()
+    val copies = HOLset.addList (Term.empty_tmset,map concl steps)
+  in (copies,concl fact,if !needed then SOME eq else NONE) end
+
 (* [start] gives the claset and the simpset the call runs with, from the
    context it is applied in: the context's own for the context entries,
    the caller's for the explicit ones. *)
@@ -16481,7 +16672,7 @@ fun public_bound_using_unchecked own_budget budget consumer body start
       theorems
       (goal as (_,target)) ctxt =
   let
-    val (cs,ss) = start ctxt
+    val (fold,(cs,ss)) = start ctxt
     val witness_subgoaler = witness_subgoaler_budgeted ctxt budget
     (* The order in which conjuncts are simplified decides where a rewrite
        with a bound on its uses is used. A directive may add such a rule. *)
@@ -16490,20 +16681,105 @@ fun public_bound_using_unchecked own_budget budget consumer body start
       if List.exists controlled theorems orelse counts_uses ss theorems
       then witness_subgoaler
       else conjuncts_in_turn witness_subgoaler
-    (* Only the outer, privately owned question. The absence of a
-       base at one site says nothing about a sibling or a callback. *)
+    fun prepare ss rules =
+      let
+        val restore = searchBudget.checkpoint budget
+        val limit = searchBudget.child budget
+          {candidates=SOME witnessed_share,applications=SOME witnessed_share,
+           normalization=SOME witnessed_share}
+        fun decline () = (restore (); NONE)
+        (* Indexing the ambient declarations has a separate scan on
+           the private candidate account. Only a complete index can
+           be shared, never the proofs or the invocation's limits. *)
+        val index = searchBudget.child budget
+          {candidates=SOME normalization_limit,applications=NONE,
+           normalization=NONE}
+        fun trial () =
+          SOME (fold_predicate (#candidate (searchBudget.charger index)) limit
+                  cs ss rules goal theorems ctxt)
+          handle HOL_ERR _ => decline ()
+        fun attempt () =
+          searchBudget.on_cutoff limit (fn _ => decline ()) trial
+      in searchBudget.on_cutoff index (fn _ => decline ()) attempt end
     fun root () =
       if List.all is_const (#1 goal) andalso not (in_simplification ()) andalso
          private_trial cs ss ctxt then SOME (target,theorems)
       else NONE
-    fun runtime guard decisions =
-      simpLib.set_subgoaler (guard root subgoaler) o
-      budgeted_decisions ctxt budget (K I) decisions
     fun make defer base =
-      process_clasimp_bound_fact_views defer true consumer own_budget budget
-        (null theorems andalso null (!callback_bindings), runtime)
-        (fn reading => fn state => fn cs => fn _ =>
-          body reading state cs) cs base theorems
+      let
+        (* The first reading owns the proof. A premise reading of
+           this same invocation can use it without doing the trial
+           again. A different sum spelling starts afresh. *)
+        val plan = ref NONE
+        (* With the occurrences in the goal settled, the only top-level
+           redex for the predicate is the inserted base itself. Leave its
+           recursive side condition to the solvers. Keep the steps as
+           rewrites, including under a different rule's condition: an
+           existential witness can name the predicate even if that rule
+           does not mention it. Don't touch transport or nested calls. *)
+        val settled = ref NONE
+        fun outer [p] t = aconv t p
+          | outer [g,p] t = is_read_at g andalso aconv t p
+          | outer _ _ = false
+        fun limit (p : Traverse.simp_prover_ctxt) t =
+          case !settled of
+              SOME h =>
+                if predicate_atom t andalso same_const h (rator t) andalso
+                   outer (#stack p) t andalso isSome (goal_simpset ()) then
+                  Thm.REFL t
+                else subgoaler p t
+            | NONE => subgoaler p t
+        fun runtime guard decisions =
+          simpLib.set_subgoaler
+            (guard root (if fold then limit else subgoaler)) o
+          budgeted_decisions ctxt budget (K I) decisions
+        fun factor (bound as BoundSimplification data) current env g c =
+          let
+            val run = bound_fact_views defer true consumer own_budget budget
+              (fn reading => fn state => fn cs => fn _ =>
+                body reading state cs) cs bound current env
+            val SuppliedRuleBinding rules = #rules data
+            val _ = if fold andalso not (isSome (!plan)) andalso
+                       (boolSyntax.is_conj target orelse
+                        boolSyntax.is_disj target) andalso
+                       (case theorems of _::_::_ => true | _ => false) andalso
+                       not (isSome (clasetLib.reading_budget c)) andalso
+                       clasetLib.fact_reading env c = clasetLib.FactRules
+                       andalso isSome (root ()) andalso #familiar data andalso
+                       isSome (#checkpoint data) andalso
+                       null (#controls rules) andalso null (#counters rules)
+                       andalso null (#witnessed rules) andalso
+                       has_conditional_reading (#rules rules)
+                    then plan := prepare (#stripped (strip_decisions ss))
+                                   (#rules rules)
+                    else ()
+            fun apply (copies,fact,proof) =
+              let
+                fun keep a = is_const a orelse not (HOLset.member (copies,a))
+                val rest = List.filter keep (fst g)
+                fun given a = is_const a orelse aconv fact a
+                fun reduced w =
+                  let val _ = settled := SOME (rator fact)
+                  in Portable.finally (fn () => settled := NONE)
+                       (fn () => run (rest,w) c) () end
+              in
+                if not (List.all given rest andalso aconv target (snd g))
+                then run g c
+                else case proof of
+                    NONE => reduced target
+                  | SOME eq =>
+                      let
+                        val w = boolSyntax.rhs (concl eq)
+                        val (gs,v) = reduced w
+                        val finish = restore_normalized_target w v
+                      in (gs,Thm.EQ_MP (Thm.SYM eq) o finish) end
+              end
+          in case !plan of SOME p => apply p | NONE => run g c end
+      in
+        process_clasimp_bound_args consumer own_budget budget
+          (null theorems andalso null (!callback_bindings), runtime)
+          factor cs base theorems
+      end
     val (goals,validation) =
       sum_reading own_budget budget ss theorems make goal ctxt
   in (goals,restore_normalized_target target validation) end
@@ -16546,19 +16822,23 @@ fun public_bound_using_then name allocate consumer make_body finish start
          fun invoke () =
            let
              val body = make_body budget
-             val base = start ctxt
+             val input as (_,base) = start ctxt
              fun ordinary observe = public_bound_using_checked true budget
                consumer
                (fn reading => fn state => (observe state; body reading state))
-               (K base) arguments goal ctxt
+               (K input) arguments goal ctxt
            in finish budget base arguments goal ctxt ordinary end
        in guard budget invoke end)
 
 fun public_bound_using_with name allocate consumer make_body =
   public_bound_using_then name allocate consumer make_body keep_answer
 
-fun in_context ctxt = (clasetLib.the_claset_of ctxt, clasimp_ss_of ctxt)
-fun explicit cs ss _ = (cs, ss)
+(* Only the context's own progress tactics can fold cited predicates.
+   Explicit simpsets may have their own solvers and loopers. *)
+fun context_base ctxt = (clasetLib.the_claset_of ctxt,clasimp_ss_of ctxt)
+fun in_context ctxt = (false,context_base ctxt)
+fun progress_context ctxt = (true,context_base ctxt)
+fun explicit cs ss _ = (false,(cs,ss))
 
 (* Use only the first certificate step of linear arithmetic. Even a
    foreign atom_facts sees natural numbers, so do not augment or split.
@@ -17134,10 +17414,10 @@ fun CS_BESTSIMP_USING_TAC cs ss =
 fun CS_CLARSIMP_USING_TAC cs ss =
   clarsimp "CS_CLARSIMP_USING_TAC" (explicit cs ss)
 
-fun AUTO_DEPTH_TAC bounds = auto_depth "AUTO_DEPTH_TAC" bounds in_context
+fun AUTO_DEPTH_TAC bounds = auto_depth "AUTO_DEPTH_TAC" bounds progress_context
 
 fun AUTO_TAC theorems =
-  auto_depth "AUTO_TAC" {blast=4,depth=2} in_context theorems
+  auto_depth "AUTO_TAC" {blast=4,depth=2} progress_context theorems
 
 fun FORCE_TAC theorems = force "FORCE_TAC" in_context theorems
 
@@ -17149,7 +17429,7 @@ fun FORCE_TAC_BUDGETED budget =
 val FASTFORCE_TAC = search "FASTFORCE_TAC" fast_search in_context
 val SLOWSIMP_TAC = search "SLOWSIMP_TAC" slow_search in_context
 val BESTSIMP_TAC = search "BESTSIMP_TAC" best_search in_context
-val CLARSIMP_TAC = clarsimp "CLARSIMP_TAC" in_context
+val CLARSIMP_TAC = clarsimp "CLARSIMP_TAC" progress_context
 
 fun CLARSIMP_TAC_BUDGETED budget =
   public_bound_using_callers budget clasetLib.SafeFacts
