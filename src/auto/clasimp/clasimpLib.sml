@@ -16680,10 +16680,12 @@ local
     b = strict andalso
     Portable.pointer_eq (c,cs) andalso Portable.pointer_eq (s,ss) andalso
     Portable.pointer_eq (r,srw) andalso same_arithmetic a arithmetic
-  val tables = memoUtil.bounded_memo 4 same
-    (fn (_ : bool, _ : clasetLib.claset, _ : simpLib.simpset,
-         _ : simpLib.simpset, _) =>
-       ref (NONE : KernelSig.kernelid HOLset.set option))
+  val tables =
+    memoUtil.per_thread_function (fn () =>
+      memoUtil.bounded_memo 4 same
+        (fn (_ : bool, _ : clasetLib.claset, _ : simpLib.simpset,
+             _ : simpLib.simpset, _) =>
+           ref (NONE : KernelSig.kernelid HOLset.set option)))
   (* Range separation needs all declarations free of hypotheses and
      every conversion identified. A key, even one on membership, tells
      us nothing about which operators the result might introduce. *)
