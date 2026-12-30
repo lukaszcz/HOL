@@ -17399,37 +17399,45 @@ fun stated_witness budget cs (asl,w) =
               types := Redblackmap.insert (!types,ty,n);
               n
             end
-    datatype shape = Name of int * term | Index of int | Abs of int * shape
-                   | App of shape * shape
+    (* The experimental kernel shows a bound occurrence as its binder's
+       variable, not as an index. *)
+    datatype shape = Name of int * term | Index of int
+                   | Abs of int * term * shape | App of shape * shape
     fun shape visit = raw_fold
       {atom = fn _ => fn t => (visit (); Name (number (type_of t),t)),
        bv = fn _ => fn i => (visit (); Index i),
        comb = fn _ => fn f => fn x => App (f,x),
-       abs = fn _ => fn v => fn b => Abs (number (type_of v),b)} 0
-    fun same (Name (s,t)) (Name (r,u)) =
+       abs = fn _ => fn v => fn b => Abs (number (type_of v),v,b)} 0
+    fun same_var [] t u = fst (dest_var t) = fst (dest_var u)
+      | same_var ((v,w)::bound) t u =
+          if aconv t v then aconv u w
+          else not (aconv u w) andalso same_var bound t u
+    fun same bound (Name (s,t)) (Name (r,u)) =
           s = r andalso
-          (if is_var t then
-             is_var u andalso fst (dest_var t) = fst (dest_var u)
+          (if is_var t then is_var u andalso same_var bound t u
            else is_const u andalso same_const t u)
-      | same (Index i) (Index j) = i = j
-      | same (Abs (s,b)) (Abs (t,c)) = s = t andalso same b c
-      | same (App (f,x)) (App (g,y)) = same f g andalso same x y
-      | same _ _ = false
+      | same _ (Index i) (Index j) = i = j
+      | same bound (Abs (s,v,b)) (Abs (t,w,c)) =
+          s = t andalso same ((v,w)::bound) b c
+      | same bound (App (f,x)) (App (g,y)) =
+          same bound f g andalso same bound x y
+      | same _ _ _ = false
     (* A sibling may have very few atoms but large types. Admit their
        comparison on the same terms as the two existential bodies. *)
     fun alike t u =
       Portable.pointer_eq (t,u) orelse
-      same (shape candidate t) (shape candidate u)
+      same [] (shape candidate t) (shape candidate u)
     fun parts (t as App (App (Name (_,c),l),r)) rest =
           if is_const c andalso same_const c boolSyntax.conjunction
           then parts l (parts r rest)
           else t::rest
       | parts t rest = t::rest
-    fun conjuncts (Abs (ty,b)) = (ty,parts b [])
+    fun conjuncts (Abs (ty,v,b)) = (ty,v,parts b [])
       | conjuncts _ = fail ()
-    fun take (p,q::qs) =
-          (candidate (); if same p q then qs else q::take (p,qs))
-      | take (_,[]) = fail ()
+    fun take bound (p,q::qs) =
+          (candidate ();
+           if same bound p q then qs else q::take bound (p,qs))
+      | take _ (_,[]) = fail ()
     (* Inspect the target once. A candidate covers a pair of atoms,
        one from the target and one from the sources. The credit is
        shared by all sources, not renewed on a failed comparison. *)
@@ -17437,12 +17445,12 @@ fun stated_witness budget cs (asl,w) =
       let
         val n = ref 0
         fun next () = if !n = 0 then candidate () else n := !n - 1
-        val (s,ps) = conjuncts
+        val (s,v,ps) = conjuncts
           (shape (fn () => (candidate (); n := !n + 1)) (rand t))
         val _ = case ps of _::_::_ => () | _ => fail ()
         fun matches a =
-          let val (u,qs) = conjuncts (shape next (rand a))
-          in s = u andalso null (List.foldl take qs ps) end
+          let val (u,w,qs) = conjuncts (shape next (rand a))
+          in s = u andalso null (List.foldl (take [(v,w)]) qs ps) end
       in (!n,matches) end
     fun apply f (n,make) = (n+1,fn () => f (make ()))
     fun sources t make rest =
