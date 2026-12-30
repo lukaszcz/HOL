@@ -829,7 +829,23 @@ struct
   (* General arithmetic reads a string atom as an arbitrary truth value.  A
      step with such atoms is a lemma about strings, so arithmetic is tried on
      it only after the string methods, the search among them. *)
-  fun prove_under premises conclusion =
+  fun on_ordinary_refusal work recover =
+    let
+      fun attempt () = Exn.Res (work ())
+        handle error as Feedback.HOL_ERR _ => Exn.Exn error
+      val ((result, breached), limited) = SmtResource.track_local_limits
+        (SmtResource.track_step_breach attempt) ()
+    in
+      case result of
+        Exn.Res theorem => theorem
+      | Exn.Exn (error as Feedback.HOL_ERR details) =>
+          if breached orelse limited orelse SmtResource.is_limit details
+          then raise error
+          else recover error
+      | Exn.Exn error => raise error
+    end
+
+  fun prove_under card_context premises conclusion =
     let
       val target = boolSyntax.list_mk_imp (List.map Thm.concl premises,
         conclusion)
@@ -884,11 +900,24 @@ struct
           [profile "finite-collection" (SmtResource.limited_rung
              SmtResource.max_split_query_time prove_finite_collection ())]
         else []
+      fun card_lower_bound () =
+        let
+          fun prove facts =
+            SmtArrayProve.prove_card_lower_bound facts conclusion
+        in
+          case card_context of
+            NONE => prove premises
+          | SOME additional => on_ordinary_refusal (fn () => prove premises)
+              (fn error =>
+                case additional () of
+                  [] => raise error
+                | assumptions => prove (premises @ assumptions))
+        end
       val early =
         when (SmtArrayProve.is_card_lower_bound conclusion)
           "arrays/sets:card-lower-bound"
-          (fn () => SmtResource.with_resource_step_time "Set" "contextual"
-            (SmtArrayProve.prove_card_lower_bound premises) conclusion) @
+          (SmtResource.with_resource_step_time "Set" "contextual"
+            card_lower_bound) @
         (if bag_premises andalso conditional andalso not string_atoms andalso
             boolSyntax.is_eq conclusion andalso
             List.exists (Lib.equal ArraysSets) theories andalso
@@ -944,26 +973,24 @@ struct
       (fn () => profile "word-congruence-graph"
         SmtWordProve.prove_congruence_graph target)
 
-  fun prove premises target =
-    SmtSeqEquations.with_cancellation_cache (prove_under premises) target
+  fun prove_using card_context premises target =
+    SmtSeqEquations.with_cancellation_cache
+      (prove_under card_context premises) target
+
+  val prove = prove_using NONE
 
   fun prove_with_context premises context target =
     let
-      fun attempt () = Exn.Res (prove premises target)
-        handle error as Feedback.HOL_ERR _ => Exn.Exn error
-      val ((result, breached), limited) = SmtResource.track_local_limits
-        (SmtResource.track_step_breach attempt) ()
+      val context = Susp.delay (fn () => Exn.Res (context ())
+        handle error as Feedback.HOL_ERR _ => Exn.Exn error)
+      fun supplied () = Exn.release (Susp.force context)
     in
-      case result of
-        Exn.Res theorem => theorem
-      | Exn.Exn (error as Feedback.HOL_ERR details) =>
-          if breached orelse limited orelse SmtResource.is_limit details
-          then raise error
-          else
-            (case context () of
-               [] => raise error
-             | assumptions => prove (premises @ assumptions) target)
-      | Exn.Exn error => raise error
+      on_ordinary_refusal
+        (fn () => prove_using (SOME supplied) premises target)
+        (fn error =>
+          case supplied () of
+            [] => raise error
+          | assumptions => prove (premises @ assumptions) target)
     end
 
 end
