@@ -2284,3 +2284,1385 @@ Proof
     [GSYM smtstr_rep_11, rep_replace_bridge, smtstr_rep_concat] >>
   MATCH_MP_TAC seq_overlap_endpoints_replace >> ASM_REWRITE_TAC []
 QED
+
+Definition cpc_stoi_result_def:
+  cpc_stoi_result s (i : int) =
+    if i < 0 then 0
+    else FOLDL (\v d. 10 * v + (&d - 48)) (0 : int)
+           (TAKE (Num i) (smtstr_rep s))
+End
+
+Definition cpc_itos_result_def:
+  cpc_itos_result n = cpc_stoi_result (smtstr_from_int n)
+End
+
+Definition cpc_stoi_non_digit_def:
+  cpc_stoi_non_digit s =
+    &(LEAST i. i < LENGTH (smtstr_rep s) /\
+               (EL i (smtstr_rep s) < 48 \/ 57 < EL i (smtstr_rep s))) : int
+End
+
+Theorem cpc_stoi_result_zero[simp]:
+  cpc_stoi_result s 0 = 0
+Proof
+  simp [cpc_stoi_result_def]
+QED
+
+Theorem cpc_stoi_result_nonpositive:
+  i <= 0 ==> cpc_stoi_result s i = 0
+Proof
+  Cases_on `i = 0` >> simp [cpc_stoi_result_def] >>
+  strip_tac >> `i < 0` by intLib.ARITH_TAC >> simp []
+QED
+
+Theorem cpc_itos_result_nonpositive:
+  i <= 0 ==> cpc_itos_result n i = 0
+Proof
+  simp [cpc_itos_result_def, cpc_stoi_result_nonpositive]
+QED
+
+Theorem cpc_code_at[local]:
+  i < LENGTH (smtstr_rep s) ==>
+  smtstr_to_code (smtstr_substr s (&i) 1) = &EL i (smtstr_rep s)
+Proof
+  strip_tac >>
+  `EL i (smtstr_rep s) <= 196607` by
+    (mp_tac (Q.INST [`s` |-> `s`] smtstr_rep_bound) >>
+     PURE_REWRITE_TAC [EVERY_EL] >>
+     disch_then (qspec_then `i` mp_tac) >> simp []) >>
+  simp [smtstr_substr_def, smtstr_to_code_def, smtstr_len_def,
+        DROP_EL_CONS, smtstr_rep_def]
+QED
+
+Theorem cpc_stoi_result_step[local]:
+  i < LENGTH (smtstr_rep s) ==>
+  cpc_stoi_result s (&i + 1) =
+  (smtstr_to_code (smtstr_substr s (&i) 1) - 48) +
+  10 * cpc_stoi_result s (&i)
+Proof
+  strip_tac >>
+  `Num ((&i : int) + 1) = SUC i` by intLib.ARITH_TAC >>
+  `TAKE (SUC i) (smtstr_rep s) =
+   SNOC (EL i (smtstr_rep s)) (TAKE i (smtstr_rep s))`
+    by simp [SNOC_EL_TAKE] >>
+  simp [cpc_stoi_result_def, cpc_code_at, FOLDL_SNOC, INT_ADD_COMM] >> intLib.ARITH_TAC
+QED
+
+Theorem cpc_decimal_fold[local]:
+  !ds. EVERY (\d. 48 <= d /\ d <= 57) ds ==>
+  FOLDL (\v d. 10 * v + (&d - 48)) (0 : int) ds =
+  &(ASCIInumbers$num_from_dec_string (MAP CHR ds))
+Proof
+  ho_match_mp_tac SNOC_INDUCT >>
+  simp [ASCIInumbersTheory.num_from_dec_string_def,
+        ASCIInumbersTheory.s2n_def, numposrepTheory.l2n_def, EVERY_SNOC] >>
+  rpt strip_tac >>
+  `ASCIInumbers$UNHEX (CHR x) = x - 48` by
+    (`x < 256` by decide_tac >>
+     simp [ASCIInumbersTheory.UNHEX, stringTheory.ORD_CHR_RWT]) >>
+  `(x - 48) MOD 10 = x - 48` by
+    (irule LESS_MOD >> decide_tac) >>
+  simp [FOLDL_SNOC, MAP_SNOC, REVERSE_SNOC,
+        numposrepTheory.l2n_def, INT_ADD, INT_MUL, GSYM INT_SUB] >>
+  intLib.ARITH_TAC
+QED
+
+Theorem cpc_decimal_fold_bound[local]:
+  !ds v. EVERY (\d. 48 <= d /\ d <= 57) ds /\ 0 <= v ==>
+         v <= FOLDL (\v d. 10 * v + (&d - 48)) (v : int) ds
+Proof
+  Induct >> simp [] >> rpt strip_tac >>
+  qpat_x_assum `!u : int. _`
+    (qspec_then `10 * v + (&h - 48)` mp_tac) >>
+  simp [] >>
+  `v <= 10 * v + (&h - 48)` by intLib.ARITH_TAC >>
+  intLib.ARITH_TAC
+QED
+
+Theorem cpc_stoi_result_bound[local]:
+  smtstr_digits s ==>
+  cpc_stoi_result s (&i) <= cpc_stoi_result s (smtstr_len s)
+Proof
+  rw [cpc_stoi_result_def, smtstr_len_def, smtstr_digits_def] >>
+  qabbrev_tac `ds = smtstr_rep s` >>
+  qabbrev_tac `f = \v d. 10 * v + (&d - 48) : int` >>
+  `FOLDL f 0 ds = FOLDL f (FOLDL f 0 (TAKE i ds)) (DROP i ds)` by
+    (simp [GSYM FOLDL_APPEND]) >>
+  pop_assum SUBST1_TAC >>
+  qabbrev_tac `v = FOLDL f 0 (TAKE i ds)` >>
+  `0 <= v` by
+    (simp [Abbr `v`, Abbr `f`] >> irule cpc_decimal_fold_bound >>
+     simp [EVERY_TAKE]) >>
+  simp [Abbr `f`] >>
+  irule cpc_decimal_fold_bound >> simp [EVERY_DROP]
+QED
+
+Theorem cpc_stoi_total_value[local]:
+  smtstr_digits s ==>
+  cpc_stoi_result s (smtstr_len s) =
+  &(ASCIInumbers$num_from_dec_string (MAP CHR (smtstr_rep s)))
+Proof
+  simp [cpc_stoi_result_def, smtstr_len_def, smtstr_digits_def,
+        cpc_decimal_fold]
+QED
+
+Theorem cpc_stoi_non_digit[local]:
+  ~smtstr_digits s ==>
+  let i = cpc_stoi_non_digit s in
+    0 <= i /\ i < smtstr_len s /\
+    (smtstr_to_code (smtstr_substr s i 1) - 48 < 0 \/
+     smtstr_to_code (smtstr_substr s i 1) - 48 >= 10)
+Proof
+  simp [LET_THM, smtstr_digits_def, EVERY_EL, cpc_stoi_non_digit_def] >>
+  disch_tac >>
+  qspec_then
+    `\j. j < LENGTH (smtstr_rep s) /\
+         (EL j (smtstr_rep s) < 48 \/ 57 < EL j (smtstr_rep s))`
+    mp_tac WhileTheory.LEAST_EXISTS_IMP >>
+  BETA_TAC >> impl_tac
+  >- (pop_assum mp_tac >>
+      REWRITE_TAC [NOT_FORALL_THM, NOT_IMP, DE_MORGAN_THM, NOT_LESS_EQUAL] >>
+      simp [] >> metis_tac []) >>
+  strip_tac >>
+  simp [smtstr_len_def, cpc_code_at, INT_GE, INT_LT_SUB_RADD,
+        INT_LE_SUB_LADD, INT_LT, INT_LE,
+        DECIDE ``58 <= d <=> 57 < d:num``]
+QED
+
+Theorem cpc_stoi_prefix_digit[local]:
+  smtstr_digits s /\ 0 <= i /\ i < smtstr_len s ==>
+  let d = smtstr_to_code (smtstr_substr s i 1) - 48 in
+    cpc_stoi_result s (i + 1) = d + 10 * cpc_stoi_result s i /\
+    0 <= d /\ d < 10 /\
+    cpc_stoi_result s (i + 1) <= cpc_stoi_result s (smtstr_len s)
+Proof
+  strip_tac >>
+  `&(Num i) = i` by simp [INT_OF_NUM] >>
+  `Num i < LENGTH (smtstr_rep s)` by
+    (qpat_x_assum `i < smtstr_len s`
+       (mp_tac o ONCE_REWRITE_RULE [GSYM (ASSUME ``&(Num i) = i``)]) >>
+     PURE_REWRITE_TAC [smtstr_len_def, INT_LT] >> simp []) >>
+  `48 <= EL (Num i) (smtstr_rep s) /\ EL (Num i) (smtstr_rep s) <= 57` by
+    (qpat_x_assum `smtstr_digits s` mp_tac >>
+     simp [smtstr_digits_def, EVERY_EL] >>
+     disch_then (qspec_then `Num i` mp_tac) >> simp []) >>
+  `smtstr_to_code (smtstr_substr s i 1) = &EL (Num i) (smtstr_rep s)`
+    by metis_tac [cpc_code_at] >>
+  `cpc_stoi_result s (i + 1) =
+   (smtstr_to_code (smtstr_substr s i 1) - 48) + 10 * cpc_stoi_result s i`
+    by metis_tac [cpc_stoi_result_step] >>
+  `&(SUC (Num i)) = i + 1` by simp [ADD1, GSYM INT_ADD] >>
+  `cpc_stoi_result s (i + 1) <= cpc_stoi_result s (smtstr_len s)` by
+    metis_tac [cpc_stoi_result_bound] >>
+  simp [LET_THM, INT_SUB_LE, INT_LT_SUB_RADD,
+        INT_LT, INT_LE, DECIDE ``d < 58 <=> d <= 57:num``] >>
+  metis_tac []
+QED
+
+Theorem string_reduction_to_int_aux[local]:
+  let k = smtstr_to_int s in
+  let R = cpc_stoi_result s in
+  let ndi = cpc_stoi_non_digit s in
+  if k < 0 then
+    let d = smtstr_to_code (smtstr_substr s ndi 1) - 48 in
+    k = -1 /\
+    (s = SmtStr [] \/
+     ndi >= 0 /\ ndi < smtstr_len s /\ (d < 0 \/ d >= 10))
+  else
+    k = R (smtstr_len s) /\ 0 = R 0 /\ smtstr_len s > 0 /\
+    (!i. let d = smtstr_to_code (smtstr_substr s i 1) - 48 in
+         let u = R (i + 1) in
+         ~(i >= 0) \/ ~(i < smtstr_len s) \/
+         u = d + 10 * R i /\ (d >= 0 /\ d < 10) /\ k >= u)
+Proof
+  simp [LET_THM, INT_GE, INT_GT] >>
+  Cases_on `s = SmtStr []` >> simp [smtstr_to_int_def] >>
+  Cases_on `smtstr_digits s` >> simp [] >>
+  TRY (mp_tac cpc_stoi_non_digit >> simp [LET_THM, INT_GE] >> NO_TAC) >>
+  rpt conj_tac >>
+  TRY (simp [cpc_stoi_total_value] >> NO_TAC) >>
+  TRY (mp_tac smtstr_length_positive_split >> simp [INT_GT] >> NO_TAC) >>
+  rw [GSYM IMP_DISJ_THM] >>
+  mp_tac (Q.INST [`i` |-> `i`] cpc_stoi_prefix_digit) >>
+  simp [LET_THM, cpc_stoi_total_value]
+QED
+
+Theorem string_reduction_to_int =
+  GENL [``s : smtstr``] (expand_reduction string_reduction_to_int_aux)
+
+Theorem cpc_n2l_nonempty[local]:
+  numposrep$n2l 10 n <> []
+Proof
+  Cases_on `n < 10` >> simp [Once numposrepTheory.n2l_def]
+QED
+
+Theorem cpc_n2l_lead[local]:
+  !n. 0 < n ==> 0 < LAST (numposrep$n2l 10 n)
+Proof
+  completeInduct_on `n` >> rpt strip_tac >>
+  Cases_on `n < 10` >>
+  simp [Once numposrepTheory.n2l_def, cpc_n2l_nonempty] >>
+  qpat_x_assum `!m. _` (qspec_then `n DIV 10` mp_tac) >>
+  simp [DIV_LESS, dividesTheory.DIV_POS, NOT_LESS, LAST_CONS_cond,
+        cpc_n2l_nonempty]
+QED
+
+Theorem cpc_decimal_lead[local]:
+  1 < LENGTH (ASCIInumbers$num_to_dec_string n) ==>
+  48 < ORD (HD (ASCIInumbers$num_to_dec_string n))
+Proof
+  strip_tac >>
+  `n <> 0` by (strip_tac >> fs [ASCIInumbersTheory.LENGTH_num_to_dec_string]) >>
+  `0 < LAST (numposrep$n2l 10 n)` by simp [cpc_n2l_lead, NOT_ZERO_LT_ZERO] >>
+  `LAST (numposrep$n2l 10 n) < 10` by
+    (mp_tac (Q.SPECL [`10`, `n`] numposrepTheory.n2l_BOUND) >>
+     simp [EVERY_MEM, GREATER_DEF] >>
+     disch_then (qspec_then `LAST (numposrep$n2l 10 n)` mp_tac) >>
+     simp [LAST_MEM, cpc_n2l_nonempty]) >>
+  simp [ASCIInumbersTheory.num_to_dec_string_def, ASCIInumbersTheory.n2s_def,
+        HD_REVERSE, LAST_MAP, cpc_n2l_nonempty, ASCIInumbersTheory.HEX] >>
+  `48 + LAST (numposrep$n2l 10 n) < 256` by decide_tac >>
+  simp [stringTheory.ORD_CHR_RWT]
+QED
+
+Theorem cpc_itos_rep[local]:
+  0 <= n ==>
+  smtstr_rep (smtstr_from_int n) =
+    MAP ORD (ASCIInumbers$num_to_dec_string (Num n))
+Proof
+  strip_tac >>
+  simp [smtstr_from_int_ascii, smtstr_rep_def, EVERY_MAP, EVERY_MEM] >>
+  metis_tac [stringTheory.ORD_BOUND, DECIDE ``d < 256 ==> d <= 196607:num``]
+QED
+
+Theorem cpc_itos_value[local]:
+  0 <= n ==> cpc_itos_result n (smtstr_len (smtstr_from_int n)) = n
+Proof
+  strip_tac >>
+  simp [cpc_itos_result_def, cpc_stoi_total_value, smtstr_from_int_digits,
+        cpc_itos_rep, MAP_MAP_o, combinTheory.o_DEF, stringTheory.CHR_ORD,
+        ASCIInumbersTheory.toNum_toString, INT_OF_NUM]
+QED
+
+Theorem cpc_itos_first_positive[local]:
+  0 <= n /\ 1 < smtstr_len (smtstr_from_int n) ==>
+  1 <= smtstr_to_code (smtstr_substr (smtstr_from_int n) 0 1) - 48
+Proof
+  strip_tac >>
+  `smtstr_len (smtstr_from_int n) =
+   &(LENGTH (ASCIInumbers$num_to_dec_string (Num n)))` by
+    simp [smtstr_len_def, cpc_itos_rep] >>
+  `1 < LENGTH (ASCIInumbers$num_to_dec_string (Num n))` by
+    (qpat_x_assum `1 < smtstr_len (smtstr_from_int n)` mp_tac >>
+     simp [] >> PURE_REWRITE_TAC [GSYM INT_1, INT_LT] >> simp []) >>
+  drule cpc_decimal_lead >> strip_tac >>
+  `HD (MAP ORD (ASCIInumbers$num_to_dec_string (Num n))) =
+   ORD (HD (ASCIInumbers$num_to_dec_string (Num n)))` by
+    (Cases_on `ASCIInumbers$num_to_dec_string (Num n)` >> fs []) >>
+  `0 < LENGTH (smtstr_rep (smtstr_from_int n))` by
+    simp [cpc_itos_rep] >>
+  mp_tac (Q.INST [`s` |-> `smtstr_from_int n`, `i` |-> `0`] cpc_code_at) >>
+  simp [cpc_itos_rep, GSYM HD, INT_LE_SUB_LADD, INT_LE] >>
+  decide_tac
+QED
+
+Theorem string_reduction_from_int_aux[local]:
+  let k = smtstr_from_int n in
+  let R = cpc_itos_result n in
+  if n >= 0 then
+    smtstr_len k >= 1 /\ n = R (smtstr_len k) /\ 0 = R 0 /\
+    (!i. let d = smtstr_to_code (smtstr_substr k i 1) - 48 in
+         let u = R (i + 1) in
+         ~(i >= 0) \/ ~(i < smtstr_len k) \/
+         u = d + 10 * R i /\
+         (d >= (if i = 0 /\ smtstr_len k > 1 then 1 else 0) /\ d < 10) /\
+         n >= u)
+  else k = SmtStr []
+Proof
+  simp [LET_THM, INT_GE, INT_GT] >>
+  Cases_on `0 <= n` >>
+  TRY (metis_tac [smtstr_from_int_negative, INT_NOT_LE]) >>
+  `1 <= smtstr_len (smtstr_from_int n)` by
+    (mp_tac (Q.INST [`s` |-> `smtstr_from_int n`] smtstr_length_positive_split) >>
+     simp [smtstr_from_int_nonempty, INT_GT] >> intLib.ARITH_TAC) >>
+  `cpc_stoi_result (smtstr_from_int n) (smtstr_len (smtstr_from_int n)) = n` by
+    metis_tac [cpc_itos_value, cpc_itos_result_def] >>
+  simp [cpc_itos_result_def] >>
+  gen_tac >>
+  Cases_on `0 <= i` >> simp [] >>
+  Cases_on `i < smtstr_len (smtstr_from_int n)` >> simp [] >>
+  mp_tac (Q.INST [`s` |-> `smtstr_from_int n`, `i` |-> `i`]
+    cpc_stoi_prefix_digit) >>
+  simp [LET_THM, smtstr_from_int_digits] >>
+  Cases_on `i = 0 /\ 1 < smtstr_len (smtstr_from_int n)` >>
+  simp [cpc_itos_first_positive]
+QED
+
+Theorem string_reduction_from_int =
+  GENL [``n : int``] (expand_reduction string_reduction_from_int_aux)
+
+(* A prefix of successful searches advances within the source string.
+   The first failed search is therefore bounded by its length. *)
+Theorem cpc_occurrence_advance[local]:
+  (!p : int. 0 <= p /\ p <= &length /\ found p ==>
+            p < next p /\ next p <= &length) ==>
+  !n. (!j. j < n ==> found (FUNPOW next j 0)) ==>
+    &n <= FUNPOW next n 0 /\ FUNPOW next n 0 <= &length
+Proof
+  disch_tac >> Induct >> simp [FUNPOW_SUC] >> disch_tac >>
+  `&n <= FUNPOW next n 0 /\ FUNPOW next n 0 <= &length` by
+    (qpat_x_assum `(!j. _ ==> _) ==> _` irule >>
+     metis_tac [prim_recTheory.LESS_SUC]) >>
+  `found (FUNPOW next n 0)` by
+    (qpat_x_assum `!j. j < SUC n ==> _` irule >> simp []) >>
+  `0 <= FUNPOW next n 0` by intLib.ARITH_TAC >>
+  qpat_x_assum `!p : int. _` (qspec_then `FUNPOW next n 0` mp_tac) >>
+  simp [ADD1, GSYM INT_ADD] >> intLib.ARITH_TAC
+QED
+
+Theorem cpc_occurrence_prefix[local]:
+  !next found length.
+    (!p : int. 0 <= p /\ p <= &length /\ found p ==>
+              p < next p /\ next p <= &length) ==>
+    let at = \i. FUNPOW next i 0 in
+    let count = LEAST i. ~found (at i) in
+    count <= length /\ ~found (at count) /\
+    (!i. i <= count ==> &i <= at i /\ at i <= &length) /\
+    (!i. i < count ==> found (at i))
+Proof
+  rpt gen_tac >> simp [LET_THM] >> strip_tac >>
+  drule cpc_occurrence_advance >> disch_tac >>
+  `?j. ~found (FUNPOW next j 0)` by
+    (qpat_x_assum `!n. (!j. _) ==> _`
+       (qspec_then `SUC length` mp_tac) >>
+     `~(&(SUC length) <= FUNPOW next (SUC length) 0 /\
+        FUNPOW next (SUC length) 0 <= &length)` by
+       (strip_tac >>
+        `(&(SUC length) : int) <= &length` by metis_tac [INT_LE_TRANS] >>
+        fs [INT_LE]) >>
+     metis_tac []) >>
+  qabbrev_tac `occ = LEAST i. ~found (FUNPOW next i 0)` >>
+  `~found (FUNPOW next occ 0) /\
+   (!i. i < occ ==> found (FUNPOW next i 0))` by
+    (qspec_then `\i. ~found (FUNPOW next i 0)` mp_tac
+       WhileTheory.LEAST_EXISTS_IMP >>
+     simp [Abbr `occ`] >> metis_tac []) >>
+  `!i. i <= occ ==> &i <= FUNPOW next i 0 /\ FUNPOW next i 0 <= &length` by
+    (gen_tac >> disch_tac >>
+     qpat_x_assum `!n. (!j. _) ==> _` irule >>
+     metis_tac [LESS_LESS_EQ_TRANS]) >>
+  `occ <= length` by
+    (qpat_x_assum `!i. i <= occ ==> _` (qspec_then `occ` mp_tac) >>
+     simp [] >> metis_tac [INT_LE_TRANS, INT_LE]) >>
+  simp []
+QED
+
+Definition cpc_seq_occur_index_def:
+  cpc_seq_occur_index (x : 'a list) y (i : int) =
+    FUNPOW (\p. smt_seq_indexof x y p + &(LENGTH y)) (Num i) 0
+End
+
+Definition cpc_seq_num_occur_def:
+  cpc_seq_num_occur (x : 'a list) y =
+    &(LEAST i. smt_seq_indexof x y (cpc_seq_occur_index x y (&i)) = -1)
+    : int
+End
+
+Definition cpc_seq_replace_all_result_def:
+  cpc_seq_replace_all_result (x : 'a list) y z i =
+    smt_seq_replace_all
+      (smt_seq_extract x (cpc_seq_occur_index x y i) (&(LENGTH x))) y z
+End
+
+Definition cpc_str_occur_index_def:
+  cpc_str_occur_index s t = cpc_seq_occur_index (smtstr_rep s) (smtstr_rep t)
+End
+
+Definition cpc_str_num_occur_def:
+  cpc_str_num_occur s t = cpc_seq_num_occur (smtstr_rep s) (smtstr_rep t)
+End
+
+Definition cpc_str_replace_all_result_def:
+  cpc_str_replace_all_result s t u i =
+    smtstr_replace_all (smtstr_substr s (cpc_str_occur_index s t i)
+      (smtstr_len s)) t u
+End
+
+Theorem cpc_seq_replace_all_cons[local]:
+  !s h t u. t <> [] /\ ~IS_PREFIX (h::s) t ==>
+    smt_seq_replace_all (h::s) t u = h::smt_seq_replace_all s t u
+Proof
+  simp [smt_seq_replace_all_def, smt_seq_replace_all_aux_def]
+QED
+
+Theorem cpc_seq_replace_all_unfold[local]:
+  !s t u n. t <> [] /\ smt_seq_indexof_aux t 0 s = SOME n ==>
+    smt_seq_replace_all s t u =
+      TAKE n s ++ u ++ smt_seq_replace_all (DROP (n + LENGTH t) s) t u
+Proof
+  Induct >> simp [smt_seq_indexof_aux_def] >>
+  rpt gen_tac >>
+  Cases_on `IS_PREFIX (h::s) t` >> simp [] >>
+  TRY (qpat_x_assum `IS_PREFIX (h::s) t`
+    (strip_assume_tac o PURE_REWRITE_RULE [IS_PREFIX_APPEND])) >>
+  simp [smt_seq_replace_all_prefix, DROP_LENGTH_APPEND,
+        smt_seq_indexof_aux_suc, cpc_seq_replace_all_cons] >>
+  PURE_ONCE_REWRITE_TAC [Q.SPECL [`1`, `s : 'a list`, `t : 'a list`] aux_offset] >>
+  Cases_on `smt_seq_indexof_aux t 0 s` >> simp [] >>
+  rpt strip_tac >>
+  simp [GSYM ADD1, ADD_CLAUSES]
+QED
+
+Theorem cpc_seq_indexof_cut[local]:
+  0 <= p /\ p <= &(LENGTH (x : 'a list)) ==>
+    let xs = DROP (Num p) x in
+    case smt_seq_indexof_aux y 0 xs of
+      NONE => smt_seq_indexof x y p = -1 /\ ~IS_SUBLIST xs y
+    | SOME n =>
+        smt_seq_indexof x y p = p + &n /\
+        n + LENGTH y <= LENGTH xs
+Proof
+  simp [LET_THM] >> strip_tac >>
+  `Num p <= LENGTH x /\ &(Num p) = p /\ ~(p < 0)` by intLib.ARITH_TAC >>
+  assume_tac (Q.SPECL [`Num p`, `DROP (Num p) x`, `y`] aux_offset) >>
+  Cases_on `smt_seq_indexof_aux y 0 (DROP (Num p) x)` >>
+  fs [smt_seq_indexof_def]
+  >- metis_tac [smt_seq_indexof_aux_none] >>
+  drule smt_seq_indexof_aux_split >> rpt strip_tac >>
+  simp [] >>
+  qpat_x_assum `DROP _ x = _` (mp_tac o AP_TERM ``LENGTH : 'a list -> num``) >>
+  simp [GSYM INT_ADD, INT_ADD_COMM] >> intLib.ARITH_TAC
+QED
+
+Theorem cpc_seq_next_occurrence[local]:
+  y <> [] /\ 0 <= p /\ p <= &(LENGTH (x : 'a list)) /\
+  smt_seq_indexof x y p <> -1 ==>
+  p < smt_seq_indexof x y p + &(LENGTH y) /\
+  smt_seq_indexof x y p + &(LENGTH y) <= &(LENGTH x)
+Proof
+  strip_tac >>
+  `0 < LENGTH y` by (Cases_on `y` >> fs []) >>
+  `Num p <= LENGTH x /\ &(Num p) = p` by intLib.ARITH_TAC >>
+  mp_tac cpc_seq_indexof_cut >> simp [LET_THM] >>
+  Cases_on `smt_seq_indexof_aux y 0 (DROP (Num p) x)` >>
+  fs [LENGTH_DROP] >> intLib.ARITH_TAC
+QED
+
+Theorem cpc_seq_occurrences[local]:
+  y <> [] ==>
+  let oidx = cpc_seq_occur_index (x : 'a list) y in
+  let count = cpc_seq_num_occur x y in
+    0 <= count /\ count <= &(LENGTH x) /\
+    smt_seq_indexof x y (oidx count) = -1 /\
+    (!i. 0 <= i /\ i <= count ==> i <= oidx i /\ oidx i <= &(LENGTH x)) /\
+    (!i. 0 <= i /\ i < count ==> smt_seq_indexof x y (oidx i) <> -1)
+Proof
+  strip_tac >>
+  `!p. 0 <= p /\ p <= &(LENGTH (x : 'a list)) /\ smt_seq_indexof x y p <> -1 ==>
+       p < smt_seq_indexof x y p + &(LENGTH y) /\
+       smt_seq_indexof x y p + &(LENGTH y) <= &(LENGTH x)` by metis_tac [cpc_seq_next_occurrence] >>
+  qspecl_then [`\p. smt_seq_indexof (x : 'a list) y p + &(LENGTH y)`,
+               `\p. smt_seq_indexof (x : 'a list) y p <> -1`, `LENGTH x`]
+    mp_tac cpc_occurrence_prefix >>
+  simp [cpc_seq_num_occur_def, cpc_seq_occur_index_def, LET_THM] >>
+  strip_tac >> conj_tac >>
+  gen_tac >> strip_tac >>
+  `?j. i = &j` by metis_tac [INT_OF_NUM] >>
+  fs []
+QED
+
+Theorem cpc_seq_occur_index_step[local]:
+  0 <= i ==>
+  cpc_seq_occur_index (x : 'a list) y (i + 1) =
+  smt_seq_indexof x y (cpc_seq_occur_index x y i) + &(LENGTH y)
+Proof
+  strip_tac >>
+  `Num (i + 1) = SUC (Num i)` by intLib.ARITH_TAC >>
+  simp [cpc_seq_occur_index_def, FUNPOW_SUC]
+QED
+
+Theorem cpc_seq_extract_suffix[local]:
+  0 <= p ==> smt_seq_extract (x : 'a list) p (&(LENGTH x)) = DROP (Num p) x
+Proof
+  strip_tac >>
+  simp [smt_seq_extract_def] >>
+  rw [] >> fs [DROP_LENGTH_TOO_LONG, TAKE_LENGTH_TOO_LONG, LENGTH_DROP] >>
+  intLib.ARITH_TAC
+QED
+
+Theorem cpc_seq_replace_all_suffix_step[local]:
+  y <> [] /\ 0 <= p /\ p <= &(LENGTH (x : 'a list)) /\
+  smt_seq_indexof x y p <> -1 ==>
+  let j = smt_seq_indexof x y p in
+    smt_seq_replace_all (smt_seq_extract x p (&(LENGTH x))) y z =
+    smt_seq_extract x p (j - p) ++
+      (z ++ smt_seq_replace_all
+        (smt_seq_extract x (j + &(LENGTH y)) (&(LENGTH x))) y z)
+Proof
+  simp [LET_THM] >> strip_tac >>
+  mp_tac cpc_seq_indexof_cut >>
+  simp [LET_THM] >>
+  Cases_on `smt_seq_indexof_aux y 0 (DROP (Num p) x)` >> simp [] >>
+  strip_tac >>
+  rename1 `smt_seq_indexof x y p = p + &n` >>
+  `(p + &n : int) - p = &n /\
+   0 <= p + &n + &(LENGTH y) /\
+   Num (p + &n + &(LENGTH y)) = n + LENGTH y + Num p` by intLib.ARITH_TAC >>
+  `smt_seq_extract x p (&n) = TAKE n (DROP (Num p) x)` by
+    (simp [smt_seq_extract_def] >> rw [] >> fs [DROP_LENGTH_TOO_LONG] >>
+     intLib.ARITH_TAC) >>
+  simp [cpc_seq_extract_suffix] >> PURE_REWRITE_TAC [ADD_ASSOC] >>
+  qpat_x_assum `y <> []` (fn nonempty =>
+    qpat_x_assum `smt_seq_indexof_aux y 0 (DROP (Num p) x) = SOME n` (fn found =>
+      ACCEPT_TAC (PURE_REWRITE_RULE [DROP_DROP_T, ADD_ASSOC]
+        (MATCH_MP (Q.SPECL [`DROP (Num p) x`, `y`, `z`, `n`]
+          cpc_seq_replace_all_unfold) (CONJ nonempty found)))))
+QED
+
+Theorem cpc_seq_replace_all_result_step[local]:
+  y <> [] /\ 0 <= i /\ i < cpc_seq_num_occur (x : 'a list) y ==>
+  let p = cpc_seq_occur_index x y i in
+  let j = smt_seq_indexof x y p in
+    cpc_seq_replace_all_result x y z i =
+    smt_seq_extract x p (j - p) ++
+      (z ++ cpc_seq_replace_all_result x y z (i + 1))
+Proof
+  strip_tac >>
+  mp_tac cpc_seq_occurrences >> simp [LET_THM] >> strip_tac >>
+  `i <= cpc_seq_occur_index x y i /\ cpc_seq_occur_index x y i <= &(LENGTH x)` by
+    (qpat_x_assum `!j. _ ==> _ /\ _` (qspec_then `i` mp_tac) >>
+     `i <= cpc_seq_num_occur x y` by intLib.ARITH_TAC >> simp []) >>
+  `0 <= cpc_seq_occur_index (x : 'a list) y i` by intLib.ARITH_TAC >>
+  simp [LET_THM, cpc_seq_replace_all_result_def, cpc_seq_occur_index_step] >>
+  PURE_REWRITE_TAC [APPEND_ASSOC] >>
+  match_mp_tac (PURE_REWRITE_RULE [APPEND_ASSOC] (Q.INST [`p` |-> `cpc_seq_occur_index (x : 'a list) y i`]
+    (expand_reduction cpc_seq_replace_all_suffix_step))) >>
+  metis_tac []
+QED
+
+Theorem cpc_seq_replace_all_suffix_end[local]:
+  0 <= p /\ p <= &(LENGTH (x : 'a list)) /\ smt_seq_indexof x y p = -1 ==>
+  let tail = smt_seq_extract x p (&(LENGTH x)) in
+    smt_seq_replace_all tail y z = tail
+Proof
+  simp [LET_THM] >> strip_tac >>
+  mp_tac cpc_seq_indexof_cut >>
+  simp [LET_THM, cpc_seq_extract_suffix] >>
+  Cases_on `smt_seq_indexof_aux y 0 (DROP (Num p) x)` >> simp []
+  >- metis_tac [smt_seq_replace_all_absent] >>
+  strip_tac >> `F` by intLib.ARITH_TAC >> fs []
+QED
+
+Theorem seq_reduction_replace_all_aux[local]:
+  let k = smt_seq_replace_all (x : 'a list) y z in
+  let count = cpc_seq_num_occur x y in
+  let result = cpc_seq_replace_all_result x y z in
+  let oidx = cpc_seq_occur_index x y in
+  if y = [] then k = x
+  else count >= 0 /\
+       k = result 0 /\
+       result count = smt_seq_extract x (oidx count) (&(LENGTH x)) /\
+       oidx 0 = 0 /\
+       smt_seq_indexof x y (oidx count) = -1 /\
+       (!i. let j = smt_seq_indexof x y (oidx i) in
+            ~(i >= 0) \/ ~(i < count) \/
+            j <> -1 /\
+            result i = (smt_seq_extract x (oidx i) (j - oidx i) ++ z) ++
+                         result (i + 1) /\
+            oidx (i + 1) = j + &(LENGTH y))
+Proof
+  Cases_on `y = []` >> simp [smt_seq_replace_all_empty, LET_THM, INT_GE] >>
+  mp_tac cpc_seq_occurrences >> simp [LET_THM] >> strip_tac >>
+  simp [] >>
+  `cpc_seq_occur_index (x : 'a list) y 0 = 0` by
+    simp [cpc_seq_occur_index_def] >>
+  `cpc_seq_replace_all_result x y z 0 = smt_seq_replace_all x y z` by
+    simp [cpc_seq_replace_all_result_def, cpc_seq_extract_suffix] >>
+  simp [] >>
+  conj_tac
+  >- (qabbrev_tac `p = cpc_seq_occur_index (x : 'a list) y (cpc_seq_num_occur x y)` >>
+      `0 <= p /\ p <= &(LENGTH x)` by
+        (qpat_x_assum `!j. _ ==> _ /\ _`
+           (qspec_then `cpc_seq_num_occur x y` mp_tac) >>
+         simp [] >> intLib.ARITH_TAC) >>
+      simp [cpc_seq_replace_all_result_def] >>
+      irule (expand_reduction cpc_seq_replace_all_suffix_end) >> simp []) >>
+  gen_tac >> Cases_on `0 <= i` >> simp [] >>
+  Cases_on `i < cpc_seq_num_occur x y` >> simp [] >>
+  mp_tac cpc_seq_replace_all_result_step >>
+  simp [LET_THM, cpc_seq_occur_index_step] >>
+  PURE_REWRITE_TAC [APPEND_ASSOC] >> simp []
+QED
+
+Theorem seq_reduction_replace_all =
+  GENL [``x : 'a list``, ``y : 'a list``, ``z : 'a list``]
+    (expand_reduction seq_reduction_replace_all_aux)
+
+Theorem cpc_str_replace_all_result_rep[local]:
+  smtstr_rep (cpc_str_replace_all_result x y z i) =
+  cpc_seq_replace_all_result (smtstr_rep x) (smtstr_rep y) (smtstr_rep z) i
+Proof
+  simp [cpc_str_replace_all_result_def, cpc_seq_replace_all_result_def,
+        cpc_str_occur_index_def, smtstr_len_def, rep_extract,
+        smtstr_rep_replace_all]
+QED
+
+Theorem string_reduction_replace_all_aux[local]:
+  let k = smtstr_replace_all x y z in
+  let count = cpc_str_num_occur x y in
+  let result = cpc_str_replace_all_result x y z in
+  let oidx = cpc_str_occur_index x y in
+  if y = SmtStr [] then k = x
+  else count >= 0 /\
+       k = result 0 /\
+       result count = smtstr_substr x (oidx count) (smtstr_len x) /\
+       oidx 0 = 0 /\
+       smtstr_indexof x y (oidx count) = -1 /\
+       (!i. let j = smtstr_indexof x y (oidx i) in
+            ~(i >= 0) \/ ~(i < count) \/
+            j <> -1 /\
+            result i = smtstr_concat
+                         (smtstr_concat (smtstr_substr x (oidx i) (j - oidx i)) z)
+                         (result (i + 1)) /\
+            oidx (i + 1) = j + smtstr_len y)
+Proof
+  simp [LET_THM, cpc_str_num_occur_def, cpc_str_occur_index_def] >>
+  transfer_reduction seq_reduction_replace_all
+    [`smtstr_rep x`, `smtstr_rep y`, `smtstr_rep z`] >>
+  simp [Excl "smtstr_rep_11", smtstr_rep_replace_all,
+        cpc_str_replace_all_result_rep, smtstr_replace_all_empty_pattern]
+QED
+
+Theorem string_reduction_replace_all =
+  GENL [``x : smtstr``, ``y : smtstr``, ``z : smtstr``]
+    (expand_reduction string_reduction_replace_all_aux)
+
+Definition cpc_re_at_def:
+  cpc_re_at s r i m = smt_in_re (SmtStr (TAKE m (DROP i s))) r
+End
+
+Theorem cpc_shortest_re_aux[local]:
+  !fuel s r start.
+    case smtstr_shortest_re_aux r s start fuel of
+      NONE => !m. start <= m /\ m <= start + fuel ==> ~cpc_re_at s r 0 m
+    | SOME n =>
+        start <= n /\ n <= start + fuel /\ cpc_re_at s r 0 n /\
+        !m. start <= m /\ m < n ==> ~cpc_re_at s r 0 m
+Proof
+  Induct >> rpt gen_tac >>
+  Cases_on `smt_in_re (SmtStr (TAKE start s)) r` >>
+  simp [smtstr_shortest_re_aux_def, cpc_re_at_def]
+  >- (rpt strip_tac >> `m = start` by decide_tac >> fs []) >>
+  qpat_x_assum `!u v k. _` (qspecl_then [`s`, `r`, `SUC start`] mp_tac) >>
+  Cases_on `smtstr_shortest_re_aux r s (SUC start) fuel` >>
+  simp [cpc_re_at_def] >> strip_tac >> rpt strip_tac >> TRY decide_tac >>
+  Cases_on `m = start` >> fs [] >>
+  first_x_assum (qspec_then `m` mp_tac) >>
+  impl_tac >- decide_tac >> simp []
+QED
+
+Theorem cpc_shortest_re[local]:
+  case smtstr_shortest_re empty r s of
+    NONE => !m. (empty \/ 0 < m) /\ m <= LENGTH s ==> ~cpc_re_at s r 0 m
+  | SOME n =>
+      (empty \/ 0 < n) /\ n <= LENGTH s /\ cpc_re_at s r 0 n /\
+      !m. (empty \/ 0 < m) /\ m < n ==> ~cpc_re_at s r 0 m
+Proof
+  Cases_on `empty`
+  >- (simp [smtstr_shortest_re_def] >>
+      qspecl_then [`LENGTH s`, `s`, `r`, `0`] mp_tac cpc_shortest_re_aux >>
+      simp []) >>
+  Cases_on `s` >> simp [smtstr_shortest_re_def] >>
+  qspecl_then [`LENGTH t`, `h::t`, `r`, `1`] mp_tac cpc_shortest_re_aux >>
+  simp [ADD_CLAUSES, DECIDE ``1 <= n <=> 0 < n:num``] >>
+  PURE_REWRITE_TAC [ADD1] >> simp []
+QED
+
+Theorem cpc_find_re_offset[local]:
+  !s r empty n.
+    smtstr_find_re_aux empty r n s =
+      OPTION_MAP (\(i, m). (n + i, m)) (smtstr_find_re empty r s)
+Proof
+  Induct >> rpt gen_tac >>
+  PURE_ONCE_REWRITE_TAC [smtstr_find_re_def] >>
+  PURE_ONCE_REWRITE_TAC [smtstr_find_re_aux_def]
+  >- (Cases_on `smtstr_shortest_re empty r []` >> simp []) >>
+  Cases_on `smtstr_shortest_re empty r (h::s)` >> simp [] >>
+  Cases_on `smtstr_find_re empty r s` >> simp [] >>
+  Cases_on `x` >> simp [] >> decide_tac
+QED
+
+Theorem cpc_find_re[local]:
+  !s r empty.
+    case smtstr_find_re empty r s of
+      NONE => !i m. i + m <= LENGTH s /\ (empty \/ 0 < m) ==>
+                    ~cpc_re_at s r i m
+    | SOME (i, n) =>
+        i + n <= LENGTH s /\ (empty \/ 0 < n) /\ cpc_re_at s r i n /\
+        (!j m. j < i /\ j + m <= LENGTH s /\ (empty \/ 0 < m) ==>
+                ~cpc_re_at s r j m) /\
+        (!m. m < n /\ (empty \/ 0 < m) ==> ~cpc_re_at s r i m)
+Proof
+  Induct >> rpt gen_tac >>
+  PURE_ONCE_REWRITE_TAC [smtstr_find_re_def] >>
+  PURE_ONCE_REWRITE_TAC [smtstr_find_re_aux_def]
+  >- (mp_tac (Q.INST [`s` |-> `[]`] cpc_shortest_re) >>
+      Cases_on `smtstr_shortest_re empty r []` >> simp [] >>
+      metis_tac [ADD_EQ_0]) >>
+  mp_tac (Q.INST [`s` |-> `h::s`] cpc_shortest_re) >>
+  Cases_on `smtstr_shortest_re empty r (h::s)` >>
+  simp [cpc_find_re_offset] >>
+  TRY (metis_tac []) >>
+  disch_tac >>
+  first_x_assum (qspecl_then [`r`, `empty`] mp_tac) >>
+  Cases_on `smtstr_find_re empty r s` >> simp [] >>
+  TRY (Cases_on `x` >> simp [GSYM ADD1, ADD_CLAUSES, cpc_re_at_def]) >>
+  strip_tac >>
+  rpt conj_tac >>
+  TRY (Cases) >>
+  fs [cpc_re_at_def, ADD_CLAUSES] >>
+  metis_tac [ADD_COMM]
+QED
+
+Theorem cpc_reat_substr[local]:
+  i + m <= LENGTH (smtstr_rep s) ==>
+  (cpc_re_at (smtstr_rep s) r i m <=>
+   smt_in_re (smtstr_substr s (&i) (&m)) r)
+Proof
+  strip_tac >> Cases_on `m = 0` >> simp [cpc_re_at_def, smtstr_substr_def,
+                                         smtstr_len_def] >>
+  `i < LENGTH (smtstr_rep s)` by decide_tac >> simp []
+QED
+
+Theorem string_eager_indexof_re:
+  !s r i. (smtstr_indexof_re s r i = -1 \/ smtstr_indexof_re s r i >= i) /\
+          smtstr_indexof_re s r i <= smtstr_len s
+Proof
+  rpt gen_tac >>
+  Cases_on `i < 0 \/ smtstr_len s < i` >>
+  simp [smtstr_indexof_re_def, INT_GE, smtstr_len_def] >>
+  TRY intLib.ARITH_TAC >>
+  Cases_on `smtstr_find_re T r (DROP (Num i) (smtstr_rep s))` >> simp [] >>
+  TRY intLib.ARITH_TAC >>
+  Cases_on `x` >> simp [] >>
+  `0 <= i /\ Num i <= LENGTH (smtstr_rep s) /\ &(Num i) = i`
+    by (fs [smtstr_len_def] >> intLib.ARITH_TAC) >>
+  mp_tac (Q.SPECL [`DROP (Num i) (smtstr_rep s)`, `r`, `T`] cpc_find_re) >>
+  simp [LENGTH_DROP] >> strip_tac >>
+  intLib.ARITH_TAC
+QED
+
+Theorem cpc_re_at_drop[local]:
+  cpc_re_at (DROP a s) r i m = cpc_re_at s r (a + i) m
+Proof
+  simp [cpc_re_at_def, DROP_DROP_T, ADD_COMM]
+QED
+
+Theorem cpc_find_re_slice[local]:
+  !s r a. a <= LENGTH (smtstr_rep s) ==>
+    case smtstr_find_re T r (DROP a (smtstr_rep s)) of
+      NONE =>
+        !i m. a <= i /\ i + m <= LENGTH (smtstr_rep s) ==>
+              ~smt_in_re (smtstr_substr s (&i) (&m)) r
+    | SOME (j, n) =>
+        a + j + n <= LENGTH (smtstr_rep s) /\
+        smt_in_re (smtstr_substr s (&(a + j)) (&n)) r /\
+        (!i m. a <= i /\ i < a + j /\ i + m <= LENGTH (smtstr_rep s) ==>
+               ~smt_in_re (smtstr_substr s (&i) (&m)) r) /\
+        (!m. m < n ==> ~smt_in_re (smtstr_substr s (&(a + j)) (&m)) r)
+Proof
+  rpt strip_tac >>
+  mp_tac (Q.SPECL [`DROP a (smtstr_rep s)`, `r`, `T`] cpc_find_re) >>
+  simp [cpc_re_at_drop, LENGTH_DROP] >>
+  Cases_on `smtstr_find_re T r (DROP a (smtstr_rep s))`
+  >- (simp [] >> strip_tac >> rpt strip_tac >>
+      `a + (i - a) = i /\ i - a + m <= LENGTH (smtstr_rep s) - a`
+        by decide_tac >>
+      first_x_assum (qspecl_then [`i - a`, `m`] mp_tac) >>
+      simp [cpc_reat_substr]) >>
+  Cases_on `x` >> simp [] >> strip_tac >>
+  `a + q + r' <= LENGTH (smtstr_rep s)` by decide_tac >>
+  simp [] >>
+  rpt conj_tac
+  >- fs [cpc_reat_substr]
+  >- (rpt strip_tac >>
+      `a + (i - a) = i /\ i - a < q /\
+       i - a + m <= LENGTH (smtstr_rep s) - a` by decide_tac >>
+      first_x_assum (qspecl_then [`i - a`, `m`] mp_tac) >>
+      simp [cpc_reat_substr]) >>
+  rpt strip_tac >>
+  `a + q + m <= LENGTH (smtstr_rep s)` by decide_tac >>
+  first_x_assum (qspec_then `m` mp_tac) >> simp [cpc_reat_substr]
+QED
+
+Theorem cpc_indexof_re_earlier[local]:
+  0 <= n /\
+  (!i m. Num n <= i /\ (&i : int) < stop /\
+         i + m <= LENGTH (smtstr_rep s) ==>
+         ~smt_in_re (smtstr_substr s (&i) (&m)) r) ==>
+  !i m. ~(n <= i) \/ ~(i < stop) \/ ~(0 < m) \/
+        ~(m <= smtstr_len s - i) \/ ~smt_in_re (smtstr_substr s i m) r
+Proof
+  strip_tac >> rpt gen_tac >> CCONTR_TAC >>
+  qpat_x_assum `~(_ \/ _)`
+    (strip_assume_tac o REWRITE_RULE [DE_MORGAN_THM]) >>
+  `0 <= i /\ 0 <= m` by intLib.ARITH_TAC >>
+  `?j. i = &j` by metis_tac [INT_OF_NUM] >>
+  `?l. m = &l` by metis_tac [INT_OF_NUM] >>
+  `&(Num n) = n` by simp [INT_OF_NUM] >>
+  first_x_assum (qspecl_then [`j`, `l`] mp_tac) >>
+  fs [smtstr_len_def] >>
+  PURE_REWRITE_TAC [GSYM INT_LE, GSYM INT_ADD] >>
+  intLib.ARITH_TAC
+QED
+
+Theorem string_reduction_indexof_re_aux[local]:
+  let k = smtstr_indexof_re s r n in
+  if n > smtstr_len s \/ 0 > n then k = -1
+  else if smt_in_re (SmtStr []) r then k = n
+  else
+    (!i m. ~(i >= n) \/ ~(i < if k = -1 then smtstr_len s else k) \/
+           ~(m > 0) \/ ~(m <= smtstr_len s - i) \/
+           ~smt_in_re (smtstr_substr s i m) r) /\
+    (k = -1 \/
+     k >= n /\ ~(!m. ~(m >= 0) \/ ~(m <= smtstr_len s - k) \/
+                      ~smt_in_re (smtstr_substr s k m) r))
+Proof
+  simp [LET_THM, INT_GE, INT_GT] >>
+  IF_CASES_TAC
+  >- (PURE_REWRITE_TAC [smtstr_indexof_re_def] >>
+      `n < 0 \/ smtstr_len s < n` by metis_tac [] >> simp []) >>
+  `0 <= n /\ n <= smtstr_len s /\ ~(n < 0 \/ smtstr_len s < n)`
+    by intLib.ARITH_TAC >>
+  IF_CASES_TAC
+  >- (irule smtstr_indexof_re_nullable >> simp [] >> intLib.ARITH_TAC) >>
+  `Num n <= LENGTH (smtstr_rep s) /\ &(Num n) = n`
+    by (fs [smtstr_len_def] >> intLib.ARITH_TAC) >>
+  mp_tac (Q.SPECL [`s`, `r`, `Num n`] cpc_find_re_slice) >>
+  simp [smtstr_indexof_re_def] >>
+  Cases_on `smtstr_find_re T r (DROP (Num n) (smtstr_rep s))`
+  >- (simp [] >> strip_tac >>
+      irule cpc_indexof_re_earlier >> simp []) >>
+  Cases_on `x` >> simp [] >> strip_tac >>
+  `n + (&q : int) <> -1 /\ n + (&q : int) = &(q + Num n)`
+    by intLib.ARITH_TAC >>
+  simp [] >> conj_tac
+  >- (irule cpc_indexof_re_earlier >> simp []) >>
+  qexists `&r'` >> simp [smtstr_len_def] >>
+  intLib.ARITH_TAC
+QED
+
+Theorem string_reduction_indexof_re =
+  GENL [``s : smtstr``, ``r : reglan``, ``n : int``]
+    (expand_reduction string_reduction_indexof_re_aux)
+
+(* Occurrence skolems always use the shortest nonempty search. Eo also
+   names these witnesses in single replacement, which permits empty matches
+   and therefore needs a checked agreement condition. *)
+Definition cpc_re_tail_match_def:
+  cpc_re_tail_match s r p =
+    smtstr_find_re F r (DROP (Num p) (smtstr_rep s))
+End
+
+Definition cpc_re_match_end_def:
+  cpc_re_match_end s r (p : int) =
+    case cpc_re_tail_match s r p of
+      NONE => p
+    | SOME (j, m) => p + &(j + m)
+End
+
+Definition cpc_occur_index_re_def:
+  cpc_occur_index_re s r (i : int) =
+    FUNPOW (cpc_re_match_end s r) (Num i) 0
+End
+
+Definition cpc_num_occur_re_def:
+  cpc_num_occur_re s r =
+    &(LEAST i. cpc_re_tail_match s r (cpc_occur_index_re s r (&i)) = NONE)
+    : int
+End
+
+Definition cpc_replace_all_result_re_def:
+  cpc_replace_all_result_re s r z i =
+    smtstr_replace_re_all
+      (smtstr_substr s (cpc_occur_index_re s r i) (smtstr_len s)) r z
+End
+
+Theorem cpc_re_nonempty_domain[local]:
+  !fuel s r start. 0 < start /\ start + fuel <= LENGTH s /\
+    EVERY (\d. d <= 196607) s ==>
+    smtstr_shortest_re_aux (reglan_diff r (reglan_to_re (SmtStr [])))
+      s start fuel =
+    smtstr_shortest_re_aux r s start fuel
+Proof
+  Induct >> rpt strip_tac >>
+  `TAKE start s <> []` by (Cases_on `s` >> Cases_on `start` >> fs []) >>
+  `EVERY (\d. d <= 196607) (TAKE start s)` by simp [EVERY_TAKE] >>
+  simp [smtstr_shortest_re_aux_def, smt_in_re_def,
+        smtstr_eq_SmtStr, smtstr_rep_def] >>
+  first_x_assum irule >> intLib.ARITH_TAC
+QED
+
+Theorem cpc_shortest_re_nonempty[local]:
+  EVERY (\d. d <= 196607) s ==>
+  smtstr_shortest_re T (reglan_diff r (reglan_to_re (SmtStr []))) s =
+  smtstr_shortest_re F r s
+Proof
+  Cases_on `s` >>
+  simp [smtstr_shortest_re_def, Once smtstr_shortest_re_aux_def,
+        smt_in_re_def, cpc_re_nonempty_domain]
+QED
+
+Theorem cpc_find_re_nonempty[local]:
+  !s i. EVERY (\d. d <= 196607) s ==>
+  smtstr_find_re_aux T (reglan_diff r (reglan_to_re (SmtStr []))) i s =
+  smtstr_find_re_aux F r i s
+Proof
+  Induct >> simp [smtstr_find_re_aux_def, cpc_shortest_re_nonempty] >>
+  rpt strip_tac >>
+  Cases_on `smtstr_shortest_re F r (h::s)` >>
+  simp [cpc_shortest_re_nonempty]
+QED
+
+Theorem cpc_re_indexof_nonempty[local]:
+  0 <= p /\ p <= smtstr_len s ==>
+  smtstr_indexof_re s (reglan_diff r (reglan_to_re (SmtStr []))) p =
+  case cpc_re_tail_match s r p of NONE => -1 | SOME (j, m) => p + &j
+Proof
+  strip_tac >>
+  simp [smtstr_indexof_re_def, cpc_re_tail_match_def, smtstr_find_re_def,
+        cpc_find_re_nonempty, EVERY_DROP] >>
+  intLib.ARITH_TAC
+QED
+
+Theorem cpc_re_match_end_bound[local]:
+  0 <= p /\ p <= smtstr_len s /\ cpc_re_tail_match s r p <> NONE ==>
+  p < cpc_re_match_end s r p /\ cpc_re_match_end s r p <= smtstr_len s
+Proof
+  strip_tac >>
+  `Num p <= LENGTH (smtstr_rep s) /\ &(Num p) = p`
+    by (fs [smtstr_len_def] >> intLib.ARITH_TAC) >>
+  mp_tac (Q.SPECL [`DROP (Num p) (smtstr_rep s)`, `r`, `F`] cpc_find_re) >>
+  fs [cpc_re_match_end_def, cpc_re_tail_match_def] >>
+  Cases_on `smtstr_find_re F r (DROP (Num p) (smtstr_rep s))` >> fs [] >>
+  Cases_on `x` >> simp [smtstr_len_def, LENGTH_DROP] >>
+  strip_tac >> intLib.ARITH_TAC
+QED
+
+Theorem cpc_re_occurrences[local]:
+  let oidx = cpc_occur_index_re s r in
+  let count = cpc_num_occur_re s r in
+    0 <= count /\ count <= smtstr_len s /\
+    cpc_re_tail_match s r (oidx count) = NONE /\
+    (!i. 0 <= i /\ i <= count ==> i <= oidx i /\ oidx i <= smtstr_len s) /\
+    (!i. 0 <= i /\ i < count ==> cpc_re_tail_match s r (oidx i) <> NONE)
+Proof
+  `!p. 0 <= p /\ p <= &(LENGTH (smtstr_rep s)) /\
+       cpc_re_tail_match s r p <> NONE ==>
+       p < cpc_re_match_end s r p /\
+       cpc_re_match_end s r p <= &(LENGTH (smtstr_rep s))`
+    by metis_tac [smtstr_len_def, cpc_re_match_end_bound] >>
+  qspecl_then [`cpc_re_match_end s r`,
+               `\p. cpc_re_tail_match s r p <> NONE`,
+               `LENGTH (smtstr_rep s)`] mp_tac cpc_occurrence_prefix >>
+  simp [cpc_num_occur_re_def, cpc_occur_index_re_def, smtstr_len_def,
+        LET_THM] >>
+  strip_tac >> conj_tac >>
+  gen_tac >> strip_tac >>
+  `?j. i = &j` by metis_tac [INT_OF_NUM] >>
+  fs []
+QED
+
+Theorem cpc_occur_index_re_step[local]:
+  0 <= i ==>
+  cpc_occur_index_re s r (i + 1) =
+  cpc_re_match_end s r (cpc_occur_index_re s r i)
+Proof
+  strip_tac >>
+  `Num (i + 1) = SUC (Num i)` by intLib.ARITH_TAC >>
+  simp [cpc_occur_index_re_def, FUNPOW_SUC]
+QED
+
+Theorem cpc_shortest_re_without_empty[local]:
+  ~smt_in_re (SmtStr []) r ==>
+  smtstr_shortest_re T r s = smtstr_shortest_re F r s
+Proof
+  Cases_on `s` >>
+  simp [smtstr_shortest_re_def, Once smtstr_shortest_re_aux_def]
+QED
+
+Theorem cpc_re_without_empty[local]:
+  !s start. ~smt_in_re (SmtStr []) r ==>
+    smtstr_find_re_aux T r start s = smtstr_find_re_aux F r start s
+Proof
+  Induct >> simp [smtstr_find_re_aux_def, cpc_shortest_re_without_empty] >>
+  rpt strip_tac >>
+  Cases_on `smtstr_shortest_re F r (h::s)` >>
+  simp [cpc_shortest_re_without_empty]
+QED
+
+Theorem cpc_find_re_nullable[local]:
+  smt_in_re (SmtStr []) r ==> smtstr_find_re T r ds = SOME (0, 0)
+Proof
+  Cases_on `ds` >>
+  simp [smtstr_find_re_def, smtstr_find_re_aux_def, smtstr_shortest_re_def,
+        Once smtstr_shortest_re_aux_def]
+QED
+
+Theorem cpc_re_first_end[local]:
+  (~smt_in_re (SmtStr []) r \/ cpc_occur_index_re s r 1 = 0) /\
+  smtstr_find_re T r (smtstr_rep s) = SOME (j, m) ==>
+  cpc_occur_index_re s r 1 = &(j + m)
+Proof
+  disch_tac >>
+  Cases_on `smt_in_re (SmtStr []) r`
+  >- (imp_res_tac cpc_find_re_nullable >> fs []) >>
+  `smtstr_find_re F r (smtstr_rep s) = SOME (j, m)` by
+    fs [smtstr_find_re_def, cpc_re_without_empty] >>
+  simp [cpc_occur_index_re_def, cpc_re_match_end_def, cpc_re_tail_match_def]
+QED
+
+Theorem cpc_smtstr_rep_slice[local]:
+  i + m <= LENGTH (smtstr_rep s) ==>
+  smtstr_rep (smtstr_substr s (&i) (&m)) = TAKE m (DROP i (smtstr_rep s))
+Proof
+  strip_tac >> Cases_on `m = 0` >>
+  simp [smtstr_rep_substr, smtstr_len_def] >>
+  `i < LENGTH (smtstr_rep s)` by decide_tac >> simp []
+QED
+
+Theorem cpc_smtstr_rep_suffix[local]:
+  i <= LENGTH (smtstr_rep s) ==>
+  smtstr_rep (smtstr_substr s (&i) (smtstr_len s - &i)) =
+  DROP i (smtstr_rep s)
+Proof
+  PURE_REWRITE_TAC [rep_extract, smtstr_len_def] >>
+  metis_tac [seq_extract_cut, INT_LE, INT_POS, NUM_OF_INT]
+QED
+
+Theorem cpc_smtstr_split_slice[local]:
+  j + m <= LENGTH (smtstr_rep s) ==>
+  s = smtstr_concat (smtstr_substr s 0 (&j))
+        (smtstr_concat (smtstr_substr s (&j) (&m))
+          (smtstr_substr s (&(j + m)) (smtstr_len s - &(j + m))))
+Proof
+  strip_tac >>
+  `j <= LENGTH (smtstr_rep s)` by
+    metis_tac [LESS_EQ_TRANS, LESS_EQ_ADD] >>
+  PURE_ONCE_REWRITE_TAC [GSYM smtstr_rep_11] >>
+  simp [Excl "smtstr_rep_11", smtstr_rep_concat, smtstr_substr_prefix,
+        smtstr_rep_def, EVERY_TAKE, cpc_smtstr_rep_slice,
+        cpc_smtstr_rep_suffix] >>
+  `DROP (j + m) (smtstr_rep s) = DROP m (DROP j (smtstr_rep s))` by
+    simp [DROP_DROP_T, ADD_COMM] >>
+  qpat_x_assum `DROP (j + m) (smtstr_rep s) = _` (fn th =>
+    PURE_REWRITE_TAC [th, GSYM APPEND_ASSOC, TAKE_DROP]) >> simp []
+QED
+
+Theorem string_reduction_replace_re_aux[local]:
+  (~smt_in_re (SmtStr []) r \/ cpc_occur_index_re s r 1 = 0) ==>
+  let k = smtstr_replace_re s r z in
+  let start = smtstr_indexof_re s r 0 in
+  let stop = cpc_occur_index_re s r 1 in
+  let pre = smtstr_substr s 0 start in
+  let hit = smtstr_substr s start (stop - start) in
+  let post = smtstr_substr s stop (smtstr_len s - stop) in
+  if start = -1 then k = s
+  else s = smtstr_concat (smtstr_concat pre hit) post /\
+       smtstr_len pre = start /\
+       (!m. ~(m >= 0) \/ ~(m < smtstr_len hit) \/
+            ~smt_in_re (smtstr_substr hit 0 m) r) /\
+       smt_in_re hit r /\
+       k = smtstr_concat (smtstr_concat pre z) post
+Proof
+  PURE_REWRITE_TAC [smtstr_concat_assoc] >>
+  simp [LET_THM, INT_GE, smtstr_indexof_re_def, smtstr_len_def] >> disch_tac >>
+  Cases_on `smtstr_find_re T r (smtstr_rep s)` >>
+  simp [smtstr_replace_re_def, smtstr_replace_re_raw_def] >>
+  Cases_on `x` >> simp [] >>
+  `cpc_occur_index_re s r 1 = &(q + r')` by metis_tac [cpc_re_first_end] >>
+  `(&(q + r') : int) - &q = &r'` by (simp [GSYM INT_ADD] >> intLib.ARITH_TAC) >>
+  mp_tac (Q.SPECL [`smtstr_rep s`, `r`, `T`] cpc_find_re) >>
+  simp [] >> strip_tac >>
+  `q <= LENGTH (smtstr_rep s)` by decide_tac >>
+  `smtstr_rep (smtstr_substr s 0 (&q)) = TAKE q (smtstr_rep s)` by
+    simp [smtstr_substr_prefix, smtstr_rep_def, EVERY_TAKE] >>
+  `smtstr_rep (smtstr_substr s (&q) (&r')) =
+      TAKE r' (DROP q (smtstr_rep s))` by simp [cpc_smtstr_rep_slice] >>
+  `smtstr_rep (smtstr_substr s (&(q + r')) (smtstr_len s - &(q + r'))) =
+    DROP (q + r') (smtstr_rep s)` by simp [cpc_smtstr_rep_suffix] >>
+  `r' <= LENGTH (DROP q (smtstr_rep s))` by
+    (simp [LENGTH_DROP] >> decide_tac) >>
+  `smtstr_len (smtstr_substr s (&q) (&r')) = &r'` by
+    simp [smtstr_len_def] >>
+  `smt_in_re (smtstr_substr s (&q) (&r')) r` by metis_tac [cpc_reat_substr] >>
+  simp [GSYM smtstr_len_def, cpc_smtstr_split_slice] >>
+  conj_tac
+  >- (PURE_REWRITE_TAC [GSYM IMP_DISJ_THM] >> rpt strip_tac >>
+      `?l. m = &l` by metis_tac [INT_OF_NUM] >>
+      fs [] >>
+      `l <= r'` by decide_tac >>
+      first_x_assum (qspec_then `l` mp_tac) >>
+      fs [smtstr_substr_prefix, cpc_re_at_def, TAKE_TAKE_T] >>
+      qpat_x_assum `smt_in_re (SmtStr (TAKE l (smtstr_rep _))) r` mp_tac >>
+      simp [TAKE_TAKE_T]) >>
+  PURE_ONCE_REWRITE_TAC [GSYM smtstr_rep_11] >>
+  simp [Excl "smtstr_rep_11", smtstr_rep_concat, smtstr_rep_def,
+        EVERY_TAKE, EVERY_DROP, EVERY_APPEND] >>
+  PURE_REWRITE_TAC [APPEND_ASSOC] >> simp []
+QED
+
+Theorem string_reduction_replace_re =
+  GENL [``s : smtstr``, ``r : reglan``, ``z : smtstr``]
+    (expand_reduction string_reduction_replace_re_aux)
+
+Theorem cpc_replace_re_all_fuel[local]:
+  !fuel s other.
+    LENGTH s <= fuel /\ LENGTH s <= other ==>
+    smtstr_replace_re_all_aux fuel s r u =
+    smtstr_replace_re_all_aux other s r u
+Proof
+  Induct >> rpt strip_tac
+  >- (fs [LENGTH_EQ_0] >> Cases_on `other` >>
+      simp [smtstr_replace_re_all_aux_def, smtstr_find_re_def,
+            smtstr_find_re_aux_def, smtstr_shortest_re_def]) >>
+  Cases_on `other`
+  >- (fs [LENGTH_EQ_0] >>
+      simp [smtstr_replace_re_all_aux_def, smtstr_find_re_def,
+            smtstr_find_re_aux_def, smtstr_shortest_re_def]) >>
+  simp [smtstr_replace_re_all_aux_def] >>
+  mp_tac (Q.SPECL [`s`, `r`, `F`] cpc_find_re) >>
+  Cases_on `smtstr_find_re F r s` >> simp [] >>
+  Cases_on `x` >> simp [] >> strip_tac >>
+  first_x_assum irule >> simp [LENGTH_DROP] >> decide_tac
+QED
+
+Theorem cpc_replace_re_all_valid[local]:
+  !fuel s. EVERY P s /\ EVERY P u ==>
+    EVERY P (smtstr_replace_re_all_aux fuel s r u)
+Proof
+  Induct >> simp [smtstr_replace_re_all_aux_def] >>
+  rpt strip_tac >>
+  Cases_on `smtstr_find_re F r s` >> simp [] >>
+  Cases_on `x` >> simp [EVERY_TAKE, EVERY_DROP]
+QED
+
+Theorem cpc_rep_replace_re_all[local]:
+  smtstr_rep (smtstr_replace_re_all s r z) =
+  smtstr_replace_re_all_aux (LENGTH (smtstr_rep s)) (smtstr_rep s) r
+    (smtstr_rep z)
+Proof
+  simp [smtstr_replace_re_all_def, smtstr_rep_def, cpc_replace_re_all_valid]
+QED
+
+Theorem cpc_re_tail_substr[local]:
+  0 <= p ==>
+  smtstr_rep (smtstr_substr s p (smtstr_len s)) = DROP (Num p) (smtstr_rep s)
+Proof
+  simp [smtstr_len_def, rep_extract, cpc_seq_extract_suffix]
+QED
+
+Theorem cpc_replace_re_all_unfold[local]:
+  case smtstr_find_re F r (smtstr_rep s) of
+    NONE => smtstr_replace_re_all s r z = s
+  | SOME (j, m) =>
+      smtstr_replace_re_all s r z =
+      smtstr_concat (smtstr_substr s 0 (&j))
+        (smtstr_concat z (smtstr_replace_re_all
+          (smtstr_substr s (&(j + m)) (smtstr_len s)) r z))
+Proof
+  mp_tac (Q.SPECL [`smtstr_rep s`, `r`, `F`] cpc_find_re) >>
+  Cases_on `smtstr_find_re F r (smtstr_rep s)`
+  >- (Cases_on `LENGTH (smtstr_rep s)` >>
+      simp [smtstr_replace_re_all_def, smtstr_replace_re_all_aux_def]) >>
+  Cases_on `x` >> simp [] >> strip_tac >>
+  Cases_on `LENGTH (smtstr_rep s)` >> fs [] >>
+  `smtstr_replace_re_all_aux n (DROP (q + r') (smtstr_rep s)) r
+     (smtstr_rep z) =
+    smtstr_replace_re_all_aux (LENGTH (DROP (q + r') (smtstr_rep s)))
+     (DROP (q + r') (smtstr_rep s)) r (smtstr_rep z)` by
+    (irule cpc_replace_re_all_fuel >> simp [LENGTH_DROP] >> decide_tac) >>
+  PURE_ONCE_REWRITE_TAC [GSYM smtstr_rep_11] >>
+  simp [Excl "smtstr_rep_11", smtstr_rep_concat, cpc_rep_replace_re_all,
+        smtstr_replace_re_all_aux_def, cpc_re_tail_substr,
+        smtstr_substr_prefix, smtstr_rep_def, EVERY_TAKE]
+QED
+
+Theorem cpc_smtstr_rep_at[local]:
+  0 <= p ==>
+  smtstr_rep (smtstr_substr s p (&m)) = TAKE m (DROP (Num p) (smtstr_rep s))
+Proof
+  strip_tac >>
+  `~(p < 0)` by intLib.ARITH_TAC >>
+  simp [rep_extract, smt_seq_extract_def] >>
+  rw [] >> simp [DROP_LENGTH_TOO_LONG]
+QED
+
+Theorem cpc_re_result_step[local]:
+  0 <= p /\ cpc_re_tail_match s r p = SOME (j, m) ==>
+  let tail = smtstr_substr s p (smtstr_len s) in
+  let next = smtstr_substr s (p + &(j + m)) (smtstr_len s) in
+    smtstr_replace_re_all tail r z =
+    smtstr_concat (smtstr_substr s p (&j))
+      (smtstr_concat z (smtstr_replace_re_all next r z))
+Proof
+  simp [LET_THM] >> strip_tac >>
+  qabbrev_tac `tail = smtstr_substr s p (smtstr_len s)` >>
+  `smtstr_rep tail = DROP (Num p) (smtstr_rep s)` by
+    simp [Abbr `tail`, cpc_re_tail_substr] >>
+  `smtstr_find_re F r (smtstr_rep tail) = SOME (j, m)` by
+    fs [cpc_re_tail_match_def] >>
+  `smtstr_substr tail 0 (&j) = smtstr_substr s p (&j)` by
+    (PURE_ONCE_REWRITE_TAC [GSYM smtstr_rep_11] >>
+     simp [Excl "smtstr_rep_11", cpc_smtstr_rep_at]) >>
+  `0 <= p + (&(j + m) : int) /\
+   Num (p + (&(j + m) : int)) = j + m + Num p` by intLib.ARITH_TAC >>
+  `smtstr_substr tail (&(j + m)) (smtstr_len tail) =
+    smtstr_substr s (p + &(j + m)) (smtstr_len s)` by
+    (PURE_ONCE_REWRITE_TAC [GSYM smtstr_rep_11] >>
+     simp [Excl "smtstr_rep_11", cpc_re_tail_substr, DROP_DROP_T]) >>
+  mp_tac (Q.INST [`s` |-> `tail`] cpc_replace_re_all_unfold) >>
+  simp []
+QED
+
+Theorem cpc_re_match_evidence[local]:
+  0 <= p /\ p <= smtstr_len s /\ cpc_re_tail_match s r p = SOME (j,m) ==>
+  let start = p + &j in
+    0 < (&m : int) /\
+    smt_in_re (smtstr_substr s start (&m))
+      (reglan_diff r (reglan_to_re (SmtStr []))) /\
+    !l. ~(0 < l) \/ ~(l < &m) \/ ~smt_in_re (smtstr_substr s start l) r
+Proof
+  simp [LET_THM] >> strip_tac >>
+  `Num p <= LENGTH (smtstr_rep s)` by
+    (fs [smtstr_len_def] >> intLib.ARITH_TAC) >>
+  `p + (&j : int) = &(j + Num p)` by intLib.ARITH_TAC >>
+  mp_tac (Q.SPECL [`DROP (Num p) (smtstr_rep s)`, `r`, `F`] cpc_find_re) >>
+  fs [cpc_re_tail_match_def, cpc_re_at_drop, LENGTH_DROP] >> strip_tac >>
+  `j + Num p + m <= LENGTH (smtstr_rep s)` by decide_tac >>
+  `m <= LENGTH (DROP (j + Num p) (smtstr_rep s))` by
+    (simp [LENGTH_DROP] >> decide_tac) >>
+  `smtstr_len (smtstr_substr s (&(j + Num p)) (&m)) = &m` by
+    simp [smtstr_len_def, cpc_smtstr_rep_slice] >>
+  `smtstr_substr s (&(j + Num p)) (&m) <> SmtStr []` by
+    metis_tac [smtstr_len_eq_zero, INT_INJ, INT_0, NOT_ZERO_LT_ZERO] >>
+  simp [smt_in_re_def] >>
+  conj_tac
+  >- metis_tac [cpc_reat_substr] >>
+  PURE_REWRITE_TAC [GSYM IMP_DISJ_THM] >> rpt strip_tac >>
+  `0 <= l` by intLib.ARITH_TAC >>
+  `?b. l = &b` by metis_tac [INT_OF_NUM] >>
+  fs [] >>
+  `j + Num p + b <= LENGTH (smtstr_rep s)` by decide_tac >>
+  first_x_assum (qspec_then `b` mp_tac) >>
+  fs [cpc_reat_substr]
+QED
+
+Theorem cpc_re_replace_all_step[local]:
+  0 <= i /\ i < cpc_num_occur_re s r ==>
+  let rn = reglan_diff r (reglan_to_re (SmtStr [])) in
+  let p = cpc_occur_index_re s r i in
+  let j = smtstr_indexof_re s rn p in
+  let m = cpc_occur_index_re s r (i + 1) - j in
+    0 < m /\ smt_in_re (smtstr_substr s j m) rn /\
+    (!l. ~(0 < l) \/ ~(l < m) \/ ~smt_in_re (smtstr_substr s j l) r) /\
+    cpc_replace_all_result_re s r z i =
+      smtstr_concat (smtstr_substr s p (j - p))
+        (smtstr_concat z (cpc_replace_all_result_re s r z (i + 1)))
+Proof
+  simp [LET_THM] >> strip_tac >>
+  mp_tac cpc_re_occurrences >> simp [LET_THM] >> strip_tac >>
+  qabbrev_tac `p = cpc_occur_index_re s r i` >>
+  `0 <= p /\ p <= smtstr_len s` by
+    (qpat_x_assum `!u. _ ==> _ /\ _` (qspec_then `i` mp_tac) >>
+     `i <= cpc_num_occur_re s r` by intLib.ARITH_TAC >>
+     simp [] >> intLib.ARITH_TAC) >>
+  `cpc_re_tail_match s r p <> NONE` by simp [Abbr `p`] >>
+  Cases_on `cpc_re_tail_match s r p` >> fs [] >>
+  Cases_on `x` >>
+  `cpc_occur_index_re s r (i + 1) = p + &(q + r')` by
+    simp [cpc_occur_index_re_step, cpc_re_match_end_def, Abbr `p`] >>
+  simp [cpc_re_indexof_nonempty] >>
+  `p + (&(q + r') : int) - (p + &q) = &r'` by intLib.ARITH_TAC >>
+  `p + (&q : int) - p = &q` by intLib.ARITH_TAC >>
+  simp [] >>
+  mp_tac (Q.INST [`m` |-> `r'`, `j` |-> `q`] cpc_re_match_evidence) >>
+  simp [LET_THM] >>
+  mp_tac (Q.INST [`m` |-> `r'`, `j` |-> `q`] cpc_re_result_step) >>
+  simp [LET_THM, cpc_replace_all_result_re_def, Abbr `p`]
+QED
+
+Theorem cpc_re_replace_all_end[local]:
+  0 <= p /\ cpc_re_tail_match s r p = NONE ==>
+  let tail = smtstr_substr s p (smtstr_len s) in
+    smtstr_replace_re_all tail r z = tail /\
+    smtstr_indexof_re tail (reglan_diff r (reglan_to_re (SmtStr []))) 0 = -1
+Proof
+  simp [LET_THM] >> strip_tac >>
+  qabbrev_tac `tail = smtstr_substr s p (smtstr_len s)` >>
+  `smtstr_rep tail = DROP (Num p) (smtstr_rep s)` by
+    simp [Abbr `tail`, cpc_re_tail_substr] >>
+  `smtstr_find_re F r (smtstr_rep tail) = NONE` by
+    fs [cpc_re_tail_match_def] >>
+  `0 <= smtstr_len tail` by simp [smtstr_len_def] >>
+  mp_tac (Q.INST [`s` |-> `tail`] cpc_replace_re_all_unfold) >>
+  fs [cpc_re_indexof_nonempty, cpc_re_tail_match_def]
+QED
+
+Theorem string_reduction_replace_re_all_aux[local]:
+  let k = smtstr_replace_re_all s r z in
+  let r' = reglan_diff r (reglan_to_re (SmtStr [])) in
+  let count = cpc_num_occur_re s r in
+  let result = cpc_replace_all_result_re s r z in
+  let oidx = cpc_occur_index_re s r in
+  let tail = smtstr_substr s (oidx count) (smtstr_len s) in
+  if smtstr_indexof_re s r' 0 = -1 then k = s
+  else count > 0 /\
+       k = result 0 /\
+       result count = tail /\
+       oidx 0 = 0 /\
+       smtstr_indexof_re tail r' 0 = -1 /\
+       (!i. let p = oidx i in
+            let j = smtstr_indexof_re s r' p in
+            let m = oidx (i + 1) - j in
+            ~(i >= 0) \/ ~(i < count) \/
+            m > 0 /\ smt_in_re (smtstr_substr s j m) r' /\
+            (!l. ~(l > 0) \/ ~(l < m) \/
+                 ~smt_in_re (smtstr_substr s j l) r) /\
+            result i = smtstr_concat
+                         (smtstr_concat (smtstr_substr s p (j - p)) z)
+                         (result (i + 1)))
+Proof
+  PURE_REWRITE_TAC [smtstr_concat_assoc] >>
+  simp [LET_THM, INT_GE, INT_GT] >>
+  `0 <= smtstr_len s` by simp [smtstr_len_def] >>
+  `cpc_occur_index_re s r 0 = 0` by simp [cpc_occur_index_re_def] >>
+  simp [cpc_re_indexof_nonempty] >>
+  Cases_on `cpc_re_tail_match s r 0`
+  >- (simp [] >>
+      mp_tac (Q.INST [`p` |-> `0`] cpc_re_replace_all_end) >>
+      simp [LET_THM, smtstr_substr_full]) >>
+  Cases_on `x` >> simp [] >>
+  mp_tac cpc_re_occurrences >> simp [LET_THM] >> strip_tac >>
+  `cpc_num_occur_re s r <> 0` by
+    (strip_tac >>
+     qpat_x_assum `cpc_re_tail_match s r _ = NONE` mp_tac >>
+     simp []) >>
+  `0 < cpc_num_occur_re s r` by intLib.ARITH_TAC >>
+  qabbrev_tac `last = cpc_occur_index_re s r (cpc_num_occur_re s r)` >>
+  `0 <= last` by
+    (qpat_x_assum `!u. _ ==> _ /\ _`
+       (qspec_then `cpc_num_occur_re s r` mp_tac) >>
+     simp [] >> intLib.ARITH_TAC) >>
+  mp_tac (Q.INST [`p` |-> `last`] cpc_re_replace_all_end) >>
+  simp [LET_THM, cpc_replace_all_result_re_def, smtstr_substr_full] >>
+  strip_tac >> simp [] >>
+  gen_tac >> Cases_on `0 <= i` >> simp [] >>
+  Cases_on `i < cpc_num_occur_re s r` >> simp [] >>
+  mp_tac cpc_re_replace_all_step >>
+  simp [LET_THM, cpc_replace_all_result_re_def]
+QED
+
+Theorem string_reduction_replace_re_all =
+  GENL [``s : smtstr``, ``r : reglan``, ``z : smtstr``]
+    (expand_reduction string_reduction_replace_re_all_aux)

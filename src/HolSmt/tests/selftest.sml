@@ -3030,6 +3030,13 @@ val _ = block (fn () =>
    proves cvc ([], ``smtstr_replace_all s t t = s``)))
 
 val _ = block (fn () =>
+  proves cvc ([], ``(0 : int) <= n ==> smtstr_from_int n <> SmtStr []``))
+
+val _ = block (fn () =>
+  proves cvc ([], ``~smtstr_contains x (SmtStr [97]) ==>
+                  smtstr_replace_all x (SmtStr [97]) z = x``))
+
+val _ = block (fn () =>
   proves z3 ([], ``(s:string) <<= t ==> STRLEN s <= STRLEN t``))
 
 val _ = block (fn () =>
