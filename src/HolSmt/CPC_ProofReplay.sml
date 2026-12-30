@@ -9770,6 +9770,10 @@ local
              prove_scoped_arithmetic))
           (checked (profile "CPC(rung:trust/rdiv)" replay_rdiv))
       exception OrdinaryTrustTail
+      fun typed_trust specialist () =
+        if allow_defer andalso Susp.force scoped_root = Ordinary
+        then raise OrdinaryTrustTail
+        else specialist ()
       fun specialized () =
       if allow_defer andalso Option.isSome (#private_const_hyps state)
           andalso has_private_const target then
@@ -9876,15 +9880,16 @@ local
           (fn () => Tactical.TAC_PROOF (([], target),
              metisLib.METIS_TAC [wordsTheory.WORD_NOT_NOT])) ()
       else if SmtSeqProve.has_seq_type target then
-        profile "CPC(rung:trust/seq)" replay_seq ()
+        typed_trust (profile "CPC(rung:trust/seq)" replay_seq) ()
       else if string_context () then
-        profile "CPC(rung:trust/string)" replay_string ()
+        typed_trust (profile "CPC(rung:trust/string)" replay_string) ()
       else if bag_context () then
-        SmtResource.budget_ladder
+        typed_trust (fn () => SmtResource.budget_ladder
           (profile "CPC(rung:trust/bag)" (checked_rung replay_bag))
-          [profile "CPC(rung:trust/bag_context)" (checked_rung prove_scoped_bag)]
+          [profile "CPC(rung:trust/bag_context)"
+            (checked_rung prove_scoped_bag)]) ()
       else if set_context () then
-        profile "CPC(rung:trust/set)" replay_set ()
+        typed_trust (profile "CPC(rung:trust/set)" replay_set) ()
       else if fp_context () then
         profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
       else if allow_defer then
