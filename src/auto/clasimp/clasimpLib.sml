@@ -12470,7 +12470,7 @@ local
               SOME (heads, HOLset.listItems (collect false right no_heads))
       end
       handle HOL_ERR _ => NONE
-    fun adjacency_of links =
+    fun add_links graph links =
       let
         fun link ((from, to), adjacency) =
           List.foldl (fn (head, adjacency) =>
@@ -12478,7 +12478,7 @@ local
                 to @ getOpt (Redblackmap.peek (adjacency, head), [])))
             adjacency from
       in
-        List.foldl link (Redblackmap.mkDict head_compare) links
+        List.foldl link graph links
       end
     (* All that the links lead to from [heads]. *)
     fun reached adjacency heads =
@@ -12496,21 +12496,33 @@ local
       in
         visit (HOLset.listItems heads) heads
       end
-    (* Keep the last pair of maps. Compare every rewrite statement by
-       identity: invocations can add rewrites to the same ambient simpset.
-       Neither the goal nor the search budget enters these maps. *)
-    fun rewrite_maps statements =
+    (* Keep the links for the older statements when a call adds or
+       withdraws rewrites. The split is only a hint: check every retained
+       statement by identity and add every bridge in the prefix. *)
+    fun extend maps [] = maps
+      | extend (forward, backward) bridges =
       let
-        val bridges = List.mapPartial bridge statements
-        val forward = Susp.delay (fn () => adjacency_of bridges)
+        val next = Susp.delay (fn () => add_links (Susp.force forward) bridges)
         (* That a goal has an equation does not connect it to every
            rewrite that brings one of its type. *)
         fun reverse (left, right) =
           (List.filter (not o is_equation_head) right, left)
-      in (forward, adjacency_of (map reverse bridges)) end
-    val rewrite_links =
+      in (next, add_links backward (map reverse bridges)) end
+    val ambient_links =
       memoUtil.keyed_memo (Lib.list_eq (Lib.curry Portable.pointer_eq))
-        rewrite_maps
+        (fn statements =>
+           let val empty = Redblackmap.mkDict head_compare
+           in extend (Susp.delay (fn () => empty), empty)
+                (List.mapPartial bridge statements) end)
+    val supplied_links =
+      memoUtil.keyed_memo
+        (fn (maps,xs) => fn (other,ys) => Portable.pointer_eq (maps,other)
+          andalso Lib.list_eq (Lib.curry Portable.pointer_eq) xs ys)
+        (fn (maps,xs) => extend maps (List.mapPartial bridge xs))
+    fun rewrite_links supplied count statements =
+      let val (extra, rest) = Lib.split_after (Int.min (supplied, count))
+                               statements
+      in supplied_links (ambient_links rest, extra) end
     (* The heads that a declaration applies to, and those of what it then
        leaves.  One that applies to a variable has none of the first, and
        may apply to any goal.  What it says of the variable is an instance of
@@ -12572,13 +12584,16 @@ local
       Portable.pointer_eq (links, links') andalso HOLset.equal (heads, heads')
     val closure = memoUtil.keyed_memo same_links connected
 in
-fun transport_candidates simplified budget ss goals candidates =
+fun transport_candidates simplified budget viewed state goals candidates =
   let
-    val rewrites = simpset_rewrites ss
+    val BoundSimplification {rules=SuppliedRuleBinding {originals,...},...} =
+      state
+    val rewrites = simpset_rewrites (bound_simplification_simpset viewed state)
     (* Charge one candidate per rewrite even on a hit. *)
-    val _ = searchBudget.charge_many budget searchBudget.Candidate
-              (length rewrites)
-    val maps as (forward, _) = rewrite_links (map concl rewrites)
+    val count = length rewrites
+    val _ = searchBudget.charge_many budget searchBudget.Candidate count
+    val maps as (forward, _) =
+      rewrite_links (length originals) count (map concl rewrites)
     fun collect_goal ((assumptions, target), heads) =
       List.foldl (fn (term, found) => collect true term found)
         (collect true target heads) assumptions
@@ -12628,7 +12643,7 @@ fun with_claset_transport own_budget budget viewed state get_candidates cs
             | _ => [goal]
         val relevant =
           transport_candidates (Option.isSome (#1 initial)) budget
-            (bound_simplification_simpset viewed state) sites candidates
+            viewed state sites candidates
       in
         transport_claset_rules own_budget budget viewed state relevant cs
           ctxt
