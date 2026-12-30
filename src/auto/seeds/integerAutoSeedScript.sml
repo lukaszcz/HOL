@@ -17,6 +17,29 @@ Proof
   intLib.ARITH_TAC
 QED
 
+(* Offer divisibility as an alternative proof of an existential
+   multiple, never as a replacement for a witness in a hypothesis.
+   Folding by simp hides such witnesses and can loop with an explicit
+   unfolding.  These ordinary introductions only reduce an existential
+   goal to a divisibility atom; no elimination expands that atom again. *)
+Theorem INT_AUTO_MULTIPLE_RIGHT[intro] =
+  integerTheory.int_divides |> SPEC_ALL |> EQ_IMP_RULE |> fst
+
+Theorem INT_AUTO_MULTIPLE_RIGHT_SYM[intro]:
+  a int_divides b ==> ?x. a * x = b
+Proof
+  metis_tac [integerTheory.int_divides]
+QED
+
+Theorem INT_AUTO_MULTIPLE_LEFT[intro] =
+  integerTheory.INT_DIVIDES |> SPEC_ALL |> EQ_IMP_RULE |> fst
+
+Theorem INT_AUTO_MULTIPLE_LEFT_SYM[intro]:
+  a int_divides b ==> ?x. b = x * a
+Proof
+  metis_tac [integerTheory.INT_DIVIDES]
+QED
+
 (* Conservative arithmetic facts, never claset transitivity rules. *)
 Theorem INT_LT_TOTAL_ARITH[arith] = integerTheory.INT_LT_TOTAL
 Theorem INT_LE_TOTAL_ARITH[arith] = integerTheory.INT_LE_TOTAL

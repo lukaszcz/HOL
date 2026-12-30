@@ -162,6 +162,20 @@ val _ =
        solved (clasimpLib.AUTO_TAC [])
          ``PERM ([] : 'a list) xs <=> xs = []``)
 
+val _ =
+  check
+    ("integer multiples use known divisibility and retain witnesses",
+     fn () =>
+       List.all
+         (fn tac => List.all (solved tac)
+           [``!a b. a int_divides b ==> ?x. b = a * x``,
+            ``!a b c d. a int_divides b ==> c int_divides d ==>
+                        (?x. a * x = b) /\ (?y. y * c = d)``,
+            ``!a b. a int_divides b ==> ?x. b = x * a``,
+            ``!a b. a int_divides b <=> ?x. a * x = b``,
+            ``!a b. (?x:int. b = a * x) ==> (!z. P (a * z)) ==> P b``])
+         [clasimpLib.AUTO_TAC [], clasimpLib.FORCE_TAC []])
+
 val seed_inj_marker_def =
   new_definition
     ("seed_inj_marker_def",
