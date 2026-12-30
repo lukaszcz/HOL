@@ -646,7 +646,7 @@ fun bound_first kind th =
         (PERMUTE_PREMISES_RULE kind order th, moved)
     | _ => (th, [])
 
-fun paired_conv_where reducible =
+fun paired_step_where reducible =
   let
     val reduce_pair =
       Conv.FIRST_CONV
@@ -657,10 +657,13 @@ fun paired_conv_where reducible =
         reduce_pair tm
       else Thm.BETA_CONV tm
   in
-    Conv.TOP_DEPTH_CONV reduce
+    reduce
   end
 
-val paired_conv = paired_conv_where (fn _ => true)
+val paired_step = paired_step_where (fn _ => true)
+fun paired_conv_where reducible =
+  Conv.TOP_DEPTH_CONV (paired_step_where reducible)
+val paired_conv = Conv.TOP_DEPTH_CONV paired_step
 
 fun pair_components tm =
   case total pairSyntax.dest_pair tm of

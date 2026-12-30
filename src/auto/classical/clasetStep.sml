@@ -400,6 +400,8 @@ fun closing_results methods (input as (node, pos)) =
           end
       end)
 
+val assumption_only = closing_results []
+
 val assume_or_contradiction =
   closing_results [contradiction_results]
 
@@ -1389,8 +1391,8 @@ fun meets_major readings node pos prepared =
    elimination may take as its major premise.  An assumption whose every
    reading is [clasetUnify.rigid_apart] from every reading of the major
    premise is passed over unfreshened: the attempt could only fail. *)
-fun rule_applications_admitting admit major_admitted note_skip mode imitate
-      cs duplicated tag_filter get_tagged (node, pos) =
+fun rule_applications_with intro admit major_admitted note_skip mode
+      imitate cs duplicated tag_filter get_tagged (node, pos) =
   seq.delay
     (fn () =>
       let
@@ -1424,7 +1426,7 @@ fun rule_applications_admitting admit major_admitted note_skip mode imitate
               seq.delay
                 (fn () =>
                   case attempt NONE of
-                      SOME result => postponed_first result
+                      SOME result => intro result
                     | NONE => seq.empty)
           end
 
@@ -1440,6 +1442,8 @@ fun rule_applications_admitting admit major_admitted note_skip mode imitate
       in
         entries tagged
       end)
+
+val rule_applications_admitting = rule_applications_with postponed_first
 
 fun rule_applications note_skip mode =
   rule_applications_admitting (fn _ => true) (fn _ => true) note_skip mode
@@ -3335,6 +3339,7 @@ fun lazy_append left right =
 datatype unsafe_order =
     Appended
   | Cut
+  | NoteCut of unit -> unit
   | CutUnlessBound of
       node -> {valued : direct seq.seq, open_steps : direct seq.seq} -> unit
 
@@ -3344,6 +3349,7 @@ fun unsafe_rung derive order cs (input as (node, pos)) =
     val beside =
       case order of
           Cut => seq.append
+        | NoteCut _ => seq.append
         | _ => offered_beside cs input
     val unsafe_applications = unsafe_applications beside cs
     fun unsafe_cascade input =
@@ -3429,7 +3435,14 @@ fun unsafe_rung derive order cs (input as (node, pos)) =
                             if clasetGoal.goal_count node > 1 andalso
                                split_pair () andalso List.exists chooses metas
                             then lazy_append unifying unsafe_steps
-                            else unifying
+                            else
+                              (case (order, direct_kind first) of
+                                   (NoteCut note, RuleApplication _) =>
+                                     if split_pair () andalso
+                                        List.exists (binds first) metas
+                                     then note () else ()
+                                 | _ => ();
+                               unifying)
                         | SOME pass_over =>
                             lazy_append unifying
                               (fn () =>
@@ -3454,8 +3467,8 @@ fun unsafe_rung derive order cs (input as (node, pos)) =
         Appended =>
           guesses_last metas
             (append_results (inst_cascade derive cs) unsafe_cascade input)
-      | Cut => cut_unless_bound NONE
       | CutUnlessBound pass_over => cut_unless_bound (SOME pass_over)
+      | _ => cut_unless_bound NONE
   end
 
 (* The step at one goal of a node no safe step applies to. *)
@@ -3518,6 +3531,37 @@ fun first_step_in_with charge tried ctxt cs node =
 val uncharged : charges = {derive = listUtil.no_checkpoint, taken = ignore}
 
 fun step_in ctxt cs = step_in_with uncharged ctxt cs
+
+(* With one goal the two cutting steps coincide. Remember a cut without
+   drawing any of the introductions it passed over. Only their ordinary
+   applications are wanted, not variants unifying a postponed premise. *)
+fun single_step_in ctxt cs node =
+  let
+    val input = (node, 1)
+    val cut = ref false
+    val order = NoteCut (fn () => cut := true)
+    val steps = general_step_in uncharged ctxt order cs input
+    fun intros () =
+      List.filter (fn ((_, (elim, _)), _) => not elim)
+        (unsafe_candidates cs input)
+    fun omitted () =
+      if not (!cut) then NONE
+      else
+        let
+          val rules = rule_applications_with (seq.result o #1) (K true)
+            all_tags no_note clasetUnify.Unify clasetUnify.NoImitation
+            cs false all_tags intros
+        in SOME (seq.map #2 (direct_step rules input)) end
+  in
+    {states = seq.map #2 steps, omitted = omitted}
+  end
+
+fun close_assumptions node =
+  if clasetGoal.goal_count node = 0 then SOME node
+  else
+    case first_result (direct_step assumption_only (node, 1)) of
+        NONE => NONE
+      | SOME (_, next) => close_assumptions next
 
 (* A sibling can supply the pair read by FST p or FST (SND p).
    It cannot turn a rigid k x into a pair just by choosing x. *)

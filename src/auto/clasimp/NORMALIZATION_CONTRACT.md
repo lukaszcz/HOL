@@ -63,6 +63,24 @@ described in `../RESOURCE_BUDGETS.md`.
   can act on the predicate, it leaves the condition to the solvers
   without expanding its argument. Unknown procedures, filters, user
   solvers and applicable counted rewrites keep the ordinary traversal.
+  A private call on a single predicate can also leave a recursive
+  question to the solvers where every rule for it just asks another
+  question about the same predicate. Check the original citations,
+  active rewrites and local facts, following predicate renamings. Any
+  possible base case, even one on a different argument, rules this out.
+
+  Standalone AUTO and CLARSIMP can also separate a closed recursive
+  predicate from a compound goal. Check the vocabulary of declarations,
+  rewrites and hypotheses. Each exposed occurrence must have a proof
+  from the citations alone. An unrelated predicate may occur once,
+  positively, with no occurrence in the citations. Keep the positive
+  fact, including its ordinary simplification: the normalized fact can
+  name a witness. Omit inserted copies of the recursive steps and leave
+  the recursive condition on the base itself to the solvers. The step
+  rewrites still serve nested conditions, including one in which that
+  witness names the predicate. Explicit simpsets, controlled calls and
+  callbacks do not use this separation.
+
   Where the premise calls the same operator under a different predicate,
   the `Walked` congruence used by witnessed rules can also keep arguments
   already in normal form here. It rechecks their context and dependencies
@@ -155,6 +173,18 @@ described in `../RESOURCE_BUDGETS.md`.
   and made again with them, within a share of the budget, where that
   leaves a goal and one was there to be tried (`with_witnesses_last`).
   In that share, any witness can serve if it proves the whole goal.
+  A witnessed fact inserted as a premise can itself use up a counted
+  equation. Before the first reading, CLARSIMP may try the counted
+  equations alone on the conclusion. This can only close a goal. It
+  keeps the actual compiled bounds and declines if substitution could
+  put an operand under a nontrivial congruence.
+  Conversely, a counted rewrite can hide the name a universal premise
+  supplies. Before using it, AUTO can specialize universal assumptions
+  at the fresh parameter of a universal goal. It tries the supplied
+  witnessed equations with a single direct condition on the goal body
+  and checks for a matching premise. The eliminations used must fit
+  the search depth. This private trial returns only a whole proof;
+  otherwise the ordinary reading retains its budget and counted uses.
   A universal in the context need not stop an open condition being
   simplified to find one. If the choice leaves goals or spends the
   share, the ordinary pass gets back its budget and counted rewrites.
@@ -278,3 +308,19 @@ described in `../RESOURCE_BUDGETS.md`.
    (`restates`) is none.  Where no rule has a view, a call that leaves
    goals still makes the retry if a `Once`/`Ntimes` allowance is used up:
    it goes without that rewrite.
+
+   With one goal left after the fact pass, a retry with claset views
+   would have to prove the whole sequent to improve the result.
+   Standalone AUTO can omit this retry for a universally quantified
+   order problem with a single citation. It checks whether giving
+   undeclared operators different interpretations satisfies the citation
+   and falsifies the goal. For instance, a cited `P (G x)` can hold for
+   every `x` when `G` is constant and `P` accepts just that value. This
+   does not establish `P (H x)` for an independent `H`. Similarly, a
+   projection law for `G` need not hold for `H`. The test concerns only
+   the available rules, not definitions outside the tactic's inputs.
+
+   This requires an inventory of the actual declarations and procedures.
+   A conversion's input pattern does not constrain its output. Unknown
+   fragments, external hypotheses, unannotated arithmetic instances and
+   controlled or shared calls retain ordinary transport.

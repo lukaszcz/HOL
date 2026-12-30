@@ -1556,6 +1556,26 @@ val _ =
      fn () => auto_proves_quickly 3 andalso auto_proves_quickly 20)
 end
 
+local
+  val step = new_definition ("advance_def", ``advance (i:num) (s:num) = s``)
+  val first =
+    new_definition ("start_at_def", ``start_at (n:num) (s:num) = s``)
+  val last = new_definition ("end_at_def", ``end_at (n:num) (s:num) = s``)
+  val conditional = Tactical.prove
+    (``!n. (!a b. a < n ==> b < n ==>
+             advance a o advance b = advance b o advance a) ==>
+           start_at n = end_at n``,
+     Rewrite.REWRITE_TAC [first,last,boolTheory.FUN_EQ_THM])
+  val commute = Tactical.prove
+    (``!a b x. advance a (advance b x) = advance b (advance a x)``,
+     Rewrite.REWRITE_TAC [step])
+in
+val _ = check
+  ("AUTO proves a premise about compositions pointwise",
+   fn () => valid_closes (clasimpLib.AUTO_TAC [conditional,commute])
+              ([], ``start_at = end_at``))
+end
+
 (* The condition [?z. regrow_r c z /\ regrow_r d z] of [c = d] becomes
    [?z. z = regrow_f c /\ z = regrow_f d], whose [z = regrow_f c] is an
    instance of [x = y] again, with the condition
@@ -1972,6 +1992,20 @@ val _ =
         ([``Q cited_two : bool``], ``Q (cited_next 1) : bool``))]
   in app closed tactics end
 
+val _ =
+  check
+    ("a single supplied commutation can leave the opposite spelling",
+     fn () =>
+       let
+         val once = BoundedRewrites.Once arithmeticTheory.ADD_COMM
+         val goal = ([], ``(P:num -> bool) (a + b)``) : Abbrev.goal
+         val other = ``(P:num -> bool) (b + a)``
+       in
+         List.all (fn tac => leaves_term other (tac [once]) goal)
+           [clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()),
+            clasimpLib.CLARSIMP_TAC, clasimpLib.AUTO_TAC]
+       end)
+
 (* A permutative assumption, a commutativity, is not turned round:
    Isabelle keeps it as an ordered rewrite. *)
 val _ =
@@ -2035,6 +2069,24 @@ val _ =
             clasimpLib.CS_AUTO_TAC bounds cs ss]
        end)
 
+(* Simplifying the assumptions can take apart the only witness. The same
+   witness still works for differently grouped and ordered conclusions. *)
+val _ =
+  check
+    ("AUTO keeps a common witness of reordered conjunctions",
+     fn () =>
+       let
+         val xs = listSyntax.mk_list
+           (List.tabulate (1300, fn _ => ``a:num``), numSyntax.num)
+         val a = ``?y:num. y IN {m+1 | m<n} /\ R y ^xs /\ y+1<=2*n``
+         val b = ``?x:num. x+1<=2*n /\ R x ^xs /\ x IN {m+1 | m<n}``
+         val c = ``?v:num. (v+1<=2*n /\ v IN {k+1 | k<n}) /\ R v ^xs``
+         val d = ``?q:num. R q ^xs /\ q+1<=2*n /\ q IN {p+1 | p<n}``
+       in
+         valid_closes (clasimpLib.AUTO_TAC [])
+           ([a],boolSyntax.mk_conj (d,boolSyntax.mk_conj (c,b)))
+       end)
+
 (* An assumption [?x. P x] is taken apart, and Isabelle's is not: it
    closes a goal whose conclusion comes to the same. *)
 val _ =
@@ -2058,6 +2110,24 @@ val _ =
       ``?x : num. parts_p x /\ parts_q x``,
       ``?x : num. parts_q x /\ parts_p x``)]
 
+val _ =
+  check
+    ("asm_full_simp names witnesses only from selected assumptions",
+     fn () =>
+       let
+         val goal = ([``(parts_p:num -> bool) a``,
+                      ``(parts_q:num -> bool) a``],
+                     ``?x:num. parts_p x /\ parts_q x``)
+         fun simp control =
+           clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ()) [control]
+       in
+         List.all (fn control => leaves [goal] (simp control) goal)
+           [markerLib.NoAsms, markerLib.IgnAsm [QUOTE "parts_p a"],
+            BoundedRewrites.Once markerLib.NoAsms,
+            markerLib.mk_Req0 (markerLib.IgnAsm [QUOTE "parts_p a"])]
+         andalso valid_closes (simp (markerLib.IgnAsm [QUOTE "F"])) goal
+       end)
+
 (* A rule whose right-hand side names a variable only its condition
    binds rewrites, the condition naming the variable from the context:
    Isabelle's [x : A ==> F A = G x]. *)
@@ -2080,6 +2150,71 @@ val _ =
             [witnessed_rule])
          ([``y IN (B : num set)``, ``(P : num -> bool) (witnessed_g y)``],
           ``(P : num -> bool) (witnessed_f B)``))
+
+val _ =
+  check
+    ("AUTO uses a universal member before rewriting its image away",
+     fn () =>
+       let
+         val next_def = new_definition
+           ("witnessed_next_def", ``witnessed_next (x : num) = 0n``)
+         val onwards = Tactical.prove
+           (``!x. witnessed_g x = witnessed_next x``,
+            Rewrite.REWRITE_TAC [witnessed_g_def, next_def])
+       in
+         valid_closes
+           (clasimpLib.AUTO_TAC [witnessed_rule, BoundedRewrites.Once onwards])
+           ([``!x. x IN (family : num -> num set) x``,
+             ``!y. (P : num -> bool) (witnessed_g y)``],
+            ``!z:num. (P : num -> bool) (witnessed_f (family z))``)
+       end)
+
+val _ =
+  check
+    ("a simplifier called by a conversion finds its own witness",
+     fn () =>
+       let
+         val given = ``y IN (B : num set)``
+         val left = ``witnessed_f B``
+         val right = ``witnessed_g y``
+         val ss = clasimpLib.clasimp_ss ()
+         val inner = clasimpLib.asm_full_simp ss [witnessed_rule]
+         val ctxt = Context.snapshot ()
+         fun convert t =
+           case inner ([given], boolSyntax.mk_eq (t,right)) ctxt of
+               ([],prove) => prove []
+             | _ => raise Conv.UNCHANGED
+         val fragment = simpLib.std_conv_ss
+           {name="WITNESS", pats=[left], conv=convert}
+       in
+         valid_closes (clasimpLib.asm_full_simp (simpLib.++ (ss,fragment)) [])
+           ([given, ``(P : num -> bool) ^right``], ``(P : num -> bool) ^left``)
+       end)
+
+(* An unrelated witnessed rule must not send the traversal back into
+   itself. The caller still gets the premise of an ordinary rewrite. *)
+val _ =
+  check
+    ("a delegating subgoaler works beside a witnessed rule",
+     fn () =>
+       let
+         val goal = ([], ``witnessed_g y = 0``)
+         val ss = clasimpLib.clasimp_ss ()
+         fun closes sub rules = valid_closes
+           (clasimpLib.asm_full_simp (simpLib.set_subgoaler sub ss) rules)
+           goal
+         val ok = new_definition ("witnessed_ok_def",
+                                  ``witnessed_ok (x:num) = T``)
+         val conditional = Tactical.prove
+           (``!x. witnessed_ok x ==> witnessed_g x = 0``,
+            Rewrite.REWRITE_TAC [witnessed_g_def])
+         fun solve ({recurse,...} : Traverse.simp_prover_ctxt) =
+           Conv.ORELSEC (Conv.REWR_CONV ok, recurse)
+       in
+         closes #recurse [witnessed_g_def] andalso
+         closes #recurse [witnessed_g_def, witnessed_rule] andalso
+         closes solve [conditional, witnessed_rule]
+       end)
 
 val _ =
   check
@@ -2188,6 +2323,10 @@ local
   val _ = new_definition ("witness_item_def", ``witness_item (x:'a) = T``)
   val box_def = new_definition
     ("witness_box_def", ``witness_box (x:'a) (n:num) = 0n``)
+  val wrap_def = new_definition
+    ("witness_wrap_def", ``witness_wrap (n:num) = 0n``)
+  val _ = new_definition
+    ("witness_test_def", ``witness_test (x:num) (y:num) = (x = y)``)
   val rule = Tactical.prove
     (``!n (x:'a) y. witness_item x /\ (n = 0 ==> witness_item y) ==>
         witnessed_g n = witness_pair x y n``,
@@ -2252,6 +2391,54 @@ val _ =
            (given, target) andalso
          valid_closes (simp [hidden, project, once erase])
            ([``(U:num -> bool) (witnessed_f {3})``], target)
+       end)
+
+val _ =
+  check
+    ("the parent may erase a witness type after ordinary proofs",
+     fn () =>
+       let
+         fun law tm = Tactical.prove (tm, Rewrite.REWRITE_TAC
+           [witnessed_g_def, pair_def, box_def, wrap_def])
+         val hidden = law
+           ``!n x. (n = 0 ==> witness_item x) ==>
+                   witnessed_g n = witness_pair x x n``
+         val project = law
+           ``!n (x:'a) y. witness_pair x y n = witness_box (NONE:'a option) n``
+         val erase = law
+           ``!n. witness_wrap (witness_box (NONE:'a option) n) = 0n``
+         val ancestor = law
+           ``!n (x:num). (n = 0 ==> witness_item x) ==>
+               witness_wrap (witness_wrap (witnessed_g n)) =
+               witness_pair x x n``
+         val rules = [hidden, project, erase]
+         val simp = clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+         val target = ``witness_wrap (witnessed_g 3)``
+         val goal = ([], ``(U:num -> bool) ^target``)
+         val original = ([], ``witness_wrap ^target =
+                               witness_box (NONE:num option) 3``)
+         val cong = Tactical.prove
+           (``!x y z. y = z ==> (witness_test x y = witness_test x z)``,
+            Tactical.THEN (Tactical.REPEAT Tactic.GEN_TAC,
+              Tactical.THEN (Thm_cont.DISCH_THEN Tactic.SUBST1_TAC,
+                             Tactic.REFL_TAC)))
+         val ignored = ([], ``witness_test ^target ^target =
+                              witness_test 0 0``)
+         val donor = ([snd goal], ``witness_test ^target 0``)
+         val threaded = simpLib.++ (clasimpLib.clasimp_ss (),
+                                    simpLib.threaded_cong_ss [cong])
+       in
+         List.all (fn tac => leaves [ignored] tac ignored andalso
+                             leaves [donor] tac donor)
+           [simp (markerLib.Cong cong :: rules),
+            clasimpLib.asm_full_simp threaded rules] andalso
+         leaves [goal] (simp [hidden, project, BoundedRewrites.Once erase])
+           goal andalso
+         leaves_term ``(U:num -> bool) 0`` (simp rules) goal andalso
+         List.all (fn tac =>
+           valid_closes (tac rules) ([], ``^target = 0n``) andalso
+           valid_closes (tac (ancestor::rules)) original)
+           [simp, clasimpLib.AUTO_TAC]
        end)
 end
 
@@ -2474,6 +2661,20 @@ val _ =
     val recursion =
       rule ``!n k. growing_c k ==>
                    growing_f n = growing_h k (growing_f (growing_g n))``
+    val stop = rule ``!n. growing_p n ==> growing_f n = 0``
+    val target = ``(P : num -> bool) (growing_f a)``
+    fun step n = ``growing_g ^n``
+    fun guarded depth =
+      let
+        val last = funpow depth step ``a:num``
+        val result = funpow depth (fn t => ``growing_h e ^t``) ``0n``
+        val goal = ([``growing_p ^last``, c, ``(P : num -> bool) ^result``],
+                    target)
+        val simp = clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+      in
+        List.all (fn rules => valid_closes (simp rules) goal)
+          [[recursion, stop], [stop, recursion]]
+      end
     val twice = ``(P : num -> bool) (growing_h e (growing_h e 0))``
     val assumed =
       ([recursion],
@@ -2498,6 +2699,8 @@ val _ =
            fn () => closed dropped);
     check ("a rule follows a growing recursion that a conditional ends",
            fn () => closed ended);
+    check ("an assumed condition ends a growing recursion in either order",
+           fn () => List.all guarded [2, 5]);
     check ("a rule follows a growing recursion that another rewrite ends",
            fn () => List.all closed [assumed, cited, argument])
   end
@@ -2571,6 +2774,14 @@ val _ =
                  ``(P : num -> bool) (witnessed_g y)``))
            [[witnessed_rule, BoundedRewrites.Once back],
             [BoundedRewrites.Once back, witnessed_rule]]);
+    check
+      ("CLARSIMP keeps two uses for the goal beside a witnessed fact",
+       fn () =>
+         valid_closes
+           (clasimpLib.CLARSIMP_TAC
+              [witnessed_rule, BoundedRewrites.Ntimes back 2])
+           ([``y IN (B : num set)``, ``z IN (B : num set)``],
+            ``witnessed_g y = witnessed_g z``));
     (* The one use goes to the assumption, but the goal needs it at neither
        side or at both. *)
     check
@@ -4715,24 +4926,30 @@ val _ =
          isSome (refused ())
        end)
 
-(* DIV_P has an arbitrary predicate. Search can spend the whole
-   normalization budget on its instances after stripping the goal. The
-   next tactic must still get the stripped goal, not the original one. *)
-val _ =
-  check
-    ("AUTO keeps the simplified goal when search spends its budget",
-     fn () =>
-       let
-         val goal = ([], concl arithmeticTheory.ADD_DIV_ADD_DIV)
-         val expected =
-           ([``0 < n``], ``(r + n * x) DIV n = x + r DIV n``)
-         val auto = clasimpLib.AUTO_TAC [arithmeticTheory.DIV_P]
-       in
-         case residual (Tactical.TRY auto) goal of
-             [] => true
-           | [left] => same_goal (left, expected)
-           | _ => false
-       end)
+(* Splitting DIV_P's equivalence leaves an arbitrary predicate. Trying
+   its instances at depth two used to spend the whole call's budget,
+   leaving even the sibling with an immediate witness unsolved. *)
+local
+  val division = concl arithmeticTheory.ADD_DIV_ADD_DIV
+  fun only_division tactic target =
+    case residual (Tactical.TRY (tactic [arithmeticTheory.DIV_P]))
+           ([], target) of
+        [] => true
+      | [left] =>
+          same_goal (left, ([``0 < n``], ``(r + n * x) DIV n = x + r DIV n``))
+      | _ => false
+in
+  val _ =
+    check
+      ("AUTO keeps the simplified division goal after search",
+       fn () => only_division clasimpLib.AUTO_TAC division)
+  val _ =
+    check
+      ("AUTO still finds a sibling's witness beside a loose predicate",
+       fn () =>
+         only_division (clasimpLib.AUTO_DEPTH_TAC {blast = 0, depth = 2})
+           ``(R (a:ind) b /\ R b c ==> ?x. R a x /\ R x c) /\ ^division``)
+end
 
 (* Whichever decision procedures a simpset has, and in whatever order. *)
 val _ =
@@ -4904,6 +5121,27 @@ val _ =
        in
          List.all proves [clasimpLib.CLARSIMP_TAC_BUDGETED,
                           clasimpLib.FORCE_TAC_BUDGETED]
+       end)
+
+val _ =
+  check
+    ("a recursive citation settles one side of a conjunction",
+     fn () =>
+       let
+         val _ = new_constant ("given_set", ``:num -> bool``)
+         val _ = new_constant ("other_part", bool)
+         val d = new_definition ("reaches_set_def",
+           ``reaches_set (s:num -> bool) = T``)
+         fun prove t = Tactical.prove (t,Rewrite.REWRITE_TAC [d])
+         val step = prove
+           ``!P. reaches_set (IMAGE SUC {x | P x}) ==> reaches_set {x | P x}``
+         val base = prove
+           ``reaches_set
+               (IMAGE SUC {x | x IN IMAGE SUC {y | y IN given_set}})``
+         val goal = ([], ``reaches_set given_set /\ other_part``)
+         fun partial tac = leaves_term ``other_part`` (tac [step,base]) goal
+       in
+         partial clasimpLib.CLARSIMP_TAC andalso partial clasimpLib.AUTO_TAC
        end)
 
 (* The procedure is asked while the outer goal's term is being read, and
@@ -6880,6 +7118,42 @@ val _ =
     ("a rule about a list of forty numbers is transported",
      fn () => transports_length 40)
 
+(* The first rule visited can be small but expand to another long list.
+   Its private cutoff must not cap the larger rule's view, either fresh
+   or when replaying the conversion kept for the opposite order. *)
+val _ =
+  check
+    ("a small expanding neighbour leaves a large rule its size allowance",
+     fn () =>
+       let
+         fun lemma tm = Tactical.prove
+           (tm, Rewrite.REWRITE_TAC
+             [transport_poly_p_def, transport_poly_q_def, transport_v_def])
+         val numbers = List.tabulate
+           (20, fn i => numSyntax.term_of_int (2000 + i))
+         val len = listSyntax.mk_length (listSyntax.mk_list
+           (numbers, numSyntax.num))
+         val expand = lemma
+           ``!n:num. transport_poly_p n <=> transport_poly_q ^len``
+         val ss = simpLib.++ (clasimpLib.clasimp_ss (),
+                              simpLib.rewrites [expand])
+         val noise = add_dests [("expanding_transport",
+           lemma ``!n. transport_poly_p n ==> transport_v n``)]
+         fun both count =
+           let
+             val rule = lemma (boolSyntax.mk_imp
+               (concl (length_rule count), ``transport_v 1``))
+             val useful = add_dests [("length_transport", rule)]
+             val goal = ([#2 (length_goal count)], ``transport_v 1``)
+             fun closes add = valid_closes
+               (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2}
+                  (add clasetLib.empty_cs) ss) goal
+           in
+             closes (noise o useful) andalso closes (useful o noise)
+             andalso closes (noise o useful)
+           end
+       in List.all both [20, 40] end)
+
 (* A safe destruction rule consumes its major premise, so it is safe only
    while it consumes all of it.  Here the major premise is a conjunction,
    as in the destruction an [iff] derives from [l1 ++ l2 = m1 ++ m2 /\
@@ -7370,10 +7644,9 @@ val _ =
          cost [("kept_half", direction)] < 4 * cost []
        end)
 
-(* The simplifier answers a search of this goal alike without its views and
-   with them.  A second search tries the unsafe steps at the same goals
-   again: CS_AUTO_TAC then tries them 10 times and CS_FORCE_TAC 274 times,
-   and with one search 5 and 137 times. *)
+(* Both readings simplify alike here. A wrapper that just counts steps
+   is opaque to the driver too. Compare the work of the ordinary search
+   with that of both searches under an identity wrapper instead. *)
 val _ =
   new_constant ("step_r", ``:num -> num -> bool``)
 val _ =
@@ -7384,24 +7657,19 @@ val _ =
          val goal =
            ([``!x. step_r 0 x ==> ?y. step_r x y``,
              ``!x. step_r 1 x ==> ?y. step_r x y``], ``?z. step_r z 2``)
-         fun tried tactic =
-           let
-             val count = ref 0
-             fun counting step current = (count := !count + 1; step current)
-             val cs =
-               clasetLib.add_unsafe_wrapper ("counting", counting)
-                 (clasetLib.the_claset ())
-             val failed =
-               tactic_fails (tactic cs (clasimpLib.clasimp_ss ())) goal
+         val cs = clasetLib.the_claset ()
+         val wrapped = clasetLib.add_unsafe_wrapper ("identity", I) cs
+         val ss = clasimpLib.clasimp_ss ()
+         fun cheaper tactic =
+           let val plain = tactic cs ss
+               val both = tactic wrapped ss
            in
-             if failed then SOME (!count) else NONE
+             tactic_fails plain goal andalso tactic_fails both goal andalso
+             inferences plain goal < inferences both goal
            end
-         fun at_most limit (SOME count) = 0 < count andalso count <= limit
-           | at_most _ NONE = false
        in
-         at_most 7
-           (tried (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2})) andalso
-         at_most 200 (tried clasimpLib.CS_FORCE_TAC)
+         cheaper (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2}) andalso
+         cheaper clasimpLib.CS_FORCE_TAC
        end)
 
 (* A classical session reports even this one-off wrapper refusal as a
@@ -9983,6 +10251,111 @@ fun in_new_theory name run () =
       (fn () => (Theory.new_theory name; run ())) ()
   end
 
+(* A yielded first-best session has no result this turn, not a proof
+   that the next reading will fail. Both turns share one budget. *)
+val _ =
+  check
+    ("AUTO lets a wrapper resume on the same goal in the next reading",
+     in_new_theory "wrapperTurnFixture" (fn () =>
+       let
+         val def = new_definition ("turn_u_def", ``turn_u (x:bool) = T``)
+         val th = Tactical.prove (``!x. turn_u x``, Rewrite.REWRITE_TAC [def])
+         val goal : Abbrev.goal = ([], ``turn_u a``)
+         val budget = searchBudget.create
+           {candidates = SOME 64, applications = SOME 32,
+            normalization = SOME 32}
+         val inner = add_intros [("u", th)] clasetLib.empty_cs
+         val session = classicalLib.CS_FIRST_BEST_SESSION budget inner goal
+                         (Context.snapshot ())
+         fun turn g ctxt =
+           if not (boolSyntax.goal_eq g goal) then Tactical.NO_TAC g ctxt
+           else
+             case searchBudget.with_at_most budget searchBudget.Candidate 2
+                    classicalLib.RESUME_FIRST_BEST_SESSION session of
+                 classicalLib.BudgetYielded
+                   {kind=searchBudget.Candidate,...} => Tactical.NO_TAC g ctxt
+               | classicalLib.BudgetProved {result,...} => result
+               | _ => raise Fail "unexpected first-best outcome"
+         fun wrapper step = NTactical.NORELSE (NTactical.LIFT turn, step)
+         val cs = clasetLib.add_unsafe_wrapper ("turn", wrapper)
+                    clasetLib.empty_cs
+         val auto = clasimpLib.CS_AUTO_TAC {blast=0,depth=1}
+                      cs boolSimps.bool_ss
+       in
+         case test_valid auto goal of
+             ([], validate) =>
+               let val proof = validate []
+               in null (hyp proof) andalso aconv (concl proof) (#2 goal) end
+           | _ => false
+       end))
+
+val _ =
+  check
+    ("a transported direction ignores binder names but respects deletion",
+     in_new_theory "directionNamesFixture" (fn () =>
+       let
+         val defs = map new_definition
+           [("via_d_def", ``via_d (x:num) <=> x = 0``),
+            ("via_p_def", ``via_p (x:num) <=> x = 0``),
+            ("via_k_def", ``via_k (x:num) <=> x = 0``)]
+         fun law tm = Tactical.prove (tm, Rewrite.REWRITE_TAC defs)
+         val dp = law ``!x. via_d x <=> via_p x``
+         val dk = law ``!x. via_d x <=> via_k x``
+         val renamed = law ``!y. via_d y ==> via_k y``
+         val (forward,back) = directions dk
+         val given = ``H (x:num) : bool``
+         val fixed = Drule.ADD_ASSUM given (Thm.SPEC ``x:num`` forward)
+         val goal = ([``via_p a``], ``via_k a``)
+         val base = clasimpLib.clasimp_ss ()
+         val ss = simpLib.++ (base,simpLib.rewrites [dk,dp])
+         fun uses rule = valid_closes (clasimpLib.CS_FORCE_TAC
+           (add_dests [("forward",rule)] clasetLib.empty_cs) ss) goal
+         val (cs,_) = clasetLib.process_claset_tags
+           [clasetLib.Dest forward] clasetLib.empty_cs
+         val (_, (name,_)) = hd (clasetLib.rules_of cs)
+         val without = clasimpLib.CS_FORCE_USING_TAC cs base
+           [clasetLib.Del name,clasetLib.Dest back,clasetLib.Simp dp]
+       in
+         uses renamed andalso uses forward andalso tactic_fails without goal
+         andalso valid_closes (clasimpLib.CS_FORCE_TAC
+           (add_dests [("fixed",fixed)] clasetLib.empty_cs) ss)
+           ([given,``via_p x``], ``via_k x``)
+       end))
+
+(* A destruction rule uses a permission which the surrounding
+   conjunction supplies. The search can reach the result before
+   deriving the permission, or meet it at a different spelling. *)
+val _ =
+  check
+    ("AUTO discharges a rule's hypothesis inside its own branch",
+     in_new_theory "branchPermission" (fn () =>
+       let
+         val _ = new_constant ("owner", ``:num``)
+         val _ = new_constant ("observed", ``:num -> bool``)
+         val _ = new_constant ("granted", ``:num -> bool``)
+         val auth = new_definition ("authorized_def",
+           ``authorized n <=> granted n``)
+         val stored = new_definition ("stored_def",
+           ``stored n <=> (granted owner ==> observed n)``)
+         val grant = Tactical.prove (``!x. granted x ==> authorized x``,
+           Rewrite.REWRITE_TAC [auth])
+         fun read h =
+           let val rule = Tactical.prove
+                 (``^h ==> !x. stored x ==> observed x``,
+                  Tactical.EVERY
+                    [Rewrite.REWRITE_TAC [auth,stored,arithmeticTheory.ADD_0],
+                     Tactic.DISCH_TAC, Rewrite.ASM_REWRITE_TAC []])
+           in clasetLib.Dest (Thm.MP rule (Thm.ASSUME h)) end
+         val shifted = ``authorized (owner + 0)``
+         fun follows marker = valid_closes
+           (clasimpLib.AUTO_TAC [read ``authorized owner``, marker grant])
+           ([], ``stored a /\ granted owner ==> observed a``)
+       in
+         valid_closes (clasimpLib.AUTO_TAC [read shifted])
+           ([], ``stored a /\ ^shifted ==> observed a``) andalso
+         List.all follows [clasetLib.Intro,clasetLib.Dest,clasetLib.Simp]
+       end))
+
 (* A case analysis on a walk leaves an equation that reproduces its own
    left-hand side among the assumptions.  Read as the invocation's own
    simpset reads it the pass stands it down, the canonicalisation
@@ -11982,6 +12355,8 @@ fun bound_argument_fixture () =
            tactic_fails (simp base [markerLib.mk_Req0 exhausted]) direct,
            closes (simp base [markerLib.mk_ReqD reducer]) direct,
            tactic_fails (simp base [markerLib.mk_ReqD exhausted]) direct,
+           tactic_fails (simp base [markerLib.mk_ReqD exhausted,
+                                    markerLib.mk_Req0 ambient_source]) direct,
            closes (simp with_reducer
              [markerLib.mk_Req0 (BoundedRewrites.Once supplied_source)])
              ([],``ba_c (ba_h a) = ba_k a``),
@@ -14053,6 +14428,230 @@ val _ =
               handle HOL_ERR _ => true) ()
          handle autoTestTimeout.TIMEOUT _ => false
        end)
+
+(* Closing the first conjunct inside the callback would leave only its
+   sibling for THENL, or commit THEN1 before ORELSE can prove both. *)
+val _ =
+  check
+    ("AUTO keeps callback branches unless asked to close",
+     in_new_theory "autoCallbackFixture" (fn () =>
+       let
+         val _ = new_constant ("point", ``:num``)
+         val _ = new_constant ("threshold", ``:num``)
+         val defs =
+           [new_definition ("ok_def", ``ok x = (x <= threshold)``),
+            new_definition ("done_def", ``done x = (x <= threshold+1)``)]
+         val decide = Tactical.THEN (Rewrite.REWRITE_TAC defs,
+                                     numLib.DECIDE_TAC)
+         fun rule t = Tactical.prove (t,decide)
+         val args = [rule ``ok point ==> done point``,
+           clasetLib.Intro (rule ``!x. ok (SUC x) ==> ok x``)]
+         val h = ``ok (SUC (SUC (SUC point)))``
+         val w = ``done point``
+         val pair = ([h], ``^w /\ ^w``)
+         val bounds = {blast=2,depth=1}
+         val cs = clasetLib.the_claset ()
+         val ss = clasimpLib.clasimp_ss ()
+         fun process given body =
+           clasimpLib.process_clasimp_args body cs ss given
+         fun empty t = process [] (fn _ => fn _ => fn _ => t)
+         val close = Tactical.THEN (Tactic.MP_TAC (ASSUME h),decide)
+         fun cases cs ss _ = Tactical.THENL
+           (Tactical.THENL (Tactic.CONJ_TAC,
+              [clasimpLib.CS_AUTO_TAC bounds cs ss,Tactical.ALL_TAC]),
+            [close,Rewrite.ASM_REWRITE_TAC [],close])
+         val auto = clasimpLib.AUTO_DEPTH_TAC bounds args
+         val either = Tactical.ORELSE
+           (Tactical.THEN1 (Tactic.CONJ_TAC,auto),close)
+         val opt = process args (fn cs => fn ss => fn _ =>
+           clasimpLib.CS_AUTO_CLOSE_TAC bounds cs ss)
+       in
+         valid_closes (process args cases) pair andalso
+         valid_closes (empty (empty either)) pair andalso
+         valid_closes auto ([h],w) andalso valid_closes opt ([h],w) andalso
+         ((ignore (opt ([h],``^w /\ F``) (Context.snapshot ())); false)
+          handle HOL_ERR _ => true)
+       end))
+
+(* As a premise the cited implication splits the goal. After both
+   witnesses have been found, the conclusion is available to the first
+   link, past the initial tableau depth. *)
+val _ =
+  check
+    ("AUTO_TAC follows introductions from a cited implication's conclusion",
+     in_new_theory "introLinksFixture" (fn () =>
+       let
+         val _ = new_constant ("il_p", ``:num -> bool``)
+         val _ = new_constant ("il_q", ``:num -> bool``)
+         val link = new_definition
+           ("il_r_def", ``il_r (n:num) <=> ($? il_p) /\ ($? il_q)``)
+         fun rule tm = Tactical.prove (tm, Rewrite.REWRITE_TAC [link])
+         val start = rule ``($? il_p) /\ ($? il_q) ==> il_r 0``
+         val num = numSyntax.term_of_int
+         fun step i =
+           clasetLib.Intro (rule ``il_r ^(num i) ==> il_r ^(num (i + 1))``)
+       in
+         valid_closes (clasimpLib.AUTO_TAC (start :: List.tabulate (5, step)))
+           ([``il_p 3 /\ il_q 4``], ``il_r 5``)
+       end))
+
+(* The introductions also lead back from the premise of a citation.
+   Alternatives at the first two links give the tableau many orders in
+   which to try them. Each disjunct supplies a different last link. *)
+val _ =
+  check
+    ("AUTO_TAC proves a cited premise along different paths",
+     in_new_theory "citedPremiseFixture" (fn () =>
+       let
+         val _ = new_constant ("point", ``:num``)
+         val ty = ``:num -> bool``
+         val x = ``x:num``
+         fun name n = "pointP" ^ Int.toString n
+         fun define s = new_definition (s ^ "_def",
+           boolSyntax.mk_eq (mk_comb (mk_var (s,ty),x),
+                            ``x:num = 0 \/ x = 2``))
+         val defs = map define ("pointR" :: List.tabulate (17,name))
+         fun prove tm = Tactical.prove (tm, Rewrite.REWRITE_TAC defs)
+         fun p n t = mk_comb (mk_const (name n,ty),t)
+         fun at n = p n ``point``
+         val goal = ``pointR point``
+         val rule = prove (boolSyntax.mk_imp (at 0,goal))
+         fun link i j = clasetLib.Intro (prove (boolSyntax.mk_forall
+           (x, boolSyntax.mk_imp (p i x,p j x))))
+         val rules = rule :: List.tabulate (9,fn i => link (i + 1) i)
+         val choices = boolSyntax.list_mk_disj (map at [6,7,8,9])
+         val zero = Tactical.prove (``pointP5 0``,
+           Rewrite.REWRITE_TAC (boolTheory.OR_CLAUSES :: defs))
+         val sum = prove ``pointP0 (point + 2) ==> pointR (point + 2)``
+         val short = List.take (tl rules,5)
+         val first = clasetLib.Intro (prove
+           ``!x. pointP1 x /\ pointP10 x ==> pointP0 x``)
+         val split = rule :: first :: List.drop (rules,2)
+         fun leaves_one pair =
+           case residual (clasimpLib.AUTO_TAC split)
+                  ([boolSyntax.mk_disj pair,at 10],goal) of
+               [g] => boolSyntax.goal_eq g ([at 10],goal)
+             | _ => false
+         val either = clasetLib.Intro (Tactical.prove
+           (``!x. pointP1 x \/ pointP10 x ==> pointP0 x``,
+            Rewrite.REWRITE_TAC (boolTheory.OR_CLAUSES :: defs)))
+         val joined = sum :: either :: tl short
+         val shared = clasetLib.Intro (Tactical.prove
+           (``!x y. pointP1 x /\ pointP10 y /\ pointP11 y ==> pointP0 x``,
+            Tactical.EVERY [Rewrite.REWRITE_TAC defs,
+              Tactical.REPEAT Tactic.STRIP_TAC,Rewrite.ASM_REWRITE_TAC []]))
+         val before_links = clasetLib.Intro (Tactical.prove
+           (``!x y. pointP10 y /\ pointP1 x /\ pointP11 y ==> pointP0 x``,
+            Tactical.EVERY [Rewrite.REWRITE_TAC defs,
+              Tactical.REPEAT Tactic.STRIP_TAC,Rewrite.ASM_REWRITE_TAC []]))
+         val silent = new_definition ("silent_def", ``silent (x:num) = x``)
+         val hidden = clasetLib.Intro (Tactical.prove
+           (``!x. pointP1 (silent x) ==> pointP0 x``,
+            Rewrite.REWRITE_TAC (silent :: defs)))
+         val viewed = rule :: clasetLib.Simp silent :: hidden ::
+                      List.take (List.drop (rules,2),4)
+         val shifted = new_definition ("shifted_def",
+           ``shifted n <=> n = 1 \/ n = 3:num``)
+         fun intro tm = clasetLib.Intro (Tactical.prove (tm,
+           Tactical.THEN (Rewrite.REWRITE_TAC (shifted :: defs),
+                          numLib.DECIDE_TAC)))
+         val s = ``SUC (SUC point)``
+         val ex = ``?t. pointR t``
+         val branches = boolSyntax.list_mk_disj
+           (map (fn n => p n s) [4,5,6])
+         val links = List.take (tl (tl rules),5)
+         val both = intro
+           ``!x. pointP1 x /\ pointP12 x /\ pointP13 x ==> pointP0 x``
+         val lead = intro ``!x. pointP16 x ==> shifted (SUC x)``
+         val exit = intro ``!x. shifted (SUC x) ==> pointP14 x``
+         fun closes rules hs w = valid_closes (clasimpLib.AUTO_TAC rules)
+           (hs,w)
+         (* The first premise can succeed independently of a cycle.
+            The next one needs the exit that was cut inside it. *)
+         fun cycle last = closes
+           (sum :: links @ [link 14 13,lead,both,link 16 12,link 14 12]
+            @ last) [branches,p 16 s] ex
+       in
+         closes rules [at 9] goal andalso
+         closes (rules @ [link 10 0,link 11 1]) [choices] goal andalso
+         closes split [at 9,at 10] goal andalso
+         leaves_one (at 9,``b:bool``) andalso
+         leaves_one (``b:bool``,at 9) andalso
+         closes rules [at 7] ``?z. pointR z`` andalso
+         closes viewed [at 5] goal andalso
+         closes (zero :: short) [] ``pointP0 0`` andalso
+         closes (sum :: short) [``pointP5 (SUC (SUC point))``]
+           ``pointR (point + 2)`` andalso
+         closes (sum :: first :: tl short)
+           [``pointP5 (SUC (SUC point))``, ``pointP10 (SUC (SUC point))``]
+           ``?z. pointR z`` andalso
+         closes joined []
+           ``(pointP4 (SUC (SUC point)) ==> ?t. pointR t) /\
+             (pointP5 (SUC (SUC point)) ==> ?t. pointR t)`` andalso
+         closes (sum :: shared :: tl short)
+           [``pointP5 (SUC (SUC point))``, at 10, at 11]
+           ``?z. pointR z`` andalso
+         closes (sum :: before_links :: List.take (tl (tl rules),6))
+           [boolSyntax.list_mk_disj
+              (map (fn n => p n ``SUC (SUC point)``) [5,6,7]),
+            at 10, at 11] ``?z. pointR z`` andalso
+         cycle [exit,link 13 14] andalso cycle [link 13 14,exit] andalso
+         closes (sum :: shared :: links @ [link 12 10,link 13 11])
+           [branches,at 12,at 13] ex andalso
+         closes (sum :: first :: tl short)
+           [p 5 s] ``(pointP10 ^s ==> ^ex) /\
+             (((b ==> c) /\ (c ==> pointP10 ^s) /\ b) ==> ^ex)``
+       end))
+
+(* A proof of the existential needs both assumptions. Even when the
+   conclusion is shared, it cannot settle the other branch. *)
+val _ =
+  check
+    ("AUTO keeps supported witnesses on individual branches",
+     in_new_theory "siblingWitnessFixture" (fn () =>
+       let
+         val _ = new_constant ("point", ``:num``)
+         val _ = new_constant ("gate", ``:bool``)
+         val _ = new_constant ("hidden", ``:num -> bool``)
+         val defs =
+           [new_definition ("src_def", ``src x <=> (gate ==> hidden x)``),
+            new_definition ("done_def", ``done x <=> hidden x``)]
+         fun rule tm = Tactical.prove (tm,Rewrite.REWRITE_TAC defs)
+         val rules =
+           [rule ``hidden (point + 2) ==> done (point + 2)``,
+            clasetLib.Intro (rule ``!x. src x ==> gate ==> hidden x``)]
+         val h = ``src (SUC (SUC point))``
+         val w = ``?t. done t``
+         val weak = ``^h ==> ^w``
+         val strong = ``(^h /\ gate) ==> ^w``
+         val pair = ([],``^weak /\ ^strong``)
+         val auto = clasimpLib.AUTO_TAC rules
+         val callback = clasimpLib.process_clasimp_args
+           (fn _ => fn _ => fn _ => auto) (clasetLib.the_claset ())
+           (clasimpLib.clasimp_ss ()) []
+         val without = clasimpLib.AUTO_TAC
+           (clasetLib.Del "clasetSeed$EXISTS_INTRO_THM" :: rules)
+         val excluded = clasimpLib.AUTO_TAC
+           (simpLib.Excl "add_2_eq_Suc'" :: rules)
+         val both = [([h],w),([``gate``,h],w)]
+         (* Even without implication elimination the transported fact
+            is itself a destruction rule. Its premise needs a forward
+            step outside the terms of the goal. *)
+         val mid = new_definition ("mid_def", ``mid x <=> src (PRE x)``)
+         fun link tm = Tactical.prove (tm,Rewrite.REWRITE_TAC
+           (mid :: prim_recTheory.PRE :: defs))
+         val forward = clasimpLib.AUTO_TAC
+           [clasetLib.Del "clasetSeed$IMP_CELIM_THM", hd rules,
+            clasetLib.Dest (link ``!x. src x ==> mid (SUC x)``),
+            clasetLib.Intro (link ``!x. mid (SUC x) ==> gate ==> hidden x``)]
+       in
+         leaves [([h],w)] auto pair andalso
+         leaves [([h],w)] auto ([],``^strong /\ ^weak``) andalso
+         leaves both without pair andalso leaves both excluded pair andalso
+         leaves both callback pair andalso
+         valid_closes forward ([h],
+           ``(gate ==> ^w) /\ (hidden (SUC (SUC point)) ==> ^w)``)
+       end))
 
 (* The last of four links is found by the deeper search of the tableau,
    which tries the wrong first link too.  Its budget lasts for that where

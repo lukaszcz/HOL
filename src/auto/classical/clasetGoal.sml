@@ -57,8 +57,11 @@ datatype node =
            paths : int list list,
            (* For each goal, the claset whose safe rules had no step at
               it, and how the goal read then ([is_safe_done]).  Every node
-              that keeps the goal shares the entry. *)
-           safe_done : (clasetLib.claset * goal * term list) option ref list,
+              that keeps the goal shares the entry. The flag says that a
+              loose step was withheld at this goal, so a detour must try
+              the rules again. *)
+           safe_done :
+             (bool * (clasetLib.claset * goal * term list) option) ref list,
            (* For each goal, the names it has introduced that no assumption
               mentions, those it was handed over with, and, once a search
               was offered the rules opened at them ([opened_offered]), its
@@ -257,7 +260,7 @@ fun make_node (forms, redexes, tried, search, context) goals goal_count store
 fun note_attempt (Node {tried, ...}) = tried := !tried + 1
 fun attempts (Node {tried, ...}) = !tried
 
-fun not_safe_done goals = map (fn _ => ref NONE) goals
+fun not_safe_done goals = map (fn _ => ref (false, NONE)) goals
 
 (* The variables that no assumption added to the goal mentions. *)
 fun unmentioned added variables =
@@ -523,18 +526,30 @@ fun for_search
 
 fun is_search (Node {search, ...}) = Option.isSome search
 
-(* What the claset's safe rules have no step at may be so for the steps
-   left out, so the node has goals of its own for [is_safe_done]. *)
-fun leaving_out leaving
+fun with_omissions misses leaving
   (node as Node {goals, goal_count, store, replay, level, paths, readings,
                  untouched, avoids, forms, redexes, tried, written, search,
-                 context, ...}) =
+                 context, safe_done, ...}) =
   case search of
       NONE => node
     | SOME _ =>
         make_node (forms, redexes, tried, SOME leaving, context) goals
-          goal_count store replay level paths (not_safe_done goals) readings
-          untouched written avoids
+          goal_count store replay level paths
+          (misses safe_done) readings untouched written avoids
+
+val leaving_out = with_omissions not_safe_done
+
+(* A detour takes up the steps left out by its source. Carry across a
+   safe miss only where no loose step was withheld. The other omissions
+   (orders of the remaining goals) are outside the safe cascade. Give
+   the detour its own cells so later misses cannot flow back. *)
+fun for_detour node =
+  let
+    fun copy cell =
+      case !cell of
+          (false, answer) => ref (false, answer)
+        | (true, _) => ref (false, NONE)
+  in with_omissions (map copy) leaving_nothing node end
 
 fun may_leave_out (Node {search = SOME {orders, ...}, ...}) = orders ()
   | may_leave_out _ = false
@@ -867,9 +882,15 @@ fun loose_count (Node {untouched, ...}) =
 fun loosened (Node {untouched, ...}) pos =
   #unknowns (#loose (nth1 "loosened" untouched pos))
 
-fun may_leave_out_loose (Node {search = SOME fields, untouched, ...}) pos =
+fun may_leave_out_loose
+      (node as Node {search = SOME fields, untouched, ...}) pos =
       #loose (fields : leaving)
-        (#steps (#loose (nth1 "may_leave_out_loose" untouched pos)))
+        (#steps (#loose (nth1 "may_leave_out_loose" untouched pos))) andalso
+      let val cell = safe_done_at node pos
+      in
+        if #1 (!cell) then () else cell := (true, #2 (!cell));
+        true
+      end
   | may_leave_out_loose _ _ = false
 
 (* Beyond [loose_steps] all are alike, so they are not counted. *)
@@ -1047,7 +1068,7 @@ fun written_reading node pos =
 (* A goal kept from step to step has one entry in [readings], so its two
    renderings are mostly the same object. *)
 fun is_safe_done cs node pos =
-  case !(safe_done_at node pos) of
+  case #2 (!(safe_done_at node pos)) of
       SOME (done, goal, written) =>
         Portable.pointer_eq (done, cs) andalso
         let val rendered = render node pos
@@ -1057,8 +1078,10 @@ fun is_safe_done cs node pos =
     | NONE => false
 
 fun set_safe_done cs node pos =
-  safe_done_at node pos :=
-    SOME (cs, render node pos, written_reading node pos)
+  let
+    val cell = safe_done_at node pos
+    val reading = (cs, render node pos, written_reading node pos)
+  in cell := (#1 (!cell), SOME reading) end
 
 (* The kept atoms that [formula] is the reduct of, each with the form it
    has now.  A variable of the atom the goal no longer has, one bound over

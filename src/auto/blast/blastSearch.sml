@@ -1406,7 +1406,7 @@ fun traceState level depth branches =
 
 datatype checkpoints =
     Poll of unit -> bool
-  | Charge of searchBudget.budget * (unit -> int)
+  | Charge of searchBudget.turn * (unit -> int)
 
 datatype instrumentation =
     Stats
@@ -1625,10 +1625,9 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                            if stop () handle exn => raise STOP_EXCEPTION exn
                            then raise INTERRUPTED else ())
                       in (poll, poll, fn () => ()) end
-                  | Charge (budget, _) =>
+                  | Charge ({poll, ...}, _) =>
                       let
-                        val {candidate, normalization, application} =
-                          searchBudget.charger budget
+                        val {candidate, normalization, application} = poll
                       in
                         (candidate, normalization, application)
                       end
@@ -1735,10 +1734,9 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
               fun live mark vars =
                 let
                   fun ordinary () = vars_in_vars_measured (at mark) vars
-                  fun batch budget =
+                  fun batch (turn : searchBudget.turn) =
                     let
-                      val kind = searchBudget.Candidate
-                      val left = searchBudget.remaining budget kind
+                      val left = #left turn ()
                       fun cost n total [] = SOME total
                         | cost n total (v :: vs) =
                             if isSome (!v) orelse
@@ -1750,14 +1748,14 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                       case cost 3 0 vars handle Overflow => NONE of
                           NONE => ordinary ()
                         | SOME total =>
-                            (searchBudget.charge_many budget kind total;
+                            (#candidates turn total;
                              List.rev vars)
                     end
                 in
                   case checks of
                       Poll _ => ordinary ()
-                    | Charge (budget, _) =>
-                        if null vars then [] else batch budget
+                    | Charge (turn, _) =>
+                        if null vars then [] else batch turn
                 end
 
               (* A stop predicate observes every poll. For a budget,
@@ -1766,14 +1764,13 @@ fun runGoal {trace_level, keep_history, resumable, order, step}
                 let
                   val unify =
                     unifyMeasuredWith cleanupException (at mark) state
-                  fun charge budget units =
-                    searchBudget.charge_many budget
-                      searchBudget.Candidate units
+                  fun charge (turn : searchBudget.turn) units =
+                    #candidates turn units
                     handle exn => (cleanupException exn state mark; raise exn)
                   val batch =
                     case checks of
                         Poll _ => NONE
-                      | Charge (budget, _) => SOME (charge budget)
+                      | Charge (turn, _) => SOME (charge turn)
                 in
                   tryTrackedCloseWith batch unify "tryTrackedCloseMeasured"
                 end
@@ -3126,15 +3123,20 @@ fun searchInTurns ctxt resumable allowance claset depth goal accept =
        of the search's turns rather than maintain another at each poll.
        Do not count the caller's work between turns or during replay,
        even when another order offers a proof and replay rejects it. *)
-    val (instrumentation, pause, cont) =
+    val (instrumentation, pause, cont, flush) =
       case allowance of
-          NONE => (Stats, fn () => fn () => (), accept)
+          NONE => (Stats, fn () => fn () => (), accept, fn () => ())
         | SOME budget =>
             let
+              (* Between replays and yields only this search sees the
+                 budget. Trace callbacks, however, may inspect it. *)
+              val turn = searchBudget.turn_charger
+                (not (traceUtil.enabled trace_level 1)) budget
               val initial = ref (searchBudget.usage budget)
               val total = ref 0
               fun count () =
                 let
+                  val _ = #flush turn ()
                   val {candidates, normalization, ...} =
                     searchBudget.usage budget
                 in
@@ -3146,8 +3148,8 @@ fun searchInTurns ctxt resumable allowance claset depth goal accept =
                  fn () => initial := searchBudget.usage budget)
               fun replay proof = Portable.finally (pause ()) accept proof
             in
-              (On {debug = false, checks = Charge (budget, count)},
-               pause, replay)
+              (On {debug = false, checks = Charge (turn, count)},
+               pause, replay, #flush turn)
             end
 
     (* Depths share the crossing of the goal. The orders at this depth
@@ -3233,7 +3235,7 @@ fun searchInTurns ctxt resumable allowance claset depth goal accept =
       RunYielded
         {kind = kind, usage = usage, trail_assignments = trail_assignments,
          resume = let val start = pause ()
-                  in fn () => (start (); next ()) end}
+                  in fn () => (start (); Portable.finally flush next ()) end}
 
     (* Retry [turn], not [last_turn]: don't reset the way. *)
     fun last turn failed =
@@ -3255,7 +3257,7 @@ fun searchInTurns ctxt resumable allowance claset depth goal accept =
             else failed
         | finished => finished
   in
-    first (fn () =>
+    Portable.finally flush first (fn () =>
       run instrumentation
         {resumable = resumable, order = Usual, step = first_step})
   end

@@ -1956,10 +1956,9 @@ val _ =
          val ctxt = Context.snapshot ()
          val cs = clasetLib.the_claset ()
          val target = ``Q (c:num):bool``
-         fun check other reject =
+         fun check budget other reject =
            let
              val goal = ([``!x:num. Q x``, other], target)
-             val budget = searchBudget.unbounded ()
              val charge = #candidate (searchBudget.charger budget)
              val calls = ref 0
              fun accept proof =
@@ -1992,7 +1991,11 @@ val _ =
            mk_comb (mk_var ("Z" ^ Int.toString i, ``:num -> bool``), x)
          val long = mk_forall (x, list_mk_conj (List.tabulate (34, atom)))
        in
-         check ``!x:num. P x`` false andalso check long true
+         check (searchBudget.unbounded ()) ``!x:num. P x`` false andalso
+         check (searchBudget.unbounded ()) long true andalso
+         check (searchBudget.child (searchBudget.unbounded ())
+                  {candidates = NONE, applications = NONE,
+                   normalization = NONE}) long true
        end)
 
 val _ =
@@ -5307,6 +5310,28 @@ val _ =
    here on declare constants and read the current theory back, which is
    the state anything doing either is called in anyway. *)
 val _ = Theory.new_theory "blastSelftest"
+
+(* A shared antecedent need only be proved once. Splitting on every
+   implication before choosing the witnesses exhausts the reading. *)
+val _ =
+  let
+    val _ = Theory.new_constant ("left_pred", ``:num -> bool``)
+    val _ = Theory.new_constant ("right_pred", ``:num -> bool``)
+    val result = Definition.new_definition
+      ("joint_result_def",
+       ``joint_result (i:num) <=> ($? left_pred) /\ ($? right_pred)``)
+    fun fact n = #2 (EQ_IMP_RULE (SPEC (numSyntax.term_of_int n) result))
+    val facts = List.tabulate (12, fact)
+    val goal = list_mk_conj (map (snd o dest_imp_only o concl) facts)
+  in
+    test ("BLAST_TAC shares a proof between implications",
+          fn () => blast_solves (tableauLib.BLAST_TAC facts)
+                     ([``left_pred 3 /\ right_pred 4``], goal));
+    test ("BLAST_TAC needs witnesses for both conjuncts",
+          fn () => blast_fails (tableauLib.BLAST_TAC (List.take (facts, 2)))
+                     ([``left_pred 3``],
+                      ``joint_result 0 /\ joint_result 1``))
+  end
 
 (* What a branch opens first leaves less depth for the others, and is
    searched first.  In the first goal only the [order_need] opened first

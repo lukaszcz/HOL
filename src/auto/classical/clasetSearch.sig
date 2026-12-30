@@ -63,6 +63,27 @@ sig
      decide : node -> {states : node seq.seq, whole : bool}} -> expansion
   val ASTAR : traceUtil.level -> (node -> bool) -> expansion -> expansion
 
+  (* Node-limited searches may offer an exact proof of a settled
+     last sibling before queueing all alternatives. This is a separate
+     expansion, not a change to the order of the heap. On exhaustion
+     they may also finish the last single goal from omitted introductions
+     whose premises hold by assumption. *)
+  type finish =
+    {fact : node -> (unit -> node option) option,
+     single : node -> {states : node seq.seq,
+                       omitted : unit -> node seq.seq option},
+     close : node -> node option}
+  val BEST_FIRST_BY :
+    finish -> traceUtil.level -> (node -> bool) ->
+    expansion -> expansion
+  val CHECKED_BEST_FIRST_BY :
+    finish -> traceUtil.level -> (node -> bool) ->
+    {expand : expansion,
+     decide : node -> {states : node seq.seq, whole : bool}} -> expansion
+  val ASTAR_BY :
+    finish -> traceUtil.level -> (node -> bool) ->
+    expansion -> expansion
+
   type frontier_session
   datatype frontier_outcome =
       FrontierResult of {node : node, session : frontier_session}
@@ -80,6 +101,10 @@ sig
     traceUtil.level -> searchBudget.budget -> (node -> bool) -> expansion ->
     node -> frontier_session
   val resume_frontier : frontier_session -> frontier_outcome
+
+  (* One bound with DEEPEN's loose-step schedule, keeping all orders of
+     steps from the start. [bounded] reports steps as for DEEPEN. *)
+  val AUTO_DEPTH : ((node -> unit) -> int -> expansion) -> int -> expansion
 
   (* [DEEPEN level (inc, limit) bounded start] runs [bounded] at bounds
      start, start + inc, ..., up to [limit].  Once one bound has a result,

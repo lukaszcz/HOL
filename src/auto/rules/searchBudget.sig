@@ -83,4 +83,10 @@ sig
      normalization : unit -> unit}
   val free_charger : charger
   val charger : budget -> charger
+
+  (* A private turn owns the whole chain until it flushes. Flush before
+     consulting or releasing the budget, even on an exception. *)
+  type turn = {poll : charger, candidates : int -> unit,
+               left : unit -> int option, flush : unit -> unit}
+  val turn_charger : bool -> budget -> turn
 end

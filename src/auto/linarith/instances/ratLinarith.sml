@@ -147,7 +147,7 @@ val instance : linarithData.linarith_instance =
    pre_split = [],
    atom_facts = (fn _ => [])}
 
-val _ = linarithData.register_instance instance
+val _ = linarithPost.register [] instance
 
 val _ =
   linarithData.register_injection

@@ -44,6 +44,11 @@ sig
      [taken] for each safe step, with the state and the goal it is at. *)
   type charges = {derive : unit -> unit, taken : node * int -> unit}
   val step_in_with : charges -> Context.t -> clasetLib.claset -> step
+  (* On a single goal, as [step_in], also reporting after enumeration
+     the introductions cut off by a unifier that split a pair. *)
+  val single_step_in : Context.t -> clasetLib.claset -> node ->
+    {states : node seq.seq, omitted : unit -> node seq.seq option}
+  val close_assumptions : node -> node option
   (* [first_step_in_with charge tried ctxt cs node] is [step_in_with] at the
      first goal of [node] that has a step.  [charge] is charged a candidate
      for each such pair, and safe steps as in [fold_safe_saturation].  A

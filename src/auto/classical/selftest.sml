@@ -10571,6 +10571,28 @@ val _ =
         [classicalLib.BEST_TAC, classicalLib.ASTAR_TAC])
   end
 
+(* The first rule is invertible: its conclusion is equivalent to A 0.
+   But choosing that pair for the existential witness can lose a proof. *)
+val _ =
+  let
+    val diag = new_definition ("pair_diag_def", ``pair_diag (n:num) = (n,n)``)
+    val rel = new_definition ("pair_test_def",
+      ``pair_test (A:num -> bool) x (p:num # num) = (x = FST p /\ A (SND p))``)
+    fun rule tm = Tactical.prove
+      (tm, Rewrite.REWRITE_TAC [rel, diag, pairTheory.FST, pairTheory.SND])
+    val zero = rule
+      ``!A. A 0 ==> pair_test A (FST (pair_diag 0)) (FST (pair_diag 0),0)``
+    val one = rule
+      ``!A. A 1 ==> pair_test A (FST (pair_diag 1)) (pair_diag 1)``
+    val rules = [clasetLib.SIntro zero, clasetLib.Intro one]
+    val goal = ([``A 1n:bool``], ``?p. pair_test A (FST p) p``)
+  in
+    test ("a dead projection choice leaves another introduction to try",
+      fn () => List.all (fn tactic => closes_in_time (tactic rules) goal)
+        [classicalLib.BEST_TAC, classicalLib.ASTAR_TAC,
+         classicalLib.FIRST_BEST_TAC])
+  end
+
 (* The assumption at the projection determines the whole pair. Leaving
    that conjunct until after the walk lets the wrong base case win. *)
 val _ =
@@ -10592,6 +10614,33 @@ val _ =
       fn () => closes_in_time (classicalLib.BEST_TAC rules)
         ([``pair_tree 0 (1,1)``, ``R (FST ^pair):bool``],
          ``?p. pair_tree ^index p /\ R (FST p)``))
+  end
+
+(* The projection lets the assumption settle both unknowns. It makes
+   the last goal larger than every state of the binary walk, although
+   that goal is now a fact. *)
+val _ =
+  let
+    val _ = new_constant ("go_left", ``:num -> num``)
+    val _ = new_constant ("go_right", ``:num -> num``)
+    val walk = new_definition ("pair_walk_def",
+      ``pair_walk (i:num) a (p:num # num) (x:num) = (a = FST p)``)
+    val finish = new_definition ("pair_finish_def",
+      ``pair_finish (x:num) y z w = (x = y /\ z = w)``)
+    val n = funpow 16 numSyntax.mk_suc ``0n``
+    val t = funpow 52 numSyntax.mk_suc ``0n``
+    fun rule tm = clasetLib.Intro (Tactical.prove (tm,
+      Rewrite.REWRITE_TAC [walk,finish]))
+    val rules = map rule
+      [``!i a p x. pair_walk i a p (go_left x) ==> pair_walk (SUC i) a p x``,
+       ``!i a p x. pair_walk i a p (go_right x) ==> pair_walk (SUC i) a p x``,
+       ``pair_finish ^t ^t ^t ^t``]
+    val goal = ([``pair_walk ^n 0 (0,0) ^t``],
+      ``?p x. pair_walk ^n (FST p) p x /\ pair_finish x x x x``)
+  in
+    test ("a repeated substitution does not bury a settled sibling",
+      fn () => List.all (fn tactic => closes_in_time (tactic rules) goal)
+        [classicalLib.ASTAR_TAC, classicalLib.FIRST_BEST_TAC])
   end
 
 (* No value of [x] gives [stuck_n x] a step, and the goal beside it has

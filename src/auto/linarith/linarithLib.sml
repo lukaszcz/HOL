@@ -3020,6 +3020,6 @@ fun linarith_solver_budgeted ctxt budget =
    the load is that client's request for the carrier; num is the carrier
    this library ships with and has to be there for everyone who opens
    it. *)
-val _ = linarithData.register_instance linarithNum.instance
+val _ = linarithData.register_instance_with [] linarithNum.instance
 
 end

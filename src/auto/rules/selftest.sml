@@ -553,6 +553,27 @@ val _ =
 
 val _ =
   test
+    ("clasetNet retrieves a function through nested eta expansions",
+     fn () =>
+       let
+         val f = ``f : (num -> bool) -> bool``
+         val expanded = ``\p. ^f (\x. p x)``
+         val substituted = Term.subst [``y:num`` |-> ``x:num``]
+           ``\p. ^f (\x. p (y:num))``
+         val renamed = ``\p. ^f (\z. p (x:num))``
+         fun offered expected pat query =
+           let val net = one pat (tmset []) in
+             mem 1 (match query net) = expected andalso
+             mem 1 (unify {q = query, qvars = tmset []} net) = expected
+           end
+       in
+         offered true expanded f andalso offered true f expanded andalso
+         offered true substituted renamed andalso
+         offered false f substituted andalso offered false substituted f
+       end)
+
+val _ =
+  test
     ("clasetNet keeps non-pattern free variables rigid",
      fn () =>
        mem 1 (match x (one x (tmset [])))
@@ -5175,6 +5196,42 @@ in
         escapes (SOME call) rolled_back andalso not (isSome (mark ()))
       end)
 end
+
+val _ =
+  test
+    ("a private turn settles all counters before an ancestor refuses",
+     fn () =>
+       let
+         open searchBudget
+         fun limits n = {candidates = SOME n, applications = SOME 8,
+                         normalization = SOME 7}
+         val root = create (limits 5000)
+         val middle = child root (limits 5000)
+         val leaf = child middle (limits 6000)
+         val _ = charge root Application
+         val {poll, candidates, left, flush} = turn_charger true leaf
+         val _ = #application poll ()
+         val _ = #normalization poll ()
+         val _ = #candidate poll ()
+         val _ = candidates 4096
+         val room = left ()
+         val refused =
+           on_refusal middle
+             (fn LimitReached (Candidate, used) =>
+                   used = {candidates = 5000, applications = 1,
+                           normalization = 1}
+               | _ => false)
+             (fn () => (candidates 1000; false))
+         val _ = extend root Candidate 1
+         val _ = extend middle Candidate 1
+         val _ = #candidate poll ()
+         val _ = flush ()
+       in
+         refused andalso room = SOME 903 andalso
+         usage root = {candidates = 5001, applications = 2,
+                       normalization = 1} andalso
+         usage middle = usage leaf andalso #candidates (usage leaf) = 5001
+       end)
 
 val _ =
   test

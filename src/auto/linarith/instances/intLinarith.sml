@@ -164,7 +164,8 @@ val instance : linarithData.linarith_instance =
       linarithInstTheory.INT_ABS_SPLIT],
    atom_facts = atom_facts}
 
-val _ = linarithData.register_instance instance
+val _ = linarithPost.register
+  [intReduce.INT_REDUCE_ss] instance
 
 val _ =
   linarithData.register_injection

@@ -149,13 +149,17 @@ sig
      uses. *)
   val counts_uses : simpLib.simpset -> thm list -> bool
 
-  (* The safe form for the goals of one search, prepared once.  A goal has
-     all the uses of a counted rewrite among the theorems, unless an earlier
-     use made a term of it that such a rewrite may rewrite again: then it
-     has the uses left.  The uses of a rewrite in the simpset are for the
-     whole search.  With [anew] each simplification has all the uses of both.
-     Where the theorems have a counted rewrite, the conclusion is tried alone
-     first, as the assumptions might take its uses.  [simplify]
+  (* The safe form for the goals of one search, prepared once. A goal
+     gets a fresh count for each bounded theorem argument unless it
+     contains a term made by an earlier use that such an argument can
+     rewrite again. Then it continues with the remaining uses. With
+     [anew] even that goal gets fresh counts. A bounded rewrite already
+     installed in the simpset shares its remaining uses wherever that
+     simpset is used, regardless of [anew]. To give each simplification
+     its own count, pass the rewrite as a theorem argument with [anew].
+     When such arguments are present, a separate attempt to close the
+     conclusion alone gets fresh argument counts before the assumptions
+     can consume them. Only closure is kept from this attempt. [simplify]
      gives each goal a small work allowance.  [whole] gives the budget of an
      application of the other forms to a goal for which that was too little,
      and fails at every other.  The first goal has that budget at once if
@@ -281,7 +285,10 @@ sig
   (* Shared packaging for theorem-list clasimp tactics. The body receives
      the temporary claset, temporary simpset, and unchanged simp controls.
      CS consumers inside the callback reuse compiled supplied origins and
-     its fact environment. The binding expires on return or exception. *)
+     its fact environment. The binding expires on return or exception.
+     Inside any such callback, even one with no arguments, AUTO omits
+     the extra closing search on inserted facts to preserve the subgoals
+     seen by the callback's tacticals. *)
   val process_clasimp_args :
     (clasetLib.claset -> simpLib.simpset -> thm list -> tactic) ->
     clasetLib.claset -> simpLib.simpset -> thm list -> tactic
@@ -291,6 +298,11 @@ sig
      certified rule views in the supplied simpset's form. The retry
      shares one budget and preserves the original rule role and support. *)
   val CS_AUTO_TAC :
+    {blast : int, depth : int} ->
+    clasetLib.claset -> simpLib.simpset -> tactic
+  (* Like CS_AUTO_TAC, but require a proof and enable the standalone
+     closing search even inside a process_clasimp_args callback. *)
+  val CS_AUTO_CLOSE_TAC :
     {blast : int, depth : int} ->
     clasetLib.claset -> simpLib.simpset -> tactic
   type force_slice =

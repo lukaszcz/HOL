@@ -103,6 +103,8 @@ sig
   (* [UNCURRY f (a, b)], [FST (a, b)] and [SND (a, b)] reduced to [f a b],
      [a] and [b], and beta redexes contracted, at every position. *)
   val paired_conv : Abbrev.conv
+  (* One root step of paired_conv, for metered normalization. *)
+  val paired_step : Abbrev.conv
   (* The same, with the applications to a pair reduced only where they
      satisfy the predicate. *)
   val paired_conv_where : (term -> bool) -> Abbrev.conv

@@ -227,8 +227,14 @@ the total, so the second can overdraw it.
   limit is two to three seconds of the work that charges it.
   - Candidates limit the tableau, in BLAST_TAC and in AUTO's searches.  It
     charges what it does in a turn, for all depths together.  Most proofs
-    we know need less than 500000.  With the facts described at AUTO
-    below, BLAST_TAC needs 3273570 for six and 42800326 for eight.
+    we know need less than 500000. In its own second reading BLAST_TAC
+    can factor a common implication premise out of a conjunction proof.
+    As for witnessed rewrites, the trial has 10000 candidates. C counts
+    expanded term and type nodes, declarations, formula visits and index
+    operations. A counts logical steps; N counts assumptions, eta
+    conversions and step replay. A miss restores the reading checkpoint
+    before ordinary search. Without factoring, the examples described
+    at AUTO below took 3273570 candidates for six and 42800326 for eight.
   - Applications limit the classical engines, which have no limit where
     the user asks for them.  They charge three for each unit of work, so
     they have 4000000 units.  That is the work of each step (see below)
@@ -281,8 +287,32 @@ the total, so the second can overdraw it.
   100000 normalization units.  It is part of the reading's budget.
   Spending it ends the reading in the same way, as does any goal that
   stays open, so at most one allowance is spent in vain.
-  Where AUTO's tableau and classical stages have failed on a goal and the
-  tableau was cut by its depth, the tableau goes on at greater depths.
+  A marked rule may use a hypothesis absent from the caller's goal.
+  Before leaving a branch that search proved, AUTO can discharge such
+  a hypothesis there, along implications between predicates applied to
+  the same arguments or by a projection in the working simpset. No
+  reducer is run again. All branches and views of an AUTO call share
+  at most 10000 candidates, applications and normalization units apiece
+  for these proofs. C pays for declarations, assumption and term scans,
+  types and index lookups; A for implications and projections used;
+  N for specialization, conversion and proof reconstruction. The charges
+  come out of the call, or of the goal's allowance in a closing reading.
+  A refusal ends the attempt without undoing completed discharges or
+  returning charges. Unproved hypotheses remain on the result. A
+  callback that has sliced its reading's budget retains that slice for
+  ordinary search and its continuation; AUTO makes no extra cuts there.
+  In an unsliced reading AUTO uses only the work left above one full
+  goal's allowance, so that another goal can still have that allowance.
+  In the reading that can leave goals, each classical stage of AUTO uses
+  DEEPEN's schedule for loose steps (`clasetSearch.depth_schedule`).
+  Splitting a formula about an unknown predicate can make almost every
+  rule applicable. The stage defers such steps, then tries one per path
+  and finally the full search, subject to DEEPEN's work limits. All passes
+  keep the stage's depth, alternative orders and the same call budget.
+  The closing reading keeps its budgeted depth search.
+  In the ordinary reading, where AUTO's tableau and classical stages have
+  failed on a goal and the tableau was cut by its depth, the tableau goes
+  on at greater depths.
   All these searches of a call share one allowance, which is not charged
   to the call: 1000000 candidates, 10000 applications and 100000
   normalization units (`deeper_allowance`).  The call has all of it after
@@ -305,6 +335,67 @@ the total, so the second can overdraw it.
   its allowance; otherwise the next turn resumes the shared search where
   its last turn ended.  AUTO's second view goes
   on with what the call has earned since.
+  Before repeating ordinary search with transported facts, private AUTO
+  can try introduction paths on the whole goal. The ground antecedents
+  of closed transported implications are additional questions. Only
+  proved answers enter forward search. An exact forward result can also
+  answer an introduction premise without adding it to the vocabulary.
+  This trial uses one witnessed share of C, A and N across all branches,
+  including C for checking the simpset, facts and premises. Only a full
+  proof is accepted; a miss restores the checkpoint and retries as usual.
+  In a closing reading of the facts, standalone AUTO can also use the
+  remaining allowance at a tableau depth cut. At the first such failure
+  it tries introduction paths on all the goals left by simplification.
+  If that fails, normal traversal continues. After the rule views have
+  had their turns, AUTO tries to close the last saved list of residual
+  goals, including siblings not yet reached.
+  Inside `process_clasimp_args` AUTO skips both extra attempts, even
+  for an empty argument list or a nested call with a different simpset.
+  Closing a child can change which branch of `ORELSE` runs or how many
+  goals reach `THENL`. Use `CS_AUTO_CLOSE_TAC` to opt in on a particular
+  goal and require a proof. It does not rerun the callback or restore
+  charges on a miss.
+  Once all readings have finished, standalone AUTO with closed
+  implications can also prove individual remaining siblings by matching.
+  This uses one witnessed share of C, A and N in total, at most half
+  the remaining C for any one branch. C also pays for inspecting terms
+  and the simpset. For both this and the transported-fact trial,
+  goals may spell out an atomic predicate of a citation as a lambda.
+  C pays for comparing against those predicates; other abstractions
+  and binders in assumptions are not inspected. A and N pay for
+  restating sums as successors with the installed conversions and
+  discharging the actual citations. No callback or counted use is tried.
+  Before a deeper tableau on each residual goal, AUTO follows matching
+  introduction paths, sharing instances across branches but proving all
+  premises in the current branch. Parameters local to the remaining
+  premises can match the branch's assumptions together. The path search
+  at each atomic goal has at most the witnessed share of candidates
+  and normalizations:
+  C for retrieval, premise scans, instance sizes, steps and assumptions
+  examined, A per premise and for opening conjunctions, implications and
+  existential premises, N for specialization, eta contraction, opening
+  existential premises and replay. A path miss leaves the work charged.
+  A path first grows towards the arguments of the assumptions. AUTO
+  iteratively deepens on growth and equal-size moves away from those
+  arguments, from the same share. It charges A per disjunct tried,
+  projection or implication opened, and N for proving or discharging
+  the resulting assumptions. Disjunction introduction accepts either
+  kind of introduction; conjunctions and forward steps require the
+  corresponding safe declarations. Opening an implication goal is
+  structural. AUTO takes the direct consequences of the assumptions
+  before deepening on the goal and outstanding antecedents together.
+  A path through an introduction can also suggest a value for a local
+  parameter, without relieving the path of any premise. Each visit to
+  check a dependency of a cyclic miss costs C. Only tableau search charges
+  both the goal and the deeper-search allowance. Proving
+  the goal returns work only to the latter. If a sum spelling remains
+  to try it goes before that tableau. The held search then charges
+  its own goal for reinstating any inserted facts and their validation
+  (C per fact in addition to the insertion charges).
+  Siblings with the same conclusion can use a finished proof
+  if they supply its hypotheses (C per lookup and assumption checked),
+  but do not share continuations. As in tableau replay, the invocation's
+  cited hypotheses can support proofs and rule steps.
   Before sharing, calls of the parity corpus that left goals open took
   12% to 14% longer for deepening, and any call at most some 25 ms and
   what it had earned.
@@ -373,6 +464,10 @@ the total, so the second can overdraw it.
   at most 10,000 candidates and 10,000 normalizations.  Where these are
   spent, they are given back, the try goes on from the simplification
   without the rewrites, and counts as one that cut a chain.
+  For a witnessed fact beside counted equations, unbudgeted CLARSIMP
+  can first try the conclusion alone once, under the same 10,000 limits
+  for candidates and normalizations. This trial uses the original
+  counters. Only a proof commits the charges and the uses.
   Standalone simplification without controls, counted rewrites or a
   traversal limit may check for witnesses during the first pass. It
   never applies their equations in that pass. The checks together have
@@ -384,6 +479,30 @@ the total, so the second can overdraw it.
   close an existential with the witnesses its assumptions give. As for
   CLARSIMP, a remaining conjunct can be proved by safe simplification at
   the witness. That simplification comes out of the same share.
+  When standalone AUTO or CLARSIMP separates a recursive predicate,
+  the first fact reading has one trial of at most 10,000 C, A and N
+  apiece. C counts citations, term and type scans and lookup; A counts
+  leaf proofs; N counts conversions and replay. Building an index of
+  the ambient vocabulary costs a separate scan on the call's unbounded
+  candidate account, capped at the normalization limit in nodes and
+  entries. Only complete indices are cached. A miss restores the trial's
+  checkpoint. A later premise reading can use the same closed proofs.
+  For a non-equation, standalone AUTO without arguments can use the
+  first root normalization for a single structural proof replay rather
+  than trying a function-equation conversion. It pays the same one N at
+  the same point, including on a miss. It delays that replay until the
+  ordinary readings and numeric witness search have left goals. No new
+  normalization is admitted then. The ordinary beta scan must already
+  have covered the original sequent, at most two expanded atoms per
+  candidate in a witnessed share. The trial costs at most 10,000 C and
+  10,000 A. Charge C per goal, premise, declaration, attempted pairing,
+  pair of source and target atoms (unpaired ones count too) and distinct
+  type's nodes. Comparing sibling terms also costs C per atom unless
+  they are shared. Before replay, charge A per logical operation, including
+  projections, binder opening, substitution, AC, lifting and equality
+  application, and per atom of each substituted body. The replay is a
+  single attempt at the root, not one N per internal kernel operation.
+  It neither invokes the simplifier nor borrows tableau resources.
   After its ordinary readings AUTO without arguments can also try the
   witnesses of a single remaining existential. Its own budget pays at
   most 10,000 candidates, applications and normalizations apiece, with
@@ -405,9 +524,31 @@ the total, so the second can overdraw it.
   and the search still has all the assumptions.
   When counted rules compete with witnessed equations, a search with
   its own budget can first use one such share to try just the equations
-  once on the goal and its assumptions. Each modus ponens attempt and
-  each attempted rewrite costs a normalization. No counted rule is used;
+  once on the goal and its assumptions. A private search also tries
+  this where modus ponens supplies a fact before simplification, without
+  counted rules. This direct trial looks for one implied condition,
+  charging C for premises, equations and each context entry tried to
+  name the variables. In both trials, each modus ponens attempt and
+  attempted rewrite costs a normalization. No counted rule is used;
   if the goal stays open the trial returns its charges.
+  On a universal goal beside such counted rules, standalone AUTO can
+  use a separate share of C, A and N to try the witnessed equations
+  at the goal's parameter. C covers the rules, simpset, syntax and
+  context scans. Each specialization costs A and N, even if unused;
+  only the universal premises used count against the search depth.
+  N also covers rewrite attempts, equality transport and generalization.
+  Only a complete proof commits the charges.
+  If both ordinary readings return the original goal, a single private
+  commutation can instead supply its new spelling at a unique position.
+  This drops the identity proofs; it does not restore a use or rerun the
+  simplifier. It costs a share for the syntax, permission and source
+  checks, one application and the normalizations for the law and proof.
+  On a function equation, standalone AUTO can use one share before
+  extensional normalization to prove a cited equation's premise
+  pointwise with another citation. It requires the extensionality rule
+  and an installed application law for composition. C pays for the
+  term, type and inventory scans; A and N for specialization and proof.
+  A miss returns the charges and leaves the ordinary readings intact.
   AUTO uses one such share after the first tableau fails. When a sum
   meets a successor, it tries the successor as an offset. Where a cited
   implication has loose type variables, the tableau can also take it
@@ -421,6 +562,14 @@ the total, so the second can overdraw it.
   extensional steps, FORCE's initial simplification and target
   restoration.  The order and linarith decision fragments of the working
   simpset are replaced by budgeted copies charging the same budget.
+- Before transporting declarations on an order problem, standalone AUTO
+  can test whether the original goal and a single citation admit separate
+  interpretations of their operators. The test uses the same private
+  trial as recursive predicate separation: 10,000 C for term and type
+  scans and a separate index scan capped at 1,000,000 C. The inventory
+  includes the arithmetic instances and their injections. Only complete
+  inventories are cached, separately for the two tests. A miss restores
+  the checkpoint; an omitted retry neither builds nor charges views.
 - Rewrite LHS views and fact/rule transport have a private cap of 20000
   normalization units for each source or view.  A claset rule has the
   square of the size of its statement, if that is more and the call can
@@ -429,12 +578,15 @@ the total, so the second can overdraw it.
   `LENGTH` of twenty numerals takes 43000 units at size 277.  The units
   are also charged to the caller's callback; exhausting the cap only
   rejects that view, while the invocation's `LimitReached` propagates.
-  Every unit a rejected view spends is still charged.  So once a rule has
-  spent its cap, the later ones of the call have half as many units, but
-  20000 in any case.  When the call would then have less than another
-  20000 left, a rule or fact has 1000, so that those whose transport loops
-  leave the search some, however many they are.  Known limitation: after
-  about fifty of them one whose view takes more than 1000 units has none.
+  Every unit a rejected view spends is still charged. Once a rule has
+  spent its cap, later ones have at most half as many units, with a
+  floor of 20000. A small rule can expand and spend all 20000. Until a
+  larger grant is exhausted, a call with its own budget can still give
+  an ordinary rule its size allowance from what remains after reserving
+  20000 for each later rule and half the original balance for search.
+  When a call would have less than another 20000 left, the allowance
+  after a cutoff drops to 1000 to leave some for search. After about
+  fifty looping rules a view requiring more than 1000 may be lost.
   A rule that is itself a rewrite, or one direction of one, is
   transported in a simpset without it.  Such rules are transported last,
   as many as possible together in a simpset without the rewrites any of

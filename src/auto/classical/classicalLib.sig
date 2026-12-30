@@ -120,6 +120,9 @@ sig
     searchBudget.budget -> {dup : bool} -> int ->
     clasetLib.claset -> goal -> Context.t -> depth_session
   val RESUME_DEPTH_SESSION : depth_session -> depth_outcome
+  (* AUTO's single depth stage: defer loose steps as in DEEPEN, without
+     deferring other orders of steps or increasing the bound. *)
+  val CS_AUTO_DEPTH_TAC : {dup : bool} -> int -> clasetLib.claset -> tactic
   val CS_DEEPEN_TAC : clasetLib.claset ->
                       {start : int} -> NTactical.ntactic
 end
