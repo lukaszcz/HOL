@@ -33,6 +33,7 @@ struct
   val string_const = constant "smtstring"
   val member = string_const "smt_in_re"
   val concat = string_const "reglan_concat"
+  val equiv = string_const "reglan_equiv"
   val star = string_const "reglan_star"
   val string_concat = string_const "smtstr_concat"
   val length = constant "cpcString" "cpc_re_length"
@@ -95,47 +96,88 @@ struct
           let val (left, right) = binary concat regex in [left, right] end
     end
 
-  fun cut_regex reverse source regex =
-    if reverse then regex
-    else
-      case components (source ()) regex of
-        left :: first :: rest =>
-          join concat (left,
-            List.foldl (fn (right, left) => join concat (left, right))
-              first rest)
-      | _ => raise ERR "cut_regex" "expected a concatenation"
+  fun refl_regex tm =
+    PART_MATCH Lib.I reglan_equiv_refl (join equiv (tm, tm))
 
-  fun reassociate string regex split premise =
-    if Library.same_term regex split then premise
-    else
-      let
-        val equiv = SmtRegLanDecide.equiv_prove (regex, split)
-        val membership = PART_MATCH lhs (MATCH_MP smt_in_re_equiv equiv)
-          (join member (string, regex))
-        val neg = AP_TERM boolSyntax.negation membership
-      in EQ_MP neg premise end
+  (* The parser joins an n-ary application to the left. At each new
+     operand, lift the previous cut and rotate once to leave the first
+     operand separate. The leaves here are fresh variables. *)
+  fun expose_cut left first rest =
+    let
+      val initial = refl_regex (join concat (left, first))
+      fun rotate (next, previous) =
+        let
+          val lifted = MATCH_MP reglan_concat_equiv
+            (CONJ previous (refl_regex next))
+          val (_, next_left) = binary equiv (concl lifted)
+          val rotation = PART_MATCH (Lib.fst o binary equiv)
+            reglan_equiv_concat_assoc next_left
+        in MATCH_MP reglan_equiv_trans (CONJ lifted rotation) end
+    in List.foldl rotate initial rest end
+
+  val antecedent = Lib.fst o dest_imp
+
+  fun abstract_operand tm =
+    let val variable = Term.genvar (Term.type_of tm)
+    in (variable, {redex = variable, residue = tm}) end
+
+  fun negative_member string regex = mk_neg (join member (string, regex))
+
+  fun unfold_concat source fixed reverse premise string regex =
+    let
+      val (word, restore_word) = abstract_operand string
+      val actual = if reverse then
+          let val (left, right) = binary concat regex in [left, right] end
+        else components (source ()) regex
+      val (leaves, restore) = ListPair.unzip (List.map abstract_operand actual)
+      val (first, second, rest) =
+        case leaves of
+          first :: second :: rest => (first, second, rest)
+        | _ => raise ERR "unfold_concat" "expected a concatenation"
+      val cut = expose_cut first second rest
+      val (outer, split) = binary equiv (concl cut)
+      val initial = negative_member word outer
+      val member_equiv = PART_MATCH lhs (MATCH_MP smt_in_re_equiv cut)
+        (join member (word, outer))
+      val split_premise = EQ_MP (AP_TERM negation member_equiv) (ASSUME initial)
+      fun apply schema =
+        DISCH initial (MP (PART_MATCH antecedent schema
+          (negative_member word split)) split_premise)
+      fun finish theorem = MP (INST (restore_word :: restore) theorem) premise
+    in
+      if fixed then
+        let
+          val chosen = if reverse then second else first
+          val sized = fixed_size
+            (if reverse then List.last actual else List.hd actual)
+          val n = optionSyntax.dest_some (right sized)
+          val index = Term.genvar numSyntax.num
+          val side = mk_eq (Term.mk_comb (length, chosen),
+                            optionSyntax.mk_some index)
+          val schema =
+            if reverse then cpc_re_unfold_neg_fixed_rev
+            else cpc_re_unfold_neg_fixed
+          val conditional = DISCH side (apply (MATCH_MP schema (ASSUME side)))
+          val theorem = show_length
+            (INST [{redex = index, residue = n}] conditional)
+          val theorem = INST (restore_word :: restore) theorem
+        in MP (MP theorem sized) premise end
+      else finish (apply cpc_re_unfold_neg_concat)
+    end
 
   fun unfold source fixed reverse premise =
     let
       val (string, regex) = binary member (dest_neg (concl premise))
     in
-      if not fixed andalso Lib.can (unary star) regex
-      then MATCH_MP cpc_re_unfold_neg_star premise
-      else
-        let
-          val split = cut_regex reverse source regex
-          val premise = reassociate string regex split premise
-        in
-          if fixed then
-            let
-              val (left, right) = binary concat split
-              val size = fixed_size (if reverse then right else left)
-              val schema =
-                if reverse then cpc_re_unfold_neg_fixed_rev
-                else cpc_re_unfold_neg_fixed
-            in show_length (MATCH_MP (MATCH_MP schema size) premise) end
-          else MATCH_MP cpc_re_unfold_neg_concat premise
-        end
+      case if fixed then NONE else Lib.total (unary star) regex of
+        SOME r =>
+          let
+            val (word, restore_word) = abstract_operand string
+            val (body, restore_body) = abstract_operand r
+            val schema = PART_MATCH antecedent cpc_re_unfold_neg_star
+              (negative_member word (Term.mk_comb (star, body)))
+          in MP (INST [restore_word, restore_body] schema) premise end
+      | NONE => unfold_concat source fixed reverse premise string regex
     end
 
   fun direction tm =
@@ -145,7 +187,7 @@ struct
 
   fun inclusion inter target =
     let
-      val (left, _) = binary (string_const "reglan_equiv") target
+      val (left, _) = binary equiv target
       val operator = string_const
         (if inter then "reglan_inter" else "reglan_union")
       val (r, complement) = binary operator left
