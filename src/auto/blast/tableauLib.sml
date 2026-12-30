@@ -334,7 +334,7 @@ fun CS_BLAST_DEPTH_TAC cs depth goal ctxt =
   fixed_depth (Given cs) depth goal ctxt
 
 (* A tactic's search of the goal at a depth. *)
-fun resumable_search budget base_cs goal ctxt =
+fun resumable_search_with run budget base_cs goal ctxt =
   let
     val cs = tableau_claset ctxt (Given base_cs)
     val crossed = blastRule.crossed_goal goal
@@ -344,17 +344,23 @@ fun resumable_search budget base_cs goal ctxt =
         | NONE => raise blastSearch.PROOF_FAILED
   in
     fn depth =>
-      blastSearch.searchGoalResumableForReplay ctxt budget cs depth crossed
-        accept
+      run ctxt budget cs depth crossed accept
   end
+
+val resumable_search =
+  resumable_search_with blastSearch.searchGoalResumableForReplay
 
 fun CS_BLAST_DEPTH_RESUMABLE budget cs depth goal ctxt =
   resumable_search budget cs goal ctxt depth
 
 (* A search the depth did not cut has tried all there is. *)
-fun CS_BLAST_DEEPER_RESUMABLE budget cs depth goal ctxt =
+fun deeper cuts budget cs depth goal ctxt =
   let
-    val search_at = resumable_search budget cs goal ctxt
+    val search_at =
+      case cuts of
+          NONE => SOME o resumable_search budget cs goal ctxt
+        | SOME table => resumable_search_with (blastSearch.searchDeeper table)
+                         budget cs goal ctxt
     fun search depth =
       let
         fun continue outcome =
@@ -371,11 +377,16 @@ fun CS_BLAST_DEEPER_RESUMABLE budget cs depth goal ctxt =
                    trail_assignments = trail_assignments,
                    resume = fn () => continue (resume ())}
       in
-        continue (search_at depth)
+        case search_at depth of
+            NONE => search (depth + 1)
+          | SOME result => continue result
       end
   in
     search (depth + 1)
   end
+
+val CS_BLAST_DEEPER_RESUMABLE = deeper NONE
+val CS_BLAST_DEEPER_SHARING = deeper o SOME
 
 (* At depth zero every visit to the unsafe queue would set the cut
    flag, as would a refused safe step or split retry. Without a cut we

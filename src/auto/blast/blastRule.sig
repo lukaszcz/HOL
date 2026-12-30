@@ -58,6 +58,11 @@ sig
   val newCache : traceUtil.level -> cache
   val templatesTaken : cache -> int
   val hitCount : cache -> int
+  (* Collect a certificate of the external reads of one fresh search.
+     NONE if it warmed a template, used fresh names, or encountered
+     any unsupported query. *)
+  val observe : cache -> unit -> (clasetLib.claset -> bool) option
+  val forget : cache -> unit
 
   (* HOL4 goals have no schematic term variables.  Thus the four TRANS
      failures in Isabelle's fromSubgoal are vacuous here: free term

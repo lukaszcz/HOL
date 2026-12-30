@@ -279,6 +279,7 @@ datatype cache = Cache of
    absent :
      {buckets : (cache_key, (bool * pterm) list) Redblackmap.dict,
       count : int} ref,
+   checks : (int * int * (clasetLib.claset -> bool) list) option ref,
    recent : entry option ref,
    goal_terms : (hol_term, pterm) Redblackmap.dict ref,
    taken : int ref,
@@ -292,6 +293,7 @@ fun newCache level =
        {entries = Redblackmap.mkDict cache_key_compare,
         older = Redblackmap.mkDict cache_key_compare, templates = 0},
      absent = ref {buckets = Redblackmap.mkDict cache_key_compare, count = 0},
+     checks = ref NONE,
      recent = ref NONE,
      goal_terms = ref (Redblackmap.mkDict Term.compare),
      taken = ref 0, reported = ref [], hits = ref 0,
@@ -307,7 +309,49 @@ fun hitCount (Cache {hits, ...}) = !hits
    and threads search at once, so it is the one supply for the session. *)
 val next_skolem = Portable.make_counter {init = 1, inc = 1}
 
-fun freshName _ prefix = prefix ^ Int.toString (next_skolem ())
+(* The number of the last name this thread took.  Other threads'
+   names do not move it. *)
+val last_name = memoUtil.per_thread (fn () => ref 0)
+
+(* A witness for the reads of the external rule tables by one depth.
+   Never reuse a traversal in which this thread took a fresh name. *)
+fun forget (Cache {checks, ...}) = checks := NONE
+
+(* Bound both the number of dependencies and the size of the
+   candidate lists kept alive by them. *)
+fun recordCheck (Cache {checks, ...}) candidates condition =
+  case !checks of
+      SOME (names, n, tests) =>
+        let
+          fun save 0 _ = NONE
+            | save left [] = SOME (names, left - 1, condition :: tests)
+            | save left (_ :: more) = save (left - 1) more
+        in
+          checks :=
+            (if names = !(last_name ()) then save n candidates else NONE)
+        end
+    | NONE => ()
+
+fun remember cache test = recordCheck cache [] test
+
+fun observe (cache as Cache {checks, ...}) =
+  let
+    val names = !(last_name ())
+    val _ = checks := SOME (names, 256, [])
+  in
+    fn () =>
+      case !checks before forget cache of
+          NONE => NONE
+        | SOME (_, _, tests) =>
+            if names <> !(last_name ()) then NONE
+            else
+              let val ordered = List.rev tests
+              in SOME (fn cs => List.all (fn test => test cs) ordered) end
+  end
+
+fun freshName _ prefix =
+  let val n = next_skolem ()
+  in last_name () := n; prefix ^ Int.toString n end
 
 val tracer =
     traceUtil.create {group = "blast", max = 7, emit = Feedback.HOL_MESG}
@@ -822,17 +866,19 @@ fun copy_canonical checkpoint
    other free variables are its parameters, bound before it reaches
    here (clasetRules.generalise_parameters), and no copy of the rule
    renames a goal Skolem ([rule_copier]). *)
-fun canonical_dataMeasured checkpoint (Cache {goal_terms, ...}) is_elim
-      theorem =
+fun canonical_dataMeasured checkpoint (cache as Cache {goal_terms, ...})
+      is_elim theorem =
   if not (List.null (Thm.hyp theorem)) then
     let
       fun fixed tm =
-        case Redblackmap.peek (!goal_terms, tm) of
-            SOME value => SOME value
-          | NONE => SOME (fixed_translator checkpoint goal_terms tm)
+        (forget cache;
+         case Redblackmap.peek (!goal_terms, tm) of
+             SOME value => SOME value
+           | NONE => SOME (fixed_translator checkpoint goal_terms tm))
     in compute_canonical_data checkpoint fixed is_elim theorem end
   else
     let
+      val _ = forget cache
       val key = (is_elim, Thm.concl theorem)
       val _ = checkpoint ()
     in
@@ -1440,21 +1486,56 @@ fun select_candidates checkpoint goal part position pair_query =
       part (query_view checkpoint) position
       (if clasetLib.has_distinct_rules part then pair_query else NONE)
 
+(* Static queries see the immutable spine of their argument, never the
+   assignments (query_view). Check all answers, in order, and the number
+   of polls made by each lookup. The generated pair index is
+   deliberately excluded. *)
+fun observed_select (cache as Cache {checks, ...}) checkpoint
+                    goal part position claset pair_query =
+  let
+    fun select poll cs =
+      select_candidates poll goal (part cs) position pair_query
+  in
+    if not (isSome (!checks)) then select checkpoint claset
+    else
+      let
+        (* The unmetered lookup takes a different sorting path. *)
+        val plain = Portable.pointer_eq (checkpoint, listUtil.no_checkpoint)
+        val cost = ref 0
+        fun count () = (checkpoint (); cost := !cost + 1)
+        fun read poll = select (if plain then listUtil.no_checkpoint else poll)
+        val result = read count claset
+        fun same ((tag, (elim, th)), (tag', (elim', th'))) =
+          tag = tag' andalso elim = elim' andalso Portable.pointer_eq (th, th')
+        exception Longer
+        fun matches cs =
+          let
+            val left = ref (!cost)
+            fun poll () =
+              if !left = 0 then raise Longer else left := !left - 1
+            val items = read poll cs
+          in !left = 0 andalso ListPair.allEq same (result, items) end
+          handle Longer => false
+      in
+        recordCheck cache result matches; result
+      end
+  end
+
 fun candidatesMeasured ({checkpoint, ...} : monitor) measured
-      claset safe formula =
+      cache claset safe formula =
   if not (isGoal formula) andalso isVarForm formula then []
   else
     let
       val first =
-        if safe then clasetLib.safe0_part claset
-        else clasetLib.unsafe_part claset
+        if safe then clasetLib.safe0_part else clasetLib.unsafe_part
+      val distinct = clasetLib.has_distinct_rules (first claset)
       val goal = isGoal formula
       val body = if goal then rand formula else formula
       val depth = if goal then 2 else 3
       (* Only the safe zero-premise partition can hold constructor
          clashes, and only an equation can be one. *)
       val pair_query =
-        if goal orelse not (clasetLib.has_distinct_rules first) then NONE
+        if goal orelse not distinct then NONE
         else
           let
             val normal =
@@ -1462,11 +1543,15 @@ fun candidatesMeasured ({checkpoint, ...} : monitor) measured
               else blastTerm.norm body
           in
             if equation_measured checkpoint normal then
-              SOME (pair_query_measured checkpoint measured normal)
+              (forget cache;
+               SOME (pair_query_measured checkpoint measured normal))
             else NONE
           end
+      val _ = if goal then () else remember cache
+        (fn cs => clasetLib.has_distinct_rules (first cs) = distinct)
       fun select_at position part =
-        select_candidates checkpoint goal part position pair_query
+        observed_select cache checkpoint goal part position
+          claset pair_query
       val select =
         case rigid_arguments body of
             SOME (arguments as last :: front) =>
@@ -1485,7 +1570,7 @@ fun candidatesMeasured ({checkpoint, ...} : monitor) measured
       (* Each partition is already ordered, so merging suffices.  A
          measured lookup sorts instead, polling at each comparison. *)
       if safe then
-        let val later = select (clasetLib.safep_part claset)
+        let val later = select clasetLib.safep_part
         in
           if measured then order (appendMeasured checkpoint initial later)
           else merge_candidates initial later
@@ -2056,8 +2141,9 @@ fun ruleTemplate checkpoint cache claset
   let
     val _ = countTaken cache
     fun convert () =
-      convertTemplate checkpoint cache is_elim
-        (clasetLib.stated_rule claset theorem)
+      (forget cache;
+       convertTemplate checkpoint cache is_elim
+         (clasetLib.stated_rule claset theorem))
     fun this ({weight = weight', is_elim = is_elim', ...} : template_entry) =
       weight' = weight andalso is_elim' = is_elim
     fun known_in [] = []
@@ -2068,14 +2154,30 @@ fun ruleTemplate checkpoint cache claset
           if Portable.pointer_eq (stated, theorem) then SOME converted
           else same rest
     val converted =
-      if not (List.null (Thm.hyp theorem)) then convert ()
+      if not (List.null (Thm.hyp theorem)) then
+        let
+          (* These conversions never warm a template. A conversion that
+             actually consults the goal's variables or the canonical
+             memo disqualifies the cut in canonical_dataMeasured. *)
+          val stated = clasetLib.stated_rule claset theorem
+          fun same_rule cs =
+            Portable.pointer_eq (stated, clasetLib.stated_rule cs theorem)
+        in
+          remember cache same_rule;
+          convertTemplate checkpoint cache is_elim stated
+        end
       else
         let
           val slot = template_slot index
           val known = known_in (slot_templates slot)
         in
           case same known of
-              SOME converted => converted
+              SOME converted =>
+                (remember cache (fn _ =>
+                   case same (known_in (slot_templates slot)) of
+                       SOME current => Portable.pointer_eq (converted, current)
+                     | NONE => false);
+                 converted)
             | NONE =>
                 let
                   val converted = convert ()
@@ -2094,7 +2196,7 @@ fun ruleTemplate checkpoint cache claset
   in
     case converted of
         Rule template => SOME template
-      | Fault fault => (report_once cache theorem fault; NONE)
+      | Fault fault => (forget cache; report_once cache theorem fault; NONE)
   end
 
 (* An ordinary acquisition looks a candidate's template up only when the
@@ -2242,7 +2344,8 @@ fun acquireWith (monitor as {candidate, checkpoint, ...}) measured
           val convert = convertCandidate monitor cache claset
           val tagged =
             case (safe, formula,
-                  candidatesMeasured monitor measured claset safe formula) of
+                  candidatesMeasured monitor measured cache claset safe
+                    formula) of
                 (false, Const ({Name = "~", Thy = "bool"}, _) $ _,
                  several as _ :: _ :: _) =>
                   distinct_steps (ruleTemplate checkpoint cache claset)
@@ -2288,7 +2391,11 @@ fun acquireWith (monitor as {candidate, checkpoint, ...}) measured
           val (templates, size) =
             if safe orelse not (seq.null templates) then
               (templates, length tagged)
-            else closingTemplates monitor measured cache claset formula
+            else
+              (if unknown_membership
+                    (if isGoal formula then rand formula else formula)
+               then forget cache else ();
+               closingTemplates monitor measured cache claset formula)
           val acquired = {rules = templates, size = size}
           val shape =
             if unknown then freeze_shape measured checkpoint formula

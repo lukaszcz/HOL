@@ -14644,7 +14644,18 @@ val _ =
            [clasetLib.Del "clasetSeed$IMP_CELIM_THM", hd rules,
             clasetLib.Dest (link ``!x. src x ==> mid (SUC x)``),
             clasetLib.Intro (link ``!x. mid (SUC x) ==> gate ==> hidden x``)]
+         (* The introduction's hypothesis needs its own proof on the
+            strong branch; it is not a premise on the other branch. *)
+         val dependency = ``T /\ gate``
+         val guarded = MP (Tactical.prove
+           (``^dependency ==> !x. src x ==> hidden x``,
+            simpLib.SIMP_TAC (bossLib.srw_ss ()) defs)) (ASSUME dependency)
+         val with_guard = clasimpLib.AUTO_TAC
+           [hd rules,clasetLib.Intro guarded]
+         val ready = ``hidden (SUC (SUC point)) ==> ^w``
        in
+         valid_closes with_guard ([],``^strong /\ ^ready``) andalso
+         valid_closes with_guard ([],``^ready /\ ^strong``) andalso
          leaves [([h],w)] auto pair andalso
          leaves [([h],w)] auto ([],``^strong /\ ^weak``) andalso
          leaves both without pair andalso leaves both excluded pair andalso

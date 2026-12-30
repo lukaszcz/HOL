@@ -7891,16 +7891,18 @@ fun bound_transports viewed (BoundSimplification data) ctxt =
    what that takes is given back where it was in vain.  If
    [make false] fails, [make true] runs on the goal, and the first error
    is reported if that fails too. *)
-fun raw_then_viewed own_budget budget checkpoint make goal ctxt =
+fun raw_then_viewed mark own_budget budget checkpoint make goal ctxt =
   let
     fun raw () = make false goal ctxt
     fun first NONE = raw ()
       | first (SOME checkpoint) =
-          let val take_back = #mark checkpoint ()
+          let
+            val take_back = #mark checkpoint ()
+            val undo = mark ()
           in
             case without_growth checkpoint raw of
                 SOME answer => answer
-              | NONE => (take_back (); raw ())
+              | NONE => (undo (); take_back (); raw ())
           end
     val initial = (SOME (first checkpoint),NONE)
       handle error as HOL_ERR _ => (NONE,SOME error)
@@ -7921,7 +7923,7 @@ fun raw_then_viewed own_budget budget checkpoint make goal ctxt =
    [make true] from the start: the raw pass could take the equation apart
    before the rule's view meets it, and the goals it leaves are past the
    view's reach. *)
-fun deferred_view_tactic
+fun deferred_views mark
       (BoundSimplification {written_out,own_budget,budget,checkpoint,...}) make
       (goal as (_,conclusion)) ctxt =
   let
@@ -7930,8 +7932,10 @@ fun deferred_view_tactic
           Lib.can (HolKernel.find_term equation) conclusion
   in
     if stated written_out then make true goal ctxt
-    else raw_then_viewed own_budget budget checkpoint make goal ctxt
+    else raw_then_viewed mark own_budget budget checkpoint make goal ctxt
   end
+
+val deferred_view_tactic = deferred_views (K ignore)
 
 (* The same order of views where only a proof counts: the first goal that
    [make] leaves open ends the work.  [make] takes what is to close the
@@ -13606,6 +13610,7 @@ fun deeper_searches call =
     val pool = ref deeper_pool
     val met = ref []
     val started = ref []
+    val cuts = blastSearch.newCuts ()
     val fixed_by =
       memoUtil.keyed_memo
         (fn cs => fn cs' => Portable.pointer_eq (cs, cs'))
@@ -13718,7 +13723,7 @@ fun deeper_searches call =
             val budget = searchBudget.create (limits given)
             val covers = ref (K true)
             val state = ref (go_on covers budget earned (nothing, nothing)
-                               (fn () => work budget))
+                               (fn () => work cuts budget))
           in
             started := (goal, statistics, covers, cs, state) :: !started;
             shared state []
@@ -15093,8 +15098,8 @@ fun staged_auto_search {tableau_tac, depth_tac} {deeper, searched, new_steps}
               SOME (_, go_on) => go_on ()
             | NONE =>
                 search tableau_cs goal (!failed)
-                  (fn budget =>
-                     tableauLib.CS_BLAST_DEEPER_RESUMABLE budget
+                  (fn cuts => fn budget =>
+                     tableauLib.CS_BLAST_DEEPER_SHARING cuts budget
                        tableau_cs blast goal ctxt)
         fun searched_with go_on =
           searched := (goal, go_on) :: !searched
@@ -15525,13 +15530,14 @@ type closing_retry =
    cut : searchBudget.budget -> unit,
    save : goal -> goal list * validation -> unit}
 
-fun auto_driver support budget implications state viewed
+fun auto_driver early make_support budget implications state viewed
       {deeper, searched, failures}
       {blast, depth}
       (closing : {rest : tactic, retry : closing_retry option} option)
       ({policy,ss,simplify,commuted_simplify,search_simp,add_safe_simp,
         written_out,...} : simplification_driver) cs =
   let
+    val support = make_support ()
     val search_cs = #add search_simp cs
     val final_cs = add_safe_simp cs
     val initial_safe =
@@ -15579,8 +15585,9 @@ fun auto_driver support budget implications state viewed
     fun complete simplification =
       keeping_progress true budget (fn attempt =>
         Tactical.EVERY
-          [normalize, simplification, attempt initial_safe, attempt search,
-           attempt final_safe])
+          [normalize, simplification,
+           Tactical.THEN_LT (attempt initial_safe,early make_support),
+           attempt search, attempt final_safe])
     fun close_with rest (retry : closing_retry option) simplification
           goal ctxt =
       let
@@ -15932,7 +15939,7 @@ fun with_pointwise_premise fresh depth cs facts
   end
 
 (* The views of auto in one reading of the invocation's facts. *)
-fun auto_bound fresh room extend bounds budget (deeper,finish)
+fun auto_bound (early,mark) fresh room extend bounds budget (deeper,finish)
       {closing,facts,views=_} state cs (goal as (given,_)) =
   let
     fun polymorphic fact =
@@ -15948,7 +15955,7 @@ fun auto_bound fresh room extend bounds budget (deeper,finish)
        searched = ref ([] : (Abbrev.goal * (unit -> deeper_search)) list),
        failures = ref []}
     fun driver viewed closing =
-      auto_driver (branch_support room given cs viewed state)
+      auto_driver early (fn () => branch_support room given cs viewed state)
         budget implications state viewed searches bounds closing
         (bound_simplification_driver viewed state) cs
   in
@@ -15974,19 +15981,24 @@ fun auto_bound fresh room extend bounds budget (deeper,finish)
           end)
       | NONE =>
           with_pointwise_premise fresh (#depth bounds) cs facts state goal
-            (deferred_view_tactic state (fn viewed => driver viewed NONE) goal)
+            (deferred_views mark state (fn viewed => driver viewed NONE) goal)
   end
 
 (* Even closing a child can break THENL or commit an ORELSE in a
    callback. Check the dynamic scope at application, not the identity
    of the simpset: empty and nested bindings count too. *)
-fun auto_body close_only bounds budget =
+fun auto_body_with early close_only bounds budget =
   let
     val room = ref {candidates=witnessed_share, applications=witnessed_share,
                     normalization=witnessed_share}
     val extend = close_only orelse null (!(callback_bindings ()))
-  in auto_bound (ref true) room extend bounds budget (deeper_searches budget)
+  in auto_bound (early room) (ref true) room extend bounds budget
+       (deeper_searches budget)
   end
+
+fun untouched gs _ = (gs,I)
+
+val auto_body = auto_body_with (K (K untouched,K ignore))
 
 (* [body] runs one reading. A callback shares its caller's budget, so
    even an open answer may need what is left for its continuation. *)
@@ -17685,17 +17697,19 @@ fun citation_offsets candidate history =
          | _ => rules)
   in List.foldl update [] history end
 
-(* The ordinary answer is now final. At this point solving some of
-   its goals can no longer consume uses, suppress a later reading or
-   change the rules selected for transport. *)
-fun solve_siblings limit (cs,ss,pieces,facts) (gs,v) ctxt =
+(* Only an early trial can still cut the hypotheses of marked rules.
+   Check the resulting proof against the actual branch before reusing it. *)
+fun solve_siblings support limit (cs,ss,pieces,facts) (gs,v) ctxt =
   let
     val {candidate,application,normalization} = searchBudget.charger limit
     val scan = scan_rigid candidate
     val history = #history (traversal_flags ss)
     val _ = if own_pieces candidate history pieces then ()
             else raise ERR "solve_siblings" "prepared rewrites"
-    val path = intro_paths limit cs [] ctxt
+    val given = if isSome support then
+                  Context.Data.get clasetLib.assumed_hypotheses ctxt
+                else []
+    val path = intro_paths limit cs given ctxt
     val offsets = Susp.delay (fn () => citation_offsets candidate history)
     fun offset conv t =
       (candidate ();
@@ -17724,9 +17738,21 @@ fun solve_siblings limit (cs,ss,pieces,facts) (gs,v) ctxt =
     val rules = map premise facts
     val inputs = map concl rules
     fun discharge (th,result) =
-      (application (); normalization (); Drule.PROVE_HYP th result)
+      (candidate ();
+       if HOLset.member (Thm.hypset result,concl th) then
+         (application (); normalization (); Drule.PROVE_HYP th result)
+       else result)
     val answers = ref Termtab.empty
     val inspect = scan_cited candidate inputs
+    (* Bound comparisons before testing for a repeated question and
+       saving the list as a key for another reading. *)
+    fun same w (asl,t) =
+      (candidate (); List.app scan asl; inspect t; aconv w t)
+    val _ = case (support,gs) of
+        (SOME _,(_,w)::_) =>
+          if List.all (same w) gs then ()
+          else raise ERR "solve_siblings" "different questions"
+      | _ => ()
     fun prove (asl,w) =
       let
         val eligible = ((List.app scan asl; inspect w; true)
@@ -17736,7 +17762,14 @@ fun solve_siblings limit (cs,ss,pieces,facts) (gs,v) ctxt =
                 path (inputs @ asl,w)) of
               NONE => NONE
             | SOME th =>
-                let val proof = List.foldl discharge th rules
+                let
+                  val raw = List.foldl discharge th rules
+                  val proof = case support of
+                      NONE => raw
+                    | SOME cut =>
+                        let val (_,validate) = cut (fn _ => fn _ => ([],K raw))
+                                                (asl,w) ctxt
+                        in validate [] end
                 in
                   if supported candidate [] asl proof then
                     (answers := Termtab.update (w,proof) (!answers);
@@ -17806,7 +17839,71 @@ fun auto_depth name bounds start arguments goal ctxt =
     val saved = ref NONE
     fun prepare budget =
       let
-        val body = auto_body false bounds budget
+        (* Growth can restart the invocation on a fresh account. *)
+        val _ = saved := NONE
+        val tried = ref false
+        val cached = ref NONE
+        val limit = searchBudget.child budget
+          {candidates=SOME witnessed_share, applications=SOME witnessed_share,
+           normalization=SOME witnessed_share}
+        val {candidate,...} = searchBudget.charger limit
+        fun early room make_support (gs as (_,w)::_::_) c =
+              let
+                fun skip () = untouched gs c
+                fun trial input =
+                  let
+                    val _ = tried := true
+                    val rest = !room
+                    val restore = searchBudget.checkpoint budget
+                    val undo = searchBudget.checkpoint limit
+                    fun miss () = (undo (); restore (); room := rest; skip ())
+                    fun run () =
+                      let
+                        (* A miss must not prime the ordinary discharger's
+                           declaration indices at the trial's expense. *)
+                        val cut = make_support () budget
+                        val result as (left,_) =
+                          solve_siblings (SOME cut) limit input (gs,I) c
+                      in
+                        (* With external hypotheses a different search
+                           order can use them in another branch. Only
+                           commit such trials on a complete proof. *)
+                        case left of
+                            [] => result
+                          | [_] =>
+                              if null (Context.Data.get
+                                         clasetLib.assumed_hypotheses c)
+                              then (cached := SOME (gs,result); result)
+                              else miss ()
+                          | _ => miss ()
+                      end handle HOL_ERR _ => miss ()
+                  in searchBudget.on_cutoff limit (fn _ => miss ()) run end
+                fun same (x,y) = (candidate (); boolSyntax.goal_eq x y)
+              in
+                case (!cached,!saved) of
+                    (SOME (original,result),_) =>
+                      searchBudget.on_cutoff limit (fn _ => skip ())
+                        (fn () => if ListPair.allEq same (original,gs)
+                                  then result else skip ())
+                  | (NONE,SOME (input,_)) =>
+                      if !tried orelse #depth bounds <= 0 orelse
+                         #blast bounds <= 0 orelse
+                         isSome (clasetLib.reading_budget c) orelse
+                         not (is_comb w andalso is_const (rator w) andalso
+                              same_const (rator w) boolSyntax.existential)
+                      then skip () else trial input
+                  | _ => skip ()
+              end
+          | early _ _ gs c = untouched gs c
+        (* Give back the child's debits before its parent's. A proof
+           built with refunded work must not outlive the raw pass. *)
+        fun mark () =
+          let
+            val undo = searchBudget.checkpoint limit
+            val attempted = !tried and prior = !cached
+          in fn () => (undo (); tried := attempted; cached := prior) end
+        val body = auto_body_with (fn room => (early room,mark))
+                     false bounds budget
         fun act (reading as {closing,facts,views}) state cs =
           let
             val BoundSimplification {rules=SuppliedRuleBinding data,initial,
@@ -17820,7 +17917,7 @@ fun auto_depth name bounds start arguments goal ctxt =
             then body reading state cs
             else
               (if isSome (!saved) then ()
-               else saved := SOME (cs,initial,#pieces data,facts);
+               else saved := SOME ((cs,initial,#pieces data,facts),limit);
                fn g => fn c =>
                  let fun next () = body reading state cs g c
                  in
@@ -17840,18 +17937,11 @@ fun auto_depth name bounds start arguments goal ctxt =
                          context ordinary
       in
         case (answer,!saved) of
-            ((_::_::_,_),SOME input) =>
+            ((_::_::_,_),SOME (input,limit)) =>
               if #depth bounds > 0 andalso #blast bounds > 0 then
-                let
-                  val limit = searchBudget.child budget
-                    {candidates=SOME witnessed_share,
-                     applications=SOME witnessed_share,
-                     normalization=SOME witnessed_share}
-                in
-                  searchBudget.on_cutoff limit (K answer)
-                    (fn () => solve_siblings limit input answer context
-                              handle HOL_ERR _ => answer)
-                end
+                searchBudget.on_cutoff limit (K answer)
+                  (fn () => solve_siblings NONE limit input answer context
+                            handle HOL_ERR _ => answer)
               else answer
           | _ => answer
       end

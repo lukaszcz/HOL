@@ -95,6 +95,14 @@ sig
 
   val depth_limit : int ref
 
+  (* Private to one AUTO invocation. NONE means a completed depth cut
+     whose full charges and searchWork have already been applied. *)
+  type cuts
+  val newCuts : unit -> cuts
+  val searchDeeper :
+    cuts -> Context.t -> searchBudget.budget -> claset -> int ->
+    blastRule.crossed_goal -> (proof -> 'a) -> 'a budget_outcome option
+
   (* Raising this exception in the continuation re-enters the newest
      surviving choice point in prv. *)
   exception PROOF_FAILED
