@@ -117,8 +117,13 @@ struct
     Feedback.top_structure_of holerr = "SmtResource" andalso
     String.isPrefix limit_prefix (Feedback.message_of holerr)
 
-  fun exceeds limit observed =
-    observed > scaled limit andalso (step_breached (); true)
+  fun growing_limit_reached maximum =
+    if SOME maximum = Int.maxInt then () else step_breached ()
+
+  fun exceeds_effective maximum observed =
+    observed > maximum andalso (growing_limit_reached maximum; true)
+
+  fun exceeds limit observed = exceeds_effective (scaled limit) observed
 
   fun node_limit function_name maximum =
     raise_limit function_name ("more than " ^ Int.toString maximum ^ " nodes")
@@ -140,24 +145,13 @@ struct
   val max_fp_arithmetic_circuit_width = 32
   val max_bitblast_step_time = Time.fromSeconds 10
   val max_bitblast_term_nodes = 200000
-  (* TASK_17 measurement, commit 1f0a12403, Poly/ML 5.9.2: the authentic
-     word8 COND_BBLAST bridge clause has 1,695,351 tree nodes and completed
-     in 40.158 s (the prior independent measurement was 40.318 s).  Small
-     word8 word_decide/rewrite/BV-th-lemma cases took 0.038/0.083/0.006 s.
-     Two million nodes admits that legitimate clause; 90 seconds gives more
-     than 2x time headroom.  TASK_15's owned-fragment precondition is the
-     primary defense; these limits are the heap-pressure backstop. *)
+  (* Initial limits for replaying finite-word proof steps. *)
   val max_bv_replay_step_time = Time.fromSeconds 90
   val max_bv_replay_term_nodes = 2000000
-  (* This replay class is measured as a DAG, not an unfolded tree.  The
-     authentic word32 midpoint proof contains a 4,332-node shared skeleton;
-     8,192 is the next fixed power-of-two capacity.  Each admitted attempt
-     still has its independent 30-second kernel-replay boundary. *)
+  (* Initial limits for checked Boolean skeletons, measured as DAGs. *)
   val max_skeleton_replay_step_time = Time.fromSeconds 30
   val max_skeleton_replay_dag_nodes = 8192
-  (* Discharging a deferred proof hypothesis runs a general first-order
-     search, so bound it: an undischargeable hypothesis must fail with a
-     diagnostic rather than hang the replay. *)
+  (* Initial CPU-time allowance for deferred hypothesis entailment. *)
   val max_hypothesis_entailment_time = Time.fromSeconds 10
   (* The time that a case split over argument equations gives, at first, to
      its query that excludes them all: arithmetic can take exponential time
@@ -596,15 +590,6 @@ struct
       in visit (root, 0) < 0 handle Answer answer => answer end
   end
 
-  (* Native word proof opens the prefix with the kernel. Count binder
-     variables without rebuilding the bodies, and keep the tree bound
-     when a replay round increases its other allowances. *)
-  fun admit_quantified_word_tree function_name term =
-    case SmtReplayImport.bounded_tree_size max_bv_replay_term_nodes term of
-      SOME _ => ()
-    | NONE => refuse_limit function_name
-        "quantified word goal exceeds native tree admission"
-
   fun admit_binder_opening term =
     let val maximum = scaled max_bv_replay_term_nodes in
       if SOME maximum = Int.maxInt orelse Option.isSome
@@ -1003,6 +988,31 @@ struct
         (fn _ => raise_step_time_limit category case_id budget) f x
     end
 
+  (* Once a larger round admits native tree work, keep that work under
+     the word CPU clock, including construction on an opened binder body. *)
+  fun with_word_tree_limit fits case_id message work input =
+    if fits max_bv_replay_term_nodes input then work input
+    else
+      let
+        val maximum = scaled max_bv_replay_term_nodes
+        fun refuse () =
+          (growing_limit_reached maximum; refuse_limit case_id message)
+      in
+        if maximum = max_bv_replay_term_nodes then refuse ()
+        else with_resource_step_time "BitVector" case_id
+          (fn input => if fits maximum input then work input else refuse ())
+          input
+      end
+
+  fun word_tree_within maximum term =
+    SOME maximum = Int.maxInt orelse term_nodes_up_to maximum term <= maximum
+
+  fun with_quantified_word_tree check_type case_id =
+    with_word_tree_limit
+      (fn maximum => Option.isSome o
+        SmtReplayImport.bounded_tree_size_with_type_check check_type maximum)
+      case_id "quantified word goal exceeds native tree admission"
+
   fun with_bitblast_step_time case_id f x =
     with_resource_step_time "FloatingPoint" case_id f x
 
@@ -1135,10 +1145,7 @@ struct
      inferences either. *)
   val max_metis_time = Time.fromSeconds 1
 
-  (* Clausification is exponential in the nesting of conditionals and case
-     expressions, so a replay rung gives METIS only targets up to this many
-     nodes rather than spend its second of CPU time clausifying; the bound
-     is above every target METIS proves in HolSmt's tests and examples. *)
+  (* Initial bound on target size before METIS clausification. *)
   val metis_max_target_nodes = 1000
   fun metis_admits t =
     let val limit = scaled metis_max_target_nodes in

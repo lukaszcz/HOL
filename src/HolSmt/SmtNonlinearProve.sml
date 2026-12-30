@@ -1905,6 +1905,7 @@ struct
      cofactors : poly list,       (* the cofactors split on *)
      depth : int}
 
+  (* Initial depth of cofactor splitting along one branch. *)
   val cofactor_depth = 2
 
   (* The facts of a branch, and that absolute values are not negative. *)
@@ -2311,30 +2312,27 @@ struct
           fun remaining_methods () =
             let
               fun by_cofactor () =
-                if depth = 0 then NONE
-                else
-                  let
-                    fun split q =
-                      let
-                        val _ = not (List.exists (fn p => same (p, q)) used)
-                          orelse raise ERR "cofactor" "used on this branch"
-                        val context =
-                          {atoms = atoms, signs = signs, rewrites = rewrites,
-                           instantiated = instantiated, cofactors = q :: used,
-                           depth = depth - 1}
-                      in
-                        refute_with context branch
-                          (Thm.SPEC (integer_term atoms q)
-                             HolSmtTheory.smt_int_cofactor_split)
-                      end
-                  in
-                    Lib.total (Lib.tryfind split) (cofactors atoms facts)
-                  end
+                let
+                  val available = List.filter
+                    (fn q => not (List.exists (fn p => same (p, q)) used))
+                    (cofactors atoms facts)
+                  fun split q =
+                    refute_with
+                      {atoms = atoms, signs = signs, rewrites = rewrites,
+                       instantiated = instantiated, cofactors = q :: used,
+                       depth = depth + 1} branch
+                      (Thm.SPEC (integer_term atoms q)
+                        HolSmtTheory.smt_int_cofactor_split)
+                in
+                  if null available orelse
+                     SmtResource.exceeds cofactor_depth (depth + 1) then NONE
+                  else Lib.total (Lib.tryfind split) available
+                end
             in
               first_of [fn () => Option.mapPartial
                 (Library.arith_profile "univariate" (univariate_prove atoms))
                 (Susp.force univariate), by_cofactor, fn () =>
-                if depth < cofactor_depth then NONE
+                if depth > 0 then NONE
                 else
                   let val (related, deferred) = Susp.force pairs in
                     case Susp.force deferred of
@@ -2461,7 +2459,7 @@ struct
         {atoms = atoms,
          signs = Susp.delay (fn () => sign_terms (#order atoms) goal),
          rewrites = [], instantiated = HOLset.empty (#order atoms),
-         cofactors = [], depth = cofactor_depth}
+         cofactors = [], depth = 0}
       (* Work from the projected premises to preserve shared operands in the
          implication. *)
       val (_, conclusion) = boolSyntax.strip_imp_only goal

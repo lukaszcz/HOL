@@ -13,7 +13,17 @@ exception Satisfiable of thm * (term * bool) list;
 fun decline _ = raise Decline;
 datatype plan = Conflict of int | Force of int * int * plan
               | Split of int * plan * plan;
+(* These limits steer work to the caller's checked SAT procedure. *)
 val clause_limit = 2048;
+val clause_node_limit = 8192;
+val literal_limit = 8192;
+val atom_node_limit = 64;
+val atom_type_limit = 64;
+val variable_limit = 512;
+val search_work_limit = 200000;
+val model_work_limit = 200000;
+val model_clause_charge = 4098;
+val proof_plan_limit = 8192;
 fun refute retain_values source_clauses =
  let
   val variables=ref (Redblackmap.mkDict Term.compare)
@@ -21,18 +31,19 @@ fun refute retain_values source_clauses =
   val known_atoms=Array.array (257,NONE)
   val atom_bucket=SmtReplayImport.pointer_bucket 2 (Array.length known_atoms)
   fun primitive term =
-   let val remaining=ref 64
+   let val remaining=ref atom_type_limit
        fun small ty=if !remaining=0 then false else
          (remaining:= !remaining-1;Type.is_vartype ty orelse
           List.all small (#Args (Type.dest_thy_type ty)))
        fun visit term=not (Term.is_abs term) andalso
          small (Term.type_of term) andalso
          List.all visit (SmtResource.term_children term)
-   in SmtResource.term_nodes_up_to 65 term<=64 andalso visit term end
+   in SmtResource.term_nodes_up_to atom_node_limit term<=atom_node_limit
+        andalso visit term end
   fun intern term = case Redblackmap.peek (!variables,term) of
     SOME id=>id
    | NONE=>let val id=Redblackmap.numItems (!variables)+1
-               val _=if id<=512 then () else decline "variables"
+               val _=if id<=variable_limit then () else decline "variables"
                val _=variables:=Redblackmap.insert (!variables,term,id)
                val _=atoms_rev:=term :: !atoms_rev
            in id end
@@ -59,22 +70,22 @@ fun refute retain_values source_clauses =
   val clauses=Array.tabulate (Vector.length source_clauses,fn i=>
     let
       val clause=Vector.sub (source_clauses,i)
-      val size=SmtResource.term_nodes_up_to 8193 clause
-      val _=if size<=8192 then ()
+      val size=SmtResource.term_nodes_up_to clause_node_limit clause
+      val _=if size<=clause_node_limit then ()
         else decline "clause-size"
-      (* A witness walk capped at 4097 charged 4098 for larger clauses. *)
-      val _=model_size:= !model_size+Int.min (4098,size)
+      val _=model_size:= !model_size+Int.min (model_clause_charge,size)
       val literals=if Term.term_eq clause boolSyntax.F then []
         else boolSyntax.strip_disj clause
       val _=literal_count:= !literal_count+length literals
-      val _=if !literal_count<=8192 then () else decline "literals"
+      val _=if !literal_count<=literal_limit then () else decline "literals"
     in List.map (signed_id variable) literals end)
   val true_id=variable boolSyntax.T
   val false_id=variable boolSyntax.F
   val atoms=Vector.fromList (List.rev (!atoms_rev))
   fun atom n=Vector.sub (atoms,n-1)
   val work=ref 0
-  fun tick ()=if !work>=200000 then decline "work" else work:= !work+1
+  fun tick ()=if !work>=search_work_limit then decline "work"
+    else work:= !work+1
   fun sign n=if n<0 then ~1 else 1
   val nvars=Vector.length atoms+1
   val values=Array.array (nvars,0)
@@ -119,7 +130,7 @@ fun refute retain_values source_clauses =
        assigned variables, before constructing any fresh proxy terms. *)
     val assignment_count=Array.foldl (fn (value,n)=>
       if value=0 then n else n+1) 0 values
-    val _=if !model_size<=200000 div assignment_count then ()
+    val _=if !model_size<=model_work_limit div assignment_count then ()
       else decline "model-witness"
     fun add_name (variable,names) =
       Redblackset.add (names,#1 (Term.dest_var variable))
@@ -182,7 +193,7 @@ fun refute retain_values source_clauses =
         0 => NONE
       | value => SOME (atom,value = 1)) bindings else []
    in raise Satisfiable (witness,observed) end
-  fun proof_node () = if !plan_nodes>=8192 then decline "plan-nodes"
+  fun proof_node () = if !plan_nodes>=proof_plan_limit then decline "plan-nodes"
     else plan_nodes:= !plan_nodes+1
   fun search queue =
    case queue of i::rest=>

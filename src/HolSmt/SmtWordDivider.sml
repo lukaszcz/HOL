@@ -629,31 +629,127 @@ struct
           end
     end
 
-  (* Existential elimination removes each owner after its dependents.
-     Only its defining equality is instantiated. *)
-  fun discharge_in_order equations_rev theorem =
+  fun discharge_using _ [] _ theorem = theorem
+    | discharge_using equation_of entries close theorem =
     let
-      val limit = SmtResource.max_bv_replay_term_nodes
+      val owners = List.foldl
+        (fn (entry, index) =>
+          Redblackmap.insert (index, lhs (equation_of entry), (entry,[])))
+        (Redblackmap.mkDict Term.var_compare) entries
+      fun remember (premise, index) =
+        if is_eq premise andalso Term.is_var (lhs premise) then
+          let val head = lhs premise in
+            case Redblackmap.peek (index, head) of
+              NONE => index
+            | SOME (entry,possible) =>
+                Redblackmap.insert (index, head, (entry,premise :: possible))
+          end
+        else index
+      val candidates = List.foldl remember owners (hyp theorem)
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun active entry =
+        let val eq = equation_of entry
+        in Option.map (fn premise => (premise,entry))
+          (List.find (fn premise => order (eq,premise) = EQUAL)
+            (#2 (Redblackmap.find (candidates,lhs eq))))
+        end
+      val used = List.mapPartial active entries
+    in
+      if null used then theorem
+      else SmtResource.with_word_tree_limit
+        (fn limit => fn proof => List.all (SmtResource.word_tree_within limit)
+          (concl proof :: hyp proof))
+        "word-divider-discharge" "unfolded term exceeds discharge limit"
+        (close (Option.map #1 o (fn owner => Redblackmap.peek (owners,owner)))
+          used) theorem
+    end
+
+  (* Existential elimination removes each owner after its dependents. *)
+  fun choose_definition (equation,proof) =
+    let val (owner,rhs) = dest_eq equation
+        val exists = EXISTS (mk_exists (owner,equation),rhs) (REFL rhs)
+    in CHOOSE (owner,exists) proof end
+
+  fun choose_definitions used proof =
+    List.foldl (fn ((premise,_),th) => choose_definition (premise,th))
+      proof used
+
+  (* A witness can refer to an earlier circuit equation that is absent
+     from the proof hypotheses. Follow only the needed owner definitions. *)
+  fun instantiate_definitions lookup used theorem =
+    let
+      val operation = "word-divider-discharge"
+      val limit = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       fun admit term =
-        if SmtResource.term_nodes_up_to limit term <= limit then ()
-        else raise ERR "discharge" "unfolded term exceeds discharge limit"
-      val active = List.filter (fn equation =>
-        HOLset.member (hypset theorem,equation)) equations_rev
-      val _ = if null active then ()
-              else List.app admit (concl theorem :: hyp theorem)
-      fun close (equation,proof) =
-        let val (owner,rhs) = dest_eq equation
-            val exists = EXISTS (mk_exists (owner,equation),rhs) (REFL rhs)
-        in CHOOSE (owner,exists) proof end
-    in List.foldl close theorem active end
+        (if Option.isSome (SmtReplayImport.bounded_tree_size_with_type_check
+             SmtReplayTermBridge.admit_count_type limit term) then ()
+         else SmtResource.node_limit operation limit;
+         SmtReplayTermBridge.admit_type (Term.type_of term))
+      val order = Term.var_compare
+      val seen = ref (HOLset.empty order)
+      val path = ref (HOLset.empty order)
+      val substitution = ref []
+      fun visit (equation,witness) =
+        let val (owner,rhs) = dest_eq equation in
+          if HOLset.member (!seen,owner) then ()
+          else if HOLset.member (!path,owner) then
+            raise ERR operation "cyclic divider definitions"
+          else
+            let
+              val _ = path := HOLset.add (!path,owner)
+              fun dependencies term =
+                (admit term;
+                 HOLset.foldl (fn (variable,()) =>
+                   (SmtReplayTermBridge.admit_type (Term.type_of variable);
+                    Option.app visit (lookup variable))) ()
+                   (SmtReplayImport.free_variables_dag_ordered admit order term))
+              val _ = dependencies rhs
+              val _ = List.app dependencies (concl witness :: hyp witness)
+              val value = Term.subst (!substitution) (left witness)
+              val _ = admit value
+            in
+              substitution := (owner |-> value) :: !substitution;
+              path := HOLset.delete (!path,owner);
+              seen := HOLset.add (!seen,owner)
+            end
+        end
+      val _ = List.app (visit o #2) (List.rev used)
+      fun close ((premise,(_,witness)),(proof,proved)) =
+        let
+          val expected = Term.subst (!substitution) premise
+          val _ = admit expected
+          val fact = Thm.INST (!substitution) witness
+          val _ = if Term.aconv expected (concl fact) then ()
+                  else raise ERR operation "divider witness mismatch"
+        in
+          if HOLset.member (proved,expected) then (proof,proved)
+          else if HOLset.member (hypset proof,expected) then
+            let val result = Drule.PROVE_HYP fact proof in
+              if HOLset.member (hypset result,expected) then
+                raise ERR operation "divider premise was not discharged"
+              else (result,HOLset.add (proved,expected))
+            end
+          else raise ERR operation "substituted divider premise missing"
+        end
+      val proof = Thm.INST (!substitution) theorem
+    in #1 (List.foldl close (proof,Term.empty_tmset) (List.rev used)) end
 
   fun discharge dividers theorem =
-    discharge_in_order
-      (List.foldl (fn (divider : divider, equations) =>
-        List.revAppend (List.map #1 (#definitions divider),equations))
-        [] dividers)
-      theorem
+    let
+      val definitions_rev = List.foldl (fn (divider : divider, definitions) =>
+        List.revAppend (#definitions divider,definitions)) [] dividers
+      fun close lookup used proof =
+        choose_definitions used proof
+        handle error as Feedback.HOL_ERR details =>
+          if top_structure_of details = "Thm" andalso
+             top_function_of details = "CHOOSE" then
+            SmtResource.with_resource_step_time "BitVector"
+              "word-divider-discharge" (instantiate_definitions lookup used)
+              proof
+          else raise error
+    in discharge_using #1 definitions_rev close theorem end
 
   fun discharge_registered ({equations_rev,...} : cache) theorem =
-    discharge_in_order (!equations_rev) theorem
+    discharge_using (fn equation => equation) (!equations_rev)
+      (fn _ => choose_definitions) theorem
 end

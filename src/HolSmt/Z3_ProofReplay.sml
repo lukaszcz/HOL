@@ -964,6 +964,9 @@ local
     | equations => state_define_in s equations (#fresh_bits s)
         (HOLset.addList (#var_set s, List.map boolSyntax.lhs equations))
 
+  (* Unfolded size steers theorem lookup between Net and exact matching. *)
+  val theorem_net_node_limit = 16384
+
   (* Net indexing walks the unfolded term.  A large shared conclusion is
      cheap as a DAG but can be prohibitively expensive to index.  Keep such
      theorems in an exact-match cache instead. *)
@@ -971,7 +974,9 @@ local
     let
       val s = state_divider_hypotheses s thm
       val conclusion = Thm.concl thm
-      val large = SmtResource.term_nodes_up_to 16384 conclusion > 16384
+      val large =
+        SmtResource.term_nodes_up_to theorem_net_node_limit conclusion >
+        theorem_net_node_limit
     in {
       allowed_asserted_hyps = #allowed_asserted_hyps s,
       assertion_projections = #assertion_projections s,
@@ -1039,7 +1044,8 @@ local
         Lib.tryfind instantiate (Net.match t (#thm_cache s))
     in
       if not (List.null (#large_thm_cache s)) andalso
-         SmtResource.term_nodes_up_to 16384 t > 16384 then
+         SmtResource.term_nodes_up_to theorem_net_node_limit t >
+           theorem_net_node_limit then
         let
           val order = SmtSkeletonProve.new_semantic_order ()
           fun exact_large (saved, thm) =
@@ -1068,7 +1074,8 @@ local
           (Net.match t (#thm_cache s))
     in
       if not (List.null (#large_thm_cache s)) andalso
-         SmtResource.term_nodes_up_to 16384 t > 16384 then
+         SmtResource.term_nodes_up_to theorem_net_node_limit t >
+           theorem_net_node_limit then
         (case List.find
            (fn (saved, _) =>
              CPC_ProofReplay.sharing_aware_aconv saved t)
@@ -2201,20 +2208,25 @@ local
        target;
      measure target)
 
+  (* Initial limits for the checked schematic Boolean clause routes. *)
   val max_def_axiom_boolean_spine_nodes = 512
   val max_def_axiom_boolean_comparisons = 4096
   val max_def_axiom_atom_compare_nodes = 256
   val max_def_axiom_atom_compare_work = 131072
 
-  fun def_axiom_clause_frontier keep_negated_disjunctions (state : state) =
-    if Library.no_fastpath () then
-      if keep_negated_disjunctions then SmtSkeletonProve.clause_frontier_prove
-      else SmtSkeletonProve.clause_frontier_prove_initial
-    else
-      (if keep_negated_disjunctions then
-         SmtSkeletonProve.clause_frontier_prove_indexed
-       else SmtSkeletonProve.clause_frontier_prove_indexed_initial)
-        (#frontier_context state) (def_axiom_skeleton_context state)
+  fun def_axiom_clause_frontier keep_negated_disjunctions (state : state)
+      limit =
+    let
+      val prove = if Library.no_fastpath () then
+        if keep_negated_disjunctions then
+          SmtSkeletonProve.clause_frontier_prove
+        else SmtSkeletonProve.clause_frontier_prove_initial
+      else
+        (if keep_negated_disjunctions then
+           SmtSkeletonProve.clause_frontier_prove_indexed
+         else SmtSkeletonProve.clause_frontier_prove_indexed_initial)
+          (#frontier_context state) (def_axiom_skeleton_context state)
+    in prove (SmtResource.scaled limit) end
 
   datatype def_axiom_disjunction_step =
       DefAxiomDisjunctionLeft of term
@@ -2239,10 +2251,10 @@ local
 
   fun bounded_def_axiom_work counter maximum kind =
     (counter := !counter + 1;
-     if !counter <= maximum then ()
-     else raise DEF_AXIOM_DECLINE
-       ("def_axiom_boolean_spine",
-        kind ^ " exceeds its structural bound"))
+     if SmtResource.exceeds maximum (!counter) then
+       raise DEF_AXIOM_DECLINE ("def_axiom_boolean_spine",
+         kind ^ " exceeds its structural bound")
+     else ())
 
   fun def_axiom_conjunction counter target =
     let
@@ -2405,6 +2417,8 @@ local
 
   fun def_axiom_member_schema target =
     let
+      val atom_limit = SmtResource.scaled max_def_axiom_atom_compare_nodes
+      val overflow = SmtResource.exceeds_effective atom_limit
       val _ = boolSyntax.is_disj target orelse
         def_axiom_decline "def_axiom_conjunction_member"
           "target is not a disjunction"
@@ -2420,22 +2434,24 @@ local
 
       fun add_work amount =
         (comparison_work := !comparison_work + amount;
-         if !comparison_work <= max_def_axiom_atom_compare_work then ()
-         else def_axiom_decline "def_axiom_conjunction_member"
-           "Boolean atom comparison work exceeds its structural bound")
+         if SmtResource.exceeds max_def_axiom_atom_compare_work
+             (!comparison_work) then
+           def_axiom_decline "def_axiom_conjunction_member"
+             "Boolean atom comparison work exceeds its structural bound"
+         else ())
 
       fun same_member actual =
         if Portable.pointer_eq (actual, right) then true
         else
           let
             val actual_nodes = SmtResource.term_nodes_up_to
-              max_def_axiom_atom_compare_nodes actual
+              atom_limit actual
             val right_nodes = SmtResource.term_nodes_up_to
-              max_def_axiom_atom_compare_nodes right
+              atom_limit right
             val _ = add_work (actual_nodes + right_nodes)
           in
-            actual_nodes <= max_def_axiom_atom_compare_nodes andalso
-            right_nodes <= max_def_axiom_atom_compare_nodes andalso
+            not (overflow actual_nodes) andalso
+            not (overflow right_nodes) andalso
             Term.aconv actual right
           end
 
@@ -2491,6 +2507,8 @@ local
      one of the complementary literals. *)
   fun def_axiom_clause_schema target =
     let
+      val atom_limit = SmtResource.scaled max_def_axiom_atom_compare_nodes
+      val overflow = SmtResource.exceeds_effective atom_limit
       val disjunction_nodes = ref 0
       val conjunction_nodes = ref 0
       val comparisons = ref 0
@@ -2499,12 +2517,14 @@ local
 
       fun add_work amount =
         (comparison_work := !comparison_work + amount;
-         if !comparison_work <= max_def_axiom_atom_compare_work then ()
-         else def_axiom_decline "def_axiom_conjunction_clause"
-           "Boolean atom comparison work exceeds its structural bound")
+         if SmtResource.exceeds max_def_axiom_atom_compare_work
+             (!comparison_work) then
+           def_axiom_decline "def_axiom_conjunction_clause"
+             "Boolean atom comparison work exceeds its structural bound"
+         else ())
 
       fun term_nodes actual = SmtResource.term_nodes_up_to
-        max_def_axiom_atom_compare_nodes actual
+        atom_limit actual
 
       fun same_actual (left, left_nodes) (right, right_nodes) =
         (bounded_def_axiom_work comparisons
@@ -2512,8 +2532,8 @@ local
          if Portable.pointer_eq (left, right) then true
          else
            (add_work (left_nodes + right_nodes);
-            left_nodes <= max_def_axiom_atom_compare_nodes andalso
-            right_nodes <= max_def_axiom_atom_compare_nodes andalso
+            not (overflow left_nodes) andalso
+            not (overflow right_nodes) andalso
             Term.aconv left right))
 
       fun disjunction current entries =
@@ -2664,6 +2684,8 @@ local
 
   fun instantiate_def_axiom_schematic target substitution theorem =
     let
+      val atom_limit = SmtResource.scaled max_def_axiom_atom_compare_nodes
+      val overflow = SmtResource.exceeds_effective atom_limit
       val _ = List.null (Thm.hyp theorem) orelse
         raise ERR "instantiate_def_axiom_schematic"
           "schematic theorem has hypotheses"
@@ -2674,18 +2696,18 @@ local
       val alpha_work = ref 0
       fun add_alpha_work amount =
         (alpha_work := !alpha_work + amount;
-         if !alpha_work <= max_def_axiom_atom_compare_work then ()
-         else raise SmtSkeletonProve.REANCHOR_LIMIT)
+         if SmtResource.exceeds max_def_axiom_atom_compare_work (!alpha_work)
+         then raise SmtSkeletonProve.REANCHOR_LIMIT else ())
       fun small_alpha left right =
         let
           val left_nodes = SmtResource.term_nodes_up_to
-            max_def_axiom_atom_compare_nodes left
+            atom_limit left
           val right_nodes = SmtResource.term_nodes_up_to
-            max_def_axiom_atom_compare_nodes right
+            atom_limit right
           val _ = add_alpha_work (left_nodes + right_nodes)
         in
-          if left_nodes <= max_def_axiom_atom_compare_nodes andalso
-             right_nodes <= max_def_axiom_atom_compare_nodes then
+          if not (overflow left_nodes) andalso
+             not (overflow right_nodes) then
             Thm.ALPHA left right
           else raise SmtSkeletonProve.REANCHOR_LIMIT
         end
@@ -2901,33 +2923,32 @@ local
           else tautLib.TAUT_PROVE target
         end) target
 
+  (* Initial limits for word replay by conditional case splitting. *)
+  val conditional_word_dag_budget = 128
+  val conditional_word_width_budget = 8
+
   fun bounded_conditional_word_prove target =
     let
-      (* Splitting conditionals is exponential in their Boolean spine.
-         This helper is a small finite-word rewrite rung; larger shared
-         character DAGs stay on their dedicated bounded routes. *)
-      val maximum = 128
       val _ = SmtWordProve.has_word_atom target orelse
         raise ERR "bounded_conditional_word_prove"
           "goal is outside the finite-word fragment"
       val _ = not (has_arith_atom target) orelse
         raise ERR "bounded_conditional_word_prove"
           "mixed arithmetic/word goal is outside this fragment"
-      fun oversized_word subterm =
-        wordsSyntax.is_word_type (Term.type_of subterm) andalso
-        Arbnum.toInt (wordsSyntax.size_of subterm) > 8
-        handle Overflow => true
-      val _ = not (#found
-          (Library.term_contains_measure oversized_word target)) orelse
-        raise ERR "bounded_conditional_word_prove"
-          "conditional word width exceeds the admission bound"
       val _ = #found (Library.term_contains_measure boolSyntax.is_cond target)
         orelse raise ERR "bounded_conditional_word_prove"
           "finite-word goal contains no conditional"
-      val observed = SmtResource.dag_nodes_up_to maximum target
-      val _ = observed <= maximum orelse
-        raise ERR "bounded_conditional_word_prove"
-          "conditional finite-word DAG exceeds the admission bound"
+      val width = Arbnum.fromInt
+        (SmtResource.scaled conditional_word_width_budget)
+      fun oversized_word subterm =
+        wordsSyntax.is_word_type (Term.type_of subterm) andalso
+        Arbnum.> (wordsSyntax.size_of subterm,width)
+      val _ = if #found (Library.term_contains_measure oversized_word target)
+        then SmtResource.raise_limit "bounded_conditional_word_prove"
+          "conditional word width exceeds its admission budget"
+        else ()
+      val _ = SmtResource.check_nodes "bounded_conditional_word_prove"
+        SmtResource.dag_nodes_up_to conditional_word_dag_budget target
     in
       SmtResource.with_resource_step_time "BitVector"
         "z3-rewrite-conditional-fp-word"
@@ -3159,6 +3180,9 @@ local
           "packed reconstruction does not match the target"
     in theorem end
 
+  (* Initial native simplification allowance for packed word atoms. *)
+  val packed_atom_node_budget = 256
+
   fun rewrite_fp_packed_atom_internal field_schema
       (context : fp_context) target =
     let
@@ -3254,12 +3278,14 @@ local
           (SmtFpGraph.convert_word_projection term
            handle Conv.UNCHANGED =>
              if shared_target andalso
-                SmtResource.term_nodes_up_to 256 term <= 256 andalso
                 (wordsSyntax.is_word_extract term orelse
                  (case Lib.total boolSyntax.dest_eq term of
                     SOME (left, _) =>
                       wordsSyntax.is_word_type (Term.type_of left)
-                  | NONE => false)) then
+                  | NONE => false)) andalso
+                (let val limit = SmtResource.scaled packed_atom_node_budget
+                 in not (SmtResource.exceeds_effective limit
+                   (SmtResource.term_nodes_up_to limit term)) end) then
                simpLib.SIMP_CONV
                  (simpLib.++
                    (bossLib.srw_ss(), wordsLib.WORD_EXTRACT_ss)) []
@@ -4155,10 +4181,10 @@ local
      splitting the same conditional branches. *)
   fun def_axiom_word_circuit target =
     let
-      val maximum = SmtResource.max_skeleton_replay_dag_nodes
-      val nodes = SmtResource.dag_nodes_up_to (maximum + 1) target
-      val _ = nodes <= maximum andalso
-        Library.term_contains_type wordsSyntax.is_word_type target orelse
+      val _ = SmtResource.check_nodes "def_axiom_word_circuit"
+        SmtResource.dag_nodes_up_to SmtResource.max_skeleton_replay_dag_nodes
+        target
+      val _ = Library.term_contains_type wordsSyntax.is_word_type target orelse
         raise ERR "def_axiom_word_circuit"
           "goal is outside the bounded word-circuit domain"
     in
@@ -4666,6 +4692,10 @@ local
       Thm.EQ_MP (Thm.ALPHA (Thm.concl instance) t) instance
     end
 
+  (* Size steers larger variable applications to a checked binder instance.
+     The original simplifier remains available when the instance declines. *)
+  val unused_binder_instance_threshold = 64
+
   (* Unused binders can occur beneath retained, used binders. *)
   fun z3_elim_unused (state, t) =
     let
@@ -4677,7 +4707,8 @@ local
            Term.is_comb right andalso
            let val (operator, argument) = Term.dest_comb right in
              Term.is_var operator andalso Term.is_comb argument andalso
-             SmtResource.term_nodes_up_to 64 argument > 64 andalso
+             SmtResource.term_nodes_up_to unused_binder_instance_threshold
+               argument > unused_binder_instance_threshold andalso
              variable_applications argument
            end
          end handle Feedback.HOL_ERR _ => false)
@@ -5623,9 +5654,8 @@ local
 
   fun word_decide_raw target =
     let
-      fun decide named =
-        (SmtWordProve.require_native_tree "word_decide_raw" named;
-         Library.replay_bblast_prove named)
+      val decide = SmtWordProve.with_native_tree "word_decide_raw"
+        Library.replay_bblast_prove
     in
       profile "word-decide(1)(BBLAST)"
         (HOLFlags.with_bflags [(blastLib.print_counterexamples, false)]
@@ -5682,24 +5712,25 @@ local
       val _ = not (List.null definitions) orelse
         raise ERR "rewrite17_under_budget"
           "translation emitted no definitional symbols"
-      val _ = SmtWordProve.require_native_tree "rewrite(17)" target
-      val normalization = normalize theorems target
-      val (normalization_lhs, normalized) =
-        boolSyntax.dest_eq (Thm.concl normalization)
-      val _ = normalization_lhs ~~ target orelse
-        raise ERR "rewrite17_under_budget"
-          "normalization theorem has the wrong left-hand side"
-      val _ = not (Term.aconv target normalized) orelse
-        raise ERR "rewrite17_under_budget"
-          "translation definitions did not occur in rewrite"
-      val _ = SmtWordProve.require_bv_family "rewrite17_under_budget" normalized
-      val _ = SmtResource.check_nodes "rewrite17_under_budget"
-        SmtResource.term_nodes_up_to
-        SmtResource.max_bv_replay_term_nodes normalized
-      val decision = decide normalized
-    in
-      Thm.EQ_MP (Thm.SYM normalization) decision
-    end
+      fun work target =
+        let
+          val normalization = normalize theorems target
+          val (normalization_lhs, normalized) =
+            boolSyntax.dest_eq (Thm.concl normalization)
+          val _ = normalization_lhs ~~ target orelse
+            raise ERR "rewrite17_under_budget"
+              "normalization theorem has the wrong left-hand side"
+          val _ = not (Term.aconv target normalized) orelse
+            raise ERR "rewrite17_under_budget"
+              "translation definitions did not occur in rewrite"
+          val _ = SmtWordProve.require_bv_family "rewrite17_under_budget"
+            normalized
+          val _ = SmtResource.check_nodes "rewrite17_under_budget"
+            SmtResource.term_nodes_up_to
+            SmtResource.max_bv_replay_term_nodes normalized
+          val decision = decide normalized
+        in Thm.EQ_MP (Thm.SYM normalization) decision end
+    in SmtWordProve.with_native_tree "rewrite(17)" work target end
     handle Conv.UNCHANGED =>
       raise ERR "rewrite17_under_budget"
         "translation definitions did not occur in rewrite"
@@ -6082,16 +6113,14 @@ local
           (rewrite_profile rule arithmetic)) target
     end
 
-  (* Native rewrite retries still need a tractable unfolded term. Shared
-     circuits are handled by the graph rungs. *)
+  (* Unfolded size steers an oversized optional proforma retry to the
+     checked rewrite ladder. *)
+  val proforma_retry_tree_limit = SmtResource.max_bv_replay_term_nodes
   fun native_rewrite_retry component target run input =
-    let val limit = SmtResource.max_bv_replay_term_nodes
-    in
-      if SmtResource.current_budget () = SmtResource.Unbudgeted andalso
-         SmtResource.term_nodes_up_to limit target > limit then
-        raise ERR component "unfolded term exceeds native rewrite admission"
-      else run input
-    end
+    if SmtResource.current_budget () = SmtResource.Unbudgeted andalso
+       not (SmtResource.word_tree_within proforma_retry_tree_limit target) then
+      raise ERR component "unfolded term exceeds native rewrite admission"
+    else run input
 
   fun budgeted_rewrite pending run =
     case pending of
@@ -6119,6 +6148,9 @@ local
                else rest)
     in walk limit [target] end
 
+  (* Size steers the order of native and graph word proof. *)
+  val word_rewrite_order_threshold = 256
+
   fun bv_rewrite_prove_with_word_prover word_prover word_arithmetic
       rewrite_profile direct_bv lowered_bv
       pre_bblast definitions remember_refutation target =
@@ -6135,9 +6167,8 @@ local
       exception Refuted
       fun bblast original target =
         let
-          fun run named =
-            (SmtWordProve.require_native_tree "bv_rewrite_prove" named;
-             case Library.replay_bblast_prove_outcome named of
+          val run = SmtWordProve.with_native_tree "bv_rewrite_prove"
+            (fn named => case Library.replay_bblast_prove_outcome named of
               Library.Sat_proved theorem => theorem
             | Library.Sat_counterexample (SOME evaluation) =>
                 if Portable.pointer_eq (named, original) andalso
@@ -6173,7 +6204,8 @@ local
                 else circuit target
             | NONE => circuit target
         in
-          (if SmtResource.term_nodes_up_to 257 target <= 256 then
+          (if SmtResource.term_nodes_up_to word_rewrite_order_threshold target
+                <= word_rewrite_order_threshold then
              bv_next_rung legacy word_graph target
            (* SAT observes quantified formulas as opaque atoms.  First
               isolate checked body equalities by binder congruence rather
@@ -8302,7 +8334,9 @@ local
           let
             val count = Vector.length rights
             val used = Array.array (count, false)
-            val short = count <= 16
+            (* Size steers larger permutations to queues for faster lookup. *)
+            val scan_threshold = 16
+            val short = count <= scan_threshold
             val indices = Susp.delay (fn () => List.tabulate (count, Lib.I))
             fun free j = not (Array.sub (used, j))
             fun select result =
@@ -9367,7 +9401,10 @@ local
         "z3-pure-Boolean-rewrite"
         (SmtSkeletonProve.propositional_prove_reusing_in (!gate_count)
           (#frontier_context state))
-      val maximum = SmtResource.max_skeleton_replay_dag_nodes
+      (* Size steers larger Boolean sources to a preliminary common-gate
+         cut. An oversized or unsuccessful cut falls through to full SAT. *)
+      val common_gate_cut_limit = SmtResource.max_skeleton_replay_dag_nodes
+      val common_gate_tree_limit = SmtResource.max_bv_replay_term_nodes
       (* Name common compound gates only on a large Boolean source. The
          schematic theorem restores their exact values with one INST. *)
       fun cut_prove target =
@@ -9392,7 +9429,7 @@ local
           val nodes = ref (List.length (!substitutions))
           fun abstract term = SmtPointerTable.memo renamed term (fn () =>
             (nodes := !nodes + 1;
-             if !nodes > maximum then
+             if !nodes > common_gate_cut_limit then
                raise ERR "z3-rewrite-Boolean" "common gate view is too large"
              else if Term.is_comb term then
                let
@@ -9406,12 +9443,14 @@ local
                end
              else term))
           val schematic = abstract target
-          val _ = SmtWordProve.require_native_tree
-            "z3-rewrite-Boolean" schematic
+          val _ = if SmtResource.word_tree_within common_gate_tree_limit
+              schematic then ()
+            else raise ERR "z3-rewrite-Boolean" "common gate tree is too large"
           val theorem = Thm.INST (!substitutions) (decide schematic)
         in SmtSkeletonProve.exact_conclusion target theorem end
       fun prove target =
-        if !gate_count <= maximum orelse left_gates = 0 then full target
+        if !gate_count <= common_gate_cut_limit orelse left_gates = 0
+        then full target
         else
           case (SmtResource.try_cpu_slice SmtResource.max_bitblast_step_time
                   (profile "rewrite(entry)(pure-Boolean:common)" cut_prove)
@@ -9677,8 +9716,12 @@ local
   (* Past its DAG limit the skeleton declines, and the caller's legacy
      procedure runs. *)
   fun skeleton_general_attempt state target =
-    let val maximum = SmtResource.max_skeleton_replay_dag_nodes in
-      if SmtResource.dag_nodes_up_to maximum target > maximum then
+    let
+      val budget = SmtResource.max_skeleton_replay_dag_nodes
+      val maximum = SmtResource.scaled budget
+    in
+      if SmtResource.exceeds budget
+          (SmtResource.dag_nodes_up_to maximum target) then
         SmtSkeletonDispatch.Declined
       else SmtSkeletonDispatch.attempt (#skeleton_context state) target
     end
@@ -9693,7 +9736,10 @@ local
   fun bv_literal_projection_in (context : fp_context) premises goal =
     let
       fun decline () = raise ERR "bv_literal_projection" "not a literal slice"
-      val _ = List.length premises<=64 orelse (decline (); false)
+      (* Size steers large contexts to the checked word proof ladder. *)
+      val projection_premise_limit = 64
+      val _ = List.length premises <= projection_premise_limit orelse
+        (decline (); false)
       val _ = #refresh context ()
       val admission=SmtWordGraph.new_type_admission ()
       fun small_type ty =
@@ -10179,7 +10225,7 @@ local
                   if binder_limit error then
                     (accept (recover_binders ())
                      handle Feedback.HOL_ERR _ => raise Feedback.HOL_ERR error)
-                  else raise Feedback.HOL_ERR error)
+                  else retry error)
             | Unknown => general ()
           end
       end
@@ -10891,8 +10937,11 @@ local
           raise ERR "z3_th_lemma_fp"
             "shared circuit proof did not close the exact target"
       in proof end
+    (* Size steers the order of symbolic and circuit FP proof. *)
+    val symbolic_fp_dag_threshold = 256
     fun circuit_or_symbolic target =
-      if SmtResource.dag_nodes_up_to 257 target <= 256 then
+      if SmtResource.dag_nodes_up_to symbolic_fp_dag_threshold target <=
+         symbolic_fp_dag_threshold then
         (symbolic_fp target
          handle (original as Feedback.HOL_ERR _) =>
            (trace_fp "symbolic declined; shared circuit begin";
@@ -12154,6 +12203,8 @@ local
         (G.plan_imports graph scope dag_limit originals)
       (* Remaining binders must have known dependencies. Retain the old
          bounded binder admission; do not treat an opaque binder as closed. *)
+      val binder_limit =
+        SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       val opened = ref (Redblackmap.mkDict Int.compare)
       fun open_node node =
         case Redblackmap.peek (!opened, G.node_id node) of
@@ -12167,8 +12218,7 @@ local
                     val term = G.representative graph node
                     val _ = ignore (SmtResource.term_children term)
                   in
-                    #node (G.admit_binder graph scope
-                      SmtResource.max_bv_replay_term_nodes term)
+                    #node (G.admit_binder graph scope binder_limit term)
                   end
               | _ => node
             val () = opened := Redblackmap.insert
@@ -12199,7 +12249,7 @@ local
         {scope = scope, allocated = allocated, sources = sources,
          needed = needed, roots = roots}
       val admission = {metric = G.RawNodes,
-        limit = SmtResource.max_bv_replay_term_nodes,
+        limit = binder_limit,
         check_type = fn _ => ()}
       val projection_budget = Z3_DefinitionProjection.operand_budget
       val large_original = List.exists (fn node =>

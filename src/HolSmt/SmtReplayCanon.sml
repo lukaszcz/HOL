@@ -153,8 +153,8 @@ struct
   local
     val word_add = wordsLib.WORD_ADD_CANON_CONV
 
-    (* Use shared coefficients for at least 1,024 occurrences of one
-       variable when their total fits the concrete word width. *)
+    (* Depth steers repeated additions to the shared-coefficient conversion. *)
+    val shared_add_depth = 10
     fun no_wrap_depth root =
       let
         fun descend depth term =
@@ -164,7 +164,7 @@ struct
               else NONE
             end
           else
-            if depth >= 10 andalso Term.is_var term then
+            if depth >= shared_add_depth andalso Term.is_var term then
               let val width = fcpSyntax.dest_numeric_type
                 (wordsSyntax.dim_of term)
               in
@@ -776,17 +776,32 @@ struct
 
   (* Binder interning is optional here. Keep the opaque fallback when its
      native island cannot be admitted, without opening an unadmitted body.
-     Admitted small alpha-equivalent binders must still share an ID, so a
-     reflexive schema sees a single hole for their two occurrences. *)
-  fun import_binder_island graph scope maximum operation term =
-    (admit_native operation term;
-     G.admit_binder graph scope maximum term)
-    handle Feedback.HOL_ERR detail =>
-      if SmtResource.is_limit detail andalso
-          (Feedback.top_function_of detail = operation orelse
-           Feedback.top_function_of detail = "canon-type-work") then
-        (admit_type (Term.type_of term);G.import graph scope 1 term)
-      else raise Feedback.HOL_ERR detail
+     Admitted small alpha-equivalent binders still share an ID. *)
+  (* Raw size steers large opaque islands away from optional interning. *)
+  val opaque_binder_intern_limit = SmtResource.max_bv_replay_term_nodes
+
+  fun import_binder_island_with_limit graph scope maximum operation term =
+    let
+      fun attempt term =
+        if maximum > opaque_binder_intern_limit andalso
+           not (Option.isSome (SmtReplayImport.bounded_raw_size_with_type_check
+             admit_count_type opaque_binder_intern_limit term))
+        then NONE
+        else
+          (admit_native operation term;
+           SOME (G.admit_binder graph scope maximum term))
+        handle Feedback.HOL_ERR detail =>
+          if SmtResource.is_limit detail andalso
+              (Feedback.top_function_of detail = operation orelse
+               Feedback.top_function_of detail = "canon-type-work")
+          then NONE else raise Feedback.HOL_ERR detail
+    in case #1 (SmtResource.track_step_breach_with false attempt term) of
+        SOME source => source
+      | NONE => (admit_type (Term.type_of term); G.import graph scope 1 term)
+    end
+
+  fun import_binder_island graph scope budget =
+    import_binder_island_with_limit graph scope (SmtResource.scaled budget)
 
   (* Optional sharing retains the old DAG allowance and opaque-binder
      fallback. Exhaustion is still identity, never a new replay refusal. *)
@@ -828,9 +843,10 @@ struct
         let
           val graph = G.new ()
           val scope = G.root_scope graph
-          val _ = if reuse_atoms then ignore (G.plan_import graph scope
-              maximum root) else ()
-          val binder = import_binder_island graph scope maximum
+          val _ = if reuse_atoms andalso
+            not (G.import_fits graph scope maximum root) then raise SHARE_LIMIT
+            else ()
+          val binder = import_binder_island_with_limit graph scope maximum
             "canon-binder-sharing"
         in #bridge (#1 (import_nodewise graph scope (SOME maximum)
           reuse_atoms binder root))
@@ -841,22 +857,16 @@ struct
       else prove true
     end
     handle SHARE_LIMIT => checked_refl root
-      | Feedback.HOL_ERR error =>
-          if Feedback.top_structure_of error = "SmtReplayGraph" andalso
-             Feedback.top_function_of error = "import" andalso
-             Feedback.message_of error =
-               "application import DAG budget exhausted"
-          then checked_refl root else raise Feedback.HOL_ERR error
 
   fun share_conv root =
-    share_with_limit SmtResource.max_bv_replay_term_nodes root
+    share_with_limit (SmtResource.scaled SmtResource.max_bv_replay_term_nodes)
+      root
 
   (* Expose exactly a declaration's constructor shape, not an arbitrary
      depth of the source DAG. Pattern variables are opaque typed holes;
      repeated source IDs share a hole at the same declaration Type, even
      across different pattern vars. Distinct generic Types must stay apart
-     until specialization. This handles reflexivity without matching the
-     expanded operand. *)
+     until specialization. *)
   fun schema_patterns theorem =
     List.map (boolSyntax.lhs o Thm.concl) (Rewrite.mk_rewrites theorem)
 
@@ -864,7 +874,7 @@ struct
     let
       val laws = cpc_alias_rewrites @
         [boolTheory.EQ_SYM_EQ,boolTheory.CONJ_COMM,boolTheory.DISJ_COMM,
-         boolTheory.REFL_CLAUSE,HolSmtTheory.COND_NEG,
+         HolSmtTheory.COND_NEG,
          integerTheory.INT_NOT_LT,integerTheory.INT_NOT_LE,
          realTheory.REAL_NOT_LT,realTheory.REAL_NOT_LE,
          integerTheory.INT_ADD_COMM,realTheory.REAL_ADD_COMM]
@@ -878,10 +888,12 @@ struct
       [guarded integerTheory.INT_NOT_LT,guarded realTheory.REAL_NOT_LT]
     end
 
+  (* Initial theorem size for conversion on a compact operator schema. *)
+  val canon_schema_node_budget = 4096
+
   fun compact_schema patterns graph scope conversion source =
     let
       exception Shape
-      val template_limit = 4096
       fun attempt pattern =
         let
           val types = new_type_order ()
@@ -953,7 +965,8 @@ struct
             (Redblackmap.listItems (!holes))
           val schema = checked_graph_schema graph scope
             {theorem = theorem,holes = List.map #2 pairs,
-             operands = List.map #1 pairs,template_limit = template_limit}
+             operands = List.map #1 pairs,
+             template_limit = canon_schema_node_budget}
         in
           if graph_schema_source schema = graph_schema_result schema then
             NONE else SOME schema
@@ -963,6 +976,19 @@ struct
         | choose (pattern::rest) =
             case attempt pattern of NONE => choose rest | some => some
     in choose patterns end
+
+  fun open_conversion_binder term =
+    (admit_count_up_to "canon-binder-opening"
+       SmtResource.max_bv_replay_term_nodes term;
+     SmtReplayImport.dest_abs_preserving_names term)
+
+  fun close_conversion_binder term variable body_thm =
+    let
+      val _ = admit_native "canon-binder-opening" term
+      val _ = List.app (admit_native "canon-binder-hypothesis")
+        (Thm.hyp body_thm)
+      val _ = admit_body_result (boolSyntax.rhs (Thm.concl body_thm))
+    in anchor_left term (Thm.ABS variable body_thm) end
 
   (* Discover on IDs and prove only bounded constructor prefixes. The
      original operands enter neither matching nor schema INST: assembly
@@ -979,37 +1005,31 @@ struct
     let
       val graph = G.new ()
       val scope = G.root_scope graph
-      val maximum = SmtResource.max_bv_replay_term_nodes
+      val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       val binder_changed = ref false
       fun binder term =
         if not descend then
-          import_binder_island graph scope maximum "canon-binder-import" term
+          import_binder_island_with_limit graph scope maximum
+            "canon-binder-import" term
         else
           let
             (* Opening only needs the raw body and range classification.
                Name-only clash handling preserves native names without a
                full annotation admission. Unchanged binders need no ABS. *)
-            val _ = admit_count_up_to "canon-binder-opening" maximum term
-            val (variable,body) =
-              SmtReplayImport.dest_abs_preserving_names term
+            val (variable,body) = open_conversion_binder term
             val (body_thm,changed,_) =
               compact_conversion_under_status patterns true revisit proposals
                 (under variable scope_vars) body
-            val result = boolSyntax.rhs (Thm.concl body_thm)
           in
             if not changed then
-              import_binder_island graph scope maximum
+              import_binder_island_with_limit graph scope maximum
                 "canon-binder-import" term
             else
               let
                 (* ABS and the final alpha anchor can inspect BOTH sides,
                    including annotations erased by the body conversion. *)
                 val _ = binder_changed := true
-                val _ = admit_native "canon-binder-opening" term
-                val _ = List.app (admit_native "canon-binder-hypothesis")
-                  (Thm.hyp body_thm)
-                val _ = admit_body_result result
-                val theorem = anchor_left term (Thm.ABS variable body_thm)
+                val theorem = close_conversion_binder term variable body_thm
                 val target = boolSyntax.rhs (Thm.concl theorem)
                 val _ = admit_native "canon-binder-import" target
                 val imported = G.admit_binder graph scope maximum target
@@ -1487,22 +1507,86 @@ struct
 
   fun z3_rewrite_canon_conv tm = #1 (z3_rewrite_canon_with_source tm)
 
-  fun reflexive_orientation order term =
+  (* Prove reflexivity even when optional sharing keeps two opaque nodes.
+     The order admits native binder comparison. The kernel checks equality. *)
+  fun reflexive_reduction order term =
     if boolSyntax.is_eq term then
       let val (left,right) = boolSyntax.dest_eq term in
         if order (left,right) = EQUAL then
-          SOME (Conv.REWR_CONV boolTheory.REFL_CLAUSE)
+          let val equal =
+            if Term.is_abs left andalso not (Portable.pointer_eq (left,right))
+            then Thm.ALPHA left right
+            else nodewise_equality left right
+          in SOME (exact_left term (Drule.EQT_INTRO equal)) end
         else NONE
       end
     else NONE
 
   fun reflexive_equality_conv term =
     let val _ = boolSyntax.dest_eq term in
-      root_conversion (reflexive_orientation (new_term_order ())) term
+      case reflexive_reduction (new_term_order ()) term of
+        SOME theorem => theorem
+      | NONE => raise Conv.UNCHANGED
     end
 
-  fun reflexive_canon_conv term = compact_conversion true false
-    (reflexive_orientation (new_term_order ())) term
+  (* Descend with checked anchors for applications and abstractions. *)
+  fun new_checked_descending_rewriter under before_children after_children =
+    let
+      val seen = new_pointer_table ()
+      fun equation original NONE = checked_refl original
+        | equation _ (SOME theorem) = theorem
+      fun visit current = SmtPointerTable.memo seen current (fn () =>
+        case before_children current of
+          SOME theorem => SOME theorem
+        | NONE =>
+            if Term.is_comb current then rebuild current
+            else if Term.is_abs current then under visit current
+            else NONE)
+      and rebuild current =
+        let
+          (* Retain these occurrences for proof assembly. Decoding the
+             application again can produce fresh views of a lazy binder. *)
+          val (operator,operand) = Term.dest_comb current
+          val left = visit operator
+          val right = visit operand
+        in
+          case (left,right) of
+            (NONE,NONE) => NONE
+          | _ =>
+              let
+                val left = equation operator left
+                val right = equation operand right
+                val _ = admit_type (Term.type_of current)
+                val target = SmtReplayLeafProof.application
+                  (right_side left) (right_side right)
+                val theorem = application_bridge current target left right
+              in
+                case after_children target of
+                  NONE => SOME theorem
+                | SOME reduced => SOME (Thm.TRANS theorem reduced)
+              end
+        end
+    in visit end
+
+  fun descend_conversion_binder visit term =
+    let val (variable, body) = open_conversion_binder term
+    in Option.map (close_conversion_binder term variable) (visit body) end
+
+  fun reflexive_canon_conv term =
+    let
+      val order = new_term_order ()
+      fun possible current =
+        boolSyntax.is_eq current andalso
+        order (boolSyntax.dest_eq current) = EQUAL
+      val reduce = reflexive_reduction order
+    in
+      if may_trigger possible term then
+        case new_checked_descending_rewriter descend_conversion_binder
+               reduce reduce term of
+          SOME theorem => theorem
+        | NONE => checked_refl term
+      else checked_refl term
+    end
 
   fun equality_canon_conv term =
     #1 (orient_canon_status equality_orientation term)
@@ -1659,46 +1743,72 @@ struct
      collection laws, including atoms below binders and opaque functions. *)
   fun finite_collection_conv premises accepts =
     let
-      val facts = List.foldl (fn (theorem, known) =>
+      val facts = Susp.delay (fn () => List.foldl (fn (theorem, known) =>
         let val atom = Thm.concl theorem in
           if is_finiteness atom
           then Redblackmap.insert (known, atom, theorem) else known
-        end) (Redblackmap.mkDict Term.compare) premises
+        end) (Redblackmap.mkDict (new_term_order ())) premises)
       val rules = Susp.force finite_collection_rules
       val memo = new_pointer_table ()
       fun prove tm =
         SmtPointerTable.memo memo tm (fn () => prove_one tm)
       and prove_one tm =
-        case Redblackmap.peek (facts, tm) of
+        (admit_native "finite-collection-atom" tm;
+         case Redblackmap.peek (Susp.force facts, tm) of
           SOME theorem => theorem
         | NONE =>
             case Lib.total finite_collection_leaf tm of
               SOME theorem => theorem
-            | NONE => Lib.tryfind (apply_rule tm) rules
+            | NONE => Lib.tryfind (apply_rule tm) rules)
       and apply_rule tm select =
         let
           val instance = select tm
           val (premises, _) = boolSyntax.strip_imp (Thm.concl instance)
         in Drule.LIST_MP (List.map prove premises) instance end
-      fun at_atom _ tm =
+      fun at_atom tm =
         if accepts tm then
-          SOME (SOME (Drule.EQT_INTRO (prove tm)))
-          handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
+          (SOME (Drule.EQT_INTRO (prove tm))
+           handle error as Feedback.HOL_ERR detail =>
+             if SmtResource.is_limit detail
+             then raise error else NONE
+           | Conv.UNCHANGED => NONE)
         else NONE
-      fun binder visit tm =
+      fun descend visit term =
         let
-          val _ = SmtResource.term_children tm
-          fun body term =
-            case visit term of
-              SOME proof => proof
-            | NONE => raise Conv.UNCHANGED
-        in SOME (Conv.ABS_CONV body tm) handle Conv.UNCHANGED => NONE end
-      val rewrite = new_shared_rewriter_with_binders binder (Lib.K Lib.I)
-        {whole = at_atom, node = fn _ => fn _ => NONE}
+          val (variable, body) = open_conversion_binder term
+          fun mentions v hyp = HOLset.member
+            (SmtReplayImport.free_variables_dag_using
+               (admit_native "canon-binder-hypothesis") hyp, v)
+          fun conflicts freshen_if_unknown v theorem =
+            let
+              val lhs = boolSyntax.lhs (Thm.concl theorem)
+              fun conflict hyp = Option.getOpt
+                (SmtResource.optional_step_metadata (mentions v) hyp,
+                 freshen_if_unknown)
+            in
+              (HOLset.member (Thm.hypset theorem, lhs) andalso conflict lhs)
+              orelse List.exists conflict (Thm.hyp theorem)
+            end
+          fun close v theorem = close_conversion_binder term v theorem
+          (* Retry the body before admitting the hypotheses of a theorem
+             selected at the old name. Only a lexical collision retries. *)
+          fun finish freshen_if_unknown v theorem =
+            if conflicts freshen_if_unknown v theorem then
+              let
+                val _ = admit_native "canon-binder-opening" term
+                val name = #1 (Term.dest_var (Term.genvar (Term.type_of v)))
+                val (opened, renamed_body) =
+                  open_conversion_binder (Term.rename_bvar name term)
+              in Option.mapPartial (finish false opened) (visit renamed_body) end
+            else SOME (close v theorem)
+        in Option.mapPartial (finish true variable) (visit body)
+        end
+      val rewrite = new_checked_descending_rewriter descend at_atom
+        (fn _ => NONE)
     in fn term =>
-      (SmtResource.check_nodes "finite_collection_conv"
-         SmtResource.term_nodes_up_to SmtResource.max_bv_replay_term_nodes term;
-       case rewrite term of SOME theorem => theorem | NONE => Thm.REFL term)
+      (admit_count_up_to "finite_collection_conv"
+         SmtResource.max_bv_replay_term_nodes term;
+       case rewrite term of SOME theorem => theorem | NONE => checked_refl term)
     end
 
   val negation_conv =

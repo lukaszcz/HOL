@@ -112,11 +112,13 @@ struct
   fun closed_extension_conv evaluate heads arity is_value t =
     let
       val (head, args) = boolSyntax.strip_comb t
-      val limit = SmtResource.max_bitblast_term_nodes
+      val budget = SmtResource.max_bitblast_term_nodes
+      val limit = SmtResource.scaled budget
       val _ =
         if named "HolSmt" heads head andalso List.length args = arity andalso
-           SmtResource.term_nodes_up_to limit t <= limit andalso
-           List.null (Term.free_vars t)
+           not (SmtResource.exceeds budget
+             (SmtResource.term_nodes_up_to limit t))
+           andalso List.null (Term.free_vars t)
         then () else raise Conv.UNCHANGED
       val evaluation =
         SmtResource.try_resource_step_time "Sequence" "closed-seq-extension"
@@ -698,11 +700,14 @@ struct
                beta argument. This is optional discovery, not a new input
                limit. Preserve generic application/binder syntax; there is
                no whitelist of controllers or list wrappers. *)
+            (* Literal size steers the speculative match to an opaque hole. *)
+            val speculative_literal_limit = 32
             fun skeleton bound actual =
               if List.exists (fn v => Term.aconv v actual) bound orelse
                   Term.aconv actual boolSyntax.T orelse
                   Term.aconv actual boolSyntax.F orelse
-                  (scalar_literal actual andalso Term.term_size actual <= 32)
+                  (scalar_literal actual andalso
+                   Term.term_size actual <= speculative_literal_limit)
                 then actual
               else if listSyntax.is_nil actual then actual
               else if not (Lib.can listSyntax.dest_list_type
@@ -1870,9 +1875,11 @@ struct
       case budget of
         SmtResource.Budgeted =>
           let
-            val limit = SmtResource.max_bitblast_term_nodes
+            val budget = SmtResource.max_bitblast_term_nodes
+            val limit = SmtResource.scaled budget
             fun bounded t =
-              if SmtResource.term_nodes_up_to limit t > limit then NONE
+              if SmtResource.exceeds budget
+                  (SmtResource.term_nodes_up_to limit t) then NONE
               else SOME (typed_today t)
           in
             Option.join (try_step_time (fn () => bounded t))
@@ -1907,6 +1914,49 @@ struct
     #contextual (checked_procedures admit)
   fun seq_prove t = #prove (default ()) t
   fun seq_rung admit = #rung (checked_procedures admit)
-  fun contextual_rung admit = #contextual_rung (checked_procedures admit)
+  (* A native size refusal can come from shared opaque list operands.
+     Reuse the contextual procedure on typed names for those operands. *)
+  fun contextual_rung admit budget context target =
+    let
+      fun original check =
+        #contextual_rung (checked_procedures check) budget context target
+      fun compact () =
+        let
+          val seen = SmtReplayCanon.new_pointer_table ()
+          fun collect term atoms =
+            if not (SmtPointerTable.mark seen term) then atoms
+            else if Term.is_comb term then
+              let
+                val (head, arguments) = boolSyntax.strip_comb term
+              in
+                if Term.is_var head andalso
+                   listSyntax.is_list_type (Term.type_of term) then
+                  term :: atoms
+                else List.foldl (fn (arg, acc) => collect arg acc)
+                  atoms arguments
+              end
+            else atoms
+          val goal = boolSyntax.list_mk_imp (context, target)
+          val atoms = collect goal []
+          val _ = not (null atoms) orelse
+            raise ERR "contextual_rung" "no opaque list operands"
+          val (abstract, restore) =
+            Library.prepare_arithmetic_abstraction atoms goal
+          fun premises [] tm acc = (List.rev acc, tm)
+            | premises (_ :: rest) tm acc =
+                let val (hyp, body) = boolSyntax.dest_imp tm in
+                  premises rest body (hyp :: acc)
+                end
+          val (hypotheses, body) = premises context abstract []
+          fun instantiate theorem =
+            let val schematic = List.foldr (Lib.uncurry Thm.DISCH)
+              theorem hypotheses
+            in Drule.LIST_MP (List.map Thm.ASSUME context)
+              (restore schematic) end
+        in Option.map (SOME o instantiate)
+          (#contextual_rung (checked_procedures admit) budget hypotheses body)
+        end handle Feedback.HOL_ERR _ => NONE
+    in SmtReplayArithmetic.with_native_source_limit admit (target :: context)
+      original compact end
 
 end

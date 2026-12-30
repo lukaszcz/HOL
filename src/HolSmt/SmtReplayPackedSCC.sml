@@ -27,6 +27,10 @@ struct
     Susp.delay (fn () =>
       Redblackset.addList (set (),List.map G.node_id allocated))
   fun require yes message = if yes then () else raise ERR "resolve" message
+  fun exhaust limit error =
+    (SmtResource.growing_limit_reached limit; raise error)
+  fun require_size limit yes message =
+    if yes then () else exhaust limit (ERR "resolve" message)
   fun check_instantiation_template limit theorem =
     let
       val conclusion = Thm.concl theorem
@@ -39,8 +43,8 @@ struct
          The public negative boundary stops immediately on an abstraction. *)
       fun walk [] count = ()
         | walk (term :: rest) count =
-            if count >= limit then raise ERR "resolve"
-              "packed insertion template exceeds original raw limit"
+            if count >= limit then exhaust limit (ERR "resolve"
+              "packed insertion template exceeds raw limit")
             else if Term.is_abs term then raise ERR "resolve"
               "actual word insertion below a residual binder is forbidden"
             else if Term.is_comb term then
@@ -79,7 +83,7 @@ struct
       (get by_name (G.node_id bit))) pairs)
   exception OperandRefusal of exn
 
-  fun reject error = raise error
+  fun reject limit error = exhaust limit error
 
   fun check_witness_operands bound graph metric limit nodes =
     let
@@ -165,7 +169,7 @@ struct
         let
           val remaining = ref limit
           fun visit term =
-            (require (!remaining > 0) "fresh numeral exceeds graph limit";
+            (require_size limit (!remaining > 0) "fresh numeral exceeds graph limit";
              remaining := !remaining-1;
              if Term.is_comb term then
                let val (operator,operand) = Term.dest_comb term
@@ -301,7 +305,7 @@ struct
         obligation_pairs
       (* Prospective same-limit graph admission includes every generated
          equation BEFORE any type callback, ASSUME or proof-template work. *)
-      val _ = check_witness_operands (SOME reject) graph metric limit
+      val _ = check_witness_operands (SOME (reject limit)) graph metric limit
         obligation_nodes
       val ordinary = List.filter (fn row : E.definition =>
         not (has packed_ids (#stored row))) rows
@@ -313,7 +317,7 @@ struct
          finite templates below, never the actual canonical anchor. Both
          public kernels' term_size traverse syntax without theorem callbacks.
          This fixed-template full traversal is not a general bounded reader. *)
-      fun raw term = require (Term.term_size term <= limit)
+      fun raw term = require_size limit (Term.term_size term <= limit)
         "packed fixed-law input exceeds original raw limit"
       (* Fixed public laws and the exact local identity schema are additional
          raw theorem inputs, under the same limit. They do not gain a fresh
@@ -465,11 +469,13 @@ struct
                in Resolved {resolution = resolution,images = images,
                     assignments = ordinary} end)
     in if null families then RequiresWitness (E.selection env) else run () end
-  fun resolve graph request =
-    resolve_using (SOME reject) false graph request
+  fun resolve graph (request : request) =
+    resolve_using (SOME (reject (#limit (#admission request)))) false graph
+      request
 
-  fun resolve_replay graph request =
+  fun resolve_replay graph (request : request) =
     let
+      val limit = #limit (#admission request)
       (* A witness's actual operands stay shared. If only their unfolded
          size refused this worker, retry it and keep its former error on
          a second decline. The local proof template keeps its own checks. *)
@@ -479,7 +485,7 @@ struct
           ((case run NONE of
                 result as Resolved _ => (result, SOME original)
               | _ => raise original)
-           handle Feedback.HOL_ERR _ => raise original)
+           handle Feedback.HOL_ERR _ => exhaust limit original)
     in
       case attempt
           (fn bound => resolve_using bound false graph request) of

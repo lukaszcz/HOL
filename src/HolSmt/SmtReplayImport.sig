@@ -48,6 +48,9 @@ sig
      not just its domain (standard count_body uses REFL/Beta at the range). *)
   val bounded_raw_size_with_type_check :
     (Type.hol_type -> unit) -> int -> Term.term -> int option
+  (* Count binder slots and admit each count-only opening as above. *)
+  val bounded_tree_size_with_type_check :
+    (Type.hol_type -> unit) -> int -> Term.term -> int option
   (* Same visitor and metric, observing every actual public syntax visit. *)
   val bounded_raw_size_with_type_check_observed :
     {check_type:Type.hol_type -> unit,observe:unit -> unit,limit:int} ->

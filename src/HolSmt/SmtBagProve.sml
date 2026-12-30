@@ -451,8 +451,10 @@ struct
   fun is_native_count_constant tm =
     is_bag_constant tm orelse named "bag" ["FINITE_BAG"] tm
 
-  (* This schedules a proof without premises. Distinct indices here are
-     syntax, so the complete obligation remains available if that fails. *)
+  (* The scan limit steers the isolated-read shortcuts. An incomplete
+     scan leaves the full premise-based ladder available. *)
+  val unmatched_read_scan_limit = SmtResource.max_skeleton_replay_dag_nodes
+
   fun unmatched_membership_read premises target =
     let
       exception OtherUse
@@ -489,7 +491,7 @@ struct
         case read tm of
           SOME _ => [Term.rand tm]
         | NONE => SmtResource.term_children_under (depth > 0) tm
-      val limit = SmtResource.max_skeleton_replay_dag_nodes
+      val limit = unmatched_read_scan_limit
       val size = SmtResource.walk_dag children inspect
         (fn nodes => nodes <= limit) target
 
@@ -529,6 +531,7 @@ struct
   fun new_count_admission () =
     let
       val bindings = SmtReplayCanon.new_pointer_table ()
+      val observations = SmtReplayCanon.new_pointer_table ()
       val check = SmtReplayArithmetic.new_type_check (fn () => ())
       fun fits t = Option.isSome
         (SmtReplayImport.bounded_raw_size_with_type_check check
@@ -536,7 +539,11 @@ struct
       fun open_binder t = SmtPointerTable.memo bindings t (fn () =>
         if fits t then SOME (SmtReplayImport.dest_abs_preserving_names t)
         else NONE)
-    in (fits, open_binder) end
+      (* Role discovery may leave a binder opaque. Actual conversion
+         still uses open_binder and owns its required Type refusal. *)
+      fun peek_binder t = SmtPointerTable.memo observations t (fn () =>
+        Option.join (SmtResource.optional_step_metadata open_binder t))
+    in (check, fits, open_binder, peek_binder) end
 
   fun count_aliases order premises =
     let
@@ -560,7 +567,7 @@ struct
 
   (* Carrier roles are scope-local syntax. An alias can designate a count
      carrier here without putting an equality into a normalization proof. *)
-  fun count_conversion order aliases open_binder roots =
+  fun count_conversion order aliases open_binder peek_binder roots =
     let
       val free_vars = SmtReplayCanon.new_pointer_table ()
       fun body_vars t = SmtPointerTable.memo free_vars t (fn () =>
@@ -611,7 +618,7 @@ struct
                     val parts =
                       if Term.is_abs term then
                         Option.getOpt (Option.join
-                          (Option.map count_arrays (open_binder term)), [])
+                          (Option.map count_arrays (peek_binder term)), [])
                       else case Lib.total boolSyntax.dest_cond term of
                         SOME (_, yes, no) => [yes, no]
                       | NONE =>
@@ -630,7 +637,7 @@ struct
                      mark (List.filter (avoids bound) (carrier_operands tm))
                    else ())
                 else if Term.is_abs tm then
-                  (case open_binder tm of
+                  (case peek_binder tm of
                      SOME (variable, body) => scanner (variable :: bound) body
                    | NONE => ())
                 else ())
@@ -643,7 +650,7 @@ struct
              native_count_node tm orelse constructed tm))
           and constructed tm =
             if Term.is_abs tm then
-              (case Option.join (Option.map count_arrays (open_binder tm)) of
+              (case Option.join (Option.map count_arrays (peek_binder tm)) of
                  SOME arrays => List.all carrier arrays
                | NONE => false)
             else
@@ -674,6 +681,7 @@ struct
             else if Term.is_comb tm then
               relevant (Term.rator tm) orelse relevant (Term.rand tm)
             else if Term.is_abs tm then
+              Option.isSome (peek_binder tm) andalso
               (case inner tm of
                  SOME (_, body, (has_count, _, _)) => has_count body
                | NONE => false)
@@ -879,23 +887,271 @@ struct
   datatype count_observation = Membership of Term.term
                             | Comparison of Term.term | OtherObservation
 
-  fun count_observation fits open_binder tm =
+  fun restore_observation fits [] term = (term, [])
+    | restore_observation fits values result =
+    let
+      (* The experimental kernel checks capture by scanning the inserted
+         value. Keep the unadmitted values schematic beneath binders. *)
+      val held = ref Term.empty_tmset
+      fun check_binder t =
+        if Term.is_abs t then
+          let
+            val _ = if fits t then () else raise Conv.UNCHANGED
+            val free = SmtReplayImport.free_variables_dag_using
+              (fn _ => ()) t
+          in
+            List.app (fn {redex, residue} =>
+              if not (HOLset.member (!held, redex)) andalso
+                 HOLset.member (free, redex) andalso not (fits residue)
+              then held := HOLset.add (!held, redex) else ()) values
+          end
+        else ()
+      fun children _ t = if Term.is_abs t then []
+                        else SmtResource.term_children t
+      val _ = if Thm.kernelid = "expknl" then
+          ignore (SmtResource.walk_dag children check_binder (Lib.K true)
+            result)
+        else ()
+      val subst = List.filter (fn {redex, ...} =>
+        not (HOLset.member (!held, redex))) values
+      val remaining = List.filter (fn {redex, ...} =>
+        HOLset.member (!held, redex)) values
+    in (Term.subst subst result, remaining) end
+
+  (* Open only the LET's lexical prefix. Large non-atomic arguments
+     stay schematic until the observation needs them. *)
+  fun schematic_let_observation check held tm =
+    let
+      val (function, argument) = boolSyntax.dest_let tm
+      val values = ref []
+      fun literal_branch tm =
+        if boolSyntax.is_cond tm then
+          let val (test, yes, no) = boolSyntax.dest_cond tm in
+            if Term.same_const test boolSyntax.T then SOME yes
+            else if Term.same_const test boolSyntax.F then SOME no
+            else NONE
+          end
+        else NONE
+      fun raw_allowance () =
+        SmtResource.scaled SmtResource.max_bv_replay_term_nodes
+      (* The stock raw observer opens closures lazily. Its count-only
+         equality can itself classify a large Type, so keep that rare
+         optional probe under the existing count clock. *)
+      fun admit_stock_raw term =
+        let
+          fun fits () = Option.isSome
+            (SmtReplayImport.bounded_raw_size (raw_allowance ()) term)
+        in
+          case SmtResource.optional_step_metadata
+            (SmtResource.try_within_cpu_time
+               SmtResource.max_hypothesis_entailment_time fits) () of
+            SOME (SOME true) => ()
+          | _ => raise Conv.UNCHANGED
+        end
+      fun scan_experimental inspect term =
+        let
+          val maximum = raw_allowance ()
+          val visited = ref 0
+          fun node () =
+            if !visited >= maximum then raise Conv.UNCHANGED
+            else visited := !visited + 1
+        in
+          Term.raw_fold
+            {atom = fn _ => fn t => (node (); inspect t),
+             bv = fn _ => fn _ => node (),
+             comb = fn _ => fn () => fn () => node (),
+             abs = fn _ => fn _ => fn () => node ()} 0 term
+        end
+      fun scan_raw inspect term =
+        if Thm.kernelid = "expknl" then scan_experimental inspect term
+        else
+          (admit_stock_raw term;
+           HOLset.app inspect
+             (SmtReplayImport.free_variables_dag_using (fn _ => ()) term))
+      fun lazy_range range = Option.isSome (SmtResource.optional_step_metadata
+        SmtReplayTermBridge.admit_type range)
+      fun lazy_beta redex = boolSyntax.rhs (Thm.concl (Thm.Beta (Thm.REFL redex)))
+      fun observe_body tm =
+        if Thm.kernelid = "expknl" then SOME (Term.dest_abs tm)
+        else
+          let val (domain, range) = Type.dom_rng (Term.type_of tm) in
+            if lazy_range range then
+              let val marker = Term.genvar domain in
+                SOME (marker, lazy_beta
+                  (SmtReplayLeafProof.application tm marker))
+              end
+            else NONE
+          end
+      fun strip_literals tm =
+        case literal_branch tm of SOME branch => strip_literals branch
+        | NONE => tm
+      (* The argument of an unused plain LET cannot affect the observation. *)
+      fun unused_let tm =
+        if not (boolSyntax.is_let tm) then NONE
+        else
+          let val (operator, _) = boolSyntax.dest_let tm in
+            if not (Term.is_abs operator) then NONE
+            else
+              case observe_body operator of
+                NONE => NONE
+              | SOME (v, body) =>
+                  let
+                    exception Used
+                    val body = strip_literals body
+                    fun inspect t =
+                      if Term.is_var t andalso Term.aconv t v then raise Used
+                      else ()
+                    fun children _ t =
+                      if Term.is_abs t then (scan_raw inspect t; [])
+                      else SmtResource.term_children t
+                  in
+                    (ignore (SmtResource.walk_dag children inspect
+                       (Lib.K true) body); SOME body)
+                    handle Used => NONE | Conv.UNCHANGED => NONE
+                  end
+          end
+      fun experimental_prefix tm =
+        case literal_branch tm of
+          SOME branch => experimental_prefix branch
+        | NONE =>
+            if Term.is_abs tm then
+              let
+                val (v, body) = Term.dest_abs tm
+                val projected = experimental_prefix body
+              in
+                if Portable.pointer_eq (body, projected) then tm
+                else Term.mk_abs (v, projected)
+              end
+            else
+              case unused_let tm of
+                SOME body => experimental_prefix body
+              | NONE => tm
+      fun occupied name function =
+        let
+          exception Found
+          fun inspect t =
+            if Term.is_var t andalso #1 (Term.dest_var t) = name
+            then raise Found else ()
+          fun children _ t =
+            if Term.is_abs t then (scan_raw inspect t; [])
+            else SmtResource.term_children t
+          (* Dead literal branches at the lexical head are not observed.
+             Once at a read, inspect the complete retained operands. *)
+          fun prefix tm =
+            case literal_branch tm of
+              SOME branch => prefix branch
+            | NONE =>
+                if Term.is_abs tm then
+                  (case observe_body tm of
+                     SOME (_, body) => prefix body
+                   | NONE => scan_raw inspect tm)
+                else
+                  case unused_let tm of
+                    SOME body => prefix body
+                  | NONE => ignore
+                      (SmtResource.walk_dag children inspect (Lib.K true) tm)
+        in (prefix function; false) handle Found => true end
+      fun value_for function domain value =
+        let
+          fun fresh () =
+            let val hole = Term.genvar domain in
+              if occupied (#1 (Term.dest_var hole)) function
+              then fresh () else hole
+            end
+        in
+          if (Term.is_var value orelse Term.is_const value) andalso
+             Portable.pointer_eq (domain, Term.type_of value) then value
+          else
+            let val hole = fresh () in
+              values := {redex = hole, residue = value} :: !values;
+              hole
+            end
+        end
+      (* Demand just the spine of a pair. Follow a held alias in the
+         environment that owned its value, leaving both components intact. *)
+      fun project_component environment value =
+        let
+          fun pick component =
+            case pair_value environment (Term.rand value) of
+              SOME pair => project_component environment (component pair)
+            | NONE => value
+        in
+          if pairSyntax.is_fst value then pick #1
+          else if pairSyntax.is_snd value then pick #2
+          else value
+        end
+      and pair_value environment value =
+        let val value = project_component environment value in
+        if pairSyntax.is_pair value then SOME (pairSyntax.dest_pair value)
+        else if Term.is_var value then
+          let
+            fun lookup [] = NONE
+              | lookup (batch :: outer) =
+                  (case List.find (fn {redex, residue = _} => Term.aconv redex value)
+                          batch of
+                     SOME {redex = _, residue} => pair_value outer residue
+                   | NONE => lookup outer)
+          in lookup environment end
+        else NONE end
+      fun apply function value =
+        if Term.is_abs function then
+          let
+            val function = if Thm.kernelid = "expknl"
+                           then experimental_prefix function else function
+            val (domain, range) = Type.dom_rng (Term.type_of function)
+            val redex = SmtReplayLeafProof.application
+              function (value_for function domain
+                (project_component (!values :: held) value))
+          in
+            if Thm.kernelid = "expknl" then
+              (scan_experimental (fn _ => ()) function; Term.beta_conv redex)
+            else if lazy_range range then lazy_beta redex
+            (* Observation syntax needs no equality at the result Type. *)
+            else (admit_stock_raw function; Term.beta_conv redex)
+          end
+        else if Term.is_comb function andalso
+                Term.same_const (Term.rator function) pairSyntax.uncurry_tm
+        then
+          let
+            val (left, right) =
+              case pair_value (!values :: held) value of
+                SOME components => components
+              | NONE =>
+                  (check (Term.type_of value);
+                   (pairSyntax.mk_fst value, pairSyntax.mk_snd value))
+          in apply (apply (Term.rand function) left) right end
+        else raise Conv.UNCHANGED
+      val result = apply function argument
+    in (result, !values) end
+
+  fun count_observation check fits open_binder tm =
     let
       val (binders, body) = count_quantifiers open_binder tm
       val atom = if boolSyntax.is_neg body then boolSyntax.dest_neg body
                  else body
-      (* These checked reductions are used only to compare observations.
-         The final transport still uses the original source theorem. *)
-      fun project_let tm =
-        if boolSyntax.is_let tm andalso fits tm then
-          PairedLambda.GEN_LET_CONV tm
-        else raise Conv.UNCHANGED
-      val atom =
-        if boolSyntax.is_let atom then boolSyntax.rhs (Thm.concl
-          (Conv.QCONV (Conv.REPEATC project_let) atom))
-        else atom
+      (* Only the observation key is restored after schematic projection.
+         Native transport still checks the original source and target. *)
+      fun project held tm =
+        SmtResource.optional_step_metadata
+          (schematic_let_observation check held) tm
+        handle Conv.UNCHANGED => NONE
+      (* The newest substitutions can refer to values from an outer LET.
+         Keep the batches in the order needed to restore an observation. *)
+      fun project_lets held tm =
+        if boolSyntax.is_let tm then
+          case project held tm of
+            SOME (result, []) => project_lets held result
+          | SOME (result, values) => project_lets (values :: held) result
+          | NONE => (tm, held)
+        else if boolSyntax.is_cond tm then
+          let val (test, yes, no) = boolSyntax.dest_cond tm in
+            if Term.same_const test boolSyntax.T then project_lets held yes
+            else if Term.same_const test boolSyntax.F then project_lets held no
+            else (tm, held)
+          end
+        else (tm, held)
+      val (atom, held) = project_lets [] atom
       val (head, args) = boolSyntax.strip_comb atom
-      fun close term = boolSyntax.list_mk_abs (List.map #2 binders, term)
       fun comparison term =
         let
           val term =
@@ -907,7 +1163,7 @@ struct
                                         term)
         in
           if Term.is_comb selected andalso Term.type_of selected = numSyntax.num
-          then Comparison (close selected) else OtherObservation
+          then Comparison selected else OtherObservation
         end
       fun literal t = numSyntax.is_numeral t orelse intSyntax.is_int_literal t
       val ordering = List.exists (Term.same_const head)
@@ -916,7 +1172,7 @@ struct
          intSyntax.greater_tm, intSyntax.geq_tm, boolSyntax.equality]
       val observed =
         case membership_read atom of
-          SOME read => Membership (close read)
+          SOME read => Membership read
         | NONE =>
             case args of
               [left, right] =>
@@ -924,24 +1180,28 @@ struct
                 else if ordering andalso literal right then comparison left
                 else OtherObservation
             | _ => OtherObservation
-    in (List.map #1 binders, observed) end
+    in (binders, observed, held) end
 
   fun prove_count_assumption premises target =
     let
       val ERR = ERR "count_assumption_prove"
       val order = SmtSkeletonProve.new_semantic_order ()
-      val (fits, open_binder) = new_count_admission ()
-      val aliases = count_aliases order premises
-      val roots = target :: List.map Thm.concl premises
-      val (relevant, convert, fallback) =
-        count_conversion order aliases open_binder roots
-      val alias_match = count_alias_match order aliases open_binder premises
+      val (check, fits, open_binder, peek_binder) = new_count_admission ()
+      val aliases = Susp.delay (fn () => count_aliases order premises)
+      val conversion = Susp.delay (fn () => count_conversion order
+        (Susp.force aliases) open_binder peek_binder
+        (target :: List.map Thm.concl premises))
+      fun relevant tm = #1 (Susp.force conversion) tm
+      fun convert tm = #2 (Susp.force conversion) tm
+      fun fallback tm = #3 (Susp.force conversion) tm
+      val alias_match = Susp.delay (fn () =>
+        count_alias_match order (Susp.force aliases) open_binder premises)
       val goal = Susp.delay (fn () => convert target)
       val native_goal = Susp.delay (fn () => fallback target)
       val matched_goal = Susp.delay (fn () => count_echo_conv target)
       val target_shape = Susp.delay (fn () =>
-        count_observation fits open_binder target)
-      val target_scopes = Susp.delay (fn () => count_scopes open_binder target)
+        count_observation check fits peek_binder target)
+      val target_scopes = Susp.delay (fn () => count_scopes peek_binder target)
       val scope_evidence = SmtReplayCanon.new_pointer_table ()
       fun native body = SmtPointerTable.memo scope_evidence body
         (fn () => has_native_bag_encoding body)
@@ -955,7 +1215,7 @@ struct
             | NONE => false
         in
           Redblackmap.numItems targets > 0 andalso
-          Redblackmap.existsi matches (count_scopes open_binder source)
+          Redblackmap.existsi matches (count_scopes peek_binder source)
         end
       fun transport bridge equality theorem =
         let val wanted = boolSyntax.rhs (Thm.concl equality)
@@ -966,17 +1226,68 @@ struct
         if order (actual, wanted) = EQUAL
         then SmtReplayTermBridge.nodewise_equality actual wanted
         else raise ERR "count observations differ"
-      fun eligible (binders, observation) =
+      (* If a raw capture check refused, the matching application and
+         binder Types still select a candidate. The original size refusal
+         is reported by count_echo_conv on that candidate's exact term. *)
+      val typed_shape = Susp.delay (fn () =>
+        SmtReplayTermBridge.new_term_order_using
+          SmtReplayTermBridge.free_variable_order
+          (fn types => fn (left, right) =>
+            types (Term.type_of left, Term.type_of right)) ())
+      val sort_order = Susp.delay SmtReplayTermBridge.new_type_order
+      fun eligible (binders, observation, held) =
         let
-          val (target_binders, target_observation) = Susp.force target_shape
-        in binders = target_binders andalso
+          val (target_binders, target_observation, target_held) =
+            Susp.force target_shape
+          fun restore values term =
+            let
+              fun apply (batch, (current, incomplete)) =
+                (case SmtResource.optional_step_metadata
+                        (restore_observation fits batch) current of
+                   SOME (result, pending) =>
+                     (result, incomplete orelse not (null pending))
+                 | NONE => (current, true))
+                handle Conv.UNCHANGED => (current, true)
+            in List.foldl apply (term, false) values end
+          fun close scope term =
+            boolSyntax.list_mk_abs (List.map (fn (_, v) => v) scope, term)
+          fun compare (left, right) =
+            Susp.force sort_order (Term.type_of left, Term.type_of right) =
+              EQUAL andalso
+            let
+              val (left, left_pending) = restore held left
+              val (right, right_pending) = restore target_held right
+              val compare =
+                if left_pending orelse right_pending then Susp.force typed_shape
+                else order
+            in
+              compare (close binders left, close target_binders right) = EQUAL
+            end
+          fun matches (left, right) =
+            if null binders then
+              compare (Term.rand left, Term.rand right) andalso
+              compare (Term.rator left, Term.rator right)
+            else compare (left, right)
+        in List.map #1 binders = List.map #1 target_binders andalso
           (case (observation, target_observation) of
-             (Membership source, Comparison target) =>
-               order (source, target) = EQUAL
-           | (Comparison source, Membership target) =>
-               order (source, target) = EQUAL
+             (Membership source, Comparison target) => matches (source, target)
+           | (Comparison source, Membership target) => matches (source, target)
            | _ => false)
         end
+      fun matched source =
+        let val normalized = Conv.CONV_RULE count_echo_conv source in
+          transport exact (Susp.force matched_goal) normalized
+        end
+      fun observe source = count_observation check fits peek_binder
+        (Thm.concl source)
+      (* After a refusal, try the matching LET before opening unrelated
+         scopes at the enlarged allowance. Use the same checked conversion. *)
+      fun root_let tm = boolSyntax.is_let
+        (if boolSyntax.is_neg tm then boolSyntax.dest_neg tm else tm)
+      fun retry_let source =
+        if (root_let (Thm.concl source) orelse root_let target) andalso
+           eligible (observe source)
+        then matched source else raise ERR "no matching count LET"
       val direct_native = Susp.delay (fn () => Lib.total
         (Lib.tryfind (transport exact (Susp.force native_goal))) premises)
       fun attempt source shape =
@@ -987,26 +1298,23 @@ struct
             | NONE => transport exact (Susp.force native_goal)
                 (Conv.CONV_RULE fallback source))
          handle Feedback.HOL_ERR _ =>
-           if eligible shape then transport exact (Susp.force matched_goal)
-             (Conv.CONV_RULE count_echo_conv source)
+           if eligible shape then matched source
            else raise ERR "no matching count observation")
       fun scoped_attempt source =
-        if scoped_pair (Thm.concl source) then
-          transport exact (Susp.force matched_goal)
-            (Conv.CONV_RULE count_echo_conv source)
+        if scoped_pair (Thm.concl source) then matched source
         else raise ERR "no matching typed count scope"
       fun transport_alias source =
-        transport alias_match (Susp.force goal) (Conv.CONV_RULE convert source)
+        transport (Susp.force alias_match) (Susp.force goal)
+          (Conv.CONV_RULE convert source)
         handle Feedback.HOL_ERR _ =>
-          transport alias_match (Susp.force native_goal)
+          transport (Susp.force alias_match) (Susp.force native_goal)
             (Conv.CONV_RULE fallback source)
       fun search () =
         let
           val candidates = List.map (fn source =>
-            (source, count_observation fits open_binder (Thm.concl source)))
-            premises
+            (source, observe source)) premises
           val (direct, others) = List.partition
-            (fn (_, (_, Membership _)) => true | _ => false) candidates
+            (fn (_, (_, Membership _, _)) => true | _ => false) candidates
           val sources = direct @ List.filter
             (fn (source, shape) => relevant (Thm.concl source) orelse
               eligible shape) others
@@ -1034,12 +1342,17 @@ struct
             SOME proof => proof
           | NONE => raise ERR "no matching count premise"
         end
+      fun ordinary () =
+        (Drule.EQT_ELIM (Susp.force goal)
+         handle Feedback.HOL_ERR _ => Drule.EQT_ELIM (Susp.force native_goal))
+        handle Feedback.HOL_ERR _ =>
+          (Lib.tryfind (transport exact (Susp.force goal)) premises
+           handle Feedback.HOL_ERR _ => search ())
     in
-      (Drule.EQT_ELIM (Susp.force goal)
-       handle Feedback.HOL_ERR _ => Drule.EQT_ELIM (Susp.force native_goal))
-      handle Feedback.HOL_ERR _ =>
-        (Lib.tryfind (transport exact (Susp.force goal)) premises
-         handle Feedback.HOL_ERR _ => search ())
+      if SmtResource.step_factor () = 1 then ordinary ()
+      else
+        (Lib.tryfind retry_let premises
+         handle Feedback.HOL_ERR _ => ordinary ())
     end
 
   fun count_assumption_prove premises target =
@@ -1048,6 +1361,8 @@ struct
         "bag count normalization timed out")
       (prove_count_assumption premises) target
 
+  (* The fixed slice steers optional projection back to the full ladder.
+     The count assumption rung scales this same initial trial. *)
   val count_trial_time = Time.fromReal (4.0 * SmtThreadClock.tick)
 
   (* The common step ladder tries the other theories before retrying this

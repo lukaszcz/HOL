@@ -1444,21 +1444,16 @@ struct
 
   structure G = SmtReplayGraph
 
-  fun graph_import_limit detail =
-    Feedback.top_structure_of detail = "SmtReplayGraph" andalso
-    Feedback.top_function_of detail = "import" andalso
-    Feedback.message_of detail = "application import DAG budget exhausted"
-
   fun import_scaled steer graph scope term =
     let val limit = SmtResource.scaled maximum in
-      G.import graph scope limit term
-      handle error as Feedback.HOL_ERR detail =>
-        (if graph_import_limit detail then
-           (if SOME limit = Int.maxInt then ()
-            else SmtResource.step_breached ();
-            if steer then SmtResource.budget_breached () else ())
-         else ();
-         raise error)
+      if not steer then G.import graph scope limit term
+      else case G.try_import graph scope limit term of
+        SOME source => source
+      | NONE =>
+          (SmtResource.growing_limit_reached limit;
+           SmtResource.budget_breached ();
+           SmtResource.refuse_limit "word-graph-import"
+             "application import DAG budget exhausted")
     end
 
   structure C = SmtReplayCanonGraph
@@ -1501,6 +1496,13 @@ struct
       val _ = #prepare_budget context ()
       val _ = #refresh_caches context ()
       val limit = SmtResource.max_bv_replay_term_nodes
+      val effective_limit = SmtResource.scaled limit
+      fun realize_local schema =
+        case C.realize_typed_root_schema_using
+            (fn () => SmtResource.growing_limit_reached effective_limit)
+            graph effective_limit schema of
+          SOME proof => proof
+        | NONE => raise ERR "realize_local" "local Type frontier"
       val retain_scalars = Option.isSome record
       val cache_frontiers = canonical_frontiers orelse retain_scalars
       fun save item = case record of NONE => () | SOME record => record item
@@ -1744,10 +1746,7 @@ struct
                 val _ = if C.graph_schema_source schema = node then () else
                   raise ERR "discover" "wrong operator schema endpoint"
                 val _ = save (false,node,C.graph_schema_result schema,
-                  fn () => case C.realize_typed_root_schema graph
-                      limit (C.graph_schema_leaf graph scope schema) of
-                    SOME proof => proof
-                  | NONE => raise ERR "realize_local" "local Type frontier")
+                  fn () => realize_local (C.graph_schema_leaf graph scope schema))
               in SOME schema end
         end
       fun pre_propose node =
@@ -1797,10 +1796,7 @@ struct
         in if C.graph_schema_source schema=C.graph_schema_result schema then
             NONE else
               (save (true,node,C.graph_schema_result schema,
-                 fn () => case C.realize_typed_root_schema graph
-                     limit (C.graph_schema_leaf graph scope schema) of
-                   SOME proof => proof
-                 | NONE => raise ERR "realize_local" "local Type frontier");
+                 fn () => realize_local (C.graph_schema_leaf graph scope schema));
                SOME schema) end
         handle Conv.UNCHANGED => NONE
 
@@ -1824,7 +1820,7 @@ struct
               val theorem = SmtSkeletonProve.nodewise_exact_left term
                 (Thm.ABS binder proof)
               val target = boolSyntax.rhs (Thm.concl theorem)
-              val binder_limit = SmtResource.scaled limit
+              val binder_limit = effective_limit
               val target_node =
                 #node (G.import graph scope binder_limit target)
               val theorem = SmtSkeletonProve.exact_equality term
@@ -1884,11 +1880,19 @@ struct
               raise ERR "normalize" "wrong completed word schema endpoint"
           in SOME (C.graph_schema_leaf graph scope schema) end
         end
-      val ready = completed_frontier ()
+      fun optional_frontier () =
+        completed_frontier ()
         handle Feedback.HOL_ERR error =>
           if SmtResource.is_limit error andalso
              not (!(#callback_failed conversions)) then NONE
           else raise Feedback.HOL_ERR error
+      val (attempt,breached) = SmtResource.track_step_breach_with false
+        (Exn.capture optional_frontier) ()
+      val ready = case attempt of
+          Exn.Res result => result
+        | Exn.Exn error =>
+            (if breached then SmtResource.step_breached () else ();
+             raise error)
       val plan = case ready of SOME ready => ready
         | NONE => discover_using_in false context reuse admission conversions
             NONE graph scope (#node source)
@@ -1900,7 +1904,8 @@ struct
             let val block = P.prepare_needed_sources_with_conversions graph
               {scope=scope,roots=C.graph_roots plan,sources=[],
                conversions=C.graph_conversions plan,
-               template_limit=SmtResource.max_bv_replay_term_nodes}
+               template_limit=SmtResource.scaled
+                 SmtResource.max_bv_replay_term_nodes}
             in P.realize block (C.graph_equality plan)
               (C.graph_assemble_named graph block plan) end
       (* Retain exact unchanged source occurrences in the public normal
@@ -2318,7 +2323,8 @@ struct
         freeze graph
           {scope=scope,roots=C.graph_roots plan,sources=[],
            conversions=C.graph_conversions plan,
-           template_limit=SmtResource.max_bv_replay_term_nodes}) ()
+           template_limit=SmtResource.scaled
+             SmtResource.max_bv_replay_term_nodes}) ()
       val definitions = phase "constructors"
         (List.map (P.constructor block)) gates
       val equations = phase "equations"
@@ -2466,7 +2472,7 @@ struct
      typed root law is itself the complete compact proof, so no unused
      operand-interior definitions need to be assembled. The callers check
      the target's DAG size before selecting this proof path. *)
-  fun prove_using_in prove_discovered (context : context)
+  fun prove_using_in import prove_discovered (context : context)
       node_conversion target =
     let
       val _ = #refresh_caches context ()
@@ -2476,7 +2482,7 @@ struct
         let
           val graph = G.new ()
           val scope = G.root_scope graph
-          val source = #node (import_scaled false graph scope target)
+          val source = #node (import graph scope target)
           val holes = ref ([] : (G.node * term) list)
           fun hole node = case List.find (fn (old,_) => old=node) (!holes) of
               SOME (_,term) => term
@@ -2529,7 +2535,7 @@ struct
                      target. *)
                   fun on_model _ = raise NoRootSchema
                   fun by_graph () =
-                    prove_graph_using_in (import_scaled false)
+                    prove_graph_using_in import
                       (prove_discovered_using_in false false on_model) context
                       node_conversion template
                   fun by_projection () =
@@ -2579,7 +2585,7 @@ struct
         handle NoRootSchema => NONE
     in case root_schema () of SOME theorem => theorem
       | NONE =>
-          prove_graph_using_in (import_scaled false) prove_discovered
+          prove_graph_using_in import prove_discovered
             context node_conversion target
     end
 
@@ -2620,11 +2626,20 @@ struct
           (* Check reflexivity here and after expanding words into Boolean
              gates. The retained retry answers only an input-size refusal. *)
           fun full_circuit () =
-            prove_using_in prove_discovered context unchanged_node shared
-            handle error as Feedback.HOL_ERR detail =>
-              if retry andalso graph_import_limit detail then
-                prove_retained_shared context shared
-              else raise error
+            let
+              exception Retain
+              fun attempt graph scope term =
+                let val limit = SmtResource.scaled
+                  SmtResource.max_skeleton_replay_dag_nodes
+                in case G.try_import graph scope limit term of
+                    SOME source => source
+                  | NONE => raise Retain
+                end
+              val import = if retry then attempt else import_scaled false
+            in prove_using_in import prove_discovered context unchanged_node
+                 shared
+               handle Retain => prove_retained_shared context shared
+            end
         in
           if exceeds maximum shared then
             if retry then prove_retained_shared context shared
@@ -2739,7 +2754,8 @@ struct
   fun prove_with_conversion prove_discovered node_conversion target =
     (SmtResource.check_nodes "word-graph-input"
        SmtResource.dag_nodes_up_to maximum target;
-     prove_using_in prove_discovered (schema_sharing_context (new_context ()))
+     prove_using_in (import_scaled false) prove_discovered
+       (schema_sharing_context (new_context ()))
        node_conversion target)
 
   val prove_with_node_conversion = prove_with_conversion prove_discovered_in

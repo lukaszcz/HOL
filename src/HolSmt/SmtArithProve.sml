@@ -17,7 +17,11 @@ struct
      exponentially many subgoals on a large Boolean/datatype rewrite whose
      arithmetic sits in a few atoms.  Polynomial normalization splits only
      targets up to this many nodes and normalizes larger ones unsplit. *)
+  (* Initial allowance for native arithmetic case splitting. *)
   val arith_split_max_target_nodes = 1000
+  (* Initial size and premise depth for guarding contextual search. *)
+  val arith_guard_target_nodes = 192
+  val arith_guard_premise_count = 24
 
   val INT_LE_MUL2 = HolSmtTheory.INT_LE_MUL2
 
@@ -187,6 +191,7 @@ struct
   val rdiv_intro_cancel =
     rdiv_instance HolSmtTheory.SMT_RDIV_INTRO_CANCEL_CLAUSE
 
+  (* Initial limits for the closed-subterm evaluation pass. *)
   val ground_subterm_eval_max_nodes = 4096
   val ground_subterm_eval_max_calls = 8
   val ground_subterm_eval_steps_per_call = 100000
@@ -208,8 +213,10 @@ struct
     fun stop head =
       case Thread_Data.get steps_left of
           SOME left =>
-            if !left <= 0 then true
-            else (left := !left - 1; previous_stop head)
+            if !left > 0 then (left := !left - 1; previous_stop head)
+            else if !left = 0 then
+              (left := ~1; SmtResource.step_breached (); true)
+            else true
         | NONE => previous_stop head
     val () = computeLib.stoppers := SOME stop
   in
@@ -223,32 +230,25 @@ struct
      are not visited; an unchanged compound is not selected and the pass
      continues once through its children.  Thus every node is attempted at
      most once and maximal closed compounds changed by bounded EVAL are never
-     revisited.  The 4096-node preflight and eight-attempt guard are hard:
-     exceeding either raises without returning a rewrite.  Each EVAL call
-     instead has a soft 100000-step stopper.  Reaching it may return a
-     partially changed kernel theorem, and the conversion accepts that proved
-     partial rewrite.  Wholly unchanged inputs raise without manufacturing a
-     rewrite. *)
+     revisited.  The preflight and compound count defer this pass if it
+     reaches its budget. An EVAL call can return a checked partial rewrite
+     when it uses its allowance. Wholly unchanged inputs decline. *)
   fun ground_subterm_eval_conv target =
     let
-      val nodes = SmtResource.term_nodes_up_to
-        ground_subterm_eval_max_nodes target
-      val _ = nodes <= ground_subterm_eval_max_nodes orelse
-        raise ERR "ground_subterm_eval_conv"
-          ("resource limit: input exceeds " ^
-           Int.toString ground_subterm_eval_max_nodes ^
-           " syntax nodes")
+      val _ = SmtResource.check_nodes "ground_subterm_eval_conv"
+        SmtResource.term_nodes_up_to ground_subterm_eval_max_nodes target
       val calls = ref 0
+      val steps_per_call =
+        SmtResource.scaled ground_subterm_eval_steps_per_call
       fun eval_closed tm =
         let
-          val _ = !calls < ground_subterm_eval_max_calls orelse
-            raise ERR "ground_subterm_eval_conv"
-              ("resource limit: more than " ^
-               Int.toString ground_subterm_eval_max_calls ^
-               " closed-compound attempts")
+          val _ = if SmtResource.exceeds ground_subterm_eval_max_calls
+              (!calls + 1) then
+            SmtResource.raise_limit "ground_subterm_eval_conv"
+              "closed-compound evaluation budget reached"
+            else ()
           val _ = calls := !calls + 1
-          val th = with_eval_steps ground_subterm_eval_steps_per_call
-            bossLib.EVAL tm
+          val th = with_eval_steps steps_per_call bossLib.EVAL tm
           val (lhs, rhs) = boolSyntax.dest_eq (Thm.concl th)
         in
           if lhs ~~ rhs then raise Conv.UNCHANGED else th
@@ -609,8 +609,9 @@ struct
       fun arithmetic tm =
         let val ty = Term.type_of tm
         in ty = intSyntax.int_ty orelse ty = realSyntax.real_ty end
-      val nodes = SmtResource.term_nodes_up_to arith_split_max_target_nodes t
-      val small = nodes <= arith_split_max_target_nodes
+      val split_limit = SmtResource.scaled arith_split_max_target_nodes
+      val nodes = SmtResource.term_nodes_up_to split_limit t
+      val small = not (SmtResource.exceeds_effective split_limit nodes)
       val normalize_tac =
         if small andalso SmtResource.contains arithmetic t
         then bossLib.RW_TAC else simpLib.SIMP_TAC
@@ -619,8 +620,11 @@ struct
             boolSyntax.is_imp_only term andalso
             has_prefix (count - 1) (Term.rand term)
       val int_arith =
-        if nodes > 192 andalso has_prefix 24 t then
-          guarded_arithmetic omit_failed_search
+        if nodes > SmtResource.scaled arith_guard_target_nodes andalso
+           has_prefix (SmtResource.scaled arith_guard_premise_count) t
+        then
+          (SmtResource.step_breached ();
+           guarded_arithmetic omit_failed_search)
         else if small then intSimps.INT_ARITH_ss
         else guarded_arithmetic omit_unconditional_failure
     in
@@ -652,13 +656,11 @@ struct
   fun arith_prove_after_simp t =
     (* Preserve the generic simplifier fallback for small non-real goals;
        real division itself benefits from normalization before arithmetic. *)
-    if not (SmtResource.contains
-        (fn tm => Term.type_of tm = realSyntax.real_ty) t) andalso
-       SmtResource.term_nodes_up_to arith_split_max_target_nodes t >
-         arith_split_max_target_nodes then
-      raise ERR "arith_prove_after_simp" "large target without reals"
-    else
     let
+      val _ = if SmtResource.contains
+          (fn tm => Term.type_of tm = realSyntax.real_ty) t then ()
+        else SmtResource.check_nodes "arith_prove_after_simp"
+          SmtResource.term_nodes_up_to arith_split_max_target_nodes t
       val t_eq_t' =
         simpLib.SIMP_CONV (bossLib.srw_ss())
           [HolSmtTheory.smt_rdiv_eq_div] t
@@ -899,6 +901,7 @@ struct
         if walk goal then SOME (HOLset.listItems (!found)) else NONE
       end
 
+    (* The sample count steers false goals away from proof search. *)
     val number_of_points = 40
 
     (* A point of distinct values, then assignments of 0, 1, -1 and 2 to
@@ -1345,11 +1348,15 @@ struct
     SmtReplayCanon.is_euclidean_application tm andalso
     not (intSyntax.is_int_literal (Term.rand tm)))
 
+  (* Estimated duplication steers shared goals toward compact projection
+     and decides when to try the native linear and nonlinear routes. *)
+  val sharing_cost_threshold = 1000
+
   fun expensive_sharing t =
-    SmtResource.term_nodes_up_to arith_split_max_target_nodes t >
-      arith_split_max_target_nodes andalso
+    SmtResource.term_nodes_up_to sharing_cost_threshold t >
+      sharing_cost_threshold andalso
     let val {tree_nodes, dag_nodes} = SmtResource.term_measure t in
-      tree_nodes - dag_nodes > arith_split_max_target_nodes
+      tree_nodes - dag_nodes > sharing_cost_threshold
     end
 
   fun nonlinear_rungs target (plan : SmtNonlinearProve.plan) native =
