@@ -8873,6 +8873,7 @@ local
      (fn () => NONE) of
      SOME theorem => (state, theorem)
    | NONE =>
+  (* Early Boolean proving speeds checked rewrites in word-division proofs. *)
   (case rewrite_pure_boolean_schema state target of
      SOME theorem => (state,theorem)
    | NONE => let
