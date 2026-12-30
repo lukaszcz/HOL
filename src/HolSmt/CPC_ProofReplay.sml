@@ -9731,18 +9731,19 @@ local
         handle Feedback.HOL_ERR _ => false
       val force_fp = force_fp orelse
         (not allow_defer andalso fp_term_dag target)
-      fun scoped_bounds () =
+      val scoped_root = Susp.delay (fn () =>
+        Term.aconv target boolSyntax.F andalso
+        not (null (#scope_hyps state)) andalso
         let
           val root = Term.prim_mk_const {Thy = "HolSmt", Name = "smt_real_root"}
-          val scope = #scope_hyps state
-          val _ = List.exists (SmtResource.exists_dag (Term.same_const root))
-              (scope @ List.map Thm.concl prems) orelse
-            raise ERR "trust" "no scoped real-root contradiction"
         in
-          (* An inconsistent interval suffices independently of any
-             additional bounds stated using indexed algebraic roots. *)
-          SmtNonlinearProve.refute_bounded (List.map Thm.ASSUME scope @ prems)
-        end
+          List.exists (SmtResource.exists_dag (Term.same_const root))
+            (#scope_hyps state @ List.map Thm.concl prems)
+        end)
+      (* An inconsistent interval suffices independently of any
+         additional bounds stated using indexed algebraic roots. *)
+      fun scoped_bounds () = SmtNonlinearProve.refute_bounded
+        (List.map Thm.ASSUME (#scope_hyps state) @ prems)
       fun general () =
         exact (profile "CPC(rung:trust/step)" (SmtStepProve.prove prems) target)
       fun additional_context () =
@@ -9881,11 +9882,13 @@ local
         profile "CPC(rung:trust/set)" replay_set ()
       else if fp_context () then
         profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
-      else if allow_defer then raise OrdinaryTrustTail
+      else if allow_defer then
+        (* Scoped arithmetic speeds refusal of feasible indexed-root bounds. *)
+        if Susp.force scoped_root then arithmetic ()
+        else raise OrdinaryTrustTail
       else SmtResource.or_else arithmetic general
       fun attempt () =
-        (if Term.aconv target boolSyntax.F andalso
-            not (null (#scope_hyps state)) then
+        (if Susp.force scoped_root then
            SmtResource.or_else (checked scoped_bounds) (checked specialized)
          else checked specialized ())
         handle Conv.UNCHANGED => raise ERR "trust" "conversion did not apply"
