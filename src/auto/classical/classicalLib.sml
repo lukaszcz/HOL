@@ -340,7 +340,10 @@ fun final_fact ctxt cs node =
 
 fun with_facts plain finishing ctxt cs =
   if isSome (clasetLib.reading_budget ctxt) orelse clasetLib.has_wrappers cs
-  then plain else finishing (final_fact ctxt cs)
+  then plain
+  else finishing {fact = final_fact ctxt cs,
+                  single = clasetStep.single_step_in ctxt cs,
+                  close = clasetStep.close_assumptions}
 
 fun best_driver order meter step ctxt cs =
   let

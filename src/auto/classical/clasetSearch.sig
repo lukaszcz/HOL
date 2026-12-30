@@ -65,8 +65,14 @@ sig
 
   (* Node-limited searches may offer an exact proof of a settled
      last sibling before queueing all alternatives. This is a separate
-     expansion, not a change to the order of the heap or a cut. *)
-  type finish = node -> (unit -> node option) option
+     expansion, not a change to the order of the heap. On exhaustion
+     they may also finish the last single goal from omitted introductions
+     whose premises hold by assumption. *)
+  type finish =
+    {fact : node -> (unit -> node option) option,
+     single : node -> {states : node seq.seq,
+                       omitted : unit -> node seq.seq option},
+     close : node -> node option}
   val BEST_FIRST_BY :
     finish -> traceUtil.level -> (node -> bool) ->
     expansion -> expansion

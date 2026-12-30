@@ -10571,6 +10571,28 @@ val _ =
         [classicalLib.BEST_TAC, classicalLib.ASTAR_TAC])
   end
 
+(* The first rule is invertible: its conclusion is equivalent to A 0.
+   But choosing that pair for the existential witness can lose a proof. *)
+val _ =
+  let
+    val diag = new_definition ("pair_diag_def", ``pair_diag (n:num) = (n,n)``)
+    val rel = new_definition ("pair_test_def",
+      ``pair_test (A:num -> bool) x (p:num # num) = (x = FST p /\ A (SND p))``)
+    fun rule tm = Tactical.prove
+      (tm, Rewrite.REWRITE_TAC [rel, diag, pairTheory.FST, pairTheory.SND])
+    val zero = rule
+      ``!A. A 0 ==> pair_test A (FST (pair_diag 0)) (FST (pair_diag 0),0)``
+    val one = rule
+      ``!A. A 1 ==> pair_test A (FST (pair_diag 1)) (pair_diag 1)``
+    val rules = [clasetLib.SIntro zero, clasetLib.Intro one]
+    val goal = ([``A 1n:bool``], ``?p. pair_test A (FST p) p``)
+  in
+    test ("a dead projection choice leaves another introduction to try",
+      fn () => List.all (fn tactic => closes_in_time (tactic rules) goal)
+        [classicalLib.BEST_TAC, classicalLib.ASTAR_TAC,
+         classicalLib.FIRST_BEST_TAC])
+  end
+
 (* The assumption at the projection determines the whole pair. Leaving
    that conjunct until after the walk lets the wrong base case win. *)
 val _ =
