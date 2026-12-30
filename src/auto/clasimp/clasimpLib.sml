@@ -1347,6 +1347,27 @@ in
     when_spent own_budget budget (K answer) improve
     handle HOL_ERR _ => answer
 
+  (* A conversion may call a standalone simplifier on another goal. Its
+     private budget owns the whole pass, including the growth retry. It
+     must neither borrow the surrounding trial's checkpoint and witness
+     choices nor report growth to it. Scope this outside the retry, not
+     around every goal: goals of one search share the pass. *)
+  fun private_simplification (simplify : tactic) goal ctxt =
+    let
+      val saved = (current_growth (), current_witnesses (),
+                   current_first (), current_choice ())
+      fun install (status, rules, offer, choice) =
+        (ThreadLocal.set (growth, status);
+         ThreadLocal.set (witnesses, rules);
+         ThreadLocal.set (first, offer);
+         ThreadLocal.set (choosing, choice))
+      fun run () =
+        (install (Unmet, Taken, NONE, NONE);
+         within rewriting [] (fn () => simplify goal ctxt))
+    in
+      Portable.finally (fn () => install saved) run ()
+    end
+
   (* [run guard] allocates its budget afresh on a retry. Guard the
      work under that budget, not every limit escaping the call. *)
   fun cutting_growth_when_spent spent run =
@@ -2099,9 +2120,12 @@ fun answers_in_context same =
 
 (* An answer is kept where finding it took [least] conditions or more,
    itself among them. *)
-fun remembering_subgoaler {same, least} (subgoaler : Traverse.subgoaler)
+fun remembering_subgoaler reuse {same, least} (subgoaler : Traverse.subgoaler)
     : Traverse.subgoaler =
   let
+    (* Handle our own congruence here, outside the answer cache. Otherwise
+       keep the incoming handler, including any installed by WITNESSED. *)
+    val on_walked = if reuse then walked else subgoaler
     val tables = answers_in_context same
     (* How many conditions had no answer kept. *)
     val sought = ref 0
@@ -2142,7 +2166,7 @@ fun remembering_subgoaler {same, least} (subgoaler : Traverse.subgoaler)
   in
     fn (prover as {stack, context_thms, ...} : Traverse.simp_prover_ctxt) =>
       fn term =>
-        if is_walked term then subgoaler prover term else
+        if is_walked term then on_walked prover term else
         let
           val table = tables context_thms
           val asked = question term
@@ -2211,7 +2235,7 @@ val remembering_with_reads =
        let
          val {subgoaler, solvers, ...} = simpLib.traverseconfig_for_ss ss
          fun with_answers how subgoaler =
-           let val answer = remembering_subgoaler how subgoaler in
+           let val answer = remembering_subgoaler reuse how subgoaler in
              simpLib.set_subgoaler answer
                (if not reuse then ss
                 else simpLib.++ (ss, simpLib.SSFRAG
@@ -6679,17 +6703,14 @@ fun witnessed_reducer pending counters ss (rules : witnessed_rule list) =
              end}
   end
 
-(* A simpset without a subgoaler has its conditions simplified as terms, and
-   [Walked t] would be walked itself: it does without the congruence. *)
+(* A subgoaler may delegate to the traversal, which would ask for
+   [Walked (Walked t)] while simplifying [Walked t]. Handle that private
+   premise here unless the stock handler already does. Without a subgoaler
+   the traversal simplifies conditions itself: omit the congruence. *)
 fun with_witnessed_rewrites _ _ ss [] = ss
   | with_witnessed_rewrites pending counters ss rules =
       let
-        val congruences =
-          case #subgoaler (simpLib.traverseconfig_for_ss ss) of
-              SOME _ => [walked_congruence]
-            | NONE => []
-      in
-        simpLib.++
+        fun install congruences = simpLib.++
           (ss, simpLib.named_merge_ss "WITNESSED"
                  [simpLib.dproc_ss
                     (witnessed_reducer pending counters ss rules),
@@ -6697,6 +6718,21 @@ fun with_witnessed_rewrites _ _ ss [] = ss
                   simpLib.SSFRAG
                     {name = NONE, ac = [], convs = [], dprocs = [],
                      filter = NONE, rewrs = [], congs = congruences}])
+      in
+        case #subgoaler (simpLib.traverseconfig_for_ss ss) of
+            NONE => install []
+          | SOME sub =>
+              let
+                val base = install [walked_congruence]
+                fun protect prover term =
+                  if is_walked term then walked prover term
+                  else sub prover term
+              in
+                (* An excluded fragment leaves [ss] itself. *)
+                if Portable.pointer_eq (base, ss) orelse
+                   Portable.pointer_eq (sub, witness_subgoaler) then base
+                else simpLib.set_subgoaler protect base
+              end
       end
 
 (* Whether one of these theorems states what the given one does. *)
@@ -10156,7 +10192,8 @@ fun with_final_rewrite spell close budget ss goal ctxt run =
   end
 
 fun standalone_simp name bound ss arguments =
-  failing_when_spent name (fn guard => fn goal => fn ctxt =>
+  private_simplification (failing_when_spent name
+    (fn guard => fn goal => fn ctxt =>
     let
       val budget = normalization_budget ()
       fun make observe resolved _ base current ctxt =
@@ -10199,7 +10236,7 @@ fun standalone_simp name bound ss arguments =
               (fn observe => sum_reading true budget ss resolved
                                 (make observe resolved) current ctxt))
           arguments goal ctxt)
-    end)
+    end))
 
 val asm_full_simp =
   standalone_simp "asm_full_simp"

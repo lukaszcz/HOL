@@ -2133,6 +2133,53 @@ val _ =
 
 val _ =
   check
+    ("a simplifier called by a conversion finds its own witness",
+     fn () =>
+       let
+         val given = ``y IN (B : num set)``
+         val left = ``witnessed_f B``
+         val right = ``witnessed_g y``
+         val ss = clasimpLib.clasimp_ss ()
+         val inner = clasimpLib.asm_full_simp ss [witnessed_rule]
+         val ctxt = Context.snapshot ()
+         fun convert t =
+           case inner ([given], boolSyntax.mk_eq (t,right)) ctxt of
+               ([],prove) => prove []
+             | _ => raise Conv.UNCHANGED
+         val fragment = simpLib.std_conv_ss
+           {name="WITNESS", pats=[left], conv=convert}
+       in
+         valid_closes (clasimpLib.asm_full_simp (simpLib.++ (ss,fragment)) [])
+           ([given, ``(P : num -> bool) ^right``], ``(P : num -> bool) ^left``)
+       end)
+
+(* An unrelated witnessed rule must not send the traversal back into
+   itself. The caller still gets the premise of an ordinary rewrite. *)
+val _ =
+  check
+    ("a delegating subgoaler works beside a witnessed rule",
+     fn () =>
+       let
+         val goal = ([], ``witnessed_g y = 0``)
+         val ss = clasimpLib.clasimp_ss ()
+         fun closes sub rules = valid_closes
+           (clasimpLib.asm_full_simp (simpLib.set_subgoaler sub ss) rules)
+           goal
+         val ok = new_definition ("witnessed_ok_def",
+                                  ``witnessed_ok (x:num) = T``)
+         val conditional = Tactical.prove
+           (``!x. witnessed_ok x ==> witnessed_g x = 0``,
+            Rewrite.REWRITE_TAC [witnessed_g_def])
+         fun solve ({recurse,...} : Traverse.simp_prover_ctxt) =
+           Conv.ORELSEC (Conv.REWR_CONV ok, recurse)
+       in
+         closes #recurse [witnessed_g_def] andalso
+         closes #recurse [witnessed_g_def, witnessed_rule] andalso
+         closes solve [conditional, witnessed_rule]
+       end)
+
+val _ =
+  check
     ("a witness may not change the argument fixed by a cited assumption",
      fn () =>
        let
