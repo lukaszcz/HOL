@@ -352,7 +352,8 @@ struct
 
   fun with_word_circuit_names name_conditionals consume tm =
     if boolSyntax.is_forall tm then
-      SmtResource.with_quantified_word_tree "name_word_circuit"
+      SmtResource.with_quantified_word_tree
+        SmtReplayTermBridge.admit_count_type "name_word_circuit"
         (fn target => consume (name_word_body name_conditionals target
           (boolSyntax.strip_forall target))) tm
     else consume (name_word_body name_conditionals tm ([],tm))
@@ -1369,7 +1370,7 @@ struct
       end
     in
       if quantified then SmtResource.with_quantified_word_tree
-        "bv-th-lemma" work target
+        SmtReplayTermBridge.admit_count_type "bv-th-lemma" work target
       else work target
     end
 

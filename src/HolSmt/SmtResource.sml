@@ -1007,9 +1007,10 @@ struct
   fun word_tree_within maximum term =
     SOME maximum = Int.maxInt orelse term_nodes_up_to maximum term <= maximum
 
-  fun with_quantified_word_tree case_id =
+  fun with_quantified_word_tree check_type case_id =
     with_word_tree_limit
-      (fn maximum => Option.isSome o SmtReplayImport.bounded_tree_size maximum)
+      (fn maximum => Option.isSome o
+        SmtReplayImport.bounded_tree_size_with_type_check check_type maximum)
       case_id "quantified word goal exceeds native tree admission"
 
   fun with_bitblast_step_time case_id f x =

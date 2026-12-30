@@ -413,6 +413,9 @@ struct
   fun bounded_raw_size_with_type_check check_type limit root =
     bounded_size_observed_program (check_type o Term.type_of)
       (fn () => ()) false (fn () => ()) limit root
+  fun bounded_tree_size_with_type_check check_type limit root =
+    bounded_size_observed_program (check_type o Term.type_of)
+      (fn () => ()) true (fn () => ()) limit root
   fun bounded_raw_size_with_type_check_observed
       {check_type,observe,limit} root =
     bounded_size_observed_program (check_type o Term.type_of)

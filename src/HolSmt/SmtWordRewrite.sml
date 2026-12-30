@@ -992,7 +992,8 @@ struct
 
   fun prove target =
     if is_forall target then
-      SmtResource.with_quantified_word_tree "word-rewrite"
+      SmtResource.with_quantified_word_tree
+        SmtReplayTermBridge.admit_count_type "word-rewrite"
         (prove_body o strip_forall) target
     else prove_body ([],target)
 end

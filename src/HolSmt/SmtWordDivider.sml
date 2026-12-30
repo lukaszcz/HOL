@@ -681,7 +681,8 @@ struct
       val operation = "word-divider-discharge"
       val limit = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       fun admit term =
-        (if Option.isSome (SmtReplayImport.bounded_tree_size limit term) then ()
+        (if Option.isSome (SmtReplayImport.bounded_tree_size_with_type_check
+             SmtReplayTermBridge.admit_count_type limit term) then ()
          else SmtResource.node_limit operation limit;
          SmtReplayTermBridge.admit_type (Term.type_of term))
       val order = Term.var_compare
