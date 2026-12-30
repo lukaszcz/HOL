@@ -4200,14 +4200,8 @@ local
       handle OutsideGrammar => false
     end
 
-  (* Keep the earlier method outside identified Set targets and on
-     incomplete classification. The experiment changes only this rung. *)
   fun def_axiom_set_prove target =
-    case SmtResource.optional_step_metadata
-      (SmtResource.with_resource_step_time "Array" "def-axiom-set-family"
-        SmtArrayProve.has_set_term) target of
-      SOME true => profile "def-axiom(step:set)" (SmtStepProve.prove []) target
-    | _ => SmtArrayProve.set_simp_prove target
+    profile "def-axiom(step:set)" (SmtStepProve.prove []) target
 
   fun def_axiom_resimplify state target =
     let
