@@ -7028,6 +7028,42 @@ val _ =
     ("a rule about a list of forty numbers is transported",
      fn () => transports_length 40)
 
+(* The first rule visited can be small but expand to another long list.
+   Its private cutoff must not cap the larger rule's view, either fresh
+   or when replaying the conversion kept for the opposite order. *)
+val _ =
+  check
+    ("a small expanding neighbour leaves a large rule its size allowance",
+     fn () =>
+       let
+         fun lemma tm = Tactical.prove
+           (tm, Rewrite.REWRITE_TAC
+             [transport_poly_p_def, transport_poly_q_def, transport_v_def])
+         val numbers = List.tabulate
+           (20, fn i => numSyntax.term_of_int (2000 + i))
+         val len = listSyntax.mk_length (listSyntax.mk_list
+           (numbers, numSyntax.num))
+         val expand = lemma
+           ``!n:num. transport_poly_p n <=> transport_poly_q ^len``
+         val ss = simpLib.++ (clasimpLib.clasimp_ss (),
+                              simpLib.rewrites [expand])
+         val noise = add_dests [("expanding_transport",
+           lemma ``!n. transport_poly_p n ==> transport_v n``)]
+         fun both count =
+           let
+             val rule = lemma (boolSyntax.mk_imp
+               (concl (length_rule count), ``transport_v 1``))
+             val useful = add_dests [("length_transport", rule)]
+             val goal = ([#2 (length_goal count)], ``transport_v 1``)
+             fun closes add = valid_closes
+               (clasimpLib.CS_AUTO_TAC {blast = 4, depth = 2}
+                  (add clasetLib.empty_cs) ss) goal
+           in
+             closes (noise o useful) andalso closes (useful o noise)
+             andalso closes (noise o useful)
+           end
+       in List.all both [20, 40] end)
+
 (* A safe destruction rule consumes its major premise, so it is safe only
    while it consumes all of it.  Here the major premise is a conjunction,
    as in the destruction an [iff] derives from [l1 ++ l2 = m1 ++ m2 /\

@@ -527,12 +527,15 @@ the total, so the second can overdraw it.
   `LENGTH` of twenty numerals takes 43000 units at size 277.  The units
   are also charged to the caller's callback; exhausting the cap only
   rejects that view, while the invocation's `LimitReached` propagates.
-  Every unit a rejected view spends is still charged.  So once a rule has
-  spent its cap, the later ones of the call have half as many units, but
-  20000 in any case.  When the call would then have less than another
-  20000 left, a rule or fact has 1000, so that those whose transport loops
-  leave the search some, however many they are.  Known limitation: after
-  about fifty of them one whose view takes more than 1000 units has none.
+  Every unit a rejected view spends is still charged. Once a rule has
+  spent its cap, later ones have at most half as many units, with a
+  floor of 20000. A small rule can expand and spend all 20000. Until a
+  larger grant is exhausted, a call with its own budget can still give
+  an ordinary rule its size allowance from what remains after reserving
+  20000 for each later rule and half the original balance for search.
+  When a call would have less than another 20000 left, the allowance
+  after a cutoff drops to 1000 to leave some for search. After about
+  fifty looping rules a view requiring more than 1000 may be lost.
   A rule that is itself a rewrite, or one direction of one, is
   transported in a simpset without it.  Such rules are transported last,
   as many as possible together in a simpset without the rewrites any of

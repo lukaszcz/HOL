@@ -4239,7 +4239,11 @@ fun view_base_changes (old : view_base, new : view_base) =
    would then have less than another [view_allowance_steps] of the steps it
    has [left], they have [least_view_steps], so that the search still has
    some.  It returns the steps it grants, and [count] counts the steps of a
-   conversion that is kept and not made again. *)
+   conversion that is kept and not made again.
+     A small source can expand into a large term and spend its base grant.
+   In that case [renew_ordinary] can still give a larger source its size
+   allowance from the surplus after reserving a grant for each later
+   source. Do not extend the allowance again after a large cutoff. *)
 val view_allowance_steps = 20000
 val least_view_steps = 1000
 
@@ -4249,29 +4253,37 @@ fun view_allowance left caller_charge =
     val granted = ref view_allowance_steps
     val remaining = ref view_allowance_steps
     val most = ref NONE
+    val large_cut = ref false
     fun renew steps = (granted := steps; remaining := steps)
     fun affords_another () =
       case left () of
           SOME units => units >= 2 * view_allowance_steps
         | NONE => true
-    fun renew_shared steps =
-      (if !remaining = 0 then
-         most := SOME (Int.max (view_allowance_steps, !granted div 2))
-       else ();
-       renew
-         (case !most of
-              NONE => steps
-            | SOME most =>
-                Int.min
-                  (steps,
-                   if affords_another () then most else least_view_steps));
-       !granted)
+    fun renew_ordinary surplus steps =
+      let
+        val _ =
+          if !remaining <> 0 then ()
+          else
+            (if !granted > view_allowance_steps then large_cut := true
+             else ();
+             if !most = SOME view_allowance_steps then ()
+             else most := SOME (Int.max (view_allowance_steps,
+                                         !granted div 2)))
+        fun cap n =
+          if not (affords_another ()) then least_view_steps
+          else if !large_cut orelse steps <= n then n
+          else Int.max (n, surplus ())
+      in
+        renew (case !most of NONE => steps | SOME n => Int.min (steps,cap n));
+        !granted
+      end
   in
     {charge = fn () =>
        if !remaining <= 0 then raise Exhausted
        else (remaining := !remaining - 1; caller_charge ()),
      renew = fn () => renew view_allowance_steps,
-     renew_shared = renew_shared,
+     renew_shared = renew_ordinary (K 0),
+     renew_ordinary = renew_ordinary,
      count = fn steps => remaining := !remaining - steps,
      used = fn () => !granted - !remaining,
      exhausted = fn Exhausted => true | _ => false}
@@ -12124,10 +12136,18 @@ fun transport_claset_rules _ _ _ _ [] _ _ = NONE
             simpLib.prepare_child_first_observed offer
           else simpLib.prepare_child_first
       in #normalize (prepare policy ss) [] end)
+    val waiting = ref (length candidates)
+    fun surplus () =
+      case spare () of
+          SOME n =>
+            if n div view_allowance_steps <= !waiting then 0
+            else n - !waiting * view_allowance_steps
+        | NONE => 0
     fun ordinary_view (rule as {source, theorem, ...} : transported_rule) =
       let
+        val _ = waiting := !waiting - 1
         val steps =
-          #renew_shared allowance
+          #renew_ordinary allowance surplus
             (Int.max (view_allowance_steps, steps_for theorem))
         fun convert () =
           let
