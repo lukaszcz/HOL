@@ -5413,18 +5413,16 @@ val _ = block (fn () =>
         if Term.aconv goal (Thm.concl th) andalso null (Thm.hyp th)
         then () else die "unexpected str-contains-refl theorem"
       end
-    fun reject declared premises expected =
-      (ignore (replay declared premises "");
-       die "accepted bad str-contains-refl")
-      handle Feedback.HOL_ERR e =>
-        if String.isSubstring expected (Feedback.message_of e) then ()
-        else die (Feedback.message_of e)
+    fun reject premises =
+      (ignore (replay "false" premises "");
+       die "accepted false CPC conclusion")
+      handle Feedback.HOL_ERR error =>
+        if String.isSubstring "CPC step @p2" (Feedback.message_of error)
+        then () else raise Feedback.HOL_ERR error
     val _ = check "" ""
     val _ = check result ""
     val _ = check "" ":premises (@p1)"
-    val _ = reject "false" "" "final CPC conclusion is not F"
-    val _ = reject "false" ":premises (@refl)"
-      "premises do not match its synthesized theorem hypotheses"
+    val _ = List.app reject ["", ":premises (@refl)"]
   in testutils.OK () end)
 
 (* A split preserves the compound pivot as one clause literal. *)
@@ -7723,6 +7721,15 @@ val _ = block (fn () =>
      ``abs (x:real) = if x < 0 then -x else x``,
      ``(?x:'a. P x /\ Q x) ==> (?x. P x) /\ ?x. Q x``,
      ``s SUBSET t /\ t SUBSET u ==> s SUBSET (u:'a set)``])
+
+val _ = block (fn () =>
+  List.app (fn goal => proves cvc ([], goal))
+    [``smtstring$smt_in_re (smtstring$SmtStr [97; 97])
+         (smtstring$reglan_loop
+           (smtstring$reglan_to_re (smtstring$SmtStr [97])) 1 3)``,
+     ``~smtstring$smt_in_re s
+         (smtstring$reglan_loop
+           (smtstring$reglan_to_re (smtstring$SmtStr [97])) 3 1)``])
 
 val () =
   case List.rev (!failures) of

@@ -45,6 +45,7 @@ struct
     | records_result ConcatLprop = true
     | records_result ConcatCprop = true
     | records_result StringDecompose = true
+    | records_result StringSeqUnitInj = true
     | records_result _ = false
 
   fun schema law ({string, ...} : carrier) reverse =
@@ -170,6 +171,68 @@ struct
   fun parts_with_sources carrier source tm =
     #2 (concat_occurrence carrier source tm)
 
+  (* HOL associates the source concatenation, so equal HOL operands can
+     still carry distinct concat boundaries. Compare the retained occurrences
+     before cancelling. Atomic and unavailable metadata can stand for a
+     checked opaque term and supply no conflicting source boundary. *)
+  fun new_concat_boundary_comparison () =
+    let
+      fun hint item = Word.fromInt (provenance_bucket item)
+      val nodes = Susp.delay (fn () => SmtPointerTable.new
+        {hint = hint, initial = 7, plateau = provenance_bucket_count})
+      val pairs = Susp.delay (fn () => SmtPointerTable.new
+        {hint = fn (left, right) => 0w33 * hint left + hint right,
+         initial = 7, plateau = provenance_bucket_count})
+      fun same_pair ((left, right), (left', right')) =
+        Portable.pointer_eq (left, left') andalso
+        Portable.pointer_eq (right, right')
+      fun has_concat source =
+        case source of
+          AtomicProvenance => false
+        | _ => SmtPointerTable.memo (Susp.force nodes) source (fn () =>
+            case source of
+              ApplicationProvenance (_, operands) =>
+                Option.isSome (concat_source source) orelse
+                List.exists has_concat operands
+            | EqualityProvenance (left, right) =>
+                has_concat left orelse has_concat right
+            | ConjunctionProvenance (_, operands) =>
+                List.exists has_concat operands
+            | BinderProvenance (_, body) => has_concat body
+            | BinderBlockProvenance (_, _, body) => has_concat body
+            | _ => false)
+      fun agree (pair as (left, right)) =
+        Portable.pointer_eq pair orelse
+        (case pair of
+           (AtomicProvenance, _) => true
+         | (_, AtomicProvenance) => true
+         | (UnavailableProvenance _, _) => true
+         | (_, UnavailableProvenance _) => true
+         | (AmbiguousProvenance _, _) => true
+         | (_, AmbiguousProvenance _) => true
+         | _ => SmtPointerTable.memo_with same_pair (Susp.force pairs) pair
+              (fn () => compare pair))
+      and compare (pair as (left, right)) =
+        let fun empty () = not (has_concat left orelse has_concat right) in
+          case pair of
+            (ApplicationProvenance (head, operands),
+             ApplicationProvenance (head', operands')) =>
+                (head = head' andalso ListPair.allEq agree
+                  (operands, operands')) orelse empty ()
+          | (EqualityProvenance (a, b), EqualityProvenance (a', b')) =>
+              agree (a, a') andalso agree (b, b')
+          | (ConjunctionProvenance (_, operands),
+             ConjunctionProvenance (_, operands')) =>
+              ListPair.allEq agree (operands, operands') orelse empty ()
+          | (BinderProvenance (_, body), BinderProvenance (_, body')) =>
+              agree (body, body')
+          | (BinderBlockProvenance (_, count, body),
+             BinderBlockProvenance (_, count', body')) =>
+              (count = count' andalso agree (body, body')) orelse empty ()
+          | _ => empty ()
+        end
+    in agree end
+
   fun concat_eq endpoints record equality reverse =
     let
       val (left, right) = dest_eq (Thm.concl equality)
@@ -179,8 +242,11 @@ struct
       val (right_head, right_parts) =
         concat_occurrence carrier right_source right
       fun orient xs = if reverse then List.rev xs else xs
-      fun strip (l as (a, _) :: xs, r as (b, _) :: ys) =
-            if Term.aconv a b then strip (xs, ys) else (l, r)
+      val agree = new_concat_boundary_comparison ()
+      fun strip (l as (a, source) :: xs, r as (b, source') :: ys) =
+            if Term.aconv a b andalso agree (source, source') then
+              strip (xs, ys)
+            else (l, r)
         | strip pair = pair
       val (lhs, rhs) = strip (orient left_parts, orient right_parts)
       fun residual head parts =
@@ -371,6 +437,9 @@ struct
         else unknown_source
     | decomposition_subject _ = unknown_source
 
+  fun unit_operand (ApplicationProvenance ("seq.unit", [operand])) = operand
+    | unit_operand _ = unknown_source
+
   fun prove law {premise_sources, record_result} premises args =
     let
       fun endpoints () = concat_endpoints (premise_sources ())
@@ -407,7 +476,13 @@ struct
           end
       | (ExistsStringLength, [], [sort, n, id]) => witness sort n id
       | (StringCodeInj, [], [t, s]) => Drule.SPECL [t, s] str_code_inj
-      | (StringSeqUnitInj, [fact], []) => apply seq_unit_inj [fact]
+      | (StringSeqUnitInj, [fact], []) =>
+          let
+            val (left, right) = endpoints ()
+            val provenance = EqualityProvenance
+              (unit_operand left, unit_operand right)
+          in record_checked record_result provenance (apply seq_unit_inj [fact])
+          end
       | (StringExt, [fact], []) => ext fact
       | _ => raise ERR "prove" "unexpected premises or arguments"
     end
