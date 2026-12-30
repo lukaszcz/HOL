@@ -1491,36 +1491,100 @@ local
         end
     in align (left, right) end
 
-  (* CPC names the leading binders explicitly. Use their lexical views
-     for the mapping and close the renamed result through the same path
-     as a parsed binder. The checked alignment also checks capture. *)
-  fun alpha_equivalence source mappings =
+  (* Alpha-equivalence names the bound variables to rename. Preserve the
+     compact leading-binder path, then handle partial and nested renamings
+     through the lexical views. The final alignment checks the result. *)
+  fun alpha_equivalence source (old, variables) =
     let
-      val kind = case binder_kind source of
-          SOME kind => kind
-        | NONE => raise ERR "alpha_equiv" "expected a quantified source term"
-      fun prefix tm reversed =
-        if binder_kind tm = SOME kind then
-          let val {variables, body, ...} = binder_view tm
-          in prefix body (List.revAppend (variables, reversed)) end
-        else (List.rev reversed, tm)
-      val (bound, body) = prefix source []
-      val count = List.length bound
-      val _ = if List.length mappings = 2 * count then () else
-        raise ERR "alpha_equiv" "binder mapping arity does not match source"
-      val (old, variables) = Lib.split_after count mappings
-      val _ = List.all Term.is_var old andalso same_variables (bound, old)
-        orelse raise ERR "alpha_equiv" "source binders do not match CPC mapping"
-      val _ = ListPair.allEq (fn (x, y) => Term.is_var y andalso
-        Type.compare (Term.type_of x, Term.type_of y) = EQUAL) (old, variables)
-        orelse raise ERR "alpha_equiv" "target CPC binders have the wrong type"
-      val map = ListPair.foldlEq (fn (x, y, map) =>
-        Redblackmap.insert (map, x, y))
-        (Redblackmap.mkDict Term.var_compare) (old, variables)
-      val replacement = List.map (fn (redex, residue) =>
-        {redex = redex, residue = residue}) (Redblackmap.listItems map)
-      val target = close_scope [] {kind = kind, variables = variables,
-        body = substitute_view replacement body}
+      val pairs = ListPair.zip (old, variables)
+      val _ = List.all Term.is_var old andalso List.all Term.is_var variables
+        orelse raise ERR "alpha_equiv" "invalid bound-variable mapping"
+      val map = List.foldr (fn ((redex, residue), entries) =>
+        Redblackmap.insert (entries, redex, residue))
+        (Redblackmap.mkDict Term.var_compare) pairs
+      fun same_type (x, y) =
+        Type.compare (Term.type_of x, Term.type_of y) = EQUAL
+      fun check_image variable =
+        case Redblackmap.peek (map, variable) of
+          SOME image =>
+            if same_type (variable, image) then ()
+            else raise ERR "alpha_equiv" "effective target has the wrong type"
+        | NONE => ()
+      val domain = HOLset.fromList Term.var_compare old
+      val incoming = HOLset.fromList Term.var_compare variables
+      val missing = HOLset.difference (domain,
+        HOLset.fromList Term.var_compare (List.map #1 pairs))
+      val checked = cpc_term_table ()
+      fun check_binders term = SmtPointerTable.memo checked term (fn () =>
+        if is_binder term then
+          let
+            val {variables, body, ...} = binder_view term
+            val locals = HOLset.fromList Term.var_compare variables
+            val _ = if HOLset.isEmpty (HOLset.intersection (incoming, locals))
+              then () else raise ERR "alpha_equiv" "renaming would capture a binder"
+            val _ = if HOLset.isEmpty (HOLset.intersection (missing, locals))
+              then () else raise ERR "alpha_equiv" "missing target for a bound variable"
+            val _ = List.app check_image variables
+          in HOLset.difference (check_binders body, locals) end
+        else if Term.is_comb term then
+          let val (f, x) = Term.dest_comb term
+          in HOLset.union (check_binders f, check_binders x) end
+        else if Term.is_var term then
+          if HOLset.member (incoming, term) then
+            raise ERR "alpha_equiv" "target variable already occurs in source"
+          else if HOLset.member (missing, term) then
+            raise ERR "alpha_equiv" "missing target for a source variable"
+          else if HOLset.member (domain, term) then
+            HOLset.add (Term.empty_varset, term)
+          else Term.empty_varset
+        else Term.empty_varset)
+      val _ = if HOLset.isEmpty domain andalso HOLset.isEmpty incoming orelse
+        HOLset.isEmpty (check_binders source) then ()
+        else raise ERR "alpha_equiv" "source variable is free in the term"
+      fun rename variable = Option.getOpt (Redblackmap.peek (map, variable),
+        variable)
+      fun rename_nested root =
+        let
+          val seen = cpc_term_table ()
+          fun walk term = SmtPointerTable.memo seen term (fn () =>
+            if is_binder term then
+              let
+                val {kind, variables, body} = binder_view term
+              in reclose {kind = kind, variables = List.map rename variables,
+                body = walk body} end
+            else if Term.is_comb term then
+              let
+                val (f, x) = Term.dest_comb term
+                val (f', x') = (walk f, walk x)
+              in
+                if Portable.pointer_eq (f, f') andalso
+                   Portable.pointer_eq (x, x') then term
+                else intern_cpc_term (Term.mk_comb (f', x'))
+              end
+            else if Term.is_var term then rename term else term)
+        in walk root end
+      fun leading kind =
+        let
+          fun prefix tm reversed =
+            if binder_kind tm = SOME kind then
+              let val {variables, body, ...} = binder_view tm
+              in prefix body (List.revAppend (variables, reversed)) end
+            else (List.rev reversed, tm)
+          val (bound, body) = prefix source []
+        in
+          if List.length bound = List.length old andalso
+             Redblackmap.numItems map = List.length old andalso
+             same_variables (bound, old) then
+            let
+              val replacement = List.map (fn (redex, residue) =>
+                {redex = redex, residue = residue}) (Redblackmap.listItems map)
+            in close_scope [] {kind = kind, variables = List.map rename bound,
+              body = substitute_view replacement body} end
+          else rename_nested source
+        end
+      val target = case binder_kind source of
+          SOME kind => leading kind
+        | NONE => rename_nested source
     in align_cpc_binders source target end
 
   (* The body proof remains under its original hypotheses. Project large
@@ -5263,6 +5327,8 @@ local
       val _ =
         case raw of
           RawAtom "@list" => record ListMetadata
+        | RawAtom "@list.nil" =>
+            record (ListAlias (suspend_term context (list_terms [])))
         | RawList (RawAtom "@list" :: entries) =>
             record (ListAlias (suspend_term context (list_terms entries)))
         | RawAtom alias =>
@@ -5523,35 +5589,56 @@ local
           fun atom_argument token =
             if names_sort token then sort_argument [token]
             else term_argument [token]
-          fun terms acc =
-            let val token = get_token () in
+          fun terms note_list acc =
+            let
+              fun expand why elements =
+                (note_list acc elements;
+                 terms note_list
+                   (List.revAppend (List.map (unavailable_term why) elements,
+                     acc)))
+              val token = get_token ()
+            in
               if token = ")" then List.rev acc
               else if token = "(" then
                 let val head = get_token () in
                   if head = "@list" then
-                    (* Lists in CPC arguments carry a homogeneous
-                       sequence of object terms (not a HOL list term).
-                       Flatten them for handlers such as instantiate. *)
-                    terms (List.revAppend
-                      (List.map (unavailable_term
-                        "expanded CPC argument-list syntax")
-                        (list_terms []), acc))
-                  else terms (compound_argument head :: acc)
+                    (* Ordinary handlers use a flat sequence of terms. *)
+                    expand "expanded CPC argument-list syntax" (list_terms [])
+                  else terms note_list (compound_argument head :: acc)
                 end
+              else if token = "@list.nil" andalso rule_name = "alpha_equiv" then
+                expand "empty CPC argument list" []
               else
                 (case lookup_cpc_list token of
                    SOME listed_terms =>
-                     terms (List.revAppend
-                       (List.map (unavailable_term
-                         "expanded CPC argument-list alias") listed_terms,
-                        acc))
-                 | NONE => terms (atom_argument token :: acc))
+                     expand "expanded CPC argument-list alias" listed_terms
+                 | NONE => terms note_list (atom_argument token :: acc))
             end
           and list_terms acc =
             let val token = get_token () in
               if token = ")" then List.rev acc
               else list_terms (parse_list_element dicts_ref
                 (Library.undo_look_ahead [token] get_token) :: acc)
+            end
+          fun alpha_args () =
+            let
+              val groups = ref ([] : (int * int) list)
+              fun note_group prefix elements =
+                groups := (List.length prefix, List.length elements) :: !groups
+              val parsed = terms note_group []
+            in
+              case (List.rev (!groups), parsed) of
+                ([], _) => parsed
+              | ([(1, old_count), (second, new_count)], source :: operands) =>
+                  if second = old_count + 1 andalso
+                     List.length operands = old_count + new_count then
+                    let
+                      val (old, new) = Lib.split_after old_count operands
+                      val boundary = unavailable_term "CPC alpha mapping boundary"
+                        empty_cpc_list
+                    in source :: old @ boundary :: new end
+                  else raise ERR "parse_step" "misplaced CPC alpha mapping lists"
+              | _ => raise ERR "parse_step" "expected two CPC alpha mapping lists"
             end
           (* An empty bit-vector adds nothing to a list of operands. *)
           fun cpc_list_term elements =
@@ -5610,6 +5697,8 @@ local
             [index ()]
           else if handler = CPC_Proof.HExistsElim then
             exists_elim_args ()
+          else if handler = CPC_Proof.HAlphaEquiv then
+            alpha_args ()
           else if rule_name = "cnf_and_pos" orelse rule_name = "cnf_or_neg" then
             connective_index ()
           else if handler = CPC_Proof.HSplit then
@@ -5617,7 +5706,7 @@ local
                so the replay contract can check their type and arity. *)
             structured_terms []
           else
-            terms []
+            terms (fn _ => fn _ => ()) []
         end
       (* The instance of a rewrite rule is built from the arguments as they
          are written.  A handler of the rule reads them as terms, and does

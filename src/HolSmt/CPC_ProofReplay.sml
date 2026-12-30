@@ -5031,10 +5031,21 @@ local
         bossLib.SIMP_TAC (bossLib.srw_ss()) [boolTheory.IMP_DISJ_THM])
     end
 
-  fun replay_alpha_equiv (source :: mappings) =
-        CPC_ProofParser.alpha_equivalence source mappings
+  fun replay_alpha_equiv (({term = source, ...} : located_term) :: mappings) =
+        let
+          fun split prefix [] =
+                let val count = List.length prefix
+                    val _ = count mod 2 = 0 orelse
+                      raise ERR "alpha_equiv" "unequal flat mapping lengths"
+                in Lib.split_after (count div 2) (List.rev prefix) end
+            | split prefix (({term, provenance} : located_term) :: rest) =
+                case provenance of
+                  UnavailableProvenance "CPC alpha mapping boundary" =>
+                    (List.rev prefix, List.map #term rest)
+                | _ => split (term :: prefix) rest
+        in CPC_ProofParser.alpha_equivalence source (split [] mappings) end
     | replay_alpha_equiv [] =
-        raise ERR "alpha_equiv" "expected a quantified source term"
+        raise ERR "alpha_equiv" "expected a source term"
 
   fun mk_disj_terms [tm] = tm
     | mk_disj_terms (tm :: rest) = boolSyntax.mk_disj (tm, mk_disj_terms rest)
@@ -12854,7 +12865,7 @@ local
                      "quantifier rewrite lacks one exact equality argument"
                      theorem
                end
-           | HAlphaEquiv => opaque ( replay_alpha_equiv args)
+           | HAlphaEquiv => opaque (replay_alpha_equiv located_args)
            | HProcessScope =>
                (case record_scope of NONE =>
                   opaque (replay_process_scope strong_canon args prems)
