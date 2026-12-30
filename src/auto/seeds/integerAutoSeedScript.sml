@@ -40,6 +40,38 @@ Proof
   metis_tac [integerTheory.INT_DIVIDES]
 QED
 
+(* The same introductions for naturals. The integer theory imports
+   natural divisibility as well. *)
+Theorem NAT_AUTO_MULTIPLE_RIGHT[intro]:
+  $divides a b ==> ?x. b = a * x
+Proof
+  metis_tac [dividesTheory.divides_def, arithmeticTheory.MULT_COMM]
+QED
+
+Theorem NAT_AUTO_MULTIPLE_RIGHT_SYM[intro]:
+  $divides a b ==> ?x. a * x = b
+Proof
+  metis_tac [NAT_AUTO_MULTIPLE_RIGHT]
+QED
+
+Theorem NAT_AUTO_MULTIPLE_LEFT[intro]:
+  $divides a b ==> ?x. x * a = b
+Proof
+  metis_tac [dividesTheory.divides_def]
+QED
+
+Theorem NAT_AUTO_MULTIPLE_LEFT_SYM[intro] =
+  dividesTheory.divides_def |> SPEC_ALL |> EQ_IMP_RULE |> fst
+
+(* Match the first link against a hypothesis and the endpoints against
+   the goal. Only then ask for the remaining link: an introduction
+   would have to guess the middle term. *)
+Theorem DIVIDES_TRANS_AUTO[elim] =
+  dividesTheory.DIVIDES_TRANS |> SPEC_ALL |> CONV_RULE ANTE_CONJ_CONV
+
+Theorem INT_DIVIDES_TRANS_AUTO[elim] =
+  integerTheory.INT_DIVIDES_TRANS |> SPEC_ALL |> CONV_RULE ANTE_CONJ_CONV
+
 (* Conservative arithmetic facts, never claset transitivity rules. *)
 Theorem INT_LT_TOTAL_ARITH[arith] = integerTheory.INT_LT_TOTAL
 Theorem INT_LE_TOTAL_ARITH[arith] = integerTheory.INT_LE_TOTAL

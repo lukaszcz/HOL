@@ -184,6 +184,49 @@ val _ =
             ``!a b. (?x:int. b = a * x) ==> (!z. P (a * z)) ==> P b``])
          [clasimpLib.AUTO_TAC [], clasimpLib.FORCE_TAC []])
 
+val _ =
+  check
+    ("natural multiples use known divisibility in either factor order",
+     fn () =>
+       List.all
+         (fn tac => List.all (solved tac)
+           [``!a b. $divides a b ==> ?x. b = a * x``,
+            ``!a b. $divides a b ==> ?x. a * x = b``,
+            ``!a b. $divides a b ==> ?x. b = x * a``,
+            ``!a b. $divides a b ==> ?x. x * a = b``])
+         [clasimpLib.AUTO_TAC [], clasimpLib.FORCE_TAC [],
+          clasimpLib.FASTFORCE_TAC [], tableauLib.BLAST_TAC [],
+          classicalLib.FAST_TAC [], classicalLib.SLOW_TAC [],
+          classicalLib.BEST_TAC []])
+
+val _ =
+  check
+    ("natural multiple hypotheses retain their witnesses",
+     fn () =>
+       List.all
+         (fn tac => List.all (solved tac)
+           [``!a b. $divides a b <=> ?x. b = a * x``,
+            ``!a b. (?x:num. b = a * x) ==> (!z. P (a * z)) ==> P b``])
+         [clasimpLib.AUTO_TAC [], clasimpLib.FORCE_TAC [],
+          clasimpLib.FASTFORCE_TAC []])
+
+val _ =
+  check
+    ("divisibility chains use either hypothesis order and shared links",
+     fn () =>
+       List.all
+         (fn tac => List.all (solved tac)
+           [``!a b c. $divides a b ==> $divides b c ==> $divides a c``,
+            ``!a b c. a int_divides b ==> b int_divides c ==>
+                      a int_divides c``,
+            ``!a b c d. $divides b c ==> $divides b d ==> $divides a b ==>
+                        $divides a c /\ $divides a d``,
+            ``!a b c d. b int_divides c ==> b int_divides d ==>
+                        a int_divides b ==>
+                        a int_divides c /\ a int_divides d``])
+         [clasimpLib.AUTO_TAC [], clasimpLib.FORCE_TAC [],
+          clasimpLib.FASTFORCE_TAC []])
+
 val seed_inj_marker_def =
   new_definition
     ("seed_inj_marker_def",
