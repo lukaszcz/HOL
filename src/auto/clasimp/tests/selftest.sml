@@ -2153,6 +2153,24 @@ val _ =
 
 val _ =
   check
+    ("AUTO uses a universal member before rewriting its image away",
+     fn () =>
+       let
+         val next_def = new_definition
+           ("witnessed_next_def", ``witnessed_next (x : num) = 0n``)
+         val onwards = Tactical.prove
+           (``!x. witnessed_g x = witnessed_next x``,
+            Rewrite.REWRITE_TAC [witnessed_g_def, next_def])
+       in
+         valid_closes
+           (clasimpLib.AUTO_TAC [witnessed_rule, BoundedRewrites.Once onwards])
+           ([``!x. x IN (family : num -> num set) x``,
+             ``!y. (P : num -> bool) (witnessed_g y)``],
+            ``!z:num. (P : num -> bool) (witnessed_f (family z))``)
+       end)
+
+val _ =
+  check
     ("a simplifier called by a conversion finds its own witness",
      fn () =>
        let

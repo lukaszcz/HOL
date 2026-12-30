@@ -178,6 +178,13 @@ described in `../RESOURCE_BUDGETS.md`.
   equations alone on the conclusion. This can only close a goal. It
   keeps the actual compiled bounds and declines if substitution could
   put an operand under a nontrivial congruence.
+  Conversely, a counted rewrite can hide the name a universal premise
+  supplies. Before using it, AUTO can specialize universal assumptions
+  at the fresh parameter of a universal goal. It tries the supplied
+  witnessed equations with a single direct condition on the goal body
+  and checks for a matching premise. The eliminations used must fit
+  the search depth. This private trial returns only a whole proof;
+  otherwise the ordinary reading retains its budget and counted uses.
   A universal in the context need not stop an open condition being
   simplified to find one. If the choice leaves goals or spends the
   share, the ordinary pass gets back its budget and counted rewrites.

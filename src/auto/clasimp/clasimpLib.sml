@@ -12893,22 +12893,39 @@ fun preferred_sums ambient arguments prepare (BoundSimplification state)
           else step goal ctxt
   end
 
+(* A direct premise supplies one condition in full. Do not start a
+   product search for partial instantiations on this path. *)
+fun direct_condition [p] = not (boolSyntax.is_conj p)
+  | direct_condition _ = false
+
+fun rewrite_at_names scan charge equations facts =
+  let
+    fun reduce tm =
+      let
+        fun apply rule =
+          let
+            val _ = charge ()
+            val (eq,left) = witnessed_rewrite scan rule NONE facts tm
+          in if null left then SOME eq else NONE end
+          handle HOL_ERR _ => NONE
+      in
+        case Lib.get_first apply equations of
+            SOME eq => eq
+          | NONE => raise no_witnessed_rule
+      end
+  in Conv.ONCE_DEPTH_CONV reduce end
+
 (* A counted rewrite can hide a witness in an assumption before the
    conclusion uses the same name. Try just the witnessed equations once
    on both sides, before spending any uses. The assumptions may name the
    witness directly or by modus ponens. Only a proof replaces the search. *)
 fun at_names counted budget charge rules (goal as (asl,w)) ctxt =
   let
-    (* A direct implication supplies one condition in full. Do not
-       start a product search for partial instantiations on this path.
-       The pre-existing counted trial also handles joint conditions. *)
     val scan = if counted then K ()
                else #candidate (searchBudget.charger budget)
-    fun direct [p] = not (boolSyntax.is_conj p)
-      | direct _ = false
     fun serves (rule : witnessed_rule) =
       (scan (); not (#fact rule) andalso
-                (counted orelse direct (#conditions rule)))
+                (counted orelse direct_condition (#conditions rule)))
     val equations = List.filter serves rules
     val _ = if not counted andalso null equations then raise no_witnessed_rule
             else ()
@@ -12925,20 +12942,7 @@ fun at_names counted budget charge rules (goal as (asl,w)) ctxt =
     val _ = if counted orelse not (null implied) then ()
             else raise ERR "at_names" "no implied witness"
     val facts = stated @ implied
-    fun reduce tm =
-      let
-        fun apply rule =
-          let
-            val _ = charge ()
-            val (eq,left) = witnessed_rewrite scan rule NONE facts tm
-          in if null left then SOME eq else NONE end
-          handle HOL_ERR _ => NONE
-      in
-        case Lib.get_first apply equations of
-            SOME eq => eq
-          | NONE => raise no_witnessed_rule
-      end
-    val change = Conv.QCONV (Conv.ONCE_DEPTH_CONV reduce)
+    val change = Conv.QCONV (rewrite_at_names scan charge equations facts)
     val eq = change w
     val target = boolSyntax.rhs (concl eq)
     val _ = if not counted andalso aconv w target
@@ -15744,23 +15748,115 @@ fun pointwise_premise budget cs ss pieces facts w =
       | NONE => miss ()
   end
 
+(* A private reading must see the actual witnessed fragment and only
+   the call's prepared pieces. Check even bare constants: substitution
+   can put one at the head of an application with a congruence. *)
+fun witnessed_descent candidate ss pieces =
+  let
+    val {excluded,history,...} = traversal_flags ss
+    fun allowed name = (candidate (); name <> witnessed_fragment)
+    val _ = if List.all allowed excluded andalso
+               own_pieces candidate history pieces then ()
+            else raise no_witnessed_rule
+    val admitted = admitted_head candidate ss (K false)
+    fun check t =
+      if is_comb t then (check (rator t); check (rand t))
+      else if admitted t then () else raise no_witnessed_rule
+    fun inspect t = (scan_rigid candidate t; check t)
+  in (admitted,inspect) end
+
+(* A universal assumption can name a witness at the parameter of a
+   universal goal. Keep the instances local: the original predicate may
+   be lost as soon as a counted rewrite acts on its argument. *)
+fun at_parameter budget depth cs ss (SuppliedRuleBinding data) (asl,w) =
+  let
+    val {candidate,application,normalization} = searchBudget.charger budget
+    fun require b = if b then () else raise no_witnessed_rule
+    val _ = case #cond_depth (simpLib.traverseconfig_for_ss ss) of
+        SOME n => require (n > 0)
+      | NONE => ()
+    val _ = require (has_logical_rule candidate cs
+      (fn {kind,safe,...} => kind = clasetRules.Elim andalso not safe)
+      clasetSeedTheory.FORALL_ELIM_THM)
+    val inspect = specialization_scan candidate
+      (searchBudget.charge_many budget searchBudget.Candidate) []
+    val (admitted,descend) = witnessed_descent candidate ss (#pieces data)
+    val _ = require (admitted w)
+    val _ = inspect w
+    val (v,p) = boolSyntax.dest_forall w
+    val x = genvar (type_of v)
+    (* A goal may contain a name generated in another session. GEN
+       must abstract just the occurrences we are about to introduce. *)
+    val _ = require (not (Term.free_in x w))
+    val body = subst [v |-> x] p
+    val _ = descend body
+    fun serves (rule : witnessed_rule) =
+      (candidate (); not (#fact rule) andalso
+       direct_condition (#conditions rule))
+    val equations = List.filter serves (#witnessed data)
+    fun read (rule : witnessed_rule) =
+      List.app (scan_rigid candidate) (concl (#theorem rule) ::
+                                      #conditions rule)
+    val _ = require (not (null equations))
+    val _ = List.app read equations
+    fun premise t =
+      let
+        val _ = inspect t
+        val _ = require (not (Term.free_in x t))
+      in
+        if not (boolSyntax.is_forall t) then SOME (ASSUME t)
+        else if type_of (bvar (rand t)) = type_of x then
+          (application (); normalization (); SOME (SPEC x (ASSUME t)))
+        else NONE
+      end
+    val given = List.mapPartial premise asl
+    val eq = rewrite_at_names candidate normalization equations given body
+             handle Conv.UNCHANGED => raise no_witnessed_rule
+    val target = boolSyntax.rhs (concl eq)
+    val _ = require (not (aconv body target))
+    fun matches th = (candidate (); aconv (concl th) target)
+    val proof = case List.find matches given of
+        SOME th => (normalization (); EQ_MP (SYM eq) th)
+      | NONE => raise no_witnessed_rule
+    (* Each universal premise used costs one elimination on this path. *)
+    val used = List.filter boolSyntax.is_forall (hyp proof)
+    val _ = require (not (null used) andalso length used <= depth andalso
+                     supported candidate [] asl proof)
+    val _ = normalization ()
+    val result = GEN x proof
+  in ([],K result) end
+
 fun with_pointwise_premise fresh depth cs facts
-      (BoundSimplification {rules=SuppliedRuleBinding data,initial,
-        own_budget,budget,checkpoint,familiar,...}) w ordinary ctxt =
-  case (facts,checkpoint) of
-      (_::_::_,SOME saved) =>
-        if !fresh andalso depth > 0 andalso own_budget andalso familiar
-           andalso function_equation w andalso null (#controls data)
-           andalso null (#counters data) andalso null (#witnessed data)
-           andalso private_trial cs initial ctxt then
-          (fresh := false;
-           try_proof saved
-             (searchBudget.with_at_most budget searchBudget.Application
-                witnessed_share (fn () => pointwise_premise budget cs initial
-                  (#pieces data) facts w))
-             (fn () => ordinary ctxt))
-        else ordinary ctxt
-    | _ => ordinary ctxt
+      (BoundSimplification {rules=rules as SuppliedRuleBinding data,initial,
+        own_budget,budget,checkpoint,familiar,...}) (goal as (asl,w))
+      ordinary ctxt =
+  let
+    fun next () = ordinary ctxt
+    fun attempt saved trial =
+      if !fresh andalso depth > 0 andalso own_budget andalso familiar
+         andalso null (#controls data) andalso private_trial cs initial ctxt
+      then
+        (fresh := false;
+         try_proof saved
+           (searchBudget.with_at_most budget searchBudget.Application
+              witnessed_share trial) next)
+      else next ()
+  in
+    case checkpoint of
+        SOME saved =>
+          if (case facts of _::_::_ => true | _ => false) andalso
+             null (#witnessed data) andalso null (#counters data) andalso
+             function_equation w then
+            attempt saved (fn () => pointwise_premise budget cs initial
+              (#pieces data) facts w)
+          else if not (null (#witnessed data)) andalso
+                  not (null (#counters data)) andalso not (null asl) andalso
+                  boolSyntax.is_forall w andalso not (in_simplification ())
+          then attempt saved (fn () =>
+                 at_parameter budget depth cs initial rules goal)
+          else next ()
+      | _ => next ()
+  end
 
 (* The views of auto in one reading of the invocation's facts. *)
 fun auto_bound fresh room extend bounds budget (deeper,finish) {closing,facts}
@@ -15804,7 +15900,7 @@ fun auto_bound fresh room extend bounds budget (deeper,finish) {closing,facts}
                  (SOME {rest=rest,retry=retry})) goal ctxt
           end)
       | NONE =>
-          with_pointwise_premise fresh (#depth bounds) cs facts state (#2 goal)
+          with_pointwise_premise fresh (#depth bounds) cs facts state goal
             (deferred_view_tactic state (fn viewed => driver viewed NONE) goal)
   end
 
@@ -17620,17 +17716,7 @@ fun counted_conclusion budget ss (SuppliedRuleBinding data) w ctxt =
     val {candidate,normalization,...} = searchBudget.charger budget
     fun require b =
       if b then () else raise ERR "counted_conclusion" "not isolated"
-    val {excluded,history,...} = traversal_flags ss
-    fun allowed name = (candidate (); name <> witnessed_fragment)
-    val _ = require (List.all allowed excluded andalso
-                     own_pieces candidate history (#pieces data))
-    (* Substitution can put a bare constant at the head of an
-       application. Respect its congruences there too. *)
-    val admitted = admitted_head candidate ss (K false)
-    fun check t =
-      if is_comb t then (check (rator t); check (rand t))
-      else require (admitted t)
-    fun inspect t = (scan_rigid candidate t; check t)
+    val (_,inspect) = witnessed_descent candidate ss (#pieces data)
     val guard = boolSyntax.lhs (concl clasetMarkerTheory.OffTrial_def)
     fun source origin =
       let

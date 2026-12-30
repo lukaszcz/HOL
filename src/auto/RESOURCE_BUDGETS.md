@@ -519,6 +519,13 @@ the total, so the second can overdraw it.
   name the variables. In both trials, each modus ponens attempt and
   attempted rewrite costs a normalization. No counted rule is used;
   if the goal stays open the trial returns its charges.
+  On a universal goal beside such counted rules, standalone AUTO can
+  use a separate share of C, A and N to try the witnessed equations
+  at the goal's parameter. C covers the rules, simpset, syntax and
+  context scans. Each specialization costs A and N, even if unused;
+  only the universal premises used count against the search depth.
+  N also covers rewrite attempts, equality transport and generalization.
+  Only a complete proof commits the charges.
   If both ordinary readings return the original goal, a single private
   commutation can instead supply its new spelling at a unique position.
   This drops the identity proofs; it does not restore a use or rerun the
