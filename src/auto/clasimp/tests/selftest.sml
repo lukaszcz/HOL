@@ -10100,6 +10100,39 @@ val _ =
            | _ => false
        end))
 
+val _ =
+  check
+    ("a transported direction ignores binder names but respects deletion",
+     in_new_theory "directionNamesFixture" (fn () =>
+       let
+         val defs = map new_definition
+           [("via_d_def", ``via_d (x:num) <=> x = 0``),
+            ("via_p_def", ``via_p (x:num) <=> x = 0``),
+            ("via_k_def", ``via_k (x:num) <=> x = 0``)]
+         fun law tm = Tactical.prove (tm, Rewrite.REWRITE_TAC defs)
+         val dp = law ``!x. via_d x <=> via_p x``
+         val dk = law ``!x. via_d x <=> via_k x``
+         val renamed = law ``!y. via_d y ==> via_k y``
+         val (forward,back) = directions dk
+         val given = ``H (x:num) : bool``
+         val fixed = Drule.ADD_ASSUM given (Thm.SPEC ``x:num`` forward)
+         val goal = ([``via_p a``], ``via_k a``)
+         val base = clasimpLib.clasimp_ss ()
+         val ss = simpLib.++ (base,simpLib.rewrites [dk,dp])
+         fun uses rule = valid_closes (clasimpLib.CS_FORCE_TAC
+           (add_dests [("forward",rule)] clasetLib.empty_cs) ss) goal
+         val (cs,_) = clasetLib.process_claset_tags
+           [clasetLib.Dest forward] clasetLib.empty_cs
+         val (_, (name,_)) = hd (clasetLib.rules_of cs)
+         val without = clasimpLib.CS_FORCE_USING_TAC cs base
+           [clasetLib.Del name,clasetLib.Dest back,clasetLib.Simp dp]
+       in
+         uses renamed andalso uses forward andalso tactic_fails without goal
+         andalso valid_closes (clasimpLib.CS_FORCE_TAC
+           (add_dests [("fixed",fixed)] clasetLib.empty_cs) ss)
+           ([given,``via_p x``], ``via_k x``)
+       end))
+
 (* A destruction rule uses a permission which the surrounding
    conjunction supplies. The search can reach the result before
    deriving the permission, or meet it at a different spelling. *)

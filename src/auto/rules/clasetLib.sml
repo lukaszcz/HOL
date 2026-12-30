@@ -1836,8 +1836,10 @@ fun transport_rules {safe_only}
       (CS {decls = base, ...}) (CS {decls = effective, ...}) =
   let
     fun eligible (decl : decl) = not safe_only orelse #safe (#spec decl)
-    (* A declaration the call deleted is not transported. *)
+    (* A marker may reuse a deleted name.  Take marker slots only from
+       the effective inventory below, never twice. *)
     fun kept (decl : decl) =
+      not (marker_decl decl) andalso
       decl_name_member effective (#name decl) andalso eligible decl
   in
     List.filter kept (dest_decls base) @
