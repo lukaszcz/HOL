@@ -4528,16 +4528,16 @@ fun replayed_decision_base ss =
     val removed =
       remove_present_frags
         ["ORDER", linarithLib.linarith_fragment_name, read_statements_name] ss
-    (* remove_solver gives back the simpset it was given when that has no
-       solver of the name, so a change means the solver was there *)
-    val stripped =
-      simpLib.remove_solver linarithLib.linarith_solver_name removed
+    (* Test the original simpset: the solver may have been part of a
+       removed fragment, or removed separately from its reducer. *)
+    val remove = simpLib.remove_solver linarithLib.linarith_solver_name
+    val stripped = remove removed
   in
     {stripped = stripped,
      order = present "ORDER",
      linarith = present linarithLib.linarith_fragment_name,
      reads = present read_statements_name,
-     solver = not (Portable.pointer_eq (stripped, removed))}
+     solver = not (Portable.pointer_eq (remove ss, ss))}
   end
 
 (* Whether [ss] carries a decision procedure [replayed_decision_base] would
@@ -6273,6 +6273,7 @@ local
 
   (* What the arithmetic solver may prove. *)
   fun is_arithmetic term =
+    linarithLib.arithmetic_alternatives term orelse
     linarithDecomp.is_relevant term orelse
     (case Lib.total boolSyntax.dest_neg term of
          SOME body => linarithDecomp.is_relevant body
@@ -8495,7 +8496,7 @@ fun budgeted_decisions ctxt budget guard
                   searchBudget.refund budget searchBudget.Normalization})
       else I
     val with_solver =
-      if linarith orelse solver then
+      if solver then
         simpLib.add_unsafe_solver
           (linarithLib.linarith_solver_budgeted ctxt budget)
       else I

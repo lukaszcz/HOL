@@ -106,7 +106,11 @@ described in `../RESOURCE_BUDGETS.md`.
   A part of the resulting term stays a conjunct until a rewrite of a
   conjunction takes it away. If a part cannot be taken the condition
   fails; if every part could be taken the whole condition is tried as
-  usual. One arithmetic literal can be left to the solver.
+  usual. One arithmetic literal or a disjunction of two arithmetic
+  literals can be left to the solver. The latter is a solver question,
+  not a new reducer pattern. Installing just the `LINARITH` reducer
+  does not request the `lin_arith` solver; removing the solver leaves
+  the reducer in place.
 
   Look for matching operands in the simpset (including its aliases), the
   context, conversions and the bottom-up and witnessed rules. Count an

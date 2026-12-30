@@ -6126,6 +6126,43 @@ val _ =
 
 val _ =
   check
+    ("the arithmetic solver combines alternatives and retains contradiction",
+     fn () =>
+       let
+         val context = map Thm.ASSUME
+           [``1 <= x``, ``x <= 1``, ``x <> 1``, ``x <> 2``, ``x <> 3``,
+            ``x <> 4``, ``x <> 5``, ``x <> 6``, ``x <> 7``, ``x <> 8``]
+         fun answers solver =
+           (linarithLib.clear_linarith_caches ();
+            solver_proves solver context ``x = 9 \/ x = 10`` andalso
+            solver_proves solver [] ``(m:num) < n \/ n <= m``)
+       in
+         answers linarithLib.linarith_solver andalso
+         answers (linarithLib.linarith_solver_budgeted (Context.snapshot ())
+                    (searchBudget.unbounded ()))
+       end)
+
+val _ =
+  check
+    ("arithmetic alternatives prefer a local contradiction to a fixed fact",
+     fn () =>
+       let
+         val _ = linarithLib.clear_linarith_caches ()
+         val solver = linarithLib.linarith_solver_with_facts
+                        [Thm.ASSUME ``(x:num) < y``]
+         val assumptions = [``(a:num) < b``, ``(b:num) <= a``]
+         val goal = ``(x:num) < y \/ y < x``
+         val proof = #solve solver
+           {stack=[], context_thms=map Thm.ASSUME assumptions,
+            recurse=Conv.NO_CONV} goal
+       in
+         Term.aconv (Thm.concl proof) goal andalso
+         List.all (fn h => List.exists (Term.aconv h) assumptions)
+                  (Thm.hyp proof)
+       end)
+
+val _ =
+  check
     ("the context-free LINARITH_ss and solver read the table per run",
      fn () =>
        let

@@ -2048,8 +2048,8 @@ fun cache_check tm =
    ladder's second rung is a different term and so a different key, and
    is never answered out of the first rung's recorded failure.
 
-   Each query has passed cache_check, or is F when RCACHE tries a
-   contradiction. The public callers report declines under their names. *)
+   Each query has passed its caller's screen, or is F when RCACHE tries
+   a contradiction. Callers report declines under their own names. *)
 fun context_prove work ctxt limited context tm =
   let
     val theorem =
@@ -2844,7 +2844,8 @@ local
                  normalization=SOME 4096}
 in
   fun with_operands remember ctxt parent context tm run =
-    if not (is_comb tm andalso is_comb (rator tm)) then run ()
+    if boolSyntax.is_disj tm orelse
+       not (is_comb tm andalso is_comb (rator tm)) then run ()
     else
       let val parts as (_,left,right) = linarithDecomp.binary_parts tm
       in
@@ -2916,7 +2917,7 @@ fun CACHED_LINARITH context tm =
    procedure reconstructs against exactly the component RCACHE passes it
    and charges the supplied budget for search and replay.  Dynamic
    [arith] facts enter the cache's context before component selection.
-   Every term it is asked about has passed cache_check. *)
+   Every term has passed the reducer's or solver's screen. *)
 fun budgeted_context_prove ctxt budget limited context tm =
   let
     val work = budget_work budget (traceUtil.level_of linarithData.tracer ctxt)
@@ -3141,15 +3142,24 @@ val solver_facts =
         (facts, List.exists (shell_relevant o Thm.concl) facts)
       end)
 
+(* Negating two alternative bounds supplies two rows in one system.
+   Do this only for the solver's question, not every disjunction the
+   reducer visits. Do not join arbitrarily many independent components. *)
+fun arithmetic_alternatives tm =
+  boolSyntax.is_disj tm andalso
+  linarithDecomp.is_relevant (rand (rator tm)) andalso
+  linarithDecomp.is_relevant (rand tm)
+
 (* Mirrors Isabelle's solver setup at lin_arith.ML:949.  Arithmetic side
    conditions share the reducer's cache. Only the provability of the
    condition is asked: a solver has no use for
    the |- tm = F the reducer's second rung would go looking for.
 
-   A condition cache_check rejects is one the arithmetic has no row for
-   -- MEM x l, P y, an equation at an unregistered type -- so refuting
-   its negation alongside the context is refuting the context alone.
-   It is discharged only from a contradictory context: ask for F
+   For other conditions (MEM x l, P y, an equation at an unregistered
+   type) try only a contradictory context. Try that route first for
+   alternatives too: it can give a local proof where joining components
+   uses a fixed fact with extra hypotheses or exceeds the disequality
+   limit. Ask for F
    (which cache_check admits, so through the cache) and apply CONTR,
    but only of a context solver_facts says could answer.
 
@@ -3163,11 +3173,18 @@ val solver_facts =
 fun linarith_solver_core prove : Traverse.ssolver =
   {name = linarith_solver_name,
    solve = fn {context_thms, ...} => fn tm =>
-     let val (context, refutable) = solver_facts context_thms
+     let
+       val (context, refutable) = solver_facts context_thms
+       fun contradiction () =
+         if refutable then CONTR tm (prove context boolSyntax.F)
+         else raise ERR linarith_solver_name "no arithmetic in the context"
      in
        (if cache_check tm then prove context tm
-        else if refutable then CONTR tm (prove context boolSyntax.F)
-        else raise ERR linarith_solver_name "no arithmetic in the context")
+        else if arithmetic_alternatives tm then
+          if refutable then
+            (contradiction () handle Declined _ => prove context tm)
+          else prove context tm
+        else contradiction ())
        handle Declined _ => raise ERR linarith_solver_name search_failed
      end}
 

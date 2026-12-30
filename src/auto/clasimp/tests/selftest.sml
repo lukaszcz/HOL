@@ -4928,6 +4928,23 @@ in
            ``(R (a:ind) b /\ R b c ==> ?x. R a x /\ R x c) /\ ^division``)
 end
 
+val _ =
+  check
+    ("an arithmetic alternative needs the solver, not just its reducer",
+     fn () =>
+       let
+         val goal =
+           ([``a < x``, ``y < b``, ``a < y``, ``SUC (SUC a) = b``],
+            ``(x:num) = y \/ ~(x < b)``)
+         val ss = clasimpLib.clasimp_ss ()
+         val absent = simpLib.remove_solver linarithLib.linarith_solver_name ss
+         fun solved simpset =
+           closes (clasimpLib.asm_full_simp simpset []) goal
+       in
+         solved ss andalso not (solved absent) andalso
+         not (closes (clasimpLib.asm_full_simp ss [markerLib.NoAsms]) goal)
+       end)
+
 (* Whichever decision procedures a simpset has, and in whatever order. *)
 val _ =
   check

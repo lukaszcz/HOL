@@ -54,6 +54,9 @@ sig
   val reducer_facts : Traverse.reducer -> thm list option
   (* LINARITH_ss with the given reducer in the place of its own. *)
   val LINARITH_ss_by : Traverse.reducer -> simpLib.ssfrag
+  (* A pair of arithmetic literals the solver can refute jointly
+     after negating them. The reducer still asks about literals only. *)
+  val arithmetic_alternatives : term -> bool
   (* The solver searches the facts among the conjuncts of the
      simplifier's context theorems -- assumptions and the theorems the
      simplifier was given.  A rule is not searched: a theorem with a
