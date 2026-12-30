@@ -3392,7 +3392,7 @@ local
       | ("@strings_num_occur_re", [string, regex]) =>
           (cpc_expect_smtstr token string;
            cpc_expect_reglan token regex;
-           cpc_opaque_skolem token intSyntax.int_ty args)
+           application "cpc_num_occur_re" args)
       | ("@strings_occur_index", [left, right]) =>
           (cpc_expect_same_sequence token left right;
            Term.list_mk_comb
@@ -3402,8 +3402,7 @@ local
       | ("@strings_occur_index_re", [string, regex]) =>
           (cpc_expect_smtstr token string;
            cpc_expect_reglan token regex;
-          cpc_opaque_skolem token
-            (Type.--> (intSyntax.int_ty, intSyntax.int_ty)) args)
+           application "cpc_occur_index_re" args)
       | ("@strings_replace_all_result", [whole]) =>
           (case boolSyntax.strip_comb whole of
              (head, operands as [source, _, _]) =>
@@ -3414,8 +3413,7 @@ local
                       cpcStringTheory.cpc_str_replace_all_result_def
                       cpcStringTheory.cpc_seq_replace_all_result_def, operands)
                else if cpc_same_const "smtstring" "smtstr_replace_re_all" head
-               then cpc_opaque_skolem token
-                      (Type.--> (intSyntax.int_ty, Term.type_of whole)) args
+               then application "cpc_replace_all_result_re" operands
                else cpc_skolem_error "cpc_string_skolem_parsefn"
                       "expected a replace-all application"
            | _ => cpc_skolem_error "cpc_string_skolem_parsefn"
