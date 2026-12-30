@@ -12,6 +12,28 @@ struct
   fun array_fastpath name component prove t =
     Library.require_fastpath component t (profile name prove) t
 
+  (* Restore only hypotheses used by the original contextual theorem.
+     Pointwise projection requires a source for every remaining hypothesis. *)
+  fun restore_context_facts_using select facts theorem =
+    let
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun restore (hyp, th) =
+        if HOLset.member (Thm.hypset th, hyp) then
+          (case select (fn fact => order (Thm.concl fact, hyp) = EQUAL)
+                  facts of
+             SOME fact => Drule.PROVE_HYP fact th
+           | NONE => th)
+        else th
+    in HOLset.foldl restore theorem (Thm.hypset theorem) end
+
+  fun restore_context_facts facts =
+    restore_context_facts_using
+      (fn matches => fn facts => SOME (Lib.first matches facts)) facts
+
+  fun restore_used_context_facts [] theorem = theorem
+    | restore_used_context_facts facts theorem =
+        restore_context_facts_using List.find facts theorem
+
   fun dest_card_lower_bound target =
     let
       val (injected_card, lower) =
@@ -34,9 +56,6 @@ struct
       val (set, lower) = dest_card_lower_bound target
       val number = pred_setSyntax.mk_card set
       val context = List.map Thm.concl premises
-      fun discharge theorem =
-        List.foldl (fn (premise, result) => Drule.PROVE_HYP premise result)
-          theorem premises
       val theorem =
         if Term.aconv lower intSyntax.zero_tm then
           let
@@ -84,7 +103,8 @@ struct
                  {redex = x, residue = element}]
               (Drule.PROVE_HYP nonzero_proof positive)
           in
-            discharge (Drule.PROVE_HYP finite instantiated)
+            restore_context_facts premises
+              (Drule.PROVE_HYP finite instantiated)
           end
     in
       if intSyntax.is_geq target then theorem
@@ -1313,20 +1333,6 @@ struct
   fun reduce_pointwise rules congruences target =
     let val (defs, goal, back) = pointwise_obligations rules congruences target
     in (boolSyntax.list_mk_imp (defs, goal), back) end
-
-  (* Transport only the dependencies of the checked contextual theorem.
-     PROVE_HYP itself introduces its argument's hypotheses even if the
-     corresponding hypothesis has already been discharged. *)
-  fun restore_context_facts facts theorem =
-    let
-      val order = SmtSkeletonProve.new_semantic_order ()
-      fun restore (hyp, th) =
-        if HOLset.member (Thm.hypset th, hyp) then
-          let val fact = Lib.first (fn fact =>
-                order (Thm.concl fact, hyp) = EQUAL) facts
-          in Drule.PROVE_HYP fact th end
-        else th
-    in HOLset.foldl restore theorem (Thm.hypset theorem) end
 
   (* Supply read observations as local facts for the scalar proof. Close
      just these and the auxiliary definitions before instantiating the

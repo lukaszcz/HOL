@@ -8395,9 +8395,7 @@ local
                 Option.join (SmtResource.try_resource_step_time
                   "Set" "contextual" budgeted ())
         in
-          Option.map (fn thm =>
-            List.foldl (fn (premise, proved) => Drule.PROVE_HYP premise proved)
-              thm prems) proof
+          Option.map (SmtArrayProve.restore_used_context_facts prems) proof
         end
       fun replay_set () =
         SmtResource.budget_ladder (checked_rung replay_set_direct)
