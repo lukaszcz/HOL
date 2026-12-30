@@ -9743,8 +9743,20 @@ local
              additional bounds stated using indexed algebraic roots. *)
           SmtNonlinearProve.refute_bounded (List.map Thm.ASSUME scope @ prems)
         end
-      fun general () =
-        exact (profile "CPC(rung:trust/step)" (SmtStepProve.prove prems) target)
+      fun shared premises =
+        exact (profile "CPC(rung:trust/step)" (SmtStepProve.prove premises)
+          target)
+      fun general () = shared prems
+      fun general_in_context () =
+        let
+          val known = HOLset.fromList Term.compare (List.map Thm.concl prems)
+          fun collect (tm, (seen, assumed)) =
+            if HOLset.member (seen, tm) then (seen, assumed)
+            else (HOLset.add (seen, tm), Thm.ASSUME tm :: assumed)
+          val context =
+            HOLset.listItems (#asserted_hyps state) @ #scope_hyps state
+          val (_, assumed) = List.foldl collect (known, []) context
+        in shared (prems @ List.rev assumed) end
       fun arithmetic () =
         SmtResource.or_else
           (checked (profile "CPC(rung:trust/scoped_arithmetic)"
@@ -9880,7 +9892,7 @@ local
       (* Closure of a previously deferred step retains its own checked
          ladder and may leave an assumption for the source-context proof. *)
       if allow_defer then
-        (attempt () handle OrdinaryTrustTail => general ()
+        (attempt () handle OrdinaryTrustTail => general_in_context ()
                          | Feedback.HOL_ERR _ => general ())
       else checked specialized ()
     end)
