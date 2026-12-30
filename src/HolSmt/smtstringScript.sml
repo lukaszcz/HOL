@@ -1940,29 +1940,93 @@ Proof
   metis_tac [arithmeticTheory.LE_ANTISYM]
 QED
 
-Theorem reglan_equiv_power_zero:
-  reglan_equiv (reglan_power r 0) (reglan_to_re (SmtStr []))
+Triviality reglan_repeat_suc_right:
+  reglan_repeat p (SUC n) s <=>
+    reglan_dot (reglan_repeat p n) p s
 Proof
-  simp [reglan_equiv_def, re_lang_def, reglan_repeat_zero,
-        smtstr_rep_def]
+  simp [reglan_repeat_def, reglan_dot_def] >> eq_tac
+  >- (rw [] >> Cases_on `ss` using listTheory.SNOC_CASES >>
+      fs [rich_listTheory.FLAT_SNOC] >>
+      qexistsl [`FLAT l`, `x`] >> simp [] >>
+      qexists `l` >> simp []) >>
+  rw [] >> qexists `ss ++ [v]` >> simp [listTheory.EVERY_APPEND]
 QED
 
-Theorem reglan_equiv_power_one:
-  reglan_equiv (reglan_power r 1) r
+Definition reglan_concat_power_def:
+  (reglan_concat_power r 0 = reglan_to_re (SmtStr [])) /\
+  (reglan_concat_power r (SUC n) =
+    if n = 0 then r else reglan_concat (reglan_concat_power r n) r)
+End
+
+Triviality reglan_concat_power_lang:
+  re_lang (reglan_concat_power r n) u <=>
+    reglan_repeat (\s. re_lang r s) n u
 Proof
-  simp [reglan_equiv_def, re_lang_def] >>
-  CONV_TAC (DEPTH_CONV ETA_CONV) >>
-  PURE_REWRITE_TAC [arithmeticTheory.ONE, reglan_repeat_one] >>
-  simp []
+  qid_spec_tac `u` >> Induct_on `n`
+  >- simp [reglan_concat_power_def, re_lang_def, smtstr_rep_def,
+           reglan_repeat_zero] >>
+  Cases_on `n = 0` >>
+  simp [reglan_concat_power_def, re_lang_def, reglan_repeat_one,
+        reglan_repeat_suc_right, reglan_repeat_zero, reglan_dot_def]
 QED
 
-Theorem reglan_equiv_power_suc:
-  reglan_equiv (reglan_power r (SUC n))
-    (reglan_concat r (reglan_power r n))
+(* The fold carries the next power and the union built so far. *)
+Definition reglan_power_union_pair_def:
+  (reglan_power_union_pair r lo 0 =
+    (reglan_concat_power r lo, reglan_none)) /\
+  (reglan_power_union_pair r lo (SUC n) =
+    let (power, union) = reglan_power_union_pair r lo n in
+      (if lo + n = 0 then r else reglan_concat power r,
+       if n = 0 then power else reglan_union union power))
+End
+
+Definition reglan_power_union_def:
+  reglan_power_union r lo n =
+    if n = 0 then reglan_none else SND (reglan_power_union_pair r lo n)
+End
+
+Triviality reglan_power_union_pair_power:
+  FST (reglan_power_union_pair r lo n) = reglan_concat_power r (lo + n)
 Proof
-  simp [reglan_equiv_def, re_lang_def, reglan_repeat_suc] >>
-  CONV_TAC (DEPTH_CONV ETA_CONV) >>
-  simp []
+  Induct_on `n` >>
+  simp [reglan_power_union_pair_def, pairTheory.ELIM_UNCURRY,
+        arithmeticTheory.ADD_CLAUSES, reglan_concat_power_def]
+QED
+
+Triviality reglan_power_union_rec:
+  (reglan_power_union r lo 0 = reglan_none) /\
+  (reglan_power_union r lo (SUC n) =
+    if n = 0 then reglan_concat_power r lo
+    else reglan_union (reglan_power_union r lo n)
+      (reglan_concat_power r (lo + n)))
+Proof
+  simp [reglan_power_union_def, reglan_power_union_pair_def,
+        pairTheory.ELIM_UNCURRY, reglan_power_union_pair_power]
+QED
+
+Triviality reglan_power_union_lang:
+  re_lang (reglan_power_union r lo n) u <=>
+    ?k. k < n /\ reglan_repeat (\s. re_lang r s) (lo + k) u
+Proof
+  Induct_on `n`
+  >- simp [reglan_power_union_rec, re_lang_def] >>
+  Cases_on `n = 0` >>
+  simp [reglan_power_union_rec, re_lang_def, reglan_concat_power_lang,
+        prim_recTheory.LESS_THM, RIGHT_AND_OVER_OR, EXISTS_OR_THM,
+        DISJ_COMM]
+QED
+
+Theorem reglan_equiv_loop_powers:
+  !r lo hi.
+    reglan_equiv (reglan_loop r lo hi) (reglan_power_union r lo (SUC hi - lo))
+Proof
+  rpt gen_tac >>
+  simp [reglan_equiv_def, re_lang_def, reglan_loop_lang_bounds,
+        reglan_power_union_lang] >>
+  gen_tac >> eq_tac >> strip_tac
+  >- (qexists `j - lo` >> `lo + (j - lo) = j` by decide_tac >>
+      simp [] >> decide_tac) >>
+  qexists `lo + k` >> simp [] >> decide_tac
 QED
 
 Theorem reglan_equiv_plus:

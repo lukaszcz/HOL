@@ -7724,6 +7724,15 @@ val _ = block (fn () =>
      ``(?x:'a. P x /\ Q x) ==> (?x. P x) /\ ?x. Q x``,
      ``s SUBSET t /\ t SUBSET u ==> s SUBSET (u:'a set)``])
 
+val _ = block (fn () =>
+  List.app (fn goal => proves cvc ([], goal))
+    [``smtstring$smt_in_re (smtstring$SmtStr [97; 97])
+         (smtstring$reglan_loop
+           (smtstring$reglan_to_re (smtstring$SmtStr [97])) 1 3)``,
+     ``~smtstring$smt_in_re s
+         (smtstring$reglan_loop
+           (smtstring$reglan_to_re (smtstring$SmtStr [97])) 3 1)``])
+
 val () =
   case List.rev (!failures) of
     [] => print "\n done, all tests successful.\n"

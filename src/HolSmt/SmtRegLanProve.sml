@@ -181,6 +181,45 @@ struct
         (fn () => instantiate_congruence congruence_theorems [] target)
     end
 
+  val loop_expansion =
+    let
+      val loop = Term.prim_mk_const {Thy = "smtstring", Name = "reglan_loop"}
+      val operand = Term.genvar reglan_ty
+      val evaluate = Susp.delay (fn () =>
+        computeLib.CBV_CONV (computeLib.add_thms
+          [smtstringTheory.reglan_concat_power_def,
+           smtstringTheory.reglan_power_union_def,
+           smtstringTheory.reglan_power_union_pair_def]
+          (computeLib.copy (computeLib.the_compset ()))))
+    in
+      fn target =>
+        let
+          val (source, destination) = dest_equiv target
+          val (head, args) = boolSyntax.strip_comb source
+          val (regex, lo, hi) =
+            case args of
+              [r, l, h] =>
+                if Term.same_const head loop andalso
+                   numSyntax.is_numeral l andalso numSyntax.is_numeral h
+                then (r, l, h)
+                else raise ERR "loop_expansion" "expected an indexed re.loop"
+            | _ => raise ERR "loop_expansion" "expected an indexed re.loop"
+          val law = Drule.SPECL [operand, lo, hi]
+            smtstringTheory.reglan_equiv_loop_powers
+          (* Expand the indexed operations without evaluating the operand. *)
+          val expanded = Conv.CONV_RULE
+            (Conv.RAND_CONV (Susp.force evaluate)) law
+          val theorem = Thm.INST [{redex = operand, residue = regex}] expanded
+        in
+          SmtResource.or_else
+            (fn () => SmtReplayTermBridge.align_conclusion target theorem)
+            (fn () =>
+              let val (_, canonical) = dest_equiv (Thm.concl theorem) in
+                trans theorem (rewrite (mk_equiv (canonical, destination)))
+              end)
+        end
+    end
+
   fun is_conditional_equiv proposition =
     case Lib.total dest_equiv proposition of
       SOME (left, right) =>
