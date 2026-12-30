@@ -1530,7 +1530,7 @@ struct
     end
 
   (* Descend with checked anchors for applications and abstractions. *)
-  fun new_checked_descending_rewriter before_children after_children =
+  fun new_checked_descending_rewriter under before_children after_children =
     let
       val seen = new_pointer_table ()
       fun equation original NONE = checked_refl original
@@ -1540,10 +1540,7 @@ struct
           SOME theorem => SOME theorem
         | NONE =>
             if Term.is_comb current then rebuild current
-            else if Term.is_abs current then
-              let val (variable,body) = open_conversion_binder current
-              in Option.map (close_conversion_binder current variable)
-                (visit body) end
+            else if Term.is_abs current then under visit current
             else NONE)
       and rebuild current =
         let
@@ -1571,6 +1568,10 @@ struct
         end
     in visit end
 
+  fun descend_conversion_binder visit term =
+    let val (variable, body) = open_conversion_binder term
+    in Option.map (close_conversion_binder term variable) (visit body) end
+
   fun reflexive_canon_conv term =
     let
       val order = new_term_order ()
@@ -1580,7 +1581,8 @@ struct
       val reduce = reflexive_reduction order
     in
       if may_trigger possible term then
-        case new_checked_descending_rewriter reduce reduce term of
+        case new_checked_descending_rewriter descend_conversion_binder
+               reduce reduce term of
           SOME theorem => theorem
         | NONE => checked_refl term
       else checked_refl term
@@ -1771,7 +1773,38 @@ struct
              then raise error else NONE
            | Conv.UNCHANGED => NONE)
         else NONE
-      val rewrite = new_checked_descending_rewriter at_atom (fn _ => NONE)
+      fun descend visit term =
+        let
+          val (variable, body) = open_conversion_binder term
+          fun mentions v hyp = HOLset.member
+            (SmtReplayImport.free_variables_dag_using
+               (admit_native "canon-binder-hypothesis") hyp, v)
+          fun conflicts freshen_if_unknown v theorem =
+            let
+              val lhs = boolSyntax.lhs (Thm.concl theorem)
+              fun conflict hyp = Option.getOpt
+                (SmtResource.optional_step_metadata (mentions v) hyp,
+                 freshen_if_unknown)
+            in
+              (HOLset.member (Thm.hypset theorem, lhs) andalso conflict lhs)
+              orelse List.exists conflict (Thm.hyp theorem)
+            end
+          fun close v theorem = close_conversion_binder term v theorem
+          (* Retry the body before admitting the hypotheses of a theorem
+             selected at the old name. Only a lexical collision retries. *)
+          fun finish freshen_if_unknown v theorem =
+            if conflicts freshen_if_unknown v theorem then
+              let
+                val _ = admit_native "canon-binder-opening" term
+                val name = #1 (Term.dest_var (Term.genvar (Term.type_of v)))
+                val (opened, renamed_body) =
+                  open_conversion_binder (Term.rename_bvar name term)
+              in Option.mapPartial (finish false opened) (visit renamed_body) end
+            else SOME (close v theorem)
+        in Option.mapPartial (finish true variable) (visit body)
+        end
+      val rewrite = new_checked_descending_rewriter descend at_atom
+        (fn _ => NONE)
     in fn term =>
       (admit_count_up_to "finite_collection_conv"
          SmtResource.max_bv_replay_term_nodes term;

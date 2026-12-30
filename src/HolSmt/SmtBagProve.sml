@@ -920,15 +920,143 @@ struct
 
   (* Open only the LET's lexical prefix. Large non-atomic arguments
      stay schematic until the observation needs them. *)
-  fun schematic_let_observation check tm =
+  fun schematic_let_observation check held tm =
     let
       val (function, argument) = boolSyntax.dest_let tm
       val values = ref []
+      fun literal_branch tm =
+        if boolSyntax.is_cond tm then
+          let val (test, yes, no) = boolSyntax.dest_cond tm in
+            if Term.same_const test boolSyntax.T then SOME yes
+            else if Term.same_const test boolSyntax.F then SOME no
+            else NONE
+          end
+        else NONE
+      fun raw_allowance () =
+        SmtResource.scaled SmtResource.max_bv_replay_term_nodes
+      (* The stock raw observer opens closures lazily. Its count-only
+         equality can itself classify a large Type, so keep that rare
+         optional probe under the existing count clock. *)
+      fun admit_stock_raw term =
+        let
+          fun fits () = Option.isSome
+            (SmtReplayImport.bounded_raw_size (raw_allowance ()) term)
+        in
+          case SmtResource.optional_step_metadata
+            (SmtResource.try_within_cpu_time
+               SmtResource.max_hypothesis_entailment_time fits) () of
+            SOME (SOME true) => ()
+          | _ => raise Conv.UNCHANGED
+        end
+      fun scan_experimental inspect term =
+        let
+          val maximum = raw_allowance ()
+          val visited = ref 0
+          fun node () =
+            if !visited >= maximum then raise Conv.UNCHANGED
+            else visited := !visited + 1
+        in
+          Term.raw_fold
+            {atom = fn _ => fn t => (node (); inspect t),
+             bv = fn _ => fn _ => node (),
+             comb = fn _ => fn () => fn () => node (),
+             abs = fn _ => fn _ => fn () => node ()} 0 term
+        end
+      fun scan_raw inspect term =
+        if Thm.kernelid = "expknl" then scan_experimental inspect term
+        else
+          (admit_stock_raw term;
+           HOLset.app inspect
+             (SmtReplayImport.free_variables_dag_using (fn _ => ()) term))
+      fun lazy_range range = Option.isSome (SmtResource.optional_step_metadata
+        SmtReplayTermBridge.admit_type range)
+      fun lazy_beta redex = boolSyntax.rhs (Thm.concl (Thm.Beta (Thm.REFL redex)))
+      fun observe_body tm =
+        if Thm.kernelid = "expknl" then SOME (Term.dest_abs tm)
+        else
+          let val (domain, range) = Type.dom_rng (Term.type_of tm) in
+            if lazy_range range then
+              let val marker = Term.genvar domain in
+                SOME (marker, lazy_beta
+                  (SmtReplayLeafProof.application tm marker))
+              end
+            else NONE
+          end
+      fun strip_literals tm =
+        case literal_branch tm of SOME branch => strip_literals branch
+        | NONE => tm
+      (* The argument of an unused plain LET cannot affect the observation. *)
+      fun unused_let tm =
+        if not (boolSyntax.is_let tm) then NONE
+        else
+          let val (operator, _) = boolSyntax.dest_let tm in
+            if not (Term.is_abs operator) then NONE
+            else
+              case observe_body operator of
+                NONE => NONE
+              | SOME (v, body) =>
+                  let
+                    exception Used
+                    val body = strip_literals body
+                    fun inspect t =
+                      if Term.is_var t andalso Term.aconv t v then raise Used
+                      else ()
+                    fun children _ t =
+                      if Term.is_abs t then (scan_raw inspect t; [])
+                      else SmtResource.term_children t
+                  in
+                    (ignore (SmtResource.walk_dag children inspect
+                       (Lib.K true) body); SOME body)
+                    handle Used => NONE | Conv.UNCHANGED => NONE
+                  end
+          end
+      fun experimental_prefix tm =
+        case literal_branch tm of
+          SOME branch => experimental_prefix branch
+        | NONE =>
+            if Term.is_abs tm then
+              let
+                val (v, body) = Term.dest_abs tm
+                val projected = experimental_prefix body
+              in
+                if Portable.pointer_eq (body, projected) then tm
+                else Term.mk_abs (v, projected)
+              end
+            else
+              case unused_let tm of
+                SOME body => experimental_prefix body
+              | NONE => tm
+      fun occupied name function =
+        let
+          exception Found
+          fun inspect t =
+            if Term.is_var t andalso #1 (Term.dest_var t) = name
+            then raise Found else ()
+          fun children _ t =
+            if Term.is_abs t then (scan_raw inspect t; [])
+            else SmtResource.term_children t
+          (* Dead literal branches at the lexical head are not observed.
+             Once at a read, inspect the complete retained operands. *)
+          fun prefix tm =
+            case literal_branch tm of
+              SOME branch => prefix branch
+            | NONE =>
+                if Term.is_abs tm then
+                  (case observe_body tm of
+                     SOME (_, body) => prefix body
+                   | NONE => scan_raw inspect tm)
+                else
+                  case unused_let tm of
+                    SOME body => prefix body
+                  | NONE => ignore
+                      (SmtResource.walk_dag children inspect (Lib.K true) tm)
+        in (prefix function; false) handle Found => true end
       fun value_for function domain value =
         let
           fun fresh () =
             let val hole = Term.genvar domain in
-              if Term.free_in hole function then fresh () else hole
+              if occupied (#1 (Term.dest_var hole)) function
+              then fresh () else hole
             end
         in
           if (Term.is_var value orelse Term.is_const value) andalso
@@ -939,28 +1067,58 @@ struct
               hole
             end
         end
+      (* Demand just the spine of a pair. Follow a held alias in the
+         environment that owned its value, leaving both components intact. *)
+      fun project_component environment value =
+        let
+          fun pick component =
+            case pair_value environment (Term.rand value) of
+              SOME pair => project_component environment (component pair)
+            | NONE => value
+        in
+          if pairSyntax.is_fst value then pick #1
+          else if pairSyntax.is_snd value then pick #2
+          else value
+        end
+      and pair_value environment value =
+        let val value = project_component environment value in
+        if pairSyntax.is_pair value then SOME (pairSyntax.dest_pair value)
+        else if Term.is_var value then
+          let
+            fun lookup [] = NONE
+              | lookup (batch :: outer) =
+                  (case List.find (fn {redex, residue = _} => Term.aconv redex value)
+                          batch of
+                     SOME {redex = _, residue} => pair_value outer residue
+                   | NONE => lookup outer)
+          in lookup environment end
+        else NONE end
       fun apply function value =
         if Term.is_abs function then
           let
+            val function = if Thm.kernelid = "expknl"
+                           then experimental_prefix function else function
             val (domain, range) = Type.dom_rng (Term.type_of function)
             val redex = SmtReplayLeafProof.application
-              function (value_for function domain value)
+              function (value_for function domain
+                (project_component (!values :: held) value))
           in
-            if Option.isSome (SmtResource.optional_step_metadata
-                 SmtReplayTermBridge.admit_type range)
-            then boolSyntax.rhs (Thm.concl (Thm.Beta (Thm.REFL redex)))
+            if Thm.kernelid = "expknl" then
+              (scan_experimental (fn _ => ()) function; Term.beta_conv redex)
+            else if lazy_range range then lazy_beta redex
             (* Observation syntax needs no equality at the result Type. *)
-            else Term.beta_conv redex
+            else (admit_stock_raw function; Term.beta_conv redex)
           end
         else if Term.is_comb function andalso
                 Term.same_const (Term.rator function) pairSyntax.uncurry_tm
         then
           let
             val (left, right) =
-              if pairSyntax.is_pair value then pairSyntax.dest_pair value
-              else
-                (check (Term.type_of value);
-                 (pairSyntax.mk_fst value, pairSyntax.mk_snd value))
+              case pair_value (!values :: held) value of
+                SOME components => components
+              | NONE =>
+                  (check (Term.type_of value);
+                   (pairSyntax.mk_fst value, pairSyntax.mk_snd value))
           in apply (apply (Term.rand function) left) right end
         else raise Conv.UNCHANGED
       val result = apply function argument
@@ -973,15 +1131,15 @@ struct
                  else body
       (* Only the observation key is restored after schematic projection.
          Native transport still checks the original source and target. *)
-      fun project tm =
+      fun project held tm =
         SmtResource.optional_step_metadata
-          (schematic_let_observation check) tm
+          (schematic_let_observation check held) tm
         handle Conv.UNCHANGED => NONE
       (* The newest substitutions can refer to values from an outer LET.
          Keep the batches in the order needed to restore an observation. *)
       fun project_lets held tm =
         if boolSyntax.is_let tm then
-          case project tm of
+          case project held tm of
             SOME (result, []) => project_lets held result
           | SOME (result, values) => project_lets (values :: held) result
           | NONE => (tm, held)
