@@ -5619,10 +5619,7 @@ local
             if cpc_simple_symbol rule_token then rule_token
             else raise ERR "parse_step" "expected a CPC rule name"
       val registered = lookup_rule version rule_name
-      val unsupported_diagnostic =
-        case registered of
-          SOME {replay_handler = HStepProve, ...} => NONE
-        | _ => rare_unsupported_diagnostic rule_name
+      val unsupported_diagnostic : string option = NONE
       val rule =
         case (registered, raw_conclusion,
               unsupported_diagnostic) of
