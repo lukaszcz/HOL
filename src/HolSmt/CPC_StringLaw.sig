@@ -3,6 +3,7 @@
 signature CPC_StringLaw =
 sig
   val handles : CPC_Proof.law -> bool
+  val equation_rule : CPC_Proof.law -> bool
   val records_result : CPC_Proof.law -> bool
   val theorems : CPC_Proof.law -> Thm.thm list
   val prove : CPC_Proof.law ->

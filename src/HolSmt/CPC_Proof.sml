@@ -27,6 +27,13 @@ struct
     | StringCodeInj
     | StringSeqUnitInj
     | StringExt
+    | ArithStringPredEntail
+    | ArithStringPredSafeApprox
+    | StringContainsMultisetSubset
+    | StringOverlapSplitContains
+    | StringOverlapEndpointsContains
+    | StringOverlapEndpointsIndexof
+    | StringOverlapEndpointsReplace
     | ReInter
     | ReConcat
     | ReUnfoldNeg
@@ -292,6 +299,20 @@ struct
       HCoreLaw ReUnfoldNeg),
     mk_rule ProofRule ("re_unfold_neg_concat_fixed",
       HCoreLaw ReUnfoldNegConcatFixed),
+    mk_rule RareRewrite ("arith-string-pred-entail",
+      HCoreLaw ArithStringPredEntail),
+    mk_rule RareRewrite ("arith-string-pred-safe-approx",
+      HCoreLaw ArithStringPredSafeApprox),
+    mk_rule RareRewrite ("str-ctn-multiset-subset",
+      HCoreLaw StringContainsMultisetSubset),
+    mk_rule RareRewrite ("str-overlap-split-ctn",
+      HCoreLaw StringOverlapSplitContains),
+    mk_rule RareRewrite ("str-overlap-endpoints-ctn",
+      HCoreLaw StringOverlapEndpointsContains),
+    mk_rule RareRewrite ("str-overlap-endpoints-indexof",
+      HCoreLaw StringOverlapEndpointsIndexof),
+    mk_rule RareRewrite ("str-overlap-endpoints-replace",
+      HCoreLaw StringOverlapEndpointsReplace),
     mk_rule RareRewrite ("re-eq-elim",
       HCoreLaw ReEqElim),
     mk_rule RareRewrite ("re-inter-inclusion",

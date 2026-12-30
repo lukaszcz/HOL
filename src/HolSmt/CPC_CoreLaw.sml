@@ -739,7 +739,8 @@ struct
     in first apply laws end
 
   fun argument_equation Congruence _ = NONE
-    | argument_equation (SequenceLaw _) _ = NONE
+    | argument_equation (SequenceLaw law) [tm] =
+        if CPC_StringLaw.equation_rule law then SOME tm else NONE
     | argument_equation (RegexLaw law) [tm] =
         if CPC_RegexLaw.premise_rule law then NONE else SOME tm
     | argument_equation _ [tm] =
@@ -780,6 +781,8 @@ struct
          premise_sources = premise_sources, record_result = record_result}
       val method = method law
       val target = argument_equation method args
+      fun stated_or_argument () =
+        case stated () of NONE => target | goal => goal
       fun ordinary () =
         case attempt (fn () =>
                 specialized services method premises args target) of
@@ -795,13 +798,12 @@ struct
     in
       case method of
         SequenceLaw law =>
-          if CPC_StringLaw.records_result law then
-            prove_target services method premises args (stated ())
+          if CPC_StringLaw.records_result law orelse
+             CPC_StringLaw.equation_rule law then
+            prove_target services method premises args (stated_or_argument ())
           else ordinary ()
       | RegexLaw _ =>
-          let
-            val goal = case stated () of SOME tm => SOME tm | NONE => target
-          in prove_target services method premises args goal end
+          prove_target services method premises args (stated_or_argument ())
       | _ => ordinary ()
     end
 end
