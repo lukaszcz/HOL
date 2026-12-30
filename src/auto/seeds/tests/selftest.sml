@@ -164,6 +164,23 @@ val _ =
 
 val _ =
   check
+    ("AESOP keeps existential witnesses across redundant bounds",
+     fn () =>
+       let
+         fun closes set =
+           let
+             val fact = ``?x:num. x IN ^set /\ x - n = 0``
+             val target = ``?x:num. x - n = 0 /\ x IN ^set``
+           in
+             null (#1 (Tactical.VALID (aesopLib.AESOP_TAC [])
+                         ([fact],target) (Context.snapshot ())))
+           end
+       in
+         List.all closes [``s INTER count n``, ``{x + 1 | x < n:num}``]
+       end)
+
+val _ =
+  check
     ("FORCE compares projected integer sums within its budget",
      fn () =>
        solved (clasimpLib.FORCE_TAC [])

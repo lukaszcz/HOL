@@ -199,6 +199,12 @@ numbers:
   are proved in the last one, with 66000 to 94000 for each of them, after
   simplifications into 256 goals have spent the total.
 - 3000 (`spent_allowance`) in place of the 10000 once that total is spent.
+- When the last search of `AESOP_TAC []` fails, including at a search
+  limit, a final logical conversion may recover an existential witness
+  from the original assumptions. It requires a completed beta scan of
+  those same formulas. It spends at most 10000 units of the remaining
+  total, one per candidate or replay application. It runs outside the
+  rule tree, not in safe, configured or resumable search.
 
 So a call spends at most 1000000 units on long simplifications that
 achieve nothing, in both readings of its facts together, 125000 more in

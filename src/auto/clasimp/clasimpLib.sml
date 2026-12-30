@@ -10590,9 +10590,18 @@ val reading_units = 22
 val spent_allowance = 3000
 type whole_budgets =
   {left : int ref, given_up : term HOLset.set list ref,
-   in_vain : term HOLset.set list ref}
-fun whole_budgets () : whole_budgets =
-  {left = ref 1000000, given_up = ref [], in_vain = ref []}
+   in_vain : term HOLset.set list ref, original : root_turn option}
+fun allowances original : whole_budgets =
+  {left = ref 1000000, given_up = ref [], in_vain = ref [],
+   original = original}
+fun whole_budgets () = allowances NONE
+
+(* Observe the existing beta pass. Only it can tell us that a later
+   scan of both existential bodies will fit, even on a suspended term.
+   The closing attempt pays for the scan from the remaining allowance. *)
+fun witness_budgets (goal as (asl,w)) =
+  if null asl orelse not (boolSyntax.is_exists w) then whole_budgets ()
+  else allowances (SOME {input=goal,paid=ref true,scanned=ref false})
 
 (* A search that comes after others of its call may find the total spent.  It
    has this much of it all the same: with eight disjunctions among the
@@ -10604,8 +10613,8 @@ fun begin_search ({left, ...} : whole_budgets) =
   left := Int.max (!left, search_reserve)
 
 fun search_simp
-      {cascade, anew, budgets = {left, given_up, in_vain} : whole_budgets,
-       pieces, spent}
+      {cascade, anew, pieces, spent,
+       budgets = {left, given_up, in_vain, original} : whole_budgets}
       ss arguments =
   let
     val bound =
@@ -10707,7 +10716,10 @@ fun search_simp
         {budget = budget, used = used, allow = allow,
          states = states
                    (fn (ctxt, resolved) =>
-                      simp_state false ctxt budget ss resolved)}
+                      let
+                        val state = simp_state false ctxt budget ss resolved
+                        val BoundSimplification {root,...} = state
+                      in root := original; state end)}
       end
     val growing = prepare ()
     (* The attempt that cuts growing terms has a budget of its own, as it has
@@ -17523,6 +17535,43 @@ fun stated_witness budget cs (asl,w) =
     else let val plan = close (gather asl []) w
          in if !used then plan else fail () end
   end
+
+(* Search can simplify a conjunct away using its neighbour, leaving
+   the two bodies of an existential permutation different. After a
+   failed search the original goal is still available. Spend at most
+   one goal's share of the remaining simplification work, counting both
+   the scan and the logical replay against that share. *)
+fun search_witness ({left,original,...} : whole_budgets) cs ss
+      (goal as (asl,w)) ctxt =
+  if !left <= 0 orelse
+     not (case original of
+              SOME {input=(given,target),scanned,...} =>
+                !scanned andalso Portable.pointer_eq (target,w) andalso
+                Portable.pointer_eq (given,asl)
+            | NONE => false) orelse
+     not (private_trial cs ss ctxt) orelse
+     simpset_counts_uses ss then Tactical.NO_TAC goal ctxt
+  else
+    let
+      val room = Int.min (goal_allowance,!left)
+      val budget = searchBudget.create
+        {candidates=SOME room, applications=NONE, normalization=NONE}
+      fun spent () =
+        let val {candidates,applications,...} = searchBudget.usage budget
+        in candidates + applications end
+      fun trial () =
+        let
+          val (units,proof) = stated_witness budget cs goal
+          val _ = searchBudget.with_at_most budget searchBudget.Application
+                    (room - spent ())
+                    (searchBudget.charge_many budget searchBudget.Application)
+                    units
+        in ([],K (proof ())) end
+    in
+      Portable.finally (fn () => left := !left - spent ())
+        (searchBudget.on_refusal budget (fn _ => Tactical.NO_TAC goal ctxt))
+        trial
+    end
 
 (* An assumption can name the witness needed for an earlier bound. Try
    CLARSIMP's matcher on the one goal left by all ordinary readings. The

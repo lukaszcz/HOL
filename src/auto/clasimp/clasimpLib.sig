@@ -178,6 +178,11 @@ sig
   (* To be called before each search of a call that shares its budgets with
      others: it has a part of them even where the others have spent all. *)
   val begin_search : whole_budgets -> unit
+  (* After closing search fails, recover the original conjunction of an
+     existential witness that contextual simplification may have erased. *)
+  val witness_budgets : goal -> whole_budgets
+  val search_witness : whole_budgets -> clasetLib.claset ->
+    simpLib.simpset -> tactic
   val search_simp :
     {cascade : bool, anew : bool, budgets : whole_budgets,
      pieces : goal -> goal list, spent : unit -> unit} ->

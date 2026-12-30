@@ -76,7 +76,7 @@ fun CS_AESOP_SESSION budget config claset simpset goal =
    form.  The one without counts the uses of a Once or Ntimes rewrite for
    the whole search, so that a commutative law comes to an end, and the
    other for each simplification. *)
-fun close_raw function_name config
+fun close_raw finish function_name config
       {negations, missed, budgets, by_parts, split_last}
       claset simpset simp_controls goal ctxt =
   let
@@ -112,7 +112,8 @@ fun close_raw function_name config
               clasimpLib.counts_uses simpset simp_controls
            then missed := true
            else ();
-           Tactical.NO_TAC goal ctxt)
+           if !missed andalso not split_last then Tactical.NO_TAC goal ctxt
+           else finish simpset goal ctxt)
   end
 
 (* Ordinarily the rules for negated assumptions are left out at first:
@@ -317,7 +318,8 @@ fun process_safe_args body =
 
 fun CS_AESOP_TAC config claset simpset goal ctxt =
   in_two_searches false (clasimpLib.whole_budgets ())
-    (fn how => fn ss => close_raw "CS_AESOP_TAC" config how claset ss [])
+    (fn how => fn ss =>
+      close_raw (K Tactical.NO_TAC) "CS_AESOP_TAC" config how claset ss [])
     (simpset, NONE) goal ctxt
 
 fun CS_AESOP_SAFE_TAC config claset simpset =
@@ -329,13 +331,16 @@ fun CS_AESOP_SAFE_TAC config claset simpset =
    still use the claset and the aesop simpset current where it is applied,
    not the ones current where it was bound. *)
 fun AESOP_TAC theorems goal ctxt =
-  let val budgets = clasimpLib.whole_budgets ()
+  let
+    val budgets = if null theorems then clasimpLib.witness_budgets goal
+                  else clasimpLib.whole_budgets ()
   in
     process_args
       (fn claset => fn simpset => fn controls =>
         in_two_searches (List.exists clasimpLib.is_bounded controls) budgets
           (fn how => fn ss =>
-            close_raw "AESOP_TAC" default_config how claset ss controls)
+            close_raw (clasimpLib.search_witness budgets claset)
+              "AESOP_TAC" default_config how claset ss controls)
           simpset)
       (clasetLib.the_claset_of ctxt)
       (aesopData.aesop_ss_of ctxt)
