@@ -16,10 +16,17 @@ struct
     | DistinctTrue
     | DistinctCardConflict
     | BvPolyNormEq
+    | StringLengthNonEmpty
+    | ConcatEq
     | ConcatCsplit
     | ConcatSplit
     | ConcatLprop
+    | ConcatCprop
     | StringDecompose
+    | ExistsStringLength
+    | StringCodeInj
+    | StringSeqUnitInj
+    | StringExt
     | BvRepeatElim
     | BvUmuloElim
     | BvSmuloElim
@@ -1702,10 +1709,17 @@ struct
     mk_rule ProofRule ("string_eager_reduction", HString),
     mk_rule ProofRule ("string_length_pos", HString),
     mk_rule ProofRule ("string_reduction", HString),
+    mk_rule ProofRule ("string_length_non_empty", HCoreLaw StringLengthNonEmpty),
+    mk_rule ProofRule ("concat_eq", HCoreLaw ConcatEq),
     mk_rule ProofRule ("concat_csplit", HCoreLaw ConcatCsplit),
     mk_rule ProofRule ("concat_split", HCoreLaw ConcatSplit),
     mk_rule ProofRule ("concat_lprop", HCoreLaw ConcatLprop),
+    mk_rule ProofRule ("concat_cprop", HCoreLaw ConcatCprop),
     mk_rule ProofRule ("string_decompose", HCoreLaw StringDecompose),
+    mk_rule ProofRule ("exists_string_length", HCoreLaw ExistsStringLength),
+    mk_rule ProofRule ("string_code_inj", HCoreLaw StringCodeInj),
+    mk_rule ProofRule ("string_seq_unit_inj", HCoreLaw StringSeqUnitInj),
+    mk_rule ProofRule ("string_ext", HCoreLaw StringExt),
     mk_rule ProofRule ("concat_unify", HString),
     mk_rule ProofRule ("re_unfold_pos", HString),
     mk_rule ProofRule ("aci_norm", HAciNorm),
