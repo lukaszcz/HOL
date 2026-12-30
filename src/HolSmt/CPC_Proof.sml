@@ -25,21 +25,20 @@ struct
   (* One constructor per registered replay handler, named H followed by the
      handler in CamelCase.  [handler_name] is the string view. *)
   datatype replay_handler =
-      HAciNorm | HAlphaEquiv | HAndElim | HAndIntro | HArithAbsEq
-      | HArithAbsIntGt | HArithMaxGeq1 | HArithMaxGeq2 | HArithMinLt2
+      HAciNorm | HAlphaEquiv | HAndElim | HAndIntro
       | HArithMultAbsComparison | HArithMultNeg | HArithMultPos
       | HArithMultSign | HArithReduction | HArithRel | HArithRule
       | HArithSumUb | HArithTrichotomy | HArraysExt
       | HArraysReadOverWrite | HArraysSelectConst | HBetaReduce
-      | HBvAshrByConst0 | HBvBitwiseSlicing | HBvLshrByConst0 | HBvNotIdemp
-      | HBvPolyNorm | HBvShlByConst0 | HBvShlByConst2
-      | HBvWordRewrite | HBvXorDuplicate | HBvZeroExtendEliminate0 | HCnf
+      | HBvBitwiseSlicing
+      | HBvPolyNorm
+      | HCnf
       | HCong | HContra | HCoreLaw of law | HDatatype | HDatatypeEq | HDtCycle
       | HDtSplit | HEqRefl
       | HEqResolve | HEquivElim1 | HEquivElim2 | HEvaluate | HExistsElim
       | HFactoring | HFalseElim | HFalseIntro | HHoCong | HImpliesElim
       | HInstantiate | HIntTightLb | HIntTightUb | HIteElim1 | HIteElim2
-      | HIteEq | HIteNegBranch | HIteRewrite | HLambdaElim
+      | HIteEq | HLambdaElim
       | HModusPonens | HNotAnd | HNotEquivElim1 | HNotEquivElim2
       | HNotImpliesElim1 | HNotImpliesElim2 | HNotIteElim1 | HNotIteElim2
       | HNotNotElim | HNotOrElim | HProcessScope | HQuantDtSplit
@@ -55,11 +54,6 @@ struct
     | HAlphaEquiv => "alpha_equiv"
     | HAndElim => "and_elim"
     | HAndIntro => "and_intro"
-    | HArithAbsEq => "arith_abs_eq"
-    | HArithAbsIntGt => "arith_abs_int_gt"
-    | HArithMaxGeq1 => "arith_max_geq1"
-    | HArithMaxGeq2 => "arith_max_geq2"
-    | HArithMinLt2 => "arith_min_lt2"
     | HArithMultAbsComparison => "arith_mult_abs_comparison"
     | HArithMultNeg => "arith_mult_neg"
     | HArithMultPos => "arith_mult_pos"
@@ -73,16 +67,8 @@ struct
     | HArraysReadOverWrite => "arrays_read_over_write"
     | HArraysSelectConst => "arrays_select_const"
     | HBetaReduce => "beta_reduce"
-    | HBvAshrByConst0 => "bv_ashr_by_const_0"
     | HBvBitwiseSlicing => "bv_bitwise_slicing"
-    | HBvLshrByConst0 => "bv_lshr_by_const_0"
-    | HBvNotIdemp => "bv_not_idemp"
     | HBvPolyNorm => "bv_poly_norm"
-    | HBvShlByConst0 => "bv_shl_by_const_0"
-    | HBvShlByConst2 => "bv_shl_by_const_2"
-    | HBvWordRewrite => "bv_word_rewrite"
-    | HBvXorDuplicate => "bv_xor_duplicate"
-    | HBvZeroExtendEliminate0 => "bv_zero_extend_eliminate_0"
     | HCnf => "cnf"
     | HCong => "cong"
     | HContra => "contra"
@@ -108,8 +94,6 @@ struct
     | HIteElim1 => "ite_elim1"
     | HIteElim2 => "ite_elim2"
     | HIteEq => "ite_eq"
-    | HIteNegBranch => "ite_neg_branch"
-    | HIteRewrite => "ite_rewrite"
     | HLambdaElim => "lambda_elim"
     | HModusPonens => "modus_ponens"
     | HNotAnd => "not_and"
@@ -315,14 +299,10 @@ struct
     rare_entry family (RareStringRecipe recipe)
       (rare_string_recipe_name recipe)
 
-  (* Generated from cvc5-1.3.4's authoritative
-       src/theory/strings/rewrites and src/theory/arrays/rewrites.
-     The first string tranche contains 7 contains, 7 length, and 3 prefix
-     rules.  The adjacent closed Array inventory has 6 rules.  TASK_24
-     extends this same block with the remaining string families.
-
-     A disposition is part of every entry: registry membership can therefore
-     never silently fall through to a generic replay handler. *)
+  (* The first tranche of the frozen cvc5 1.3.4 string inventory.
+     The source recipes below cover the remaining string families.
+     Non-string entries from CPC_RareRules without a core registration
+     use checked general replay. *)
   val cvc134_rare_first_tranche : rare_inventory_entry list = [
     rare_entry RareContains RareContainsRefl "str-contains-refl",
     string_entry RareContains ContainsConcatFind,
@@ -341,14 +321,7 @@ struct
     string_entry RareLength LenEqZeroBase,
     string_entry RarePrefix PrefixElim,
     string_entry RarePrefix PrefixEq,
-    string_entry RarePrefix PrefixOne,
-    rare_entry RareArray RareArgumentRewrite "array-read-over-write",
-    rare_entry RareArray RareArgumentRewrite "array-read-over-write2",
-    rare_entry RareArray RareArgumentRewrite "array-store-overwrite",
-    rare_entry RareArray RareArgumentRewrite "array-store-self",
-    rare_entry RareArray RareRecursiveArgumentRewrite
-      "array-read-over-write-split",
-    rare_entry RareArray RareArgumentRewrite "array-store-swap"
+    string_entry RarePrefix PrefixOne
   ]
 
   val cvc134_rare_source_recipe_table : rare_inventory_entry list = [
@@ -1736,87 +1709,23 @@ struct
     mk_rule ProofRule ("bv_poly_norm", HBvPolyNorm),
     mk_rule ProofRule ("bv_poly_norm_eq", HCoreLaw BvPolyNormEq),
     mk_rule ProofRule ("bv_bitblast_step", HBvPolyNorm),
-    mk_rule RareRewrite ("bv-extract-whole", HBvWordRewrite),
-    mk_rule RareRewrite ("bv-extract-not", HBvWordRewrite),
-    mk_rule RareRewrite ("bv-extract-concat-1", HBvWordRewrite),
-    mk_rule RareRewrite ("bv-shl-by-const-1", HBvWordRewrite),
-    mk_rule RareRewrite ("bv-lshr-by-const-1", HBvWordRewrite),
     mk_rule RareRewrite ("bv-bitwise-slicing", HBvBitwiseSlicing),
-    mk_rule RareRewrite ("bv-xor-duplicate", HBvXorDuplicate),
-    mk_rule RareRewrite ("bv-not-idemp", HBvNotIdemp),
-    mk_rule RareRewrite ("bv-zero-extend-eliminate-0",
-      HBvZeroExtendEliminate0),
-    mk_rule RareRewrite ("bv-shl-by-const-0", HBvShlByConst0),
-    mk_rule RareRewrite ("bv-shl-by-const-2", HBvShlByConst2),
-    mk_rule RareRewrite ("bv-lshr-by-const-0", HBvLshrByConst0),
-    mk_rule RareRewrite ("bv-ashr-by-const-0", HBvAshrByConst0),
-    mk_rule RareRewrite ("eq-symm", HRewrite),
     (* Native (Seq A) rules observed in the frozen cvc5 CPC corpus. *)
     mk_rule RareRewrite ("seq-eval-op", HSeqRewrite),
-    (* Complete frozen cvc5 1.3.4 Set RARE inventory.  Keep this explicit:
-       an unrecorded sets-* spelling must fail registry lookup loudly. *)
+    (* Set rules outside CPC_RareRules with dedicated CPC handlers. *)
     mk_rule RareRewrite ("sets-card-emp", HSetsRewrite),
     mk_rule RareRewrite ("sets-card-singleton", HSetsRewrite),
     mk_rule RareRewrite ("sets-card-union", HSetsRewrite),
     mk_rule RareRewrite ("sets-card-minus", HSetsRewrite),
-    mk_rule RareRewrite ("sets-choose-singleton", HSetsRewrite),
     mk_rule RareRewrite ("sets-eval-op", HSetsRewrite),
     mk_rule RareRewrite ("sets-insert-elim", HSetsRewrite),
-    mk_rule RareRewrite ("sets-inter-comm", HSetsRewrite),
-    mk_rule RareRewrite ("sets-inter-member", HSetsRewrite),
-    mk_rule RareRewrite ("sets-is-empty-elim", HSetsRewrite),
-    mk_rule RareRewrite ("sets-is-singleton-elim", HSetsRewrite),
-    mk_rule RareRewrite ("sets-member-emp", HSetsRewrite),
-    mk_rule RareRewrite ("sets-member-singleton", HSetsRewrite),
-    mk_rule RareRewrite ("sets-minus-member", HSetsRewrite),
-    mk_rule RareRewrite ("sets-minus-self", HSetsRewrite),
-    mk_rule RareRewrite ("sets-subset-elim", HSetsRewrite),
-    mk_rule RareRewrite ("sets-union-comm", HSetsRewrite),
-    mk_rule RareRewrite ("sets-union-member", HSetsRewrite),
     mk_rule RareRewrite ("exists-elim", HExistsElim),
     mk_rule RareRewrite ("absorb", HRewrite),
-    mk_rule RareRewrite ("arith-divisible-elim", HRewrite),
-    mk_rule RareRewrite ("arith-abs-eq", HArithAbsEq),
-    mk_rule RareRewrite ("arith-abs-int-gt", HArithAbsIntGt),
-    mk_rule RareRewrite ("arith-geq-ite-lift", HRewrite),
-    mk_rule RareRewrite ("arith-leq-ite-lift", HRewrite),
-    mk_rule RareRewrite ("arith-div-total-zero-real", HRewrite),
-    mk_rule RareRewrite ("arith-div-total-zero-int", HRewrite),
-    mk_rule RareRewrite ("arith-int-div-total", HRewrite),
-    mk_rule RareRewrite ("arith-int-div-total-one", HRewrite),
-    mk_rule RareRewrite ("arith-int-div-total-zero", HRewrite),
-    mk_rule RareRewrite ("arith-int-div-total-neg", HRewrite),
-    mk_rule RareRewrite ("arith-int-mod-total", HRewrite),
-    mk_rule RareRewrite ("arith-int-mod-total-one", HRewrite),
-    mk_rule RareRewrite ("arith-int-mod-total-zero", HRewrite),
-    mk_rule RareRewrite ("arith-int-mod-total-neg", HRewrite),
-    mk_rule RareRewrite ("arith-mod-over-mod-1", HRewrite),
-    mk_rule RareRewrite ("arith-mod-over-mod", HRewrite),
-    mk_rule RareRewrite ("arith-mod-over-mod-mult", HRewrite),
-    mk_rule RareRewrite ("bool-or-taut2", HRewrite),
-    mk_rule RareRewrite ("bool-double-not-elim", HRewrite),
-    mk_rule RareRewrite ("bool-and-de-morgan", HRewrite),
-    mk_rule RareRewrite ("bool-eq-false", HRewrite),
-    mk_rule RareRewrite ("bool-eq-true", HRewrite),
-    mk_rule RareRewrite ("bool-xor-comm", HRewrite),
-    mk_rule RareRewrite ("bool-xor-false", HRewrite),
-    mk_rule RareRewrite ("bool-xor-true", HRewrite),
-    mk_rule RareRewrite ("bool-impl-elim", HRewrite),
-    mk_rule RareRewrite ("bool-impl-false1", HRewrite),
-    mk_rule RareRewrite ("bool-impl-true1", HRewrite),
-    mk_rule RareRewrite ("bool-impl-true2", HRewrite),
-    mk_rule RareRewrite ("bool-eq-nrefl", HRewrite),
-    mk_rule RareRewrite ("bool-not-eq-elim2", HRewrite),
-    mk_rule RareRewrite ("bool-not-eq-elim1", HRewrite),
     mk_rule RareRewrite ("distinct-elim", HRewrite),
-    mk_rule RareRewrite ("eq-ite-lift", HRewrite),
-    mk_rule RareRewrite ("ite-neg-branch", HIteNegBranch),
     mk_rule RareRewrite ("re-loop-elim", HString),
     mk_rule RareRewrite ("str-in-re-eval", HString),
     mk_rule RareRewrite ("str-replace-re-all-eval", HString),
     mk_rule RareRewrite ("str-replace-re-eval", HString),
-    mk_rule RareRewrite ("bool-or-de-morgan", HRewrite),
-    mk_rule RareRewrite ("bool-implies-de-morgan", HRewrite),
     mk_rule ProofRule ("not_implies_elim2", HNotImpliesElim2),
     mk_rule ProofRule ("not_implies_elim1", HNotImpliesElim1),
     mk_rule ProofRule ("implies_elim", HImpliesElim),
@@ -1895,40 +1804,7 @@ struct
     mk_rule ProofRule
       ("arith_mult_abs_comparison", HArithMultAbsComparison),
     mk_rule ProofRule ("aci_norm", HAciNorm),
-    mk_rule RareRewrite ("arith-geq-norm1-int", HArithRule),
-    mk_rule RareRewrite ("arith-geq-norm1-real", HArithRule),
-    mk_rule RareRewrite ("arith-geq-tighten", HArithRule),
-    mk_rule RareRewrite ("arith-int-geq-tighten", HArithRule),
-    mk_rule RareRewrite ("arith-max-geq1", HArithMaxGeq1),
-    mk_rule RareRewrite ("arith-max-geq2", HArithMaxGeq2),
-    mk_rule RareRewrite ("arith-min-lt2", HArithMinLt2),
-    mk_rule RareRewrite ("ite-not-cond", HIteRewrite),
-    mk_rule RareRewrite ("ite-true-cond", HIteRewrite),
-    mk_rule RareRewrite ("ite-then-true", HIteRewrite),
-    mk_rule RareRewrite ("ite-then-false", HIteRewrite),
-    mk_rule RareRewrite ("ite-false-cond", HIteRewrite),
-    mk_rule RareRewrite ("ite-eq-branch", HIteRewrite),
-    mk_rule RareRewrite ("ite-then-lookahead", HIteRewrite),
-    mk_rule RareRewrite ("ite-else-lookahead", HIteRewrite),
-    mk_rule RareRewrite ("ite-then-neg-lookahead", HIteRewrite),
-    mk_rule RareRewrite ("ite-else-neg-lookahead", HIteRewrite),
-    mk_rule RareRewrite ("ite-else-false", HIteRewrite),
-    mk_rule RareRewrite ("ite-else-true", HIteRewrite),
-    mk_rule RareRewrite ("ite-then-lookahead-self", HIteRewrite),
-    mk_rule RareRewrite ("ite-else-lookahead-self", HIteRewrite),
-    mk_rule RareRewrite ("ite-then-lookahead-not-self", HIteRewrite),
-    mk_rule RareRewrite ("ite-else-lookahead-not-self", HIteRewrite),
-    mk_rule RareRewrite ("ite-expand", HIteRewrite),
-    mk_rule RareRewrite ("bv-nego-eliminate", HRewrite),
-    mk_rule RareRewrite ("bv-sdivo-eliminate", HRewrite),
-    mk_rule RareRewrite ("bv-sge-eliminate", HRewrite),
-    mk_rule RareRewrite ("bv-sgt-eliminate", HRewrite),
-    mk_rule RareRewrite ("bv-sle-eliminate", HRewrite),
-    mk_rule RareRewrite ("bv-uge-eliminate", HRewrite),
-    mk_rule RareRewrite ("bv-ugt-eliminate", HRewrite),
-    mk_rule RareRewrite ("bv-ule-eliminate", HRewrite),
     mk_rule RareRewrite ("distinct-false", HRewrite),
-    mk_rule RareRewrite ("distinct-binary-elim", HRewrite),
     (* Complete cvc5 1.3.4 datatype rewrite family from Datatypes.eo.  Each
        certificate is a closed datatype equality discharged by the shared
        checked datatype prover. *)

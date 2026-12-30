@@ -2,6 +2,8 @@
 
 structure SmtWordRewrite : sig
   val word_laws : Thm.thm list
+  val match_law : (Term.term -> Thm.thm option) ->
+    Thm.thm -> Term.term -> Thm.thm
   val prove : Term.term -> Thm.thm
 end =
 struct
@@ -98,6 +100,42 @@ struct
                     (SmtReplayCanon.ground_reduce_conv remaining)
           in Thm.EQ_MP (Thm.SYM reduced) proof end
 
+  fun instantiate_law lookup pattern theorem target =
+    let
+      val instance = Drule.INST_TY_TERM
+        (Term.match_term pattern target) theorem
+      val (prems, _) = strip_imp (Thm.concl instance)
+    in Drule.LIST_MP (List.map (guard lookup) prems) instance end
+
+  (* For the optional CPC fast path, admit native matching only on the
+     schema's fixed constructors and small comparisons of distinct operands.
+     The first occurrence of a variable and pointer-identical repetitions
+     need no inspection of the operand body. *)
+  fun match_law lookup theorem target =
+    let
+      val pattern = #2 (strip_imp (Thm.concl theorem))
+      val operands = ref []
+      fun admit pattern term =
+        if Term.is_var pattern then
+          (case List.find (fn (variable, _) => Term.aconv variable pattern)
+                  (!operands) of
+             NONE =>
+               if SmtSkeletonProve.small_comparison term term then
+                 (operands := (pattern, term) :: !operands; true)
+               else false
+           | SOME (_, first) =>
+               Portable.pointer_eq (first, term) orelse
+               SmtSkeletonProve.small_comparison first term)
+        else if Term.is_comb pattern andalso Term.is_comb term then
+          let
+            val (head, arg) = Term.dest_comb pattern
+            val (operator, operand) = Term.dest_comb term
+          in admit head operator andalso admit arg operand end
+        else Term.is_const pattern andalso Term.is_const term andalso
+             SmtSkeletonProve.small_comparison term term
+      val _ = if admit pattern target then () else raise Conv.UNCHANGED
+    in instantiate_law lookup pattern theorem target end
+
   fun first_match net align share lookup source =
     case Net.match source net of
       [] => NONE
@@ -106,13 +144,7 @@ struct
           val bridge = share source
           val tm = right bridge
           fun candidate (pattern, theorem) =
-            let
-              val instance = Drule.INST_TY_TERM
-                (Term.match_term pattern tm) theorem
-              val (prems, _) = strip_imp (Thm.concl instance)
-            in
-              SOME (Drule.LIST_MP (List.map (guard lookup) prems) instance)
-            end
+            SOME (instantiate_law lookup pattern theorem tm)
             handle Feedback.HOL_ERR _ => NONE
                  | Conv.UNCHANGED => NONE
           fun first [] = NONE

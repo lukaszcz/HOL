@@ -899,6 +899,9 @@ struct
               SmtResource.max_split_query_time
               (SmtArrayProve.set_assumption premises) conclusion)]
          else []) @
+        when (SmtRegLanProve.is_conditional_equiv conclusion)
+          "strings:reglan-conditional"
+          (fn () => SmtRegLanProve.rewrite_conditional conclusion) @
         when (List.exists
                 (fn theory => theory = Strings orelse theory = Sequences)
                 theories)

@@ -265,100 +265,111 @@ struct
     in {original = premises, whole = whole, leaves = leaves,
         arithmetic = arithmetic} end
 
-  fun prove_condition use_arithmetic
-      {original = _, whole, leaves, arithmetic} target =
-    let
-      val target_conv = premise_normalization target
-      val goal = rhs (concl target_conv)
-      fun exact fact =
-        case SmtReplayCanon.transport_hypothesis target_conv fact of
-          SOME theorem => theorem
-        | NONE => miss ()
-      fun from_given fact = EQ_MP (SYM target_conv)
-        (EQ_MP (transport (concl fact) goal) fact)
-      fun from_arithmetic () =
-        if use_arithmetic andalso arithmetic_condition goal then
-          let
-            val facts = Susp.force arithmetic
-            val implication = list_mk_imp (map concl facts, goal)
-            val result = SmtArithProve.prove_projected_linear implication
-          in EQ_MP (SYM target_conv) (Drule.LIST_MP facts result) end
-        else miss ()
-    in
-      first (fn prove => prove ())
-        [fn () => Drule.EQT_ELIM target_conv,
-         fn () => first exact (Susp.force whole),
-         fn () => first exact (Susp.force leaves),
-         fn () => first from_given (Susp.force whole),
-         fn () => first from_given (Susp.force leaves),
-         from_arithmetic]
-    end
+  datatype guard_proof = Proved of thm | NeedArithmetic of (unit -> thm)
 
-  fun discharge use_arithmetic (facts as {original, ...}) target =
+  fun use_guard (Proved theorem) = theorem
+    | use_guard (NeedArithmetic prove) = prove ()
+
+  fun discharge (facts as {original, whole, leaves, arithmetic}) target =
     case List.find (fn theorem => aconv (concl theorem) target) original of
-      SOME theorem => theorem
+      SOME theorem => Proved theorem
     | NONE =>
-        case Lib.total dest_conj target of
-          SOME (left, right) =>
-            or_else (fn () => prove_condition use_arithmetic facts target)
-              (fn () => CONJ (discharge use_arithmetic facts left)
-                             (discharge use_arithmetic facts right))
-        | NONE => prove_condition use_arithmetic facts target
+        let
+          val target_conv = premise_normalization target
+          val goal = rhs (concl target_conv)
+          fun exact fact =
+            case SmtReplayCanon.transport_hypothesis target_conv fact of
+              SOME theorem => theorem
+            | NONE => miss ()
+          fun from_given fact = EQ_MP (SYM target_conv)
+            (EQ_MP (transport (concl fact) goal) fact)
+          fun checked () =
+            Proved (first (fn prove => prove ())
+              [fn () => Drule.EQT_ELIM target_conv,
+               fn () => first exact (Susp.force whole),
+               fn () => first exact (Susp.force leaves),
+               fn () => first from_given (Susp.force whole),
+               fn () => first from_given (Susp.force leaves)])
+          fun from_arithmetic () =
+            let
+              val facts = Susp.force arithmetic
+              val implication = list_mk_imp (map concl facts, goal)
+              val result = SmtArithProve.prove_projected_linear implication
+            in EQ_MP (SYM target_conv) (Drule.LIST_MP facts result) end
+          fun unresolved () =
+            case Lib.total dest_conj target of
+              SOME (left, right) =>
+                let
+                  val left = discharge facts left
+                  val right = discharge facts right
+                in
+                  case (left, right) of
+                    (Proved l, Proved r) => Proved (CONJ l r)
+                  | _ => NeedArithmetic (fn () =>
+                      CONJ (use_guard left) (use_guard right))
+                end
+            | NONE =>
+                if arithmetic_condition goal then NeedArithmetic from_arithmetic
+                else miss ()
+        in or_else checked unresolved end
 
-  fun prepare net premises target =
+  fun search net premises defer restore target =
     let
       val target_conv = premise_normalization target
       val normalized = normal (rhs (concl target_conv))
-      fun prepare_law law = Susp.delay (fn () =>
+      fun apply law =
         let
           val schema = Drule.SPEC_ALL law
           val (_, result) = strip_imp_only (concl schema)
-        in (schema, normal (conclusion_form result)) end)
-      val candidates = map prepare_law (Net.match (key normalized) net)
-      fun apply use_arithmetic law =
-        let
-          val (schema, pattern) = Susp.force law
+          val pattern = normal (conclusion_form result)
           fun finish (types, terms) =
             let
               val bindings = map (fn {redex, residue} =>
                 {redex = Term.inst types redex, residue = residue}) terms
               val instance = Drule.INST_TY_TERM (bindings, types) schema
               val (guards, result) = strip_imp_only (concl instance)
-              val facts = map (discharge use_arithmetic premises) guards
-              val derived = Drule.LIST_MP facts instance
-              val result_conv = premise_normalization result
-              val bridge = transport (rhs (concl result_conv))
-                (rhs (concl target_conv))
-            in EQ_MP (TRANS result_conv (TRANS bridge (SYM target_conv)))
-                 derived
+              val proofs = map (discharge premises) guards
+              fun proof () =
+                let
+                  val derived = Drule.LIST_MP (map use_guard proofs) instance
+                  val result_conv = premise_normalization result
+                  val bridge = transport (rhs (concl result_conv))
+                    (rhs (concl target_conv))
+                in restore (EQ_MP
+                  (TRANS result_conv (TRANS bridge (SYM target_conv))) derived)
+                end
+            in
+              if List.exists (fn NeedArithmetic _ => true | _ => false) proofs
+              then defer proof else proof ()
             end
         in match pattern normalized ([], []) finish end
-    in fn use_arithmetic => first (apply use_arithmetic) candidates end
+    in first apply (Net.match (key normalized) net) end
 
   fun prove net premises target =
     let
       val facts = condition_facts premises
-      val direct = prepare net facts target
-      val reverse = Susp.delay (fn () =>
+      val waiting = ref ([] : (unit -> thm) list)
+      fun defer proof = (waiting := proof :: !waiting; miss ())
+      fun attempt restore target = search net facts defer restore target
+      fun reverse () =
         if is_eq target then
-          let
-            val (left, right) = dest_eq target
-            val swapped = prepare net facts (mk_eq (right, left))
-          in SYM o swapped end
+          let val (left, right) = dest_eq target in
+            if aconv left right then miss ()
+            else attempt SYM (mk_eq (right, left))
+          end
         else
           case Lib.total SmtRegLanProve.dest_equiv target of
             SOME (left, right) =>
-              let val swapped = prepare net facts
+              if aconv left right then miss ()
+              else attempt SmtRegLanProve.sym
                 (SmtRegLanProve.mk_equiv (right, left))
-              in SmtRegLanProve.sym o swapped end
-          | NONE => fn _ => miss ())
-      fun run allow =
-        or_else (fn () => direct allow)
-          (fn () => Susp.force reverse allow)
+          | NONE => miss ()
     in
-      (* Most CPC conditions are explicitly supplied. Exhaust the checked
-         fact matches before calling arithmetic on any segment assignment. *)
-      or_else (fn () => run false) (fn () => run true)
+      (* Prefer a match proved by the given facts. An unfinished assignment
+         retains those proofs and is resumed only if every missing fact
+         can be supplied by arithmetic. *)
+      or_else (fn () => or_else (fn () => attempt Lib.I target) reverse)
+        (fn () => first (fn proof => proof ()) (rev (!waiting)))
     end
 
   val checked_laws = Susp.delay (fn () =>
