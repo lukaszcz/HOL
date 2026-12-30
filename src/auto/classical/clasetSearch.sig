@@ -63,6 +63,21 @@ sig
      decide : node -> {states : node seq.seq, whole : bool}} -> expansion
   val ASTAR : traceUtil.level -> (node -> bool) -> expansion -> expansion
 
+  (* Node-limited searches may offer an exact proof of a settled
+     last sibling before queueing all alternatives. This is a separate
+     expansion, not a change to the order of the heap or a cut. *)
+  type finish = node -> (unit -> node option) option
+  val BEST_FIRST_BY :
+    finish -> traceUtil.level -> (node -> bool) ->
+    expansion -> expansion
+  val CHECKED_BEST_FIRST_BY :
+    finish -> traceUtil.level -> (node -> bool) ->
+    {expand : expansion,
+     decide : node -> {states : node seq.seq, whole : bool}} -> expansion
+  val ASTAR_BY :
+    finish -> traceUtil.level -> (node -> bool) ->
+    expansion -> expansion
+
   type frontier_session
   datatype frontier_outcome =
       FrontierResult of {node : node, session : frontier_session}

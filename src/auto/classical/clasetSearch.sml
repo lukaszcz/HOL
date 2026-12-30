@@ -1180,14 +1180,38 @@ datatype progress =
 
 type search = {work : int, step : unit -> progress}
 
+type finish = node -> (unit -> node option) option
+
 type frontier_order =
   {driver : string, compare : node * node -> order, price : node -> int,
    remove_minimum : node searchHeap.heap -> node * node searchHeap.heap,
-   limit : unit -> int, cost : node -> int}
+   limit : unit -> int, cost : node -> int, ready : finish option}
 
-fun frontier_from (order as {driver, price, remove_minimum, limit, cost, ...}
+(* A substitution repeated in the last sibling may make it larger
+   than a whole tree of states with two goals still to prove. Look for
+   one direct proof before starting down a non-shrinking fork. *)
+fun finishing NONE _ _ _ = NONE
+  | finishing (SOME finish) parent heap (first :: (rest as _::_::_)) =
+      let
+        fun stagnant n = clasetGoal.goal_count n = 2 andalso
+                         clasetGoal.size n >= clasetGoal.size parent
+        fun fork [] _ = false
+          | fork (n :: nodes) found =
+              if stagnant n then found orelse fork nodes true
+              else fork nodes found
+      in
+        if searchHeap.is_empty heap andalso clasetGoal.goal_count parent = 2
+           andalso clasetGoal.goal_count first = 1 andalso
+           clasetGoal.size first > clasetGoal.size parent andalso
+           not (clasetGoal.has_unknowns first 1) andalso fork rest false
+        then Option.map (fn close => (first,close)) (finish first)
+        else NONE
+      end
+  | finishing _ _ _ _ = NONE
+
+fun frontier_from (order as {driver,price,remove_minimum,limit,cost,ready,...}
                      : frontier_order)
-      level satisfied expand (frontier as {heap, count, work, seen} : frontier)
+      level satisfied expand ({heap,count,work,seen} : frontier)
       : search =
   let
     fun go_on frontier =
@@ -1213,10 +1237,33 @@ fun frontier_from (order as {driver, price, remove_minimum, limit, cost, ...}
                just generated and the states already on the frontier,
                but build the next heap only if the caller asks for it. *)
             fun next () =
-              go_on
-                {heap = add_nodes pending remaining, count = count + 1,
-                 work = work + cost current + length news,
-                 seen = Redblackmap.insert (seen, form, price current)}
+              let
+                val used = work + cost current + length news
+                fun queue n u =
+                  go_on
+                    {heap = add_nodes pending remaining, count = n, work = u,
+                     seen = Redblackmap.insert (seen, form, price current)}
+                (* Only a full expansion enters [seen]. On a miss or
+                   replay rejection the original heap order survives. *)
+                fun offer (node,close) () =
+                  if not (allow_expansion level driver limit (count+1) node)
+                  then Stopped
+                  else
+                    case close () of
+                        NONE => queue (count+2) (used + cost node)
+                      | SOME child =>
+                          let
+                            val result = note_transition node child
+                            fun resume () = queue (count+2) (used+cost node+1)
+                          in
+                            if satisfied result then Solved ([result],resume)
+                            else resume ()
+                          end
+              in
+                case finishing ready current remaining pending of
+                    NONE => queue (count+1) used
+                  | SOME pair => Searching {work = used, step = offer pair}
+              end
           in
             if List.null solutions then next () else Solved (solutions, next)
           end
@@ -1364,14 +1411,15 @@ fun frontier_search order level satisfied expand =
 val best_minimum = searchHeap.delete_min_class
 
 (* A state met again after fewer loose steps may have others. *)
-fun best_order driver cost =
+fun best_order driver cost ready =
   {driver = driver, compare = clasetGoal.compare,
    price = clasetGoal.loose_count, remove_minimum = best_minimum,
-   limit = fn () => !node_limit, cost = cost}
+   limit = fn () => !node_limit, cost = cost, ready = ready}
 
 val first_order = best_order "best-first" (Lib.K 1)
 
-fun BEST_FIRST level = frontier_search first_order level
+fun BEST_FIRST_BY ready = frontier_search (first_order (SOME ready))
+val BEST_FIRST = frontier_search (first_order NONE)
 
 (* A state is solved when all its goals are, so one goal without a proof
    shows that the state has none.  A search that takes the goals in their
@@ -1382,7 +1430,7 @@ fun BEST_FIRST level = frontier_search first_order level
    every goal of the state. *)
 val decide_share = 4
 
-fun CHECKED_BEST_FIRST level satisfied {expand, decide} =
+fun checked_best_first ready level satisfied {expand, decide} =
   let
     fun search root =
       let
@@ -1400,13 +1448,14 @@ fun CHECKED_BEST_FIRST level satisfied {expand, decide} =
           if satisfied node then (can_refute := false; true) else false
         val deciding_search =
           frontier_start
-            (best_order "deciding best-first" clasetGoal.goal_count) level
+            (best_order "deciding best-first" clasetGoal.goal_count NONE) level
             found deciding root
         fun decided Exhausted first =
               if !can_refute then Exhausted else Searching first
           | decided _ first = Searching first
       in
-        case leading_search (frontier_start first_order level satisfied expand)
+        case leading_search
+               (frontier_start (first_order ready) level satisfied expand)
                root of
             Searching first =>
               beside
@@ -1419,19 +1468,25 @@ fun CHECKED_BEST_FIRST level satisfied {expand, decide} =
     searched satisfied search
   end
 
+fun CHECKED_BEST_FIRST_BY ready = checked_best_first (SOME ready)
+val CHECKED_BEST_FIRST = checked_best_first NONE
+
 fun astar_cost node =
   clasetGoal.size node + 5 * clasetGoal.level node
 
 fun astar_compare (left, right) =
   Int.compare (astar_cost left, astar_cost right)
 
-fun ASTAR level =
+fun astar ready level =
   frontier_search
     {driver = "A*", compare = astar_compare,
      price = fn node => clasetGoal.level node + clasetGoal.loose_count node,
      remove_minimum = searchHeap.delete_min,
-     limit = fn () => !node_limit, cost = Lib.K 1}
+     limit = fn () => !node_limit, cost = Lib.K 1, ready = ready}
     level
+
+fun ASTAR_BY ready = astar (SOME ready)
+val ASTAR = astar NONE
 
 datatype frontier_state =
     Ready of

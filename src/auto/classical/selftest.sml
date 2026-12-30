@@ -10594,6 +10594,33 @@ val _ =
          ``?p. pair_tree ^index p /\ R (FST p)``))
   end
 
+(* The projection lets the assumption settle both unknowns. It makes
+   the last goal larger than every state of the binary walk, although
+   that goal is now a fact. *)
+val _ =
+  let
+    val _ = new_constant ("go_left", ``:num -> num``)
+    val _ = new_constant ("go_right", ``:num -> num``)
+    val walk = new_definition ("pair_walk_def",
+      ``pair_walk (i:num) a (p:num # num) (x:num) = (a = FST p)``)
+    val finish = new_definition ("pair_finish_def",
+      ``pair_finish (x:num) y z w = (x = y /\ z = w)``)
+    val n = funpow 16 numSyntax.mk_suc ``0n``
+    val t = funpow 52 numSyntax.mk_suc ``0n``
+    fun rule tm = clasetLib.Intro (Tactical.prove (tm,
+      Rewrite.REWRITE_TAC [walk,finish]))
+    val rules = map rule
+      [``!i a p x. pair_walk i a p (go_left x) ==> pair_walk (SUC i) a p x``,
+       ``!i a p x. pair_walk i a p (go_right x) ==> pair_walk (SUC i) a p x``,
+       ``pair_finish ^t ^t ^t ^t``]
+    val goal = ([``pair_walk ^n 0 (0,0) ^t``],
+      ``?p x. pair_walk ^n (FST p) p x /\ pair_finish x x x x``)
+  in
+    test ("a repeated substitution does not bury a settled sibling",
+      fn () => List.all (fn tactic => closes_in_time (tactic rules) goal)
+        [classicalLib.ASTAR_TAC, classicalLib.FIRST_BEST_TAC])
+  end
+
 (* No value of [x] gives [stuck_n x] a step, and the goal beside it has
    solutions without end: a search that went on there would not end. *)
 val stuck_all_def =

@@ -315,7 +315,34 @@ fun slow_steps charges ctxt cs input =
   {steps = clasetStep.slow_step_in_with charges ctxt cs input,
    passed_over = fn () => {valued = seq.empty, open_steps = seq.empty}}
 
-fun best_driver meter step ctxt cs =
+(* Try just the fact itself. Even with a direct proof in the index,
+   a full expansion could start a safe cascade without end, or have
+   arbitrarily many other steps to enumerate. Use the same rule step
+   and kernel replay as for an explicitly supplied theorem. *)
+fun final_fact ctxt cs node =
+  let
+    val (_,w) = clasetGoal.render node 1
+    fun direct ({spec,thm,info,...} : clasetLib.aesop_rule) =
+      #kind spec = clasetRules.Intro andalso not (#safe spec) andalso
+      HOLset.isEmpty (Thm.hypset thm) andalso aconv (Thm.concl thm) w andalso
+      aconv (Thm.concl (#1 (#rl info))) w
+    fun apply ({thm,...} : clasetLib.aesop_rule) () =
+      let
+        val step = clasetStep.rule_step (classical_level ctxt)
+          {theorem = thm, elim = false, mode = clasetUnify.Match}
+          searchBudget.free_charger
+      in Option.map (#2 o #1) (seq.cases (step (node,1))) end
+  in
+    if boolSyntax.is_forall w orelse boolSyntax.is_imp_only w then NONE
+    else Option.map apply
+           (List.find direct (clasetLib.rules_for_derived_concl cs w))
+  end
+
+fun with_facts plain finishing ctxt cs =
+  if isSome (clasetLib.reading_budget ctxt) orelse clasetLib.has_wrappers cs
+  then plain else finishing (final_fact ctxt cs)
+
+fun best_driver order meter step ctxt cs =
   let
     fun decide node =
       let
@@ -326,15 +353,15 @@ fun best_driver meter step ctxt cs =
          whole = whole}
       end
   in
-    clasetSearch.CHECKED_BEST_FIRST (classical_level ctxt) solved
+    order (classical_level ctxt) solved
       {expand =
          metered_frontier meter
            (expand_at (step (charging meter) ctxt) cs 1),
        decide = decide}
   end
 
-fun astar_driver meter step ctxt cs =
-  clasetSearch.ASTAR (classical_level ctxt) solved
+fun astar_driver order meter step ctxt cs =
+  order (classical_level ctxt) solved
     (metered_frontier meter
        (expand_at (step (charging meter) ctxt) cs 1))
 
@@ -342,8 +369,8 @@ fun fast_with meter cs goal ctxt =
   solve (depth_driver meter clasetStep.fast_step_in ctxt cs) goal ctxt
 fun slow_with meter cs goal ctxt =
   solve (depth_driver meter slow_steps ctxt cs) goal ctxt
-fun best_with meter cs goal ctxt =
-  solve (best_driver meter clasetStep.step_in_with ctxt cs) goal ctxt
+fun best_with order meter cs goal ctxt =
+  solve (best_driver order meter clasetStep.step_in_with ctxt cs) goal ctxt
 
 (* The cost of a step at a goal.  Its work is a part that any step has, the
    size of the goal, the number of the values its line has given to unknowns
@@ -599,10 +626,14 @@ fun CS_SEARCH_APART charge cs search goal ctxt =
 
 fun CS_FAST_TAC cs goal ctxt = fast_with (meter_in ctxt) cs goal ctxt
 fun CS_SLOW_TAC cs goal ctxt = slow_with (meter_in ctxt) cs goal ctxt
-fun CS_BEST_TAC cs goal ctxt = best_with (meter_in ctxt) cs goal ctxt
+fun CS_BEST_TAC cs goal ctxt =
+  best_with (with_facts clasetSearch.CHECKED_BEST_FIRST
+               clasetSearch.CHECKED_BEST_FIRST_BY ctxt cs)
+    (meter_in ctxt) cs goal ctxt
 fun CS_SLOW_BEST_TAC cs goal ctxt =
   solve
-    (best_driver (meter_in ctxt) clasetStep.slow_step_in_with ctxt cs)
+    (best_driver clasetSearch.CHECKED_BEST_FIRST (meter_in ctxt)
+       clasetStep.slow_step_in_with ctxt cs)
     goal ctxt
 
 fun both ({expanding, stepping, reaching, going, both_orders} : meter)
@@ -623,7 +654,8 @@ fun in_turns engine turns cs =
          cs goal ctxt)
 fun CS_FAST_TAC_IN_TURNS turns = in_turns fast_with turns
 fun CS_SLOW_TAC_IN_TURNS turns = in_turns slow_with turns
-fun CS_BEST_TAC_IN_TURNS turns = in_turns best_with turns
+fun CS_BEST_TAC_IN_TURNS turns =
+  in_turns (best_with clasetSearch.CHECKED_BEST_FIRST) turns
 
 fun first_best search cs goal ctxt =
   let val meter = meter_in ctxt
@@ -635,7 +667,9 @@ fun first_best search cs goal ctxt =
       goal ctxt
   end
 
-fun CS_FIRST_BEST_TAC cs = first_best clasetSearch.BEST_FIRST cs
+fun CS_FIRST_BEST_TAC cs goal ctxt =
+  first_best (with_facts clasetSearch.BEST_FIRST clasetSearch.BEST_FIRST_BY
+                ctxt cs) cs goal ctxt
 
 type budget_session =
   {frontier : clasetSearch.frontier_session,
@@ -726,11 +760,12 @@ fun RESUME_FIRST_BEST_SESSION
   end
 
 fun CS_ASTAR_TAC cs goal ctxt =
-  solve (astar_driver (meter_in ctxt) clasetStep.step_in_with ctxt cs)
-    goal ctxt
+  solve (astar_driver (with_facts clasetSearch.ASTAR clasetSearch.ASTAR_BY
+                         ctxt cs) (meter_in ctxt) clasetStep.step_in_with
+           ctxt cs) goal ctxt
 fun CS_SLOW_ASTAR_TAC cs goal ctxt =
-  solve (astar_driver (meter_in ctxt) clasetStep.slow_step_in_with ctxt cs)
-    goal ctxt
+  solve (astar_driver clasetSearch.ASTAR (meter_in ctxt)
+           clasetStep.slow_step_in_with ctxt cs) goal ctxt
 
 fun bounded_depth_in_with charge (meter : meter) ctxt {dup} cs bound initial =
   let
