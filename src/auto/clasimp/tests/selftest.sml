@@ -14580,6 +14580,56 @@ val _ =
              (((b ==> c) /\ (c ==> pointP10 ^s) /\ b) ==> ^ex)``
        end))
 
+(* A proof of the existential needs both assumptions. Even when the
+   conclusion is shared, it cannot settle the other branch. *)
+val _ =
+  check
+    ("AUTO keeps supported witnesses on individual branches",
+     in_new_theory "siblingWitnessFixture" (fn () =>
+       let
+         val _ = new_constant ("point", ``:num``)
+         val _ = new_constant ("gate", ``:bool``)
+         val _ = new_constant ("hidden", ``:num -> bool``)
+         val defs =
+           [new_definition ("src_def", ``src x <=> (gate ==> hidden x)``),
+            new_definition ("done_def", ``done x <=> hidden x``)]
+         fun rule tm = Tactical.prove (tm,Rewrite.REWRITE_TAC defs)
+         val rules =
+           [rule ``hidden (point + 2) ==> done (point + 2)``,
+            clasetLib.Intro (rule ``!x. src x ==> gate ==> hidden x``)]
+         val h = ``src (SUC (SUC point))``
+         val w = ``?t. done t``
+         val weak = ``^h ==> ^w``
+         val strong = ``(^h /\ gate) ==> ^w``
+         val pair = ([],``^weak /\ ^strong``)
+         val auto = clasimpLib.AUTO_TAC rules
+         val callback = clasimpLib.process_clasimp_args
+           (fn _ => fn _ => fn _ => auto) (clasetLib.the_claset ())
+           (clasimpLib.clasimp_ss ()) []
+         val without = clasimpLib.AUTO_TAC
+           (clasetLib.Del "clasetSeed$EXISTS_INTRO_THM" :: rules)
+         val excluded = clasimpLib.AUTO_TAC
+           (simpLib.Excl "add_2_eq_Suc'" :: rules)
+         val both = [([h],w),([``gate``,h],w)]
+         (* Even without implication elimination the transported fact
+            is itself a destruction rule. Its premise needs a forward
+            step outside the terms of the goal. *)
+         val mid = new_definition ("mid_def", ``mid x <=> src (PRE x)``)
+         fun link tm = Tactical.prove (tm,Rewrite.REWRITE_TAC
+           (mid :: prim_recTheory.PRE :: defs))
+         val forward = clasimpLib.AUTO_TAC
+           [clasetLib.Del "clasetSeed$IMP_CELIM_THM", hd rules,
+            clasetLib.Dest (link ``!x. src x ==> mid (SUC x)``),
+            clasetLib.Intro (link ``!x. mid (SUC x) ==> gate ==> hidden x``)]
+       in
+         leaves [([h],w)] auto pair andalso
+         leaves [([h],w)] auto ([],``^strong /\ ^weak``) andalso
+         leaves both without pair andalso leaves both excluded pair andalso
+         leaves both callback pair andalso
+         valid_closes forward ([h],
+           ``(gate ==> ^w) /\ (hidden (SUC (SUC point)) ==> ^w)``)
+       end))
+
 (* The last of four links is found by the deeper search of the tableau,
    which tries the wrong first link too.  Its budget lasts for that where
    a rule is charged for only when it is tried. *)

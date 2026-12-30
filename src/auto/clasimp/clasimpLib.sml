@@ -3066,8 +3066,9 @@ local
 in
   (* Outside numeral evaluation a sum can be read as a successor even
      when the other summand is a numeral.  Do not expand bare numerals. *)
-  val offset_conv =
-    Conv.FIRST_CONV (map (fn (_, _, law, _) => Conv.REWR_CONV law) offsets)
+  val offset_rules =
+    map (fn (name,_,law,_) => (name,Conv.REWR_CONV law)) offsets
+  val offset_conv = Conv.FIRST_CONV (map #2 offset_rules)
   fun has_offset term =
     let fun small t = aconv t one orelse aconv t two
     in numSyntax.is_plus term andalso
@@ -10032,9 +10033,8 @@ fun sum_reading own_budget budget ss arguments make goal ctxt =
       (make defer ss) retry goal ctxt
   end
 
-fun scan_rigid candidate =
+fun scan_applications candidate abstraction =
   let
-    fun miss () = raise ERR "scan_rigid" "abstraction"
     fun types ty =
       (candidate ();
        if Type.is_vartype ty then ()
@@ -10042,8 +10042,11 @@ fun scan_rigid candidate =
     fun scan t =
       (candidate ();
        if is_comb t then (scan (rator t); scan (rand t))
-       else if is_abs t then miss () else types (type_of t))
+       else if is_abs t then abstraction t else types (type_of t))
   in scan end
+
+fun scan_rigid candidate =
+  scan_applications candidate (fn _ => raise ERR "scan_rigid" "abstraction")
 
 fun admitted_head candidate working whole_redex =
   let
@@ -13233,10 +13236,10 @@ fun bound_fact_reading separate viewed consumer own_budget budget body
       base_cs facts
       bound cs environment goal ctxt =
       let
-        fun attempt state current =
-          (SOME (body state current environment goal ctxt),NONE)
+        fun attempt views state current =
+          (SOME (body views state current environment goal ctxt),NONE)
           handle exn as HOL_ERR _ => (NONE,SOME exn)
-        val initial = attempt bound cs
+        val initial = attempt [] bound cs
         fun result (SOME answer,_) = answer
           | result (_,SOME error) = raise error
           | result _ = raise ERR "process_clasimp_bound_fact_views"
@@ -13248,7 +13251,8 @@ fun bound_fact_reading separate viewed consumer own_budget budget body
             val fact_cs = add_transported_facts consumer budget transported cs
             val same = Portable.pointer_eq (bound,next) andalso
               Portable.pointer_eq (cs,fact_cs)
-            val start = if same then initial else attempt next fact_cs
+            val start = if same then initial
+                        else attempt transported next fact_cs
             (* Only closure could improve on one residual. Don't build
                declaration views when the original problem admits a
                separating interpretation of its undeclared operators. *)
@@ -13258,7 +13262,7 @@ fun bound_fact_reading separate viewed consumer own_budget budget body
               else SOME (with_claset_transport
                 own_budget budget viewed next
                 (transport_rule_inventory consumer base_cs cs) fact_cs
-                (fn current => body next current environment)
+                (fn current => body [] next current environment)
                 start goal ctxt)
               handle HOL_ERR _ => NONE
           in
@@ -13296,7 +13300,8 @@ fun bound_fact_views separate defer viewed consumer own_budget budget
     val facts = clasetFacts.facts environment
     fun reading_as closing facts state =
       bound_fact_reading separate viewed consumer own_budget budget
-        (body {closing=closing,facts=facts}) base_cs facts state cs environment
+        (fn views => body {closing=closing,facts=facts,views=views})
+        base_cs facts state cs environment
     (* The readings after the first are taken only where they close the
        goal, see [clasetLib.closing_retry].  Each goal they search has an
        allowance, as no limit of the search's own ends it: safe rules can
@@ -13710,9 +13715,10 @@ fun supported charge cited asl th =
    matching before running a separate tableau for each branch. Cache
    just the implications, never the assumptions that justify their use.
    Each path search gets the same share as a witness trial. *)
-fun intro_paths budget cs given ctxt =
+fun intro_paths_from sources budget cs given ctxt =
   let
     val part = clasetLib.unsafe_part cs
+    val extra = not (Termtab.is_empty sources)
     val known = ref Termtab.empty
     val attempt = searchBudget.child budget
       {candidates = NONE, applications = NONE, normalization = NONE}
@@ -13956,7 +13962,7 @@ fun intro_paths budget cs given ctxt =
                     | SOME eq => contracted eq
                 end
       in next (Thm.hyp th) th end
-    fun search negatives assumed remember present (asl, w) =
+    fun search derived negatives assumed remember present (asl, w) =
       let
         val justify = fn step => justify assumed (K NONE) SOME step
         (* Each remaining depth has its own memo table. All depths
@@ -14369,10 +14375,8 @@ fun intro_paths budget cs given ctxt =
                                    else cell :: previous));
                 proof
               end
-            val _ = candidate ()
-          in
-            if assumed tm then (normalization (); SOME (Thm.ASSUME tm))
-            else case Termtab.lookup (!seen) tm of
+            fun lookup () =
+              case Termtab.lookup (!seen) tm of
                 SOME cell =>
                   (case !cell of
                        Solved th => SOME th
@@ -14390,6 +14394,11 @@ fun intro_paths budget cs given ctxt =
               | NONE =>
                   let val cell = ref Busy
                   in seen := Termtab.update (tm,cell) (!seen); try cell end
+            val _ = candidate ()
+          in
+            if assumed tm then (normalization (); SOME (Thm.ASSUME tm))
+            else if not extra then lookup ()
+            else case derived tm of SOME th => SOME th | NONE => lookup ()
           end
         and both phase tm =
           let
@@ -14570,6 +14579,10 @@ fun intro_paths budget cs given ctxt =
                   List.app wake (Option.getOpt
                     (Termtab.lookup (!wanted) u,[])))
           end
+        (* A forward detour can answer an exact premise of an ordinary
+           introduction without becoming a fact for further expansion. *)
+        fun derived tm = (candidate (); Termtab.lookup (!results) tm)
+        val search = search derived
         val sides = ref Termtab.empty
         val requested = ref false
         fun ask p =
@@ -14641,7 +14654,9 @@ fun intro_paths budget cs given ctxt =
                 let val todo = Termtab.lookup (!waiting) p
                     fun needed t = not (known (rand t))
                 in
-                  if List.exists needed (Option.getOpt (todo,[])) then
+                  if (extra andalso (candidate (); Termtab.defined sources p))
+                     orelse
+                     List.exists needed (Option.getOpt (todo,[])) then
                     SOME ((p,true),
                       search [] known remember present (previous,p))
                   else if Termtab.defined (!sides) p andalso
@@ -14683,6 +14698,8 @@ fun intro_paths budget cs given ctxt =
              (normalization (); Drule.PROVE_HYP (make ()) th)
            else th)
         val _ = List.app (fn h => add h NONE) asl
+        val _ = implications := Termtab.fold (fn (p,_) => fn ps =>
+          (candidate (); p::ps)) sources (!implications)
         val _ = facts := List.rev (!facts)
         val _ = negatives := List.rev (!negatives)
         (* Follow destructions only as far as the branch's vocabulary.
@@ -14727,6 +14744,7 @@ fun intro_paths budget cs given ctxt =
             if isSome (Binarymap.peek (!seen,key)) then ()
             else (seen := Binarymap.insert (!seen,key,());
                   deliver th;
+                  if extra then requested := true else ();
                   detours := (source,th) :: !detours)
           end
         fun forward transit t =
@@ -14915,6 +14933,8 @@ fun intro_paths budget cs given ctxt =
   in
     shortcut
   end
+
+val intro_paths = intro_paths_from Termtab.empty
 
 (* A closing reading can leave both the goal at which the tableau
    stopped and siblings the search has yet to reach. Use what is left
@@ -15859,8 +15879,8 @@ fun with_pointwise_premise fresh depth cs facts
   end
 
 (* The views of auto in one reading of the invocation's facts. *)
-fun auto_bound fresh room extend bounds budget (deeper,finish) {closing,facts}
-      state cs (goal as (given,_)) =
+fun auto_bound fresh room extend bounds budget (deeper,finish)
+      {closing,facts,views=_} state cs (goal as (given,_)) =
   let
     fun polymorphic fact =
       if clasetFacts.has_schematic_types fact then
@@ -17562,6 +17582,54 @@ fun auto_answer depth budget (base as (cs,ss)) arguments (goal as (_,w))
       end
   end
 
+(* Only inspect an abstraction if it spells out an atomic predicate
+   from the conclusion of a citation. Compare with a small exemplar:
+   opening an arbitrary body can force suspended substitutions before
+   a traversal has a chance to poll its budget. *)
+fun scan_cited candidate inputs =
+  let
+    val scan = scan_rigid candidate
+    fun matches t rule =
+      let val _ = candidate ()
+          val q = rand rule
+      in
+        is_comb q andalso
+        let val p = rator q
+        in
+          (is_const p orelse is_var p) andalso
+          let
+            val _ = scan p
+            val x = mk_var ("x", #1 (dom_rng (type_of p)))
+            val _ = scan x
+            val _ = candidate ()
+          in aconv t (mk_abs (x,mk_comb (p,x))) end
+        end
+      end
+    fun check t =
+      if List.exists (matches t) inputs then ()
+      else raise ERR "scan_cited" "unknown abstraction"
+  in scan_applications candidate check end
+
+(* Respect individual deletions, not just removal of the fragment.
+   Reinstalling the actual fragment installs all its conversions. *)
+fun citation_offsets candidate history =
+  let
+    fun update (entry,rules) =
+      (candidate ();
+       case entry of
+           simpLib.FRAGMENT {fragment,...} =>
+             if Portable.pointer_eq (fragment,successor_ss) then offset_rules
+             else rules
+         | simpLib.RULE_EXCLUSIONS xs =>
+             let
+               fun keep (name,_) =
+                 not (List.exists (fn {pattern,...} =>
+                   (candidate ();
+                    simpLib.prepare_entry_name_match [pattern] NONE name)) xs)
+             in List.filter keep rules end
+         | _ => rules)
+  in List.foldl update [] history end
+
 (* The ordinary answer is now final. At this point solving some of
    its goals can no longer consume uses, suppress a later reading or
    change the rules selected for transport. *)
@@ -17573,13 +17641,10 @@ fun solve_siblings limit (cs,ss,pieces,facts) (gs,v) ctxt =
     val _ = if own_pieces candidate history pieces then ()
             else raise ERR "solve_siblings" "prepared rewrites"
     val path = intro_paths limit cs [] ctxt
-    fun successor (simpLib.FRAGMENT {fragment,...}) =
-          (candidate (); Portable.pointer_eq (fragment,successor_ss))
-      | successor _ = (candidate (); false)
-    val spell = Susp.delay (fn () => List.exists successor history)
-    fun offset t =
+    val offsets = Susp.delay (fn () => citation_offsets candidate history)
+    fun offset conv t =
       (candidate ();
-       if has_offset t then (application (); normalization (); offset_conv t)
+       if has_offset t then (application (); normalization (); conv t)
        else raise Conv.UNCHANGED)
     fun premise fact =
       let
@@ -17590,9 +17655,14 @@ fun solve_siblings limit (cs,ss,pieces,facts) (gs,v) ctxt =
         if HOLset.isEmpty (Thm.hypset th) andalso boolSyntax.is_imp_only w
         then
           (scan w;
-           if has_application has_offset w andalso Susp.force spell then
-             (normalization ();
-              Conv.CONV_RULE (Conv.DEPTH_CONV offset) th)
+           if has_application has_offset w then
+             case Susp.force offsets of
+                 [] => th
+               | rules =>
+                   let val step = offset (Conv.FIRST_CONV (map #2 rules))
+                   in
+                     normalization (); Conv.CONV_RULE (Conv.DEPTH_CONV step) th
+                   end
            else th)
         else raise ERR "solve_siblings" "not a closed implication"
       end
@@ -17601,9 +17671,11 @@ fun solve_siblings limit (cs,ss,pieces,facts) (gs,v) ctxt =
     fun discharge (th,result) =
       (application (); normalization (); Drule.PROVE_HYP th result)
     val answers = ref Termtab.empty
+    val inspect = scan_cited candidate inputs
     fun prove (asl,w) =
       let
-        val _ = (scan w; List.app scan asl)
+        val eligible = ((List.app scan asl; inspect w; true)
+                        handle HOL_ERR _ => false)
         fun try () =
           case (List.app (fn _ => candidate ()) inputs;
                 path (inputs @ asl,w)) of
@@ -17617,7 +17689,8 @@ fun solve_siblings limit (cs,ss,pieces,facts) (gs,v) ctxt =
                   else NONE
                 end
       in
-        case Termtab.lookup (!answers) w of
+        if not eligible then NONE
+        else case Termtab.lookup (!answers) w of
             SOME th => if supported candidate [] asl th then SOME th
                        else try ()
           | NONE => try ()
@@ -17637,6 +17710,40 @@ fun solve_siblings limit (cs,ss,pieces,facts) (gs,v) ctxt =
     val (next,finish) = Tactical.ALLGOALS close gs ctxt
   in (next,v o finish) end
 
+(* Before repeating the search with transported facts, ask for their
+   ground antecedents. A proved answer can reach a transported Dest
+   through the ordinary forward net. No assumption becomes a rule. *)
+fun via_sources budget cs ss pieces views goal ctxt =
+  let
+    val {candidate,...} = searchBudget.charger budget
+    fun miss () = raise ERR "via_sources" "no proof by matching"
+    val _ = if own_pieces candidate (#history (traversal_flags ss)) pieces
+            then () else miss ()
+    fun source ({theorem,source,...}:clasetFacts.view) =
+      let
+        val _ = candidate ()
+        val _ = if HOLset.isEmpty (Thm.hypset theorem) andalso
+                   boolSyntax.is_imp_only (concl source) then () else miss ()
+        val w = concl theorem
+        val (p,_) = boolSyntax.dest_imp_only w
+        val _ = scan_rigid candidate w
+      in
+        if null (free_vars p) andalso null (type_vars_in_term p)
+        then SOME (p,w) else NONE
+      end handle HOL_ERR _ => NONE
+    val inputs = List.mapPartial source views
+    val _ = if null inputs then miss () else ()
+    val _ = List.app (scan_rigid candidate) (fst goal)
+    val _ = scan_cited candidate (map #2 inputs) (snd goal)
+    fun put ((p,_),s) = (candidate (); Termtab.insert_set p s)
+    val sources = List.foldl put Termtab.empty inputs
+  in
+    case intro_paths_from sources budget cs [] ctxt goal of
+        SOME th => if supported candidate [] (fst goal) th then ([],K th)
+                   else miss ()
+      | NONE => miss ()
+  end
+
 fun auto_depth name bounds start arguments goal ctxt =
   let
     (* Keep the invocation's own declarations and literal facts, not
@@ -17645,19 +17752,32 @@ fun auto_depth name bounds start arguments goal ctxt =
     fun prepare budget =
       let
         val body = auto_body false bounds budget
-        fun act (reading as {closing,facts}) state cs =
+        fun act (reading as {closing,facts,views}) state cs =
           let
             val BoundSimplification {rules=SuppliedRuleBinding data,initial,
               own_budget,checkpoint,familiar,...} = state
           in
-            if not (isSome (!saved)) andalso not (isSome closing) andalso
-               not (null facts) andalso own_budget andalso familiar andalso
-               isSome checkpoint andalso null (#controls data) andalso
-               null (#witnessed data) andalso null (#counters data) andalso
-               not (in_simplification ()) andalso private_trial cs initial ctxt
-            then saved := SOME (cs,initial,#pieces data,facts)
-            else ();
-            body reading state cs
+            if isSome closing orelse null facts orelse not own_budget orelse
+               not familiar orelse not (isSome checkpoint) orelse
+               not (null (#controls data) andalso null (#witnessed data)
+                    andalso null (#counters data)) orelse
+               in_simplification () orelse not (private_trial cs initial ctxt)
+            then body reading state cs
+            else
+              (if isSome (!saved) then ()
+               else saved := SOME (cs,initial,#pieces data,facts);
+               fn g => fn c =>
+                 let fun next () = body reading state cs g c
+                 in
+                   if null views orelse #depth bounds <= 0 orelse
+                      #blast bounds <= 0 orelse
+                      isSome (clasetLib.reading_budget c) then next ()
+                   else try_proof (valOf checkpoint)
+                     (searchBudget.with_at_most budget
+                        searchBudget.Application witnessed_share
+                        (fn () => via_sources budget cs initial
+                           (#pieces data) views g c)) next
+                 end)
           end
       in act end
     fun finish budget base args original context ordinary =

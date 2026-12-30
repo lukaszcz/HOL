@@ -335,6 +335,14 @@ the total, so the second can overdraw it.
   its allowance; otherwise the next turn resumes the shared search where
   its last turn ended.  AUTO's second view goes
   on with what the call has earned since.
+  Before repeating ordinary search with transported facts, private AUTO
+  can try introduction paths on the whole goal. The ground antecedents
+  of closed transported implications are additional questions. Only
+  proved answers enter forward search. An exact forward result can also
+  answer an introduction premise without adding it to the vocabulary.
+  This trial uses one witnessed share of C, A and N across all branches,
+  including C for checking the simpset, facts and premises. Only a full
+  proof is accepted; a miss restores the checkpoint and retries as usual.
   In a closing reading of the facts, standalone AUTO can also use the
   remaining allowance at a tableau depth cut. At the first such failure
   it tries introduction paths on all the goals left by simplification.
@@ -351,7 +359,11 @@ the total, so the second can overdraw it.
   implications can also prove individual remaining siblings by matching.
   This uses one witnessed share of C, A and N in total, at most half
   the remaining C for any one branch. C also pays for inspecting terms
-  and the simpset; A and N pay for restating sums as successors and
+  and the simpset. For both this and the transported-fact trial,
+  goals may spell out an atomic predicate of a citation as a lambda.
+  C pays for comparing against those predicates; other abstractions
+  and binders in assumptions are not inspected. A and N pay for
+  restating sums as successors with the installed conversions and
   discharging the actual citations. No callback or counted use is tried.
   Before a deeper tableau on each residual goal, AUTO follows matching
   introduction paths, sharing instances across branches but proving all
