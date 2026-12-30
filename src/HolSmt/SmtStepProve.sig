@@ -36,4 +36,7 @@ sig
 
   val eligible_word_congruence_child : Term.term -> bool
   val prove_shared_word_graph : Term.term -> Thm.thm
+
+  (* An implication from an explicit guard to an application equality. *)
+  val prove_guarded_congruence : Term.term -> Thm.thm option
 end

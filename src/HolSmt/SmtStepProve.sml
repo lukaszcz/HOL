@@ -977,6 +977,23 @@ struct
       (fn () => profile "word-congruence-graph"
         SmtWordProve.prove_congruence_graph target)
 
+  fun prove_guarded_congruence target =
+    case Lib.total boolSyntax.dest_imp target of
+      NONE => NONE
+    | SOME (guard, conclusion) =>
+        case Lib.total boolSyntax.dest_eq conclusion of
+          NONE => NONE
+        | SOME (left, right) =>
+            if Term.aconv left right then
+              SOME (SmtSkeletonProve.exact_conclusion target
+                (Thm.DISCH guard (Thm.REFL left)))
+            else if length (#2 (boolSyntax.strip_comb left)) =
+                    length (#2 (boolSyntax.strip_comb right)) then
+              on_ordinary_refusal
+                (fn () => SmtCongruence.prove_asserted_equality target)
+                (fn _ => NONE)
+            else NONE
+
   fun prove_using skip_card card_context premises target =
     SmtSeqEquations.with_cancellation_cache
       (prove_under skip_card card_context premises) target

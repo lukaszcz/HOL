@@ -21,6 +21,9 @@ sig
     | EqualityCounterexample
   val equality_prove : Term.term -> equality_result
 
+  (* Prove an equality from asserted equations by checked congruence. *)
+  val prove_asserted_equality : Term.term -> Thm.thm option
+
   (* The value of a numeric, word, truth value or string literal.  Two
      literals of one type are distinct if their values are. *)
   val literal_value : Term.term -> string option

@@ -9726,7 +9726,9 @@ local
         allow_defer andalso not force_fp andalso
         Susp.force scoped_root = Ordinary
       fun ordinary_fp_lemma () =
-        if ordinary_closed_front () andalso boolSyntax.is_imp target then NONE
+        if ordinary_closed_front () andalso boolSyntax.is_imp target then
+          profile "CPC(rung:trust/guarded-congruence)"
+            SmtStepProve.prove_guarded_congruence target
         else direct_fp_lemma ()
       fun specialized () =
       if allow_defer andalso Option.isSome (#private_const_hyps state)
