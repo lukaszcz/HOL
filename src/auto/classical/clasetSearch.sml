@@ -527,9 +527,7 @@ fun depth_search level
           (case clasetGoal.position_settling source goals of
                SOME pos =>
                  if waits (hd goals) source then
-                   SOME (expansion_frame
-                           (clasetGoal.leaving_out clasetGoal.leaving_nothing
-                              source)
+                   SOME (expansion_frame (clasetGoal.for_detour source)
                            goals NONE opened ancestors pos)
                  else NONE
              | NONE => NONE)

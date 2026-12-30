@@ -45,6 +45,9 @@ sig
     {orders : unit -> bool, loose : int -> bool, loose_steps : int}
   val leaving_out : leaving -> node -> node
   val leaving_nothing : leaving
+  (* Within one search, try another order with no steps left out.
+     Keep safe misses that did not depend on leaving out a step. *)
+  val for_detour : node -> node
   val may_leave_out : node -> bool
   (* The unknowns that the loose steps on the way to the goal were about. *)
   val loosened : node -> int -> term list
