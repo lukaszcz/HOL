@@ -3348,7 +3348,8 @@ local
         (boolSyntax.lhs (Thm.concl (Drule.SPEC_ALL definition))))
     in
       if string then head
-      else Term.inst [{redex = Type.alpha, residue = listSyntax.dest_list_type ty}] head
+      else Term.inst
+        [{redex = Type.alpha, residue = listSyntax.dest_list_type ty}] head
     end
 
   fun cpc_string_skolem_parsefn token indices args =

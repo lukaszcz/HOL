@@ -100,8 +100,10 @@ struct
     end
 
   fun apply consequent facts =
-    Drule.MATCH_MP (Rewrite.PURE_REWRITE_RULE [boolTheory.LET_THM] consequent)
-      (Drule.LIST_CONJ facts)
+    let
+      val theorem = Conv.BETA_RULE
+        (Rewrite.PURE_REWRITE_RULE [boolTheory.LET_THM] consequent)
+    in Drule.MATCH_MP theorem (Drule.LIST_CONJ facts) end
 
   fun prove_equation premises target =
     Drule.LIST_MP premises (SmtSeqEquations.prove
@@ -253,7 +255,8 @@ struct
               else raise ERR "exists_string_length" "expected literal length"
       val law = schema ExistsStringLength carrier false
       val typed = if #string carrier then law else
-        Thm.INST_TYPE [{redex = Type.alpha, residue = listSyntax.dest_list_type ty}] law
+        Thm.INST_TYPE
+          [{redex = Type.alpha, residue = listSyntax.dest_list_type ty}] law
       val fact = intLib.ARITH_PROVE (intSyntax.mk_leq (zero, n))
     in Thm.MP (Drule.SPECL [n, id] typed) fact end
 
