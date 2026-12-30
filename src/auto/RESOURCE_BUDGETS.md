@@ -539,6 +539,14 @@ the total, so the second can overdraw it.
   extensional steps, FORCE's initial simplification and target
   restoration.  The order and linarith decision fragments of the working
   simpset are replaced by budgeted copies charging the same budget.
+- Before transporting declarations on an order problem, standalone AUTO
+  can test whether the original goal and a single citation admit separate
+  interpretations of their operators. The test uses the same private
+  trial as recursive predicate separation: 10,000 C for term and type
+  scans and a separate index scan capped at 1,000,000 C. The inventory
+  includes the arithmetic instances and their injections. Only complete
+  inventories are cached, separately for the two tests. A miss restores
+  the checkpoint; an omitted retry neither builds nor charges views.
 - Rewrite LHS views and fact/rule transport have a private cap of 20000
   normalization units for each source or view.  A claset rule has the
   square of the size of its statement, if that is more and the call can

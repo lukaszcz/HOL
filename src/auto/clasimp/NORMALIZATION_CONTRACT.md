@@ -296,3 +296,19 @@ described in `../RESOURCE_BUDGETS.md`.
    (`restates`) is none.  Where no rule has a view, a call that leaves
    goals still makes the retry if a `Once`/`Ntimes` allowance is used up:
    it goes without that rewrite.
+
+   With one goal left after the fact pass, a retry with claset views
+   would have to prove the whole sequent to improve the result.
+   Standalone AUTO can omit this retry for a universally quantified
+   order problem with a single citation. It checks whether giving
+   undeclared operators different interpretations satisfies the citation
+   and falsifies the goal. For instance, a cited `P (G x)` can hold for
+   every `x` when `G` is constant and `P` accepts just that value. This
+   does not establish `P (H x)` for an independent `H`. Similarly, a
+   projection law for `G` need not hold for `H`. The test concerns only
+   the available rules, not definitions outside the tactic's inputs.
+
+   This requires an inventory of the actual declarations and procedures.
+   A conversion's input pattern does not constrain its output. Unknown
+   fragments, external hypotheses, unannotated arithmetic instances and
+   controlled or shared calls retain ordinary transport.

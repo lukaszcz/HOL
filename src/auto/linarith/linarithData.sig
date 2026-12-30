@@ -130,6 +130,16 @@ sig
      registry; all_instances answers out of the same generation's
      derivation rather than rebuilding its list per call. *)
   val register_instance : linarith_instance -> unit
+  (* An instance may declare that its procedures and the conversions
+     in these fragments respect arbitrary interpretations of undeclared
+     operators. Only the instance's explicit theorems, injections and
+     ambient rules declare operators, not the contents of closures.
+     The procedures must not call user code with side effects. This
+     neither installs fragments nor changes the instance. Use plain
+     registration, including for replacement, if in doubt. *)
+  val register_instance_with :
+    simpLib.ssfrag list -> linarith_instance -> unit
+  val instance_reductions : linarith_instance -> simpLib.ssfrag list option
   val instance_for : hol_type -> linarith_instance option
   val all_instances : unit -> linarith_instance list
 

@@ -163,6 +163,7 @@ type instance_implications = {
 }
 
 type instance_derived = {
+  reductions : simpLib.ssfrag list option,
   implications : instance_implications,
   compound_ops : (term -> bool) list
 }
@@ -190,8 +191,8 @@ fun derive_implications (instance : linarith_instance) =
      lessD = List.concat (map implications lessD)}
   end
 
-fun derive_instance instance =
-  {implications = derive_implications instance,
+fun derive_instance reductions instance =
+  {reductions = reductions, implications = derive_implications instance,
    compound_ops = build_compound_ops instance}
 
 val instance_registry =
@@ -199,11 +200,11 @@ val instance_registry =
 
 fun instance_entries () = Sref.value instance_registry
 
-fun register_instance instance =
+fun register reductions instance =
   let
     val ty = #ty instance
     fun same_carrier (entry, _) = same_type ty (#ty entry)
-    val entry = (instance, derive_instance instance)
+    val entry = (instance, derive_instance reductions instance)
     val replaced =
       Sref.gen_update instance_registry
         (fn entries =>
@@ -218,6 +219,9 @@ fun register_instance instance =
     else
       ()
   end
+
+val register_instance = register NONE
+fun register_instance_with fragments = register (SOME fragments)
 
 (* Decomposition asks for the carrier of every subterm it examines, so
    the registry is indexed rather than scanned; register_instance keeps
@@ -243,12 +247,21 @@ val all_instances = memo (fn () => map #1 (instance_entries ()))
    instance's.  Identity is what decides that -- the carrier only says
    which entry could possibly be it -- and a comparison that says "not
    this one" when it is costs a recomputation, never a wrong answer. *)
-fun derived_instance instance =
+fun registered_instance (instance : linarith_instance) =
   case instance_entry (#ty instance) of
       SOME (entry, derived) =>
-        if Portable.pointer_eq (entry, instance) then derived
-        else derive_instance instance
-    | NONE => derive_instance instance
+        if Portable.pointer_eq (entry, instance) then SOME derived else NONE
+    | NONE => NONE
+
+fun derived_instance instance =
+  case registered_instance instance of
+      SOME derived => derived
+    | NONE => derive_instance NONE instance
+
+fun instance_reductions instance =
+  case registered_instance instance of
+      SOME derived => #reductions derived
+    | NONE => NONE
 
 fun instance_implications instance = #implications (derived_instance instance)
 
