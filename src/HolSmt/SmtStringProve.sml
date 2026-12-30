@@ -2327,20 +2327,69 @@ struct
               strip_clause consequent (antecedent :: antecedents)
           | NONE => (List.rev antecedents, term)
       val (antecedents, conclusion) = strip_clause target []
+      val conclusion_body = Lib.total boolSyntax.dest_neg conclusion
+      val logical_inputs = antecedents @
+        (case conclusion_body of SOME body => [body] | NONE => [])
       fun denied_threshold antecedent =
+        case Option.mapPartial (Lib.total intSyntax.dest_leq)
+            (Lib.total boolSyntax.dest_neg antecedent) of
+          SOME (left, right) =>
+            if intSyntax.is_int_literal left then
+              SOME (antecedent, true, left, right)
+            else if intSyntax.is_int_literal right then
+              SOME (antecedent, false, right, left)
+            else NONE
+        | NONE => NONE
+      val zero = intSyntax.zero_tm
+      val negative_one = intSyntax.mk_negated intSyntax.one_tm
+      val order = SmtSkeletonProve.new_semantic_order ()
+      (* Visit only the additive combination of literal weights. Guards and
+         unrelated clause operands are opaque to this preflight. *)
+      fun weighted_sum root =
         let
-          val inequality = boolSyntax.dest_neg antecedent
-          val (left, right) = intSyntax.dest_leq inequality
-        in
-          if List.null (Term.free_vars left) then
-            SOME (antecedent, true, left, right)
-          else if List.null (Term.free_vars right) then
-            SOME (antecedent, false, right, left)
-          else NONE
-        end
-        handle Feedback.HOL_ERR _ => NONE
-      fun prove (denied, is_lower, threshold, code) () =
+          val seen = SmtReplayCanon.new_pointer_table ()
+          val conditional = ref false
+          fun visit term =
+            if not (SmtPointerTable.mark seen term) then true
+            else if intSyntax.is_plus term then
+              let val (left, right) = intSyntax.dest_plus term
+              in visit left andalso visit right end
+            else if intSyntax.is_int_literal term then true
+            else case Lib.total boolSyntax.dest_cond term of
+              SOME (_, weight, other) =>
+                (conditional := true;
+                 intSyntax.is_int_literal weight andalso Term.aconv other zero)
+            | NONE => false
+        in visit root andalso !conditional end
+      fun difference is_lower code premise =
+        case Lib.total intSyntax.dest_leq premise of
+          SOME (left, right) =>
+            let val (endpoint, expression) =
+              if is_lower then (left, right) else (right, left)
+            in
+              if not (Term.aconv endpoint zero) then NONE
+              else case Lib.total intSyntax.dest_plus expression of
+                SOME (actual_code, negative_sum) =>
+                  (case Lib.total intSyntax.dest_mult negative_sum of
+                    SOME (factor, sum) =>
+                      if Term.aconv factor negative_one andalso
+                         order (code, actual_code) = EQUAL andalso
+                         weighted_sum sum
+                      then SOME (premise, sum) else NONE
+                  | NONE => NONE)
+              | NONE => NONE
+            end
+        | NONE => NONE
+      fun prove (denied, is_lower, threshold, code)
+                (difference_antecedent, sum) () =
         let
+          val bounds_cache = SmtReplayCanon.new_pointer_table ()
+          fun cached compute term =
+            case SmtPointerTable.lookup bounds_cache term of
+              SOME result => result
+            | NONE =>
+                let val result = compute term
+                in SmtPointerTable.insert bounds_cache term result; result end
           fun endpoint_bound lower conditional =
             let
               val (guard, upper, lower_endpoint) =
@@ -2397,7 +2446,8 @@ struct
             in
               Drule.INST_TY_TERM substitution theorem
             end
-          fun lower_bound_term term =
+          fun lower_bound_term term = cached lower_bound_term_uncached term
+          and lower_bound_term_uncached term =
             if intSyntax.is_plus term then
               let
                 val (left, right) = intSyntax.dest_plus term
@@ -2414,7 +2464,7 @@ struct
               | NONE =>
                   case Lib.total nonnegative_fact term of
                     SOME theorem => (intSyntax.zero_tm, theorem)
-                  | NONE => if List.null (Term.free_vars term) then
+                  | NONE => if intSyntax.is_int_literal term then
                       (term, Thm.SPEC term integerTheory.INT_LE_REFL)
                     else raise ERR "lower_bound_term"
                       "non-literal additive leaf"
@@ -2429,7 +2479,8 @@ struct
             in
               Drule.INST_TY_TERM substitution theorem
             end
-          fun upper_bound_term term =
+          fun upper_bound_term term = cached upper_bound_term_uncached term
+          and upper_bound_term_uncached term =
             if intSyntax.is_plus term then
               let
                 val (left, right) = intSyntax.dest_plus term
@@ -2448,44 +2499,10 @@ struct
                     SOME theorem =>
                       let val (_, upper, _) = boolSyntax.dest_cond term
                       in (upper, theorem) end
-                  | NONE => if List.null (Term.free_vars term) then
+                  | NONE => if intSyntax.is_int_literal term then
                       (term, Thm.SPEC term integerTheory.INT_LE_REFL)
                     else raise ERR "upper_bound_term"
                       "non-literal additive leaf"
-          val conclusion_body = Lib.total boolSyntax.dest_neg conclusion
-          val logical_inputs = antecedents @
-            (case conclusion_body of SOME body => [body] | NONE => [])
-          fun contains needle haystack = not (List.null
-            (HolKernel.find_terms (Term.aconv needle) haystack))
-          val difference_antecedent =
-            case List.find (fn antecedent =>
-              contains code antecedent andalso not (List.null
-                (HolKernel.find_terms boolSyntax.is_cond antecedent)))
-              logical_inputs of
-              SOME antecedent => antecedent
-            | NONE => raise ERR "weighted_sum_arith_prove"
-                "no difference antecedent"
-          fun code_difference term =
-            let
-              val (left, right) = intSyntax.dest_plus term
-            in
-              if Term.aconv left code then SOME right
-              else if Term.aconv right code then SOME left
-              else NONE
-            end
-            handle Feedback.HOL_ERR _ => NONE
-          val negative_sum =
-            case List.mapPartial code_difference
-              (HolKernel.find_terms intSyntax.is_plus
-                difference_antecedent) of
-              term :: _ => term
-            | [] => raise ERR "weighted_sum_arith_prove"
-                "no code difference"
-          val (factor_left, factor_right) =
-            intSyntax.dest_mult negative_sum
-          val sum =
-            if List.null (HolKernel.find_terms boolSyntax.is_cond factor_left)
-            then factor_right else factor_left
           val contradiction =
             if is_lower then
               let
@@ -2575,11 +2592,13 @@ struct
                "; expected=" ^ Library.term_to_string target)
         in exact end
     in
-      case List.mapPartial denied_threshold antecedents of
-        first :: _ =>
-          if SmtResource.exists_dag boolSyntax.is_cond target
-          then SOME (prove first) else NONE
-      | [] => NONE
+      Portable.first_opt (fn _ => fn antecedent =>
+        case denied_threshold antecedent of
+          NONE => NONE
+        | SOME (candidate as (_, is_lower, _, code)) =>
+            Option.map (prove candidate)
+              (Portable.first_opt (fn _ => difference is_lower code) logical_inputs))
+        antecedents
     end
 
   fun char_word_normalization_core_unbounded t =
