@@ -173,6 +173,11 @@ described in `../RESOURCE_BUDGETS.md`.
   and made again with them, within a share of the budget, where that
   leaves a goal and one was there to be tried (`with_witnesses_last`).
   In that share, any witness can serve if it proves the whole goal.
+  A witnessed fact inserted as a premise can itself use up a counted
+  equation. Before the first reading, CLARSIMP may try the counted
+  equations alone on the conclusion. This can only close a goal. It
+  keeps the actual compiled bounds and declines if substitution could
+  put an operand under a nontrivial congruence.
   A universal in the context need not stop an open condition being
   simplified to find one. If the choice leaves goals or spends the
   share, the ordinary pass gets back its budget and counted rewrites.

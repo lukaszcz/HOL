@@ -2756,6 +2756,14 @@ val _ =
                  ``(P : num -> bool) (witnessed_g y)``))
            [[witnessed_rule, BoundedRewrites.Once back],
             [BoundedRewrites.Once back, witnessed_rule]]);
+    check
+      ("CLARSIMP keeps two uses for the goal beside a witnessed fact",
+       fn () =>
+         valid_closes
+           (clasimpLib.CLARSIMP_TAC
+              [witnessed_rule, BoundedRewrites.Ntimes back 2])
+           ([``y IN (B : num set)``, ``z IN (B : num set)``],
+            ``witnessed_g y = witnessed_g z``));
     (* The one use goes to the assumption, but the goal needs it at neither
        side or at both. *)
     check

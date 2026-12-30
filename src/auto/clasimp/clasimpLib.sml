@@ -2045,13 +2045,13 @@ in
     memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
       (fn ss =>
          let
-           val {history,limit,...} = simpLib.dest_simpset ss
+           val {history,limit,excluded} = simpLib.dest_simpset ss
            fun beta (simpLib.FRAGMENT {fragment,...}) =
                  List.exists (fn {cd,...} => #name cd = "BETA_CONV")
                    (#convs (simpLib.dest_ssfrag fragment))
              | beta _ = false
          in {limited = Option.isSome limit, beta = List.exists beta history,
-             history = history}
+             history = history, excluded = excluded}
          end)
 
   fun simplifying_goal ss (tactic : tactic) goal ctxt =
@@ -6869,11 +6869,13 @@ fun witnessed_reducer budget pending counters ss
    [Walked (Walked t)] while simplifying [Walked t]. Handle that private
    premise here unless the stock handler already does. Without a subgoaler
    the traversal simplifies conditions itself: omit the congruence. *)
+val witnessed_fragment = "WITNESSED"
+
 fun with_witnessed_rewrites _ _ _ ss [] = ss
   | with_witnessed_rewrites budget pending counters ss rules =
       let
         fun install congruences = simpLib.++
-          (ss, simpLib.named_merge_ss "WITNESSED"
+          (ss, simpLib.named_merge_ss witnessed_fragment
                  [simpLib.dproc_ss
                     (witnessed_reducer budget pending counters ss rules),
                   off_trial_ss,
@@ -7681,7 +7683,7 @@ datatype bound_simplification = BoundSimplification of
    own_budget : bool,budget : searchBudget.budget,
    checkpoint : checkpoint option, root : root_turn option ref,
    familiar : bool, plain_runtime : bool,
-   flags : bool -> {limited : bool, beta : bool,
+   flags : bool -> {limited : bool, beta : bool, excluded : string list,
                     history : simpLib.history_entry list},
    initial : simpLib.simpset,viewed : simpLib.simpset Susp.susp,
    filtered : bool -> thm list -> simpLib.simpset option,
@@ -10043,7 +10045,7 @@ fun scan_rigid candidate =
        else if is_abs t then miss () else types (type_of t))
   in scan end
 
-fun admitted_application candidate working whole_redex =
+fun admitted_head candidate working whole_redex =
   let
     fun miss () = raise ERR "admitted_application" "unknown congruence"
     (* Cong directives have already been installed. Do not guess which
@@ -10094,10 +10096,14 @@ fun admitted_application candidate working whole_redex =
                     (#history (traversal_flags working))
   in
     fn tm => let val h = head tm in
-      is_comb tm andalso not (is_const h andalso
-        HOLset.member (blocked,#Name (Term.dest_thy_constid h)))
+      not (is_const h andalso
+           HOLset.member (blocked,#Name (Term.dest_thy_constid h)))
     end
   end
+
+fun admitted_application candidate working whole_redex =
+  let val admitted = admitted_head candidate working whole_redex
+  in fn tm => admitted tm andalso is_comb tm end
 
 (* After all ordinary readings, try only a supplied, active, unconditional
    equation. No simplifier callback sees the temporary type. Prefer a
@@ -17605,9 +17611,81 @@ fun search name engine start arguments =
             (search_bound smaller budget name (engine turns)))
          start arguments)
 
+(* An inserted copy of a witnessed fact can spend the counted rewrites
+   needed on the conclusion. Try the conclusion first with just those
+   rewrites, using their installed bounds. No conversions, solvers or
+   witnesses of the ordinary reading run in this trial. *)
+fun counted_conclusion budget ss (SuppliedRuleBinding data) w ctxt =
+  let
+    val {candidate,normalization,...} = searchBudget.charger budget
+    fun require b =
+      if b then () else raise ERR "counted_conclusion" "not isolated"
+    val {excluded,history,...} = traversal_flags ss
+    fun allowed name = (candidate (); name <> witnessed_fragment)
+    val _ = require (List.all allowed excluded andalso
+                     own_pieces candidate history (#pieces data))
+    (* Substitution can put a bare constant at the head of an
+       application. Respect its congruences there too. *)
+    val admitted = admitted_head candidate ss (K false)
+    fun check t =
+      if is_comb t then (check (rator t); check (rand t))
+      else require (admitted t)
+    fun inspect t = (scan_rigid candidate t; check t)
+    val guard = boolSyntax.lhs (concl clasetMarkerTheory.OffTrial_def)
+    fun source origin =
+      let
+        val _ = candidate ()
+        val th = #2 (simpLib.source_rewrite origin)
+        val (p,eq) = boolSyntax.dest_imp_only (concl th)
+        val _ = require (is_const p andalso aconv p guard andalso
+                         HOLset.isEmpty (Thm.hypset th))
+        val (l,r) = boolSyntax.dest_eq eq
+      in inspect l; inspect r; normalization () end
+    fun rule (th,sources) =
+      (candidate (); require (is_bounded th); List.app source sources)
+    val _ = inspect w
+    val _ = List.app rule (#rules data)
+    val plain = simpLib.++ (simpLib.empty_ss,off_trial_ss)
+    val plain = case #cond_depth (simpLib.traverseconfig_for_ss ss) of
+        NONE => plain
+      | SOME n => simpLib.set_cond_depth n plain
+    val rules = simpLib.install_rewrite_bundle (#bundle data) [] plain
+    val simplify = simpLib.GEN_SIMP_TAC_CHILD_FIRST
+      (Traverse.charge_only normalization) {safe=true} rules []
+  in Tactical.THEN (simplify,Tactic.REFL_TAC) ([],w) ctxt end
+
+fun clarsimp_readings budget =
+  let
+    val first = ref true
+    val ordinary = deferred_bound_driver (clarsimp_bound budget)
+    fun run reading
+          (state as BoundSimplification
+             {rules=rules as SuppliedRuleBinding data,initial,checkpoint,
+              familiar,...}) cs goal ctxt =
+      let
+        fun next () = ordinary reading state cs goal ctxt
+        fun trial () = with_own_trials (fn () =>
+          counted_conclusion budget initial rules (snd goal) ctxt)
+      in
+        if not (!first) then next ()
+        else
+          (first := false;
+           case checkpoint of
+               SOME saved =>
+                 if familiar andalso null (#controls data) andalso
+                    not (null (#witnessed data)) andalso
+                    not (null (#counters data)) andalso
+                    boolSyntax.is_eq (snd goal) andalso
+                    not (in_simplification ()) andalso
+                    private_trial cs initial ctxt
+                 then try_proof saved trial next else next ()
+             | NONE => next ())
+      end
+  in run end
+
 fun clarsimp name =
   public_bound_using_then name normalization_budget clasetLib.SafeFacts
-    (fn budget => deferred_bound_driver (clarsimp_bound budget))
+    clarsimp_readings
     (fn budget => fn (cs,ss) => fn args => fn goal => fn ctxt => fn run =>
        case isolated_argument (fn () => not (clasetLib.has_wrappers cs))
                               goal args of

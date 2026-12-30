@@ -452,6 +452,10 @@ the total, so the second can overdraw it.
   at most 10,000 candidates and 10,000 normalizations.  Where these are
   spent, they are given back, the try goes on from the simplification
   without the rewrites, and counts as one that cut a chain.
+  For a witnessed fact beside counted equations, unbudgeted CLARSIMP
+  can first try the conclusion alone once, under the same 10,000 limits
+  for candidates and normalizations. This trial uses the original
+  counters. Only a proof commits the charges and the uses.
   Standalone simplification without controls, counted rewrites or a
   traversal limit may check for witnesses during the first pass. It
   never applies their equations in that pass. The checks together have
