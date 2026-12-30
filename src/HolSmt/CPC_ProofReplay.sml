@@ -15090,34 +15090,16 @@ local
                      located_target := located;
                      Option.map (fn (tm : located_term) => #term tm) located
                    end
-                 fun core_law_result law theorem =
-                   case law of
-                     ConcatSplit =>
-                       exact_result (recovered_checked_provenance
-                         "concat_split" (Thm.concl theorem)) theorem
-                   | ConcatLprop =>
-                       exact_result (recovered_checked_provenance
-                         "concat_lprop" (Thm.concl theorem)) theorem
-                   | StringDecompose =>
-                       exact_result (recovered_checked_provenance
-                         "string_decompose" (Thm.concl theorem)) theorem
-                   | _ => opaque theorem
-                 val concat_result = ref NONE
-                 fun concat_endpoints () =
-                   case premise_steps of
-                     first :: _ =>
-                       (case step_provenance first of
-                          EqualityProvenance pair => pair
-                        | _ => (AtomicProvenance, AtomicProvenance))
-                   | [] => (AtomicProvenance, AtomicProvenance)
+                 val string_result = ref NONE
                  val theorem = CPC_CoreLaw.prove_lazy law
                    {premises = prems, args = args, stated = stated,
                     congruence = congruence,
-                    concat_endpoints = concat_endpoints,
-                    record_concat = fn source => concat_result := SOME source,
+                    premise_sources = fn () => List.map step_provenance
+                      premise_steps,
+                    record_result = fn source => string_result := SOME source,
                     distinct_value = prove_distinct_value datatype_admit}
                in
-                 case (!positional_result, !located_target, !concat_result) of
+                 case (!positional_result, !located_target, !string_result) of
                    (SOME result, _, _) => result
                  | (_, SOME located, _) =>
                      located_result (#name rule) theorem located
@@ -15129,8 +15111,8 @@ local
                           if Library.same_term (#term located)
                               (Thm.concl theorem)
                           then located_result (#name rule) theorem located
-                          else core_law_result law theorem
-                      | _ => core_law_result law theorem)
+                          else opaque theorem
+                      | _ => opaque theorem)
                end
            | HStepProve => prove_rare_stated ()
            | HScope => unsupported_step step
