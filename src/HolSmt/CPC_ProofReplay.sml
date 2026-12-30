@@ -9811,22 +9811,6 @@ local
                 (fn () => profile "CPC(rung:trust/fp)" replay_fp ())
                 (fn () => profile "CPC(rung:trust/fp_deferred)"
                   deferred_fp_trust ()))))
-      else if (case Lib.total boolSyntax.dest_eq target of
-                 SOME (left, _) =>
-                   ((let
-                       val (variable, body) = boolSyntax.dest_forall left
-                       val condition = boolSyntax.dest_neg
-                         (Lib.fst (boolSyntax.dest_disj body))
-                       val (operand, value) = boolSyntax.dest_eq condition
-                     in wordsSyntax.is_word_type (Term.type_of variable)
-                       andalso Term.aconv operand
-                         (wordsSyntax.mk_word_1comp variable)
-                       andalso not (Term.free_in variable value)
-                     end) handle Feedback.HOL_ERR _ => false)
-               | NONE => false) then
-        profile "CPC(rung:trust/word-involution)"
-          (fn () => Tactical.TAC_PROOF (([], target),
-             metisLib.METIS_TAC [wordsTheory.WORD_NOT_NOT])) ()
       else if SmtSeqProve.has_seq_type target then
         typed_trust (profile "CPC(rung:trust/seq)" replay_seq) ()
       else if string_context () then
