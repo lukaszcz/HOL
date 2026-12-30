@@ -35,7 +35,8 @@ struct
   type divider =
     {definitions : (term * thm) list, quotient : term, remainder : term}
   type compiled =
-    {divider : divider, quotient_proof : thm, remainder_proof : thm}
+    {divider : divider, quotient_proof : thm, remainder_proof : thm,
+     outputs : (term * int option) list}
 
   fun word_operand term =
     is_var term orelse is_word_literal term orelse
@@ -84,8 +85,8 @@ struct
       val (qbase, quotient) = base udiv HolSmtTheory.SMT_BVUDIV_ZERO
       val law = localize HolSmtTheory.WORD_DIVMOD_LEVEL
 
-      fun levels k remainder quotient definitions =
-        if k < 0 then (List.rev definitions, remainder, quotient)
+      fun levels k remainder quotient definitions outputs =
+        if k < 0 then (List.rev definitions,remainder,quotient,outputs)
         else
           let
             val index = numeral k
@@ -111,12 +112,16 @@ struct
           in
             levels (k - 1) rproof qproof
               ((qeq, q) :: (req, r) :: (seq, REFL partial) :: definitions)
+              ((lhs qeq,SOME 0) :: (lhs req,NONE) :: outputs)
           end
-      val (equations, remainder, quotient) =
-        levels (size - 1) remainder quotient [qbase, rbase]
+      val (equations,remainder,quotient,outputs) =
+        levels (size - 1) remainder quotient [qbase,rbase] []
 
       val (above, adefs, aproof) = operand dividend
-      val (below, bdefs, bproof) = operand divisor
+      val (below,bdefs,bproof) =
+        if null adefs orelse not (SmtReplayCanon.equality_operands_alpha_equal
+             (mk_eq (dividend,divisor))) then operand divisor
+        else (above,[],SmtSkeletonProve.exact_equality divisor above aproof)
       val circuit = [a |-> above, b |-> below]
       val arithmetic = [a |-> dividend, b |-> divisor]
       fun instantiate (eq, theorem) =
@@ -128,14 +133,20 @@ struct
     in
       {divider = {definitions = adefs @ bdefs @ List.map instantiate equations,
                   quotient = right quotient, remainder = right remainder},
-       quotient_proof = finish quotient, remainder_proof = finish remainder}
+       quotient_proof = finish quotient,remainder_proof = finish remainder,
+       outputs=outputs}
     end
 
   val divider = #divider o compile
+  type circuit_goal = {definitions : term list, goal : term}
   type cache = {lookup : term * term -> compiled,
                 equations : term HOLset.set ref,
-                decide : (term -> SmtWordGraph.outcome) -> bool ->
-                         term -> thm}
+                equations_rev : term list ref,
+                decide : (term -> SmtWordGraph.outcome) -> bool -> bool ->
+                         term -> thm,
+                match : (SmtCircuitMatch.context -> circuit_goal -> thm) ->
+                        circuit_goal -> thm,
+                score : circuit_goal -> int}
 
   datatype miss = Timed_out | Declined of exn
 
@@ -145,11 +156,14 @@ struct
       val cache = ref
         (Redblackmap.mkDict (Lib.pair_compare (compare, compare)))
       val equations = ref Term.empty_tmset
+      val equations_rev = ref []
+      val level_outputs = ref (Redblackmap.mkDict Term.compare)
       val known = ref (Redblackmap.mkDict compare)
-      val misses = ref (Redblackmap.mkDict (Lib.pair_compare
-        (Lib.pair_compare (Lib.pair_compare (Lib.bool_compare,
-                                            Lib.bool_compare), IntInf.compare),
-         compare)))
+      val mode_order = Lib.pair_compare
+        (Lib.pair_compare (Lib.bool_compare,Lib.bool_compare),Lib.bool_compare)
+      val allowance_order = Lib.pair_compare (mode_order,IntInf.compare)
+      val misses = ref (Redblackmap.mkDict
+        (Lib.pair_compare (allowance_order,compare)))
       fun lookup operands =
         case Redblackmap.peek (!cache, operands) of
           SOME compiled => compiled
@@ -158,16 +172,22 @@ struct
               val compiled = compile operands
               val definitions = List.map #1 (#definitions (#divider compiled))
               val _ = equations := HOLset.addList (!equations, definitions)
+              val _ =
+                equations_rev := List.revAppend (definitions,!equations_rev)
+              val _ = level_outputs := List.foldl (fn ((owner,index),table) =>
+                Redblackmap.insert (table,owner,index)) (!level_outputs)
+                (#outputs compiled)
             in cache := Redblackmap.insert (!cache, operands, compiled);
                compiled
             end
       (* The implication contains every equation used by the proof. A
          checked result applies at any allowance. Record an inconclusive
          attempt only in the mode and replay round that ran it. *)
-      fun decide prove retained target =
+      fun decide prove retained has_levels target =
         let
           val scoped = SmtResource.current_budget () = SmtResource.Budgeted
-          val key = (((retained, scoped), SmtResource.step_factor ()), target)
+          val key = ((((retained,scoped),has_levels),
+            SmtResource.step_factor ()),target)
           fun finish (SmtWordGraph.Proved theorem) =
                 SmtSkeletonProve.exact_conclusion target theorem
             | finish SmtWordGraph.Refuted = Library.sat_counterexample ()
@@ -184,10 +204,14 @@ struct
           fun work target = SmtResource.track_local_limits
             (SmtResource.track_step_breach attempt) target
           fun run () =
-            case if scoped then
-                   SmtResource.try_resource_step_time "Skeleton"
-                     "word-divider" work target
-                 else SOME (work target) of
+            case if not scoped then SOME (work target)
+                 else if has_levels orelse SmtResource.dag_nodes_up_to
+                   SmtResource.max_skeleton_replay_dag_nodes target >
+                   SmtResource.max_skeleton_replay_dag_nodes then
+                   SmtResource.try_cpu_slice SmtResource.speculative_word_time
+                     work target
+                 else SmtResource.try_resource_step_time "Skeleton"
+                     "word-divider" work target of
               SOME ((Exn.Res result, _), _) => save result
             | SOME ((Exn.Exn error, step_limit), local_limit) =>
                 (if step_limit orelse local_limit then ()
@@ -203,7 +227,38 @@ struct
               | SOME (Declined error) => raise error
               | NONE => run ()
         end
-    in {lookup=lookup, equations=equations, decide=decide} end
+      fun circuit_order ((left,left_eqs),(right,right_eqs)) =
+        Lib.pair_compare (compare,List.collate compare)
+          ((left,left_eqs),(right,right_eqs))
+      val matcher = Susp.delay SmtCircuitMatch.new_context
+      val matches =
+        Susp.delay (fn () => ref (Redblackmap.mkDict circuit_order))
+      val scores = Susp.delay (fn () => ref (Redblackmap.mkDict circuit_order))
+      fun circuit_key ({definitions,goal} : circuit_goal) = (goal,definitions)
+      fun remember entries calculate input =
+        let val entries = Susp.force entries
+            val key = circuit_key input
+        in case Redblackmap.peek (!entries,key) of
+             SOME answer => answer
+           | NONE =>
+               let val answer = calculate input
+               in entries := Redblackmap.insert (!entries,key,answer);
+                  answer end
+        end
+      fun match prove input =
+        remember matches (prove (Susp.force matcher)) input
+      fun select (owner,index) =
+        case Redblackmap.peek (!level_outputs,owner) of
+          SOME NONE => true
+        | SOME (SOME output) => index = output
+        | NONE => false
+      fun score input =
+        remember scores
+          (SmtCircuitMatch.unmatched_selected_in (Susp.force matcher) select)
+          input
+    in {lookup=lookup,equations=equations,equations_rev=equations_rev,
+        decide=decide,
+        match=match,score=score} end
 
   fun hypotheses ({equations, ...} : cache) theorem =
     if HOLset.isEmpty (!equations) then []
@@ -248,6 +303,7 @@ struct
   val one_remainder = Conv.REWR_CONV cpcRewriteTheory.bv_urem_one
   val unsigned_self = Library.specialised_law HolSmtTheory.SMT_BVUDIV_SELF
   val signed_self = Library.specialised_law HolSmtTheory.SMT_BVSDIV_SELF
+  val remainder_self = Library.specialised_law cpcRewriteTheory.bv_urem_self
 
   fun unsigned_factor term a b =
     case Lib.total dest_mod_word_literal b of
@@ -292,14 +348,55 @@ struct
     in INST [operand |-> source] law end
     handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
 
+  fun compose_signed_divisors target =
+    let
+      val admission = Susp.delay SmtWordGraph.new_type_admission
+      fun split term =
+        case binary_parts term of
+          SOME (head, operand, divisor) =>
+            if same_const head sdiv andalso is_word_literal divisor then
+              SOME (operand, dest_word_literal divisor)
+            else NONE
+        | NONE => NONE
+      fun instance (source,m,n) =
+        let
+          val _ = SmtWordGraph.word_width (Susp.force admission)
+            (type_of source)
+          val operand = genvar (type_of source)
+          val law = INST_TYPE [Type.alpha |-> dim_of source]
+            HolSmtTheory.SMT_BVSDIV_COMPOSE_POS
+          val theorem = Drule.SPECL
+            [operand,numSyntax.mk_numeral m,numSyntax.mk_numeral n] law
+          val guard = computeLib.EVAL_CONV (#1 (dest_imp (concl theorem)))
+        in
+          if not (Teq (right guard)) then NONE
+          else
+            let
+              val result = MP theorem (Drule.EQT_ELIM guard)
+              val literal = Conv.RAND_CONV computeLib.EVAL_CONV
+              val result = Conv.CONV_RULE (Conv.RAND_CONV literal) result
+            in SOME (INST [operand |-> source] result) end
+        end
+        handle Conv.UNCHANGED => NONE | Feedback.HOL_ERR _ => NONE
+      fun compose outer =
+        case split outer of
+          SOME (inner,n) =>
+            (case split inner of
+               SOME (source,m) => instance (source,m,n)
+             | NONE => NONE)
+        | NONE => NONE
+    in SmtReplayCanon.rewrite_shared {whole=Lib.K NONE,node=compose} target end
+    handle Feedback.HOL_ERR _ => NONE
+
   type elimination = {goal : term, dividers : divider list, bridge : thm}
 
-  fun eliminate_cached ({lookup, ...} : cache) rules target : elimination =
+  fun eliminate_using reduce_self ({lookup, ...} : cache) rules target
+      : elimination =
     let
       val used = ref Term.empty_tmset
       val dividers = ref []
-      fun register {divider as {quotient, ...}, quotient_proof,
-                    remainder_proof} use_quotient =
+      fun register ({divider as {quotient, ...}, quotient_proof,
+                     remainder_proof, ...} : compiled) use_quotient =
         let
           val _ = if HOLset.member (!used, quotient) then () else
             (used := HOLset.add (!used, quotient);
@@ -349,11 +446,15 @@ struct
             if List.exists (same_const head) division_heads andalso
                wrapped_divisor b then
               Conv.RAND_CONV SmtReplayCanon.word_literal_conv tm
-            else if (same_const head udiv orelse same_const head sdiv) andalso
+            else if reduce_self andalso
+                    (same_const head udiv orelse same_const head sdiv orelse
+                     same_const head word_mod_tm) andalso
                     SmtReplayCanon.equality_operands_alpha_equal
                       (mk_eq (a, b)) then
               Library.law_specl
-                (if same_const head udiv then unsigned_self else signed_self)
+                (if same_const head udiv then unsigned_self
+                 else if same_const head sdiv then signed_self
+                 else remainder_self)
                 [a]
             else if same_const head udiv orelse
                     same_const head word_mod_tm then
@@ -394,7 +495,28 @@ struct
         else ()
     in {goal=right bridge, dividers=List.rev (!dividers), bridge=bridge} end
 
+  val eliminate_cached = eliminate_using true
+  val eliminate_for_matching = eliminate_using false
+
   fun eliminate rules target = eliminate_cached (new_cache ()) rules target
+
+  fun ordered_equations ({goal,dividers,bridge} : elimination) =
+    let val active = hypset bridge in
+      List.filter (fn eq => HOLset.member (active,eq))
+        (List.concat (List.map (List.map #1 o #definitions) dividers))
+    end
+
+  fun matching_goal (elimination as {goal,...} : elimination) =
+    {goal=goal,definitions=ordered_equations elimination}
+
+  fun unmatched (cache : cache) target =
+    #score cache (matching_goal (eliminate_for_matching cache [] target))
+
+  fun prove_matched ({match,...} : cache) words
+      (elimination as {bridge,...} : elimination) =
+    EQ_MP (SYM bridge)
+      (match (fn memory => SmtCircuitMatch.prove_with_context memory words)
+        (matching_goal elimination))
 
   fun prove word_prove ({goal, dividers, bridge} : elimination) =
     let
@@ -411,56 +533,143 @@ struct
           in MP proof (Drule.LIST_CONJ (List.map ASSUME equations)) end
     in EQ_MP (SYM bridge) proof end
 
-  fun prove_cached ({decide, ...} : cache) word_prove retained =
-    prove (decide word_prove retained)
+  fun prove_cached ({decide,...} : cache) word_prove retained
+      (elimination as {dividers,...} : elimination) =
+    prove (decide word_prove retained (not (null dividers))) elimination
 
-  fun discharge_native definitions theorem =
+  fun reflexive_goal goal =
     let
-      fun prepare ((eq, witness), (substitution, facts)) =
-        let val witness = Thm.INST substitution witness
-        in ((lhs eq |-> left witness) :: substitution, witness :: facts) end
-      val (substitution, facts) = List.foldl prepare ([], []) definitions
+      val changed = ref false
+      fun reflexive term =
+        let val equation = SmtReplayCanon.reflexive_equality_conv term
+        in changed := true; equation end
+      val conversion = SmtReplayCanon.dag_orientation_conv reflexive goal
+    in if !changed then SOME conversion else NONE end
+
+  (* Composition can leave a closed Boolean claim about the native bits.
+     In that case the checked proof needs no restoring definitions. *)
+  fun close_composed equation budget =
+    let
+      fun close () =
+        let
+          val simplified = case reflexive_goal (right equation) of
+              SOME conversion => conversion
+            | NONE => raise ERR "close_composed" "no reflexive equality"
+          val goal = right simplified
+          val _ = if contains_division goal then
+              raise ERR "close_composed" "division remains" else ()
+          val bridge = TRANS equation simplified
+          val theorem = SmtSkeletonProve.propositional_prove goal
+        in ({goal=goal,dividers=[],bridge=bridge} : elimination,
+            EQ_MP (SYM bridge) theorem) end
     in
-      List.foldl (fn (proof, th) => Drule.PROVE_HYP proof th)
-        (Thm.INST substitution theorem) facts
+      SmtResource.limited_wall_rung SmtResource.max_skeleton_replay_step_time
+        (Profile.profile_with_exn_name "word-divider/reflexive-closure" close)
+        () budget
     end
 
-  fun discharge [] theorem = theorem
-    | discharge dividers theorem =
-        if HOLset.isEmpty (hypset theorem) then theorem
-        else
-          let
-            val definitions =
-              List.concat (List.map #definitions (dividers : divider list))
-            val owners = List.foldl
-              (fn ((eq,_), index) => Redblackmap.insert (index, lhs eq, []))
-              (Redblackmap.mkDict Term.var_compare) definitions
-            (* Index only the variable heads. Compare complete equations
-               when deciding whether that variable's definition was used. *)
-            fun remember (premise, index) =
-              if is_eq premise andalso Term.is_var (lhs premise) then
-                let val head = lhs premise in
-                  case Redblackmap.peek (index, head) of
-                    NONE => index
-                  | SOME possible =>
-                      Redblackmap.insert (index, head, premise :: possible)
-                end
-              else index
-            val candidates = List.foldl remember owners (hyp theorem)
-            val order = SmtSkeletonProve.new_semantic_order ()
-            fun active (eq,_) =
-              List.exists (fn premise => order (eq,premise) = EQUAL)
-                (Redblackmap.find (candidates, lhs eq))
-            val used = List.filter active definitions
+  fun division_rungs cache words retained target =
+    let
+      val ordinary = Susp.delay (fn () => eliminate_cached cache [] target)
+      fun word_prove residue =
+        if retained then SmtWordGraph.Proved
+          (SmtWordGraph.prove_with_retained_in words residue)
+        else SmtWordGraph.prove_outcome_in words residue
+      fun prove_whole () = Profile.profile_with_exn_name "word-divider/whole"
+        (fn () =>
+           let
+             val elimination as {goal,bridge,...} = Susp.force ordinary
+             fun check_reflexive () =
+               Option.map (fn conversion =>
+                 let val proof = SmtSkeletonProve.propositional_prove
+                   (right conversion) in
+                   EQ_MP (SYM bridge) (EQ_MP (SYM conversion) proof)
+                 end) (reflexive_goal goal)
+               handle Feedback.HOL_ERR _ => NONE
+             val quick = if null (#dividers elimination) then NONE else
+               SmtResource.try_cpu_slice SmtResource.speculative_word_time
+                 check_reflexive ()
+             val proof =
+               case quick of
+                 SOME (SOME proof) => proof
+               | _ => prove_cached cache word_prove retained elimination
+           in (elimination,proof) end) ()
+      fun whole budget =
+        case (budget, SmtResource.current_scope ()) of
+          (SmtResource.Unbudgeted,SOME (SmtResource.Budgeted,_)) =>
+            (SmtResource.budget_breached ();
+             SmtResource.raise_limit "word-divider" "whole-divider SAT budget")
+        | _ => SmtResource.budget_rung prove_whole budget
+      fun matched _ = Profile.profile_with_exn_name "word-divider/matched"
+        (fn () =>
+           let
+             val elimination = eliminate_for_matching cache [] target
+             val _ = if null (ordered_equations elimination) then
+               raise ERR "prove_matched" "no restoring levels" else ()
+           in SOME (elimination,prove_matched cache words elimination) end) ()
+    in (whole,matched) end
+
+  fun prove_division cache words retained target =
+    let
+      val (whole,matched) = division_rungs cache words retained target
+      fun transport equation rung budget =
+        Option.map (fn (({goal,dividers,bridge} : elimination),theorem) =>
+          ({goal=goal,dividers=dividers,bridge=TRANS equation bridge},
+           EQ_MP (SYM equation) theorem)) (rung budget)
+    in
+      case compose_signed_divisors target of
+        NONE => SmtResource.budget_ladder whole [matched]
+      | SOME equation =>
+          let val (combined_whole,combined_match) =
+            division_rungs cache words retained (right equation)
           in
-            if null used then theorem
-            else
-              SmtResource.with_word_tree_limit
-                (fn limit => fn proof =>
-                  List.all (SmtResource.word_tree_within limit)
-                    (concl proof :: hyp proof))
-                "word-divider-discharge"
-                "unfolded term exceeds instantiation limit"
-                (discharge_native used) theorem
+            SmtResource.budget_ladder (close_composed equation)
+              [transport equation combined_whole,
+               transport equation combined_match,whole,matched]
           end
+    end
+
+  (* Existential elimination removes each owner after its dependents.
+     Only its defining equality is instantiated. *)
+  fun discharge_in_order equations_rev theorem =
+    let
+      val owners = List.foldl
+        (fn (eq, index) => Redblackmap.insert (index, lhs eq, []))
+        (Redblackmap.mkDict Term.var_compare) equations_rev
+      fun remember (premise, index) =
+        if is_eq premise andalso Term.is_var (lhs premise) then
+          let val head = lhs premise in
+            case Redblackmap.peek (index, head) of
+              NONE => index
+            | SOME possible =>
+                Redblackmap.insert (index, head, premise :: possible)
+          end
+        else index
+      val candidates = List.foldl remember owners (hyp theorem)
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun active eq = List.find (fn premise => order (eq,premise) = EQUAL)
+        (Redblackmap.find (candidates,lhs eq))
+      val used = List.mapPartial active equations_rev
+      fun close (equation,proof) =
+        let val (owner,rhs) = dest_eq equation
+            val exists = EXISTS (mk_exists (owner,equation),rhs) (REFL rhs)
+        in CHOOSE (owner,exists) proof end
+    in
+      if null used then theorem
+      else SmtResource.with_word_tree_limit
+        (fn limit => fn proof => List.all (SmtResource.word_tree_within limit)
+          (concl proof :: hyp proof))
+        "word-divider-discharge" "unfolded term exceeds discharge limit"
+        (fn proof => List.foldl close proof used) theorem
+    end
+
+  fun discharge dividers theorem =
+    discharge_in_order
+      (List.foldl (fn (divider : divider, equations) =>
+        List.revAppend (List.map #1 (#definitions divider),equations))
+        [] dividers)
+      theorem
+
+  fun discharge_registered ({equations_rev,...} : cache) theorem =
+    discharge_in_order (!equations_rev) theorem
 end

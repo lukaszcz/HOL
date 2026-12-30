@@ -158,6 +158,9 @@ struct
      on many disequalities. *)
   val max_split_query_time = Time.fromSeconds 1
 
+  (* A speculative proof before competing word methods get a turn. *)
+  val speculative_word_time = Time.fromMilliseconds 50
+
   (* Run [first]; if it raises a HOL_ERR run [second].  Any other exception
      escapes unchanged. *)
   fun or_else first second =
@@ -936,6 +939,11 @@ struct
     run_clock (fn f => SmtThreadClock.apply_within_budget budget f x)
       (fn _ => NONE) (SOME o work)
 
+  (* An optional external solver trial also spends its allowance while
+     waiting for the solver. Preserve deadlines signalled by the work. *)
+  fun try_wall_slice budget work x =
+    run_clock (fn f => Timeout.apply budget f x) (fn _ => NONE) (SOME o work)
+
   datatype candidate_budget = Initial | Slice of Time.time | Unlimited
   datatype 'a candidate_result = Chosen of 'a | Declined | Deferred
 
@@ -1161,7 +1169,7 @@ struct
 
   (* Inside a replay step the next round supplies more time. Outside one,
      the enclosing rung may still ask the ladder to leave out its retry. *)
-  fun limited_rung limit f x budget =
+  fun limited_rung_with try_time limit f x budget =
     let
       fun caller_budgeted () =
         case current_scope () of
@@ -1173,11 +1181,22 @@ struct
           if caller_budgeted () orelse in_replay_step ()
           then NONE else SOME (f x)
       | Budgeted =>
-          case try_within_cpu_time limit f x of
+          case try_time limit f x of
             SOME result => SOME result
           | NONE =>
               (if in_replay_step () then () else budget_breached (); NONE)
     end
+
+  fun limited_rung limit f x budget =
+    limited_rung_with try_within_cpu_time limit f x budget
+
+  (* Count wall time for a rung that waits for an external solver. *)
+  fun limited_wall_rung limit f x budget =
+    let
+      fun try_time duration work input =
+        step_clock Timeout.apply (scaled_time duration)
+          (fn _ => NONE) (SOME o work) input
+    in limited_rung_with try_time limit f x budget end
 
   (* METIS as the last rung of a ladder. *)
   fun metis_rung f =

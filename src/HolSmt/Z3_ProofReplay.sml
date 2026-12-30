@@ -4521,9 +4521,9 @@ local
       raise ERR "def_axiom_word_circuit_route"
         "word normalization left the goal unchanged"
 
-  (* Keep actual Set obligations on their native route. Count the
-     propositional grammar over the shared input, including leaf types. *)
-  fun is_propositional_def_axiom target =
+  (* Recognize the propositional grammar over the shared input, including
+     leaf types. Theory terms stay with their existing replay methods. *)
+  fun is_propositional_circuit target =
     let
       exception OutsideGrammar
       fun children _ node =
@@ -4562,7 +4562,7 @@ local
         in Thm.EQ_MP (Thm.SYM equality) theorem end
       fun native () = SmtArrayProve.set_simp_prove target
     in
-      if is_propositional_def_axiom target andalso
+      if is_propositional_circuit target andalso
          not (Option.isSome (SmtReplayImport.bounded_raw_size
            SmtResource.max_bv_replay_term_nodes target)) then
         SmtResource.or_else
@@ -4889,6 +4889,87 @@ local
         | NONE => other_claim ()
     in (state, theorem) end
 
+  fun literal_polarity term =
+    let
+      fun strip negative term =
+        case Lib.total boolSyntax.dest_neg term of
+          SOME body => strip (not negative) body
+        | NONE => (negative,term)
+    in strip false term end
+
+  val double_negation = Thm.CONJUNCT1 boolTheory.NOT_CLAUSES
+
+  fun normalized_literal term =
+    case Lib.total boolSyntax.dest_neg term of
+      SOME rest =>
+        (case Lib.total boolSyntax.dest_neg rest of
+           SOME body => Thm.TRANS (Thm.SPEC body double_negation)
+             (normalized_literal body)
+         | NONE => Thm.REFL term)
+    | NONE => Thm.REFL term
+
+  (* Keep compound literals intact while removing double negation on the
+     clause spine. The conversion retains the parsed input endpoint. *)
+  fun normalized_clause term =
+    let
+      val memo = SmtReplayCanon.new_pointer_table ()
+      fun clause term = SmtPointerTable.memo memo term (fn () =>
+        let val bridge = normalized_literal term
+            val residue = boolSyntax.rhs (Thm.concl bridge)
+        in case Lib.total boolSyntax.dest_disj residue of
+             NONE => bridge
+           | SOME (left,right) =>
+               let
+                 val connective = Term.rator (Term.rator residue)
+                 val applied = Thm.AP_TERM connective (clause left)
+                 val proved = Thm.MK_COMB (applied,clause right)
+                 val aligned =
+                   SmtSkeletonProve.nodewise_exact_left residue proved
+               in Thm.TRANS bridge aligned end
+        end)
+    in clause term end
+
+  fun normalized_unit_resolution (premises,target) =
+    let
+      val conversion = normalized_clause target
+      val normalized = List.map (Conv.CONV_RULE normalized_clause) premises
+      val residue = boolSyntax.rhs (Thm.concl conversion)
+      val compare = SmtSkeletonProve.new_semantic_order ()
+      val proof =
+        case List.find (fn theorem =>
+          compare (Thm.concl theorem,residue) = EQUAL) normalized of
+          SOME theorem => SmtSkeletonProve.exact_conclusion residue theorem
+        | NONE => unit_resolution (normalized,residue)
+    in Thm.EQ_MP (Thm.SYM conversion) proof end
+
+  fun clause_lemma_from_hypotheses premise target =
+    let
+      val conversion = normalized_clause target
+      val residue = boolSyntax.rhs (Thm.concl conversion)
+      val denial = Thm.ASSUME (boolSyntax.mk_neg residue)
+      fun discharge (hypothesis,(used,proof)) =
+        let
+          val law = normalized_clause hypothesis
+          val literal = boolSyntax.rhs (Thm.concl law)
+          val (negative,atom) =
+            case Lib.total boolSyntax.dest_neg literal of
+              SOME atom => (true,atom)
+            | NONE => (false,boolSyntax.mk_neg literal)
+          val implication =
+            normalized_unit_resolution ([Thm.ASSUME atom],residue)
+          val falsehood = Thm.MP denial implication
+          val consequence = if negative then
+              Thm.NOT_INTRO (Thm.DISCH atom falsehood)
+            else Thm.CCONTR literal falsehood
+          val exact = Thm.EQ_MP (Thm.SYM law) consequence
+        in (true,Drule.PROVE_HYP exact proof) end
+        handle Feedback.HOL_ERR _ => (used,proof)
+      val (used,proof) = List.foldl discharge (false,premise) (Thm.hyp premise)
+    in if used then
+         Thm.EQ_MP (Thm.SYM conversion) (Thm.CCONTR residue proof)
+       else raise ERR "clause_lemma_from_hypotheses" "no discharged hypothesis"
+    end
+
   (*  [l1, ..., ln] |- F
      --------------------
      |- ~l1 \/ ... \/ ~ln
@@ -4896,12 +4977,68 @@ local
      'z3_lemma' could be implemented (essentially) by a single call to
      'TAUT_PROVE'.  The (less general) implementation below, however,
      is considerably faster. *)
-  fun z3_lemma (state, thm, t) =
+  fun z3_lemma (state : state, thm, t) =
   let
+    val hypotheses = Thm.hyp thm
+    fun doubled term = boolSyntax.is_neg term andalso
+      boolSyntax.is_neg (boolSyntax.dest_neg term)
+    fun doubled_complement literal = boolSyntax.is_neg literal andalso
+      doubled (boolSyntax.dest_neg literal)
+    (* Follow the right clause spine and keep grouped left literals. *)
+    fun needs_alignment clause =
+      doubled_complement clause orelse
+      (case satCommonTools.dest_disjunction clause of
+         SOME (left,right) =>
+           doubled_complement left orelse needs_alignment right
+       | NONE => false)
+    fun new_alignment () =
+      let
+        val scoped = List.filter (fn hypothesis =>
+          not (HOLset.member (#definition_hyps state,hypothesis) orelse
+               HOLset.member (#asserted_hyps state,hypothesis))) hypotheses
+        val atom_order = SmtSkeletonProve.new_semantic_order ()
+        val literal_order = Lib.pair_compare (Lib.bool_compare,atom_order)
+        val by_literal = Susp.delay (fn () =>
+          List.foldl (fn (hypothesis,groups) =>
+            Redblackmap.insertWith (fn (old,new) => new @ old)
+              (groups,literal_polarity hypothesis,[hypothesis]))
+            (Redblackmap.mkDict literal_order) scoped)
+        (* Move only present, equivalent scoped hypotheses to the exact
+           complement used by the legacy disjunction proof. *)
+        fun align term proof =
+          case Redblackmap.peek
+                 (Susp.force by_literal,literal_polarity term) of
+            NONE => proof
+          | SOME matching =>
+              let
+                val existing = Thm.hypset proof
+                val different = List.filter (fn hypothesis =>
+                  HOLset.member (existing,hypothesis) andalso
+                  atom_order (hypothesis,term) <> EQUAL) matching
+                fun restore proven (hypothesis,result) =
+                  let
+                    val conversion = normalized_literal hypothesis
+                    val normalized = boolSyntax.rhs (Thm.concl conversion)
+                    val aligned =
+                      SmtSkeletonProve.exact_conclusion normalized proven
+                    val supplied = Thm.EQ_MP (Thm.SYM conversion) aligned
+                  in Drule.PROVE_HYP supplied result end
+              in
+                if null different then proof
+                else
+                  let val proven =
+                    Conv.CONV_RULE normalized_literal (Thm.ASSUME term)
+                  in List.foldl (restore proven) proof different end
+              end
+      in align end
+    val align_complements =
+      if List.exists doubled hypotheses orelse needs_alignment t
+      then new_alignment () else Lib.K Lib.I
     fun prove_literal maybe_no_hyp (th, lit) =
     let
       val (is_neg, neg_lit) = (true, boolSyntax.dest_neg lit)
         handle Feedback.HOL_ERR _ => (false, boolSyntax.mk_neg lit)
+      val th = align_complements neg_lit th
     in
       if maybe_no_hyp orelse HOLset.member (Thm.hypset th, neg_lit) then
         let
@@ -4943,6 +5080,9 @@ local
   in
     (state, prove (thm, t))
   end
+  handle failure as Feedback.HOL_ERR _ =>
+    ((state,clause_lemma_from_hypotheses thm t)
+     handle Feedback.HOL_ERR _ => raise failure)
 
   val conversion_equal = Library.conversion_equal "conversion_equal"
 
@@ -6192,16 +6332,8 @@ local
     in Thm.EQ_MP (Thm.SYM normalized) theorem end
 
   fun divider_word_prove (state : state) retained target =
-    let
-      val cache = #word_dividers state
-      val elimination = SmtWordDivider.eliminate_cached cache [] target
-      val context = #word_context state
-      fun prove target =
-        if retained then
-          SmtWordGraph.Proved (SmtWordGraph.prove_with_retained_in
-            context target)
-        else SmtWordGraph.prove_outcome_in context target
-    in SmtWordDivider.prove_cached cache prove retained elimination end
+    #2 (SmtWordDivider.prove_division (#word_dividers state)
+      (#word_context state) retained target)
 
   fun division_prove_with divider target =
     if SmtWordDivider.contains_division target then
@@ -6653,6 +6785,85 @@ local
       val claims = List.map #1 ranked
       val claims_by_id = Vector.fromList claims
       val competing = List.length owners > 1
+      val divides = Vector.map (fn claim => competing andalso
+        SmtWordDivider.contains_division (#target claim)) claims_by_id
+      val division_claims = Vector.foldri (fn (index,divides_here,found) =>
+        if divides_here then Vector.sub (claims_by_id,index) :: found
+        else found) [] divides
+      fun division_score (proposal : Fresh.proposal) =
+        let
+          fun score ({target,names,...} : claim, total) =
+            let
+              val facts = List.map (fn name =>
+                Thm.ASSUME (Susp.force (#definition
+                  (Redblackmap.find (proposal,name))))) names
+              val rewrite = Library.checked_definition_rewrite_conv facts
+              val residue = boolSyntax.rhs (Thm.concl (rewrite target))
+            in SmtResource.saturated_add total
+              (SmtWordDivider.unmatched (#word_dividers state) residue) end
+        in List.foldl score 0 division_claims end
+      exception PausePlacement
+      val layout_preview : (unit -> unit) option ref = ref NONE
+      fun checkpoint_layout () =
+        Option.app (fn check => check ()) (!layout_preview)
+      (* Ranking is speculative. Look at most one position per available
+         owner within a split-query CPU slice. A zero score can be tried
+         immediately, and unscored placements keep the original sequence. *)
+      fun rank_division choices = seq.delay (fn () =>
+        let
+          val clock = SmtThreadClock.start ()
+          val budget = SmtResource.max_split_query_time
+          val lookahead = length owners
+          fun remaining () =
+            let val elapsed = Time.fromReal (SmtThreadClock.seconds clock)
+            in
+              if Time.< (elapsed,budget) then Time.- (budget,elapsed)
+              else Time.zeroTime
+            end
+          fun compare ((score1,index1,_),(score2,index2,_)) =
+            Lib.pair_compare (Int.compare,Int.compare)
+              ((score1,index1),(score2,index2))
+          fun finish ranked rest =
+            seq.append (seq.fromList (List.map #3
+              (Listsort.sort compare ranked))) rest
+          fun score candidate =
+            profile "fresh-bits(division-score)"
+              (SmtResource.optional_step_metadata division_score) candidate
+            handle Conv.UNCHANGED => NONE
+          fun preview rest =
+            let
+              fun check () =
+                if Time.<= (remaining (),Time.zeroTime)
+                then raise PausePlacement else ()
+              fun enter () =
+                let val previous = !layout_preview
+                in layout_preview := SOME check; previous end
+              fun leave previous = layout_preview := previous
+            in Portable.bracket enter leave (fn _ => SOME (seq.cases rest)) end
+            handle PausePlacement => NONE
+          fun rank index ranked rest =
+            if index = lookahead orelse Time.<= (remaining (),Time.zeroTime)
+            then finish ranked rest
+            else
+              case if null ranked then SOME (seq.cases rest)
+                   else preview rest of
+                NONE => finish ranked rest
+              | SOME NONE => finish ranked seq.empty
+              | SOME (SOME (candidate,other)) =>
+                  let
+                    val allowance = remaining ()
+                    val scored = if Time.<= (allowance,Time.zeroTime) then NONE
+                      else Option.join
+                        (SmtResource.try_cpu_slice allowance score candidate)
+                  in
+                    case scored of
+                      SOME 0 => seq.cons candidate (finish ranked other)
+                    | SOME value =>
+                        rank (index + 1) ((value,index,candidate) :: ranked)
+                          other
+                    | NONE => finish ranked (seq.cons candidate other)
+                  end
+        in rank 0 [] choices end)
       (* The support test needs at least one witness per indispensable bit.
          When there are fewer block orders, just check the placements. *)
       fun enough_orders owners needed =
@@ -6660,7 +6871,7 @@ local
         owners > 1 andalso enough_orders (owners - 1)
           ((needed - 1) div owners + 1)
       (* A speculative witness must cost much less than a full check. *)
-      val brief_bit_slice = Time.fromMilliseconds 50
+      val brief_bit_slice = SmtResource.speculative_word_time
       fun support slice work =
         SmtResource.try_cpu_slice slice
           (fn () => profile "fresh-bits(support)" work ()
@@ -6761,7 +6972,11 @@ local
                  | viable_result Refuted_bit = false
                  | viable_result _ = true
              in
-               if List.length used < List.length (#names claim) then true
+               if List.length used < List.length (#names claim) orelse
+                  Vector.sub (divides,id)
+               then true
+               else if Option.isSome (!layout_preview)
+               then raise PausePlacement
                else if !sampled orelse not (Susp.force worth_sampling)
                        orelse not (swappable used) then
                  viable_result (check_initial initial_bit_slice)
@@ -6821,9 +7036,13 @@ local
             (Susp.force o #definition o #2) (Redblackmap.listItems proposal)
         in {definitions=definitions, theorems=theorems} end
     in
-      Option.map chosen (SmtResource.search_candidates
-        (Time.+ (initial_bit_slice, initial_bit_slice))
-        judge (candidates viable))
+      let
+        val rank = not (null division_claims)
+        val choices = candidates {viable=viable,
+          checkpoint=if rank then SOME checkpoint_layout else NONE}
+        val choices = if rank then rank_division choices else choices
+      in Option.map chosen (SmtResource.search_candidates
+        (Time.+ (initial_bit_slice, initial_bit_slice)) judge choices) end
       handle ImpossibleSupport => NONE
     end
 
@@ -7827,20 +8046,21 @@ local
         end
     in prove end
 
-    fun z3_rewrite_in_step prove_closed defer_recovery under_binder
+    fun z3_rewrite_in_step prove_closed prefer_boolean defer_recovery
+        under_binder
         source_match (refuted, remember_refutation) (state, t) =
   let
     val retry_required_rungs = not (isSome defer_recovery)
     val deferred_congruences = ref ([] : (unit -> state * thm) list)
     (* A recursive obligation has its own conclusion and cannot use
        the entry rewrite's concrete refutation. *)
-    fun recorded_child pending under_binder input =
-      z3_rewrite_in_step prove_closed
+    fun recorded_child prefer_boolean pending under_binder input =
+      z3_rewrite_in_step prove_closed prefer_boolean
         (SOME (fn resume => pending := SOME resume)) under_binder NONE
         (Lib.K false, Lib.K ()) input
     fun required_child under_binder input =
       let val pending = ref NONE in
-        recorded_child pending under_binder input
+        recorded_child false pending under_binder input
         handle Feedback.HOL_ERR error =>
           (case !pending of
              NONE => raise Feedback.HOL_ERR error
@@ -7850,14 +8070,15 @@ local
        to run for each candidate pairing. Save it with the congruence that
        requested it. Retain the prefix of ordinary child results so resuming
        the congruence does not replay those obligations. *)
-    fun with_children prove =
+    fun with_ordered_children prefer_boolean prove =
       let
         val calls = ref []
         val can_resume = ref false
         fun first under_binder input =
           let
             val pending = ref NONE
-            val result = Exn.Res (recorded_child pending under_binder input)
+            val result = Exn.Res
+              (recorded_child prefer_boolean pending under_binder input)
               handle Feedback.HOL_ERR error =>
                 Exn.Exn (Feedback.HOL_ERR error)
             val needed =
@@ -7893,6 +8114,7 @@ local
            else ();
            raise Feedback.HOL_ERR error)
       end
+    val with_children = with_ordered_children false
     val free_vars = Susp.delay (fn () => replay_free_variables t)
     fun variables () = Susp.force free_vars
     val (l, r) = boolSyntax.dest_eq t
@@ -7919,6 +8141,7 @@ local
       ref (NONE : (thm * term * thm option Susp.susp) option)
     val deferred_array = ref (NONE : (term -> thm) option)
     val pre_bblast_skeleton_attempted = ref false
+    val earlier_refusals = ref (false,NONE : exn option)
     val pre_bblast_state = ref (NONE : state option)
     fun retry_slot () =
       if retry_required_rungs then SOME (ref (NONE : (unit -> thm) option))
@@ -8355,6 +8578,8 @@ local
            theorem-cache entries become visible only after the complete
            congruence proof succeeds.  A decline leaves BBLAST with the
            original state. *)
+        val _ = not (#1 (!earlier_refusals)) orelse
+          raise ERR "z3_rewrite" "skeleton congruence already declined"
         val _ = pre_bblast_skeleton_attempted := true
         val (state', theorem) =
           rewrite_profile "boolean/binder-skeleton"
@@ -8363,6 +8588,89 @@ local
       in
         theorem
       end
+    (* For wide Boolean equalities, first try the whole proposition with
+       a short wall deadline. If necessary, try checked congruence on its
+       corresponding operands before traversing the whole theory ladder. *)
+    local
+      fun eligible () =
+        let val maximum = SmtResource.max_skeleton_replay_dag_nodes in
+          case (SmtSkeletonProve.skeleton_view l,
+                SmtSkeletonProve.skeleton_view r) of
+            (SOME (head,[_,_]),SOME (other,[_,_])) =>
+              Term.same_const head boolSyntax.equality andalso
+              Term.same_const head other andalso
+              SmtResource.dag_nodes_up_to maximum t > maximum
+          | _ => false
+        end
+      val decide = SmtSkeletonProve.propositional_prove_in
+        (#frontier_context state)
+      fun propositional label prove () =
+        (state,rewrite_profile "propositional" label prove t)
+      fun checked_trial work () =
+        let
+          fun run () = Exn.Res (work ())
+            handle error as Feedback.HOL_ERR _ => Exn.Exn error
+          val ((result,breached),limited) = SmtResource.track_local_limits
+            (SmtResource.track_step_breach run) ()
+          val refusal = case result of
+              Exn.Exn (Feedback.HOL_ERR error) =>
+                SmtResource.is_limit error
+            | _ => false
+        in (result,not (breached orelse limited orelse refusal)) end
+      fun trial slice time work = slice time (checked_trial work) ()
+      fun skeleton () =
+        let
+          fun prove () = rewrite_profile "boolean/binder-skeleton"
+            "rewrite(25a)(skeleton-trial)"
+            (fn () => with_ordered_children true skeleton_congruence) ()
+        in
+          case trial SmtResource.try_cpu_slice
+              SmtResource.max_skeleton_replay_step_time prove of
+            SOME (Exn.Res answer,_) => answer
+          | SOME (Exn.Exn error,ordinary) =>
+              (if ordinary then
+                 (pre_bblast_skeleton_attempted := true;
+                  earlier_refusals := (true,#2 (!earlier_refusals)))
+               else ();
+               raise error)
+          | NONE => raise ERR "z3_rewrite" "unfinished skeleton trial"
+        end
+    in
+      fun earlier_boolean () =
+        if eligible () then
+          let val quick = propositional "rewrite(21-)(propositional-trial)"
+            decide in
+            case trial SmtResource.try_wall_slice
+                SmtResource.max_split_query_time quick of
+              SOME (Exn.Res answer,_) => answer
+            | SOME (Exn.Exn error,true) =>
+                (earlier_refusals := (#1 (!earlier_refusals),SOME error);
+                 skeleton ())
+            | _ => skeleton ()
+          end
+        else raise ERR "z3_rewrite" "no compatible large Boolean heads"
+      fun ordinary_propositional () =
+        case #2 (!earlier_refusals) of
+          SOME error => raise error
+        | NONE => propositional "rewrite(21-)(propositional)"
+            (SmtResource.with_resource_step_time
+              "Skeleton" "z3-rewrite-propositional" decide) ()
+      (* Wide skeleton congruence already selects its checked recursive
+         obligations. For a pure Boolean child, try its usual propositional
+         owner before traversing the family-specific theory methods. *)
+      fun earlier_pure_child () =
+        if not (isSome (#2 (!earlier_refusals))) andalso
+           is_propositional_circuit t then
+          (case checked_trial
+            (profile "rewrite(21-)(pure-child)" ordinary_propositional) () of
+             (Exn.Res answer,_) => answer
+           | (Exn.Exn error,ordinary) =>
+               (if ordinary then
+                  earlier_refusals := (#1 (!earlier_refusals),SOME error)
+                else ();
+                raise error))
+        else raise ERR "z3_rewrite" "no pure Boolean child of wide skeleton"
+    end
   in
     (* E1(a): kernel reflexivity decides the reflexive-equality fragment. *)
     (if l ~~ r then
@@ -8389,6 +8697,12 @@ local
       rewrite_nnf (l, r))
     handle error as Feedback.HOL_ERR _ =>
       case source_match of SOME attempt => attempt () | NONE => raise error)
+    handle Feedback.HOL_ERR _ =>
+
+    (if prefer_boolean then
+       (earlier_boolean ()
+        handle Feedback.HOL_ERR _ => earlier_pure_child ())
+     else earlier_boolean ())
     handle Feedback.HOL_ERR _ =>
 
     (* A propositional identity can contain atoms of floating-point type. *)
@@ -8748,15 +9062,7 @@ local
 
     handle Feedback.HOL_ERR _ =>
 
-    (* A rewrite can be a propositional identity over theory atoms.  Decide
-       its propositional abstraction, atoms opaque, before the recursive
-       congruence rungs below. *)
-    (state, rewrite_profile "propositional" "rewrite(21-)(propositional)"
-      (fn target =>
-        SmtResource.with_resource_step_time "Skeleton"
-          "z3-rewrite-propositional"
-          (SmtSkeletonProve.propositional_prove_in
-            (#frontier_context state)) target) t)
+    ordinary_propositional ()
     handle Feedback.HOL_ERR _ =>
 
     (* Z3 can reduce datatype redexes (case of a constructor) and reorient or
@@ -9036,7 +9342,8 @@ local
      end) end))
   end
 
-  fun z3_rewrite prove_closed = z3_rewrite_in_step prove_closed NONE false
+  fun z3_rewrite prove_closed =
+    z3_rewrite_in_step prove_closed false NONE false
 
   (* Operand orientation preserves the unfolded circuit. When equally
      sized circuits have different sharing, try orientation first so that
@@ -9091,7 +9398,9 @@ local
       val decide = SmtSkeletonProve.propositional_prove_in
         (#frontier_context state)
       val full = SmtResource.with_resource_step_time "Skeleton"
-        "z3-pure-Boolean-rewrite" decide
+        "z3-pure-Boolean-rewrite"
+        (SmtSkeletonProve.propositional_prove_reusing_in (!gate_count)
+          (#frontier_context state))
       (* Size steers larger Boolean sources to a preliminary common-gate
          cut. An oversized or unsuccessful cut falls through to full SAT. *)
       val common_gate_cut_limit = SmtResource.max_skeleton_replay_dag_nodes
@@ -9298,9 +9607,13 @@ local
             val theorem = profile "rewrite(entry)(source-definitions)"
               (source_definition_rewrite lookup state) target
           in (state_cache_thm state theorem, Thm.EQ_MP orientation theorem) end
-    val (state, theorem) =
-      z3_rewrite prove_closed (Option.map source_match imported)
-        refutation (state, canonical)
+    val (state, theorem) = SmtResource.or_else
+      (fn () =>
+        let val theorem = profile "rewrite(entry)(word-conversion)"
+          SmtWordProve.prove_conversion_rewrite canonical
+        in (state_cache_thm state theorem, theorem) end)
+      (fn () => z3_rewrite prove_closed (Option.map source_match imported)
+        refutation (state, canonical))
     val () = Option.app (fn holder => holder := NONE) imported
     val result = (state, Thm.EQ_MP (Thm.SYM orientation)
       (SmtSkeletonProve.exact_conclusion canonical theorem))
@@ -10467,9 +10780,12 @@ local
   val z3_th_lemma_bv =
     th_lemma_wrapper D1PerformanceCache "bv" (fn (state, t) =>
       let
-        val thm = SmtWordProve.prove t
+        (* A retained divider lemma uses the same proof-local equations as
+           a rewrite. Final replay closes the equations the theorem used. *)
+        val thm = SmtResource.or_else
+          (fn () => division_prove_with (divider_word_prove state false) t)
+          (fn () => SmtWordProve.prove t)
       in
-        (* cache 'thm' *)
         (state_cache_thm state thm, thm)
       end)
 
@@ -11119,7 +11435,10 @@ local
     (state, boolTheory.TRUTH)
 
   fun z3_unit_resolution (state, thms, t) =
-    (state, unit_resolution (thms, t))
+    (state,unit_resolution (thms,t))
+    handle failure as Feedback.HOL_ERR _ =>
+      ((state,normalized_unit_resolution (thms,t))
+       handle Feedback.HOL_ERR _ => raise failure)
 
   (* end of inference rule implementations *)
 
@@ -12344,7 +12663,11 @@ in
     val _ = Feq (Thm.concl thm) orelse
       raise ERR "check_proof" "final conclusion is not 'F'"
 
-    (* remove the definitions introduced by Z3 from the set of hypotheses *)
+    (* Close independent staged owners before resolving other proof-local
+       definitions. A dependent owner still goes through general resolution. *)
+    val thm = SmtResource.or_else
+      (fn () => SmtWordDivider.discharge_registered (#word_dividers state) thm)
+      (fn () => thm)
     val final_thm = SmtReplayArithmetic.replay_step "Z3 remove_definitions"
       (profile "check_proof(remove_definitions)" remove_definitions)
       (#definition_hyps state, #var_set state, thm)

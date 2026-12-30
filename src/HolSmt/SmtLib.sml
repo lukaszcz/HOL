@@ -591,6 +591,9 @@ local
           s
       end)
 
+  val smt_bv2nat_tm = Term.prim_mk_const {Thy="HolSmt", Name="smt_bv2nat"}
+  val smt_int2bv_tm = Term.prim_mk_const {Thy="HolSmt", Name="smt_int2bv"}
+
   (* (HOL term, a function that maps a pair (rator, rands) to an
      SMT-LIB symbol and a list of remaining (still-to-be-encoded)
      argument terms) *)
@@ -873,9 +876,8 @@ local
         apfst_fixed_width "bvsmod"),
       (Term.prim_mk_const {Thy="HolSmt", Name="smt_bvudiv"},
         apfst_fixed_width "bvudiv"),
-      (Term.prim_mk_const {Thy="HolSmt", Name="smt_bv2nat"},
-        apfst_fixed_width "bv2nat"),
-      (Term.prim_mk_const {Thy="HolSmt", Name="smt_int2bv"}, fn (t, ts) =>
+      (smt_bv2nat_tm, apfst_fixed_width "bv2nat"),
+      (smt_int2bv_tm, fn (t, ts) =>
         ("(_ int2bv " ^
          Arbnum.toString
            (numeric_word_type_width (instantiated_result_type t)) ^ ")",
@@ -3973,8 +3975,32 @@ local
                 | NONE => UnchangedSort ty
         in transport_counts true (spine_view (Term.type_of tm) (domains @ [range])) tm end
   in
+  (* Proofs can use either SMT-LIB spelling of a conversion. A query that
+     emitted it natively has the HolSmt operator in its asserted terms. *)
+  fun native_int_bv_parser_dict records dict =
+    let
+      open SmtLib_Theories
+      fun apply_at_width head width argument =
+        Term.mk_comb (Term.inst [{redex = Type.alpha, residue = width}] head,
+          argument)
+      fun ubv_to_int w = apply_at_width smt_bv2nat_tm (wordsSyntax.dim_of w) w
+      fun int_to_bv width =
+        apply_at_width smt_int2bv_tm (word_index_type width)
+      fun entries head names parse dict =
+        if List.exists (fn EncodedSymbol {hol_term, ...} =>
+             Term.same_const head hol_term
+           | _ => false) records
+        then List.foldl (fn (name, dict) =>
+          Redblackmap.insert (dict, name, [parse])) dict names
+        else dict
+    in
+      entries smt_bv2nat_tm ["ubv_to_int", "bv2nat"] (K_zero_one ubv_to_int)
+        (entries smt_int2bv_tm ["int_to_bv", "int2bv"] (K_one_one int_to_bv)
+          dict)
+    end
+
   fun parser_dicts_for_translation_aux solver
-      ({logic, regime, tydict, tmdict, bag_array_sorts,
+      ({logic, regime, tydict, tmdict, bag_array_sorts, records,
         generated_array_definitions, ...} : translation) =
     let
       fun parsedicts_for_logic logic =
@@ -4060,6 +4086,7 @@ local
         (Redblackmap.mkDict String.compare) tmdict
       val tm_dict = Library.union_dict logic_tmdict
         (parser_datatype_term_dictionary_from_types tydict tm_dict)
+      val tm_dict = native_int_bv_parser_dict (records ()) tm_dict
       fun add_definition ({name, arity, binders, sorts, body}, dict) =
         let
           val (text, domains, range) = declaration_sorts sorts
@@ -7306,6 +7333,7 @@ local
       in
         Portable.finally restore work ()
       end
+    val saved_records = Portable.HOLSusp.delay records
     (* An emitted set operator in the declaration dictionary is opaque.
        Native Set arguments already have their set semantics at use sites. *)
     fun only_native_sets () =
@@ -7323,7 +7351,8 @@ local
         else NONE,
       generated_array_definitions = List.rev (!(generated_array_definitions ())),
       only_native_sets = only_native_sets,
-      records = records, dropped = dropped}
+      records = fn () => Portable.HOLSusp.force saved_records,
+      dropped = dropped}
   in
     (translation,outbound_query_script
       {logic=selected_logic,assertions=smtlibs})
@@ -11181,6 +11210,97 @@ end
             (Conv.BINOP_CONV (Conv.TRY_CONV Thm.BETA_CONV))) tm
       else raise Feedback.mk_HOL_ERR "SmtLib" "pointwise_conv" ""
 
+    (* Translate conversions before num transfer, and again afterwards since
+       that transfer can introduce &w2n. *)
+    val INTERPRET_INT_BV_TAC =
+      let
+        val (minimum_left, minimum_right) =
+          Drule.CONJ_PAIR arithmeticTheory.MIN_EQ_LE
+        val addition_zero = Conv.QCONV (Conv.TRY_CONV (Conv.FIRST_CONV
+          (List.map Conv.REWR_CONV [arithmeticTheory.ADD_0,
+            Thm.CONJUNCT1 arithmeticTheory.ADD_CLAUSES])))
+        val bound_conv = simpLib.SIMP_CONV
+          (simpLib.++ (simpLib.++ (pureSimps.pure_ss, wordsLib.SIZES_ss),
+            numSimps.REDUCE_ss)) []
+
+        (* Shift lowering clamps its natural amount to the word width.
+           A subtraction already bounded by that width needs no second cap. *)
+        fun remove_bounded_min term =
+          let
+            val (left, right) = numSyntax.dest_min term
+            fun remove amount cap operand minimum =
+              let
+                val without_zero = addition_zero amount
+                val (k, m) = numSyntax.dest_minus
+                  (boolSyntax.rhs (Thm.concl without_zero))
+                val cap_bound = Drule.EQT_ELIM
+                  (bound_conv (numSyntax.mk_leq (k, cap)))
+                val subtraction_bound = Drule.SPECL [k, m]
+                  arithmeticTheory.SUB_LESS_EQ
+                val bounded = Drule.MATCH_MP arithmeticTheory.LESS_EQ_TRANS
+                  (Thm.CONJ subtraction_bound cap_bound)
+              in
+                Thm.TRANS (operand (Lib.K without_zero) term)
+                  (Drule.MATCH_MP minimum bounded)
+              end
+          in
+            SmtResource.or_else
+              (fn () => remove left right Conv.LAND_CONV minimum_left)
+              (fn () => remove right left Conv.RAND_CONV minimum_right)
+          end handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+
+        (* [n2w] of a term that is not a numeral, at a numeric width *)
+        fun n2w_conv tm =
+          let val (n, width) = wordsSyntax.dest_n2w tm
+          in
+            if numSyntax.is_numeral n orelse
+               not (fcpSyntax.is_numeric_type width)
+            then raise Conv.UNCHANGED
+            else Conv.THENC
+              (Conv.RAND_CONV (Conv.QCONV remove_bounded_min),
+               Conv.REWR_CONV HolSmtTheory.n2w_smt_int2bv) tm
+          end
+          handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
+        val conv =
+          Conv.THENC
+            (Conv.DEPTH_CONV n2w_conv,
+             simpLib.SIMP_CONV pureSimps.pure_ss
+               [HolSmtTheory.w2i_smt_bv2nat,
+                Conv.GSYM HolSmtTheory.smt_bv2nat_def,
+                Conv.GSYM HolSmtTheory.smt_int2bv_def])
+      in
+        Tactical.THEN
+          (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv)
+      end
+
+    (* A native int_to_bv equality can be stated using the unsigned value
+       of the word operand and the residue of the integer operand. *)
+    val INTERPRET_INT_BV_EQUALITY_TAC =
+      let
+        fun is_cast tm =
+          Term.is_comb tm andalso
+          let val head = Term.rator tm in
+            same_const head smt_int2bv_tm andalso Library.fixed_word_widths head
+          end
+        val modulus = Conv.RAND_CONV (Conv.RAND_CONV wordsLib.SIZES_CONV)
+        fun normalize tm =
+          if boolSyntax.is_eq tm then
+            let val (left, right) = boolSyntax.dest_eq tm in
+              if is_cast left then Conv.THENC
+                (Conv.REWR_CONV HolSmtTheory.smt_int2bv_equality,
+                 Conv.LAND_CONV modulus) tm
+              else if is_cast right then Conv.THENC
+                (Conv.REWR_CONV HolSmtTheory.smt_int2bv_equality_right,
+                 Conv.RAND_CONV modulus) tm
+              else raise Conv.UNCHANGED
+            end
+          else raise Conv.UNCHANGED
+        val conv = Conv.DEPTH_CONV normalize
+      in
+        Tactical.THEN
+          (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv)
+      end
+
     fun INTERPRET_SIMP_TAC set_algebra simp_tac =
       let
         val rewrites = definition_rewrites @ definitions @ membership
@@ -11235,7 +11355,10 @@ end
                       (definitions_tac,
                        Tactical.THEN
                          (partial_applications_tac, pointwise_tac)))),
-              simp_tac),
+              Tactical.THEN
+                (Tactical.THEN (INTERPRET_INT_BV_TAC, simp_tac),
+                 Tactical.THEN
+                   (INTERPRET_INT_BV_TAC, INTERPRET_INT_BV_EQUALITY_TAC))),
            unfold membership_ss membership)
       end
   end
@@ -11257,9 +11380,7 @@ end
       end
   end
 
-  (* The retry of a checked prover with the interpreted question.  [prover]
-     takes the preprocessing tactic, [simp_tac] is its ordinary one. *)
-  fun interpreted_retry set_algebra prover simp_tac =
+  fun checked_interpreted_retry prepare prover =
     let
       fun ask (query, validation) goal =
         prover (fn _ => fn _ => ([query], validation)) goal
@@ -11270,11 +11391,48 @@ end
              Feedback.message_of holerr)
     in
       SolverSpec.prepared_retry
-        {after = [SolverSpec.Unknown, SolverSpec.Sat],
-         prepare = interpreted_query
-           (INTERPRET_SIMP_TAC set_algebra simp_tac) simp_tac,
+        {after = [SolverSpec.Unknown, SolverSpec.Sat], prepare = prepare,
          ask = ask}
     end
+
+  fun interpreted_retry set_algebra prover simp_tac =
+    checked_interpreted_retry
+      (interpreted_query (INTERPRET_SIMP_TAC set_algebra simp_tac) simp_tac)
+      prover
+
+  (* Allocate one group for each invocation. Its retries share the prepared
+     query, and each prover reconstructs its own proof of that question. *)
+  fun interpreted_retry_group set_algebra simp_tac =
+    let
+      val saved = ref NONE
+      fun prepare goal =
+        case !saved of
+          SOME result => result
+        | NONE =>
+            let val result = interpreted_query
+              (INTERPRET_SIMP_TAC set_algebra simp_tac) simp_tac goal
+            in saved := SOME result; result end
+      fun accepted accepts goal =
+        case prepare goal of
+          SOME (result as (query, _)) =>
+            if accepts query then SOME result else NONE
+        | NONE => NONE
+    in
+      fn accepts => checked_interpreted_retry (accepted accepts)
+    end
+
+  fun has_native_int_bv (assumptions, conclusion) =
+    let
+      fun native tm =
+        if Term.is_comb tm then
+          let val rator = Term.rator tm in
+            (same_const rator smt_bv2nat_tm orelse
+             same_const rator smt_int2bv_tm) andalso
+            Library.fixed_word_widths rator
+          end
+        else false
+    in List.exists (Library.exists_shared_subterm native)
+         (conclusion :: assumptions) end
 
   fun has_theory_constant theory (assumptions, conclusion) =
     List.exists
@@ -11782,36 +11940,6 @@ end
     (SIMP_TAC_WITH {preserve_native_bags = true, preserve_bound_arith = true}
        simp_let, SET_LITERAL_TAC false)
 
-  (* The oracle tactics trust the solver's verdict, so they can also
-     translate the Int/bit-vector conversions natively, which checked replay
-     cannot.  Convert them before preprocessing, so that no natural number
-     remains for them, and again after it: the num transfer can introduce
-     &w2n. *)
-  fun NATIVE_INT_BV_SIMP_TAC simp_tac =
-    let
-      (* [n2w] of a term that is not a numeral, at a numeric width *)
-      fun n2w_conv tm =
-        let val (n, width) = wordsSyntax.dest_n2w tm
-        in
-          if numSyntax.is_numeral n orelse
-             not (fcpSyntax.is_numeric_type width)
-          then raise Conv.UNCHANGED
-          else Conv.REWR_CONV HolSmtTheory.n2w_smt_int2bv tm
-        end
-        handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
-      val conv =
-        Conv.THENC
-          (Conv.DEPTH_CONV n2w_conv,
-           simpLib.SIMP_CONV pureSimps.pure_ss
-             [HolSmtTheory.w2i_smt_bv2nat,
-              Conv.GSYM HolSmtTheory.smt_bv2nat_def,
-              Conv.GSYM HolSmtTheory.smt_int2bv_def])
-      val INT_BV_TAC = Tactical.THEN
-        (Tactic.RULE_ASSUM_TAC (Conv.CONV_RULE conv), Tactic.CONV_TAC conv)
-    in
-      Tactical.THEN (Tactical.THEN (INT_BV_TAC, simp_tac false), INT_BV_TAC)
-    end
-
   (* An oracle first asks about the goal with these conversions and the
      constants of the interpreted question uninterpreted.  That abstraction
      is often much easier to solve (wide native conversions are not), and its
@@ -11839,7 +11967,7 @@ end
                  | _ => false)
              then NONE
              else interpreted_query
-               (INTERPRET_SIMP_TAC algebra (NATIVE_INT_BV_SIMP_TAC simp_tac))
+               (INTERPRET_SIMP_TAC algebra (simp_tac false))
                (simp_tac false) goal,
            ask = fn (query, validation) => fn goal =>
              oracle (fn _ => fn _ => ([query], validation)) goal

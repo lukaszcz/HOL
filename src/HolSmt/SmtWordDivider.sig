@@ -22,11 +22,21 @@ sig
   val eliminate : Thm.thm list -> Term.term -> elimination
   val eliminate_cached : cache -> Thm.thm list -> Term.term -> elimination
 
+  val eliminate_for_matching : cache -> Thm.thm list -> Term.term ->
+                              elimination
+  val unmatched : cache -> Term.term -> int
+
   (* Prove the original conclusion under the fresh equations. *)
   val prove : (Term.term -> Thm.thm) -> elimination -> Thm.thm
   val prove_cached : cache -> (Term.term -> SmtWordGraph.outcome) -> bool ->
                      elimination -> Thm.thm
 
+  val prove_division : cache -> SmtWordGraph.context -> bool -> Term.term ->
+                       elimination * Thm.thm
+
   (* Close an ordinary theorem under the supplied divider equations. *)
   val discharge : divider list -> Thm.thm -> Thm.thm
+  (* Close registered owners in reverse construction order once the replay
+     has built a bounded theorem. The kernel checks their independence. *)
+  val discharge_registered : cache -> Thm.thm -> Thm.thm
 end

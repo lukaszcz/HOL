@@ -37,6 +37,7 @@ struct
         [cpcCoreTheory.int_to_bv_slice, cpcCoreTheory.int_to_bv_slice_concat,
          cpcCoreTheory.int_to_bv_slice_bit]
     | theorems BvPolyNormEq = [cpcCoreTheory.bv_poly_norm_eq]
+    | theorems law = CPC_StringLaw.theorems law
 
   fun attempt f =
     SOME (f ()) handle Feedback.HOL_ERR error =>
@@ -507,21 +508,19 @@ struct
 
   val word_unroll_conversion = Susp.delay (fn () =>
     computeLib.CBV_CONV (computeLib.add_thms
-      (cpcCoreTheory.bit_pair_scan_compute ::
-       cpcCoreTheory.word_bit_sum_compute ::
-       index_laws) (computeLib.copy reduceLib.num_compset)))
+      (cpcCoreTheory.bit_pair_scan_compute :: index_laws)
+      (computeLib.copy reduceLib.num_compset)))
 
   fun word_unroll tm = Susp.force word_unroll_conversion tm
 
   fun ubv_to_int_elim source target =
     let
-      val operand = wordsSyntax.dest_w2n (intSyntax.dest_injected source)
+      val operand = SmtWordProve.dest_unsigned_int source
       val variable = fresh operand
-      val formal = intSyntax.mk_injected (wordsSyntax.mk_w2n variable)
+      val formal = Term.subst [{redex = operand, residue = variable}] source
       val projected = project_circuit (extract_slots [(operand, variable)])
         (Lib.K false) target
-      val theorem = word_law cpcCoreTheory.ubv_to_int_bits formal
-      val expanded = Conv.CONV_RULE (Conv.RHS_CONV word_unroll) theorem
+      val expanded = SmtWordProve.unsigned_bit_sum_conv formal
       val reduce = simpLib.SIMP_CONV
         (simpLib.++ (bossLib.srw_ss (), bossLib.ARITH_ss))
         ([cpcCoreTheory.word_bit_extract_one,
@@ -677,6 +676,8 @@ struct
   datatype method = Schematic of Thm.thm list | Congruence | Distinct
     | WordEquation of (Term.term -> Term.term -> Thm.thm)
     | WordPolynomialEquality
+    | SequenceLaw of CPC_Proof.law
+    | RegexLaw of CPC_Proof.law
 
   fun method PairwiseCong = Congruence
     | method DistinctTrue = Distinct
@@ -686,11 +687,29 @@ struct
     | method UbvToIntElim = WordEquation ubv_to_int_elim
     | method IntToBvElim = WordEquation int_to_bv_elim
     | method BvPolyNormEq = WordPolynomialEquality
-    | method law = Schematic (theorems law)
+    | method law =
+        if CPC_StringLaw.handles law then SequenceLaw law
+        else if CPC_RegexLaw.handles law then RegexLaw law
+        else Schematic (theorems law)
 
-  fun specialized {congruence, distinct_value} method premises args target =
+  fun specialized {congruence, distinct_value, premise_sources, record_result}
+      method premises args target =
     case method of
-      Congruence => exact target (congruence ())
+      SequenceLaw law => exact target (CPC_StringLaw.prove law
+        {premise_sources = premise_sources, record_result = record_result}
+        premises args)
+    | RegexLaw law =>
+        let
+          val theorem = CPC_RegexLaw.prove law premise_sources
+            premises args target
+        in
+          case target of
+            NONE => theorem
+          | SOME tm =>
+              Thm.EQ_MP (CPC_ProofParser.align_cpc_binders
+                (Thm.concl theorem) tm) theorem
+        end
+    | Congruence => exact target (congruence ())
     | Distinct =>
         (case target of
            SOME tm => exact target (distinct_true distinct_value premises tm)
@@ -720,6 +739,10 @@ struct
     in first apply laws end
 
   fun argument_equation Congruence _ = NONE
+    | argument_equation (SequenceLaw law) [tm] =
+        if CPC_StringLaw.equation_rule law then SOME tm else NONE
+    | argument_equation (RegexLaw law) [tm] =
+        if CPC_RegexLaw.premise_rule law then NONE else SOME tm
     | argument_equation _ [tm] =
         if boolSyntax.is_eq tm then SOME tm else NONE
     | argument_equation _ _ = NONE
@@ -743,25 +766,44 @@ struct
         | NONE => argument_equation method args
       val services =
         {congruence = fn () => pairwise_cong premises args,
+         premise_sources = fn () => [],
+         record_result = ignore,
          distinct_value = SmtDatatypeProve.datatype_prove_with_admission
            (SmtDatatypeProve.default_admission ())}
     in prove_target services method premises args target end
 
-  fun prove_lazy law {premises, args, stated, congruence, distinct_value} =
+  fun prove_lazy law
+      {premises, args, stated, congruence, distinct_value, premise_sources,
+       record_result} =
     let
-      val services = {congruence = congruence, distinct_value = distinct_value}
+      val services =
+        {congruence = congruence, distinct_value = distinct_value,
+         premise_sources = premise_sources, record_result = record_result}
       val method = method law
       val target = argument_equation method args
+      fun stated_or_argument () =
+        case stated () of NONE => target | goal => goal
+      fun ordinary () =
+        case attempt (fn () =>
+                specialized services method premises args target) of
+          SOME theorem => theorem
+        | NONE =>
+            case stated () of
+              NONE => fallback premises target
+            | printed =>
+                (case (method, target) of
+                   (Congruence, _) => fallback premises printed
+                 | (_, SOME _) => fallback premises printed
+                 | _ => prove_target services method premises args printed)
     in
-      case attempt (fn () => specialized services method premises args target) of
-        SOME theorem => theorem
-      | NONE =>
-          case stated () of
-            NONE => fallback premises target
-          | printed =>
-              (case (method, target) of
-                 (Congruence, _) => fallback premises printed
-               | (_, SOME _) => fallback premises printed
-               | _ => prove_target services method premises args printed)
+      case method of
+        SequenceLaw law =>
+          if CPC_StringLaw.records_result law orelse
+             CPC_StringLaw.equation_rule law then
+            prove_target services method premises args (stated_or_argument ())
+          else ordinary ()
+      | RegexLaw _ =>
+          prove_target services method premises args (stated_or_argument ())
+      | _ => ordinary ()
     end
 end

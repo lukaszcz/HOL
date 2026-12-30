@@ -16,6 +16,10 @@ sig
   val new_context : unit -> context
   val prove_in : context -> Term.term -> Thm.thm
   val prove_outcome_in : context -> Term.term -> outcome
+  (* NONE leaves a candidate unproved. An observer receives only a
+     checked model expressed in the exact native frontier. *)
+  val prove_candidate_in : context ->
+    ((Term.term * bool) list -> unit) option -> Term.term -> Thm.thm option
   (* Retry in retained mode only when an ordinary input size check declines. *)
   val prove_with_retained : Term.term -> Thm.thm
   val prove_with_retained_in : context -> Term.term -> Thm.thm

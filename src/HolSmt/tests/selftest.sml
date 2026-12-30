@@ -1755,12 +1755,13 @@ in
     (* Yices does not support bit-vector division *)
 
     (``x:word32 / 4w = x / 2w / 2w``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
     (``x:word32 / 6w = x / 2w / 3w``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+    (``x:word8 / 6w = x / 2w / 3w``, [thm_Z3p]),
     (``x:word32 / x = 1w``, sat_all),
     (``x:word32 <> 0w ==> (x / x = 1w)``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``y:word8 <> 0w ==> (x / y = -x / -y)``, sat_all),
     (``y:word8 <> 0w ==> (x / y = -(-x / y))``, sat_all),
     (``y:word8 <> 0w ==> (x / y = -(x / -y))``, sat_all),
@@ -1774,10 +1775,10 @@ in
     (``x:word32 // 4w = x // 2w // 2w``,
       [thm_AUTO, thm_CVC, thm_CVCp, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 // 6w = x // 2w // 3w``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``x:word32 // x = 1w``, sat_all),
     (``x:word32 <> 0w ==> (x // x = 1w)``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
 
     (``y:word8 <> 0w ==> (x = x // y * y + word_mod x y)``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
@@ -1785,7 +1786,7 @@ in
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3, thm_CVCp, thm_Z3p]),
 
     (``y:word8 <> 0w ==> (x = x / y * y + word_rem x y)``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
 
     (``x:word8 < 0w /\ y < 0w  ==> (word_rem x y = -word_mod (-x) (-y))``,
       [(*thm_AUTO, thm_YO,*)thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
@@ -1797,7 +1798,7 @@ in
       [thm_CVC, thm_CVCp, (*thm_AUTO, thm_YO,*) thm_Z3_v4(*, thm_Z3p_v4*)]),
 
     (``x:word8 < 0w /\ y < 0w  ==> (word_smod x y = -word_mod (-x) (-y))``,
-      [(*thm_AUTO, thm_YO,*)thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*)thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``x:word8 < 0w /\ y >= 0w ==> (word_smod x y = -word_mod (-x) y + y)``,
       sat_no_yices),
     (``x:word8 >= 0w /\ y < 0w ==> (word_smod x y = word_mod x (-y) + y)``,
@@ -2058,9 +2059,14 @@ in
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``~ 0w >=+ 0w:word32``, thm_all),
 
-    (* The oracles translate the Int/bit-vector conversions natively. *)
-    (``w2i (x:word8) = -1 ==> x = 255w``, [thm_Z3, thm_CVC]),
-    (``i2w (i:int) = (x:word8) ==> &w2n x = i % 256``, [thm_Z3, thm_CVC]),
+    (* The interpreted question translates Int/bit-vector conversions. *)
+    (``w2i (x:word8) = -1 ==> x = 255w``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``i2w (i:int) = (x:word8) ==> &w2n x = i % 256``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``w2i (x:word32) = -1 ==> x = 0xFFFFFFFFw``, [thm_Z3p, thm_CVCp]),
+    (``i2w i = (x:word16) ==> &w2n x = i % 65536``, [thm_Z3p, thm_CVCp]),
+    (``(x:word8) = i2w i ==> &w2n x = i % 256``, [thm_Z3p, thm_CVCp]),
     (``w2i (x:word8) = 5 ==> x = 6w``, [sat_Z3, sat_CVC]),
 
     (* Entangled naturals retain their arithmetic and coercion laws.
@@ -2138,7 +2144,7 @@ in
      (b <=+ a /\ a <> b <=> b <+ a) /\ (a <> b /\ b <=+ a <=> b <+ a) /\
      (b <= a /\ a <> b <=> b < a) /\ (a <> b /\ b <= a <=> b < a) /\
      (((v:word32) - w = 0w) <=> (v = w)) /\ (w - 0w = w)``,
-      [(*thm_AUTO,*) thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
+      [(*thm_AUTO,*) thm_CVC, thm_CVCp, thm_YO, thm_Z3, thm_Z3p]),
 
     (* from Yogesh Mahajan *)
     (``!(w: 18 word). (sw2sw w): 32 word = w2w ((16 >< 0) w: 17 word) +
@@ -2160,11 +2166,11 @@ in
     (``foo <> bar``, [thm_AUTO, thm_CVCp, thm_YO, thm_Z3p, thm_Z3p_v4]),
     (``foo <> baz``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``bar <> baz``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
-    (``[] <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
+    (``[] <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``NONE <> SOME (x:'a)``, [thm_AUTO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
-    (``h::l <> l``, [thm_Z3p, thm_Z3p_v4]),
+    (``h::l <> l``, [thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``dtConsF t f <> f``, [thm_Z3p, thm_Z3p_v4, thm_CVCp]),
-    (``xs <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
+    (``xs <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (* cvc5 proves these with its sequence rewrites *)
     (``isPREFIX (x:'a list) x``, [thm_CVCp]),
     (``!x:int list. isPREFIX x x``, [thm_CVCp]),
@@ -3024,12 +3030,48 @@ val _ = block (fn () =>
    proves cvc ([], ``smtstr_replace_all s t t = s``)))
 
 val _ = block (fn () =>
+  proves cvc ([], ``(0 : int) <= n ==> smtstr_from_int n <> SmtStr []``))
+
+val _ = block (fn () =>
+  proves cvc ([], ``~smtstr_contains x (SmtStr [97]) ==>
+                  smtstr_replace_all x (SmtStr [97]) z = x``))
+
+val _ = block (fn () =>
   proves z3 ([], ``(s:string) <<= t ==> STRLEN s <= STRLEN t``))
 
 val _ = block (fn () =>
   List.app (fn goal => proves cvc ([], goal))
     [``(s = STRCAT s t) <=> (t = "")``,
      ``(s = STRCAT t s) <=> (t = "")``])
+
+val _ = block (fn () =>
+  let
+    fun step (goal as (asms, target)) =
+      ACCEPT_TAC (SmtStepProve.prove (map ASSUME asms) target) goal
+    val checked = ("checked SMT step", true, step)
+    val bounds =
+      ``0 <= (i:int) /\ 0 <= (j:int) /\ 0 <= (m - j) - n``
+    val nullable =
+      ``(p:bool) /\ n <= smtstr_len s /\ smt_in_re (SmtStr []) r /\ -1 <= n``
+  in
+    List.app (fn goal => proves cvc ([], goal))
+      [``~((x:'a) :: xs = [])``,
+       ``STRCAT s t = "" ==> s = ""``,
+       ``smtstr_contains (smtstr_replace s t r) r <=>
+           smtstr_contains s t \/ smtstr_contains s r``];
+    List.app (proves checked)
+      [([bounds], ``smtstr_substr (smtstr_substr s i m) j n =
+                    smtstr_substr s (i + j) n``),
+       ([bounds], ``smt_seq_extract (smt_seq_extract (s:num list) i m) j n =
+                    smt_seq_extract s (i + j) n``),
+       ([nullable], ``smtstr_indexof_re s r n = n``),
+       ([], ``smtstr_indexof_re s (reglan_union reglan_none reglan_none) n =
+               -1``),
+       ([], ``smtstr_replace_re s (reglan_union reglan_none reglan_none) u =
+               s``),
+       ([], ``smtstr_replace_re_all s
+               (reglan_union reglan_none reglan_none) u = s``)]
+  end)
 
 val _ = new_constant ("eq_num_f", ``:num -> num``)
 val _ = new_constant ("eq_num_g", ``:num -> num``)
@@ -5378,18 +5420,16 @@ val _ = block (fn () =>
         if Term.aconv goal (Thm.concl th) andalso null (Thm.hyp th)
         then () else die "unexpected str-contains-refl theorem"
       end
-    fun reject declared premises expected =
-      (ignore (replay declared premises "");
-       die "accepted bad str-contains-refl")
-      handle Feedback.HOL_ERR e =>
-        if String.isSubstring expected (Feedback.message_of e) then ()
-        else die (Feedback.message_of e)
+    fun reject premises =
+      (ignore (replay "false" premises "");
+       die "accepted false CPC conclusion")
+      handle Feedback.HOL_ERR error =>
+        if String.isSubstring "CPC step @p2" (Feedback.message_of error)
+        then () else raise Feedback.HOL_ERR error
     val _ = check "" ""
     val _ = check result ""
     val _ = check "" ":premises (@p1)"
-    val _ = reject "false" "" "final CPC conclusion is not F"
-    val _ = reject "false" ":premises (@refl)"
-      "premises do not match its synthesized theorem hypotheses"
+    val _ = List.app reject ["", ":premises (@refl)"]
   in testutils.OK () end)
 
 (* A split preserves the compound pivot as one clause literal. *)
@@ -7688,6 +7728,31 @@ val _ = block (fn () =>
      ``abs (x:real) = if x < 0 then -x else x``,
      ``(?x:'a. P x /\ Q x) ==> (?x. P x) /\ ?x. Q x``,
      ``s SUBSET t /\ t SUBSET u ==> s SUBSET (u:'a set)``])
+
+val _ = block (fn () =>
+  List.app (fn goal => proves cvc ([], goal))
+    [``smtstring$smt_in_re (smtstring$SmtStr [97; 97])
+         (smtstring$reglan_loop
+           (smtstring$reglan_to_re (smtstring$SmtStr [97])) 1 3)``,
+     ``~smtstring$smt_in_re s
+         (smtstring$reglan_loop
+           (smtstring$reglan_to_re (smtstring$SmtStr [97])) 3 1)``])
+
+
+(* Symbolic goals whose cvc5 proofs expand these operators with
+   string_reduction. Literal evaluation would bypass the replay schemas. *)
+val _ = block (fn () =>
+  List.app (fn goal => proves cvc ([], goal))
+    [``smtstr_contains x y /\ 0 < smtstr_len y ==>
+       smtstr_len (smtstr_replace x y z) =
+         (smtstr_len x - smtstr_len y) + smtstr_len z``,
+     ``smtstr_contains (smtstr_substr x n (smtstr_len x - n)) y /\
+       0 < smtstr_len y /\ 0 <= n /\ n <= smtstr_len x ==>
+       smtstr_indexof x y n <> -1``,
+     ``0 <= n /\ n < smtstr_len x /\ 0 < smtstr_len y ==>
+       smtstr_substr (smtstr_update x n y) n 1 = smtstr_substr y 0 1``,
+     ``0 <= n /\ n < &(LENGTH (a : int list)) ==>
+       smt_seq_extract a n 1 = [smt_seq_nth a n]``])
 
 val () =
   case List.rev (!failures) of

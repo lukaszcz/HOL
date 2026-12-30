@@ -14,6 +14,7 @@ struct
 
   datatype outcome = Proved of thm | Refuted
   exception CheckedRefutation
+  exception CandidateSatMiss
 
   type proof_cache = (term, thm) Redblackmap.dict ref
   type indexed_proof_cache = (int, thm) Redblackmap.dict ref
@@ -2290,8 +2291,8 @@ struct
      operands, their definitions and any realized Hyp never enter a matcher,
      simplifier or SAT-template substitution. Close SAT and word proofs
      together, THEN realize the original statement once. *)
-  fun prove_discovered_with_freeze freeze retained_retry refute on_model
-      (context : context) graph scope plan =
+  fun prove_discovered_with_freeze freeze retained_retry refute use_status
+      model on_model (context : context) graph scope plan =
     let
       fun phase name action = Profile.profile_with_exn_name
         ("word-graph/prove/" ^ name) action
@@ -2310,6 +2311,7 @@ struct
               named boolSyntax.conjunction 2 orelse
               named boolSyntax.disjunction 2 orelse
               named boolSyntax.implication 2 orelse
+              named SmtCircuitSat.xor_gate 2 orelse
               (named boolSyntax.equality 2 andalso
                G.type_of graph (hd args)=Type.bool) orelse
               (named boolSyntax.conditional 3 andalso
@@ -2353,13 +2355,37 @@ struct
           (* Gate equations determine the output for every leaf valuation.
              The normalization recipe uses closed equalities, so an exact
              model of this output also falsifies the source. *)
-          fun counterexample witness =
-            if refute andalso Option.isSome witness andalso
-               exact_boolean_frontier graph gate result then
-              raise CheckedRefutation
+          fun report observe assignments =
+            let
+              val values = List.foldl (fn ((atom,value), table) =>
+                Redblackmap.insert (table,atom,value))
+                (Redblackmap.mkDict Term.compare) assignments
+              fun source node =
+                let val term = G.representative graph node in
+                  if independent_leaf term then
+                    Option.map (fn value => (term,value))
+                      (Redblackmap.peek (values,P.name block node))
+                  else NONE
+                end
+            in
+              observe (List.mapPartial source (G.reachable graph [result]))
+            end
+          fun counterexample (witness,assignments) =
+            if refute andalso (use_status orelse Option.isSome witness)
+               andalso exact_boolean_frontier graph gate result then
+              (case witness of
+                 SOME _ =>
+                   (Option.app (fn observe => report observe assignments)
+                      model;
+                    raise CheckedRefutation)
+               | NONE => raise CandidateSatMiss)
             else on_model witness
           fun replay () =
-            SmtCircuitSat.prove_cnf_on_model counterexample (cnf,output)
+            (case model of
+               NONE => SmtCircuitSat.prove_cnf_on_model
+                 (fn witness => counterexample (witness,[]))
+             | SOME _ => SmtCircuitSat.prove_cnf_with_model counterexample)
+              (cnf,output)
           val prove =
             if cache then
               let val measure = SmtSkeletonProve.term_measure target
@@ -2385,15 +2411,20 @@ struct
           | _ => raise Fail "word graph SAT transport") [conversion,proof]) ()
     in phase "realize" (P.realize block source) proof end
 
-  fun prove_discovered_using_in retained_retry refute on_model
+  fun prove_discovered_model_in retained_retry refute use_status model on_model
       context graph scope plan =
     if retained_retry then
       SmtResource.steering_rung_keep_error (fn () =>
         prove_discovered_with_freeze P.freeze_with_steering_conversions
-          retained_retry refute on_model context graph scope plan)
+          retained_retry refute use_status model on_model
+          context graph scope plan)
     else
       prove_discovered_with_freeze P.freeze_with_conversions
-        retained_retry refute on_model context graph scope plan
+        retained_retry refute use_status model on_model
+        context graph scope plan
+
+  fun prove_discovered_using_in retained_retry refute =
+    prove_discovered_model_in retained_retry refute false NONE
 
   val prove_discovered_in =
     prove_discovered_using_in false false Library.sat_counterexample
@@ -2744,6 +2775,13 @@ struct
     Proved (prove_using_context false prove_refutable_discovered_in
       context target)
     handle CheckedRefutation => Refuted
+
+  fun prove_candidate_in context observe target =
+    let val prove = prove_discovered_model_in false true
+          (not (Option.isSome observe)) observe Library.sat_counterexample
+    in SOME (prove_using_context false prove context target) end
+    handle CheckedRefutation => NONE
+         | CandidateSatMiss => NONE
 
   fun prove_outcome target =
     prove_outcome_in (schema_sharing_context (new_context ())) target

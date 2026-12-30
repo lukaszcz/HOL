@@ -49,7 +49,8 @@ sig
 
   (* Each proposal covers the eligible names of every required claim.
      [targets] supply the checked-normalized rewrites and their numbered
-     undefined Booleans. [viable] may prune a prefix after one more block. *)
+     undefined Booleans. [viable] may prune a prefix after one more block.
+     An optional cooperative checkpoint runs before a layout expansion. *)
   val proposals :
     {data : proof_data,
      definitions : Term.term HOLset.set,
@@ -59,7 +60,8 @@ sig
     {claims : {target : Term.term, names : Term.term list,
                owners : int Redblackset.set} list,
      owners : owner list,
-     candidates : (Term.term list * proposal -> bool) -> proposal seq.seq}
+     candidates : {viable : Term.term list * proposal -> bool,
+                   checkpoint : (unit -> unit) option} -> proposal seq.seq}
 
   (* Lazily match independently oriented equations within two terms. Each
      candidate passed to [check] proves [|- right = right']. *)
