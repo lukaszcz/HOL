@@ -2416,8 +2416,12 @@ fun direct_answers () =
 val direct_global = ref (direct_answers ())
 val direct_budgeted = ref (direct_answers ())
 
+(* A long-lived solver must also forget its local theorem on a reset. *)
+val budgeted_epoch = ref (ref ())
+
 fun clear_budgeted_caches () =
-  (direct_budgeted := direct_answers ();
+  (budgeted_epoch := ref ();
+   direct_budgeted := direct_answers ();
    budgeted_answers := NONE; budgeted_proofs := Termtab.empty;
    clear_budgeted_components ())
 
@@ -2958,24 +2962,166 @@ fun budgeted_context_prove ctxt budget limited context tm =
 (* The table answers under the registries and the [arith_split] table
    its entries were proved under, as the static procedure's does. *)
 (* Even another carrier can supply facts about natural-number
-   variables. Only use the numeric countermodel in the absence of
-   extensions, and recheck that condition with the cache key. *)
+   variables. Require every extension to have explicitly ruled this
+   out, and recheck that condition with the cache key. *)
 val refresh_budgeted =
   linarithData.memo_with_splits
     (fn splits =>
        (clear_budgeted_caches ();
-        null splits andalso null (linarithData.derived_injections ()) andalso
-        case linarithData.all_instances () of
-            [one] => Portable.pointer_eq (one, linarithNum.instance)
-          | _ => false))
+        null splits andalso
+        linarithData.order_neutral_extensions linarithNum.instance))
+
+(* Only for bounded, pure checks. Nothing from a missed check escapes,
+   including a refusal that would mask the native search's answer. *)
+fun pure_probe budget attempt =
+  let
+    exception Short
+    val restore = searchBudget.checkpoint budget
+    fun pay kind n =
+      if searchBudget.reserve budget kind n = n then () else raise Short
+  in
+    case (attempt pay handle Short => NONE) of
+        NONE => (restore (); NONE)
+      | result => result
+  end
+
+(* Admit both trees, including repeated images and every leaf type.
+   Ground types rule out expanding type substitutions. For each distinct
+   pattern variable reserve the weight of all variable occurrences for
+   each of match_term's lookup, INST's map build and its lookups. *)
+fun admitted_match probe pay pat tm =
+  let
+    exception Skip
+    fun used () = #candidates (searchBudget.usage probe)
+    val variables = ref []
+    val weight = ref 0
+    fun ground ty =
+      let
+        val _ = pay 1
+        val _ = if Type.is_vartype ty then raise Skip else ()
+        val {Thy,Tyop,Args} = Type.dest_thy_type ty
+      in pay (size Thy); pay (size Tyop); List.app ground Args end
+    fun admit pattern t =
+      (pay 1;
+       if is_comb t then (admit pattern (rator t); admit pattern (rand t))
+       else if is_const t then
+         let val {Name,Thy,Ty} = dest_thy_const t
+         in pay (size Name); pay (size Thy); ground Ty end
+       else if is_var t then
+         let
+           val start = used ()
+           val (name,ty) = dest_var t
+           val _ = pay (size name)
+           val _ = ground ty
+           val cost = used () - start
+           fun same v = (pay cost; aconv v t)
+         in
+           if not pattern then ()
+           else (weight := !weight + cost;
+                 if List.exists same (!variables) then ()
+                 else variables := t :: !variables)
+         end
+       else raise Skip)
+    fun reserve _ = (pay (!weight); pay (!weight); pay (!weight))
+    fun match () =
+      (case Term.match_term pat tm of
+           (sub, []) => SOME sub
+         | _ => NONE)
+      handle HOL_ERR _ => NONE
+  in
+    (admit true pat;
+     if null (!variables) then NONE
+     else (admit false tm; List.app reserve (!variables); match ()))
+    handle Skip => NONE
+  end
+
+(* Simplification can expose consecutive instances of the same law.
+   Keep one raw unconditional theorem before discharge. A native search
+   buys one probe costing at most that search's candidates. A hit never
+   buys another probe, and no proof or cache write precedes commitment. *)
+fun component_search ctxt budget =
+  let
+    val last = ref NONE
+    val run = budgeted_context_prove ctxt budget
+    fun candidates () = #candidates (searchBudget.usage budget)
+    fun search limited tm =
+      let
+        val epoch = !budgeted_epoch
+        val start = candidates ()
+        val result as (th, _) = run limited [] tm
+        val spent = candidates () - start
+      in
+        if spent > 0 andalso HOLset.isEmpty (Thm.hypset th) andalso
+           (Tag.isEmpty (Thm.tag th) orelse Tag.isDisk (Thm.tag th))
+        then last := SOME (epoch, spent, th) else ();
+        result
+      end
+    fun reuse (epoch, spent, th) tm =
+      if epoch <> !budgeted_epoch orelse
+         not (searchBudget.available budget searchBudget.Application andalso
+              searchBudget.available budget searchBudget.Normalization)
+      then NONE
+      else
+        let
+          val probe = searchBudget.child budget
+            {candidates = SOME spent, applications = NONE,
+             normalization = NONE}
+          fun attempt pay =
+            case admitted_match probe (pay searchBudget.Candidate)
+                   (concl th) tm of
+                NONE => NONE
+              | result =>
+                  (pay searchBudget.Application 1;
+                   pay searchBudget.Normalization 1;
+                   result)
+        in
+          case pure_probe probe attempt of
+              NONE => NONE
+            | SOME sub =>
+                let val proof = Thm.INST sub th
+                in SOME (proof, EQT_INTRO proof) end
+        end
+  in
+    fn enabled => fn limited => fn context => fn tm =>
+      if not enabled orelse not (null context) then run limited context tm
+      else
+        case !last of
+            NONE => search limited tm
+          | SOME entry =>
+              (last := NONE;
+               case reuse entry tm of
+                   NONE => search limited tm
+                 | SOME result => result)
+  end
 
 fun memo_budgeted_with_arith ctxt budget =
   let
     val deferred = ref (NONE : exn option)
     (* ctxt is fixed for the installation, so its [arith] table is too. *)
     val facts = linarithData.arith_facts_of ctxt
-    fun conversion limited context tm =
-      budgeted_context_prove ctxt budget limited context tm
+    val search = component_search ctxt budget
+    fun charge () = searchBudget.charge budget searchBudget.Candidate
+    (* RCACHE partitions the admitted rows and conses each component
+       backwards. Check in admission order, once per component. The
+       question (or F) by itself has already passed the forest test. *)
+    fun component_model context tm =
+      let
+        fun check pay =
+          let
+            fun charge () = pay searchBudget.Candidate 1
+            fun add (th, acc) = (charge (); th :: acc)
+            val rows = List.foldl add [] context
+          in
+            if linarithNum.order_forest charge rows tm then SOME ()
+            else NONE
+          end
+      in null context orelse isSome (pure_probe budget check) end
+    fun conversion enabled separate limited context tm =
+      (case !deferred of
+           SOME error => raise error
+         | NONE =>
+             if separate andalso component_model context tm then decline ""
+             else search enabled limited context tm)
       handle Declined _ => decline ""
            | error => (deferred := SOME error; raise error)
     fun cached conversion narrow combined tm =
@@ -3020,16 +3166,23 @@ fun memo_budgeted_with_arith ctxt budget =
            ordinary lookup and recording of these negative answers. *)
         fun prepare narrow combined =
           let
-            fun charge () = searchBudget.charge budget searchBudget.Candidate
-            val model =
-              if numeric then linarithNum.order_forest charge combined tm
-              else (charge (); List.app (fn _ => charge ()) combined; false)
+            (* With supplied facts the question's component may be a
+               forest even if the whole context isn't. Still search
+               other components for a contradiction, including any
+               contributed by the supplied facts themselves. *)
+            fun admit () = List.app (fn _ => charge ()) combined
+            val (model, separate) =
+              if not numeric then (charge (); admit (); (false, false))
+              else if null (#source_facts envelope) then
+                (linarithNum.order_forest charge combined tm, false)
+              else (admit (); (false, linarithNum.order_forest charge [] tm))
+            val solve = conversion numeric separate
           in
             if model then prove decline_component narrow combined
-            else if narrow then prove conversion narrow combined
+            else if narrow then prove solve narrow combined
             else fn () =>
               with_operands remember_budgeted ctxt (SOME budget) reached tm
-                (prove conversion narrow combined)
+                (prove solve narrow combined)
           end
       in
         (* A remembered answer does no work, so it charges none. *)

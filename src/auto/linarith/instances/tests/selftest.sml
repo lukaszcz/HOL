@@ -332,6 +332,35 @@ val _ =
          proof_applications nine_abs_recurrence = SOME 11391
        end)
 
+(* A speculative match must not take even one candidate from a native
+   proof that just fits. Measure the latter on its own, without assuming
+   any fixed search cost. Check the enclosing budget for stale refusals. *)
+val _ =
+  check
+    ("an unrelated arithmetic law leaves a tight native proof intact",
+     fn () =>
+       let
+         val outer = searchBudget.unbounded ()
+         val budget = searchBudget.child outer (searchBudget.limits outer)
+         val {solve,...} = linarithLib.linarith_solver_budgeted
+           (Context.snapshot ()) budget
+         fun ask tm =
+           let val th = solve {stack = [], context_thms = [],
+                               recurse = Conv.NO_CONV} tm
+           in null (Thm.hyp th) andalso Term.aconv (Thm.concl th) tm end
+         val target = ``(u:int) <= u + 1``
+         val _ = linarithLib.clear_linarith_caches ()
+         val direct = ask target
+         val cost = #candidates (searchBudget.usage outer)
+         val _ = linarithLib.clear_linarith_caches ()
+         val law = ask ``ABS (a+b+c+d:int) <= ABS a + ABS b + ABS c + ABS d``
+         val refused = searchBudget.refused_since outer
+       in
+         direct andalso law andalso
+         searchBudget.with_at_most outer searchBudget.Candidate cost ask target
+         andalso not (Option.isSome (refused ()))
+       end)
+
 val imod3 = intSyntax.mk_mod (ix, i3)
 val idiv3 = intSyntax.mk_div (ix, i3)
 
@@ -913,6 +942,36 @@ val _ =
          val _ = intLinarith.register ()
        in
          Term.aconv (Thm.concl theorem) boolSyntax.F andalso !side_calls = 0
+       end)
+
+(* Even a different carrier may supply a conditional fact about a
+   natural variable. A plain replacement opts out of the shortcut. *)
+val _ =
+  check
+    ("natural countermodels follow foreign atom fact declarations",
+     fn () =>
+       let
+         val target = ``(u:num) < v``
+         val {ty, dest, kit, norm_conv, discrete, nnf_rules, pre_split,
+              atom_facts} = int_instance
+         fun extra tm =
+           if Term.aconv tm ``u:num`` then [Thm.ASSUME target]
+           else atom_facts tm
+         val foreign =
+           {ty = ty, dest = dest, kit = kit, norm_conv = norm_conv,
+            discrete = discrete, nnf_rules = nnf_rules, pre_split = pre_split,
+            atom_facts = extra}
+         val {solve, ...} = linarithLib.linarith_solver_budgeted
+           (Context.snapshot ()) (searchBudget.unbounded ())
+         fun ask () = solve
+           {stack = [], context_thms = [], recurse = Conv.NO_CONV} target
+         fun declines () = (ignore (ask ()); false) handle HOL_ERR _ => true
+         val refused = declines ()
+         val _ = linarithData.register_instance foreign
+         val th = Portable.finally intLinarith.register ask ()
+       in
+         refused andalso Term.aconv target (Thm.concl th) andalso
+         Lib.list_eq Term.aconv [target] (Thm.hyp th) andalso declines ()
        end)
 
 (* Scaling an equality applies (\v. v * n) to both of its sides.  The

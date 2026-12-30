@@ -54,6 +54,9 @@ sig
   val with_cutoffs : budget -> ((unit -> exn option) -> 'a) -> 'a
   (* Give back a unit that was charged for work then found needless. *)
   val refund : budget -> kind -> unit
+  (* Charge the longest prefix that fits every counter in the chain,
+     without a refusal or overflow. Return the number charged. *)
+  val reserve : budget -> kind -> int -> int
   (* Equivalent to consecutive charges with no intervening work. *)
   val charge_many : budget -> kind -> int -> unit
   val refund_many : budget -> kind -> int -> unit

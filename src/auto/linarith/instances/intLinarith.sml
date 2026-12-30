@@ -177,12 +177,13 @@ val comparisons =
   in map project [[n,v],[v,n]] end
 
 fun register () =
-  linarithPost.register [intReduce.INT_REDUCE_ss] comparisons instance
+  linarithPost.register_order_neutral
+    [intReduce.INT_REDUCE_ss] comparisons instance
 
 val _ = register ()
 
 val _ =
-  linarithData.register_injection
+  linarithData.register_order_neutral_injection
     {from_ty = numSyntax.num,
      to_ty = intSyntax.int_ty,
      inj = intSyntax.int_injection,

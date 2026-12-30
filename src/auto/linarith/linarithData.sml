@@ -116,9 +116,9 @@ type linarith_injection = {
 }
 
 (* The registries below are the only mutable state a derivation can be
-   read out of, and register_instance and register_injection are their
-   only mutators, so one counter bumped there is an exact change signal
-   for anything derived from them. *)
+   read out of. All registrations go through install, so one counter
+   bumped there is an exact change signal for anything derived from
+   them. *)
 val registry_generation = Sref.new 0
 
 fun generation () = Sref.value registry_generation
@@ -197,22 +197,31 @@ fun derive_instance (reductions,comparisons) instance =
    implications = derive_implications instance,
    compound_ops = build_compound_ops instance}
 
+(* In both registries the second list is the unrestricted subset of
+   the first. Change both under the same replacement predicate, so an
+   ordinary registration revokes a promise and queries need no scan. *)
+type 'a registry = 'a list * 'a list
+
+fun install registry neutral same entry =
+  let
+    val keep = List.filter (not o same)
+    fun update (entries, unrestricted) =
+      ((entry :: keep entries,
+        if neutral then keep unrestricted else entry :: keep unrestricted),
+       List.exists same entries)
+  in Sref.gen_update registry update before bump_generation () end
+
 val instance_registry =
-  Sref.new ([] : (linarith_instance * instance_derived) list)
+  Sref.new (([],[]) : (linarith_instance * instance_derived) registry)
 
-fun instance_entries () = Sref.value instance_registry
+fun instance_entries () = #1 (Sref.value instance_registry)
 
-fun register config instance =
+fun register neutral config instance =
   let
     val ty = #ty instance
     fun same_carrier (entry, _) = same_type ty (#ty entry)
     val entry = (instance, derive_instance config instance)
-    val replaced =
-      Sref.gen_update instance_registry
-        (fn entries =>
-          (entry :: List.filter (not o same_carrier) entries,
-           List.exists same_carrier entries))
-    val _ = bump_generation ()
+    val replaced = install instance_registry neutral same_carrier entry
   in
     if replaced then
       HOL_WARNING "linarithData" "register_instance"
@@ -222,7 +231,7 @@ fun register config instance =
       ()
   end
 
-val register_instance = register (NONE,[])
+val register_instance = register false (NONE,[])
 
 (* The left side is a binary comparison with one unary projection.
    Rewriting it must not introduce a parameter or a hypothesis. *)
@@ -248,9 +257,12 @@ fun check_comparison th =
     then () else raise ERR "register_instance_with" "bad comparison"
   end
 
-fun register_instance_with {reductions,comparisons} instance =
+fun register_with neutral {reductions,comparisons} instance =
   (List.app check_comparison comparisons;
-   register (SOME reductions,comparisons) instance)
+   register neutral (SOME reductions,comparisons) instance)
+
+val register_instance_with = register_with false
+val register_order_neutral_instance = register_with true
 
 (* Decomposition asks for the carrier of every subterm it examines, so
    the registry is indexed rather than scanned; register_instance keeps
@@ -363,21 +375,23 @@ fun derive_injection injection =
 
 (* The registry holds the derivations themselves, so walking every
    injection's derivation costs no lookup at all. *)
-val injection_registry = Sref.new ([] : derived_injection list)
+val injection_registry = Sref.new (([],[]) : derived_injection registry)
 
-fun injection_entries () = Sref.value injection_registry
+fun injection_entries () = #1 (Sref.value injection_registry)
 
-fun register_injection injection =
-  let
-    val entry = derive_injection injection
-  in
-    Sref.update injection_registry
-      (fn entries =>
-        entry ::
-        List.filter
-          (not o same_injection injection o #injection) entries);
-    bump_generation ()
-  end
+fun install_injection neutral injection =
+  ignore (install injection_registry neutral
+            (same_injection injection o #injection)
+            (derive_injection injection))
+
+val register_injection = install_injection false
+val register_order_neutral_injection = install_injection true
+
+fun order_neutral_extensions base =
+  case (#2 (Sref.value instance_registry),
+        #2 (Sref.value injection_registry)) of
+      ([(only, _)], []) => Portable.pointer_eq (base, only)
+    | _ => false
 
 val derived_injections = injection_entries
 

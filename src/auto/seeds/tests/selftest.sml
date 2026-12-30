@@ -179,6 +179,57 @@ val _ =
          List.all closes [``s INTER count n``, ``{x + 1 | x < n:num}``]
        end)
 
+(* Other carriers are installed and [arith] supplies an independent
+   real fact. Neither proof may depend on a preceding call to AUTO. *)
+val _ =
+  check
+    ("cold FORCE proves dependent complete inductions with seeds",
+     fn () =>
+       let
+         val _ = linarithLib.clear_linarith_caches ()
+         val goal =
+           ([``!n. (!m. m < n ==> (Q:num->bool) m) ==> Q n``,
+             ``!n. (!m. m < n ==> (P:num->bool) m) /\ (Q:num->bool) n
+                   ==> P n``],
+            ``(P:num->bool) k``)
+         val tac = clasimpLib.FORCE_TAC [arithmeticTheory.COMPLETE_INDUCTION]
+       in
+         case Tactical.VALID tac goal (Context.snapshot ()) of
+             ([], validation) => (ignore (validation []); true)
+           | _ => false
+       end)
+
+val _ =
+  check
+    ("cold FORCE proves both equalities of an integer ABS recurrence",
+     fn () =>
+       (linarithLib.clear_linarith_caches ();
+        solved (clasimpLib.FORCE_TAC [])
+          ``x3 = ABS x2 - x1 ==> x4 = ABS x3 - x2 ==>
+            x5 = ABS x4 - x3 ==> x6 = ABS x5 - x4 ==>
+            x7 = ABS x6 - x5 ==> x8 = ABS x7 - x6 ==>
+            x9 = ABS x8 - x7 ==> x10 = ABS x9 - x8 ==>
+            x11 = ABS x10 - x9 ==> x1 = x10 /\ x2 = (x11 : int)``))
+
+(* The component containing the question has a countermodel. The
+   independent component does not; its two premises must survive. *)
+val _ =
+  check
+    ("seeded arithmetic still finds an independent contradiction",
+     fn () =>
+       let
+         val _ = linarithLib.clear_linarith_caches ()
+         val {solve,...} = linarithLib.linarith_solver_budgeted
+           (Context.snapshot ()) (searchBudget.unbounded ())
+         val rows = [``x:num < y``, ``y:num < x``]
+         val target = ``u:num < v``
+         val th = solve {stack = [], context_thms = map Thm.ASSUME rows,
+                         recurse = Conv.NO_CONV} target
+       in
+         aconv (concl th) target andalso
+         HOLset.equal (Thm.hypset th, HOLset.addList (Term.empty_tmset, rows))
+       end)
+
 val _ =
   check
     ("FORCE compares projected integer sums within its budget",

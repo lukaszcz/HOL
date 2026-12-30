@@ -73,12 +73,12 @@ val instance : linarithData.linarith_instance =
       linarithInstTheory.REAL_ABS_SPLIT],
    atom_facts = (fn _ => [])}
 
-val _ = linarithPost.register
+val _ = linarithPost.register_order_neutral
   [realSimps.REAL_REDUCE_ss,realSimps.RMULCANON_ss,
    realSimps.RMULRELNORM_ss] [] instance
 
 val _ =
-  linarithData.register_injection
+  linarithData.register_order_neutral_injection
     {from_ty = numSyntax.num,
      to_ty = realSyntax.real_ty,
      inj = realSyntax.real_injection,
@@ -90,7 +90,7 @@ val _ =
         mul = realTheory.REAL_OF_NUM_MUL}}
 
 val _ =
-  linarithData.register_injection
+  linarithData.register_order_neutral_injection
     {from_ty = intSyntax.int_ty,
      to_ty = realSyntax.real_ty,
      inj = intrealSyntax.real_of_int_tm,

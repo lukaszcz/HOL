@@ -180,6 +180,19 @@ sig
      asked about the head of every application decomposition meets, and
      injection_for about every factor whose type it has to restore. *)
   val register_injection : linarith_injection -> unit
+
+  (* As register_instance_with and register_injection respectively,
+     additionally promising to leave comparisons of bare natural-number
+     variables alone. In particular atom_facts must contribute no facts
+     for those variables, and no new rules may rewrite or split these
+     comparisons or their negations. Ordinary registration revokes this
+     promise. The test requires the given base as the only unrestricted
+     entry of either registry. *)
+  val register_order_neutral_instance :
+    {reductions : simpLib.ssfrag list, comparisons : thm list} ->
+    linarith_instance -> unit
+  val register_order_neutral_injection : linarith_injection -> unit
+  val order_neutral_extensions : linarith_instance -> bool
   val injection_for : hol_type -> hol_type -> linarith_injection option
   val injection_by_const : term -> linarith_injection option
 
@@ -220,9 +233,9 @@ sig
   val remove_arith : string -> unit
   val remove_arith_split : string -> unit
 
-  (* The registry generation, bumped by register_instance and
-     register_injection.  Those two are the only mutators of the two
-     registries, so it is an exact change signal for them -- and for
+  (* The registry generation, bumped on every instance and injection
+     registration, including replacements and order-neutral entries.
+     It is an exact change signal for the two registries -- and for
      nothing else.  In particular it says nothing about the [arith] and
      [arith_split] tables: they are AncestryData values, and
      set_parents replaces the global table wholesale rather than

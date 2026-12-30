@@ -147,10 +147,10 @@ val instance : linarithData.linarith_instance =
    pre_split = [],
    atom_facts = (fn _ => [])}
 
-val _ = linarithPost.register [] [] instance
+val _ = linarithPost.register_order_neutral [] [] instance
 
 val _ =
-  linarithData.register_injection
+  linarithData.register_order_neutral_injection
     {from_ty = numSyntax.num,
      to_ty = ratSyntax.rat_ty,
      inj = ratSyntax.rat_of_num_tm,
@@ -162,7 +162,7 @@ val _ =
         mul = CONJUNCT1 ratTheory.RAT_MUL_NUM_CALCULATE}}
 
 val _ =
-  linarithData.register_injection
+  linarithData.register_order_neutral_injection
     {from_ty = intSyntax.int_ty,
      to_ty = ratSyntax.rat_ty,
      inj = rat_of_int_tm,

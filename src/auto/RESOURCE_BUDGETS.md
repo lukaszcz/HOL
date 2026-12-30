@@ -96,6 +96,16 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   latter case it stops at the remaining allowance. Only completed
   answers on statements are shared, separately from the native cache;
   the current premises pay for discharge even on a hit.
+  With only order-neutral extensions and no extra splits, the budgeted
+  solver and reducer can reject forests of natural variable comparisons
+  during admission. With supplied facts they check the disjoint components
+  separately (C per row reversed and per question and row checked).
+  One native, context-free, unconditional proof can fund one instance
+  check on a later miss in that installation, capped by the C it spent.
+  C covers both binder-free terms, ground types, names and substitution
+  lookups; a hit pays 1 A for INST and 1 N for conversion. The extra
+  component and instance checks restore a checkpoint on miss or cutoff,
+  before any proof or cache update. Replay cannot fund another probe.
 - Clasimp child-first traversal (the `charge` of a
   `Traverse.child_first_policy`).  N: each traversal step, one of them
   for each decision procedure asked about a term.  Whether a read
