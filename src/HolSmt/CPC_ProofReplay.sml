@@ -11322,74 +11322,6 @@ local
         | concat_regexps (first :: rest) =
             binary_app "smtstring" "reglan_concat" first
               (concat_regexps rest)
-      fun binary_congruence operator left right =
-        Thm.MK_COMB (Thm.MK_COMB (Thm.REFL operator, left), right)
-      (* Expose only the selected edge of an outer associative spine.  The
-         selected term is an explicit stopping point, even when it is itself
-         headed by the same operator, so opaque nested operands are never
-         rewritten. *)
-      fun outer_edge_decomposition operator dest mk assoc empty
-          nil_left nil_right from_end whole selected =
-        let
-          fun root_rewrite label theorem term =
-            Conv.REWR_CONV theorem term
-            handle Feedback.HOL_ERR holerr => raise ERR "string"
-              ("outer concat " ^ label ^ " failed on " ^
-               Library.term_to_string term ^ ": " ^
-               Feedback.message_of holerr)
-          fun descend term =
-            if Term.aconv term selected then
-              if from_end then
-                let
-                  val theorem = root_rewrite "left identity" nil_left
-                    (mk (empty, selected))
-                in
-                  {theorem = Thm.SYM theorem, other = empty}
-                end
-              else
-                let
-                  val theorem = root_rewrite "right identity" nil_right
-                    (mk (selected, empty))
-                in
-                  {theorem = Thm.SYM theorem, other = empty}
-                end
-            else
-              case Lib.total dest term of
-                NONE => raise ERR "string"
-                  "concat_unify selected term is not on the outer edge"
-              | SOME (left, right) =>
-                  if from_end andalso Term.aconv right selected then
-                    {theorem = Thm.REFL term, other = left}
-                  else if not from_end andalso
-                          Term.aconv left selected then
-                    {theorem = Thm.REFL term, other = right}
-                  else if from_end then
-                    let
-                      val {theorem, other} = descend right
-                      val congruence = binary_congruence operator
-                        (Thm.REFL left) theorem
-                      val reassociate = Thm.SYM
-                        (root_rewrite "reverse associativity" assoc
-                          (mk (mk (left, other), selected)))
-                    in
-                      {theorem = Thm.TRANS congruence reassociate,
-                       other = mk (left, other)}
-                    end
-                  else
-                    let
-                      val {theorem, other} = descend left
-                      val congruence = binary_congruence operator theorem
-                        (Thm.REFL right)
-                      val reassociate = root_rewrite "front associativity"
-                        assoc
-                        (mk (mk (selected, other), right))
-                    in
-                      {theorem = Thm.TRANS congruence reassociate,
-                       other = mk (other, right)}
-                    end
-        in
-          descend whole
-        end
       (* Prove semantic right-canonicalization against the parser's exact
          desired component list.  A singleton alpha-match is an opaque stop,
          even when that component is concat-headed.  Otherwise, backtrack
@@ -11859,53 +11791,16 @@ local
                 SOME theorem => theorem
               | NONE =>
                   let
-                    val (operator, dest, mk, assoc, empty,
-                         nil_left, nil_right) =
-                      if string_carrier then
-                        let
-                          val operator = Term.prim_mk_const
-                            {Thy = "smtstring", Name = "smtstr_concat"}
-                          fun dest term =
-                            case boolSyntax.strip_comb term of
-                              (head, [left, right]) =>
-                                if Term.aconv head operator then (left, right)
-                                else raise ERR "string" "not a String concat"
-                            | _ => raise ERR "string" "not a String concat"
-                        in
-                          (operator, dest,
-                           fn (left, right) =>
-                             Term.list_mk_comb (operator, [left, right]),
-                           smtstringTheory.smtstr_concat_assoc,
-                           empty_string (),
-                           smtstringTheory.smtstr_concat_nil_left,
-                           smtstringTheory.smtstr_concat_nil_right)
-                        end
-                      else
-                        let
-                          val element = listSyntax.dest_list_type
-                            (Term.type_of left_string)
-                          val empty = listSyntax.mk_nil element
-                          val operator = Lib.fst (boolSyntax.strip_comb
-                            (listSyntax.mk_append (empty, empty)))
-                        in
-                          (operator, listSyntax.dest_append,
-                           listSyntax.mk_append,
-                           Thm.SYM
-                             (Drule.SPEC_ALL listTheory.APPEND_ASSOC),
-                           empty,
-                           Thm.CONJUNCT1 listTheory.APPEND,
-                           listTheory.APPEND_NIL)
-                        end
+                    val carrier =
+                      CPC_Concat.carrier (Term.type_of left_string)
                     val left_decomposition = stage
                       "left outer-spine decomposition" (fn () =>
-                        outer_edge_decomposition operator dest mk assoc
-                          empty nil_left nil_right from_end left_string
-                          left_selected)
+                        CPC_Concat.outer_edge_decomposition carrier
+                          from_end left_string left_selected)
                     val right_decomposition = stage
                       "right outer-spine decomposition" (fn () =>
-                        outer_edge_decomposition operator dest mk assoc
-                          empty nil_left nil_right from_end right_string
-                          right_selected)
+                        CPC_Concat.outer_edge_decomposition carrier
+                          from_end right_string right_selected)
                     val canonical_equality = Thm.TRANS
                       (Thm.SYM (#theorem left_decomposition))
                       (Thm.TRANS concat_equality
