@@ -845,6 +845,24 @@ Proof
   simp []
 QED
 
+Theorem seq_length_append:
+  (&(LENGTH ((s : 'a list) ++ t)) : int) = &(LENGTH s) + &(LENGTH t)
+Proof
+  simp [INT_ADD]
+QED
+
+Theorem seq_length_cons:
+  (&(LENGTH ((h : 'a)::t)) : int) = 1 + &(LENGTH t)
+Proof
+  simp [ADD1, INT_ADD, ADD_COMM]
+QED
+
+Theorem seq_length_nil:
+  (&(LENGTH ([] : 'a list)) : int) = 0
+Proof
+  simp []
+QED
+
 Theorem seq_extract_len_take[local]:
   &(LENGTH (smt_seq_extract (s : 'a list) i n)) =
     if 0 <= i /\ 0 <= n /\ i <= &(LENGTH s) then
@@ -1214,6 +1232,13 @@ Proof
   metis_tac [IS_SUBLIST_APPEND, cpc_count_factor]
 QED
 
+Theorem cpc_str_count_append:
+  cpc_count x (smtstr_rep (smtstr_concat s t)) =
+  cpc_count x (smtstr_rep s) + cpc_count x (smtstr_rep t)
+Proof
+  simp [cpc_count_append]
+QED
+
 Theorem cpc_str_count_extract_upper:
   cpc_count x (smtstr_rep (smtstr_substr s i n)) <= cpc_count x (smtstr_rep s)
 Proof
@@ -1228,15 +1253,11 @@ Proof
 QED
 
 Theorem cpc_str_count_contains:
-  smtstr_contains s t ==> cpc_count x (smtstr_rep t) <=
-                         cpc_count x (smtstr_rep s)
+  !x. smtstr_contains s t ==> cpc_count x (smtstr_rep t) <=
+                             cpc_count x (smtstr_rep s)
 Proof
   simp [smtstr_contains_def, cpc_count_contains]
 QED
-
-(* Shared representation equations for proofs over String literals. *)
-Theorem cpc_rep_extract = rep_extract
-Theorem cpc_rep_replace = rep_replace_bridge
 
 (* In the Eo overlap test an empty suffix is never a candidate. *)
 Definition cpc_no_overlap_def:

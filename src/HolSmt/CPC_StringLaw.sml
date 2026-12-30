@@ -536,15 +536,6 @@ struct
           else []
     end
 
-  fun length_facts tm =
-    case Lib.total length_operand tm of
-      SOME word =>
-        let val is_string = #string (carrier (Term.type_of word))
-        in [Drule.PART_MATCH lower
-          (if is_string then smtstringTheory.smtstr_len_nonnegative
-           else seq_length_lower) tm] end
-    | NONE => []
-
   fun subterms root =
     let
       val terms = ref []
@@ -572,29 +563,68 @@ struct
       List.rev (#2 (List.foldl add (HOLset.empty Term.compare, []) facts))
     end
 
-  val normalize_lengths = SmtReplayCanon.dag_rewrite_conv
-    (Conv.FIRST_CONV
-      (literal_length :: List.map Conv.REWR_CONV
-        ([smtstringTheory.smtstr_len_concat, listTheory.LENGTH_APPEND,
-          arithmeticTheory.ADD1, Conv.GSYM integerTheory.INT_ADD,
-          integerTheory.int_ge] @ Drule.CONJUNCTS listTheory.LENGTH)))
+  (* Keep lengths of shared words as arithmetic atoms. Each checked
+     equation describes only one concatenation or list constructor. *)
+  fun length_facts target =
+    let
+      val seen = SmtReplayCanon.new_pointer_table ()
+      val facts = ref []
+      fun record th = facts := th :: !facts
+      fun visit (kind : carrier) word =
+        if SmtPointerTable.mark seen word then
+          let
+            val tm = length kind word
+            fun equation law = record (Drule.PART_MATCH lhs law tm)
+            val () = record (Drule.PART_MATCH lower
+              (if #string kind then smtstringTheory.smtstr_len_nonnegative
+               else seq_length_lower) tm)
+          in
+            case Lib.total (#dest kind) word of
+              SOME (left, right) =>
+                (equation (if #string kind then
+                   smtstringTheory.smtstr_len_concat else seq_length_append);
+                 visit kind left; visit kind right)
+            | NONE =>
+                if #string kind then Option.app record (Lib.total
+                  literal_length tm)
+                else
+                  case Lib.total listSyntax.dest_cons word of
+                    SOME (_, rest) =>
+                      (equation seq_length_cons; visit kind rest)
+                  | NONE =>
+                      if listSyntax.is_null word then equation seq_length_nil
+                      else ()
+          end
+        else ()
+      fun inspect tm =
+        case Lib.total length_operand tm of
+          SOME word => visit (carrier (Term.type_of word)) word
+        | NONE => ()
+      val () = SmtResource.app_dag inspect target
+    in !facts end
+
+  val orient_order = SmtReplayCanon.dag_orientation_conv
+    (Conv.REWR_CONV integerTheory.int_ge)
 
   fun prove_arithmetic solve facts goal =
     let
-      val facts = distinct_facts facts
-      val formula = list_mk_imp (List.map Thm.concl facts, goal)
-      val normalized = normalize_lengths formula
-      val body = rhs (Thm.concl normalized)
-      val nonneg = distinct_facts
-        (List.concat (List.map length_facts (subterms body)))
-      val proof = Drule.LIST_MP nonneg
-        (solve (list_mk_imp (List.map Thm.concl nonneg, body)))
-    in Drule.LIST_MP facts (Thm.EQ_MP (Thm.SYM normalized) proof) end
+      val target = list_mk_imp (List.map Thm.concl facts, goal)
+      val premises = distinct_facts (facts @ length_facts target)
+      val formula = list_mk_imp (List.map Thm.concl premises, goal)
+      val normalized = orient_order formula
+      val proof = solve (rhs (Thm.concl normalized))
+    in Drule.LIST_MP premises (Thm.EQ_MP (Thm.SYM normalized) proof) end
 
   fun solve_length tm =
     SmtArithProve.prove_projected_linear tm
     handle e as Feedback.HOL_ERR _ =>
-      if Library.is_nonlinear tm then SmtArithProve.prove tm else raise e
+      if Library.is_nonlinear tm then
+        let
+          fun scalar atom = Lib.can length_operand atom orelse
+                            not (null (bounds_for atom))
+        in Library.prove_abstracting_atoms SmtArithProve.prove
+             (List.filter scalar (subterms tm)) tm end
+      else raise e
 
   val prove_base = prove_arithmetic solve_length []
   val prove_with_bounds = prove_arithmetic solve_length
@@ -646,51 +676,12 @@ struct
   val seq_contains =
     Term.prim_mk_const {Thy = "rich_list", Name = "IS_SUBLIST"}
 
-  fun literal_rep tm =
-    let val (operator, word) = Term.dest_comb tm in
-      if Term.same_const operator rep_const andalso
-         Term.same_const (#1 (strip_comb word)) string_ctor andalso
-         null (Term.free_vars word)
-      then bossLib.EVAL tm
-      else raise ERR "literal_rep" "expected the representation of a literal"
-    end
-
-  val normalize_rep = SmtReplayCanon.dag_rewrite_conv
-    (Conv.FIRST_CONV (literal_rep :: List.map Conv.REWR_CONV
-      [cpc_rep_extract, cpc_rep_replace, smtstringTheory.smtstr_rep_concat]))
-
-  fun word_parts predicate root =
+  fun word_parts ty root =
     let
-      val found = ref (HOLset.empty Term.compare)
+      val found = ref []
       val () = SmtResource.app_dag (fn tm =>
-        if predicate tm then found := HOLset.add (!found, tm) else ()) root
-    in HOLset.listItems (!found) end
-
-  fun element_count x word = list_mk_icomb (count_const, [x, word])
-
-  fun count_bounds x word =
-    let
-      fun schemas tm =
-        case strip_comb tm of
-          (head, [_, _, _]) =>
-            (case Term.dest_thy_const head of
-               {Thy = "HolSmt", Name = "smt_seq_extract", ...} =>
-                 [cpc_count_extract_upper]
-             | {Thy = "HolSmt", Name = "smt_seq_replace", ...} =>
-                 [cpc_count_replace_upper]
-             | _ => [])
-        | _ => []
-      fun facts tm =
-        let
-          val count = element_count x tm
-          val laws = if Term.is_const (#1 (strip_comb tm)) then schemas tm
-                     else []
-        in
-          Drule.PART_MATCH lower cpc_count_nonnegative count ::
-          List.map (fn law => Drule.PART_MATCH upper law count) laws
-        end
-    in List.concat (List.map facts
-         (word_parts (fn tm => Term.type_of tm = Term.type_of word) word)) end
+        if Term.type_of tm = ty then found := tm :: !found else ()) root
+    in !found end
 
   fun count_test x tm =
     let
@@ -699,61 +690,111 @@ struct
                else raise ERR "count_test" "expected a comparison with x"
     in
       if Term.aconv a b then Drule.EQT_INTRO (Thm.REFL a)
-      else if numSyntax.is_numeral a andalso numSyntax.is_numeral b then
-        bossLib.EVAL tm
       else Drule.EQF_INTRO (SmtStepProve.prove [] (mk_neg tm))
     end
 
-  val count_rewrites = List.map Conv.REWR_CONV
-    ([cpc_count_nil, cpc_count_cons, cpc_count_append] @
-     Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.COND_CLAUSES))
+  val cond_rewrites = Conv.FIRST_CONV (List.map Conv.REWR_CONV
+    (Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.COND_CLAUSES)))
+
+  fun count_cond x =
+    Conv.THENC
+      (Conv.RATOR_CONV (Conv.RATOR_CONV (Conv.RAND_CONV (count_test x))),
+       cond_rewrites)
+
+  fun count_bounds (kind : carrier) x word =
+    let
+      val is_string = #string kind
+      val items = if is_string then Term.mk_comb (rep_const, word) else word
+      val tm = list_mk_icomb (count_const, [x, items])
+      fun equation law = Drule.PART_MATCH lhs law tm
+      fun bound law = Drule.PART_MATCH upper law tm
+      fun operation () =
+        let val (operator, _) = strip_comb word in
+          case Lib.total Term.dest_thy_const operator of
+            SOME {Thy = "smtstring", Name = "smtstr_substr", ...} =>
+              [bound cpc_str_count_extract_upper]
+          | SOME {Thy = "smtstring", Name = "smtstr_replace", ...} =>
+              [bound cpc_str_count_replace_upper]
+          | SOME {Thy = "HolSmt", Name = "smt_seq_extract", ...} =>
+              [bound cpc_count_extract_upper]
+          | SOME {Thy = "HolSmt", Name = "smt_seq_replace", ...} =>
+              [bound cpc_count_replace_upper]
+          | _ => []
+        end
+      val related =
+        if Lib.can (#dest kind) word then
+          [equation (if is_string then cpc_str_count_append
+                     else cpc_count_append)]
+        else if is_string then
+          if Lib.can (literal_items kind) word then [bossLib.EVAL tm]
+          else operation ()
+        else if listSyntax.is_cons word then
+          [Conv.CONV_RULE (Conv.RAND_CONV (Conv.LAND_CONV
+             (Conv.TRY_CONV (count_cond x)))) (equation cpc_count_cons)]
+        else if listSyntax.is_null word then [equation cpc_count_nil]
+        else operation ()
+    in Drule.PART_MATCH lower cpc_count_nonnegative tm :: related end
 
   fun multiset equation =
     let
       val (contains, falsity) = dest_eq equation
-      val (head, _) = strip_comb contains
-      val subject = Thm.ASSUME contains
-      val subject =
-        if Term.same_const head string_contains then
-          Conv.CONV_RULE (Conv.REWR_CONV smtstringTheory.smtstr_contains_def)
-            subject
-        else subject
-      val (operator, terms) = strip_comb (Thm.concl subject)
+      val (operator, operands) = strip_comb contains
       val (haystack, needle) =
-        case terms of
-          [haystack, needle] =>
-            if Term.aconv falsity F andalso
-               Term.same_const operator seq_contains then (haystack, needle)
-            else raise ERR "multiset" "expected contains = false"
+        case operands of
+          [haystack, needle] => (haystack, needle)
         | _ => raise ERR "multiset" "expected a binary contains predicate"
-      val haystack_eq = normalize_rep haystack
-      val needle_eq = normalize_rep needle
-      val haystack = rhs (Thm.concl haystack_eq)
-      val needle = rhs (Thm.concl needle_eq)
-      val subject = Thm.EQ_MP
-        (Thm.MK_COMB (Thm.AP_TERM operator haystack_eq, needle_eq)) subject
-      val items = word_parts
-        (fn tm => Term.type_of tm = Term.type_of needle andalso
-                  listSyntax.is_cons tm) needle
-      val candidates = HOLset.listItems (List.foldl
-        (fn (tm, xs) => HOLset.add (xs, #1 (listSyntax.dest_cons tm)))
-        (HOLset.empty Term.compare) items)
-      val containment = Drule.MATCH_MP cpc_count_contains subject
+      val ty = Term.type_of haystack
+      val kind = carrier ty
+      val is_string = #string kind
+      val () = if Term.aconv falsity F andalso Term.same_const operator
+          (if is_string then string_contains else seq_contains)
+        then () else raise ERR "multiset" "expected contains = false"
+      val parts = word_parts ty contains
+      val needle_parts = word_parts ty needle
+      fun items word =
+        if is_string then
+          (case Lib.total (literal_items kind) word of
+             SOME xs => xs
+           | NONE => [])
+        else
+          case Lib.total listSyntax.dest_cons word of
+            SOME (item, _) => [item]
+          | NONE => []
+      fun collect (word, seen) =
+        List.foldl (fn (x, xs) => HOLset.add (xs, x)) seen (items word)
+      val candidates =
+        HOLset.listItems (List.foldl collect
+          (HOLset.empty Term.compare) needle_parts)
+      val law = Drule.SPEC_ALL
+        (if is_string then cpc_str_count_contains
+         else Thm.INST_TYPE
+           [{redex = Type.alpha, residue = listSyntax.dest_list_type ty}]
+           cpc_count_contains)
+      val (pattern, inequality) = dest_imp (Thm.concl law)
+      val pattern_source = Term.rand (Term.rator pattern)
+      val pattern_needle = Term.rand pattern
+      val pattern_item = Term.rand (Term.rator
+        (#1 (intSyntax.dest_leq inequality)))
+      val assumption = Thm.ASSUME contains
       fun refute x =
         let
-          val bound = Drule.ISPEC x containment
-          val facts = distinct_facts
-            (bound :: (count_bounds x haystack @ count_bounds x needle))
+          val bound = Thm.MP (Thm.INST
+            [{redex = pattern_item, residue = x},
+             {redex = pattern_source, residue = haystack},
+             {redex = pattern_needle, residue = needle}] law) assumption
+          val facts = bound :: List.concat
+            (List.map (count_bounds kind x) parts)
           val formula = list_mk_imp (List.map Thm.concl facts, F)
-          fun test tm =
-            if is_cond tm then Conv.RATOR_CONV (Conv.RATOR_CONV
-              (Conv.RAND_CONV (count_test x))) tm
-            else raise ERR "multiset" "expected a count conditional"
-          val conv = SmtReplayCanon.dag_rewrite_conv
-            (Conv.FIRST_CONV (test :: count_rewrites))
-          val norm = conv formula
-          val proof = SmtArithProve.prove (rhs (Thm.concl norm))
-        in Drule.LIST_MP facts (Thm.EQ_MP (Thm.SYM norm) proof) end
+          fun is_count tm =
+            case strip_comb tm of
+              (head, [_, _]) => Term.same_const head count_const
+            | _ => false
+          fun solve scalar = SmtResource.or_else
+            (fn () => SmtArithProve.prove_projected_linear scalar)
+            (fn () => SmtArithProve.prove scalar)
+          val proof = Library.prove_abstracting_atoms solve
+            (List.filter is_count (subterms formula)) formula
+        in Drule.LIST_MP facts proof end
       val absurd = Lib.tryfind refute candidates
     in Drule.EQF_INTRO (Thm.NOT_INTRO (Thm.DISCH contains absurd)) end
 
