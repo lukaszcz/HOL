@@ -63,23 +63,73 @@ fun fvar_label tm =
 fun is_bound checkpoint bvars tm =
   (checkpoint (); op_mem aconv tm bvars)
 
+(* With de Bruijn indices a binder's display name can coincide with
+   a free variable in its body. Only resolve bound occurrences by name
+   where the term representation uses names for them. *)
+val named_occurrences =
+  let val x = mk_var ("x", Type.bool) in
+    raw_fold {atom = K (K true), bv = K (K false), comb = K (K I),
+              abs = K (K I)} 0 (mk_abs (x,x))
+  end
+
+(* In [\p. f (\x. p x)] the operand too must be contracted to
+   expose the redex. Recognize an expansion of the variable in one
+   pass, without opening and copying the body at each binder. Each
+   abstraction requires a trailing argument expanding its own binder.
+   Number binders from the outside so the test works both with named
+   occurrences and with de Bruijn indices. *)
+fun expanded checkpoint variable operand =
+  if not (is_abs operand) then aconv operand variable
+  else if not (free_in variable operand) then false
+  else
+    let
+      exception Mismatch
+      fun atom _ t =
+        (checkpoint ();
+         if not (is_var t) then raise Mismatch else
+         fn (_, names) => fn head => fn args =>
+           null args andalso
+           case List.find (fn (v,_) => aconv v t) names of
+               SOME (_,i) => i = head
+             | NONE => false)
+      fun bv _ i =
+        (checkpoint ();
+         fn (depth,_) => fn head => fn args =>
+           null args andalso depth - i = head)
+      fun app _ f x =
+        (checkpoint ();
+         fn env => fn head => fn args =>
+           case args of
+               [] => false
+             | i::rest => f env head rest andalso x env i [])
+      fun abs _ v body (depth,names) head args =
+        let val i = depth + 1 in
+          body (i, if named_occurrences then (v,i)::names else names)
+            head (i::args)
+        end
+    in
+      raw_fold {atom=atom, bv=bv, comb=app, abs=abs} 0 operand
+        (0,[(variable,0)]) 0 []
+      handle Mismatch => false
+    end
+
 (* [\y. f y] and [f] are the same function and the engines' terms are
    carried in whichever spelling reduction left, so the index answers for
    both: a labelled node is contracted first, and the walk contracts each
    child as it reaches it. *)
-fun eta_contract tm =
+fun eta_contract checkpoint tm =
   if not (is_abs tm) then tm
   else
     let
       val (bvar, body) = dest_abs tm
-      val body' = eta_contract body
+      val body' = eta_contract checkpoint body
       fun rebuild () = if aconv body' body then tm else mk_abs (bvar, body')
     in
       if is_comb body' then
         let val (rator, rand) = dest_comb body'
         in
-          if aconv rand bvar andalso not (free_in bvar rator)
-          then eta_contract rator
+          if expanded checkpoint bvar rand andalso not (free_in bvar rator)
+          then eta_contract checkpoint rator
           else rebuild ()
         end
       else rebuild ()
@@ -98,7 +148,7 @@ fun abstraction_membership tm =
   same_const (rator (rator tm)) boolSyntax.IN_tm
 
 fun reduced_reading tm0 =
-  let val tm = eta_contract tm0
+  let val tm = eta_contract no_checkpoint tm0
   in
     if abstraction_membership tm then
       reduced_reading (beta_conv (mk_comb (rand tm, rand (rator tm))))
@@ -150,7 +200,7 @@ fun stored_forms patvars pat =
   let
     val holds_membership = ref false
     fun literal tm0 =
-      let val tm = eta_contract tm0
+      let val tm = eta_contract no_checkpoint tm0
       in
         if abstraction_membership tm then holds_membership := true else ();
         tm
@@ -405,7 +455,7 @@ fun reads_any_formula schematic tm =
    labelled. *)
 fun termView checkpoint schematic opaque (tm0, bvars) =
   let
-    val tm = eta_contract tm0
+    val tm = eta_contract checkpoint tm0
     fun written_out_pair tm =
       case read_pair tm of
           SOME pair =>

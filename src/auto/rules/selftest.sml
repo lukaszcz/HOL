@@ -553,6 +553,27 @@ val _ =
 
 val _ =
   test
+    ("clasetNet retrieves a function through nested eta expansions",
+     fn () =>
+       let
+         val f = ``f : (num -> bool) -> bool``
+         val expanded = ``\p. ^f (\x. p x)``
+         val substituted = Term.subst [``y:num`` |-> ``x:num``]
+           ``\p. ^f (\x. p (y:num))``
+         val renamed = ``\p. ^f (\z. p (x:num))``
+         fun offered expected pat query =
+           let val net = one pat (tmset []) in
+             mem 1 (match query net) = expected andalso
+             mem 1 (unify {q = query, qvars = tmset []} net) = expected
+           end
+       in
+         offered true expanded f andalso offered true f expanded andalso
+         offered true substituted renamed andalso
+         offered false f substituted andalso offered false substituted f
+       end)
+
+val _ =
+  test
     ("clasetNet keeps non-pattern free variables rigid",
      fn () =>
        mem 1 (match x (one x (tmset [])))
