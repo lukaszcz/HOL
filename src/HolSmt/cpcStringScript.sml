@@ -1572,3 +1572,305 @@ Proof
   simp [reglan_equiv_def, re_lang_def, reglan_kstar_allchar] >>
   metis_tac [re_lang_wf]
 QED
+
+Definition cpc_stoi_result_def:
+  cpc_stoi_result s (i : int) =
+    FOLDL (\v d. 10 * v + (&d - 48)) (0 : int)
+      (TAKE (Num i) (smtstr_rep s))
+End
+
+Definition cpc_itos_result_def:
+  cpc_itos_result n = cpc_stoi_result (smtstr_from_int n)
+End
+
+Definition cpc_stoi_non_digit_def:
+  cpc_stoi_non_digit s =
+    &(LEAST i. i < LENGTH (smtstr_rep s) /\
+               (EL i (smtstr_rep s) < 48 \/ 57 < EL i (smtstr_rep s))) : int
+End
+
+Theorem cpc_stoi_result_zero[simp]:
+  cpc_stoi_result s 0 = 0
+Proof
+  simp [cpc_stoi_result_def]
+QED
+
+Theorem cpc_code_at[local]:
+  i < LENGTH (smtstr_rep s) ==>
+  smtstr_to_code (smtstr_substr s (&i) 1) = &EL i (smtstr_rep s)
+Proof
+  strip_tac >>
+  `EL i (smtstr_rep s) <= 196607` by
+    (mp_tac (Q.INST [`s` |-> `s`] smtstr_rep_bound) >>
+     PURE_REWRITE_TAC [EVERY_EL] >>
+     disch_then (qspec_then `i` mp_tac) >> simp []) >>
+  simp [smtstr_substr_def, smtstr_to_code_def, smtstr_len_def,
+        DROP_EL_CONS, smtstr_rep_def]
+QED
+
+Theorem cpc_stoi_result_step[local]:
+  i < LENGTH (smtstr_rep s) ==>
+  cpc_stoi_result s (&i + 1) =
+  (smtstr_to_code (smtstr_substr s (&i) 1) - 48) +
+  10 * cpc_stoi_result s (&i)
+Proof
+  strip_tac >>
+  `Num ((&i : int) + 1) = SUC i` by intLib.ARITH_TAC >>
+  `TAKE (SUC i) (smtstr_rep s) =
+   SNOC (EL i (smtstr_rep s)) (TAKE i (smtstr_rep s))`
+    by simp [SNOC_EL_TAKE] >>
+  simp [cpc_stoi_result_def, cpc_code_at, FOLDL_SNOC, INT_ADD_COMM]
+QED
+
+Theorem cpc_decimal_fold[local]:
+  !ds. EVERY (\d. 48 <= d /\ d <= 57) ds ==>
+  FOLDL (\v d. 10 * v + (&d - 48)) (0 : int) ds =
+  &(ASCIInumbers$num_from_dec_string (MAP CHR ds))
+Proof
+  ho_match_mp_tac SNOC_INDUCT >>
+  simp [ASCIInumbersTheory.num_from_dec_string_def,
+        ASCIInumbersTheory.s2n_def, numposrepTheory.l2n_def, EVERY_SNOC] >>
+  rpt strip_tac >>
+  `ASCIInumbers$UNHEX (CHR x) = x - 48` by
+    (`x < 256` by decide_tac >>
+     simp [ASCIInumbersTheory.UNHEX, stringTheory.ORD_CHR_RWT]) >>
+  `(x - 48) MOD 10 = x - 48` by
+    (irule LESS_MOD >> decide_tac) >>
+  simp [FOLDL_SNOC, MAP_SNOC, REVERSE_SNOC,
+        numposrepTheory.l2n_def, INT_ADD, INT_MUL, GSYM INT_SUB] >>
+  intLib.ARITH_TAC
+QED
+
+Theorem cpc_decimal_fold_bound[local]:
+  !ds v. EVERY (\d. 48 <= d /\ d <= 57) ds /\ 0 <= v ==>
+         v <= FOLDL (\v d. 10 * v + (&d - 48)) (v : int) ds
+Proof
+  Induct >> simp [] >> rpt strip_tac >>
+  qpat_x_assum `!u : int. _`
+    (qspec_then `10 * v + (&h - 48)` mp_tac) >>
+  simp [] >>
+  `v <= 10 * v + (&h - 48)` by intLib.ARITH_TAC >>
+  intLib.ARITH_TAC
+QED
+
+Theorem cpc_stoi_result_bound[local]:
+  smtstr_digits s ==>
+  cpc_stoi_result s (&i) <= cpc_stoi_result s (smtstr_len s)
+Proof
+  rw [cpc_stoi_result_def, smtstr_len_def, smtstr_digits_def] >>
+  qabbrev_tac `ds = smtstr_rep s` >>
+  qabbrev_tac `f = \v d. 10 * v + (&d - 48) : int` >>
+  `FOLDL f 0 ds = FOLDL f (FOLDL f 0 (TAKE i ds)) (DROP i ds)` by
+    (simp [GSYM FOLDL_APPEND]) >>
+  pop_assum SUBST1_TAC >>
+  qabbrev_tac `v = FOLDL f 0 (TAKE i ds)` >>
+  `0 <= v` by
+    (simp [Abbr `v`, Abbr `f`] >> irule cpc_decimal_fold_bound >>
+     simp [EVERY_TAKE]) >>
+  simp [Abbr `f`] >>
+  irule cpc_decimal_fold_bound >> simp [EVERY_DROP]
+QED
+
+Theorem cpc_stoi_total_value[local]:
+  smtstr_digits s ==>
+  cpc_stoi_result s (smtstr_len s) =
+  &(ASCIInumbers$num_from_dec_string (MAP CHR (smtstr_rep s)))
+Proof
+  simp [cpc_stoi_result_def, smtstr_len_def, smtstr_digits_def,
+        cpc_decimal_fold]
+QED
+
+Theorem cpc_stoi_non_digit[local]:
+  ~smtstr_digits s ==>
+  let i = cpc_stoi_non_digit s in
+    0 <= i /\ i < smtstr_len s /\
+    (smtstr_to_code (smtstr_substr s i 1) - 48 < 0 \/
+     smtstr_to_code (smtstr_substr s i 1) - 48 >= 10)
+Proof
+  simp [LET_THM, smtstr_digits_def, EVERY_EL, cpc_stoi_non_digit_def] >>
+  disch_tac >>
+  qspec_then
+    `\j. j < LENGTH (smtstr_rep s) /\
+         (EL j (smtstr_rep s) < 48 \/ 57 < EL j (smtstr_rep s))`
+    mp_tac WhileTheory.LEAST_EXISTS_IMP >>
+  BETA_TAC >> impl_tac
+  >- (pop_assum mp_tac >>
+      REWRITE_TAC [NOT_FORALL_THM, NOT_IMP, DE_MORGAN_THM, NOT_LESS_EQUAL] >>
+      simp [] >> metis_tac []) >>
+  strip_tac >>
+  simp [smtstr_len_def, cpc_code_at, INT_GE, INT_LT_SUB_RADD,
+        INT_LE_SUB_LADD, INT_LT, INT_LE,
+        DECIDE ``58 <= d <=> 57 < d:num``]
+QED
+
+Theorem cpc_stoi_prefix_digit[local]:
+  smtstr_digits s /\ 0 <= i /\ i < smtstr_len s ==>
+  let d = smtstr_to_code (smtstr_substr s i 1) - 48 in
+    cpc_stoi_result s (i + 1) = d + 10 * cpc_stoi_result s i /\
+    0 <= d /\ d < 10 /\
+    cpc_stoi_result s (i + 1) <= cpc_stoi_result s (smtstr_len s)
+Proof
+  strip_tac >>
+  `&(Num i) = i` by simp [INT_OF_NUM] >>
+  `Num i < LENGTH (smtstr_rep s)` by
+    (qpat_x_assum `i < smtstr_len s`
+       (mp_tac o ONCE_REWRITE_RULE [GSYM (ASSUME ``&(Num i) = i``)]) >>
+     PURE_REWRITE_TAC [smtstr_len_def, INT_LT] >> simp []) >>
+  `48 <= EL (Num i) (smtstr_rep s) /\ EL (Num i) (smtstr_rep s) <= 57` by
+    (qpat_x_assum `smtstr_digits s` mp_tac >>
+     simp [smtstr_digits_def, EVERY_EL] >>
+     disch_then (qspec_then `Num i` mp_tac) >> simp []) >>
+  `smtstr_to_code (smtstr_substr s i 1) = &EL (Num i) (smtstr_rep s)`
+    by metis_tac [cpc_code_at] >>
+  `cpc_stoi_result s (i + 1) =
+   (smtstr_to_code (smtstr_substr s i 1) - 48) + 10 * cpc_stoi_result s i`
+    by metis_tac [cpc_stoi_result_step] >>
+  `&(SUC (Num i)) = i + 1` by simp [ADD1, GSYM INT_ADD] >>
+  `cpc_stoi_result s (i + 1) <= cpc_stoi_result s (smtstr_len s)` by
+    metis_tac [cpc_stoi_result_bound] >>
+  simp [LET_THM, INT_SUB_LE, INT_LT_SUB_RADD,
+        INT_LT, INT_LE, DECIDE ``d < 58 <=> d <= 57:num``] >>
+  metis_tac []
+QED
+
+Theorem string_reduction_to_int_aux[local]:
+  let k = smtstr_to_int s in
+  let R = cpc_stoi_result s in
+  let ndi = cpc_stoi_non_digit s in
+  if k < 0 then
+    let d = smtstr_to_code (smtstr_substr s ndi 1) - 48 in
+    k = -1 /\
+    (s = SmtStr [] \/
+     ndi >= 0 /\ ndi < smtstr_len s /\ (d < 0 \/ d >= 10))
+  else
+    k = R (smtstr_len s) /\ 0 = R 0 /\ smtstr_len s > 0 /\
+    (!i. let d = smtstr_to_code (smtstr_substr s i 1) - 48 in
+         let u = R (i + 1) in
+         ~(i >= 0) \/ ~(i < smtstr_len s) \/
+         u = d + 10 * R i /\ (d >= 0 /\ d < 10) /\ k >= u)
+Proof
+  simp [LET_THM, INT_GE, INT_GT] >>
+  Cases_on `s = SmtStr []` >> simp [smtstr_to_int_def] >>
+  Cases_on `smtstr_digits s` >> simp [] >>
+  TRY (mp_tac cpc_stoi_non_digit >> simp [LET_THM, INT_GE] >> NO_TAC) >>
+  rpt conj_tac >>
+  TRY (simp [cpc_stoi_total_value] >> NO_TAC) >>
+  TRY (mp_tac smtstr_length_positive_split >> simp [INT_GT] >> NO_TAC) >>
+  rw [GSYM IMP_DISJ_THM] >>
+  mp_tac (Q.INST [`i` |-> `i`] cpc_stoi_prefix_digit) >>
+  simp [LET_THM, cpc_stoi_total_value]
+QED
+
+Theorem string_reduction_to_int =
+  GENL [``s : smtstr``] (expand_reduction string_reduction_to_int_aux)
+
+Theorem cpc_n2l_nonempty[local]:
+  numposrep$n2l 10 n <> []
+Proof
+  Cases_on `n < 10` >> simp [Once numposrepTheory.n2l_def]
+QED
+
+Theorem cpc_n2l_lead[local]:
+  !n. 0 < n ==> 0 < LAST (numposrep$n2l 10 n)
+Proof
+  completeInduct_on `n` >> rpt strip_tac >>
+  Cases_on `n < 10` >>
+  simp [Once numposrepTheory.n2l_def, cpc_n2l_nonempty] >>
+  qpat_x_assum `!m. _` (qspec_then `n DIV 10` mp_tac) >>
+  simp [DIV_LESS, dividesTheory.DIV_POS, NOT_LESS, LAST_CONS_cond,
+        cpc_n2l_nonempty]
+QED
+
+Theorem cpc_decimal_lead[local]:
+  1 < LENGTH (ASCIInumbers$num_to_dec_string n) ==>
+  48 < ORD (HD (ASCIInumbers$num_to_dec_string n))
+Proof
+  strip_tac >>
+  `n <> 0` by (strip_tac >> fs [ASCIInumbersTheory.LENGTH_num_to_dec_string]) >>
+  `0 < LAST (numposrep$n2l 10 n)` by simp [cpc_n2l_lead, NOT_ZERO_LT_ZERO] >>
+  `LAST (numposrep$n2l 10 n) < 10` by
+    (mp_tac (Q.SPECL [`10`, `n`] numposrepTheory.n2l_BOUND) >>
+     simp [EVERY_MEM, GREATER_DEF] >>
+     disch_then (qspec_then `LAST (numposrep$n2l 10 n)` mp_tac) >>
+     simp [LAST_MEM, cpc_n2l_nonempty]) >>
+  simp [ASCIInumbersTheory.num_to_dec_string_def, ASCIInumbersTheory.n2s_def,
+        HD_REVERSE, LAST_MAP, cpc_n2l_nonempty, ASCIInumbersTheory.HEX] >>
+  `48 + LAST (numposrep$n2l 10 n) < 256` by decide_tac >>
+  simp [stringTheory.ORD_CHR_RWT]
+QED
+
+Theorem cpc_itos_rep[local]:
+  0 <= n ==>
+  smtstr_rep (smtstr_from_int n) =
+    MAP ORD (ASCIInumbers$num_to_dec_string (Num n))
+Proof
+  strip_tac >>
+  simp [smtstr_from_int_ascii, smtstr_rep_def, EVERY_MAP, EVERY_MEM] >>
+  metis_tac [stringTheory.ORD_BOUND, DECIDE ``d < 256 ==> d <= 196607:num``]
+QED
+
+Theorem cpc_itos_value[local]:
+  0 <= n ==> cpc_itos_result n (smtstr_len (smtstr_from_int n)) = n
+Proof
+  strip_tac >>
+  simp [cpc_itos_result_def, cpc_stoi_total_value, smtstr_from_int_digits,
+        cpc_itos_rep, MAP_MAP_o, combinTheory.o_DEF, stringTheory.CHR_ORD,
+        ASCIInumbersTheory.toNum_toString, INT_OF_NUM]
+QED
+
+Theorem cpc_itos_first_positive[local]:
+  0 <= n /\ 1 < smtstr_len (smtstr_from_int n) ==>
+  1 <= smtstr_to_code (smtstr_substr (smtstr_from_int n) 0 1) - 48
+Proof
+  strip_tac >>
+  `smtstr_len (smtstr_from_int n) =
+   &(LENGTH (ASCIInumbers$num_to_dec_string (Num n)))` by
+    simp [smtstr_len_def, cpc_itos_rep] >>
+  `1 < LENGTH (ASCIInumbers$num_to_dec_string (Num n))` by
+    (qpat_x_assum `1 < smtstr_len (smtstr_from_int n)` mp_tac >>
+     simp [] >> PURE_REWRITE_TAC [GSYM INT_1, INT_LT] >> simp []) >>
+  drule cpc_decimal_lead >> strip_tac >>
+  `HD (MAP ORD (ASCIInumbers$num_to_dec_string (Num n))) =
+   ORD (HD (ASCIInumbers$num_to_dec_string (Num n)))` by
+    (Cases_on `ASCIInumbers$num_to_dec_string (Num n)` >> fs []) >>
+  `0 < LENGTH (smtstr_rep (smtstr_from_int n))` by
+    simp [cpc_itos_rep] >>
+  mp_tac (Q.INST [`s` |-> `smtstr_from_int n`, `i` |-> `0`] cpc_code_at) >>
+  simp [cpc_itos_rep, GSYM HD, INT_LE_SUB_LADD, INT_LE] >>
+  decide_tac
+QED
+
+Theorem string_reduction_from_int_aux[local]:
+  let k = smtstr_from_int n in
+  let R = cpc_itos_result n in
+  if n >= 0 then
+    smtstr_len k >= 1 /\ n = R (smtstr_len k) /\ 0 = R 0 /\
+    (!i. let d = smtstr_to_code (smtstr_substr k i 1) - 48 in
+         let u = R (i + 1) in
+         ~(i >= 0) \/ ~(i < smtstr_len k) \/
+         u = d + 10 * R i /\
+         (d >= (if i = 0 /\ smtstr_len k > 1 then 1 else 0) /\ d < 10) /\
+         n >= u)
+  else k = SmtStr []
+Proof
+  simp [LET_THM, INT_GE, INT_GT] >>
+  Cases_on `0 <= n` >>
+  TRY (metis_tac [smtstr_from_int_negative, INT_NOT_LE]) >>
+  `1 <= smtstr_len (smtstr_from_int n)` by
+    (mp_tac (Q.INST [`s` |-> `smtstr_from_int n`] smtstr_length_positive_split) >>
+     simp [smtstr_from_int_nonempty, INT_GT] >> intLib.ARITH_TAC) >>
+  `cpc_stoi_result (smtstr_from_int n) (smtstr_len (smtstr_from_int n)) = n` by
+    metis_tac [cpc_itos_value, cpc_itos_result_def] >>
+  simp [cpc_itos_result_def] >>
+  gen_tac >>
+  Cases_on `0 <= i` >> simp [] >>
+  Cases_on `i < smtstr_len (smtstr_from_int n)` >> simp [] >>
+  mp_tac (Q.INST [`s` |-> `smtstr_from_int n`, `i` |-> `i`]
+    cpc_stoi_prefix_digit) >>
+  simp [LET_THM, smtstr_from_int_digits] >>
+  Cases_on `i = 0 /\ 1 < smtstr_len (smtstr_from_int n)` >>
+  simp [cpc_itos_first_positive]
+QED
+
+Theorem string_reduction_from_int =
+  GENL [``n : int``] (expand_reduction string_reduction_from_int_aux)

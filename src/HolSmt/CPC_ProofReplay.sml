@@ -11232,7 +11232,11 @@ local
      (Library.specialised_law theorem, SOME (Library.specialised_law guarded)))
 
   val string_reduction_schemas =
-    [string_schema "smtstring" "smtstr_substr"
+    [string_schema "smtstring" "smtstr_from_int"
+       cpcStringTheory.string_reduction_from_int,
+     string_schema "smtstring" "smtstr_to_int"
+       cpcStringTheory.string_reduction_to_int,
+     string_schema "smtstring" "smtstr_substr"
        cpcStringTheory.string_reduction_substr,
      string_schema "HolSmt" "smt_seq_extract"
        cpcStringTheory.seq_reduction_substr,

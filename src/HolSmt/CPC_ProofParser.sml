@@ -3357,6 +3357,11 @@ local
       cpc_skolem_error "cpc_string_skolem_parsefn"
         (token ^ " does not accept indices")
     else
+      let
+        fun application name operands =
+          Term.list_mk_comb
+            (Term.prim_mk_const {Thy = "cpcString", Name = name}, operands)
+      in
       case (token, args) of
         ("@re_unfold_pos_component", [string, regex, index]) =>
           (cpc_expect_smtstr token string;
@@ -3371,15 +3376,13 @@ local
                 cpcStringTheory.cpc_seq_deq_diff_def, args))
       | ("@strings_stoi_result", [string]) =>
           (cpc_expect_smtstr token string;
-          cpc_opaque_skolem token
-            (Type.--> (intSyntax.int_ty, intSyntax.int_ty)) args)
+           application "cpc_stoi_result" args)
       | ("@strings_stoi_non_digit", [string]) =>
           (cpc_expect_smtstr token string;
-           cpc_opaque_skolem token intSyntax.int_ty args)
+           application "cpc_stoi_non_digit" args)
       | ("@strings_itos_result", [integer]) =>
           (cpc_expect_int token integer;
-          cpc_opaque_skolem token
-            (Type.--> (intSyntax.int_ty, intSyntax.int_ty)) args)
+           application "cpc_itos_result" args)
       | ("@strings_num_occur", [left, right]) =>
           (cpc_expect_same_sequence token left right;
            cpc_opaque_skolem token intSyntax.int_ty args)
@@ -3406,6 +3409,7 @@ local
             cpcStringTheory.cpc_seq_witness_length_def
       | _ => cpc_skolem_error "cpc_string_skolem_parsefn"
           ("malformed parameterized String skolem " ^ token)
+      end
 
   (* [parse] takes the [parameters] parameters of the skolem.  A skolem whose
      value is a function is printed applied to further arguments. *)
