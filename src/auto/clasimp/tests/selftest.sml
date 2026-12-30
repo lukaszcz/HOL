@@ -2623,6 +2623,20 @@ val _ =
     val recursion =
       rule ``!n k. growing_c k ==>
                    growing_f n = growing_h k (growing_f (growing_g n))``
+    val stop = rule ``!n. growing_p n ==> growing_f n = 0``
+    val target = ``(P : num -> bool) (growing_f a)``
+    fun step n = ``growing_g ^n``
+    fun guarded depth =
+      let
+        val last = funpow depth step ``a:num``
+        val result = funpow depth (fn t => ``growing_h e ^t``) ``0n``
+        val goal = ([``growing_p ^last``, c, ``(P : num -> bool) ^result``],
+                    target)
+        val simp = clasimpLib.asm_full_simp (clasimpLib.clasimp_ss ())
+      in
+        List.all (fn rules => valid_closes (simp rules) goal)
+          [[recursion, stop], [stop, recursion]]
+      end
     val twice = ``(P : num -> bool) (growing_h e (growing_h e 0))``
     val assumed =
       ([recursion],
@@ -2647,6 +2661,8 @@ val _ =
            fn () => closed dropped);
     check ("a rule follows a growing recursion that a conditional ends",
            fn () => closed ended);
+    check ("an assumed condition ends a growing recursion in either order",
+           fn () => List.all guarded [2, 5]);
     check ("a rule follows a growing recursion that another rewrite ends",
            fn () => List.all closed [assumed, cited, argument])
   end

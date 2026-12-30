@@ -5935,38 +5935,39 @@ fun remembered_rewrites () =
             end
   end
 
-(* The term that a rewrite with this statement rewrites. *)
-fun rewritten_term statement =
+(* The term that a rewrite rewrites, and under what conditions. *)
+fun rewrite_subject statement =
   let
-    val (_, body) =
+    val (conditions, body) =
       boolSyntax.strip_imp_only (#2 (boolSyntax.strip_forall statement))
+    val left =
+      case Lib.total boolSyntax.dest_eq body of
+          SOME (left, _) => left
+        | NONE => Option.getOpt (Lib.total boolSyntax.dest_neg body, body)
   in
-    case Lib.total boolSyntax.dest_eq body of
-        SOME (left, _) => left
-      | NONE =>
-          Option.getOpt (Lib.total boolSyntax.dest_neg body, body)
+    (left, conditions)
   end
 
-(* Terms that rewrites apply to, with the variables a theorem leaves
-   schematic. *)
-type rewritten_terms = (term * term HOLset.set) clasetNet.net
+val rewritten_term = #1 o rewrite_subject
 
-fun add_rewritten theorem (term, terms : rewritten_terms) : rewritten_terms =
+type rewritten_terms = (term * term HOLset.set * term list) clasetNet.net
+
+fun add_rewritten theorem ((term, conditions), terms : rewritten_terms) =
   let
     val schematic =
       HOLset.difference
         (Term.FVL [term] Term.empty_tmset,
          Term.FVL (Thm.hyp theorem) Term.empty_tmset)
   in
-    clasetNet.insert ({pat = term, patvars = schematic}, (term, schematic))
-      terms
+    clasetNet.insert
+      ({pat = term, patvars = schematic}, (term, schematic, conditions)) terms
   end
 
 val rewritten_terms_of_sources =
   memoized_source_fold
     (fn (theorem, terms) =>
        List.foldl (add_rewritten theorem) terms
-         (map rewritten_term
+         (map rewrite_subject
             (boolSyntax.strip_conj
                (#2 (boolSyntax.strip_forall (Thm.concl theorem))))))
     clasetNet.empty
@@ -5974,7 +5975,7 @@ val rewritten_terms_of_sources =
 (* A context's equation may be used from right to left. *)
 fun add_context_theorem (theorem, terms) =
   let
-    val left = rewritten_term (Thm.concl theorem)
+    val left = rewrite_subject (Thm.concl theorem)
     val statement =
       #2 (boolSyntax.strip_imp_only
             (#2 (boolSyntax.strip_forall (Thm.concl theorem))))
@@ -5982,7 +5983,7 @@ fun add_context_theorem (theorem, terms) =
     List.foldl (add_rewritten theorem) terms
       (left ::
        (case Lib.total boolSyntax.rhs statement of
-            SOME right => [right]
+            SOME right => [(right, [])]
           | NONE => []))
   end
 
@@ -6519,7 +6520,7 @@ fun growing_steps (rule : witnessed_rule) (side, term) =
    are none left.  A step takes from a pattern what it adds to a term, so
    this ends where a pattern comes back, or only grows by variables that it
    has twice. *)
-fun may_be_ended (terms : rewritten_terms) rule side term =
+fun may_be_ended (terms : rewritten_terms) budget facts rule side term =
   let
     val in_term = Term.FVL [term] Term.empty_tmset
     fun unknown v = Term.is_genvar v andalso not (HOLset.member (in_term, v))
@@ -6554,19 +6555,59 @@ fun may_be_ended (terms : rewritten_terms) rule side term =
                 (Term.term_size previous < Term.term_size pattern orelse
                  Term.term_size previous <= Term.term_size term) andalso
                 reached (pattern :: earlier) previous
-        fun ends part (rewritten, schematic) =
+        (* A guard may single out an endpoint even though the subject
+           matches every step. Require it to fix the entire subject.
+           Work backwards from that exact instance, taking off at least
+           one constructor per step. A fixed side argument alone must
+           not license a chain that can keep growing without bound. *)
+        fun endpoint budget guard names pattern =
+          let
+            fun scan () = searchBudget.charge budget searchBudget.Candidate
+            val _ = scan ()
+            val pinned = Term.FVL [guard] Term.empty_tmset
+            val free = HOLset.fromList Term.compare names
+            val args = HOLset.fromList Term.compare variables
+            val match = Term.match_terml (type_vars_in_term guard)
+                          (HOLset.difference (pinned, free)) guard
+            val rigid = HOLset.difference (Term.FVL [to] Term.empty_tmset,
+                                           args)
+            val back = Term.match_terml (type_vars_in_term to) rigid to
+            fun nearer t =
+              let
+                val _ = scan ()
+                val (env,_) = back t
+                val previous = Term.subst env from
+              in
+                Term.term_size previous < Term.term_size t andalso
+                (aconv previous term orelse nearer previous)
+              end
+            fun at th =
+              (scan (); nearer (Term.subst (#1 (match (concl th))) pattern))
+              handle HOL_ERR _ => false
+          in
+            HOLset.isSubset (free,pinned) andalso
+            HOLset.isSubset (args,Term.FVL [to] Term.empty_tmset) andalso
+            List.exists at facts
+          end
+        fun ends part (rewritten, schematic, conditions) =
           let
             fun head term = #1 (boolSyntax.strip_comb term)
             val instantiate =
               Term.inst
                 (Type.match_type (type_of (head rewritten))
                    (type_of (head part)))
-            val pattern =
-              fresh (map instantiate (HOLset.listItems schematic))
-                (instantiate rewritten)
+            val names = map instantiate (HOLset.listItems schematic)
+            val rename = fresh names
+            val pattern = rename (instantiate rewritten)
           in
-            not (is_instance pattern part) andalso
-            case led_from part pattern of
+            if is_instance pattern part then
+              case (budget,conditions) of
+                  (SOME b,[guard]) =>
+                    Portable.pointer_eq (part,to) andalso
+                    endpoint b (rename (instantiate guard))
+                      (map rename names) pattern
+                | _ => false
+            else case led_from part pattern of
                 NONE => false
               | SOME previous => reached [] previous
           end
@@ -6597,12 +6638,13 @@ datatype pending_rewrite =
   | Parent of simpLib.simpset * term * thm
 
 (* The context is split into conjuncts only where a rule applies. *)
-fun witnessed_reducer pending counters ss (rules : witnessed_rule list) =
+fun witnessed_reducer budget pending counters ss
+      (rules : witnessed_rule list) =
   let
     val rewritten =
       Susp.delay (fn () =>
         List.foldl (fn (rule, terms) =>
-                      add_rewritten (#theorem rule) (#left rule, terms))
+                      add_rewritten (#theorem rule) ((#left rule, []), terms))
           (rewritten_terms_of_sources (#1 (simpLib.rewrite_sources ss [])))
           rules)
     val net =
@@ -6655,7 +6697,8 @@ fun witnessed_reducer pending counters ss (rules : witnessed_rule list) =
                        List.foldl add_context_theorem (Susp.force rewritten)
                          theorems)
                    fun may_end rule side term =
-                     may_be_ended (Susp.force others) rule side term
+                     may_be_ended (Susp.force others) budget theorems rule
+                       side term
                    val held = ref NONE
                    fun defer th =
                      case !pending of
@@ -6707,13 +6750,13 @@ fun witnessed_reducer pending counters ss (rules : witnessed_rule list) =
    [Walked (Walked t)] while simplifying [Walked t]. Handle that private
    premise here unless the stock handler already does. Without a subgoaler
    the traversal simplifies conditions itself: omit the congruence. *)
-fun with_witnessed_rewrites _ _ ss [] = ss
-  | with_witnessed_rewrites pending counters ss rules =
+fun with_witnessed_rewrites _ _ _ ss [] = ss
+  | with_witnessed_rewrites budget pending counters ss rules =
       let
         fun install congruences = simpLib.++
           (ss, simpLib.named_merge_ss "WITNESSED"
                  [simpLib.dproc_ss
-                    (witnessed_reducer pending counters ss rules),
+                    (witnessed_reducer budget pending counters ss rules),
                   off_trial_ss,
                   simpLib.SSFRAG
                     {name = NONE, ac = [], convs = [], dprocs = [],
@@ -6822,12 +6865,12 @@ fun supplied_rules_without facts
         pending=pending}
   end
 
-fun install_supplied_rules
+fun install_supplied_rules budget
       (SuppliedRuleBinding {bundle,rules,witnessed,counters,pending,...}) ss =
   let
     fun rewrites (_,sources) = map (#2 o simpLib.source_rewrite) sources
   in
-    with_witnessed_rewrites pending counters
+    with_witnessed_rewrites budget pending counters
       (cited_orientation (List.concat (map rewrites rules))
          (simpLib.install_rewrite_bundle bundle [] ss))
       witnessed
@@ -7567,7 +7610,7 @@ fun bound_simplification_in budgeting runtime provide_table early =
         (supplied_converse_without facts early)
     fun install base =
       if supplied_rules_empty supplied then base
-      else install_supplied_rules supplied base
+      else install_supplied_rules (SOME budget) supplied base
     val initial = install prepared
     val binding =
       Susp.delay (fn () => bound_supplied_views (provide_table ()) early)
@@ -12640,7 +12683,7 @@ fun process_clasimp_args body base_cs base_ss =
                     prepare_invocation_rules
                       (withhold_undone_clasimp_simps ctxt arguments ambient)
                       (fact_theorems environment) arguments
-                  val ss = install_supplied_rules rules ambient
+                  val ss = install_supplied_rules NONE rules ambient
                   val reserved =
                     case clasetLib.reading_budget ctxt of
                         NONE => K false
