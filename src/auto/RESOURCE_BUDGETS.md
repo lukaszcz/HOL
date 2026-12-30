@@ -506,6 +506,12 @@ the total, so the second can overdraw it.
   This drops the identity proofs; it does not restore a use or rerun the
   simplifier. It costs a share for the syntax, permission and source
   checks, one application and the normalizations for the law and proof.
+  On a function equation, standalone AUTO can use one share before
+  extensional normalization to prove a cited equation's premise
+  pointwise with another citation. It requires the extensionality rule
+  and an installed application law for composition. C pays for the
+  term, type and inventory scans; A and N for specialization and proof.
+  A miss returns the charges and leaves the ordinary readings intact.
   AUTO uses one such share after the first tableau fails. When a sum
   meets a successor, it tries the successor as an offset. Where a cited
   implication has loose type variables, the tableau can also take it

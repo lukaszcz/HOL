@@ -1556,6 +1556,26 @@ val _ =
      fn () => auto_proves_quickly 3 andalso auto_proves_quickly 20)
 end
 
+local
+  val step = new_definition ("advance_def", ``advance (i:num) (s:num) = s``)
+  val first =
+    new_definition ("start_at_def", ``start_at (n:num) (s:num) = s``)
+  val last = new_definition ("end_at_def", ``end_at (n:num) (s:num) = s``)
+  val conditional = Tactical.prove
+    (``!n. (!a b. a < n ==> b < n ==>
+             advance a o advance b = advance b o advance a) ==>
+           start_at n = end_at n``,
+     Rewrite.REWRITE_TAC [first,last,boolTheory.FUN_EQ_THM])
+  val commute = Tactical.prove
+    (``!a b x. advance a (advance b x) = advance b (advance a x)``,
+     Rewrite.REWRITE_TAC [step])
+in
+val _ = check
+  ("AUTO proves a premise about compositions pointwise",
+   fn () => valid_closes (clasimpLib.AUTO_TAC [conditional,commute])
+              ([], ``start_at = end_at``))
+end
+
 (* The condition [?z. regrow_r c z /\ regrow_r d z] of [c = d] becomes
    [?z. z = regrow_f c /\ z = regrow_f d], whose [z = regrow_f c] is an
    instance of [x = y] again, with the condition

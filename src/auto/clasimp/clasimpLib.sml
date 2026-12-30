@@ -15025,6 +15025,44 @@ fun keeping_progress own_budget budget script goal ctxt =
              (fn () => Tactical.TRY tactic current context)
   in script attempt goal ctxt end
 
+fun specialization_scan candidate reserve =
+  let
+    fun type_nodes sub ty =
+      (candidate ();
+       if Type.is_vartype ty then
+         Option.app (type_nodes []) (Lib.subst_assoc (equal ty) sub)
+       else List.app (type_nodes sub) (#Args (Type.dest_thy_typeid ty)))
+    (* Account for the types a specialization copies and for
+       opening a prefix of binders with overlapping names. *)
+    fun scan sub t =
+      let
+        val binders = ref 0
+        fun leaf _ x = (type_nodes sub (type_of x); 1)
+        val nodes = raw_fold
+          {atom=leaf,bv=fn _ => fn _ => (candidate (); 1),
+           comb=fn _ => fn a => fn b => (candidate (); a+b+1),
+           abs=fn _ => fn _ => fn n =>
+             (candidate (); binders := !binders + 1; n+1)} 0 t
+      in reserve (nodes * !binders); nodes end
+  in scan end
+
+(* One prepared entry per installed piece. Other prepared fragments
+   may have hidden bounds even on apparently unconditional laws. *)
+fun own_pieces candidate history pieces =
+  let
+    fun ordinary [] pieces = null pieces
+      | ordinary (entry::rest) pieces =
+          (candidate ();
+           case entry of
+               simpLib.FRAGMENT {has_prepared_rules=true,...} =>
+                 (case pieces of [] => false
+                    | _::left => ordinary rest left)
+             | _ => ordinary rest pieces)
+  in
+    case history of simpLib.FRAGMENT _ :: _ => ordinary history pieces
+      | _ => false
+  end
+
 (* A marked rule can fire with an external hypothesis. While the
    premises of the selected branch are still in scope, discharge that
    hypothesis if the branch proves it. A later DISCH, after a split or
@@ -15070,23 +15108,7 @@ fun branch_support room given cs viewed
           searchBudget.charger trial
         fun reserve n = searchBudget.charge_many trial searchBudget.Candidate n
         fun occurs xs t = List.exists (fn u => (candidate (); aconv t u)) xs
-        fun type_nodes sub ty =
-          (candidate ();
-           if Type.is_vartype ty then
-             Option.app (type_nodes []) (Lib.subst_assoc (equal ty) sub)
-           else List.app (type_nodes sub) (#Args (Type.dest_thy_typeid ty)))
-        (* Account for the types a specialization copies and for
-           opening a prefix of binders with overlapping names. *)
-        fun scan sub t =
-          let
-            val binders = ref 0
-            fun leaf _ x = (type_nodes sub (type_of x); 1)
-            val nodes = raw_fold
-              {atom=leaf,bv=fn _ => fn _ => (candidate (); 1),
-               comb=fn _ => fn a => fn b => (candidate (); a+b+1),
-               abs=fn _ => fn _ => fn n =>
-                 (candidate (); binders := !binders + 1; n+1)} 0 t
-          in reserve (nodes * !binders); nodes end
+        val scan = specialization_scan candidate reserve
         (* Only implications which keep the arguments intact. Search
            backwards over the predicates; the branch supplies the only
            leaves. A cyclic component need be visited at most once. *)
@@ -15117,14 +15139,6 @@ fun branch_support room given cs viewed
            unknown bounds, as may a maker retained by clear_rules. *)
         fun independent () =
           let
-            fun ordinary [] pieces = null pieces
-              | ordinary (entry::rest) pieces =
-                  (candidate ();
-                   case entry of
-                       simpLib.FRAGMENT {has_prepared_rules=true,...} =>
-                         (case pieces of [] => false
-                            | _::left => ordinary rest left)
-                     | _ => ordinary rest pieces)
             val {limited,history,...} = flags viewed
           in
             isSome checkpoint andalso not limited andalso
@@ -15132,9 +15146,7 @@ fun branch_support room given cs viewed
             null (#witnessed data) andalso
             List.all (fn th => (candidate (); closed th)) (#originals data)
             andalso familiar andalso
-            (case history of simpLib.FRAGMENT _ :: _ =>
-               ordinary history (#pieces data)
-             | _ => false)
+            own_pieces candidate history (#pieces data)
           end
         fun supplied (source,table) =
           let
@@ -15466,8 +15478,156 @@ fun callback_bound_rules _ ambient rules [] goal ctxt = (ambient,rules)
            pending=ref Disabled}
       in (ambient,rules) end
 
+(* An introduction or elimination used as a logical shortcut must be
+   present as a declaration, not just derivable or similarly named. *)
+fun has_logical_rule candidate cs accepts theorem =
+  let
+    val rule = concl theorem
+    fun matches ({spec,thm,...} : clasetLib.aesop_rule) =
+      (candidate (); accepts spec andalso
+       HOLset.isEmpty (Thm.hypset thm) andalso aconv (concl thm) rule)
+  in candidate (); List.exists matches
+       (clasetLib.rules_for_derived_concl cs rule) end
+
+fun private_trial cs ss ctxt =
+  not (clasetLib.has_wrappers cs) andalso
+  not (isSome (clasetLib.reading_budget ctxt)) andalso
+  null (!callback_bindings) andalso not (#limited (traversal_flags ss))
+
+(* Compare functions one argument at a time. The ordinary extensional
+   pass can take a goal past the arity of a cited conditional equation.
+   At that arity, another fact can prove its premise pointwise, without
+   rewriting either side of the equation we are trying to use. *)
+fun pointwise_premise budget cs ss pieces facts w =
+  let
+    val {candidate,application,normalization} = searchBudget.charger budget
+    fun infer f arg = (application (); normalization (); f arg)
+    fun extend x th = infer Drule.EXT (infer (GEN x) th)
+    fun miss () = raise ERR "pointwise_premise" "no pointwise proof"
+    fun require b = if b then () else miss ()
+    val scan = scan_rigid candidate
+    val inspect = specialization_scan candidate
+      (searchBudget.charge_many budget searchBudget.Candidate) []
+    val _ = scan w
+    val _ = require (own_pieces candidate (#history (traversal_flags ss))
+                       pieces)
+    val (left,right) = boolSyntax.dest_eq w
+    val x = genvar (#1 (dom_rng (type_of left)))
+    val target = boolSyntax.mk_eq (mk_comb (left,x),mk_comb (right,x))
+    fun extensional {kind,safe,prio} =
+      kind = clasetRules.Intro andalso not safe
+    val _ = require (has_logical_rule candidate cs extensional
+                       boolTheory.EQ_EXT)
+    (* Read the application law from the current simpset, not the name
+       of the fragment that ordinarily installs it. *)
+    fun law source =
+      let
+        val _ = candidate ()
+        val th = #2 (simpLib.source_rewrite source)
+        val (l,r) = boolSyntax.dest_eq (concl th)
+        val (f,g) = combinSyntax.dest_o (rator l)
+        val v = rand l
+        val _ = scan (concl th)
+      in
+        HOLset.isEmpty (Thm.hypset th) andalso
+        (Tag.isEmpty (Thm.tag th) orelse Tag.isDisk (Thm.tag th)) andalso
+        List.all is_var [f,g,v] andalso
+        not (aconv f g orelse aconv f v orelse aconv g v) andalso
+        aconv r (mk_comb (f,mk_comb (g,v)))
+      end handle HOL_ERR _ => false
+    val apply = Susp.delay (fn () =>
+      case List.find law (simpLib.rewrite_source_handles ss) of
+          SOME h => Conv.REWR_CONV (#2 (simpLib.source_rewrite h))
+        | NONE => miss ())
+    fun citation fact =
+      let
+        val _ = candidate ()
+        val th = #theorem (clasetFacts.literal_view fact)
+        val _ = require (HOLset.isEmpty (Thm.hypset th) andalso
+                         not (clasetFacts.has_schematic_terms fact) andalso
+                         null (clasetFacts.fixed_terms fact))
+        val _ = inspect (concl th)
+      in th end
+    fun specialize th =
+      if not (boolSyntax.is_forall (concl th)) then th
+      else
+        let
+          val _ = candidate ()
+          val v = genvar (type_of (bvar (rand (concl th))))
+        in specialize (infer (SPEC v) th) end
+    fun by_fact eq fact =
+      let
+        val body = specialize (citation fact)
+        val _ = require (boolSyntax.is_eq (concl body))
+        val _ = (scan (concl body); scan eq)
+        val result = infer (fn t => Drule.PART_MATCH I body t) eq
+      in if aconv (concl result) eq then SOME result else NONE end
+      handle HOL_ERR _ => NONE
+    fun point l r =
+      let
+        val _ = require (combinSyntax.is_o l andalso combinSyntax.is_o r)
+        val z = genvar (#1 (dom_rng (type_of l)))
+        fun read t = infer (Susp.force apply) (mk_comb (t,z))
+        val a = read l and b = read r
+        val u = boolSyntax.rhs (concl a) and v = boolSyntax.rhs (concl b)
+        fun fact pair = Lib.get_first (by_fact (boolSyntax.mk_eq pair)) facts
+        val mid =
+          case fact (u,v) of
+              SOME th => th
+            | NONE =>
+                case fact (v,u) of
+                    SOME th => infer SYM th
+                  | NONE => miss ()
+      in extend z (infer (TRANS a) (infer (TRANS mid) (infer SYM b))) end
+    fun prove h =
+      let
+        val _ = candidate ()
+      in
+        if boolSyntax.is_forall h then
+          let val _ = normalization ()
+              val (v,p) = boolSyntax.dest_forall h
+          in infer (GEN v) (prove p) end
+        else if boolSyntax.is_imp_only h then
+          let val (a,b) = boolSyntax.dest_imp h
+          in scan a; infer (DISCH a) (prove b) end
+        else (scan h; Lib.uncurry point (boolSyntax.dest_eq h))
+      end
+    fun use fact =
+      let
+        val instance = infer (SPEC x) (citation fact)
+        val _ = require (boolSyntax.is_imp_only (concl instance))
+        val (premise,conclusion) = boolSyntax.dest_imp (concl instance)
+        val _ = (scan conclusion; require (aconv conclusion target))
+        val proof = prove premise
+        val result = extend x (infer (MP instance) proof)
+      in if aconv (concl result) w then SOME result else NONE end
+      handle HOL_ERR _ => NONE
+  in
+    case Lib.get_first use facts of
+        SOME proof => ([],K proof)
+      | NONE => miss ()
+  end
+
+fun with_pointwise_premise fresh depth cs facts
+      (BoundSimplification {rules=SuppliedRuleBinding data,initial,
+        own_budget,budget,checkpoint,familiar,...}) w ordinary ctxt =
+  case (facts,checkpoint) of
+      (_::_::_,SOME saved) =>
+        if !fresh andalso depth > 0 andalso own_budget andalso familiar
+           andalso function_equation w andalso null (#controls data)
+           andalso null (#counters data) andalso null (#witnessed data)
+           andalso private_trial cs initial ctxt then
+          (fresh := false;
+           try_proof saved
+             (searchBudget.with_at_most budget searchBudget.Application
+                witnessed_share (fn () => pointwise_premise budget cs initial
+                  (#pieces data) facts w))
+             (fn () => ordinary ctxt))
+        else ordinary ctxt
+    | _ => ordinary ctxt
+
 (* The views of auto in one reading of the invocation's facts. *)
-fun auto_bound room extend bounds budget (deeper,finish) {closing,facts}
+fun auto_bound fresh room extend bounds budget (deeper,finish) {closing,facts}
       state cs (goal as (given,_)) =
   let
     fun polymorphic fact =
@@ -15508,7 +15668,8 @@ fun auto_bound room extend bounds budget (deeper,finish) {closing,facts}
                  (SOME {rest=rest,retry=retry})) goal ctxt
           end)
       | NONE =>
-          deferred_view_tactic state (fn viewed => driver viewed NONE) goal
+          with_pointwise_premise fresh (#depth bounds) cs facts state (#2 goal)
+            (deferred_view_tactic state (fn viewed => driver viewed NONE) goal)
   end
 
 (* Even closing a child can break THENL or commit an ORELSE in a
@@ -15519,7 +15680,8 @@ fun auto_body close_only bounds budget =
     val room = ref {candidates=witnessed_share, applications=witnessed_share,
                     normalization=witnessed_share}
     val extend = close_only orelse null (!callback_bindings)
-  in auto_bound room extend bounds budget (deeper_searches budget) end
+  in auto_bound (ref true) room extend bounds budget (deeper_searches budget)
+  end
 
 (* [body] runs one reading. A callback shares its caller's budget, so
    even an open answer may need what is left for its continuation. *)
@@ -16403,22 +16565,6 @@ fun bound_prover budget ctxt scan assumptions given =
         Lib.rev_itlist discharge facts (Lib.rev_itlist supply work proof)
       end
   in (plan,finish) end
-
-(* An introduction or elimination used as a logical shortcut must be
-   present as a declaration, not just derivable or similarly named. *)
-fun has_logical_rule candidate cs accepts theorem =
-  let
-    val rule = concl theorem
-    fun matches ({spec,thm,...} : clasetLib.aesop_rule) =
-      (candidate (); accepts spec andalso
-       HOLset.isEmpty (Thm.hypset thm) andalso aconv (concl thm) rule)
-  in candidate (); List.exists matches
-       (clasetLib.rules_for_derived_concl cs rule) end
-
-fun private_trial cs ss ctxt =
-  not (clasetLib.has_wrappers cs) andalso
-  not (isSome (clasetLib.reading_budget ctxt)) andalso
-  null (!callback_bindings) andalso not (#limited (traversal_flags ss))
 
 (* Simplifying a witness can destroy the common form of two statements.
    Search the unsimplified sequent for one direct logical proof. Each
