@@ -1575,8 +1575,9 @@ QED
 
 Definition cpc_stoi_result_def:
   cpc_stoi_result s (i : int) =
-    FOLDL (\v d. 10 * v + (&d - 48)) (0 : int)
-      (TAKE (Num i) (smtstr_rep s))
+    if i < 0 then 0
+    else FOLDL (\v d. 10 * v + (&d - 48)) (0 : int)
+           (TAKE (Num i) (smtstr_rep s))
 End
 
 Definition cpc_itos_result_def:
@@ -1593,6 +1594,19 @@ Theorem cpc_stoi_result_zero[simp]:
   cpc_stoi_result s 0 = 0
 Proof
   simp [cpc_stoi_result_def]
+QED
+
+Theorem cpc_stoi_result_nonpositive:
+  i <= 0 ==> cpc_stoi_result s i = 0
+Proof
+  Cases_on `i = 0` >> simp [cpc_stoi_result_def] >>
+  strip_tac >> `i < 0` by intLib.ARITH_TAC >> simp []
+QED
+
+Theorem cpc_itos_result_nonpositive:
+  i <= 0 ==> cpc_itos_result n i = 0
+Proof
+  simp [cpc_itos_result_def, cpc_stoi_result_nonpositive]
 QED
 
 Theorem cpc_code_at[local]:
@@ -1619,7 +1633,7 @@ Proof
   `TAKE (SUC i) (smtstr_rep s) =
    SNOC (EL i (smtstr_rep s)) (TAKE i (smtstr_rep s))`
     by simp [SNOC_EL_TAKE] >>
-  simp [cpc_stoi_result_def, cpc_code_at, FOLDL_SNOC, INT_ADD_COMM]
+  simp [cpc_stoi_result_def, cpc_code_at, FOLDL_SNOC, INT_ADD_COMM] >> intLib.ARITH_TAC
 QED
 
 Theorem cpc_decimal_fold[local]:
