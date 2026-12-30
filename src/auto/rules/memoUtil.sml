@@ -17,11 +17,6 @@ fun per_thread_function make =
   let val own = per_thread make
   in fn argument => own () argument end
 
-val next_thread = Portable.make_counter {init = 0, inc = 1}
-val thread_number = per_thread next_thread
-
-val held_threads = 32
-
 (* The values are an immutable list, the thread that came last first, so
    it is read without the lock that guards an update. *)
 fun per_thread_held make =
@@ -29,27 +24,25 @@ fun per_thread_held make =
     val held = Sref.new []
     fun switch_to me =
       let
+        fun mine (thread, _) = ThreadLocal.equal (thread, me)
         val value =
-          case List.find (fn (thread, _) => thread = me) (Sref.value held) of
+          case List.find mine (Sref.value held) of
               SOME (_, value) => value
             | NONE => make ()
-        fun to_front entries =
-          let val others = List.filter (fn (thread, _) => thread <> me) entries
-          in
-            (me, value) ::
-            List.take (others, Int.min (length others, held_threads - 1))
-          end
+        fun other_running (entry as (thread, _)) =
+          not (mine entry) andalso ThreadLocal.isActive thread
       in
-        Sref.update held to_front;
+        Sref.update held
+          (fn entries => (me, value) :: List.filter other_running entries);
         value
       end
   in
     fn () =>
-      let val me = thread_number ()
+      let val me = ThreadLocal.self ()
       in
         case Sref.value held of
             (thread, value) :: _ =>
-              if thread = me then value else switch_to me
+              if ThreadLocal.equal (thread, me) then value else switch_to me
           | [] => switch_to me
       end
   end

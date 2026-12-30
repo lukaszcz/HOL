@@ -14,9 +14,9 @@ sig
   val per_thread_function : (unit -> 'a -> 'b) -> 'a -> 'b
   (* per_thread_held make is per_thread for an owner made while tactics
      run, such as a value kept with a simpset: each thread's [make ()]
-     lives and dies with the owner and takes no thread-local slot.  The
-     owner keeps the values of the 32 threads that asked most lately; a
-     thread beyond those makes its value afresh. *)
+     lives and dies with the owner and takes no thread-local slot.  A
+     running thread's value is kept however many other threads ask;
+     those of exited threads are dropped. *)
   val per_thread_held : (unit -> 'a) -> unit -> 'a
 
   (* keyed_memo same compute caches the value compute returned for the

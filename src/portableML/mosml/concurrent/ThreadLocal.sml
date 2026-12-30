@@ -6,4 +6,9 @@ struct
   fun get r = !r
   fun set (r, v) = r := SOME v
 
+  type thread = unit
+  fun self () = ()
+  fun equal _ = true
+  fun isActive () = true
+
 end

@@ -170,7 +170,8 @@ fun on_new_thread compute =
   end
 
 val own = (pairs_derived (), pairs_derived ())
-val another = on_new_thread pairs_derived
+val others = List.tabulate (40, fn _ => on_new_thread pairs_derived)
+val own_after = pairs_derived ()
 
 type report =
   {finished : int, cut : int, wrong : string list, names : string list}
@@ -268,6 +269,10 @@ val _ =
 
 val _ = tprint "each thread derives the constructor pairs it is charged for"
 val _ =
-  if #2 own = 0 andalso another > 0 then OK ()
+  if #2 own = 0 andalso own_after = 0 andalso
+     List.all (fn count => count > 0) others
+  then OK ()
   else die ("derived again: " ^ Int.toString (#2 own) ^
-            ", on a new thread: " ^ Int.toString another)
+            ", after other threads: " ^ Int.toString own_after ^
+            ", on new threads: " ^
+            String.concatWith "," (map Int.toString others))
