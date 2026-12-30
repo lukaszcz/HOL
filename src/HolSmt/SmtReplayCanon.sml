@@ -1529,18 +1529,14 @@ struct
       | NONE => raise Conv.UNCHANGED
     end
 
-  fun reflexive_canon_conv term =
+  (* Descend with checked anchors for applications and abstractions. *)
+  fun new_checked_descending_rewriter before_children after_children =
     let
-      val order = new_term_order ()
-      fun possible current =
-        boolSyntax.is_eq current andalso
-        order (boolSyntax.dest_eq current) = EQUAL
-      val reduce = reflexive_reduction order
       val seen = new_pointer_table ()
       fun equation original NONE = checked_refl original
         | equation _ (SOME theorem) = theorem
       fun visit current = SmtPointerTable.memo seen current (fn () =>
-        case reduce current of
+        case before_children current of
           SOME theorem => SOME theorem
         | NONE =>
             if Term.is_comb current then rebuild current
@@ -1568,14 +1564,23 @@ struct
                   (right_side left) (right_side right)
                 val theorem = application_bridge current target left right
               in
-                case reduce target of
+                case after_children target of
                   NONE => SOME theorem
                 | SOME reduced => SOME (Thm.TRANS theorem reduced)
               end
         end
+    in visit end
+
+  fun reflexive_canon_conv term =
+    let
+      val order = new_term_order ()
+      fun possible current =
+        boolSyntax.is_eq current andalso
+        order (boolSyntax.dest_eq current) = EQUAL
+      val reduce = reflexive_reduction order
     in
       if may_trigger possible term then
-        case visit term of
+        case new_checked_descending_rewriter reduce reduce term of
           SOME theorem => theorem
         | NONE => checked_refl term
       else checked_refl term
@@ -1736,46 +1741,41 @@ struct
      collection laws, including atoms below binders and opaque functions. *)
   fun finite_collection_conv premises accepts =
     let
-      val facts = List.foldl (fn (theorem, known) =>
+      val facts = Susp.delay (fn () => List.foldl (fn (theorem, known) =>
         let val atom = Thm.concl theorem in
           if is_finiteness atom
           then Redblackmap.insert (known, atom, theorem) else known
-        end) (Redblackmap.mkDict Term.compare) premises
+        end) (Redblackmap.mkDict (new_term_order ())) premises)
       val rules = Susp.force finite_collection_rules
       val memo = new_pointer_table ()
       fun prove tm =
         SmtPointerTable.memo memo tm (fn () => prove_one tm)
       and prove_one tm =
-        case Redblackmap.peek (facts, tm) of
+        (admit_native "finite-collection-atom" tm;
+         case Redblackmap.peek (Susp.force facts, tm) of
           SOME theorem => theorem
         | NONE =>
             case Lib.total finite_collection_leaf tm of
               SOME theorem => theorem
-            | NONE => Lib.tryfind (apply_rule tm) rules
+            | NONE => Lib.tryfind (apply_rule tm) rules)
       and apply_rule tm select =
         let
           val instance = select tm
           val (premises, _) = boolSyntax.strip_imp (Thm.concl instance)
         in Drule.LIST_MP (List.map prove premises) instance end
-      fun at_atom _ tm =
+      fun at_atom tm =
         if accepts tm then
-          SOME (SOME (Drule.EQT_INTRO (prove tm)))
-          handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
+          (SOME (Drule.EQT_INTRO (prove tm))
+           handle error as Feedback.HOL_ERR detail =>
+             if SmtResource.is_limit detail
+             then raise error else NONE
+           | Conv.UNCHANGED => NONE)
         else NONE
-      fun binder visit tm =
-        let
-          val _ = SmtResource.term_children tm
-          fun body term =
-            case visit term of
-              SOME proof => proof
-            | NONE => raise Conv.UNCHANGED
-        in SOME (Conv.ABS_CONV body tm) handle Conv.UNCHANGED => NONE end
-      val rewrite = new_shared_rewriter_with_binders binder (Lib.K Lib.I)
-        {whole = at_atom, node = fn _ => fn _ => NONE}
+      val rewrite = new_checked_descending_rewriter at_atom (fn _ => NONE)
     in fn term =>
-      (SmtResource.check_nodes "finite_collection_conv"
-         SmtResource.term_nodes_up_to SmtResource.max_bv_replay_term_nodes term;
-       case rewrite term of SOME theorem => theorem | NONE => Thm.REFL term)
+      (admit_count_up_to "finite_collection_conv"
+         SmtResource.max_bv_replay_term_nodes term;
+       case rewrite term of SOME theorem => theorem | NONE => checked_refl term)
     end
 
   val negation_conv =
