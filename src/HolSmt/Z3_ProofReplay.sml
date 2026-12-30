@@ -6968,35 +6968,6 @@ local
     | NONE => raise ERR "definition_normalization_prove"
         "the oriented equality is not reflexive"
 
-  (* Prove one arithmetic proposition before specializing it to the other
-     side of the equivalence. The polarity estimate chooses a proof attempt;
-     only the arithmetic theorem and its kernel instance establish equality. *)
-  fun arithmetic_instance_equivalence target =
-    let
-      val (left, right) = boolSyntax.dest_eq target
-      val _ = Term.type_of left = Type.bool orelse
-        raise ERR "arithmetic_instance_equivalence" "not a Boolean equality"
-      val _ = not (SmtPointerTable.shared_enough 8 SmtResource.term_children
-        {hint = SmtReplayImport.pointer_code 4, same = Portable.pointer_eq}
-        [left, right]) orelse
-        raise ERR "arithmetic_instance_equivalence" "shared arithmetic terms"
-      val (general, instantiation, reversed) =
-        (left, Term.match_term left right, false)
-        handle Feedback.HOL_ERR _ => (right, Term.match_term right left, true)
-      val truth_value =
-        if SmtArithProve.ordered_counterexample general then
-          Drule.EQF_INTRO (SmtArithProve.prove (boolSyntax.mk_neg general))
-        else Drule.EQT_INTRO (SmtArithProve.prove general)
-      val _ = List.null (Thm.hyp truth_value) orelse
-        raise ERR "arithmetic_instance_equivalence"
-          "arithmetic used hypotheses"
-      val instance = Drule.INST_TY_TERM instantiation truth_value
-      val equality = Thm.TRANS truth_value (Thm.SYM instance)
-    in
-      SmtSkeletonProve.exact_conclusion target
-        (if reversed then Thm.SYM equality else equality)
-    end
-
   fun definition_normalization_prove_with remember var_set definitions target =
     let
       val (normalization, normalized) =
@@ -7016,9 +6987,6 @@ local
           let
             val variables = HOLset.listItems
               (replay_free_variables normalized)
-            fun arithmetic () =
-              profile "definition-normalization(owner:arithmetic)"
-                SmtArithProve.prove normalized
             fun quantifier tm =
               boolSyntax.is_forall tm orelse boolSyntax.is_exists tm
           in
@@ -7029,12 +6997,10 @@ local
                 "normalized target has no selected arithmetic owner"
             else if (SmtResource.exists_dag quantifier normalized
                      handle Feedback.HOL_ERR _ => false) then
-              (* A quantified arithmetic guard may need only orientation;
-                 the unquantified arithmetic owner still handles residue. *)
               orient_definition_residue orientation
-                handle Feedback.HOL_ERR _ => arithmetic ()
-            else (arithmetic_instance_equivalence normalized
-                  handle Feedback.HOL_ERR _ => arithmetic ())
+            else
+              raise ERR "definition_normalization_prove"
+                "normalized target needs another proof method"
           end
     in
       transport decision
@@ -8685,119 +8651,6 @@ local
     z3_rewrite_in_step prove_closed prove_word prove_normalized_word
       false NONE false
 
-  (* Operand orientation preserves the unfolded circuit. When equally
-     sized circuits have different sharing, try orientation first so that
-     coincident subcircuits can become shared. Otherwise use the Boolean
-     prover directly. The second count traverses only the compact graph. *)
-  exception PURE_BOOLEAN_DECLINE
-
-  datatype circuit_shape =
-      CircuitLeaf
-    | CircuitGate of int * IntInf.int * circuit_shape list
-
-  fun rewrite_pure_boolean_schema (state : state) target =
-    let
-      val _ = if Library.no_fastpath () then raise PURE_BOOLEAN_DECLINE else ()
-      val (left, right) = boolSyntax.dest_eq target
-      val shapes = SmtPointerTable.new
-        {hint = SmtResource.pointer_code, initial = 1, plateau = 4093}
-      val gate_count = ref 0
-      fun unfolded CircuitLeaf = 0
-        | unfolded (CircuitGate (_, count, _)) = count
-      fun shape term =
-        SmtPointerTable.memo shapes term (fn () =>
-          if Term.is_var term then
-            if Term.type_of term = Type.bool then CircuitLeaf
-            else raise PURE_BOOLEAN_DECLINE
-          else case SmtSkeletonProve.skeleton_children term of
-            NONE => raise PURE_BOOLEAN_DECLINE
-          | SOME [] => CircuitLeaf
-          | SOME operands =>
-              let
-                val children = List.map shape operands
-                val count = List.foldl
-                  (fn (child, total) => unfolded child + total) 1 children
-                val id = !gate_count
-              in gate_count := id + 1; CircuitGate (id, count, children) end)
-      val left_shape = shape left
-      val left_gates = !gate_count
-      val right_shape = shape right
-      fun distinct root =
-        let
-          val seen = Array.array (!gate_count, false)
-          fun collect CircuitLeaf count = count
-            | collect (CircuitGate (id, _, children)) count =
-                if Array.sub (seen, id) then count
-                else
-                  (Array.update (seen, id, true);
-                   List.foldl (Lib.uncurry collect) (count + 1) children)
-        in collect root 0 end
-      val _ = if unfolded left_shape = unfolded right_shape andalso
-                 left_gates <> distinct right_shape
-              then raise PURE_BOOLEAN_DECLINE else ()
-      val decide = SmtSkeletonProve.propositional_prove_in
-        (#frontier_context state)
-      val full = SmtResource.with_resource_step_time "Skeleton"
-        "z3-pure-Boolean-rewrite"
-        (SmtSkeletonProve.propositional_prove_reusing_in (!gate_count)
-          (#frontier_context state))
-      val maximum = SmtResource.max_skeleton_replay_dag_nodes
-      (* Name common compound gates only on a large Boolean source. The
-         schematic theorem restores their exact values with one INST. *)
-      fun cut_prove target =
-        let
-          val seen = SmtReplayCanon.new_pointer_table ()
-          val renamed = SmtReplayCanon.new_pointer_table ()
-          val substitutions = ref []
-          fun collect term =
-            if not (SmtPointerTable.mark seen term) then ()
-            else case SmtPointerTable.lookup shapes term of
-              SOME (CircuitGate (id, _, _)) =>
-                if id < left_gates then
-                  let val name = Term.genvar Type.bool
-                  in SmtPointerTable.insert renamed term name;
-                     substitutions := (name |-> term) :: !substitutions end
-                else List.app collect
-                  (valOf (SmtSkeletonProve.skeleton_children term))
-            | _ => ()
-          val _ = collect right
-          val _ = not (null (!substitutions)) orelse
-            raise ERR "z3-rewrite-Boolean" "no common compound gates"
-          val nodes = ref (List.length (!substitutions))
-          fun abstract term = SmtPointerTable.memo renamed term (fn () =>
-            (nodes := !nodes + 1;
-             if !nodes > maximum then
-               raise ERR "z3-rewrite-Boolean" "common gate view is too large"
-             else if Term.is_comb term then
-               let
-                 val (operator, operand) = Term.dest_comb term
-                 val left = abstract operator
-                 val right = abstract operand
-               in
-                 if Portable.pointer_eq (operator, left) andalso
-                    Portable.pointer_eq (operand, right) then term
-                 else Term.mk_comb (left, right)
-               end
-             else term))
-          val schematic = abstract target
-          val _ = SmtWordProve.require_native_tree
-            "z3-rewrite-Boolean" schematic
-          val theorem = Thm.INST (!substitutions) (decide schematic)
-        in SmtSkeletonProve.exact_conclusion target theorem end
-      fun prove target =
-        if !gate_count <= maximum orelse left_gates = 0 then full target
-        else
-          case (SmtResource.try_cpu_slice SmtResource.max_bitblast_step_time
-                  (profile "rewrite(entry)(pure-Boolean:common)" cut_prove)
-                  target
-                handle Feedback.HOL_ERR _ => NONE) of
-            SOME theorem => theorem
-          | NONE => full target
-      val theorem = profile "rewrite(entry)(pure-Boolean)" prove target
-    in SOME theorem end
-    handle PURE_BOOLEAN_DECLINE => NONE
-         | Feedback.HOL_ERR _ => NONE
-
   (* Match the source application spine using checked definitions at its
      endpoints. Canonical orientation may no longer match their defining
      values. Leave unrelated binder bodies to the ordinary replay path. *)
@@ -8907,9 +8760,7 @@ local
      (fn () => NONE) of
      SOME theorem => (state, theorem)
    | NONE =>
-  (case rewrite_pure_boolean_schema state target of
-     SOME theorem => (state,theorem)
-   | NONE => let
+  let
     val trace = !(replay_completed_steps ()) < 100 andalso
       OS.Process.getEnv "HOL4_Z3_REPLAY_TRACE" = SOME "1"
     val _ = if trace then
@@ -8957,7 +8808,7 @@ local
     val _ = if trace then
       (Feedback.HOL_MESG "Z3 rewrite: proved";
        TextIO.flushOut TextIO.stdOut) else ()
-  in result end))))
+  in result end)))
 
   (* |- ~(!x. P x y) <=> ~(P (sk y) y)
      |- (?x. P x y) <=> P (sk y) y *)
