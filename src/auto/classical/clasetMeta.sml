@@ -1,6 +1,8 @@
 structure clasetMeta :> clasetMeta =
 struct
 
+structure ThreadLocal = memoUtil.Local
+
 open HolKernel
 
 type meta = term

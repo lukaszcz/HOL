@@ -1,16 +1,50 @@
 structure memoUtil :> memoUtil =
 struct
 
+(* A long list of Poly/ML thread-local keys slows even unrelated
+   lookups on that thread. Share one key between the search states,
+   not the states themselves: each thread owns an extensible array,
+   each slot has its own type witness. *)
+structure Local =
+struct
+  type 'a t = int * ('a -> UniversalType.t) * (UniversalType.t -> 'a option)
+
+  val next = Portable.make_counter {init = 0, inc = 1}
+  val cells : UniversalType.t option Dynarray.array ThreadLocal.t =
+    ThreadLocal.new ()
+
+  fun new () =
+    let val (wrap, unwrap) = UniversalType.embed ()
+    in (next (), wrap, unwrap) end
+
+  fun get (i, _, unwrap) =
+    case ThreadLocal.get cells of
+        SOME a => Option.mapPartial unwrap (Dynarray.sub (a, i))
+      | NONE => NONE
+
+  fun set ((i, wrap, _), value) =
+    let
+      val a =
+        case ThreadLocal.get cells of
+            SOME a => a
+          | NONE =>
+              let val a = Dynarray.array (i + 1, NONE)
+              in ThreadLocal.set (cells, a); a end
+    in
+      Dynarray.update (a, i, SOME (wrap value))
+    end
+end
+
 fun per_thread make =
   let
-    val cell = ThreadLocal.new ()
+    val cell = Local.new ()
   in
     fn () =>
-      case ThreadLocal.get cell of
+      case Local.get cell of
           SOME state => state
         | NONE =>
             let val state = make ()
-            in ThreadLocal.set (cell, state); state end
+            in Local.set (cell, state); state end
   end
 
 fun per_thread_function make =

@@ -1,6 +1,8 @@
 structure clasimpLib :> clasimpLib =
 struct
 
+structure ThreadLocal = memoUtil.Local
+
 open Abbrev HolKernel
 
 val ERR = mk_HOL_ERR "clasimpLib"

@@ -1,6 +1,8 @@
 structure linarithLib :> linarithLib =
 struct
 
+structure ThreadLocal = memoUtil.Local
+
 open Abbrev HolKernel Drule
 
 val ERR = mk_HOL_ERR "linarithLib"

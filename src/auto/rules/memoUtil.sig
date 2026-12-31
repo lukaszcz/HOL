@@ -2,6 +2,17 @@
    or the few most recent. *)
 signature memoUtil =
 sig
+  (* Like ThreadLocal, for the automation libraries' long-lived slots.
+     A fresh thread sees NONE until its first set on that slot.
+     As for per_thread, allocate at library load, not per search. *)
+  structure Local :
+  sig
+    type 'a t
+    val new : unit -> 'a t
+    val get : 'a t -> 'a option
+    val set : 'a t * 'a -> unit
+  end
+
   (* per_thread make is each thread's own [make ()], made at the thread's
      first call.  State that a search writes is held this way, so that
      searches on several threads do not overwrite each other's.  Every
