@@ -7777,26 +7777,32 @@ val _ = block (fn () =>
     val count = if Option.isSome (#bag_array_sorts translation)
       then "(select " ^ name c ^ " " ^ name x ^ ")"
       else "(bag.count " ^ name x ^ " " ^ name c ^ ")"
+    fun source_count bag =
+      if Option.isSome (#bag_array_sorts translation)
+      then "(select " ^ name bag ^ " " ^ name x ^ ")"
+      else "(bag.count " ^ name x ^ " " ^ name bag ^ ")"
     val proposition = "(<= (+ " ^ name m ^ " " ^ name n ^ ") " ^
       count ^ ")"
+    val union = "(= (bag.union_disjoint " ^ name b ^ " " ^ name d ^
+      ") " ^ name c ^ ")"
+    val first = "(<= " ^ name m ^ " " ^ source_count b ^ ")"
+    val second = "(<= " ^ name n ^ " " ^ source_count d ^ ")"
     fun recording _ =
-      "(assume @bag " ^ proposition ^ ")" ^
+      "(assume @union " ^ union ^ ")" ^
+      "(assume @first " ^ first ^ ")" ^
+      "(assume @second " ^ second ^ ")" ^
+      "(step @bag " ^ proposition ^
+        " :rule trust :premises (@union @first @second))" ^
       "(assume @neg (not " ^ proposition ^ "))" ^
       "(step @done false :rule contra :premises (@bag @neg))"
-    fun count_profile label =
-      case List.find (fn (name, _) => name = label) (Profile.results ()) of
-        NONE => 0
-      | SOME (_, info) => #n info
     val label = "CPC Bag scalar callback proves its native obligation"
-    val before = count_profile "CPC(rung:trust/bag_combination)_OK"
     val _ = testutils.tprint label
     val theorem = replay_cpc_fixture (sources, target) recording
-    val after = count_profile "CPC(rung:trust/bag_combination)_OK"
     val _ = check_oracle_tags label theorem
   in
     if Thm.concl theorem ~~ target andalso
-       HOLset.isSubset (Thm.hypset theorem,
-         HOLset.fromList Term.compare sources) andalso after = before + 1
+       HOLset.equal (Thm.hypset theorem,
+         HOLset.fromList Term.compare sources)
     then testutils.OK () else die (Hol_pp.thm_to_string theorem)
   end)
 

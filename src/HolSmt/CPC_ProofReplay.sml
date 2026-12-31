@@ -13756,8 +13756,7 @@ in
       val limited = ref Term.empty_tmset
       val contextual = ref (Redblackmap.mkDict Term.compare)
       fun defer_combination hypothesis combine =
-        (contextual := Redblackmap.insert (!contextual, hypothesis,
-           fn () => profile "CPC(rung:trust/bag_combination)" combine ());
+        (contextual := Redblackmap.insert (!contextual, hypothesis, combine);
          raise ERR "discharge_later_checked_steps"
            "contextual arithmetic can follow source hypothesis matching")
       fun prove_exact_hyp proof result =
