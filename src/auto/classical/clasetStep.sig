@@ -49,6 +49,10 @@ sig
   val single_step_in : Context.t -> clasetLib.claset -> node ->
     {states : node seq.seq, omitted : unit -> node seq.seq option}
   val close_assumptions : node -> node option
+  (* Try one predicate satisfying all the sibling goals, using just
+     conjunction steps and assumption. *)
+  val joint_witness : Context.t -> clasetLib.claset ->
+                      node * goalpos -> node option
   (* [first_step_in_with charge tried ctxt cs node] is [step_in_with] at the
      first goal of [node] that has a step.  [charge] is charged a candidate
      for each such pair, and safe steps as in [fold_safe_saturation].  A

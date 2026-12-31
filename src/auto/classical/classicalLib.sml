@@ -289,7 +289,8 @@ fun metered_returns ({reaching, ...} : meter) input =
 fun charging ({stepping, ...} : meter) =
   {derive = listUtil.no_checkpoint, taken = stepping} : clasetStep.charges
 
-fun depth_driver (meter as {going, both_orders, ...} : meter) step ctxt cs =
+fun depth_driver joint (meter as {going, both_orders, ...} : meter)
+      step ctxt cs =
   clasetSearch.CHECKED_DEPTH_SOLVE (classical_level ctxt)
     {select = settled_position,
      select_beside = if both_orders then SOME closable_position else NONE,
@@ -301,7 +302,7 @@ fun depth_driver (meter as {going, both_orders, ...} : meter) step ctxt cs =
              step (charging meter) ctxt cs (node, pos)
          val {first, left} = metered_returns meter (node, pos)
        in
-         {states = first (project_steps steps),
+         {states = first (joint (node,pos) (project_steps steps)),
           passed_over =
             fn () =>
               let val {valued, open_steps} = passed_over ()
@@ -368,10 +369,10 @@ fun astar_driver order meter step ctxt cs =
     (metered_frontier meter
        (expand_at (step (charging meter) ctxt) cs 1))
 
-fun fast_with meter cs goal ctxt =
-  solve (depth_driver meter clasetStep.fast_step_in ctxt cs) goal ctxt
-fun slow_with meter cs goal ctxt =
-  solve (depth_driver meter slow_steps ctxt cs) goal ctxt
+fun fast_with joint meter cs goal ctxt =
+  solve (depth_driver joint meter clasetStep.fast_step_in ctxt cs) goal ctxt
+fun slow_with joint meter cs goal ctxt =
+  solve (depth_driver joint meter slow_steps ctxt cs) goal ctxt
 fun best_with order meter cs goal ctxt =
   solve (best_driver order meter clasetStep.step_in_with ctxt cs) goal ctxt
 
@@ -627,8 +628,20 @@ fun CS_SEARCH_APART charge cs search goal ctxt =
     safe_close true charge cs search goal ctxt
   else search goal ctxt
 
-fun CS_FAST_TAC cs goal ctxt = fast_with (meter_in ctxt) cs goal ctxt
-fun CS_SLOW_TAC cs goal ctxt = slow_with (meter_in ctxt) cs goal ctxt
+(* The extra proof attempt is private to the unmetered search. Its
+   result does not replace any of the ordinary states. *)
+fun separate _ states = states
+fun joint ctxt cs =
+  if isSome (clasetLib.reading_budget ctxt) orelse clasetLib.has_wrappers cs
+  then separate
+  else fn input => fn states =>
+    case clasetStep.joint_witness ctxt cs input of
+        SOME proof => seq.cons proof states
+      | NONE => states
+fun CS_FAST_TAC cs goal ctxt =
+  fast_with (joint ctxt cs) (meter_in ctxt) cs goal ctxt
+fun CS_SLOW_TAC cs goal ctxt =
+  slow_with (joint ctxt cs) (meter_in ctxt) cs goal ctxt
 fun CS_BEST_TAC cs goal ctxt =
   best_with (with_facts clasetSearch.CHECKED_BEST_FIRST
                clasetSearch.CHECKED_BEST_FIRST_BY ctxt cs)
@@ -655,8 +668,8 @@ fun in_turns engine turns cs =
             (weighed_meter_in
                {weight = simplifying_weight, look = simplifier_look} ctxt))
          cs goal ctxt)
-fun CS_FAST_TAC_IN_TURNS turns = in_turns fast_with turns
-fun CS_SLOW_TAC_IN_TURNS turns = in_turns slow_with turns
+fun CS_FAST_TAC_IN_TURNS turns = in_turns (fast_with separate) turns
+fun CS_SLOW_TAC_IN_TURNS turns = in_turns (slow_with separate) turns
 fun CS_BEST_TAC_IN_TURNS turns =
   in_turns (best_with clasetSearch.CHECKED_BEST_FIRST) turns
 

@@ -3840,6 +3840,111 @@ fun close_assumptions node =
         NONE => NONE
       | SOME (_, next) => close_assumptions next
 
+(* Look up the elimination by statement. Loading the theory that
+   declares it would install its other rules even in a bare claset. *)
+val conjunction_elimination =
+  let
+    val p = mk_var ("p",Type.bool)
+    val q = mk_var ("q",Type.bool)
+    val r = mk_var ("r",Type.bool)
+  in
+    list_mk_forall ([p,q,r],
+      mk_imp (mk_conj (p,q),mk_imp (mk_imp (p,mk_imp (q,r)),r)))
+  end
+
+(* [?P x |- A x] and [?P y |- B y] suggest a witness for a third
+   sibling [A z, B z |- ?P z]. Read both applications and memberships.
+   Use only the conjunction rules, not a second safe search. Bound
+   both the sibling comparisons and the steps on the larger instance.
+   Requiring bare applications to parameters keeps substitution from
+   exposing arbitrary beta redexes in the other goals. *)
+fun joint_witness ctxt cs (node,pos) =
+  if clasetGoal.goal_count node < 3 orelse clasetGoal.goal_count node > 32
+     orelse not (clasetGoal.has_unknowns node pos) then NONE
+  else let
+    val store = clasetGoal.store node
+    fun read tm =
+      if clasetNorm.is_membership tm then (rand tm, rand (rator tm))
+      else dest_comb tm
+    fun application tm =
+      let val (p,x) = read tm
+      in
+        if clasetMeta.is_open_meta store p andalso
+           is_var x andalso clasetMeta.is_eigen store x
+        then SOME (p,x) else NONE
+      end handle HOL_ERR _ => NONE
+    fun active kind statement =
+      let
+        fun present ({spec,thm,...} : clasetLib.aesop_rule) =
+          if #kind spec = kind andalso #safe spec andalso
+             HOLset.isEmpty (Thm.hypset thm) andalso
+             aconv (concl thm) statement then SOME thm else NONE
+      in Lib.get_first present
+           (clasetLib.rules_for_derived_concl cs statement) end
+    fun finish rules 0 _ = NONE
+      | finish (rules as (intro,elim)) fuel current =
+          if clasetGoal.goal_count current = 0 then SOME current
+          else let
+            val input = (current,1)
+            fun next (_,child) = finish rules (fuel-1) child
+            fun apply e th =
+              let val step = rule_step (traceUtil.level_of
+                                clasetReplay.tracer ctxt)
+                    {theorem=th,elim=e,mode=clasetUnify.Match}
+                    searchBudget.free_charger
+              in Option.mapPartial next (first_result (step input)) end
+          in
+            case first_result (direct_step assumption_only input) of
+                SOME result => next result
+              | NONE =>
+                  let val (_,w) = clasetGoal.render current 1
+                  in
+                    if is_conj w orelse
+                       clasetNorm.is_membership w andalso is_abs (rand w)
+                    then apply false intro else apply true elim
+                  end
+          end
+    fun witness (p,arg) =
+      let
+        val goals = clasetGoal.render_goals node
+        val terms = List.concat (map (fn (asl,w) => w::asl) goals)
+        val x = variant (free_varsl terms) arg
+        fun same tm =
+          case application tm of
+              SOME (q,y) => if aconv p q then SOME y else NONE
+            | NONE => NONE
+        fun required (hyps,goal) =
+          case List.mapPartial same hyps of
+              [y] => if free_in y goal andalso
+                        not (clasetMeta.mentions_meta goal)
+                     then SOME (subst [y |-> x] goal) else NONE
+            | _ => NONE
+        val parts = op_mk_set aconv (List.mapPartial required goals)
+        fun supports (hyps,goal) =
+          case same goal of
+              NONE => false
+            | SOME y => List.all (fn a => tmem (subst [x |-> y] a) hyps) parts
+        fun plain tm =
+          case application tm of
+              SOME (q,_) => aconv p q
+            | NONE => not (clasetMeta.mentions_meta tm)
+      in
+        if length parts < 2 orelse not (List.all plain terms) orelse
+           not (List.exists supports goals) then NONE
+        else case (active clasetRules.Intro (concl boolTheory.AND_INTRO_THM),
+                   active clasetRules.Elim conjunction_elimination) of
+            (SOME intro,SOME elim) =>
+              Option.mapPartial (fn s =>
+                finish (intro,elim) 128 (clasetGoal.extend_store s node))
+                (clasetMeta.bind (p,mk_abs (x,list_mk_conj parts)) store)
+          | _ => NONE
+      end
+    val (asl,w) = clasetGoal.render node pos
+  in
+    if clasetGoal.formula_size node > 1024 then NONE
+    else Option.mapPartial witness (Lib.get_first application (w::asl))
+  end
+
 (* A sibling can supply the pair read by FST p or FST (SND p).
    It cannot turn a rigid k x into a pair just by choosing x. *)
 fun reads_unknown head tm =

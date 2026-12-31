@@ -10671,6 +10671,21 @@ val _ =
         [classicalLib.ASTAR_TAC, classicalLib.FIRST_BEST_TAC])
   end
 
+val _ =
+  let
+    fun shared tm = List.all (fn tac => closes_in_time (tac []) ([],tm))
+                      [classicalLib.FAST_TAC, classicalLib.SLOW_TAC]
+  in
+    test ("a predicate satisfies three separate requirements",
+      fn () => shared
+        ``?p. (!x:'a. p x ==> A (f x)) /\ (!y. p y ==> B y) /\
+              (!w. p w ==> C w) /\ (!z. B z /\ C z /\ A (f z) ==> p z)``);
+    test ("a set combines the requirements on its members",
+      fn () => shared
+        ``?s. (!x:'a. x IN s ==> A x) /\ (!y. y IN s ==> B y) /\
+              (!z. A z /\ B z ==> z IN s)``)
+  end
+
 (* No value of [x] gives [stuck_n x] a step, and the goal beside it has
    solutions without end: a search that went on there would not end. *)
 val stuck_all_def =
