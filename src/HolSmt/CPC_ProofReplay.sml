@@ -8309,9 +8309,9 @@ local
         end
       val fp_lowering = Portable.HOLSusp.delay SmtFpGraph.new_lowering
       fun replay_fp () =
-        SmtFpProve.fp_prove_with_atom_lowering
+        SmtStepProve.prove_fp_with_atom_lowering
           (SmtFpGraph.lower_atom_in (Portable.HOLSusp.force fp_lowering))
-          SmtArithProve.prove [] target
+          target
       fun replay_fp_word_circuit retained () =
         let
           fun fp_source term =
@@ -9177,7 +9177,8 @@ local
         end
       fun replay_fp_contextual () =
         SmtStepProve.prove_scoped_skeleton prems
-          (fn () => HOLset.listItems (#asserted_hyps state) @ #scope_hyps state)
+          (fn () =>
+            HOLset.listItems (#asserted_hyps state) @ #scope_hyps state)
           target
       (* A CPC TRUST step is never accepted as a theorem.  Retain its exact
          proposition only as a deferred hypothesis; [check_proof_impl]

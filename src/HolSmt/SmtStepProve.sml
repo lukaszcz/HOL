@@ -361,6 +361,10 @@ struct
         theorem premises
     end
 
+  fun prove_fp_with_atom_lowering lower_atom target =
+    SmtFpProve.fp_prove_with_atom_lowering lower_atom
+      SmtArithProve.prove [] target
+
   (* The methods of one theory for [t], as rungs of a budget ladder.  The
      string searches are not among them (see [prove_under]).  String
      evaluation is left out if not [evaluate]. *)
