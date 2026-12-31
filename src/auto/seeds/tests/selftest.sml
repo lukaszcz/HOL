@@ -1475,7 +1475,14 @@ val _ = check
    fn () => List.all (fn rule => closes_within 20
      (clasimpLib.AUTO_TAC [rule])
      ([], ``painted a a ==> ?s. a IN s /\ !x. x IN s ==> edge x x``))
-     [clasetLib.Intro plain, clasetLib.Dest denied])
+     [clasetLib.Intro plain, clasetLib.Dest denied, clasetLib.SIntro plain])
+val _ = check
+  ("A safe membership rule supplies a set before it is read as a formula",
+   fn () => List.all (fn tactic => closes_within 20
+     (tactic [clasetLib.SIntro pair])
+     ([], ``painted a b ==>
+            ?s. (a,b) IN s /\ !x y. (x,y) IN s ==> edge x y``))
+     [classicalLib.FAST_TAC, classicalLib.SLOW_TAC, tableauLib.BLAST_TAC])
 val _ = check
   ("BLAST takes a triple comprehension from a stored introduction",
    fn () =>

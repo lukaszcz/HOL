@@ -4,6 +4,14 @@ sig
 
   type origin = string * string
 
+  val bound_as_variable : bool
+  (* Visit the expanded tree before raw_fold forces a suspended
+     substitution. Check the whole type of each abstraction before
+     opening it. No work on a kernel without suspensions. *)
+  val visit_suspended :
+    {node : unit -> unit, binder : hol_type -> unit, inference : unit -> unit}
+    -> term -> unit
+
   (* Beta, eta, [x IN (\y. b)], a membership in a connective short of its
      last argument ([x IN $= a] is [a = x]), and [FST]/[SND] of a pair,
      everywhere; no membership crossing. *)

@@ -50,6 +50,7 @@ sig
      the introductions cut off by a unifier that split a pair. *)
   val single_step_in : Context.t -> clasetLib.claset -> node ->
     {states : node seq.seq, omitted : unit -> node seq.seq option}
+  val conjunction_elimination : term
   val close_assumptions : node -> node option
   (* Try one predicate satisfying all the sibling goals, using just
      conjunction steps and assumption. *)

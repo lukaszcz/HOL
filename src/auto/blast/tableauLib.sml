@@ -567,27 +567,6 @@ val generator_basis =
 in
 fun require true = () | require false = raise Miss
 
-fun small_input () =
-  let
-    (* Bound the input before opening binders, copying the rule or
-       comparing terms. Reject redexes, including paired applications,
-       and bound variables used as functions. Their expansion can be
-       far larger than the term presented to the search. *)
-    val room = ref 1024
-    fun tick () = (require (!room > 0); room := !room - 1)
-    fun inspect_type ty =
-      (tick ();
-       if Type.is_vartype ty then ()
-       else List.app inspect_type (#Args (Type.dest_thy_typeid ty)))
-    val inspect = Term.raw_fold
-      {atom = fn _ => fn t =>
-         (tick (); require (not (clasetNet.reads_pairs t));
-          inspect_type (type_of t); false),
-       bv = fn _ => fn _ => (tick (); true),
-       comb = fn _ => fn f => fn _ => (tick (); require (not f); false),
-       abs = fn _ => fn _ => fn _ => (tick (); true)} 0
-  in inspect end
-
 fun present rules (spec : clasetLib.rulespec, (_, th)) =
   List.exists
     (fn (other : clasetLib.rulespec, (_, rule)) =>
@@ -613,10 +592,10 @@ fun short_search ctxt trial limit goal =
 fun generated cs limit (goal as (asl, w)) ctxt =
   let
     open boolSyntax
-    val inspect = small_input ()
+    val inspect = clasetFormer.small_input ()
     val _ = inspect w
     val _ = require (is_conj (#2 (strip_exists w)))
-    val _ = List.app (ignore o inspect) asl
+    val _ = List.app inspect asl
     (* Only try a generator whose atomic guard already has a seed. *)
     fun eligible tm =
       let
@@ -656,148 +635,25 @@ fun generated cs limit (goal as (asl, w)) ctxt =
     SOME ([], fn [] => th | _ => raise Fail "generated: closed goal")
   end handle Miss => NONE | HOL_ERR _ => NONE
 
-(* An introduction of [a IN {f x | P x}] has already been read as
-   [?x. a = f x /\ P x]. If its guard holds, the rule supplies both
-   the set and a proof of membership. Try that set for [?s. a IN s /\
-   (!y. b y IN s ==> Q y)]. Only the second conjunct needs a search.
-   For a plain comprehension, [P x] is the conclusion; a destruction
-   from [~P x] to the negated guard gives the same evidence. Neither
-   rule changes its reading in the ordinary tableau. *)
 val pair_rules = List.filter
   (fn (spec : clasetLib.rulespec, _) => #kind spec = clasetRules.Dest)
   (clasetLib.iff_rules "pair" pairTheory.CLOSED_PAIR_EQ)
 
-fun comprehension cs limit (assumptions, goal) ctxt =
+fun comprehension cs limit goal ctxt =
   let
-    open boolSyntax
-    val inspect = small_input ()
-    val _ = inspect goal
-    val (asl, w, finish) =
-      if is_imp_only goal then
-        let val (a,b) = dest_imp_only goal
-        in (a::assumptions, b, DISCH a) end
-      else (assumptions, goal, Lib.I)
-    val (set, body) = dest_exists w
-    val (member, property) = dest_conj body
-    val (item, s) = dest_IN member
-    val (args, implication) = strip_forall property
-    val (premise, result) = dest_imp_only implication
-    val (example, s') = dest_IN premise
-    val _ = require (aconv s set andalso aconv s' set andalso
-                     not (tmem set args) andalso
-                     not (List.exists (free_in set) [item, example, result]))
-    (* Ask only for a projection. The image and example have distinct
-       variables. A rule can repeat a parameter on the concrete side
-       of the equation. Every tuple must name all its binders, lest an
-       unmatched variable coincide with one from another scope. *)
-    fun tuple repeat vars t =
+    fun prove question =
       let
-        fun visit t seen =
-          if pairSyntax.is_pair t then
-            let val (a,b) = pairSyntax.dest_pair t
-            in visit b (visit a seen) end
-          else if repeat andalso tmem t seen then seen
-          else (require (tmem t vars andalso not (tmem t seen)); t::seen)
-      in require (length (visit t []) = length vars) end
-    fun argument t =
-      is_var t orelse pairSyntax.is_pair t andalso
-        let val (a,b) = pairSyntax.dest_pair t
-        in argument a andalso argument b end
-    fun atom accept t =
-      let val (head, xs) = strip_comb t
-      in is_const head andalso List.all accept xs andalso
-         not (is_eq t orelse is_neg t orelse is_imp_only t orelse
-              is_disj t orelse is_conj t orelse is_forall t orelse
-              is_exists t orelse clasetNorm.is_membership t)
-      end
-    val _ = tuple false args example
-    fun plain t =
-      if is_comb t then plain (rator t) andalso plain (rand t)
-      else not (is_abs t)
-    val _ = require (atom is_var result andalso plain item)
-    val _ = List.app (ignore o inspect) assumptions
-    val _ = require (clasetLib.rule_count cs <= 1024)
-    val rules = clasetLib.rules_of cs
-    val _ = require (List.all (present rules)
-                      (clasetLib.rules_of generator_basis))
-    fun offer more ({kind,safe,...} : clasetLib.rulespec, (_, th)) =
-      if not (kind = clasetRules.Intro orelse
-              more andalso kind = clasetRules.Dest) orelse safe orelse
-         not (HOLset.isEmpty (Thm.hypset th)) then NONE
-      else
-        let
-          val _ = small_input () (concl th)
-          val (vars, rule) = strip_forall (concl th)
-          val (a,b) = dest_imp_only rule
-          val backwards = kind = clasetRules.Dest
-          val (guard, conclusion) =
-            if backwards then (dest_neg b, dest_neg a) else (a,b)
-          val atomic = atom (if more then argument else is_var)
-          val _ = require (atomic guard)
-          fun projection image condition =
-            let val parts = strip_conj condition
-                val (rename, tys) = match_term image example
-            in require (null tys andalso List.all atomic parts andalso
-                        tmem result (map (subst rename) parts)) end
-          fun image_set () =
-            let
-              val (bound, pair) = strip_exists conclusion
-              val (eq, condition) = dest_conj pair
-              val (pattern, image) = dest_eq eq
-              val _ = require (not (List.exists
-                        (fn v => free_in v pattern) bound))
-              val _ = tuple more vars pattern
-              val _ = tuple false bound image
-              val _ = projection image condition
-              val x = variant (free_varsl [image, condition] @ bound)
-                        (mk_var ("x",type_of item))
-            in
-              (pattern, mk_abs (x, list_mk_exists
-                (bound, mk_conj (mk_eq (x, image), condition))))
-            end
-          (* A plain comprehension has no image equality: its predicate
-             is already the conclusion, applied to the rule variable. *)
-          val (pattern,pred) =
-            if is_exists conclusion then image_set ()
-            else case vars of
-                     [v] => (require (more andalso is_var example andalso
-                                      is_conj conclusion);
-                             projection v conclusion;
-                             (v, mk_abs (v,conclusion)))
-                   | _ => raise Miss
-          val _ = require (null (free_vars pred))
-          val (sigma, types) = match_term pattern item
-          val premise = subst sigma guard
-          val _ = require (null types andalso tmem premise asl)
-          val instance = Drule.SPECL (map (subst sigma) vars) th
-          val first =
-            if backwards then
-              let val denied = fst (dest_imp_only (concl instance))
-                  val contra = MP instance (ASSUME denied)
-              in CCONTR (dest_neg denied)
-                   (MP (NOT_ELIM contra) (ASSUME premise)) end
-            else MP instance (ASSUME premise)
-          val eq = clasetNorm.goal_reduce_conv (mk_IN (item, pred))
-        in SOME (pred, EQ_MP (SYM eq) first) end
-        handle Miss => NONE | HOL_ERR _ => NONE
-    (* Keep the first linear introduction: a different set, even one
-       with the same projection, can cost more to verify. *)
-    val (pred, first) =
-      case Lib.get_first (offer false) rules of
-          SOME r => r
-        | NONE => (case Lib.get_first (offer true) rules of
-                       SOME r => r | NONE => raise Miss)
-    fun add (r as (spec, named), trial) =
-      if present rules r then clasetLib.add_rule spec named trial else trial
-    val trial = List.foldl add generator_basis pair_rules
-    val question = subst [set |-> pred] property
-    val (goals, validate) = short_search ctxt trial (limit-1) ([], question)
-    val _ = require (null goals)
-    val th = finish (Thm.EXISTS (w, pred) (CONJ first (validate [])))
-    val _ = require (aconv (concl th) goal andalso
-                     List.all (fn h => tmem h assumptions) (hyp th))
+        val rules = clasetLib.rules_of cs
+        val _ = require (List.all (present rules)
+                          (clasetLib.rules_of generator_basis))
+        fun add (r as (spec, named), trial) =
+          if present rules r then clasetLib.add_rule spec named trial
+          else trial
+        val trial = List.foldl add generator_basis pair_rules
+        val (goals, validate) = short_search ctxt trial (limit-1) ([],question)
+      in require (null goals); validate [] end
   in
-    SOME ([], fn [] => th | _ => raise Fail "comprehension: closed goal")
+    Option.map (fn th => ([], K th)) (clasetFormer.comprehension cs goal prove)
   end handle Miss => NONE | HOL_ERR _ => NONE
 end
 

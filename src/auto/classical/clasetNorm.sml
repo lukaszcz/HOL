@@ -8,6 +8,39 @@ type origin = string * string
 fun error (origin_structure, origin_function) message =
   raise mk_HOL_ERR origin_structure origin_function message
 
+(* Whether raw_fold shows a bound occurrence as its binder's variable,
+   as the experimental kernel does, rather than as an index. *)
+val bound_as_variable =
+  let val x = mk_var ("x", Type.bool)
+  in
+    raw_fold
+      {atom = fn _ => fn _ => true, bv = fn _ => fn _ => false,
+       comb = fn _ => fn _ => fn x => x, abs = fn _ => fn _ => fn b => b}
+      0 (mk_abs (x, x))
+  end
+
+(* On the indexed kernel raw_fold normalizes suspended substitutions
+   before calling back. Walk applications one node at a time first.
+   Open binders lazily with a dummy: only size matters, not names.
+   The named kernel has no suspensions and its Beta is eager. *)
+fun visit_suspended {node,binder,inference} =
+  let
+    fun visit t =
+      (node ();
+       if is_comb t then (visit (rator t); visit (rand t))
+       else if is_abs t then
+         let
+           (* REFL instantiates equality at the result type too. *)
+           val ty = type_of t
+           val _ = binder ty
+           val x = mk_var ("x",fst (Type.dom_rng ty))
+           val _ = inference ()
+           val eq = REFL (mk_comb (t,x))
+           val _ = inference ()
+         in visit (rhs (concl (Thm.Beta eq))) end
+       else ())
+  in if bound_as_variable then ignore else visit end
+
 (* [IN] is a boolTheory constant, [IN = \x f. f x], so [x IN P] and [P x]
    are one proposition written two ways, and a search that reads them as
    two atoms cannot get from one to the other.  Membership is the normal

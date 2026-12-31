@@ -50,4 +50,13 @@ sig
     scope -> clasetLib.fact_consumer ->
     ('a -> clasetLib.claset -> tactic) ->
     clasetLib.claset -> thm list -> tactic
+
+  (* One size and expansion check shared by the terms of a trial.
+     Raises HOL_ERR when the trial should be declined. *)
+  val small_input : unit -> term -> unit
+
+  (* A guarded rule in the read claset can name a set satisfying the
+     first conjunct. Ask the engine to prove the second, with that same
+     set substituted. Return only a complete proof supported by the goal. *)
+  val comprehension : clasetLib.claset -> goal -> (term -> thm) -> thm option
 end

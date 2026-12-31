@@ -1176,6 +1176,69 @@ local
       val px = mk_comb (p,x)
     in list_mk_forall ([p,x], mk_imp (px, mk_exists (x,px))) end
 
+  (* Verify a set's defining property with just the eliminations for
+     tuples and conjunctions. In particular do not turn a guarded
+     introduction loose on its own conclusion. *)
+  val exists_elim =
+    let
+      val p = mk_var ("P", Type.alpha --> Type.bool)
+      val q = mk_var ("q", Type.bool)
+      val x = mk_var ("x", Type.alpha)
+      val px = mk_comb (p,x)
+      val premise = mk_forall (x,mk_imp (px,q))
+    in list_mk_forall ([p,q],mk_imp (mk_exists (x,px),mk_imp (premise,q))) end
+
+  val pair_dest = List.mapPartial
+    (fn (spec : clasetLib.rulespec, (_,th)) =>
+       if #kind spec = clasetRules.Dest then SOME (concl th) else NONE)
+    (clasetLib.iff_rules "pair" pairTheory.CLOSED_PAIR_EQ)
+
+  fun property cs ctxt question =
+    let
+      fun eligible (spec : clasetLib.rulespec) t =
+        #safe spec andalso
+        (case #kind spec of
+             clasetRules.Elim => aconv exists_elim t orelse
+                                 aconv clasetStep.conjunction_elimination t
+           | clasetRules.Dest => tmem t pair_dest
+           | _ => false)
+      fun add ((spec, named as (_,th)),trial) =
+        if HOLset.isEmpty (Thm.hypset th) andalso eligible spec (concl th)
+           andalso (Tag.isEmpty (Thm.tag th) orelse Tag.isDisk (Thm.tag th))
+        then clasetLib.add_rule spec named trial else trial
+      val trial = List.foldl add clasetLib.empty_cs (clasetLib.rules_of cs)
+      val (gs,validate) = NTactical.DETERM (CS_SAFE_TAC trial)
+                            ([],question) ctxt
+    in
+      if null gs then validate []
+      else raise mk_HOL_ERR "classicalLib" "property" "not a projection"
+    end
+
+  fun enabled cs safe statement =
+    let fun same ({spec,thm,...} : clasetLib.aesop_rule) =
+          #kind spec = clasetRules.Intro andalso #safe spec = safe andalso
+          HOLset.isEmpty (Thm.hypset thm) andalso
+          aconv (concl thm) statement
+    in List.exists same (clasetLib.rules_for_derived_concl cs statement) end
+
+  fun choosing tactic cs (goal as (_,w)) ctxt =
+    let
+      fun attempt () =
+        if (is_exists w orelse is_imp_only w andalso is_exists (rand w))
+           andalso not (isSome (clasetLib.reading_budget ctxt))
+           andalso not (clasetLib.has_wrappers cs)
+           andalso null (Context.Data.get clasetLib.assumed_hypotheses ctxt)
+           andalso clasetLib.rule_count cs <= 1024
+           andalso enabled cs false witness_intro
+           andalso enabled cs true (concl boolTheory.AND_INTRO_THM)
+        then clasetFormer.comprehension cs goal (property cs ctxt)
+        else NONE
+    in
+      case attempt () of
+          NONE => tactic cs goal ctxt
+        | SOME th => seq.result ([],K th)
+    end
+
   (* In the reading of a tuple comprehension, the equation in
      [?x y. (a,b) = (x,y) /\ P x y] fixes every witness. Match the
      binders in order, never search for an instance of an unsafe rule.
@@ -1187,13 +1250,7 @@ local
     else let
       exception Miss
       fun require b = if b then () else raise Miss
-      fun enabled safe statement =
-        let fun same ({spec,thm,...} : clasetLib.aesop_rule) =
-              #kind spec = clasetRules.Intro andalso #safe spec = safe andalso
-              HOLset.isEmpty (Thm.hypset thm) andalso
-              aconv (concl thm) statement
-        in List.exists same
-             (clasetLib.rules_for_derived_concl cs statement) end
+      val enabled = enabled cs
       fun prove (asl,w) =
         let
           fun binders 0 _ = raise Miss
@@ -1265,6 +1322,8 @@ fun progress complete tactic =
     fun run cs goal ctxt = complete cs (finish cs goal ctxt)
   in fn facts => Tactical.CHANGED_TAC (safe_invocation run facts) end
 
+fun FAST_TAC theorems = closing (choosing CS_FAST_TAC) theorems
+fun SLOW_TAC theorems = closing (choosing CS_SLOW_TAC) theorems
 fun SAFE_TAC theorems = progress forced_tuples safe_with theorems
 fun CLARIFY_TAC theorems =
   progress (K Lib.I) (clarify_with Caller NONE) theorems
@@ -1276,8 +1335,6 @@ fun STEP_TAC theorems = stepping CS_STEP_TAC theorems
 fun SLOW_STEP_TAC theorems = stepping CS_SLOW_STEP_TAC theorems
 fun INST_STEP_TAC theorems = stepping CS_INST_STEP_TAC theorems
 
-fun FAST_TAC theorems = closing CS_FAST_TAC theorems
-fun SLOW_TAC theorems = closing CS_SLOW_TAC theorems
 fun BEST_TAC theorems = closing CS_BEST_TAC theorems
 fun SLOW_BEST_TAC theorems = closing CS_SLOW_BEST_TAC theorems
 fun FIRST_BEST_TAC theorems = closing CS_FIRST_BEST_TAC theorems

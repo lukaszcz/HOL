@@ -18229,17 +18229,6 @@ fun bound_prover budget ctxt scan assumptions given =
       end
   in (plan,finish) end
 
-(* Whether raw_fold shows a bound occurrence as its binder's variable,
-   as the experimental kernel does, rather than as an index. *)
-val bound_as_variable =
-  let val x = mk_var ("x", Type.bool)
-  in
-    raw_fold
-      {atom = fn _ => fn _ => true, bv = fn _ => fn _ => false,
-       comb = fn _ => fn _ => fn x => x, abs = fn _ => fn _ => fn b => b}
-      0 (mk_abs (x, x))
-  end
-
 (* Simplifying a witness can destroy the common form of two statements.
    Search the unsimplified sequent for one direct logical proof. Each
    existential introduction uses the witness from an elimination with
@@ -18282,7 +18271,8 @@ fun stated_witness budget cs (asl,w) =
        bv = fn _ => fn i => (visit (); Index i),
        comb = fn _ => fn f => fn x => App (f,x),
        abs = fn _ => fn v => fn b => Abs (number (type_of v),v,b)} 0
-    fun bind pair bound = if bound_as_variable then pair::bound else bound
+    fun bind pair bound =
+      if clasetNorm.bound_as_variable then pair::bound else bound
     fun same_var [] t u = fst (dest_var t) = fst (dest_var u)
       | same_var ((v,w)::bound) t u =
           if aconv t v then aconv u w
@@ -18762,26 +18752,11 @@ fun member_witness budget cs ss argument (asl,w) =
     val {candidate,application,normalization} = searchBudget.charger budget
     val reserve = searchBudget.charge_many budget searchBudget.Candidate
     fun infer f x = (application (); normalization (); f x)
-    (* On the indexed kernel raw_fold normalizes suspended substitutions
-       before calling back. Walk the application tree one node at a time
-       first. Open binders lazily with a dummy of the right type: only
-       the size matters, not the names. The named kernel has no such
-       suspensions, and its Beta would eagerly substitute throughout. *)
-    fun visit t =
-      (candidate ();
-       if is_comb t then (visit (rator t); visit (rand t))
-       else if is_abs t then
-         let
-           (* REFL instantiates equality at the result type too. *)
-           val ty = type_of t
-           val _ = specialization_scan candidate reserve [] (mk_var ("f",ty))
-           val x = mk_var ("x",fst (Type.dom_rng ty))
-           val eq = infer Thm.Beta (infer REFL (mk_comb (t,x)))
-         in visit (rhs (concl eq)) end
-       else ())
-    fun inspect t =
-      (if bound_as_variable then () else visit t;
-       specialization_scan candidate reserve [] t)
+    val visit = clasetNorm.visit_suspended
+      {node=candidate, inference=fn () => (application (); normalization ()),
+       binder=fn ty => ignore (specialization_scan candidate reserve []
+                                 (mk_var ("f",ty)))}
+    fun inspect t = (visit t; specialization_scan candidate reserve [] t)
     fun miss () = raise ERR "member_witness" "no guarded membership"
     fun require b = if b then () else miss ()
     fun same a b = (candidate (); aconv a b)
@@ -18803,11 +18778,14 @@ fun member_witness budget cs ss argument (asl,w) =
     val _ = require (same item z andalso same collection s andalso
                      not (free_in s r))
     val _ = candidate ()
-    val (backwards,rule) =
+    val (backwards,safe,rule) =
       case infer clasetLib.destIntro argument of
-          SOME th => (false,th)
-        | NONE => (case infer clasetLib.destDest argument of
-                       SOME th => (true,th) | NONE => miss ())
+          SOME th => (false,false,th)
+        | NONE =>
+            (case infer clasetLib.destDest argument of
+                 SOME th => (true,false,th)
+               | NONE => (case infer clasetLib.destSIntro argument of
+                              SOME th => (false,true,th) | NONE => miss ()))
     val _ = require (closed rule)
     val _ = inspect (concl rule)
     val _ = require (null (free_vars (concl rule)))
@@ -18834,7 +18812,7 @@ fun member_witness budget cs ss argument (asl,w) =
              same (concl other) (concl th))
       in require (List.exists accepts rules) end
     val _ = active (if backwards then clasetRules.Dest else clasetRules.Intro)
-              false rule
+              safe rule
     val _ = active clasetRules.Intro false clasetSeedTheory.EXISTS_INTRO_THM
     val _ = active clasetRules.Intro true boolTheory.AND_INTRO_THM
     val _ = active clasetRules.Elim true clasetSeedTheory.CONJ_ELIM_THM
