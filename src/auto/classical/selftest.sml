@@ -3474,6 +3474,19 @@ val _ =
 
 val _ =
   test
+    ("SAFE_TAC keeps a known universal intact under conjunction",
+     fn () =>
+       let
+         val given = ``!x y:num. (R:num->num->bool) x y``
+         val goal = ([``C:bool``, given],
+                     ``C /\ !u w:num. (R:num->num->bool) u w``)
+         val (gs, validate) = test_valid (classicalLib.SAFE_TAC []) goal
+       in
+         null gs andalso aconv (concl (validate [])) (#2 goal)
+       end)
+
+val _ =
+  test
     ("seed SAFE_TAC eliminates a conjunctive assumption exactly",
      fn () =>
        let

@@ -153,8 +153,62 @@ fun clarify_with successor charge check cs first =
 
 fun charged budget = Option.map searchBudget.charge budget
 
-fun safe_with check =
-  safe_saturate clasetStep.fold_final_safe_saturation Caller NONE check
+(* Splitting opens the quantifiers of a premise before the next
+   assumption step. If that leaves work, try the same introduction on
+   the conjuncts as given, before hypothesis substitution. Do not change
+   the children seen by wrappers or by a search: opening a known premise
+   can supply a binding needed by a sibling. *)
+fun safe_with check cs goal ctxt =
+  let
+    fun ordinary inspect =
+      safe_saturate clasetStep.fold_final_safe_saturation Caller NONE
+        inspect cs goal ctxt
+    (* A split of a later rule's premise says nothing about which
+       introduction was selected for the caller's conjunction. *)
+    datatype choice = Prefix | Split of thm | Other
+    val selected = ref Prefix
+    fun inspect (step as (_, _, record)) =
+      (check step;
+       case !selected of
+           Prefix =>
+             selected :=
+               (case clasetStep.kind_of record of
+                    clasetStep.Disch => Prefix
+                  | clasetStep.Gen => Prefix
+                  | clasetStep.HypSubst => Prefix
+                  | clasetStep.RuleApplication
+                      {original, variant = clasetStep.Plain,
+                       elim = false, ...} =>
+                      if aconv (concl original)
+                           (concl boolTheory.AND_INTRO_THM) andalso
+                         HOLset.isEmpty (Thm.hypset original)
+                      then Split original else Other
+                  | _ => Other)
+         | _ => ())
+    fun given intro (g as (asl, w)) context =
+      if boolSyntax.is_imp_only w then
+        Tactical.THEN (Tactic.DISCH_TAC, given intro) g context
+      else if boolSyntax.is_forall w then
+        Tactical.THEN (Tactic.GEN_TAC, given intro) g context
+      else
+        let val (p, q) = boolSyntax.dest_conj w
+        in
+          if (boolSyntax.is_forall p orelse boolSyntax.is_forall q) andalso
+             boolSyntax.tmem p asl andalso boolSyntax.tmem q asl then
+            Tactic.ACCEPT_TAC
+              (Drule.LIST_MP [Thm.ASSUME p, Thm.ASSUME q]
+                (Drule.SPECL [p, q] intro)) g context
+          else Tactical.NO_TAC g context
+        end
+    fun complete (result as (goals, _)) =
+      case (!selected, goals) of
+          (Split intro, _ :: _) =>
+            (given intro goal ctxt handle HOL_ERR _ => result)
+        | _ => result
+  in
+    if clasetLib.has_wrappers cs then ordinary check
+    else seq.map complete (ordinary inspect)
+  end
 fun CS_SAFE_TAC cs = safe_with ignore cs
 fun CS_SAFE_TAC_BEFORE_SEARCH budget =
   safe_saturate clasetStep.fold_safe_saturation Search (charged budget) ignore
