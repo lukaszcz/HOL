@@ -12744,7 +12744,7 @@ local
      assumption while the HOL goal retains its surface form.  Discharge only
      hypotheses that follow from the original replay context; this is a
      checked normalization bridge, never an assumption drop. *)
-  fun remove_extra_hyps retry (asl, g, thm) =
+  fun remove_extra_hyps prefer_retry retry (asl, g, thm) =
     let
       val context = boolSyntax.mk_neg g :: asl
       val expected = HOLset.addList (Term.empty_tmset, context)
@@ -12803,21 +12803,32 @@ local
             if SmtFpProve.has_fp_theory_term hyp orelse Susp.force fp_context
             then SmtResource.or_else (fn () => prove_fp_hyp hyp) general
             else general ()
+          fun ordinary retry_later () =
+            SmtResource.or_else
+              (fn () => Drule.PROVE_HYP
+                (profile "CPC(remove_extra_hyps:canonical_assumption)"
+                  prove_canonical_hyp hyp) result)
+              (fn () => SmtResource.or_else
+                (fn () => instantiate_isolated_definition
+                  free_vars context_vars (hyp, result))
+                (fn () => Drule.PROVE_HYP (prove ()) result))
+            handle Feedback.HOL_ERR holerr =>
+              case (if retry_later then
+                      Option.join (Lib.total (retry hyp) result)
+                    else NONE) of
+                SOME theorem => theorem
+              | NONE => raise ERR "remove_extra_hyps"
+                  ("cannot discharge extra hypothesis " ^
+                   Library.term_to_string hyp ^ ": " ^
+                   Feedback.message_of holerr)
         in
-          SmtResource.or_else
-            (fn () => Drule.PROVE_HYP
-              (profile "CPC(remove_extra_hyps:canonical_assumption)"
-                prove_canonical_hyp hyp) result)
-            (fn () => SmtResource.or_else
-              (fn () => instantiate_isolated_definition free_vars context_vars
-                (hyp, result))
-              (fn () => Drule.PROVE_HYP (prove ()) result))
-          handle Feedback.HOL_ERR holerr =>
-            case Option.join (Lib.total (retry hyp) result) of
-              SOME theorem => theorem
-            | NONE => raise ERR "remove_extra_hyps"
-                ("cannot discharge extra hypothesis " ^
-                 Library.term_to_string hyp ^ ": " ^ Feedback.message_of holerr)
+          (* A registered scalar combination gets its exact obligation
+             before the generic full-goal search. *)
+          if prefer_retry hyp then
+            (case Option.join (Lib.total (retry hyp) result) of
+               SOME theorem => theorem
+             | NONE => ordinary false ())
+          else ordinary true ()
         end
     in
       HOLset.foldl remove_hyp thm bad_hyps
@@ -13904,6 +13915,8 @@ in
       val discharged = HOLset.foldl discharge theorem extra
     in
       (discharged,
+       fn hypothesis =>
+         Option.isSome (Redblackmap.peek (!contextual, hypothesis)),
        if HOLset.isEmpty (!limited) andalso
           Redblackmap.numItems (!contextual) = 0 then no_fp_word_import_retry
        else retry)
@@ -14001,12 +14014,13 @@ in
                   (boolSyntax.mk_neg g :: asl))
               end
             else NONE
-          val (thm, retry) = profile "CPC(check:discharge_later_checked_steps)"
+          val (thm, prefer_retry, retry) =
+            profile "CPC(check:discharge_later_checked_steps)"
             (discharge_later_checked_steps state allowed bag_echo) thm
           val _ = trace_check "checked hypotheses discharged"
         in
           profile "CPC(check:remove_extra_hyps)"
-            (remove_extra_hyps retry) (asl, g, thm)
+            (remove_extra_hyps prefer_retry retry) (asl, g, thm)
         end
       val thm = SmtResource.replay_step "CPC remove_extra_hyps" discharge thm
       val _ = trace_check "extra hypotheses removed"
