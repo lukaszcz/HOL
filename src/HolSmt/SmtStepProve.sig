@@ -37,6 +37,14 @@ sig
   val eligible_word_congruence_child : Term.term -> bool
   val prove_shared_word_graph : Term.term -> Thm.thm
 
+  (* A closed skeleton first, then checked asserted and live scope terms
+     followed by the conclusions of the ordered actual premises. *)
+  val prove_scoped_skeleton :
+    Thm.thm list -> (unit -> Thm.thm list) -> Term.term -> Thm.thm
+
+  (* A floating-point step with the caller's existing atom-lowering graph. *)
+  val prove_fp_with_atom_lowering : Conv.conv -> Term.term -> Thm.thm
+
   (* An implication from an explicit guard to an application equality. *)
   val prove_guarded_congruence : Term.term -> Thm.thm option
 
