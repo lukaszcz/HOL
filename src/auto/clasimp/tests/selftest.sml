@@ -9,6 +9,7 @@ open listTheory optionTheory pred_setTheory
    suites that reach linear arithmetic; with_arith_fact below is from
    there too. *)
 open linarithCorpus
+open clasimpCorpus
 
 (* Rule additions under one spec, as the tests below build clasets. *)
 val add_intros =
@@ -6758,20 +6759,6 @@ val _ =
                   | _ => false)
        end)
 
-val force_logic_goals : Abbrev.goal list =
-  [([], ``((P ==> Q) /\ P) ==> Q``),
-   ([], ``(!x:'a. P x ==> Q x) ==> P a ==> Q a``),
-   ([], ``(P \/ Q) ==> (P ==> R) ==> (Q ==> R) ==> R``)]
-
-val force_native_goals : Abbrev.goal list =
-  [([], ``MEM (x:'a) (x :: xs)``),
-   ([], ``THE (SOME (x:'a)) = x``),
-   ([],
-    ``((x:'a) IN (s UNION t)) =
-      (x IN s \/ x IN t)``)]
-
-val force_goals = force_logic_goals @ force_native_goals
-
 val beta_force_goal : Abbrev.goal =
   ([], ``(\proposition. proposition)
           (((P ==> Q) /\ P) ==> Q)``)
@@ -8541,21 +8528,6 @@ val _ =
        in
          length residues = 2 andalso List.all clean residues
        end)
-
-val auto_logic_goals : Abbrev.goal list =
-  [([], ``((P ==> Q) /\ P) ==> Q``),
-   ([], ``(!x:'a. P x ==> Q x) ==> P a ==> Q a``),
-   ([], ``(P \/ Q) ==> (P ==> R) ==> (Q ==> R) ==> R``),
-   ([], ``(~P ==> P) ==> P``)]
-
-val auto_native_goals : Abbrev.goal list =
-  [([], ``MEM (x:'a) (x :: xs)``),
-   ([], ``THE (SOME (x:'a)) = x``),
-   ([],
-    ``((x:'a) IN (s UNION t)) =
-      (x IN s \/ x IN t)``)]
-
-val auto_goals = auto_logic_goals @ auto_native_goals
 
 val _ =
   check
