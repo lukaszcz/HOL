@@ -8405,6 +8405,33 @@ val _ =
                 ([``once_path 0``], goal)))
       [("one step", ``?x. once_step 0 x``),
        ("two steps", ``?x y. once_step 0 x /\ once_step x y``)];
+    (* The generator is an assumption, not a supplied rule. Its second
+       use needs the first witness. Replay must keep its original spelling,
+       including the uncontracted existential. *)
+    let
+      val path = [``!x. once_path x ==> ?y. once_step x y``,
+                  ``once_path 0``, ``!x y. once_step x y ==> once_path y``]
+      fun check (asl, w) =
+        let val th = test_tac_proof ((asl, w), tableauLib.BLAST_TAC [])
+        in HOLset.equal (hypset th, HOLset.addList (empty_tmset, asl)) end
+      fun blocked goal ctxt =
+        searchBudget.with_at_most (valOf (clasetLib.reading_budget ctxt))
+          searchBudget.Candidate 0 (tableauLib.BLAST_TAC [] goal) ctxt
+      val retry = clasetLib.closing_retry {own_budget = NONE}
+        Tactical.ALL_TAC (fn _ => SOME blocked)
+      val direct = ``?x y z. once_step x y /\ once_step y z``
+    in
+      test ("a guarded generator respects an enclosing reading's budget",
+            fn () => length (#1 (test_valid retry (path, direct))) = 1);
+      List.app
+        (fn (label, asl, w) =>
+           test ("BLAST_TAC reuses a guarded generator " ^ label,
+                 fn () => ends check (asl, w) andalso ends check (rev asl, w)))
+        [("directly", path, direct),
+         ("through a consequence",
+          path @ [``!x y. once_path x /\ once_step x y ==> once_link x y``],
+          ``?x y z. once_link x y /\ once_link y z``)]
+    end;
     (* A step that the rest of the proof does not use is left out of the
        proof, and only such a step. *)
     List.app

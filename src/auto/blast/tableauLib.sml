@@ -537,6 +537,115 @@ fun factored budget cs (asl, w) =
       | result => result
   end
 
+(* A universal such as [!x. P x ==> ?y. R x y] can be needed many
+   times, each time at a different instance of P. Opening it as a
+   formula guesses the instance before it knows which P will be used.
+   For a conjunction under existential binders, try it as an unsafe
+   destruction rule, leaving the other assumptions as formulas.
+   Use just the logical rules for this trial,
+   and only where they are present in the actual tableau claset. *)
+local
+exception Miss
+val generator_basis =
+  let
+    open clasetSeedTheory clasetRules
+    fun add (kind, safe, name, theorem) =
+      clasetLib.add_rule {kind = kind, safe = safe, prio = NONE}
+        (name, theorem)
+  in
+    Lib.itlist add
+      [(Elim, true, "imp", IMP_CELIM_THM),
+       (Elim, true, "exists", EXISTS_ELIM_THM),
+       (Elim, true, "conj", CONJ_ELIM_THM),
+       (Intro, true, "and", boolTheory.AND_INTRO_THM),
+       (Elim, false, "all", FORALL_ELIM_THM),
+       (Intro, false, "witness", EXISTS_INTRO_THM)] clasetLib.empty_cs
+  end
+
+in
+fun generated cs limit (goal as (asl, w)) ctxt =
+  let
+    open boolSyntax
+    fun require true = () | require false = raise Miss
+    (* Bound the input before opening binders, copying the rule or
+       comparing terms. Reject redexes, including paired applications,
+       and bound variables used as functions. Their expansion can be
+       far larger than the term presented to the search. *)
+    val room = ref 1024
+    fun tick () = (require (!room > 0); room := !room - 1)
+    fun inspect_type ty =
+      (tick ();
+       if Type.is_vartype ty then ()
+       else List.app inspect_type (#Args (Type.dest_thy_typeid ty)))
+    val inspect = Term.raw_fold
+      {atom = fn _ => fn t =>
+         (tick (); require (not (clasetNet.reads_pairs t));
+          inspect_type (type_of t); false),
+       bv = fn _ => fn _ => (tick (); true),
+       comb = fn _ => fn f => fn _ => (tick (); require (not f); false),
+       abs = fn _ => fn _ => fn _ => (tick (); true)} 0
+    val _ = inspect w
+    val _ = require (is_conj (#2 (strip_exists w)))
+    val _ = List.app (ignore o inspect) asl
+    (* Only try a generator whose atomic guard already has a seed. *)
+    fun eligible tm =
+      let
+        val (x, body) = dest_forall tm
+        val (guard, result) = dest_imp_only body
+        val (p, arg) = dest_comb guard
+      in
+        (is_const p orelse is_var p) andalso aconv x arg andalso
+        not (List.exists (same_const p)
+               [negation, universal, existential, exists1]) andalso
+        is_exists result andalso
+        List.exists (fn t => is_comb t andalso aconv (rator t) p) asl
+      end handle HOL_ERR _ => false
+    val (h, others) = Lib.pluck eligible asl
+    val rest = List.filter (not o aconv h) others
+    val _ = require (clasetLib.rule_count cs <= 1024)
+    val rules = clasetLib.rules_of cs
+    fun present (spec : clasetLib.rulespec, (_, th)) =
+      List.exists
+        (fn (other : clasetLib.rulespec, (_, rule)) =>
+           #kind spec = #kind other andalso #safe spec = #safe other andalso
+           HOLset.isEmpty (Thm.hypset rule) andalso
+           aconv (concl th) (concl rule)) rules
+    val _ = require (List.all present (clasetLib.rules_of generator_basis))
+    (* Rule replay can keep the eta-contracted hypothesis. Cite it in
+       that spelling; [assuming] restores the original goal's spelling. *)
+    val eq = Conv.QCONV (Conv.DEPTH_CONV Drule.ETA_CONV) h
+    val rule = ASSUME (rhs (concl eq))
+    val trial = clasetLib.add_derived_rule
+      {kind = clasetRules.Dest, safe = false, prio = NONE}
+      ("generator", rule) generator_basis
+    (* One order at the configured ceiling, not a second deepening.
+       Bound all cooperative work and replay only the first short script.
+       A refusal, like a cutoff, leaves the ordinary search intact. *)
+    fun search _ ctxt =
+      let
+        val polls = ref 131072
+        fun stop () = (polls := !polls - 1; !polls < 0)
+        val reduced = (rest, w)
+        fun accept (proof : proof) =
+          if length (#script proof) > 256 then NONE
+          else blastReconstruct.reconstructWith ctxt reduced proof
+        val report = blastSearch.searchGoalMeasured ctxt
+          {debug = false, stop = stop} trial limit reduced accept
+      in
+        case #result report of
+            SOME (SOME result) => result
+          | _ => raise Miss
+      end
+    val (goals, validate) = clasetLib.assuming [rule] search goal ctxt
+    val _ = require (null goals)
+    val th = validate []
+    val _ = require (aconv (concl th) w andalso
+                     List.all (fn t => tmem t asl) (hyp th))
+  in
+    SOME ([], fn [] => th | _ => raise Fail "generated: closed goal")
+  end handle Miss => NONE | HOL_ERR _ => NONE
+end
+
 fun deepening private made cs (goal as (_, w)) ctxt =
   let
     val limit = !depth_limit
@@ -548,13 +657,24 @@ fun deepening private made cs (goal as (_, w)) ctxt =
       else Option.mapPartial
              (fn budget => factored budget (tableau_claset ctxt given) goal)
              (clasetLib.reading_budget ctxt)
+    (* Never spend a bounded reading on a speculative tableau. Its
+       support, too, should come from this goal alone. *)
+    val trial =
+      if private andalso limit > 0 andalso is_comb w andalso
+         same_const (rator w) boolSyntax.existential andalso
+         not (isSome (clasetLib.reading_budget ctxt)) andalso
+         null (Context.Data.get clasetLib.assumed_hypotheses ctxt)
+      then generated (tableau_claset ctxt given) limit goal ctxt
+      else NONE
+    fun solved how result =
+      (traceUtil.trace (traceUtil.level_of blastRule.tracer ctxt) 2
+         (fn () => "Blast: proved by " ^ how);
+       result)
   in
-    case shared of
-        NONE => run_depths given initial (next_through limit) goal ctxt
-      | SOME result =>
-          (traceUtil.trace (traceUtil.level_of blastRule.tracer ctxt) 2
-             (fn () => "Blast: proved by sharing implication premises");
-           result)
+    case (shared, trial) of
+        (SOME result, _) => solved "sharing implication premises" result
+      | (_, SOME result) => solved "a guarded generator" result
+      | _ => run_depths given initial (next_through limit) goal ctxt
   end
 
 (* A trial in an enclosing reading could prove one subgoal but spend
