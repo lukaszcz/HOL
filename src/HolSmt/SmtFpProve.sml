@@ -31,6 +31,79 @@ struct
       else SmtSkeletonProve.exact_conclusion target (Conv.CONV_RULE codes law)
     end
 
+  (* Protect the selected FP operands during normalization and prove
+     the resulting word circuit with checked canonical field laws. *)
+  fun prove_retained_word_circuit
+      {normalize, instantiate, prove_boolean} sources target =
+    let
+      (* Keep the actual operands through both word and Boolean passes.
+         Abstracting the whole word circuit and INSTing it afterward
+         unfolds the shared program; normalizing an unprotected field
+         projection also descends into the source's choice body. *)
+      val pairs = List.map (fn source =>
+        (source,if Term.is_var source then source
+                else Term.genvar (Term.type_of source))) sources
+      val substitutions = List.mapPartial (fn (source,variable) =>
+        if Portable.pointer_eq (source,variable) then NONE
+        else SOME {redex=variable,residue=source}) pairs
+      fun abstract term =
+        case List.find (fn (source,_) =>
+            Portable.pointer_eq (source,term)) pairs of
+          SOME (_,variable) => variable
+        | NONE => if Term.is_comb term then
+            let
+              val (operator,operand) = Term.dest_comb term
+              val left = abstract operator
+              val right = abstract operand
+            in if Portable.pointer_eq (operator,left) andalso
+                  Portable.pointer_eq (operand,right) then term
+               else Term.mk_comb (left,right) end
+          else term
+      fun convert_node term =
+        SmtFpGraph.convert_word_projection term
+        handle Conv.UNCHANGED =>
+          if not (SmtFpGraph.lower_atom_domain term) then
+            raise Conv.UNCHANGED
+          else
+            let
+              (* A canonical field constraint is parametric in the
+                 entire FP value, including an arithmetic result. Lower
+                 flags with that value opaque, not its add/sub circuit. *)
+              val schema = abstract term
+              val law = SmtFpGraph.convert_atom schema
+              val _ = SmtResource.check_nodes "trust"
+                SmtResource.term_nodes_up_to
+                SmtResource.max_bv_replay_term_nodes (Thm.concl law)
+            in SmtSkeletonProve.anchor_left term
+              (if Portable.pointer_eq (schema,term) then law
+               else instantiate substitutions law) end
+      val normalized = normalize sources convert_node target
+      val residue = boolSyntax.rhs (Thm.concl normalized)
+      fun canonical_fact source =
+        let
+          val variable = Term.genvar (Term.type_of source)
+          val base = Drule.ISPECL [variable]
+            (Drule.GEN_ALL
+              smtfloatReplayRoundingTheory.smtfp_rep_canonical_fields)
+          val formula = Thm.concl base
+          val beta = Conv.TOP_DEPTH_CONV
+            (Conv.FIRST_CONV
+              [Conv.REWR_CONV boolTheory.LET_THM,Thm.BETA_CONV]) formula
+            handle Conv.UNCHANGED => Thm.REFL formula
+          (* Only this bounded field law, before circuit realization,
+             receives the actual source. No beta descent visits it. *)
+        in instantiate [{redex=variable,residue=source}]
+          (Thm.EQ_MP beta base) end
+      val facts = List.map canonical_fact sources
+      val implication = List.foldr boolSyntax.mk_imp residue
+        (List.map Thm.concl facts)
+      val circuit_proof = prove_boolean sources implication
+      val proof = List.foldl
+        (fn (fact, theorem) => Thm.MP theorem fact)
+        circuit_proof facts
+    in SmtSkeletonProve.exact_conclusion target
+      (Thm.EQ_MP (Thm.SYM normalized) proof) end
+
   (* Dispatch is not Type admission. A bounded physical hot cache avoids
      expanding shared annotation suffixes without an unbounded linear lookup
      over independent annotations. Misses use the original syntax query:

@@ -995,6 +995,8 @@ struct
                 (fn _ => NONE)
             else NONE
 
+  val prove_retained_fp_word_circuit = SmtFpProve.prove_retained_word_circuit
+
   fun prove_rounding_comparison target =
     case Lib.total boolSyntax.dest_eq target of
       NONE => NONE

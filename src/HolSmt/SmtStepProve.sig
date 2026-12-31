@@ -40,6 +40,13 @@ sig
   (* An implication from an explicit guard to an application equality. *)
   val prove_guarded_congruence : Term.term -> Thm.thm option
 
+  (* Checked word-equality proof using the caller's existing import policy. *)
+  val prove_retained_fp_word_circuit :
+    {normalize : Term.term list -> Conv.conv -> Conv.conv,
+     instantiate : (Term.term, Term.term) Lib.subst -> Thm.thm -> Thm.thm,
+     prove_boolean : Term.term list -> Term.term -> Thm.thm} ->
+    Term.term list -> Term.term -> Thm.thm
+
   (* Equality of rounding modes expressed through their compared codes. *)
   val prove_rounding_comparison : Term.term -> Thm.thm option
   (* Fresh checked reconstruction under the caller's existing admission. *)
