@@ -20,13 +20,29 @@ val tracer =
      emit = fn m => Feedback.HOL_MESG ("Clasimp: " ^ m)}
 
 val safe_solver =
-  simpLib.mk_tactic_solver
-    ("clasimp safe",
-     Tactical.FIRST
-       [Tactical.FIRST_ASSUM Tactic.ACCEPT_TAC,
-        Tactic.REFL_TAC,
-        Tactic.ACCEPT_TAC boolTheory.TRUTH,
-        Tactical.FIRST_ASSUM Tactic.CONTR_TAC])
+  let
+    val {name,solve} =
+      simpLib.mk_tactic_solver
+        ("clasimp safe",
+         Tactical.FIRST
+           [Tactical.FIRST_ASSUM Tactic.ACCEPT_TAC,
+            Tactic.REFL_TAC,
+            Tactic.ACCEPT_TAC boolTheory.TRUTH,
+            Tactical.FIRST_ASSUM Tactic.CONTR_TAC])
+    (* Avoid setting up a tactic proof (including rendering a diagnostic
+       outside a theory) for every miss. Leave the choice of proof and
+       discharge of context hypotheses to the original solver. *)
+    fun applicable (ctxt as {context_thms,...} : Traverse.simp_prover_ctxt) w =
+      if aconv w boolSyntax.T orelse
+         (boolSyntax.is_eq w andalso
+          aconv (boolSyntax.lhs w) (boolSyntax.rhs w)) orelse
+         List.exists (fn th => aconv (concl th) w orelse
+                               aconv (concl th) boolSyntax.F) context_thms
+      then solve ctxt w
+      else raise ERR "safe_solver" "no applicable rule"
+  in
+    {name = name, solve = applicable}
+  end
 
 (* A rewrite whose condition carries a variable its left-hand side does
    not determine reaches the traversal with that variable existentially
