@@ -1384,6 +1384,9 @@ in
     (* NIA: bounded product *)
     (``(x:int) >= 5 /\ (y:int) >= 5 ==> x * y >= 25``,
       [thm_Z3, thm_Z3p, thm_CVCp]),
+    (* The multiplied inequalities cancel an intermediate product. *)
+    (``(0:int) <= d /\ 0 <= k /\ d * q <= a * b /\ u <= k * q ==>
+       d * u <= a * b * k``, [thm_Z3p_v4]),
     (* NRA: product of nonneg *)
     (``(x:real) >= 0 /\ (y:real) >= 0 ==> x * y >= 0``,
       [thm_Z3, thm_Z3p_v4, thm_CVCp]),
