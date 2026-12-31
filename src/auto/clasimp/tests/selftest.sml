@@ -12554,6 +12554,78 @@ val _ = (tprint "tactic drivers retain supplied compilation and consumption";
          if bound_driver_fixture () then OK ()
          else die "tactic driver reinstalls supplied original occurrences");
 
+(* The native rule rewrites the equation to T. Its guarded reading below
+   another predicate must still be a rewrite of the same active source. *)
+fun installed_witness_fixture () =
+  let
+    val saved = Context.snapshot ()
+    fun run () =
+      let
+        val _ = new_theory "installedWitnessFixture"
+        val f = new_definition ("iw_f_def", ``iw_f (A:num -> bool) = 0``)
+        val g = new_definition ("iw_g_def", ``iw_g (x:num) = 0``)
+        val h = new_definition ("iw_h_def", ``iw_h (x:num) = 0``)
+        val q = new_definition ("iw_q_def", ``iw_q (x:num) = T``)
+        val _ = new_constant ("iw_p", ``:num -> bool``)
+        val _ = new_constant ("iw_s", ``:num -> bool``)
+        fun prove tm = Tactical.prove (tm, Rewrite.REWRITE_TAC [f,g,h,q])
+        val rule = prove ``!A x. x IN A ==> (iw_f A = iw_g x)``
+        val other = prove ``!A x. x IN A ==> (iw_f A = iw_h x)``
+        val need = prove ``!z. iw_p (iw_f iw_s) ==> iw_q z``
+        val frag = simpLib.named_rewrites_with_names "iw_rules"
+          [({Thy=Theory.current_theory (),Name="iw_rule"},rule)]
+        val y = ``y IN (B:num -> bool)``
+        val goal = ([y,``iw_p (iw_g y)``], ``iw_p (iw_f B)``)
+        val ambiguous = (``z IN (B:num -> bool)`` :: #1 goal,#2 goal)
+        val _ = BasicProvers.augment_srw_ss [frag]
+        val ss = clasimpLib.clasimp_ss ()
+        val _ = BasicProvers.diminish_srw_ss ["iw_rules"]
+        val plain = boolSimps.bool_ss
+        fun add s rules = simpLib.++ (s,simpLib.rewrites rules)
+        val base = simpLib.++ (plain,frag)
+        fun simp s = clasimpLib.asm_full_simp s []
+        val veto : Traverse.subgoaler = fn _ => fn _ =>
+          raise mk_HOL_ERR "installed_witness_fixture" "veto" ""
+        val nested = ([``y IN iw_s``,``iw_p (iw_g y)``], ``iw_q z``)
+        fun depth n = simp (simpLib.set_cond_depth n (add base [need]))
+        val ex = concl (simpLib.Excl "iw_rule")
+        val mask = new_definition ("iw_mask_def",boolSyntax.mk_eq
+          (mk_comb (mk_var ("iw_mask",type_of (rator ex)),rand ex),ex))
+        val masked = (boolSyntax.lhs (concl (Drule.SPEC_ALL mask)) ::
+                      #1 goal,#2 goal)
+        val counted = add plain [BoundedRewrites.Once rule]
+        val native = ([y],``iw_f B = iw_g y``)
+        val support = ``u:bool``
+        val extra = add base
+          [Drule.ADD_ASSUM support (prove ``!x. iw_q (iw_g x)``)]
+        val missing = ([y],``iw_q (iw_f B)``)
+        val guard = (#1 goal,``iw_p (iw_f iw_s)``)
+      in
+        closes (simp ss) goal andalso
+        leaves [missing] (simp extra) missing andalso
+        closes (simp extra) ([support,y],#2 missing) andalso
+        leaves [guard] (simp (add base [ASSUME ``y IN iw_s``])) guard
+        andalso
+        leaves [goal] (simp (clasimpLib.clasimp_ss ())) goal andalso
+        leaves [ambiguous] (simp base) ambiguous andalso
+        leaves [goal] (simp (simpLib.remove_simps ["iw_rule.1"] ss)) goal
+        andalso closes (simp (simpLib.remove_simps ["iw_rule.2"] ss)) goal
+        andalso leaves [(ex :: #1 goal,#2 goal)] (simp (add base [mask]))
+          masked andalso
+        leaves [goal] (simp (simpLib.set_subgoaler veto base)) goal andalso
+        leaves [nested] (depth 1) nested andalso closes (depth 2) nested
+        andalso closes (simp (add plain [rule,other])) goal andalso
+        leaves [goal] (simp (add base [other])) goal andalso
+        closes (simp (add base [other])) native andalso
+        leaves [goal] (simp counted) goal andalso
+        closes (simpLib.ASM_SIMP_TAC counted []) native andalso
+        leaves [native] (simpLib.ASM_SIMP_TAC counted []) native
+      end
+  in Portable.finally (fn () => Context.restore saved) run () end
+
+val _ = check ("installed membership equations keep native controls",
+               installed_witness_fixture)
+
 (* The extensional step reads the rewrites the invocation's simplifier
    can use: a supplied reading and a supplied membership rule met only
    through their views decide an equation, and a membership rule the

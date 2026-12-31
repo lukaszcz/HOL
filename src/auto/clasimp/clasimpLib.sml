@@ -6491,6 +6491,7 @@ local
                    | NONE => false
     in not unknown andalso inspect context rules end
 in
+  val transparent_base = transparent
   val recursive_predicate = passes_on
   val predicate_atom = predicate
   fun private_predicate ss h = transparent ss andalso not (accepts ss h)
@@ -7720,6 +7721,7 @@ datatype bound_simplification = BoundSimplification of
    own_budget : bool,budget : searchBudget.budget,
    checkpoint : checkpoint option, root : root_turn option ref,
    familiar : bool, plain_runtime : bool,
+   installed : (simpLib.thname option * thm) list,
    flags : bool -> {limited : bool, beta : bool, excluded : string list,
                     history : simpLib.history_entry list},
    initial : simpLib.simpset,viewed : simpLib.simpset Susp.susp,
@@ -7760,7 +7762,8 @@ val filtered_ambient =
 fun bound_simplification_in budgeting runtime provide_table early =
   let
     val (prepared, filter_base) = runtime
-    val {own_budget,budget,checkpoint,familiar,plain_runtime,root} = budgeting
+    val {own_budget,budget,checkpoint,familiar,plain_runtime,root,
+         installed} = budgeting
     val supplied as SuppliedRuleBinding {rules,witnessed,originals,...} =
       supplied_converse_rules early
     fun without_facts facts =
@@ -7818,7 +7821,7 @@ fun bound_simplification_in budgeting runtime provide_table early =
   in BoundSimplification
        {rules=supplied,policy=supplied_converse_policy early,
         own_budget=own_budget,budget=budget,checkpoint=checkpoint,root=root,
-        familiar=familiar,plain_runtime=plain_runtime,
+        familiar=familiar,plain_runtime=plain_runtime,installed=installed,
         flags=bound_flags initial viewed,initial=initial,
         viewed=viewed,filtered=filtered,
         pairs={initial=Susp.delay (fn () => pairs_of initial),
@@ -8626,23 +8629,47 @@ fun prepare_invocation_rules ss facts arguments =
        positions= #positions data,witnessed=witnessed,pending= #pending data}
   in (ambient,rules) end
 
+(* Recognise just [x IN A ==> f A = g x]. The orientation is significant:
+   native compilation gives rewrites to T for BOTH orientations. Record
+   the declaration in the existing inventory, not as a proof source. *)
+fun member_equation th =
+  let
+    fun strip tm = if boolSyntax.is_forall tm then body (rand tm) else tm
+    val body = strip (strip (concl th))
+  in
+    boolSyntax.is_imp_only body andalso
+    pred_setSyntax.is_in (rand (rator body)) andalso
+    let
+      val (x,a) = pred_setSyntax.dest_in (rand (rator body))
+      val (l,r) = boolSyntax.dest_eq (rand body)
+    in
+      is_var x andalso is_var a andalso
+      is_const (rator l) andalso aconv a (rand l) andalso
+      is_const (rator r) andalso aconv x (rand r) andalso
+      not (same_const (rator l) (rator r)) andalso
+      HOLset.isEmpty (Thm.hypset th)
+    end
+  end handle HOL_ERR _ => false
+
 (* Whether the simpset itself has a rewrite whose uses are counted: a pass
    that is made again would find them used up. *)
 val rewrite_inventory =
   memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq)
     (fn ss =>
        let
-         fun inspect [] known = (false,known)
-           | inspect (fragment::rest) known =
-               let
-                 val data = simpLib.dest_ssfrag fragment
-               in
-                 if List.exists (is_bounded o #2) (#rewrs data) then
-                   (true,false)
-                 else inspect rest
-                   (known andalso familiar_filter fragment (#filter data))
+         exception Counted
+         fun check (item as (_,th),found) =
+           if is_bounded th then raise Counted
+           else if member_equation th then item::found else found
+         fun inspect [] known found = (false,known,found)
+           | inspect (fragment::rest) known found =
+               let val data = simpLib.dest_ssfrag fragment
+               in inspect rest
+                    (known andalso familiar_filter fragment (#filter data))
+                    (List.foldl check found (#rewrs data))
                end
-       in inspect (simpLib.ssfrags_of ss) true end)
+       in inspect (simpLib.ssfrags_of ss) true []
+          handle Counted => (true,false,[]) end)
 
 fun simpset_counts_uses ss = #1 (rewrite_inventory ss)
 
@@ -8667,7 +8694,14 @@ fun prepare_bound_rules own_budget level (plain,runtime) budget ambient
       end
     fun within_share run =
       witnessed_allowance budget witnessed_share witnessed_share run
-    val (counted,familiar) = rewrite_inventory ambient
+    val (counted,familiar,declared) = rewrite_inventory ambient
+    (* Extending a simpset calls addcontext even on an empty fragment.
+       Do not re-prime opaque reducers, or replay a counted setting. *)
+    val installed =
+      if not (null declared) andalso familiar andalso
+         unbounded_rewrites ambient andalso
+         transparent_base (#stripped (supplied_converse_decisions early))
+      then declared else []
     val checkpoint =
       if counted then NONE
       else SOME {budget = budget, mark = mark, within_share = within_share}
@@ -8676,7 +8710,8 @@ fun prepare_bound_rules own_budget level (plain,runtime) budget ambient
     val working = working_simpset_of ambient
   in make_bound_simplification
        {own_budget=own_budget,budget=budget,checkpoint=checkpoint,
-        familiar=familiar,root=root,plain_runtime=plain} runtime
+        familiar=familiar,root=root,plain_runtime=plain,installed=installed}
+       runtime
        (fn () => working_view_table working) early end
 
 fun prepare_bound_simplification own_budget level runtime budget ss facts
@@ -9558,9 +9593,97 @@ fun close_sums policy ss controls (goal as (asl, w)) ctxt =
     else Tactical.ALL_TAC goal ctxt
   end
 
+fun in_branch charge asl tm =
+  List.exists (fn h => (charge (); aconv h tm)) asl
+
+fun local_support charge context theorem =
+  let fun absent h = (charge (); not (in_branch charge context h))
+  in not (isSome (HOLset.find absent (Thm.hypset theorem))) end
+
+(* An assumption names a possible instance, not a proof. Keep the guard
+   for the native solver, with its live stack, safe mode and context.
+   Never guess between two different matches or search for a witness
+   under a connective. *)
+fun member_views budget declared sources facts =
+  let
+    val {candidate,normalization,...} = searchBudget.charger budget
+    fun scan () = (candidate (); normalization ())
+    fun first {Thy,Name} = {Thy=Thy,Name=Name ^ ".1"}
+    exception Ambiguous
+    fun unique guard =
+      let
+        fun check (fact,found) =
+          (scan ();
+           case SOME (Term.match_term guard fact) handle HOL_ERR _ => NONE of
+               NONE => found
+             | SOME subst =>
+                 case found of
+                     NONE => SOME (fact,subst)
+                   | SOME (other,_) =>
+                       if aconv fact other then found else raise Ambiguous)
+      in List.foldl check NONE facts handle Ambiguous => NONE end
+    fun index ((name,th),table) =
+      let
+        val _ = scan ()
+        val statement = concl (Drule.SPEC_ALL th)
+        val (guard,eq) = boolSyntax.dest_imp_only statement
+      in
+        case unique guard of
+            NONE => table
+          | SOME (fact,subst) =>
+              let
+                val (y,b) = pred_setSyntax.dest_in fact
+                fun atom t = is_var t orelse is_const t
+              in
+                if atom b andalso (atom y orelse numSyntax.is_numeral y)
+                then Termtab.cons_list
+                  (boolSyntax.mk_imp
+                     (guard,boolSyntax.mk_eq (eq,boolSyntax.T)),
+                   (Option.map first name,subst)) table
+                else table
+              end
+      end
+    val table = List.foldl index Termtab.empty declared
+    fun head tm = #Name (Term.dest_thy_constid (#1 (strip_comb tm)))
+    (* Read active handles in native priority order. Do not jump ahead
+       of an ordinary rewrite of the same head. *)
+    fun read (source,(seen,views)) =
+      let
+        val _ = scan ()
+        val (name,th) = simpLib.source_rewrite source
+        val lhs = #2 (rewrite_key th)
+        fun matches (n,_) = (scan (); n = name)
+      in
+        case List.find matches (Termtab.lookup_list table (concl th)) of
+            NONE => (HOLset.add (seen,head lhs),views)
+          | SOME (_,(terms,types)) =>
+              if HOLset.member (seen,head (boolSyntax.lhs lhs)) orelse
+                 not (HOLset.isEmpty (Thm.hypset th)) then (seen,views)
+              else
+                let
+                  val _ = normalization ()
+                  val guard = fst (boolSyntax.dest_imp_only (concl th))
+                  val direct = Thm.DISCH guard
+                    (Drule.EQT_ELIM (Drule.UNDISCH th))
+                  val typed = Thm.INST_TYPE types direct
+                  val instance = Thm.INST terms typed
+                  (* A singleton names its own member. This guarded view
+                     still needs the simpset's membership reductions. *)
+                  val _ = normalization ()
+                  val (x,a) = pred_setSyntax.dest_in (Term.inst types guard)
+                  val single = Thm.INST [a |-> pred_setSyntax.mk_set [x]] typed
+                in (seen,(source,single)::(source,instance)::views) end
+      end handle HOL_ERR _ => (seen,views)
+  in
+    if Termtab.is_empty table then []
+    else rev (#2 (List.foldl read
+      (HOLset.empty KernelSig.id_compare,[]) sources))
+  end
+
 fun bound_global_simp config safe viewed
       (state as BoundSimplification {rules=SuppliedRuleBinding data,
-                                    policy,checkpoint,...}) extras =
+                                    budget,installed,policy,checkpoint,...})
+      extras =
   let
     val (required,controls) = List.partition is_requirement (#controls data)
     val ss = bound_simplification_simpset viewed state
@@ -9589,11 +9712,50 @@ fun bound_global_simp config safe viewed
       uncounted andalso null (#controls data) andalso
       null (#witnessed data) andalso
       List.exists (List.exists returns o #2) (#rules data)
-    val step = simplifying_goal ss
+    fun traverse working = simplifying_goal working
       (simpLib.GEN_GLOBAL_SIMP_TAC_CHILD_FIRST_BOUND
          policy {safe=safe} config
-         (if uncounted then remembering_with_reads (reuse,ss) else ss)
+         (if uncounted then remembering_with_reads (reuse,working)
+          else working)
          (#bundle data) (controls @ extras))
+    (* Give the ordinary passes first refusal. A parent rewrite or the
+       native equation itself can close before its child changes. *)
+    fun members (goal as (asl,w)) ctxt =
+      let
+        fun unchanged () = Tactical.ALL_TAC goal ctxt
+        val {candidate,application,...} = searchBudget.charger budget
+        (* Even if the source itself is closed, the solver can use an
+           ambient theorem whose hypotheses this goal does not have. *)
+        fun checked ([],validate) =
+              let
+                val _ = application ()
+                val th = validate []
+              in
+                if (candidate (); aconv (concl th) w) andalso
+                   local_support candidate asl th then ([],K th)
+                else unchanged ()
+              end
+          | checked _ = unchanged ()
+        fun attempt () =
+          case member_views budget installed
+                 (simpLib.rewrite_source_handles ss) asl of
+              [] => unchanged ()
+            | views =>
+                checked (traverse (simpLib.++ (ss,simpLib.rewrite_views views))
+                           goal ctxt)
+      in
+        (* Rewriting a term on only one side of an existential can lose
+           the witness that matches the other side. Commit to this
+           reading only when it closes the residual. *)
+        case checkpoint of
+            SOME saved => try_smaller saved attempt unchanged
+          | NONE => unchanged ()
+      end
+    val step =
+      if viewed andalso not (null installed) andalso uncounted andalso
+         null (#pieces data) andalso null (#witnessed data) andalso
+         null (#controls data) then Tactical.THEN (traverse ss,members)
+      else traverse ss
     val selection = List.filter is_assumption_control controls
     val step = Tactical.THEN (step, close_sums policy ss selection)
     (* IgnAsm must match the original formulas, not their names. *)
@@ -13154,7 +13316,7 @@ fun add_bound_fact_aliases [] state = state
            {rules= #rules data,policy= #policy data,
             own_budget= #own_budget data,budget= #budget data,
             checkpoint= #checkpoint data,root= #root data,
-            familiar= #familiar data,plain_runtime=false,
+            familiar= #familiar data,plain_runtime=false,installed=[],
             flags=bound_flags raw later,
             initial=raw,viewed=later,
             filtered=fn viewed => Option.map install o #filtered data viewed,
@@ -13802,9 +13964,6 @@ fun deeper_searches call =
   in
     (search_after,finish)
   end
-
-fun in_branch charge asl tm =
-  List.exists (fn h => (charge (); aconv h tm)) asl
 
 (* As in tableau replay, cited hypotheses can support rule steps.
    They are not additional premises to search. *)
@@ -16026,10 +16185,7 @@ fun auto_bound (early,mark,last) fresh room extend bounds budget
               (* Insertion validation runs outside this check. It can
                  introduce the support even of an unused implication. *)
               fun closed fact = (candidate (); null (clasetFacts.support fact))
-              fun local_proof context theorem =
-                let fun absent h =
-                      (candidate (); not (in_branch candidate context h))
-                in not (isSome (HOLset.find absent (Thm.hypset theorem))) end
+              val local_proof = local_support candidate
               fun trial () =
                 if (candidate (); aconv (concl th) w) andalso
                    List.all closed originals andalso local_proof asl th then

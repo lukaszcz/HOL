@@ -117,6 +117,15 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
 - Clasimp witness subgoaler (the budgeted form of
   `clasimpLib.witness_subgoaler`).  C: each context-theorem match.
   A: each proof construction.  N: each condition and its replay.
+- Installed membership equations (`x IN A ==> f A = g x`). The existing
+  simpset inventory flags this declaration shape. After ordinary viewed
+  simplification, the optional reading spends at most one witness share
+  (10000 C and 10000 N) per residual goal, including traversal. C and N:
+  each declaration, fact match, active handle and name check. N also pays
+  for the two guarded instances. The native solver still has to discharge
+  each guard. A: validation. C: the conclusion, each hypothesis and each
+  support comparison. As for other optional proofs, a miss or cutoff
+  restores the checkpoint and keeps the ordinary result.
 
 ## Resumption
 
