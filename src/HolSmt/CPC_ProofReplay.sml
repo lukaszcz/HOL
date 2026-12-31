@@ -8232,63 +8232,7 @@ local
       val _ = collect target
     in !sources end
 
-  (* A theory lemma may express congruence as an implication, with
-     redundant equalities among the conjuncts. Prove it at its scope,
-     before any enclosing assumption is discharged. *)
-  fun implication_congruence target =
-    let
-      val (guard, conclusion) = boolSyntax.dest_imp target
-      val (left, right) = boolSyntax.dest_eq conclusion
-      val (f, xs) = boolSyntax.strip_comb left
-      val (g, ys) = boolSyntax.strip_comb right
-      val _ = List.length xs = List.length ys orelse
-        raise ERR "implication_congruence" "different arities"
-      val premises = List.filter (boolSyntax.is_eq o Thm.concl)
-        (Drule.CONJUNCTS (Thm.ASSUME guard))
-      val edges = premises @ List.map Thm.SYM premises
-      (* Follow equalities in either orientation, carrying a kernel proof
-         from the original argument to each reachable endpoint. *)
-      fun equality (x, y) =
-        let
-          fun visit [] _ = raise ERR "implication_congruence"
-                "operand equality absent"
-            | visit (proof :: pending) unused =
-                let val here = boolSyntax.rhs (Thm.concl proof) in
-                  if Term.aconv here y then proof
-                  else
-                    let
-                      val (outgoing, rest) = List.partition
-                        (Term.aconv here o boolSyntax.lhs o Thm.concl) unused
-                      val next = List.map (fn th => Thm.TRANS proof th)
-                        outgoing
-                    in visit (next @ pending) rest end
-                end
-        in visit [Thm.REFL x] edges end
-      val result = ListPair.foldlEq
-        (fn (x, y, th) => Thm.MK_COMB (th, equality (x, y)))
-        (equality (f, g)) (xs, ys)
-    in Thm.DISCH guard result end
-
-  val rounding_type =
-    Type.mk_thy_type {Thy = "smtfloat", Tyop = "smt_rounding", Args = []}
-  fun is_rounding_type ty = ty = rounding_type
-
-  (* A CPC rounding comparison may use the concrete code for either
-     constructor. Evaluate only such codes, leaving symbolic modes opaque. *)
-  fun rounding_comparison target =
-    let
-      val (m, n) = boolSyntax.dest_eq (boolSyntax.lhs target)
-      val law = Drule.SPECL [m, n]
-        smtfloatReplayWordTheory.smtfp_cvc_rounding_compare
-      fun code term =
-        if Term.is_const (Term.rand term) then bossLib.EVAL term
-        else Thm.REFL term
-      val codes = Conv.RAND_CONV (Conv.RAND_CONV
-        (Conv.THENC (Conv.LAND_CONV code, Conv.RAND_CONV code)))
-    in
-      if Term.aconv target (Thm.concl law) then law
-      else SmtSkeletonProve.exact_conclusion target (Conv.CONV_RULE codes law)
-    end
+  val is_rounding_type = SmtFpProve.is_rounding_type
 
   (* The first-pass limit steers large FP obligations to proof closure. *)
   val fp_closure_dag_threshold = 2000
@@ -9712,14 +9656,11 @@ local
         in Term.type_of left = Type.bool andalso fp_value_equality left end
         handle Feedback.HOL_ERR _ => false
       fun direct_fp_lemma () =
-        (if boolSyntax.is_imp target then SOME (implication_congruence target)
-         else if boolSyntax.is_eq target andalso
-                 boolSyntax.is_eq (boolSyntax.lhs target) andalso
-                 is_rounding_type (Term.type_of
-                   (boolSyntax.lhs (boolSyntax.lhs target))) then
-           SOME (rounding_comparison target)
-         else NONE)
-        handle Feedback.HOL_ERR _ => NONE
+        if boolSyntax.is_imp target then
+          profile "CPC(rung:trust/guarded-congruence)"
+            SmtStepProve.prove_guarded_congruence target
+        else
+            SmtStepProve.prove_rounding_comparison target
       fun word_equality_target () =
         let val (left, right) = boolSyntax.dest_eq target
         in
@@ -9775,11 +9716,6 @@ local
       fun ordinary_closed_front () =
         allow_defer andalso not force_fp andalso
         Susp.force scoped_root = Ordinary
-      fun ordinary_fp_lemma () =
-        if ordinary_closed_front () andalso boolSyntax.is_imp target then
-          profile "CPC(rung:trust/guarded-congruence)"
-            SmtStepProve.prove_guarded_congruence target
-        else direct_fp_lemma ()
       fun specialized () =
       if allow_defer andalso Option.isSome (#private_const_hyps state)
           andalso has_private_const target then
@@ -9796,7 +9732,7 @@ local
           (fn () => profile "CPC(rung:trust/fp_deferred)"
             deferred_fp_trust ())
       else if force_fp orelse fp_term_dag target then
-        (case ordinary_fp_lemma () of
+        (case direct_fp_lemma () of
            SOME proof => proof
          | NONE =>
         if direct_fp_equality_target () then

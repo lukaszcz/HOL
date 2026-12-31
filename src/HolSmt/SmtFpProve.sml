@@ -10,6 +10,27 @@ struct
 
   fun profile name f x = Profile.profile_with_exn_name name f x
 
+  val rounding_type =
+    Type.mk_thy_type {Thy = "smtfloat", Tyop = "smt_rounding", Args = []}
+  fun is_rounding_type ty = ty = rounding_type
+
+  (* A rounding comparison can use the concrete code for either
+     constructor. Evaluate only such codes, leaving symbolic modes opaque. *)
+  fun prove_rounding_comparison target =
+    let
+      val (m, n) = boolSyntax.dest_eq (boolSyntax.lhs target)
+      val law = Drule.SPECL [m, n]
+        smtfloatReplayWordTheory.smtfp_cvc_rounding_compare
+      fun code term =
+        if Term.is_const (Term.rand term) then bossLib.EVAL term
+        else Thm.REFL term
+      val codes = Conv.RAND_CONV (Conv.RAND_CONV
+        (Conv.THENC (Conv.LAND_CONV code, Conv.RAND_CONV code)))
+    in
+      if Term.aconv target (Thm.concl law) then law
+      else SmtSkeletonProve.exact_conclusion target (Conv.CONV_RULE codes law)
+    end
+
   (* Dispatch is not Type admission. A bounded physical hot cache avoids
      expanding shared annotation suffixes without an unbounded linear lookup
      over independent annotations. Misses use the original syntax query:
