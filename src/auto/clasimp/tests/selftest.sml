@@ -1183,6 +1183,17 @@ val _ =
          List.all (Term.aconv assumption) (Thm.hyp result)
        end)
 
+(* Transporting respectfulness through the relation in its own premise
+   can keep generating larger side conditions after the ordinary pass
+   has already left the only goal that needs proving. *)
+val _ = check
+  ("respectfulness facts leave the independent consequent alone",
+   fn () => List.all (fn tactic =>
+     leaves_term ``q:bool``
+       (tactic [sumTheory.INL_RSP,sumTheory.INR_RSP])
+       ([], ``p ==> (q:bool)``))
+     [clasimpLib.CLARSIMP_TAC,clasimpLib.AUTO_TAC])
+
 (* INJ_MAP_EQ's condition [?f. INJ f .. /\ MAP f l1 = MAP f l2] holds an
    equation between lists, on which the rule fires again with a larger
    condition, without end. *)

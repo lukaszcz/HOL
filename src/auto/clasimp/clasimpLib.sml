@@ -13493,6 +13493,8 @@ fun without_rewrites_of facts
       [] => NONE
     | rewrites => SOME (without_facts (map #1 rewrites))
 
+datatype transport_turn = FactTurn | DeclarationTurn
+
 (* [facts] are the facts that may give the goal's normal forms new rules
    and rewrites. *)
 fun bound_fact_reading separate viewed consumer own_budget budget body
@@ -13520,7 +13522,9 @@ fun bound_fact_reading separate viewed consumer own_budget budget body
                declaration views when the original problem admits a
                separating interpretation of its undeclared operators. *)
             val completed =
-              if (case start of (SOME ([_],_),_) => separate () | _ => false)
+              if (case start of
+                      (SOME ([_],_),_) => separate DeclarationTurn
+                    | _ => false)
               then #1 start
               else SOME (with_claset_transport
                 own_budget budget viewed next
@@ -13539,7 +13543,10 @@ fun bound_fact_reading separate viewed consumer own_budget budget body
       in
         case initial of
             (SOME ([],validate),_) => ([],validate)
-          | (SOME answer,_) => left_with own_budget budget answer improve
+          | (SOME answer,_) => left_with own_budget budget answer
+              (fn () => case answer of
+                   ([_],_) => if separate FactTurn then answer else improve ()
+                 | _ => improve ())
           | _ => improve ()
       end
 
@@ -17527,6 +17534,42 @@ fun separate_ranges index budget cs ss question fact ctxt =
     val _ = if boolSyntax.is_eq goal then projection () else separate ()
   in () end
 
+(* A fact retry can improve a singleton result only by closing the goal.
+   Refute the universal closure of the ORIGINAL question, not of its
+   residual: a tactic may have made the residual stronger. Try the
+   valuation which falsifies the final variable and sets the rest true.
+   No simplification, ambient rules, conversions or solvers here. *)
+fun refute_clause budget target =
+  let
+    val {candidate,normalization,application} = searchBudget.charger budget
+    val scan = specialization_scan candidate
+      (searchBudget.charge_many budget searchBudget.Candidate) []
+    val nodes = scan target
+    val (ps,x) = boolSyntax.strip_imp_only target
+    fun need b = if b then () else raise ERR "refute_clause" "no witness"
+    val _ = need (is_var x andalso not (null ps))
+    val vs = free_vars target
+    val _ = need (List.all (fn v => type_of v = Type.bool) vs)
+    val _ = searchBudget.charge_many budget searchBudget.Candidate
+              (nodes * length vs)
+    val _ = normalization ()
+    val all = boolSyntax.list_mk_forall (vs,target)
+    fun assign v = if aconv v x then boolSyntax.F else boolSyntax.T
+    fun specialize (v,th) = (normalization (); Thm.SPEC (assign v) th)
+    val claim = List.foldl specialize (Thm.ASSUME all) vs
+    fun truth t =
+      (normalization ();
+       if boolSyntax.is_conj t then
+         let val (a,b) = boolSyntax.dest_conj t
+         in Thm.CONJ (truth a) (truth b) end
+       else boolTheory.TRUTH)
+    fun step (_,th) =
+      let val (p,_) = boolSyntax.dest_imp_only (concl th)
+      in application (); Thm.MP th (truth p) end
+    val contradiction = List.foldl step claim ps
+    val _ = (normalization (); normalization ())
+  in Thm.NOT_INTRO (Thm.DISCH all contradiction) end
+
 (* [start] gives the claset and the simpset the call runs with, from the
    context it is applied in: the context's own for the context entries,
    the caller's for the explicit ones. *)
@@ -17573,6 +17616,7 @@ fun public_bound_using_unchecked own_budget budget consumer body start
            again. A different sum spelling starts afresh. *)
         val plan = ref NONE
         val separated = ref NONE
+        val refuted = ref false
         (* With the occurrences in the goal settled, the only top-level
            redex for the predicate is the inserted base itself. Leave its
            recursive side condition to the solvers. Keep the steps as
@@ -17615,14 +17659,45 @@ fun public_bound_using_unchecked own_budget budget consumer body start
                            andalso isSome (inspect check)
                   | _ => false
               in separated := SOME result; result end
-            fun separate () =
-              case (!separated,theorems) of
-                  (SOME result,_) => result
-                | (NONE,[fact]) =>
-                    fold andalso consumer = clasetLib.SearchFacts
-                    andalso null (fst goal) andalso boolSyntax.is_forall target
-                    andalso first () andalso test fact
-                | _ => false
+            fun certificate charge trial =
+              let
+                val {candidate,...} = searchBudget.charger trial
+                fun need p = if p then () else raise ERR "certificate" "miss"
+                fun literal (th,f) =
+                  (candidate ();
+                   HOLset.isEmpty (Thm.hypset th) andalso
+                   Portable.pointer_eq
+                     (th,#theorem (clasetFacts.literal_view f)))
+                val _ = need (ListPair.allEq literal
+                                (theorems,clasetFacts.facts env))
+                val no = refute_clause trial target
+                val base = plain ()
+                val _ = need (transparent_base base)
+                fun closed th =
+                  (charge (); need (HOLset.isEmpty (Thm.hypset th)))
+                val _ = List.app closed (linarithData.arith_facts_of ctxt)
+                val _ = List.app (closed o #2)
+                          (#1 (simpLib.rewrite_sources base []))
+                val _ = List.app (fn (_,(_,th)) => closed th)
+                          (clasetLib.rules_of cs)
+              in no end
+            fun separate FactTurn =
+                  !refuted orelse
+                  ((fold orelse (not own_budget andalso
+                                 consumer = clasetLib.SafeFacts)) andalso
+                   null (fst goal) andalso boolSyntax.is_imp_only target
+                   andalso not (null theorems)
+                   andalso first () andalso isSome (inspect certificate)
+                   andalso (refuted := true; true))
+              | separate DeclarationTurn =
+                  case (!separated,theorems) of
+                      (SOME result,_) => result
+                    | (NONE,[fact]) =>
+                        fold andalso consumer = clasetLib.SearchFacts
+                        andalso null (fst goal)
+                        andalso boolSyntax.is_forall target
+                        andalso first () andalso test fact
+                    | _ => false
             val run = bound_fact_views separate defer true consumer own_budget
               budget (fn reading => fn state => fn cs => fn _ =>
                 body reading state cs) cs bound current env

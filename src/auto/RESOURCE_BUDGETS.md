@@ -560,6 +560,13 @@ the total, so the second can overdraw it.
   candidate account, capped at the normalization limit in nodes and
   entries. Only complete indices are cached. A miss restores the trial's
   checkpoint. A later premise reading can use the same closed proofs.
+  The same limits apply when AUTO or CLARSIMP tries to refute the
+  universal closure of an implication before retrying with transported
+  facts. C counts variable and term scans, including specialization;
+  the separate declaration scan checks for external hypotheses. N pays
+  for specialization and construction, A for modus ponens. Only a
+  certified counterexample can stop the retry, and only if a single
+  residual remains: then only closure could improve on that result.
   For a non-equation, standalone AUTO without arguments can use the
   first root normalization for a single structural proof replay rather
   than trying a function-equation conversion. It pays the same one N at
