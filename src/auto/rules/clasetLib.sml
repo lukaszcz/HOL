@@ -30,12 +30,15 @@ local
   open clasetRules
 in
 
+type reader_entry = {pat : term, patvars : term HOLset.set} *
+                    (thm * classical_entry)
 type net_entry = classical_entry
 type netpair = net_entry clasetNet.net * net_entry clasetNet.net
 (* [opened] has the introduction rules that conclude a universal, opened,
    each with the number of the universal's variables. *)
 type partition =
-  {rules : netpair, opened : (int * net_entry) clasetNet.net}
+  {rules : netpair, opened : (int * net_entry) clasetNet.net,
+   readers : (bool * reader_entry) Inttab.table}
 
 type aesop_rule =
   {name : string, spec : rulespec, thm : thm, info : info}
@@ -75,7 +78,8 @@ datatype claset =
 type claset_part = partition * distinct_table
 
 val empty_partition : partition =
-  {rules = (clasetNet.empty, clasetNet.empty), opened = clasetNet.empty}
+  {rules = (clasetNet.empty, clasetNet.empty), opened = clasetNet.empty,
+   readers = Inttab.empty}
 val empty_aesop_index =
   {target = clasetNet.empty, hyp = clasetNet.empty}
 
@@ -113,23 +117,58 @@ fun indexed_brl spec is_elim index th =
     (rule_pattern kind form, ((tag, (is_elim, th)), prepared))
   end
 
-fun insert_brl spec is_elim index th (inet, enet) =
+(* Keep references to the few main Dup rules whose index can read a
+   pair of unknowns. Never change which keys reach a rule in the net. *)
+fun remember_reader index original
+      (main as ({pat, patvars}, entry as ((tag : tag, (elim, _)), _))) tab =
   let
-    val entry = indexed_brl spec is_elim index th
+    fun reads (bound, tm) =
+      case clasetNet.read_pair tm of
+          NONE => NONE
+        | SOME p =>
+            if is_var p andalso HOLset.member (patvars, p) andalso
+               not (tmem p bound) andalso
+               (not (is_comb (rator tm)) orelse is_const (rand (rator tm)))
+            then SOME p else NONE
+    (* Keep a registered witness introduction too, so no search over
+       unrelated existential rules or their membership twins is needed. *)
+    fun witness () =
+      not elim andalso #subgoals tag = 1 andalso is_exists pat andalso
+      let
+        val (v, body) = dest_exists pat
+        (* Only P x ==> ?y. P y. A different premise can apply the
+           predicate to terms larger than the original body. *)
+        val (xs, rule) = strip_forall (concl original)
+        fun usual () =
+          let
+            val (premise, result) = dest_imp_only rule
+            val (y, py) = dest_exists result
+            val (p, x) = dest_comb premise
+          in
+            length xs = 2 andalso tmem p xs andalso tmem x xs andalso
+            not (aconv p y) andalso aconv (mk_comb (p, y)) py
+          end handle HOL_ERR _ => false
+      in
+        is_comb body andalso aconv v (rand body) andalso
+        HOLset.member (patvars, rator body) andalso
+        not (aconv v (rator body)) andalso usual ()
+      end
+    fun keep ex =
+      Inttab.update (index, (ex, (fst main, (original, entry)))) tab
   in
-    if is_elim then (inet, clasetNet.insert entry enet)
-    else (clasetNet.insert entry inet, enet)
+    if #subgoals tag > 1 orelse not (is_const (fst (strip_comb pat)))
+    then tab
+    else if witness () then keep true
+    else if null (gen_find_terms reads pat) then tab else keep false
   end
 
-fun insert_rl spec index (rl : rl) netpair =
+fun pair_readers (CS {index = {dup = {readers, ...}, ...}, ...}) =
   let
-    val (th, swapped) = rl
-    val netpair' =
-      insert_brl spec (is_elim (#kind spec)) (2 * index + 1) th netpair
+    fun add (_, (true, (_, entry))) (_, rules) = (SOME entry, rules)
+      | add (_, (false, rule)) (ex, rules) = (ex, rule :: rules)
   in
-    case swapped of
-        NONE => netpair'
-      | SOME th' => insert_brl spec true (2 * index) th' netpair'
+    if Inttab.size readers > 64 then (NONE, [])
+    else Inttab.fold add readers (NONE, [])
   end
 
 fun filter_indexed by_pattern kind th keep net =
@@ -169,19 +208,36 @@ fun dup_view ({dup_rl, opened, ...} : info) : view =
    Option.map (fn {dup_rule, variables, ...} => (dup_rule, variables))
      opened)
 
-fun insert_view spec index ((rl, form) : view)
-      ({rules, opened} : partition) : partition =
-  {rules = insert_rl spec index rl rules,
-   opened =
-     case form of
-         NONE => opened
-       | SOME (th, variables) =>
-           let val (pattern, entry) = indexed_brl spec false index th
-           in clasetNet.insert (pattern, (variables, entry)) opened end}
+fun insert_view dup spec index (((th, swapped), form) : view)
+      ({rules = (inet, enet), opened, readers} : partition) : partition =
+  let
+    val elim = is_elim (#kind spec)
+    val main = indexed_brl spec elim (2 * index + 1) th
+    val (inet, enet) =
+      if elim then (inet, clasetNet.insert main enet)
+      else (clasetNet.insert main inet, enet)
+    val enet =
+      case swapped of
+          NONE => enet
+        | SOME th' =>
+            clasetNet.insert (indexed_brl spec true (2 * index) th') enet
+  in
+    {rules = (inet, enet),
+     readers = case dup of
+                   NONE => readers
+                 | SOME orig => remember_reader index orig main readers,
+     opened =
+       case form of
+           NONE => opened
+         | SOME (th, variables) =>
+             let val (pattern, entry) = indexed_brl spec false index th
+             in clasetNet.insert (pattern, (variables, entry)) opened end}
+  end
 
-fun delete_view by_pattern spec index ((rl, form) : view)
-      ({rules, opened} : partition) : partition =
+fun delete_view by_pattern dup spec index ((rl, form) : view)
+      ({rules, opened, readers} : partition) : partition =
   {rules = delete_rl by_pattern spec index rl rules,
+   readers = if isSome dup then Inttab.delete_safe index readers else readers,
    opened =
      case form of
          NONE => opened
@@ -259,16 +315,17 @@ fun update_decl update_view update_aesop update_norm (decl : decl)
            aesop_index = aesop_index, norm_decls = norm_decls}
         else if not (#safe spec) then
           {safe0 = safe0, safep = safep,
-           unsafe = update_view spec index (plain_view info) unsafe,
-           dup = update_view spec index (dup_view info) dup,
+           unsafe = update_view NONE spec index (plain_view info) unsafe,
+           dup = update_view (SOME (#orig decl)) spec index
+                   (dup_view info) dup,
            aesop_index = aesop_index, norm_decls = norm_decls}
         else if subgoals = 0 then
-          {safe0 = update_view spec index (plain_view info) safe0,
+          {safe0 = update_view NONE spec index (plain_view info) safe0,
            safep = safep, unsafe = unsafe, dup = dup,
            aesop_index = aesop_index, norm_decls = norm_decls}
         else
           {safe0 = safe0,
-           safep = update_view spec index (plain_view info) safep,
+           safep = update_view NONE spec index (plain_view info) safep,
            unsafe = unsafe, dup = dup, aesop_index = aesop_index,
            norm_decls = norm_decls}
       end

@@ -899,11 +899,13 @@ fun CS_AUTO_DEPTH_TAC config bound cs =
     solve (clasetSearch.AUTO_DEPTH (scheduled_depth_in ctxt config cs) bound)
       goal ctxt)
 
-fun CS_DEEPEN_TAC cs {start} goal ctxt =
+fun deepen_with extra cs {start} goal ctxt =
   solve
-    (clasetSearch.DEEPEN (classical_level ctxt) (2, 10)
+    (clasetSearch.DEEPEN_BESIDE extra (classical_level ctxt) (2, 10)
        (scheduled_depth_in ctxt {dup = true} cs) start)
     goal ctxt
+
+val CS_DEEPEN_TAC = deepen_with seq.empty
 
 (* A tactic that closes the goal or fails reads every set former; one
    that can return goals reads only memberships in formers, so the goals
@@ -1142,6 +1144,16 @@ fun SLOW_ASTAR_TAC theorems = closing CS_SLOW_ASTAR_TAC theorems
    more can take a hundred times as long, so a proof within the bound 2 is
    looked for first. *)
 fun DEEPEN_TAC theorems =
-  closing (fn cs => CS_DEEPEN_TAC cs {start = 2}) theorems
+  let
+    fun deepen cs goal ctxt =
+      let
+        val extra =
+          if isSome (clasetLib.reading_budget ctxt) orelse
+             clasetLib.has_wrappers cs then seq.empty
+          else clasetStep.reader_turn ctxt cs goal
+      in deepen_with extra cs {start = 2} goal ctxt end
+  in
+    closing deepen theorems
+  end
 
 end

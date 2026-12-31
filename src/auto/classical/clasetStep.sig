@@ -163,6 +163,9 @@ sig
   val blast_gen_step_in : Context.t -> step
   val blast_hyp_subst_step_in : Context.t -> step
 
+  (* At most one solution, with one supplementary pair-reading rule. *)
+  val reader_turn : Context.t -> clasetLib.claset -> goal -> node seq.seq
+
   (* [depth_step_in_with charge tried ctxt cs part m] selects the duplicating
      or non-duplicating unsafe net through [part], and charges and runs
      [tried] as [first_step_in_with] does.  Safe and inst0 inferences cost

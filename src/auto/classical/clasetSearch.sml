@@ -1822,7 +1822,7 @@ fun depth_schedule {defer_orders} bounded initial =
 fun AUTO_DEPTH bounded bound initial =
   depth_schedule {defer_orders = false} bounded initial bound
 
-fun DEEPEN level (increment, limit) bounded start initial =
+fun DEEPEN_BESIDE extra level (increment, limit) bounded start initial =
   let
     val search = depth_schedule {defer_orders = true} bounded initial
     val _ =
@@ -1847,11 +1847,16 @@ fun DEEPEN level (increment, limit) bounded start initial =
                   (fn () => "trying depth bound " ^ Int.toString bound)
             in
               case seq.cases (search bound) of
-                  NONE => deepen (bound + increment)
+                  NONE =>
+                    let val rest = deepen (bound + increment) in
+                      if bound = start then seq.append extra rest else rest
+                    end
                 | SOME (result, rest) => seq.cons result rest
             end)
   in
     deepen start
   end
+
+val DEEPEN = DEEPEN_BESIDE seq.empty
 
 end

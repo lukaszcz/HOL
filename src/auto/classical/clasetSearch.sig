@@ -111,6 +111,11 @@ sig
      all of that bound's results are retained and no later bound is
      attempted.  [inc] must be positive.  [bounded] calls its first
      argument for each step it tries, with the state. *)
+  (* An independent turn after an exhausted first bound. Its failure
+     or exhaustion resumes the ordinary schedule, with its spent work. *)
+  val DEEPEN_BESIDE :
+    node seq.seq -> traceUtil.level -> int * int ->
+    ((node -> unit) -> int -> expansion) -> int -> expansion
   val DEEPEN :
     traceUtil.level -> int * int -> ((node -> unit) -> int -> expansion) ->
     int -> expansion

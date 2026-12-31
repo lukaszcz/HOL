@@ -2853,6 +2853,199 @@ fun direct_step results (node, pos) =
       end)
     (results (node, pos))
 
+(* A separate short proof: introduce up to two existential witnesses,
+   use one registered rule at a spelling the ordinary net misses, then
+   close by assumption. In particular a Dup elimination cannot feed its
+   restored major back into this search. Share neither nodes nor counters
+   with the ordinary bounds. *)
+fun reader_turn ctxt cs goal =
+  let
+    (* One allowance for the entire turn, including misses inside a
+       single pull. Charge before checking a major, trying a rule or
+       closing by assumption, not just for successful children. *)
+    exception Spent
+    val fuel = ref 4096
+    fun spend n =
+      if !fuel < n then raise Spent else fuel := !fuel - n
+    fun tick () = spend 1
+    (* Bound inputs before constructing a new node or matching a key.
+       Do not try to expand a projected function or apply a lambda. *)
+    fun inspect_type ty =
+      (tick ();
+       if Type.is_vartype ty then ()
+       else List.app inspect_type (#Args (Type.dest_thy_typeid ty)))
+    datatype shape = Plain | Function | Reader of int | Binder | Lambda
+    fun atom _ t =
+      (tick (); inspect_type (type_of t);
+       if same_const t pairSyntax.uncurry_tm then Reader 2
+       else if clasetNet.reads_pairs t then Reader 1
+       else if same_const t boolSyntax.universal orelse
+               same_const t boolSyntax.existential then Binder
+       else Plain)
+    fun combine _ f x =
+      (tick ();
+       case f of
+           Lambda => raise Spent
+         | Binder => Plain
+         | Function => raise Spent
+         | Reader 1 => Function
+         | Reader n => (case x of Plain => Reader (n-1)
+                                | _ => raise Spent)
+         | Plain => (case x of Lambda => raise Spent | _ => Plain))
+    fun abstract _ _ body =
+      (tick (); case body of Lambda => raise Spent | _ => Lambda)
+    (* First-order substitutions can also multiply. For example,
+       successive equations xi = f(xj,xj) can double an earlier
+       binding at every argument. Price that risk before unification:
+       double for each bound or repeated variable across the
+       question and the whole reader, including its premise. *)
+    fun inspect variables tm =
+      let
+        fun visit d t =
+          (if is_var t then variables 1 else (); atom d t)
+        fun bound _ _ = (variables 1; tick (); Plain)
+        (* raw_fold also visits the binder itself as an atom. *)
+        fun binder d v b = (variables ~1; abstract d v b)
+      in
+        ignore (Term.raw_fold {atom = visit, bv = bound,
+                  comb = combine, abs = binder} 0 tm)
+      end
+    val question = ref 1
+    fun double n () = (spend (!n); n := 2 * !n)
+    val check = inspect (fn _ => ())
+    fun priced pressure tm =
+      let
+        val count = ref 0
+        val _ = inspect (fn n => count := !count + n) tm
+        val distinct = length (Term.free_vars tm)
+      in Lib.funpow (!count - distinct) (double pressure) () end
+    fun simple ty =
+      Type.is_vartype ty orelse
+      (not (can Type.dom_rng ty) andalso
+       List.all simple (#Args (Type.dest_thy_typeid ty)))
+    fun same head tm = (tick (); same_const head (fst (strip_comb tm)))
+    fun relevant (asl, w)
+          (({pat, ...}, (_, ((_, (elim, _)), _))) : clasetLib.reader_entry) =
+      let val matches = same (fst (strip_comb pat)) in
+        if elim then List.exists matches asl
+        else matches w orelse
+             (is_exists w andalso
+              let val body = snd (dest_exists w) in
+                matches body orelse
+                (is_exists body andalso matches (snd (dest_exists body)))
+              end)
+      end
+    fun apply read node (original, entry as ((_, (_, th)), _)) major =
+      let
+        val _ = spend 64
+        val _ = read (concl th)
+        val _ = HOLset.app check (Thm.hypset th)
+        val _ = clasetGoal.note_attempt node
+        val attempt = try_rule_admitting (K true) no_note clasetUnify.Unify
+          clasetUnify.NoImitation (fn () => (original, Duplicate, [])) node 1
+          (fst entry) (prepared_entry entry)
+      in
+        SOME (fst (attempt major)) handle Match => NONE
+      end
+    fun introduce NONE _ = seq.empty
+      | introduce (SOME entry) (node, _) =
+          let val w = snd (clasetGoal.render node 1) in
+            if not (is_exists w andalso simple (type_of (fst (dest_exists w))))
+            then seq.empty
+            else case apply check node entry NONE of
+                     NONE => seq.empty
+                   | SOME direct => seq.result direct
+          end
+    (* An ordinary hit offers all majors. A held-only hit offers just
+       those with a held spelling. Test the original key, once per rule,
+       not a Cartesian product of hits on the several spellings. *)
+    fun read readers (node, _) =
+      let
+        val (asl, w) = clasetGoal.render node 1
+        val forms = clasetGoal.lookup_spellings node 1
+        val held = clasetGoal.held_back_spellings node 1
+        fun results (key as {pat, patvars},
+                     entry as (_, ((_, (elim, _)), _))) =
+          let
+            val _ = check pat
+            fun check v =
+              (inspect_type (type_of v);
+               if simple (type_of v) then () else raise Spent)
+            val _ = HOLset.app check patvars
+            (* Reader type variables could form a similar doubling
+               chain during unification, even with no term variables. *)
+            fun inspect_reader t =
+              (priced (ref (!question)) t;
+               if null (type_vars_in_term t) then () else raise Spent)
+            fun attempt arg = apply inspect_reader node entry arg
+            val matches = same (fst (strip_comb pat))
+            val net = clasetNet.insert (key, ()) clasetNet.empty
+            fun hit q = not (null (clasetNet.unifyMeasured tick
+                                      clasetMeta.is_meta q net))
+            fun known ({conclusion, assumptions} : clasetGoal.spellings) =
+              if elim then
+                List.exists (fn qs => (tick (); List.exists hit qs))
+                  assumptions
+              else List.exists hit conclusion
+            val deferred = Option.map
+              (Vector.fromList o #assumptions)
+              (Option.mapPartial (Option.filter known) held)
+            fun major (arg as (i, tm)) =
+              if matches tm andalso
+                 (case deferred of
+                      NONE => true
+                    | SOME extra => null (Vector.sub (extra, i - 1)))
+              then attempt (SOME arg) else NONE
+          in
+            if known forms then seq.empty
+            else if elim then map_numbered_results major asl
+            else if isSome deferred orelse not (matches w) then seq.empty
+            else case attempt NONE of
+                     SOME direct => seq.result direct
+                   | NONE => seq.empty
+          end
+      in seq.bind (seq.fromList readers) results end
+    fun assume (node, _) =
+      let
+        val prepared = prepare_unifying_assumption node 1
+        fun check arg =
+          (spend 32; unifying_assumption_candidate prepared arg)
+      in map_numbered_results check (#asl prepared) end
+    fun step results node = seq.map snd (direct_step results (node, 1))
+    fun finish node =
+      if clasetGoal.goal_count node = 0 then seq.result node
+      else step assume node
+    fun search witness readers initial =
+      let
+        fun here node = seq.bind (step (read readers) node) finish
+        val intro = step (introduce witness)
+        fun deeper node = seq.delay (fn () => seq.bind (intro node) here)
+      in
+        seq.append (here initial)
+          (seq.delay (fn () => seq.bind (intro initial)
+             (fn next => seq.append (here next) (deeper next))))
+      end
+    fun run () =
+      case clasetLib.pair_readers cs of
+          (_, []) => seq.empty
+        | (witness, rules) =>
+            let
+              val _ = priced question (#2 goal)
+              val _ = List.app check (#1 goal)
+              val root =
+                clasetGoal.for_search (clasetGoal.from_goal_in ctxt goal)
+              val relevant = relevant (clasetGoal.render root 1)
+              val readers = List.filter relevant rules
+            in
+              if null readers then seq.empty
+              else case seq.cases (search witness readers root) of
+                       NONE => seq.empty
+                     | SOME (solution, _) => seq.result solution
+            end
+  in
+    seq.delay (fn () => run () handle Spent => seq.empty)
+  end
+
 val blast_assumption_step = direct_step unifying_assumption_results
 val blast_contradiction_step =
   direct_step unifying_contradiction_results

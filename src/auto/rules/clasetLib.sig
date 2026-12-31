@@ -137,6 +137,12 @@ sig
   val prepare_form : thm -> prepared_form
   type prepared_rule = prepared_form Portable.HOLSusp.susp
   type classical_entry = (tag * brl) * prepared_rule option
+  (* The main duplicating rules whose key reads a pair of unknowns,
+     and a witness introduction, if registered. Empty above 64 entries. *)
+  type reader_entry = {pat : term, patvars : term HOLset.set} *
+                      (thm * classical_entry)
+  val pair_readers : claset -> (thm * classical_entry) option *
+                               reader_entry list
   (* Intro candidates for every conclusion term and elim candidates for
      every assumption term, sorted together by tag.  [query_metas],
      [schematic] (the free variables unification may assign),

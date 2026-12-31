@@ -10571,6 +10571,34 @@ val _ =
         [classicalLib.BEST_TAC, classicalLib.ASTAR_TAC])
   end
 
+(* An introduction or destruction can read an unknown pair where the
+   goal has already applied the function, or taken both projections. *)
+val _ =
+  let
+    val _ = new_constant ("read_pair", ``:num -> num -> num``)
+    val _ = new_constant ("read_value", ``:num -> bool``)
+    val _ = new_constant ("read_both", ``:num -> num -> bool``)
+    val at_pair = new_definition ("at_pair_def",
+      ``at_pair p = read_value (UNCURRY read_pair p)``)
+    val at_parts = new_definition ("at_parts_def",
+      ``at_parts (p:num # num) = read_both (FST p) (SND p)``)
+    val at_two = new_definition ("at_two_def",
+      ``at_two p q = read_both (UNCURRY read_pair p) (UNCURRY read_pair q)``)
+    fun rule choose th = choose (Thm.EQ_IMP_RULE (Drule.SPEC_ALL th))
+    fun solve arg goal = closes_in_time (classicalLib.DEEPEN_TAC [arg]) goal
+  in
+    test ("DEEPEN finds an introduction stated with UNCURRY",
+      fn () => solve (clasetLib.Intro (rule fst at_pair))
+        ([``at_pair (a,b)``], ``?x y. read_value (read_pair x y)``));
+    test ("DEEPEN finds a destruction stated with two projections",
+      fn () => solve (clasetLib.Dest (rule snd at_parts))
+        ([``read_both a b``], ``?x y. at_parts (x,y)``));
+    test ("only one of two pair readers need be written out",
+      fn () => solve (clasetLib.Intro (rule fst at_two))
+        ([``at_two (a,b) q``],
+         ``read_both (read_pair a b) (UNCURRY read_pair q)``))
+  end
+
 (* The first rule is invertible: its conclusion is equivalent to A 0.
    But choosing that pair for the existential witness can lose a proof. *)
 val _ =
