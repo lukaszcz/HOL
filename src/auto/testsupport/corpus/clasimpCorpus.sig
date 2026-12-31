@@ -8,4 +8,6 @@ sig
   val auto_logic_goals : Abbrev.goal list
   val auto_native_goals : Abbrev.goal list
   val auto_goals : Abbrev.goal list
+  (* Goals AUTO_TAC changes without closing. *)
+  val auto_idempotence_goals : Abbrev.goal list
 end

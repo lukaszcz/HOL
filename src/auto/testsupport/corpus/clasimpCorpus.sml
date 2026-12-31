@@ -33,4 +33,10 @@ val auto_native_goals : Abbrev.goal list =
 
 val auto_goals = auto_logic_goals @ auto_native_goals
 
+val auto_idempotence_goals : Abbrev.goal list =
+  [([], ``T /\ clasimp_auto_stable_a``),
+   ([], ``clasimp_auto_stable_b ==> clasimp_auto_stable_c``),
+   ([``P (if clasimp_auto_stable_b then x:'a else y) : bool``],
+    ``clasimp_auto_stable_d:bool``)]
+
 end

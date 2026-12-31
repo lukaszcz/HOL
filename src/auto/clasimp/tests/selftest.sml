@@ -8951,12 +8951,6 @@ val _ =
             (clasimpLib.clasimp_ss ()))
          ([], ``clasimp_cs_auto_unchanged:bool``))
 
-val auto_idempotence_goals : Abbrev.goal list =
-  [([], ``T /\ clasimp_auto_stable_a``),
-   ([], ``clasimp_auto_stable_b ==> clasimp_auto_stable_c``),
-   ([``P (if clasimp_auto_stable_b then x:'a else y) : bool``],
-    ``clasimp_auto_stable_d:bool``)]
-
 val _ =
   check
     ("AUTO_TAC residues are idempotent without blast instantiations",

@@ -26,6 +26,8 @@ fun closed tm : goal = ([], tm)
 
 val problems =
   problems_for ("AUTO_TAC", clasimpLib.AUTO_TAC []) auto_goals @
+  problems_for ("AUTO_TAC residue", clasimpLib.AUTO_TAC [])
+    auto_idempotence_goals @
   problems_for ("FORCE_TAC", clasimpLib.FORCE_TAC []) force_goals @
   problems_for ("BLAST_TAC", tableauLib.BLAST_TAC [])
     (map (closed o snd) pelletier_corpus) @
