@@ -788,13 +788,84 @@ fun loosened_by node pos {store, created, met} =
       | unknowns => if List.all again unknowns then [] else unknowns
   end
 
+(* Two rigid, matching predicates have to agree even at the type
+   parameters hidden by their common boolean result. Rule variables will
+   be freshened; a goal type variable is fixed unless marked. *)
+fun incompatible_types pair =
+  let
+    (* Do not unfold an entire shared type just to avoid a call to
+       the unifier. Leave large comparisons to the usual path. *)
+    exception Large
+    val remaining = ref 64
+    fun clash (left, right) =
+      if !remaining = 0 then raise Large
+      else (remaining := !remaining - 1;
+        if Portable.pointer_eq (left,right) orelse is_vartype left
+        then false
+        else if is_vartype right then not (clasetMeta.is_tymeta right)
+        else
+          let
+            val {Tyop = a, Args = xs, ...} = Type.dest_thy_typeid left
+            val {Tyop = b, Args = ys, ...} = Type.dest_thy_typeid right
+          in a <> b orelse ListPair.exists clash (xs, ys) end)
+  in clash pair handle Large => false end
+
+fun disjoint_heads (a, b) =
+  is_const a andalso is_const b andalso not (same_const a b) andalso
+  not (clasetNet.reads_pairs a orelse clasetNet.reads_pairs b orelse
+       same_const a IN_tm orelse same_const b IN_tm)
+
+(* A sum with an unknown summand can match successors. Leave that
+   pair of heads alone, without inspecting unrelated assumptions. *)
+fun incompatible_sides (l,r) =
+  let
+    val a = fst (strip_comb l)
+    val b = fst (strip_comb r)
+    fun offset x y = same_const x numSyntax.plus_tm andalso
+                     same_const y numSyntax.suc_tm
+  in disjoint_heads (a,b) andalso not (offset a b orelse offset b a) end
+
+fun incompatible_formula fresh (pattern, formula) =
+  if is_neg pattern andalso is_neg formula then
+    incompatible_formula fresh (rand pattern, rand formula)
+  else
+    let
+      val (a, _) = strip_comb pattern
+      val (b, _) = strip_comb formula
+      fun repeated () =
+        let val (x, y) = dest_eq pattern
+        in
+          is_var x andalso aconv x y andalso fresh x andalso
+          incompatible_sides (dest_eq formula)
+        end
+    in
+      if same_const a b then
+        not (clasetNet.reads_pairs a) andalso
+        not (clasetNorm.is_membership pattern) andalso
+        (incompatible_types (type_of a, type_of b) orelse
+         is_eq pattern andalso is_eq formula andalso repeated ())
+      else is_eq pattern andalso disjoint_heads (a,b)
+    end
+
 fun try_rule_admitting admit note_skip mode imitate origin node pos
     (tag, (is_elim, theorem)) prepared assumption =
   let
     val (asl, w) = clasetGoal.render node pos
-    val fresh = freshen_prepared node pos (Portable.HOLSusp.force prepared)
-    val config = {mode = mode, rule_metas = #metas fresh, imitate = imitate}
     val written = clasetGoal.written_spellings node pos
+    val form = Portable.HOLSusp.force prepared
+    val _ =
+      if isSome written then ()
+      else
+        let
+          val (prems, result) = strip_imp_only (#body form)
+          val check = case assumption of
+              NONE => (result, w)
+            | SOME (_, major) => (hd prems, major)
+          fun fresh x = tmem x (#variables form) andalso
+            (not is_elim orelse not (free_in x result))
+        in if incompatible_formula fresh check then raise Match else () end
+    val fresh = freshen_prepared node pos form
+    val config = {mode = mode, rule_metas = #metas fresh, imitate = imitate}
     (* The formula as it is, or else as it stood before a pair in it was
        reduced, and whether it is the latter. *)
     fun meet store pattern (formula, stood) =
@@ -2364,8 +2435,11 @@ fun unifying_assumption_results (node, pos) =
           let
             val possible = compatible_heads (clasetUnify.closing_heads w)
             fun candidate (entry as (_, asm)) =
-              if List.exists possible (clasetUnify.closing_heads asm) then
-                unifying_assumption_candidate prepared entry
+              if List.exists possible (clasetUnify.closing_heads asm) andalso
+                 not (is_eq w andalso is_eq asm andalso
+                      incompatible_types
+                        (type_of (rator w), type_of (rator asm)))
+              then unifying_assumption_candidate prepared entry
               else NONE
           in map_closing_assumptions w candidate asl end
       end)
@@ -2420,7 +2494,9 @@ fun contradiction_direct {w, major, positive, candidate, created}
    assumption once, before a positive assumption is chosen. *)
 fun prepare_contradiction_major
       {w, params, store = initial_store} major =
-  let
+  if not (compatible_heads (clasetUnify.closing_heads major) negation) then
+    NONE
+  else let
     val (positive, store1) =
       clasetMeta.new_meta {allow = params, ty = Type.bool} initial_store
     val (result, fresh_store) =
@@ -2430,9 +2506,7 @@ fun prepare_contradiction_major
       {mode = clasetUnify.Unify, rule_metas = created,
        imitate = clasetUnify.NoImitation}
   in
-    if not (compatible_heads (clasetUnify.closing_heads major) negation) then
-      NONE
-    else case clasetUnify.unify fresh_store config (result, w) of
+    case clasetUnify.unify fresh_store config (result, w) of
         NONE => NONE
       | SOME result_store =>
           Option.map
@@ -2449,8 +2523,18 @@ fun unifying_contradiction_results (node, pos) =
         val prepared = prepare_unifying_contradiction node pos
         val {asl, w, params, store = initial_store} = prepared
 
+        (* A negated equation can only meet an equation at a compatible
+           type, or a head with another reading. A rigid clash is visible
+           before either formula is freshened. *)
+        fun impossible major =
+          is_neg major andalso
+          let val inner = rand major in
+            is_eq inner andalso
+            List.all (fn tm => incompatible_formula (K false) (inner, tm)) asl
+          end
         fun major_alternatives (major_pos, major) =
-          case prepare_contradiction_major
+          if impossible major then NONE
+          else case prepare_contradiction_major
             {w = w, params = params, store = initial_store} major of
                 NONE => NONE
               | SOME {positive, created, store = major_store} =>
