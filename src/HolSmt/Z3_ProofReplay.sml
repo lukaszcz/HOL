@@ -5866,32 +5866,15 @@ local
         rewrite_profile "rewrite(17)(translator-definitions+word)"
           (rewrite17 unfold_translation_definitions word_decide_raw
             definitions) target
-      fun lowered_propositional target =
-        rewrite_profile "rewrite(18)(lowered-boolean-sat)"
-          (SmtResource.with_resource_step_time "Skeleton"
-            "z3-lowered-bv-propositional"
-            (fn target =>
-              (SmtResource.check_nodes "z3-lowered-bv-propositional"
-                 SmtResource.term_nodes_up_to
-                 SmtResource.max_bitblast_term_nodes target;
-               SmtSkeletonProve.checked_sat_prove target))) target
-        handle Feedback.HOL_ERR _ =>
-          raise ERR "bv_rewrite_prove" "lowered Boolean abstraction declined"
-      fun rewrite18 case_id boolean_residue target =
+      fun rewrite18 case_id target =
         SmtWordProve.bv_resource_prove_after_admission case_id
           (fn target =>
-            let
-              val word_route = bv_next_rung decompose_once
-                (rewrite_profile "rewrite(18)(BBLAST)"
-                  (SmtNonlinearAbstract.prove
-                    (HOLFlags.with_bflags
-                      [(blastLib.print_counterexamples, false)]
-                      (bblast target))))
-            in
-              if boolean_residue then
-                bv_next_rung lowered_propositional word_route target
-              else word_route target
-            end) target
+            bv_next_rung decompose_once
+              (rewrite_profile "rewrite(18)(BBLAST)"
+                (SmtNonlinearAbstract.prove
+                  (HOLFlags.with_bflags
+                    [(blastLib.print_counterexamples, false)]
+                    (bblast target)))) target) target
     in
       case route of
         DirectBV occurring =>
@@ -5899,14 +5882,14 @@ local
           shared_circuit false shared_word
             (if rewrite16_boolean_equality target then NONE
              else SOME (word_arithmetic rewrite_profile))
-            (if null occurring then rewrite18 "rewrite(18)" false
+            (if null occurring then rewrite18 "rewrite(18)"
              else bv_next_rung (rewrite17_production occurring)
-               (rewrite18 "rewrite(18)" false)) target
+               (rewrite18 "rewrite(18)")) target
       | LoweredBV =>
           (* Boolean fpa2bv residue bypasses WORD_ARITH and uses the same
              gated complete BBLAST. *)
           shared_circuit true lowered_word NONE
-            (rewrite18 "rewrite(18)(lowered-bv)" true) target
+            (rewrite18 "rewrite(18)(lowered-bv)") target
       | DefinedBV occurring => rewrite17_production occurring target
       | OutsideBV =>
           raise ERR "bv_rewrite_prove" "goal is outside the BV rewrite family"
@@ -9699,10 +9682,6 @@ local
     th_lemma_wrapper D1PerformanceCache "bag" (fn _ =>
       raise ERR "z3_th_lemma_bag" "unsupported th-lemma shape: theory=bag")
 
-  fun arith_bv_fallback t fallback holerr =
-    if SmtWordProve.has_word_atom t then fallback t
-    else raise Feedback.HOL_ERR holerr
-
   (* The single production entry for TASK_19's propositionally-valid modulo
      atom-expansion class.  Admission is a code-level precondition in the
      dispatcher; a decline or failure lets the owning legacy theory rung
@@ -9729,11 +9708,6 @@ local
       (* Direct arithmetic speeds guarded natural subtraction lemmas. *)
       fun ordinary_arithmetic () =
         profile "th_lemma[arith](3)" SmtArithProve.prove normalized
-        handle Feedback.HOL_ERR holerr =>
-          (* E1(a): legacy arith-tagged BV failures end in complete
-             BBLAST. *)
-          arith_bv_fallback normalized
-            (profile "th_lemma[arith](4)(bv)" SmtWordProve.prove) holerr
       val normalized_thm =
         if Term.aconv normalized boolSyntax.T then boolTheory.TRUTH
         else if not is_character_arithmetic then ordinary_arithmetic ()
