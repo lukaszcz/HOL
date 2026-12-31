@@ -65,21 +65,24 @@ fun bool_compare (false, true) = LESS
   | bool_compare (true, false) = GREATER
   | bool_compare _ = EQUAL
 
-val statement_memo : (bool * term, statement) Redblackmap.dict ref =
-  ref (Redblackmap.mkDict (Portable.pair_compare (bool_compare, Term.compare)))
+val statement_memo :
+  unit -> (bool * term, statement) Redblackmap.dict ref =
+  memoUtil.per_thread (fn () =>
+    ref (Redblackmap.mkDict
+           (Portable.pair_compare (bool_compare, Term.compare))))
 
 fun remembered_statement is_elim theorem =
   if not (null (hyp theorem)) then compute_statement is_elim theorem
   else
     let val key = (is_elim, concl theorem)
     in
-      case Redblackmap.peek (!statement_memo, key) of
+      case Redblackmap.peek (!(statement_memo ()), key) of
           SOME statement => statement
         | NONE =>
             let val statement = compute_statement is_elim theorem
             in
-              statement_memo :=
-                Redblackmap.insert (!statement_memo, key, statement);
+              statement_memo () :=
+                Redblackmap.insert (!(statement_memo ()), key, statement);
               statement
             end
     end
@@ -87,10 +90,11 @@ fun remembered_statement is_elim theorem =
 (* A reconstruction applies a few rules many times, each as the same
    theorem, which is found again without comparing statements. *)
 val recent_statement =
-  memoUtil.bounded_memo 16
-    (fn (is_elim, theorem) => fn (is_elim', theorem') =>
-       is_elim = is_elim' andalso Portable.pointer_eq (theorem, theorem'))
-    (fn (is_elim, theorem) => remembered_statement is_elim theorem)
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.bounded_memo 16
+      (fn (is_elim, theorem) => fn (is_elim', theorem') =>
+         is_elim = is_elim' andalso Portable.pointer_eq (theorem, theorem'))
+      (fn (is_elim, theorem) => remembered_statement is_elim theorem))
 
 fun statement_of is_elim theorem = recent_statement (is_elim, theorem)
 

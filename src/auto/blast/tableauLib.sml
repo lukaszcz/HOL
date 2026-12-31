@@ -34,15 +34,16 @@ val notableau_data =
    once for each claset and declaration table: a search asked of several
    goals, as clasimp's tableau stage is, hands the same claset in again. *)
 val tableau_claset_of =
-  memoUtil.keyed_memo
-    (fn (cs, hidden) => fn (cs', hidden') =>
-       Portable.pointer_eq (cs, cs') andalso
-       Portable.pointer_eq (hidden, hidden'))
-    (fn (cs, hidden) =>
-       Symtab.fold
-         (fn (name, theorem) => clasetLib.remove_declaration name theorem)
-         hidden
-         (clasetLib.merge_cs (cs, blast_selims)))
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.keyed_memo
+      (fn (cs, hidden) => fn (cs', hidden') =>
+         Portable.pointer_eq (cs, cs') andalso
+         Portable.pointer_eq (hidden, hidden'))
+      (fn (cs, hidden) =>
+         Symtab.fold
+           (fn (name, theorem) => clasetLib.remove_declaration name theorem)
+           hidden
+           (clasetLib.merge_cs (cs, blast_selims))))
 
 (* A claset the search is given: the tableau's, made already, or one the
    tableau's is made from. *)
@@ -89,33 +90,34 @@ val tableau_entries =
        (clasetLib.rules_of blast_selims))
 
 val prepared_of =
-  memoUtil.bounded_memo 4
-    (fn (cs, hidden) => fn (cs', hidden') =>
-       Portable.pointer_eq (cs, cs') andalso
-       Portable.pointer_eq (hidden, hidden'))
-    (fn (cs, hidden) =>
-       let
-         val hidden_entries =
-           Symtab.fold
-             (fn (name, theorem) => fn rest =>
-                clasetLib.declaration_entries name theorem cs @ rest)
-             hidden []
-       in
-         {keys = map #2 (tableau_entries @ hidden_entries),
-          usable =
-            clasetLib.merges_freely (cs, blast_selims) andalso
-            List.all (fn ({safe, ...} : clasetLib.rulespec, _) => safe)
-              hidden_entries,
-          claset =
-            Portable.HOLSusp.delay
-              (fn () =>
-                 Symtab.fold
-                   (fn (name, theorem) =>
-                      clasetLib.remove_declaration name theorem)
-                   hidden
-                   (clasetLib.merge_cs_below tableau_gap
-                      (cs, blast_selims)))}
-       end)
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.bounded_memo 4
+      (fn (cs, hidden) => fn (cs', hidden') =>
+         Portable.pointer_eq (cs, cs') andalso
+         Portable.pointer_eq (hidden, hidden'))
+      (fn (cs, hidden) =>
+         let
+           val hidden_entries =
+             Symtab.fold
+               (fn (name, theorem) => fn rest =>
+                  clasetLib.declaration_entries name theorem cs @ rest)
+               hidden []
+         in
+           {keys = map #2 (tableau_entries @ hidden_entries),
+            usable =
+              clasetLib.merges_freely (cs, blast_selims) andalso
+              List.all (fn ({safe, ...} : clasetLib.rulespec, _) => safe)
+                hidden_entries,
+            claset =
+              Portable.HOLSusp.delay
+                (fn () =>
+                   Symtab.fold
+                     (fn (name, theorem) =>
+                        clasetLib.remove_declaration name theorem)
+                     hidden
+                     (clasetLib.merge_cs_below tableau_gap
+                        (cs, blast_selims)))}
+         end))
 
 fun negated_step tm =
   boolSyntax.is_neg tm andalso

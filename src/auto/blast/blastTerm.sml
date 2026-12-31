@@ -604,12 +604,13 @@ struct
      for its [i]th type variable, which its [i]th argument instantiates:
      no type has a bound variable. *)
   val generic_cache :
-    (KernelSig.kernelname,
-     (Type.hol_type * Type.hol_type list) * term) Redblackmap.dict ref =
-    ref (Redblackmap.mkDict KernelSig.name_compare)
+    unit -> (KernelSig.kernelname, (Type.hol_type * Type.hol_type list) * term)
+              Redblackmap.dict ref =
+    memoUtil.per_thread (fn () =>
+      ref (Redblackmap.mkDict KernelSig.name_compare))
 
   fun generic_entry (name as {Thy, Name}) =
-    case Redblackmap.peek (!generic_cache, name) of
+    case Redblackmap.peek (!(generic_cache ()), name) of
         SOME entry => entry
       | NONE =>
           let
@@ -624,7 +625,8 @@ struct
                 (fn ty => index (ty, 0, variables)) generic
             val entry = ((generic, variables), template)
           in
-            generic_cache := Redblackmap.insert (!generic_cache, name, entry);
+            generic_cache () :=
+              Redblackmap.insert (!(generic_cache ()), name, entry);
             entry
           end
 

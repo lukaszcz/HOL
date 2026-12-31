@@ -1184,7 +1184,7 @@ datatype srw_update = ADD_SSFRAG of simpLib.ssfrag | REMOVE_RWT of string
    cached before a later registration; readers of those derive from
    `srw_ss_of` themselves, which is the same answer, just not shared. *)
 type srw_state = {sset : simpset, initp : bool, upds : srw_update list,
-                  derived : UniversalType.t Susp.susp Symtab.table}
+                  derived : (unit -> UniversalType.t) Symtab.table}
 
 val derivers : (string * (simpset -> UniversalType.t)) list Sref.t =
     Sref.new []
@@ -1197,12 +1197,30 @@ val initial_simpset = bool_ss ++ combinSimps.COMBIN_ss
 
 fun ssf1 nth = simpLib.empty_ssfrag |> simpLib.add_named_rwt nth
 
+(* [shared f] applies [f] when first called, and every call returns the
+   value published first.  [f] runs outside the lock, so threads that
+   arrive together may each apply it. *)
+fun shared f =
+  let val cell = Sref.new NONE
+  in
+    fn () =>
+      case Sref.value cell of
+          SOME value => value
+        | NONE =>
+            let val value = f ()
+            in
+              Sref.gen_update cell
+                (fn NONE => (SOME value, value)
+                  | published as SOME first => (published, first))
+            end
+  end
+
 fun mkstate (sset, initp, upds) : srw_state =
     {sset = sset, initp = initp, upds = upds,
      derived =
        if initp then
          List.foldl
-           (fn ((nm,f),t) => Symtab.update (nm, Susp.delay (fn () => f sset)) t)
+           (fn ((nm,f),t) => Symtab.update (nm, shared (fn () => f sset)) t)
            Symtab.empty (Sref.value derivers)
        else Symtab.empty}
 
@@ -1584,7 +1602,7 @@ fun make_simpset_derived_value name (deriver : simpset -> 'a -> 'a) init =
          without it every read would fall through to deriving afresh. *)
       val () = update_global_value (renorm o init_state)
       fun get_of ctxt =
-          case Option.mapPartial (unwrap o Susp.force)
+          case Option.mapPartial (fn derived => unwrap (derived ()))
                  (Symtab.lookup (#derived (get_global_value_of ctxt)) name)
            of SOME v => v
             | NONE => derive (srw_ss_of ctxt)

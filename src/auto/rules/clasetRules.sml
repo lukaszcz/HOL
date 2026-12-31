@@ -1100,10 +1100,11 @@ type derivation = thm * (int * info) Portable.HOLSusp.susp
 
 val rule_decl_memo :
     (string * bool) * term -> thm -> (thm -> derivation) -> derivation =
-  memoUtil.identity_memo rule_memo_size
-    (Portable.pair_compare
-       (Portable.pair_compare (String.compare, Portable.bool_compare),
-        Term.compare))
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.identity_memo rule_memo_size
+      (Portable.pair_compare
+         (Portable.pair_compare (String.compare, Portable.bool_compare),
+          Term.compare)))
 
 fun rule_derivation spec th =
   let

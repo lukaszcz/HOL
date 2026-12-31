@@ -85,6 +85,7 @@ ifdef POLY
 # builds.  Naming it is naming all of them, and a developer can run the
 # whole suite with one Holmake there.
 SRCTESTDIRS += n-bit/interactive_tests n-bit/threaded_tests HolRefute/selftest
+SRCTESTDIRS += auto/threaded_tests
 EXDIRS += RL_Environment
 
 ifneq ($(KERNELID),otknl)

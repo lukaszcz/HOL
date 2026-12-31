@@ -360,10 +360,11 @@ fun carrier_nnf_rewrites () =
   List.concat (map #nnf_rules (linarithData.all_instances ()))
 
 val carrier_nnf_rule =
-  linarithData.memo
-    (fn () =>
-      Rewrite.GEN_REWRITE_RULE Conv.TOP_DEPTH_CONV Rewrite.bool_rewrites
-        (carrier_nnf_rewrites ()))
+  memoUtil.per_thread_function (fn () =>
+    linarithData.memo
+      (fn () =>
+        Rewrite.GEN_REWRITE_RULE Conv.TOP_DEPTH_CONV Rewrite.bool_rewrites
+          (carrier_nnf_rewrites ())))
 
 fun opposite_tac (assumptions, conclusion) ctxt =
   let
@@ -649,7 +650,8 @@ fun split_everywhere_with work (split_tac : tactic) redex_of possible
    whole rule set twenty times, since the derivation has to happen
    where the tactic is applied rather than where it is built. *)
 val cached_splitter =
-  linarithData.memo_with_splits (compute_splitter [])
+  memoUtil.per_thread_function (fn () =>
+    linarithData.memo_with_splits (compute_splitter []))
 
 fun splitter [] = cached_splitter
   | splitter extra = linarithData.memo_with_splits (compute_splitter extra)
@@ -2072,14 +2074,15 @@ fun context_prove work ctxt limited context tm =
    RCACHE's total call.  Dynamic scoping keeps a custom instance that
    recursively invokes the cached entry point from overwriting its
    caller's diagnostic. *)
-val cached_error_slots = ref ([] : exn option ref list)
+val cached_error_slots =
+  memoUtil.per_thread (fn () => ref ([] : exn option ref list))
 
 (* An interrupt is not a diagnosis.  It never enters a slot, and it is
    never what a slot replays: the slot exists to carry a malformed
    extension's error past RCACHE, and a caller asking the search to
    stop is not that.  A slot keeps its first occupant. *)
 fun remember_cached_error error =
-  case !cached_error_slots of
+  case !(cached_error_slots ()) of
       [] => ()
     | slot :: _ =>
         (case !slot of
@@ -2203,8 +2206,12 @@ fun component_caches procedure =
       in recent (ref Termtab.empty, offered) context end
   in (query, clear, proved) end
 
-val (unguarded_cached_linarith, clear_components, global_proofs) =
-  component_caches cache_visible_procedure
+val unguarded_caches =
+  memoUtil.per_thread (fn () => component_caches cache_visible_procedure)
+fun unguarded_cached_linarith narrow context =
+  #1 (unguarded_caches ()) narrow context
+fun clear_components () = #2 (unguarded_caches ()) ()
+fun global_proofs () = #3 (unguarded_caches ())
 
 (* The answers given under the last few contexts, each answer by its
    question.  The simplifier asks a decision procedure about every
@@ -2353,7 +2360,8 @@ fun definitions_of context : definitions =
   end
 
 val definitions_memo : thm list -> definitions =
-  memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq) definitions_of
+  memoUtil.per_thread_function (fn () =>
+    memoUtil.bounded_memo 8 (Lib.curry Portable.pointer_eq) definitions_of)
 
 fun reached_by others context tm =
   case definitions_memo context of
@@ -2370,14 +2378,15 @@ fun reached_by others context tm =
             | dropped => without dropped
         end
 
-(* The process-wide answers, for the envelope they were given under. *)
+(* Each thread's answers, for the envelope they were given under. *)
 type envelope =
   {source : unit ref, source_facts : thm list, variables : term HOLset.set,
    extend : thm list -> thm list, smaller : (thm list -> thm list) option}
 
-val global_answers = ref (NONE : (envelope * answers) option)
+val global_answers =
+  memoUtil.per_thread (fn () => ref (NONE : (envelope * answers) option))
 
-(* The budgeted procedures' own result cache and answers, process-wide as
+(* The budgeted procedures' own result cache and answers, per thread as
    these are (see memo_budgeted_with_arith).  A miss runs the asking
    invocation's budgeted search, which [budgeted_conversion] names for
    the duration of its question, in the thread that asks it. *)
@@ -2393,19 +2402,24 @@ fun asked_conversion () =
       SOME (SOME conversion) => conversion
     | _ => decline_component
 
-val (budgeted_cached, clear_budgeted_components, budgeted_proofs) =
-  component_caches (fn limited => fn context => fn tm =>
-    asked_conversion () limited context tm)
+val budgeted_caches =
+  memoUtil.per_thread (fn () =>
+    component_caches (fn limited => fn context => fn tm =>
+      asked_conversion () limited context tm))
+fun budgeted_cached narrow context = #1 (budgeted_caches ()) narrow context
+fun clear_budgeted_components () = #2 (budgeted_caches ()) ()
+fun budgeted_proofs () = #3 (budgeted_caches ())
 
-val budgeted_answers = ref (NONE : (envelope * answers) option)
+val budgeted_answers =
+  memoUtil.per_thread (fn () => ref (NONE : (envelope * answers) option))
 
 fun clear_budgeted_caches () =
-  (budgeted_answers := NONE; budgeted_proofs := Termtab.empty;
+  (budgeted_answers () := NONE; budgeted_proofs () := Termtab.empty;
    clear_budgeted_components ())
 
 fun clear_linarith_caches () =
-  (global_answers := NONE; global_proofs := Termtab.empty; clear_components ();
-   clear_budgeted_caches ())
+  (global_answers () := NONE; global_proofs () := Termtab.empty;
+   clear_components (); clear_budgeted_caches ())
 
 (* The result cache is derived from the instance and injection
    registries and the ambient [arith_split] table exactly as the split
@@ -2418,20 +2432,21 @@ fun clear_linarith_caches () =
    Changes to the supplied facts, including the [arith] table, are
    handled when selecting the envelope in [answers_for]. *)
 val discard_stale_results =
-  linarithData.memo_with_splits (fn _ => clear_linarith_caches ())
+  memoUtil.per_thread_function (fn () =>
+    linarithData.memo_with_splits (fn _ => clear_linarith_caches ()))
 
 fun cached_prove narrow context tm =
   let
     val slot = ref (NONE : exn option)
-    val outer_slots = !cached_error_slots
-    fun leave () = cached_error_slots := outer_slots
+    val outer_slots = !(cached_error_slots ())
+    fun leave () = cached_error_slots () := outer_slots
     fun raise_recorded _ =
       (case !slot of
            SOME error =>
              (clear_linarith_caches (); raise error)
          | NONE => decline "")
     val _ = discard_stale_results (Context.snapshot ())
-    val _ = cached_error_slots := slot :: outer_slots
+    val _ = cached_error_slots () := slot :: outer_slots
     val result =
       unguarded_cached_linarith narrow context tm
       handle Portable.Interrupt => (leave (); raise Portable.Interrupt)
@@ -2545,7 +2560,9 @@ fun memo_facts compute =
     fun same (generation : int, facts) (other, facts') =
       generation = other andalso
       Lib.list_eq (Lib.curry Portable.pointer_eq) facts facts'
-    val get = memoUtil.keyed_memo same (compute o #2)
+    val get =
+      memoUtil.per_thread_function (fn () =>
+        memoUtil.keyed_memo same (compute o #2))
   in fn facts => get (linarithData.generation (), facts) end
 
 (* One entry serves the global set or a budgeted installation's context
@@ -2699,10 +2716,11 @@ fun cached_with_source source context tm =
   let
     val _ = discard_stale_results (Context.snapshot ())
     val envelope = source ()
-    val answers = answers_for clear_components global_answers envelope
+    val answers = answers_for clear_components (global_answers ()) envelope
     val reached = reached_by (#variables envelope) context tm
   in
-    with_envelope clear_components global_proofs envelope answers reached tm
+    with_envelope clear_components (global_proofs ()) envelope answers reached
+      tm
       (fn narrow => fn combined => fn () =>
          EQT_ELIM (cached_prove narrow combined tm))
   end
@@ -2727,7 +2745,7 @@ fun CACHED_LINARITH context tm =
   cached_decide_with (hinted_failure "CACHED_LINARITH") global_envelope
     context tm
 
-(* An invocation's simplifier cannot use the process-wide result cache as
+(* An invocation's simplifier cannot use the unbudgeted result cache as
    its work meter: a cache miss would run an unbudgeted proof.  This
    procedure reconstructs against exactly the component RCACHE passes it
    and charges the supplied budget for search and replay.  Dynamic
@@ -2743,7 +2761,7 @@ fun budgeted_context_prove ctxt budget limited context tm =
    the solver of one invocation, and each later invocation on the same
    goal.  RCACHE partitions that context by arithmetic variables and
    remembers which components cannot prove the question.  Its table is
-   process-wide, as the static procedure's is, and so are the answers
+   per thread, as the static procedure's is, and so are the answers
    under each envelope: a theorem or a declined search answers its
    question under that context whichever invocation asked it.  Only a
    miss does work, under the asking invocation's budget.  Applicability
@@ -2759,13 +2777,14 @@ fun budgeted_context_prove ctxt budget limited context tm =
    variables. Only use the numeric countermodel in the absence of
    extensions, and recheck that condition with the cache key. *)
 val refresh_budgeted =
-  linarithData.memo_with_splits
-    (fn splits =>
-       (clear_budgeted_caches ();
-        null splits andalso null (linarithData.derived_injections ()) andalso
-        case linarithData.all_instances () of
-            [one] => Portable.pointer_eq (one, linarithNum.instance)
-          | _ => false))
+  memoUtil.per_thread_function (fn () =>
+    linarithData.memo_with_splits
+      (fn splits =>
+         (clear_budgeted_caches ();
+          null splits andalso null (linarithData.derived_injections ()) andalso
+          case linarithData.all_instances () of
+              [one] => Portable.pointer_eq (one, linarithNum.instance)
+            | _ => false)))
 
 fun memo_budgeted_with_arith ctxt budget =
   let
@@ -2790,7 +2809,7 @@ fun memo_budgeted_with_arith ctxt budget =
         val numeric = refresh_budgeted ctxt
         val envelope = arith_envelope facts
         val answers =
-          answers_for clear_budgeted_components budgeted_answers envelope
+          answers_for clear_budgeted_components (budgeted_answers ()) envelope
         val reached = reached_by (#variables envelope) context tm
         fun prove solve narrow combined () =
           let
@@ -2828,7 +2847,7 @@ fun memo_budgeted_with_arith ctxt budget =
           end
       in
         (* A remembered answer does no work, so it charges none. *)
-        with_envelope clear_budgeted_components budgeted_proofs envelope
+        with_envelope clear_budgeted_components (budgeted_proofs ()) envelope
           answers reached tm prepare
       end
   in
