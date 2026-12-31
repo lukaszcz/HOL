@@ -2304,6 +2304,295 @@ struct
     with_string_dag_budget "char-compaction"
       compact_char_word_core_unbounded t
 
+  (* Compact Char weights admit a checked sum bound without splitting
+     on each Boolean guard. Prepare the proof only for threshold clauses. *)
+  fun weighted_char_arithmetic target =
+    let
+      fun strip_clause term antecedents =
+        if boolSyntax.is_neg term then
+          (List.rev antecedents, term)
+        else
+          case Lib.total boolSyntax.dest_imp term of
+            SOME (antecedent, consequent) =>
+              strip_clause consequent (antecedent :: antecedents)
+          | NONE => (List.rev antecedents, term)
+      val (antecedents, conclusion) = strip_clause target []
+      val conclusion_body = Lib.total boolSyntax.dest_neg conclusion
+      val logical_inputs = antecedents @
+        (case conclusion_body of SOME body => [body] | NONE => [])
+      fun denied_threshold antecedent =
+        case Option.mapPartial (Lib.total intSyntax.dest_leq)
+            (Lib.total boolSyntax.dest_neg antecedent) of
+          SOME (left, right) =>
+            if intSyntax.is_int_literal left then
+              SOME (antecedent, true, left, right)
+            else if intSyntax.is_int_literal right then
+              SOME (antecedent, false, right, left)
+            else NONE
+        | NONE => NONE
+      val zero = intSyntax.zero_tm
+      val negative_one = intSyntax.mk_negated intSyntax.one_tm
+      val order = SmtSkeletonProve.new_semantic_order ()
+      (* Visit only the additive combination of literal weights. Guards and
+         unrelated clause operands are opaque to this preflight. *)
+      fun weighted_sum root =
+        let
+          val seen = SmtReplayCanon.new_pointer_table ()
+          val conditional = ref false
+          fun visit term =
+            if not (SmtPointerTable.mark seen term) then true
+            else if intSyntax.is_plus term then
+              let val (left, right) = intSyntax.dest_plus term
+              in visit left andalso visit right end
+            else if intSyntax.is_int_literal term then true
+            else case Lib.total boolSyntax.dest_cond term of
+              SOME (_, weight, other) =>
+                (conditional := true;
+                 intSyntax.is_int_literal weight andalso Term.aconv other zero)
+            | NONE => false
+        in visit root andalso !conditional end
+      fun difference is_lower code premise =
+        case Lib.total intSyntax.dest_leq premise of
+          SOME (left, right) =>
+            let val (endpoint, expression) =
+              if is_lower then (left, right) else (right, left)
+            in
+              if not (Term.aconv endpoint zero) then NONE
+              else case Lib.total intSyntax.dest_plus expression of
+                SOME (actual_code, negative_sum) =>
+                  (case Lib.total intSyntax.dest_mult negative_sum of
+                    SOME (factor, sum) =>
+                      if Term.aconv factor negative_one andalso
+                         weighted_sum sum andalso
+                         SmtResource.optional_step_metadata order
+                           (code, actual_code) = SOME EQUAL
+                      then SOME (premise, sum) else NONE
+                  | NONE => NONE)
+              | NONE => NONE
+            end
+        | NONE => NONE
+      fun prove (denied, is_lower, threshold, code)
+                (difference_antecedent, sum) () =
+        let
+          val bounds_cache = SmtReplayCanon.new_pointer_table ()
+          fun cached compute term =
+            case SmtPointerTable.lookup bounds_cache term of
+              SOME result => result
+            | NONE =>
+                let val result = compute term
+                in SmtPointerTable.insert bounds_cache term result; result end
+          fun endpoint_bound lower conditional =
+            let
+              val (guard, upper, lower_endpoint) =
+                boolSyntax.dest_cond conditional
+              val _ = Term.aconv lower_endpoint intSyntax.zero_tm orelse
+                raise ERR "endpoint_bound" "nonzero lower endpoint"
+              val assumed_guard =
+                if lower then guard else boolSyntax.mk_neg guard
+              val bound = if lower then
+                  intSyntax.mk_leq (upper, conditional)
+                else intSyntax.mk_leq (conditional, lower_endpoint)
+              fun prove_from premise =
+                let
+                  val implication = boolSyntax.mk_imp (premise, bound)
+                  val theorem = simpLib.SIMP_PROVE
+                    (simpLib.++
+                      (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
+                    [integerTheory.int_ge,
+                     smtstringz3Theory.char_bit_word18,
+                     smtstringz3Theory.int_cond_weight_nonpositive,
+                     smtstringz3Theory.int_cond_weight_nonnegative,
+                     smtstringz3Theory.int_cond_weight_at_least]
+                    implication
+                in
+                  Thm.MP theorem (Thm.ASSUME premise)
+                end
+              fun normalize_guard term =
+                boolSyntax.rhs (Thm.concl
+                  (simpLib.SIMP_CONV
+                    (simpLib.++
+                      (bossLib.srw_ss(), intSimps.INT_REDUCE_ss))
+                    [smtstringz3Theory.char_bit_word18] term))
+                handle Conv.UNCHANGED => term
+              val expected_guard = normalize_guard assumed_guard
+              val theorem =
+                case List.find
+                    (fn premise => Term.aconv
+                      (normalize_guard premise) expected_guard)
+                    antecedents of
+                  SOME premise => prove_from premise
+                | NONE => raise ERR "endpoint_bound"
+                    "normalized endpoint guard is not an antecedent"
+            in
+              (if lower then upper else lower_endpoint, theorem)
+            end
+          fun nonnegative_fact conditional =
+            let
+              val theorem = Drule.SPEC_ALL
+                smtstringz3Theory.int_cond_weight_nonnegative
+              val proposition = intSyntax.mk_leq
+                (intSyntax.zero_tm, conditional)
+              val substitution =
+                Term.match_term (Thm.concl theorem) proposition
+            in
+              Drule.INST_TY_TERM substitution theorem
+            end
+          fun lower_bound_term term = cached lower_bound_term_uncached term
+          and lower_bound_term_uncached term =
+            if intSyntax.is_plus term then
+              let
+                val (left, right) = intSyntax.dest_plus term
+                val (left_bound, left_theorem) = lower_bound_term left
+                val (right_bound, right_theorem) = lower_bound_term right
+                val combined = Drule.MATCH_MP integerTheory.INT_LE_ADD2
+                  (Thm.CONJ left_theorem right_theorem)
+              in
+                (intSyntax.mk_plus (left_bound, right_bound), combined)
+              end
+            else
+              case Lib.total (endpoint_bound true) term of
+                SOME result => result
+              | NONE =>
+                  case Lib.total nonnegative_fact term of
+                    SOME theorem => (intSyntax.zero_tm, theorem)
+                  | NONE => if intSyntax.is_int_literal term then
+                      (term, Thm.SPEC term integerTheory.INT_LE_REFL)
+                    else raise ERR "lower_bound_term"
+                      "non-literal additive leaf"
+          fun upper_bound_fact conditional =
+            let
+              val theorem = Drule.SPEC_ALL
+                smtstringz3Theory.int_cond_weight_upper_bound
+              val (_, upper, _) = boolSyntax.dest_cond conditional
+              val proposition = intSyntax.mk_leq (conditional, upper)
+              val substitution =
+                Term.match_term (Thm.concl theorem) proposition
+            in
+              Drule.INST_TY_TERM substitution theorem
+            end
+          fun upper_bound_term term = cached upper_bound_term_uncached term
+          and upper_bound_term_uncached term =
+            if intSyntax.is_plus term then
+              let
+                val (left, right) = intSyntax.dest_plus term
+                val (left_bound, left_theorem) = upper_bound_term left
+                val (right_bound, right_theorem) = upper_bound_term right
+                val combined = Drule.MATCH_MP integerTheory.INT_LE_ADD2
+                  (Thm.CONJ left_theorem right_theorem)
+              in
+                (intSyntax.mk_plus (left_bound, right_bound), combined)
+              end
+            else
+              case Lib.total (endpoint_bound false) term of
+                SOME result => result
+              | NONE =>
+                  case Lib.total upper_bound_fact term of
+                    SOME theorem =>
+                      let val (_, upper, _) = boolSyntax.dest_cond term
+                      in (upper, theorem) end
+                  | NONE => if intSyntax.is_int_literal term then
+                      (term, Thm.SPEC term integerTheory.INT_LE_REFL)
+                    else raise ERR "upper_bound_term"
+                      "non-literal additive leaf"
+          val contradiction =
+            if is_lower then
+              let
+                val (_, raw_bound) = lower_bound_term sum
+                val bound = simpLib.SIMP_RULE
+                  (simpLib.++ (boolSimps.bool_ss,
+                    intSimps.INT_REDUCE_ss)) [] raw_bound
+                val (derived_threshold, _) =
+                  intSyntax.dest_leq (Thm.concl bound)
+                val threshold_to_derived = intLib.ARITH_PROVE
+                  (intSyntax.mk_leq (threshold, derived_threshold))
+                  handle Feedback.HOL_ERR _ =>
+                    raise ERR "weighted_sum_arith_prove"
+                      ("lower threshold comparison failed: " ^
+                       Library.term_to_string threshold ^ " <= " ^
+                       Library.term_to_string derived_threshold)
+                val threshold_at_most_sum = Drule.MATCH_MP
+                  integerTheory.INT_LE_TRANS
+                  (Thm.CONJ threshold_to_derived bound)
+                val sum_at_most_code = intSyntax.mk_leq (sum, code)
+                val equivalence = boolSyntax.mk_eq
+                  (difference_antecedent, sum_at_most_code)
+                val substitution = Term.match_term
+                  (Thm.concl
+                    smtstringz3Theory.int_nonnegative_add_neg_mul)
+                  equivalence
+                val bridge = Drule.INST_TY_TERM substitution
+                  smtstringz3Theory.int_nonnegative_add_neg_mul
+                val difference = Thm.EQ_MP bridge
+                  (Thm.ASSUME difference_antecedent)
+                val threshold_at_most_code = Drule.MATCH_MP
+                  integerTheory.INT_LE_TRANS
+                  (Thm.CONJ threshold_at_most_sum difference)
+              in
+                Thm.MP (Thm.NOT_ELIM (Thm.ASSUME denied))
+                  threshold_at_most_code
+              end
+            else
+              let
+                val (_, raw_bound) = upper_bound_term sum
+                val bound = simpLib.SIMP_RULE
+                  (simpLib.++ (boolSimps.bool_ss,
+                    intSimps.INT_REDUCE_ss)) [] raw_bound
+                val (_, derived_threshold) =
+                  intSyntax.dest_leq (Thm.concl bound)
+                val derived_to_threshold = intLib.ARITH_PROVE
+                  (intSyntax.mk_leq (derived_threshold, threshold))
+                  handle Feedback.HOL_ERR _ =>
+                    raise ERR "weighted_sum_arith_prove"
+                      ("upper threshold comparison failed: " ^
+                       Library.term_to_string derived_threshold ^ " <= " ^
+                       Library.term_to_string threshold)
+                val sum_at_most_threshold = Drule.MATCH_MP
+                  integerTheory.INT_LE_TRANS
+                  (Thm.CONJ bound derived_to_threshold)
+                val code_at_most_sum = intSyntax.mk_leq (code, sum)
+                val equivalence = boolSyntax.mk_eq
+                  (difference_antecedent, code_at_most_sum)
+                val substitution = Term.match_term
+                  (Thm.concl
+                    smtstringz3Theory.int_nonpositive_add_neg_mul)
+                  equivalence
+                val bridge = Drule.INST_TY_TERM substitution
+                  smtstringz3Theory.int_nonpositive_add_neg_mul
+                val difference = Thm.EQ_MP bridge
+                  (Thm.ASSUME difference_antecedent)
+                val code_at_most_threshold = Drule.MATCH_MP
+                  integerTheory.INT_LE_TRANS
+                  (Thm.CONJ difference sum_at_most_threshold)
+              in
+                Thm.MP (Thm.NOT_ELIM (Thm.ASSUME denied))
+                  code_at_most_threshold
+              end
+          val proved_conclusion =
+            case conclusion_body of
+              SOME body => Thm.MP (Thm.SPEC body boolTheory.IMP_F)
+                (Thm.DISCH body contradiction)
+            | NONE => Thm.MP
+                (Thm.SPEC conclusion boolTheory.FALSITY) contradiction
+          val exact = List.foldr
+            (fn (antecedent, theorem) => Thm.DISCH antecedent theorem)
+            proved_conclusion antecedents
+          val _ = Term.aconv (Thm.concl exact) target orelse
+            raise ERR "weighted_sum_arith_prove"
+              ("target mismatch; actual=" ^
+               Library.term_to_string (Thm.concl exact) ^
+               "; expected=" ^ Library.term_to_string target)
+        in exact end
+    in
+      Portable.first_opt (fn _ => fn antecedent =>
+        case denied_threshold antecedent of
+          NONE => NONE
+        | SOME (candidate as (_, is_lower, _, code)) =>
+            Option.map (prove candidate)
+              (Portable.first_opt (fn _ => difference is_lower code)
+                logical_inputs))
+        antecedents
+    end
+
   fun char_word_normalization_core_unbounded t =
     let
       val compacted =
