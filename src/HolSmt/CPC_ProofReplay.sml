@@ -8305,54 +8305,8 @@ local
             profile "CPC(rung:trust/rdiv_zero_irrelevant)"
               irrelevant_zero_rewrite ()
         end
-      fun replay_set_direct budget =
-        let
-          val context =
-            HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
-            List.map Thm.concl prems
-          fun contextual () =
-            SmtResource.or_else
-              (fn () =>
-                Tactical.TAC_PROOF ((context, target),
-                  bossLib.ASM_SIMP_TAC (bossLib.srw_ss ()) []))
-              (fn () => SmtArrayProve.prove_card_lower_bound
-                (List.map Thm.ASSUME context) target)
-          val limit = SmtResource.max_bitblast_term_nodes
-          fun budgeted () =
-            if List.exists (fn term =>
-                SmtResource.term_nodes_up_to limit term > limit)
-                (target :: context) then NONE
-            else SOME (contextual ())
-          fun resumed () =
-            if List.exists (fn premise => Term.aconv premise target) context
-            then Thm.ASSUME target
-            else contextual ()
-          val proof =
-            case budget of
-              SmtResource.Unbudgeted => SOME (resumed ())
-            | SmtResource.Budgeted =>
-                Option.join (SmtResource.try_resource_step_time
-                  "Set" "contextual" budgeted ())
-        in
-          Option.map (SmtArrayProve.restore_used_context_facts prems) proof
-        end
-      fun replay_set () =
-        SmtResource.budget_ladder (checked_rung replay_set_direct)
-          [checked_rung (SmtArrayProve.array_rung target)]
       fun replay_bag budget =
         SmtBagProve.bag_rung SmtStepProve.prove_multiplicities target budget
-      fun prove_scoped_bag budget =
-        let
-          (* Source hypotheses are the premises of the final closure. *)
-          val rung = case bag_sources of
-            SOME (sources, use_combination) =>
-              SmtBagProve.bag_contextual_rung_using use_combination
-                SmtStepProve.prove_multiplicities (HOLset.listItems sources)
-          | NONE => SmtBagProve.bag_contextual_rung
-                      SmtStepProve.prove_multiplicities (context_terms ())
-        in
-          Option.map discharge_prems (rung target budget)
-        end
       val fp_lowering = Portable.HOLSusp.delay SmtFpGraph.new_lowering
       fun replay_fp () =
         SmtFpProve.fp_prove_with_atom_lowering
@@ -8837,24 +8791,6 @@ local
           List.foldl (fn (premise, proved) => Drule.PROVE_HYP premise proved)
             thm prems
         end
-      fun string_context () =
-        List.exists SmtStringProve.has_string_theory_term
-          (target :: context_terms ())
-      fun replay_string () =
-        let
-          val context =
-            HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
-            List.map Thm.concl prems
-          val thm =
-            SmtStringProve.string_rewrite_prove target
-            handle Feedback.HOL_ERR _ =>
-              SmtStringProve.string_prove SmtArithProve.prove target
-            handle Feedback.HOL_ERR _ =>
-              SmtStringProve.string_contextual_prove context target
-        in
-          List.foldl (fn (premise, proved) => Drule.PROVE_HYP premise proved)
-            thm prems
-        end
       fun set_context () =
         List.exists SmtArrayProve.has_set_term (target :: context_terms ())
       fun bag_context () =
@@ -9046,14 +8982,8 @@ local
         then raise OrdinaryTrustTail
         else specialist ()
       fun typed_step sources () =
-        discharge_prems (SmtStepProve.prove
-          (List.map Thm.ASSUME sources) target)
-      fun seq_step () =
-        let
-          val sources = context_terms ()
-          fun check term = admit term handle error =>
-            SmtReplayArithmetic.propagate_admission_error error
-        in List.app check (target :: sources); typed_step sources () end
+        exact (discharge_prems (SmtStepProve.prove
+          (List.map Thm.ASSUME sources) target))
       fun bag_step budget =
         case bag_sources of
           SOME (allowed, use_combination) =>
@@ -9186,19 +9116,16 @@ local
                 (fn () => profile "CPC(rung:trust/fp_deferred)"
                   deferred_fp_trust ()))))
       else if SmtSeqProve.has_seq_type target then
-        typed_trust (profile "CPC(rung:trust/seq-shared)"
-          seq_step) ()
-      else if string_context () then
-        typed_trust (profile "CPC(rung:trust/string-shared)"
-          (typed_step (context_terms ()))) ()
+        (* CPC Seq TRUST keeps its exact typed admission callback. *)
+        typed_trust (profile "CPC(rung:trust/seq)" replay_seq) ()
       else if bag_context () then
+        (* Direct Bag count TRUST speeds conditional membership steps. *)
         typed_trust (fn () => SmtResource.budget_ladder
-          (profile "CPC(rung:trust/bag-shared)"
-            (checked_rung (fn budget => SmtResource.budget_rung
-              (fn () => SmtStepProve.prove [] target) budget)))
+          (profile "CPC(rung:trust/bag)" (checked_rung replay_bag))
           [profile "CPC(rung:trust/bag_context-shared)"
             (checked_rung bag_step)]) ()
       else if set_context () then
+        (* Set closure keeps raw-tree preflight and array retry order. *)
         typed_trust (profile "CPC(rung:trust/set-shared)"
           (fn () => SmtResource.budget_ladder
           (checked_rung set_step)
@@ -9209,8 +9136,10 @@ local
         (* Scoped arithmetic speeds refusal of feasible indexed-root bounds. *)
         (case Susp.force scoped_root of
            Ordinary => raise OrdinaryTrustTail
-         | _ => arithmetic ())
-      else SmtResource.or_else arithmetic general
+         | _ => SmtResource.or_else arithmetic
+             (fn () => typed_step (context_terms ()) ()))
+      else SmtResource.or_else arithmetic
+        (fn () => typed_step (context_terms ()) ())
       fun attempt () =
         (if Susp.force scoped_root = IndexedRoot then
            SmtResource.or_else (checked scoped_bounds) (checked specialized)

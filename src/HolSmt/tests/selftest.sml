@@ -7668,6 +7668,56 @@ val _ = block (fn () =>
     end) ())
 
 val _ = block (fn () =>
+  CPC_ProofParser.with_cpc_checked_post_scope (fn () =>
+    let
+      val source = ``(s:smtstr) = t``
+      val goal = ``smtstr_len (s:smtstr) = smtstr_len t``
+      val input = ([source], goal)
+      val (translation, _) = CVC.goal_to_SmtLib_translation input
+      val dicts =
+        SmtLib.parser_dicts_for_solver_translation "cvc5" translation
+      fun name variable = Redblackmap.find
+        (#2 (SmtLib.translation_dicts translation), (variable, 0))
+      val s = name ``s:smtstr``
+      val t = name ``t:smtstr``
+      val equality = "(= " ^ s ^ " " ^ t ^ ")"
+      val target = "(= (str.len " ^ s ^ ") (str.len " ^ t ^ "))"
+      fun recording with_source =
+        "(" ^
+        (if with_source then "(assume @source " ^ equality ^ ")"
+         else "") ^
+        "(step @trust " ^ target ^
+          " :rule trust :premises (@source))" ^
+        "(assume @neg (not " ^ target ^ "))" ^
+        "(step @done false :rule contra :premises (@trust @neg))" ^
+        ")"
+      fun parse with_source =
+        Portable.bracket (fn () => TextIO.openString
+          (recording with_source)) TextIO.closeIn
+          (CPC_ProofParser.parse_stream_with_version dicts "1.3.4")
+      val label = "CPC checks contextual String TRUST with exact source"
+      val _ = testutils.tprint label
+      val proof = parse true
+      val th = Thm.CCONTR goal
+        (CPC_ProofReplay.check_proof_for_translation translation dicts
+          (#1 input, goal, proof))
+      val hypotheses = Thm.hyp th
+      val _ = if Thm.concl th ~~ goal andalso
+          List.length hypotheses = 1 andalso
+          List.exists (Term.aconv source) hypotheses then
+          (check_oracle_tags label th; testutils.OK ())
+        else die (Hol_pp.thm_to_string th)
+      val label = "CPC rejects String TRUST without certificate premise"
+      val _ = testutils.tprint label
+      val _ = (ignore (parse false);
+               die "unexpected parse of missing CPC premise")
+        handle Feedback.HOL_ERR error =>
+          if String.isSubstring "unknown premise ID '@source'"
+               (Feedback.message_of error) then testutils.OK ()
+          else die (Feedback.message_of error)
+    in () end) ())
+
+val _ = block (fn () =>
   let
     fun check (name, configured, tac) divisor = run_test (fn () =>
       if not configured then () else
