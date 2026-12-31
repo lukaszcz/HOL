@@ -1,6 +1,52 @@
 structure memoUtil :> memoUtil =
 struct
 
+fun per_thread make =
+  let
+    val cell = ThreadLocal.new ()
+  in
+    fn () =>
+      case ThreadLocal.get cell of
+          SOME state => state
+        | NONE =>
+            let val state = make ()
+            in ThreadLocal.set (cell, state); state end
+  end
+
+fun per_thread_function make =
+  let val own = per_thread make
+  in fn argument => own () argument end
+
+(* The values are an immutable list, the thread that came last first, so
+   it is read without the lock that guards an update. *)
+fun per_thread_held make =
+  let
+    val held = Sref.new []
+    fun switch_to me =
+      let
+        fun mine (thread, _) = ThreadLocal.equal (thread, me)
+        val value =
+          case List.find mine (Sref.value held) of
+              SOME (_, value) => value
+            | NONE => make ()
+        fun other_running (entry as (thread, _)) =
+          not (mine entry) andalso ThreadLocal.isActive thread
+      in
+        Sref.update held
+          (fn entries => (me, value) :: List.filter other_running entries);
+        value
+      end
+  in
+    fn () =>
+      let val me = ThreadLocal.self ()
+      in
+        case Sref.value held of
+            (thread, value) :: _ =>
+              if ThreadLocal.equal (thread, me) then value else switch_to me
+          | [] => switch_to me
+      end
+  end
+
 (* A false key comparison costs a recomputation and nothing else, so the
    cache cell needs no more synchronization than the source it is read
    against. *)

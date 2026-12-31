@@ -299,9 +299,10 @@ type split_ruleset =
   {conclusion : rule list, assumption : rule list}
 
 val split_cache =
-  Sref.new
-    (NONE :
-      {source : (string * thm) list, rules : split_ruleset} option)
+  memoUtil.per_thread (fn () =>
+    ref
+      (NONE :
+        {source : (string * thm) list, rules : split_ruleset} option))
 
 fun same_split_source left right =
   ListPair.allEq
@@ -327,12 +328,11 @@ fun split_rules ctxt : split_ruleset =
           {conclusion = map #conclusion pairs,
            assumption = map #assumption pairs}
       in
-        Sref.update split_cache
-          (fn _ => SOME {source = source, rules = rules});
+        split_cache () := SOME {source = source, rules = rules};
         rules
       end
   in
-    case Sref.value split_cache of
+    case !(split_cache ()) of
         SOME {source = cached, rules} =>
           if same_split_source cached source then rules else build ()
       | NONE => build ()

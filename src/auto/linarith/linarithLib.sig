@@ -68,7 +68,7 @@ sig
   val linarith_solver_with_facts : thm list -> Traverse.ssolver
   (* These closures charge the owning invocation for arithmetic search and
      replay inside simplification.  The values above are unbudgeted and
-     share the process-wide result cache. *)
+     share the calling thread's result cache. *)
   val LINARITH_REDUCER_BUDGETED :
     Context.t -> searchBudget.budget -> Traverse.reducer
   val LINARITH_ss_budgeted :

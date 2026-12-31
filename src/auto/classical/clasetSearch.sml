@@ -39,9 +39,9 @@ type node = clasetGoal.node
 type expansion = node -> node seq.seq
 
 val node_limit = ref 100000
-val last_node_count = ref 0
+val last_node_count = memoUtil.per_thread (fn () => ref 0)
 
-fun node_count () = !last_node_count
+fun node_count () = !(last_node_count ())
 
 fun show_node node =
   Parse.term_to_string (clasetGoal.canonical_rendering node)
@@ -1122,13 +1122,13 @@ fun limit_reached limit count =
 
 fun allow_expansion level driver limit count node =
   if limit_reached (limit ()) count then
-    (last_node_count := count;
+    (last_node_count () := count;
      traceUtil.trace level 1
        (fn () =>
          driver ^ " stopped at node limit " ^ Int.toString (limit ()));
      false)
   else
-    (last_node_count := count + 1;
+    (last_node_count () := count + 1;
      expansion_trace level driver (count + 1) node;
      true)
 
@@ -1314,7 +1314,7 @@ fun frontier_from (order as {driver,price,remove_minimum,limit,cost,ready,...}
       end
     fun step () =
       if searchHeap.is_empty heap then
-        (last_node_count := count;
+        (last_node_count () := count;
          traceUtil.trace level 1 (fn () => driver ^ " search exhausted");
          Exhausted
            (case (ready, last) of
@@ -1448,7 +1448,7 @@ fun searched satisfied search initial =
     (fn () =>
       let val root = clasetGoal.set_level 0 initial
       in
-        last_node_count := 0;
+        last_node_count () := 0;
         if satisfied root then seq.result root
         else solutions_of (search root)
       end)
@@ -1601,7 +1601,7 @@ fun new_frontier_session
             | Ready {heap, seen, count} =>
                 if searchHeap.is_empty heap then
                   (state := Done;
-                   last_node_count := count;
+                   last_node_count () := count;
                    traceUtil.trace level 1
                      (fn () => driver ^ " search exhausted");
                    StepExhausted)
@@ -1634,7 +1634,7 @@ fun new_frontier_session
             | Selected {current, form, remaining, seen, count} =>
                 let
                   val _ = admit searchBudget.Application
-                  val _ = last_node_count := count + 1
+                  val _ = last_node_count () := count + 1
                   val _ = expansion_trace level driver (count + 1) current
                   val cursor =
                     seq.map (note_transition current) (expand current)

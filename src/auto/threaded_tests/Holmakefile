@@ -1,0 +1,26 @@
+# Poly/ML only (the test uses threads); built from src/parallel_builds/core.
+HOLHEAP = $(HOLDIR)/bin/hol.state0
+INCLUDES = $(HOLDIR)/src/auto/rules \
+           $(HOLDIR)/src/auto/classical \
+           $(HOLDIR)/src/auto/blast \
+           $(HOLDIR)/src/auto/linarith \
+           $(HOLDIR)/src/auto/order \
+           $(HOLDIR)/src/auto/clasimp \
+           $(HOLDIR)/src/auto/aesop \
+           $(HOLDIR)/src/simp/src \
+           $(HOLDIR)/src/metis
+
+all: $(DEFAULT_TARGETS) selftest.exe
+.PHONY: all
+
+selftest.exe: selftest.uo
+	$(HOLMOSMLC) -o $@ $<
+
+ifdef HOLSELFTESTLEVEL
+all: threaded-selftest.log
+
+threaded-selftest.log: selftest.exe
+	$(tee ./selftest.exe 2>&1,$@)
+endif
+
+EXTRA_CLEANS = selftest.exe threaded-selftest.log

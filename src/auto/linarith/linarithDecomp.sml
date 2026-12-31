@@ -379,9 +379,10 @@ fun relation_shaped tm =
 val memo_capacity = 2000
 
 val decomp_table =
-  linarithData.memo
-    (fn () =>
-      ref (Termtab.empty : linarithSolve.decomp option Termtab.table))
+  memoUtil.per_thread_function (fn () =>
+    linarithData.memo
+      (fn () =>
+        ref (Termtab.empty : linarithSolve.decomp option Termtab.table)))
 
 fun decomp tm =
   if not (relation_shaped tm) then NONE

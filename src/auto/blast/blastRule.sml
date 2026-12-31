@@ -314,11 +314,16 @@ fun templatesTaken (Cache {taken, ...}) = !taken
 fun hitCount (Cache {hits, ...}) = !hits
 
 (* Skolem identity is name identity in blastTerm.  A session-global supply
-   therefore prevents separate node caches from accidentally sharing one. *)
-val skolem_names = ref 0
+   therefore prevents separate node caches from accidentally sharing one,
+   and threads search at once, so it is the one supply for the session. *)
+val next_skolem = Portable.make_counter {init = 1, inc = 1}
+
+(* The number of the last name this thread took.  Other threads'
+   names do not move it. *)
+val last_name = memoUtil.per_thread (fn () => ref 0)
 
 (* A witness for the reads of the external rule tables by one depth.
-   Never reuse a traversal that moved the global fresh-name supply. *)
+   Never reuse a traversal in which this thread took a fresh name. *)
 fun forget (Cache {checks, ...}) = checks := NONE
 
 (* Bound both the number of dependencies and the size of the
@@ -331,7 +336,8 @@ fun recordCheck (Cache {checks, ...}) candidates condition =
             | save left [] = SOME (names, left - 1, condition :: tests)
             | save left (_ :: more) = save (left - 1) more
         in
-          checks := (if names = !skolem_names then save n candidates else NONE)
+          checks :=
+            (if names = !(last_name ()) then save n candidates else NONE)
         end
     | NONE => ()
 
@@ -339,22 +345,22 @@ fun remember cache test = recordCheck cache [] test
 
 fun observe (cache as Cache {checks, ...}) =
   let
-    val names = !skolem_names
+    val names = !(last_name ())
     val _ = checks := SOME (names, 256, [])
   in
     fn () =>
       case !checks before forget cache of
           NONE => NONE
         | SOME (_, _, tests) =>
-            if names <> !skolem_names then NONE
+            if names <> !(last_name ()) then NONE
             else
               let val ordered = List.rev tests
               in SOME (fn cs => List.all (fn test => test cs) ordered) end
   end
 
 fun freshName _ prefix =
-  (skolem_names := !skolem_names + 1;
-   prefix ^ Int.toString (!skolem_names))
+  let val n = next_skolem ()
+  in last_name () := n; prefix ^ Int.toString n end
 
 val tracer =
     traceUtil.create {group = "blast", max = 7, emit = Feedback.HOL_MESG}
@@ -787,9 +793,10 @@ type canonical_data =
    cells : cells Portable.HOLSusp.susp}
 
 val canonical_memo :
-  (bool * hol_term, canonical_data) Redblackmap.dict ref =
-  ref (Redblackmap.mkDict
-         (Portable.pair_compare (bool_compare, Term.compare)))
+  unit -> (bool * hol_term, canonical_data) Redblackmap.dict ref =
+  memoUtil.per_thread (fn () =>
+    ref (Redblackmap.mkDict
+           (Portable.pair_compare (bool_compare, Term.compare))))
 
 fun copy_canonical checkpoint
       ({outer, hol_conclusion, premises, conclusion, cells}
@@ -886,7 +893,7 @@ fun canonical_dataMeasured checkpoint (cache as Cache {goal_terms, ...})
       val key = (is_elim, Thm.concl theorem)
       val _ = checkpoint ()
     in
-      case Redblackmap.peek (!canonical_memo, key) of
+      case Redblackmap.peek (!(canonical_memo ()), key) of
           SOME data => copy_canonical checkpoint data
         | NONE =>
             let
@@ -894,8 +901,8 @@ fun canonical_dataMeasured checkpoint (cache as Cache {goal_terms, ...})
                 compute_canonical_data checkpoint no_fixed is_elim theorem
               val stored = copy_canonical checkpoint data
             in
-              canonical_memo :=
-                Redblackmap.insert (!canonical_memo, key, stored);
+              canonical_memo () :=
+                Redblackmap.insert (!(canonical_memo ()), key, stored);
               data
             end
     end
@@ -1867,20 +1874,22 @@ fun introductions checkpoint cache vars formula : offer =
 type template_entry =
   {weight : int, is_elim : bool, known : (thm * template conversion) list}
 
-val rule_templates = ref (Array.array (0, []) : template_entry list Array.array)
+val rule_templates =
+  memoUtil.per_thread (fn () =>
+    ref (Array.array (0, []) : template_entry list Array.array))
 
 fun template_slot index =
   if index < 0 then ~2 * index - 1 else 2 * index
 
 fun slot_templates slot =
-  let val table = !rule_templates
+  let val table = !(rule_templates ())
   in
     if slot < Array.length table then Array.sub (table, slot) else []
   end
 
 fun store_templates slot entries =
   let
-    val table = !rule_templates
+    val table = !(rule_templates ())
     val table =
       if slot < Array.length table then table
       else
@@ -1889,7 +1898,7 @@ fun store_templates slot entries =
             Array.array (Int.max (slot + 1, 2 * Array.length table), [])
         in
           Array.copy {src = table, dst = grown, di = 0};
-          rule_templates := grown;
+          rule_templates () := grown;
           grown
         end
   in

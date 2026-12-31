@@ -268,19 +268,22 @@ val register_order_neutral_instance = register_with true
    the registry is indexed rather than scanned; register_instance keeps
    one entry per carrier, so the index loses nothing. *)
 val instance_table =
-  memo
-    (fn () =>
-      List.foldl
-        (fn (entry as (instance, _), table) =>
-          Redblackmap.insert (table, #ty instance, entry))
-        (Redblackmap.mkDict Type.compare)
-        (instance_entries ()))
+  memoUtil.per_thread_function (fn () =>
+    memo
+      (fn () =>
+        List.foldl
+          (fn (entry as (instance, _), table) =>
+            Redblackmap.insert (table, #ty instance, entry))
+          (Redblackmap.mkDict Type.compare)
+          (instance_entries ())))
 
 fun instance_entry ty = Redblackmap.peek (instance_table (), ty)
 
 fun instance_for ty = Option.map #1 (instance_entry ty)
 
-val all_instances = memo (fn () => map #1 (instance_entries ()))
+val all_instances =
+  memoUtil.per_thread_function (fn () =>
+    memo (fn () => map #1 (instance_entries ())))
 
 (* The entry itself is the key, not just its carrier type: an instance
    built and handed straight to replay, or one that has since been
@@ -401,24 +404,25 @@ val derived_injections = injection_entries
    keeps one entry per injected constant and one per ordered pair of
    types, so neither index loses an entry. *)
 val injection_tables =
-  memo
-    (fn () =>
-      let
-        val entries = injection_entries ()
-        fun add_typed (entry : derived_injection, table) =
-          Redblackmap.insert
-            (table,
-             (#from_ty (#injection entry), #to_ty (#injection entry)),
-             entry)
-        fun add_const (entry : derived_injection, table) =
-          Redblackmap.insert (table, #inj (#injection entry), entry)
-        val by_types =
-          Redblackmap.mkDict (Lib.pair_compare (Type.compare, Type.compare))
-        val by_const = Redblackmap.mkDict Term.compare
-      in
-        (List.foldl add_typed by_types entries,
-         List.foldl add_const by_const entries)
-      end)
+  memoUtil.per_thread_function (fn () =>
+    memo
+      (fn () =>
+        let
+          val entries = injection_entries ()
+          fun add_typed (entry : derived_injection, table) =
+            Redblackmap.insert
+              (table,
+               (#from_ty (#injection entry), #to_ty (#injection entry)),
+               entry)
+          fun add_const (entry : derived_injection, table) =
+            Redblackmap.insert (table, #inj (#injection entry), entry)
+          val by_types =
+            Redblackmap.mkDict (Lib.pair_compare (Type.compare, Type.compare))
+          val by_const = Redblackmap.mkDict Term.compare
+        in
+          (List.foldl add_typed by_types entries,
+           List.foldl add_const by_const entries)
+        end))
 
 fun injection_for from_ty to_ty =
   Option.map #injection
@@ -429,10 +433,11 @@ fun injection_by_const constant =
     (Redblackmap.peek (#2 (injection_tables ()), constant))
 
 val all_injection_rewrite_conv =
-  memo
-    (fn () =>
-      rewrites_conv
-        (List.concat (map #rewrites (injection_entries ()))))
+  memoUtil.per_thread_function (fn () =>
+    memo
+      (fn () =>
+        rewrites_conv
+          (List.concat (map #rewrites (injection_entries ())))))
 
 (* The P-form test is the whole of split validation; the two channels
    differ only in how they name what they rejected. *)

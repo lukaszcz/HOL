@@ -2,6 +2,23 @@
    or the few most recent. *)
 signature memoUtil =
 sig
+  (* per_thread make is each thread's own [make ()], made at the thread's
+     first call.  State that a search writes is held this way, so that
+     searches on several threads do not overwrite each other's.  Every
+     call of per_thread takes a thread-local slot that is never given
+     back, so it is for values made as a library loads, not for each
+     goal. *)
+  val per_thread : (unit -> 'a) -> unit -> 'a
+  (* per_thread_function make is a function that applies the calling
+     thread's own [make ()], as a memo wants. *)
+  val per_thread_function : (unit -> 'a -> 'b) -> 'a -> 'b
+  (* per_thread_held make is per_thread for an owner made while tactics
+     run, such as a value kept with a simpset: each thread's [make ()]
+     lives and dies with the owner and takes no thread-local slot.  A
+     running thread's value is kept however many other threads ask;
+     those of exited threads are dropped. *)
+  val per_thread_held : (unit -> 'a) -> unit -> 'a
+
   (* keyed_memo same compute caches the value compute returned for the
      key it last saw, and reuses it for as long as same reports the key
      has not moved.  The equality is the caller's because not every
