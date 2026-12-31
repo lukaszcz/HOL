@@ -1438,6 +1438,12 @@ local
            pairTheory.PAIR_EQ, def])
   val pair = rule painted
     ``!x y. painted x y ==> (x,y) IN {(a,b) | edge a b /\ painted a b}``
+  val diagonal = rule painted
+    ``!x. painted x x ==> (x,x) IN {(a,b) | edge a b /\ painted a b}``
+  val plain = rule painted
+    ``!x. painted x x ==> x IN {a | edge a a /\ painted a a}``
+  val denied = Thm.GEN ``x:num``
+    (Drule.CONTRAPOS (Thm.SPEC ``x:num`` plain))
   val triple = rule shaded
     ``!x y z. shaded x y z ==>
               (x,y,z) IN {(a,b,c) | triangle a b c /\ shaded a b c}``
@@ -1448,6 +1454,17 @@ val _ = check
      (tableauLib.BLAST_TAC [clasetLib.Intro pair])
      ([``painted a b``], ``?s. (a:num,b:num) IN s /\
                                 !x y. (x,y) IN s ==> edge x y``))
+val _ = check
+  ("BLAST uses an implication's guard at a repeated component",
+   fn () => closes_within 20
+     (tableauLib.BLAST_TAC [clasetLib.Intro diagonal])
+     ([], ``painted a a ==>
+            ?s. (a,a) IN s /\ !x y. (x,y) IN s ==> edge x y``))
+val _ = check
+  ("BLAST uses a denied membership to find a set",
+   fn () => closes_within 20
+     (tableauLib.BLAST_TAC [clasetLib.Dest denied])
+     ([], ``painted a a ==> ?s. a IN s /\ !x. x IN s ==> edge x x``))
 val _ = check
   ("BLAST takes a triple comprehension from a stored introduction",
    fn () =>
