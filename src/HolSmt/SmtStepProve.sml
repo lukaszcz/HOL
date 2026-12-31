@@ -1055,9 +1055,8 @@ struct
       let
         val (guard, yes, no) = boolSyntax.dest_cond conditional
         fun matches branch =
-          Portable.pointer_eq (branch, other) orelse
-          (SmtSkeletonProve.small_comparison branch other andalso
-           Term.aconv branch other)
+          SmtSkeletonProve.small_comparison branch other andalso
+          Term.aconv branch other
       in
         Term.is_const guard andalso
         ((Term.same_const guard boolSyntax.T andalso matches yes) orelse
