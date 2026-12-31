@@ -1009,6 +1009,8 @@ struct
                 (fn _ => NONE)
             else NONE
 
+  val prove_fp_atom_bridge = SmtFpProve.prove_atom_bridge
+
   fun prove_using skip_card card_context premises target =
     SmtSeqEquations.with_cancellation_cache
       (prove_under skip_card card_context premises) target

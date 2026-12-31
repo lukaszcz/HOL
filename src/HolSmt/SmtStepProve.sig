@@ -42,4 +42,7 @@ sig
 
   (* Equality of rounding modes expressed through their compared codes. *)
   val prove_rounding_comparison : Term.term -> Thm.thm option
+  (* Fresh checked reconstruction under the caller's existing admission. *)
+  val prove_fp_atom_bridge :
+    SmtFpProve.atom_bridge_context -> Term.term -> Thm.thm
 end
