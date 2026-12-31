@@ -9237,6 +9237,32 @@ val _ =
                   ==> P n``],
            ``(P:num->bool) k``)))
 
+val _ =
+  check
+    ("FORCE uses a complete induction beside a successor step",
+     fn () =>
+       (linarithLib.clear_linarith_caches ();
+        valid_closes
+          (clasimpLib.FORCE_TAC
+             [clasetLib.Intro arithmeticTheory.COMPLETE_INDUCTION])
+          ([``(D:num->bool) 0``, ``!n. D n ==> D (SUC n)``,
+            ``!n. (!m. m < n ==> (D:num->bool) m) ==> D n``,
+            ``B:bool``, ``(H:num->bool) c``],
+           ``(!n. (D:num->bool) n) /\ B``)))
+
+val _ =
+  check
+    ("FORCE uses dependent inductions in a conditional guard",
+     fn () =>
+       (linarithLib.clear_linarith_caches ();
+        valid_closes
+          (clasimpLib.FORCE_TAC [arithmeticTheory.COMPLETE_INDUCTION])
+          ([``(A:num->bool) a``,
+            ``!n. (!m. m < n ==> (Q:num->bool) m) ==> Q n``,
+            ``!n. (!m. m < n ==> (P:num->bool) m) /\ (Q:num->bool) n
+                  ==> P n``],
+           ``(A:num->bool) (if (P:num->bool) k then a else b)``)))
+
 (* Simplifying the step before the base case can invoke the same
    induction again on the statements about sets in its own step. *)
 val _ =

@@ -64,6 +64,29 @@ val _ =
            ([], ``x:num < y ==> y < z ==> x < z``)
        end)
 
+val _ =
+  check
+    ("LINARITH finds a contradictory component beside repeated bounds",
+     fn () =>
+       let
+         val bad = [``SUC w <= z``, ``z <= (w:num)``]
+         val rows = List.tabulate (200, fn _ => ``a:num <= a``) @ bad
+         fun closes n =
+           let
+             val _ = linarithLib.clear_linarith_caches ()
+             val budget = searchBudget.create
+               {candidates = SOME n, applications = NONE, normalization = NONE}
+             val solver = linarithLib.linarith_solver_budgeted
+               (Context.snapshot ()) budget
+             val th = #solve solver
+               {stack = [], context_thms = map Thm.ASSUME rows,
+                recurse = Conv.NO_CONV} ``p:bool``
+           in
+             Term.aconv (Thm.concl th) ``p:bool`` andalso
+             List.all (fn h => List.exists (Term.aconv h) bad) (Thm.hyp th)
+           end
+       in List.all closes [603,604] end)
+
 val num_x = Term.mk_var ("linarith_num_x", numSyntax.num)
 val num_y = Term.mk_var ("linarith_num_y", numSyntax.num)
 val num_z = Term.mk_var ("linarith_num_z", numSyntax.num)

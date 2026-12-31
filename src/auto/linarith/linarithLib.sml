@@ -2740,7 +2740,7 @@ fun answers_for clear latest (envelope : envelope) =
    operands before asking RCACHE its original question. Do not join
    components in the cache: even one extra split can cost a proof. *)
 local
-  val comparisons = linarithData.memo (fn () =>
+  fun prepare_comparisons () =
     let
       fun prepare th =
         let
@@ -2752,7 +2752,9 @@ local
     in
       List.concat (map (map prepare o linarithData.instance_comparisons)
                      (linarithData.all_instances ()))
-    end)
+    end
+  val comparisons = memoUtil.per_thread_function
+    (fn () => linarithData.memo prepare_comparisons)
 
   (* A reading changes only the question being proved, never the
      premises, an answer left open by simp, or the native search. *)
@@ -3123,7 +3125,8 @@ fun memo_budgeted_with_arith ctxt budget =
     (* RCACHE partitions the admitted rows and conses each component
        backwards. Check in admission order, once per component. The
        question (or F) by itself has already passed the forest test. *)
-    fun component_model context tm =
+    fun component_model NONE _ _ = false
+      | component_model (SOME forest) context tm =
       let
         fun check pay =
           let
@@ -3131,7 +3134,7 @@ fun memo_budgeted_with_arith ctxt budget =
             fun add (th, acc) = (charge (); th :: acc)
             val rows = List.foldl add [] context
           in
-            if linarithNum.order_forest charge rows tm then SOME ()
+            if forest charge rows tm then SOME ()
             else NONE
           end
       in null context orelse isSome (pure_probe budget check) end
@@ -3139,7 +3142,7 @@ fun memo_budgeted_with_arith ctxt budget =
       (case !deferred of
            SOME error => raise error
          | NONE =>
-             if separate andalso component_model context tm then decline ""
+             if component_model separate context tm then decline ""
              else search enabled limited context tm)
       handle Declined _ => decline ""
            | error => (deferred := SOME error; raise error)
@@ -3191,10 +3194,20 @@ fun memo_budgeted_with_arith ctxt budget =
                contributed by the supplied facts themselves. *)
             fun admit () = List.app (fn _ => charge ()) combined
             val (model, separate) =
-              if not numeric then (charge (); admit (); (false, false))
+              if not numeric then (charge (); admit (); (false, NONE))
               else if null (#source_facts envelope) then
-                (linarithNum.order_forest charge combined tm, false)
-              else (admit (); (false, linarithNum.order_forest charge [] tm))
+                (* An unrelated proposition can spoil the whole-context
+                   test. For F, try each component on its own, but leave
+                   reflexive rows to native search: it can discard them
+                   for less than the cost of checking each copy again. *)
+                if linarithNum.shifted_forest {growing=false}
+                     charge combined tm then (true, NONE)
+                else if aconv tm boolSyntax.F then
+                  (false, SOME (linarithNum.shifted_forest {growing=true}))
+                else (false, NONE)
+              else if (admit (); linarithNum.order_forest charge [] tm) then
+                (false, SOME linarithNum.order_forest)
+              else (false, NONE)
             val solve = conversion numeric separate
           in
             if model then prove decline_component narrow combined
