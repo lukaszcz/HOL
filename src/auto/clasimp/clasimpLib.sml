@@ -16713,18 +16713,22 @@ fun force_cases budget cs facts (asl,w) =
       handle Spent => NONE | Miss => NONE | HOL_ERR _ => NONE
   in case result of NONE => (undo (); NONE) | proof => proof end
 
+fun checked_schedule name =
+  let
+    val schedule as {best, tableau, depth, blast_depth, classical_depth} =
+      !force_schedule
+  in
+    if valid_slice best andalso valid_slice tableau andalso
+       valid_slice depth andalso blast_depth >= 0 andalso
+       classical_depth >= 0 then schedule
+    else raise ERR name "invalid FORCE schedule"
+  end
+
 fun force_driver name own_budget {vain, failures, tableau_budget} budget early
       ({policy,ss,simplify,search_simp,written_out,...} :
         simplification_driver) cs =
   let
-    val schedule as
-      {best, tableau, depth, blast_depth, classical_depth} =
-      !force_schedule
-    val _ =
-      if valid_slice best andalso valid_slice tableau andalso
-         valid_slice depth andalso blast_depth >= 0 andalso
-         classical_depth >= 0 then ()
-      else raise ERR name "invalid FORCE schedule"
+    val schedule = checked_schedule name
     val search_cs = #add search_simp cs
     val clarify =
       NTactical.DETERM
@@ -17570,6 +17574,221 @@ fun refute_clause budget target =
     val _ = (normalization (); normalization ())
   in Thm.NOT_INTRO (Thm.DISCH all contradiction) end
 
+(* A conditional equation with a variable as an operand can ask about
+   itself at every equation in the branch. Before normalizing, try to
+   close by the local equations alone, or by one forward application
+   with guards taken literally from that branch. No derived equation
+   is installed as a rewrite, even temporarily. *)
+fun branch_equations budget forward cs base ss pieces facts arguments
+      (asl,w) ctxt =
+  let
+    val {candidate,application,normalization} = searchBudget.charger budget
+    fun infer f x = (application (); normalization (); f x)
+    fun miss () = raise ERR "branch_equations" "no direct proof"
+    fun require b = if b then () else miss ()
+    val reserve = searchBudget.charge_many budget searchBudget.Candidate
+    val inspect = specialization_scan candidate reserve
+    val scan = scan_rigid candidate
+    fun same a b = (candidate (); aconv a b)
+    fun enabled kind safe = has_logical_rule candidate cs
+      (fn spec => #kind spec = kind andalso #safe spec = safe)
+    val intro = enabled clasetRules.Intro true
+    val elim = enabled clasetRules.Elim true
+    fun plain (th,f) =
+      (candidate (); Portable.pointer_eq (th,clasetFacts.source f) andalso
+       not (is_bounded th) andalso not (markerLib.is_directive th) andalso
+       null (clasetFacts.support f) andalso
+       not (clasetFacts.has_schematic_terms f) andalso
+       null (clasetFacts.fixed_terms f))
+    val _ = require (ListPair.allEq plain (arguments,facts))
+    fun conditional f =
+      let
+        val t = concl (clasetFacts.source f)
+        val _ = inspect [] t
+        val (_,p) = boolSyntax.strip_forall t
+        val (_,r) = boolSyntax.dest_imp_only p
+        fun flexible e = boolSyntax.is_eq e andalso
+          (is_var (boolSyntax.lhand e) orelse is_var (rand e))
+      in List.exists flexible (boolSyntax.strip_conj r) end
+      handle HOL_ERR _ => false
+    val laws = List.filter conditional facts
+    val _ = require (not (null laws))
+    (* Read only the supplied configuration. Even obtaining an ambient
+       default can run unrelated context reducers. A proof here does
+       not use a solver or depend on a working-state cache hit. *)
+    val {subgoaler,cond_depth=depth,...} = simpLib.traverseconfig_for_ss base
+    val _ = require (depth = SOME cond_depth andalso
+      (case subgoaler of
+           SOME sub => Portable.pointer_eq (sub,witness_subgoaler)
+         | NONE => false))
+    val _ = require (own_pieces candidate (#history (traversal_flags ss))
+                      pieces)
+    val _ = List.app scan (w::asl)
+    val _ = require (intro boolTheory.EQ_REFL)
+    val andI = Susp.delay (fn () => intro boolTheory.AND_INTRO_THM)
+    val andE = Susp.delay (fn () => elim clasetSeedTheory.CONJ_ELIM_THM)
+    fun parts th =
+      if boolSyntax.is_conj (concl th) andalso Susp.force andE then
+        parts (infer Thm.CONJUNCT1 th) @ parts (infer Thm.CONJUNCT2 th)
+      else [th]
+    fun assume t = parts (infer ASSUME t)
+    fun atom given t =
+      let
+        fun exact th = same t (concl th)
+        fun replace eq =
+          let
+            val (v,u) = boolSyntax.dest_eq (concl eq)
+            fun use th =
+              if not (candidate (); free_in v (concl th)) then NONE
+              else
+                let val changed = subst [v |-> u] (concl th)
+                    val _ = scan changed
+                in if same changed t then SOME (infer (Drule.SUBS [eq]) th)
+                   else NONE end
+          in
+            if is_var v andalso not (free_in v u) then Lib.get_first use given
+            else NONE
+          end
+        fun through eq =
+          if not (candidate (); boolSyntax.is_eq (concl eq)) then NONE
+          else if boolSyntax.is_eq t andalso same (rand t)
+                    (boolSyntax.lhand (concl eq)) andalso
+                  same (boolSyntax.lhand t) (rand (concl eq)) then
+            SOME (infer Thm.SYM eq)
+          else case replace eq of
+              SOME th => SOME th
+            | NONE => if is_var (rand (concl eq)) then replace (infer SYM eq)
+                      else NONE
+      in
+        case List.find exact given of
+            SOME th => SOME th
+          | NONE => if boolSyntax.is_eq t andalso
+                       same (boolSyntax.lhand t) (rand t) then
+                      SOME (infer Thm.REFL (rand t))
+                    else Lib.get_first through given
+      end
+    (* Match against the entire guard, not a projection's redex. Use
+       only the installed Dest view, not an unsafe rule on a safe pass. *)
+    fun apply given t fact =
+      let
+        val law = #theorem (clasetFacts.schematic_view fact)
+        (* The derived-conclusion index stores the canonical rule,
+           which need not have the guard of the declaration. *)
+        val _ = reserve (clasetLib.rule_count cs)
+        fun active ({kind,safe,...} : clasetRules.rulespec,(_,th)) =
+          kind = clasetRules.Dest andalso not safe andalso
+          HOLset.isEmpty (Thm.hypset th) andalso same (concl th) (concl law)
+        val _ = require (List.exists active (clasetLib.rules_of cs))
+        fun open_up th =
+          if not (boolSyntax.is_forall (concl th)) then th
+          else let val x = genvar (type_of (bvar (rand (concl th))))
+               in open_up (infer (SPEC x) th) end
+        val rule = open_up law
+        val _ = scan (concl rule)
+        val (guard,result) = boolSyntax.dest_imp_only (concl rule)
+        val _ = require (HOLset.isSubset (FVL [result] empty_tmset,
+                                          FVL [guard] empty_tmset))
+        fun prove p =
+          if boolSyntax.is_conj p then
+            let val (a,b) = boolSyntax.dest_conj p
+            in require (Susp.force andI); infer (Thm.CONJ (prove a)) (prove b)
+            end
+          else case List.find (same p o concl) given of
+              SOME th => th | NONE => miss ()
+        fun match [] sub =
+              let
+                val inst as (_,tys) = Term.norm_subst sub
+                val _ = inspect tys (concl rule)
+                val step = infer (Drule.INST_TY_TERM inst) rule
+                val _ = scan (concl step)
+                val premise = prove (boolSyntax.lhand (concl step))
+                val derived = parts (infer (MP step) premise)
+              in atom (derived @ given) t end
+          | match (p::ps) ((s,ids),(tys,tids)) =
+              let fun pick h =
+                    (candidate (); match ps (Term.raw_match tids ids p
+                      (concl h) (s,tys))) handle HOL_ERR _ => NONE
+              in Lib.get_first pick given end
+      in match (boolSyntax.strip_conj guard) (([],empty_tmset),([],[])) end
+      handle HOL_ERR _ => NONE
+    (* Only the stock context splitter, with no inherited exclusions or
+       strategies. Never call a simpset looper, solver or conversion. *)
+    fun split t =
+      let
+        fun plain (simpLib.FRAGMENT {fragment,has_prepared_rules}) =
+              (candidate (); not has_prepared_rules andalso
+               not (#has_extensions (simpLib.dest_ssfrag fragment)))
+          | plain (simpLib.RULE_EXCLUSIONS _) = true
+          | plain _ = false
+        (* The fragment alone does not establish that its looper is
+           active. Account for every strategy change: the depth and
+           subgoaler above, and one setting in each solver list. With
+           no other extension, there is no event left for deleting a
+           looper or excluding a case. In particular reject the initial
+           configuration events of a simpset made by clear_rules. *)
+        fun tail n [] = n = 0
+          | tail n (simpLib.CONFIGURATION_CHANGE::rest) =
+              (candidate (); n > 0 andalso tail (n-1) rest)
+          | tail n (entry::rest) = plain entry andalso tail n rest
+        fun original (simpLib.CONFIGURATION_CHANGE ::
+                      simpLib.FRAGMENT {fragment,has_prepared_rules=false}
+                        :: rest) =
+              Portable.pointer_eq (fragment,simpLib.split_ss) andalso
+              tail 3 rest
+          | original (entry::rest) = plain entry andalso original rest
+          | original [] = false
+        val history = #history (traversal_flags base)
+        val _ = require (original history)
+        (* The safe list isn't exposed. Removal must add an event
+           for a solver absent from the unsafe list. Its name says
+           nothing about its behaviour; neither solver is invoked. *)
+        val name = #name safe_solver
+        val _ = require (case #solvers (simpLib.traverseconfig_for_ss base) of
+                             [solver] => #name solver <> name
+                           | _ => false)
+        val _ = reserve (length history)
+        val removed = simpLib.remove_solver name base
+        val _ = require (length (#history (simpLib.dest_simpset removed)) >
+                         length history)
+        val _ = require (List.exists (fn f => (candidate ();
+          Portable.pointer_eq (f,simpLib.split_ss))) (simpLib.ssfrags_of ss))
+        val _ = require (can (find_term boolSyntax.is_cond) t)
+        (* Ask for the boolean group only. Do not prepare splits of
+           unrelated datatypes that happen to occur inside the test. *)
+        val probe = boolSyntax.mk_cond (boolSyntax.T,boolSyntax.T,boolSyntax.F)
+        val groups = infer (splitLib.goal_split_rule_groups_of ctxt) [probe]
+        val rules = case List.find (fn (ty,_) => ty = Type.bool) groups of
+            SOME (_,rs) => List.filter (not o splitLib.is_asm_rule) rs
+          | NONE => miss ()
+      in infer (splitLib.SPLIT_RULE_TAC rules ([],t)) ctxt end
+    fun close may_split given t =
+      if boolSyntax.is_imp_only t then
+        let val (p,q) = boolSyntax.dest_imp_only t
+        in infer (DISCH p) (close may_split (assume p @ given) q) end
+      else if boolSyntax.is_conj t then
+        let val (p,q) = boolSyntax.dest_conj t
+            val _ = require (Susp.force andI)
+        in infer (Thm.CONJ (close may_split given p))
+             (close may_split given q) end
+      else case atom given t of
+          SOME th => th
+        | NONE =>
+            case if forward andalso not (null given) then
+                   Lib.get_first (apply given t) laws else NONE of
+                SOME th => th
+              | NONE =>
+                  if not may_split then miss ()
+                  else case split t of
+                      ([([],u)],v) =>
+                        (scan u; infer v [close false given u])
+                    | _ => miss ()
+    val th = close true (List.concat (map assume asl)) w
+    val _ = require (same (concl th) w andalso supported candidate [] asl th)
+  in th end handle Conv.UNCHANGED =>
+    raise ERR "branch_equations" "no split"
+
+datatype public_mode = ExplicitProgress | ClosingCall | ProgressCall
+
 (* [start] gives the claset and the simpset the call runs with, from the
    context it is applied in: the context's own for the context entries,
    the caller's for the explicit ones. *)
@@ -17577,7 +17796,9 @@ fun public_bound_using_unchecked own_budget budget consumer body start
       theorems
       (goal as (_,target)) ctxt =
   let
-    val (fold,(cs,ss)) = start ctxt
+    val (mode,(cs,ss)) = start ctxt
+    val fold = mode = ProgressCall
+    val forward = mode = ClosingCall
     val witness_subgoaler = witness_subgoaler_budgeted ctxt budget
     (* The order in which conjuncts are simplified decides where a rewrite
        with a bound on its uses is used. A directive may add such a rule. *)
@@ -17731,7 +17952,24 @@ fun public_bound_using_unchecked own_budget budget consumer body start
                         val finish = restore_normalized_target w v
                       in (gs,Thm.EQ_MP (Thm.SYM eq) o finish) end
               end
-          in case !plan of SOME p => apply p | NONE => run g c end
+            fun usual () = case !plan of SOME p => apply p | NONE => run g c
+            fun direct _ limit = branch_equations limit
+              (forward andalso consumer = clasetLib.SearchFacts)
+              current ss (#initial data) (#pieces rules)
+              (clasetFacts.facts env) theorems goal c
+          in
+            if own_budget andalso not (null theorems) andalso
+               not (in_simplification ()) andalso
+               private_trial current ss c
+               andalso clasetLib.fact_reading env c = clasetLib.FactRules
+               andalso #familiar data andalso isSome (#checkpoint data)
+               andalso null (#controls rules) andalso null (#counters rules)
+               andalso null (#witnessed rules)
+            then case inspect direct of
+                SOME proof => ([],K proof)
+              | NONE => usual ()
+            else usual ()
+          end
       in
         process_clasimp_bound_args consumer own_budget budget
           (null theorems andalso null (!callback_bindings), runtime)
@@ -17793,9 +18031,9 @@ fun public_bound_using_with name allocate consumer make_body =
 (* Only the context's own progress tactics can fold cited predicates.
    Explicit simpsets may have their own solvers and loopers. *)
 fun context_base ctxt = (clasetLib.the_claset_of ctxt,clasimp_ss_of ctxt)
-fun in_context ctxt = (false,context_base ctxt)
-fun progress_context ctxt = (true,context_base ctxt)
-fun explicit cs ss _ = (false,(cs,ss))
+fun in_context ctxt = (ClosingCall,context_base ctxt)
+fun progress_context ctxt = (ProgressCall,context_base ctxt)
+fun explicit mode cs ss _ = (mode,(cs,ss))
 
 (* Use only the first certificate step of linear arithmetic. Even a
    foreign atom_facts sees natural numbers, so do not augment or split.
@@ -18554,7 +18792,9 @@ val CS_AUTO_CLOSE_TAC = cs_auto "CS_AUTO_CLOSE_TAC" true
 
 fun force name =
   public_bound_using_with name force_budget clasetLib.SearchFacts
-    (force_readings "FORCE_TAC" {own_budget = true})
+    (fn budget =>
+       (ignore (checked_schedule name);
+        force_readings "FORCE_TAC" {own_budget = true} budget))
 
 fun search name engine start arguments =
   searching_in_turns name
@@ -18644,17 +18884,17 @@ fun clarsimp name =
          | arg => with_final_rewrite arg true budget ss goal ctxt run)
 
 fun CS_AUTO_USING_TAC bounds cs ss =
-  auto_depth "CS_AUTO_USING_TAC" bounds (explicit cs ss)
+  auto_depth "CS_AUTO_USING_TAC" bounds (explicit ExplicitProgress cs ss)
 fun CS_FORCE_USING_TAC cs ss =
-  force "CS_FORCE_USING_TAC" (explicit cs ss)
+  force "CS_FORCE_USING_TAC" (explicit ClosingCall cs ss)
 fun CS_FASTFORCE_USING_TAC cs ss =
-  search "CS_FASTFORCE_USING_TAC" fast_search (explicit cs ss)
+  search "CS_FASTFORCE_USING_TAC" fast_search (explicit ClosingCall cs ss)
 fun CS_SLOWSIMP_USING_TAC cs ss =
-  search "CS_SLOWSIMP_USING_TAC" slow_search (explicit cs ss)
+  search "CS_SLOWSIMP_USING_TAC" slow_search (explicit ClosingCall cs ss)
 fun CS_BESTSIMP_USING_TAC cs ss =
-  search "CS_BESTSIMP_USING_TAC" best_search (explicit cs ss)
+  search "CS_BESTSIMP_USING_TAC" best_search (explicit ClosingCall cs ss)
 fun CS_CLARSIMP_USING_TAC cs ss =
-  clarsimp "CS_CLARSIMP_USING_TAC" (explicit cs ss)
+  clarsimp "CS_CLARSIMP_USING_TAC" (explicit ExplicitProgress cs ss)
 
 fun AUTO_DEPTH_TAC bounds = auto_depth "AUTO_DEPTH_TAC" bounds progress_context
 

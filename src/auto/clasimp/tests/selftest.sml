@@ -1194,6 +1194,39 @@ val _ = check
        ([], ``p ==> (q:bool)``))
      [clasimpLib.CLARSIMP_TAC,clasimpLib.AUTO_TAC])
 
+(* A conditional cancellation law can also fire on the equation in
+   its own premise. Use the actual premise before simplifying it. *)
+local
+  val facts = [listTheory.MEM_APPEND_lemma]
+  val given =
+    [``(a:num list) ++ [x] ++ b = c ++ [x] ++ d``,
+     ``~MEM (x:num) a``, ``~MEM (x:num) b``]
+in
+  val _ = check
+    ("FORCE takes the suffix equation from a cancellation law",
+     fn () => closes (clasimpLib.FORCE_TAC facts)
+       (given, ``(b:num list) = d``))
+  val _ = check
+    ("explicit FORCE uses the context's cancellation rule",
+     fn () =>
+       let fun solve g c = clasimpLib.CS_FORCE_USING_TAC
+             (clasetLib.the_claset_of c) (clasimpLib.clasimp_ss_of c)
+             facts g c
+       in closes solve (given, ``(a:num list) = c``) end)
+  val _ = check
+    ("FASTFORCE transports membership along the prefix equation",
+     fn () => closes (clasimpLib.FASTFORCE_TAC facts)
+       (``MEM (y:num) a`` :: given, ``MEM (y:num) c``))
+  val _ = check
+    ("AUTO uses a local equation before trying cancellation",
+     fn () => closes (clasimpLib.AUTO_TAC facts)
+       ([``(a:num list) = c``], ``P (a:num list) ==> P c``))
+  val _ = check
+    ("CLARSIMP splits an equality test before trying cancellation",
+     fn () => closes (clasimpLib.CLARSIMP_TAC facts)
+       ([], ``(if (a:num list) = c then c else a) = a``))
+end
+
 (* INJ_MAP_EQ's condition [?f. INJ f .. /\ MAP f l1 = MAP f l2] holds an
    equation between lists, on which the rule fires again with a larger
    condition, without end. *)
@@ -9991,14 +10024,13 @@ val _ =
             tableau = #tableau saved, depth = #depth saved,
             blast_depth = #blast_depth saved,
             classical_depth = #classical_depth saved}
+         fun rejects args t =
+           (ignore (test_valid (clasimpLib.FORCE_TAC args) ([], t)); false)
+           handle HOL_ERR e => Feedback.message_of e = "invalid FORCE schedule"
          fun run () =
            (clasimpLib.force_schedule := invalid;
-            (ignore
-               (test_valid
-                  (clasimpLib.FORCE_TAC [])
-                  ([], ``T``));
-             false)
-            handle HOL_ERR _ => true)
+            rejects [] ``T`` andalso
+            rejects [listTheory.MEM_APPEND_lemma] ``P y ==> P y``)
          val rejected =
            run ()
            handle exn =>

@@ -552,6 +552,12 @@ the total, so the second can overdraw it.
   close an existential with the witnesses its assumptions give. As for
   CLARSIMP, a remaining conjunct can be proved by safe simplification at
   the witness. That simplification comes out of the same share.
+  On a fact reading with a conditional equation, a standalone call can
+  first try the branch's equations before simplifying. Each attempt has
+  at most 10,000 C, A and N apiece. C pays for inspecting citations,
+  matching guards, scanning terms and comparing local facts. A and N
+  pay for each proof operation including the split and its replay.
+  A miss restores the checkpoint; only a complete proof is retained.
   When standalone AUTO or CLARSIMP separates a recursive predicate,
   the first fact reading has one trial of at most 10,000 C, A and N
   apiece. C counts citations, term and type scans and lookup; A counts
