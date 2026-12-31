@@ -9045,6 +9045,53 @@ local
         if allow_defer andalso Susp.force scoped_root = Ordinary
         then raise OrdinaryTrustTail
         else specialist ()
+      fun typed_step sources () =
+        discharge_prems (SmtStepProve.prove
+          (List.map Thm.ASSUME sources) target)
+      fun seq_step () =
+        let
+          val sources = context_terms ()
+          fun check term = admit term handle error =>
+            SmtReplayArithmetic.propagate_admission_error error
+        in List.app check (target :: sources); typed_step sources () end
+      fun bag_step budget =
+        case bag_sources of
+          SOME (allowed, use_combination) =>
+            let
+              val prove = typed_step (HOLset.listItems allowed)
+              val direct = SmtResource.budget_rung prove budget
+                handle Feedback.HOL_ERR _ => NONE
+            in
+              case direct of
+                SOME theorem => SOME theorem
+              | NONE => SOME (use_combination prove)
+            end
+        | NONE => SmtResource.budget_rung
+            (typed_step (context_terms ())) budget
+      fun set_step budget =
+        let
+          val context = context_terms ()
+          fun prove () = typed_step context ()
+          val limit = SmtResource.max_bitblast_term_nodes
+          fun budgeted () =
+            if List.exists (fn term =>
+                SmtResource.term_nodes_up_to limit term > limit)
+                (target :: context) then
+              NONE
+            else SOME (prove ())
+          fun resumed () =
+            if List.exists (Term.aconv target) context
+            then Thm.ASSUME target
+            else prove ()
+          val result =
+            case budget of
+              SmtResource.Unbudgeted => SOME (resumed ())
+            | SmtResource.Budgeted =>
+                Option.join (SmtResource.try_resource_step_time
+                  "Set" "contextual" budgeted ())
+        in Option.map (SmtArrayProve.restore_used_context_facts prems)
+             result
+        end
       fun specialized () =
       if allow_defer andalso Option.isSome (#private_const_hyps state)
           andalso has_private_const target then
@@ -9139,16 +9186,23 @@ local
                 (fn () => profile "CPC(rung:trust/fp_deferred)"
                   deferred_fp_trust ()))))
       else if SmtSeqProve.has_seq_type target then
-        typed_trust (profile "CPC(rung:trust/seq)" replay_seq) ()
+        typed_trust (profile "CPC(rung:trust/seq-shared)"
+          seq_step) ()
       else if string_context () then
-        typed_trust (profile "CPC(rung:trust/string)" replay_string) ()
+        typed_trust (profile "CPC(rung:trust/string-shared)"
+          (typed_step (context_terms ()))) ()
       else if bag_context () then
         typed_trust (fn () => SmtResource.budget_ladder
-          (profile "CPC(rung:trust/bag)" (checked_rung replay_bag))
-          [profile "CPC(rung:trust/bag_context)"
-            (checked_rung prove_scoped_bag)]) ()
+          (profile "CPC(rung:trust/bag-shared)"
+            (checked_rung (fn budget => SmtResource.budget_rung
+              (fn () => SmtStepProve.prove [] target) budget)))
+          [profile "CPC(rung:trust/bag_context-shared)"
+            (checked_rung bag_step)]) ()
       else if set_context () then
-        typed_trust (profile "CPC(rung:trust/set)" replay_set) ()
+        typed_trust (profile "CPC(rung:trust/set-shared)"
+          (fn () => SmtResource.budget_ladder
+          (checked_rung set_step)
+          [checked_rung (SmtArrayProve.array_rung target)])) ()
       else if fp_context () then
         profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
       else if allow_defer then
