@@ -959,6 +959,17 @@ struct
                     (fn () => prove (premises @ assumptions))
                     (fn error => (refused := true; raise error)))
         end
+      fun contextual_string budget =
+        let
+          val context = List.map Thm.concl premises
+          val rung = SmtStringProve.string_contextual_rung
+            context conclusion
+          fun discharge theorem =
+            List.foldl (fn (premise, result) =>
+              Drule.PROVE_HYP premise result)
+              (SmtSkeletonProve.exact_conclusion conclusion theorem)
+              premises
+        in Option.map discharge (rung budget) end
       val early =
         when (not skip_card andalso
           SmtArrayProve.is_card_lower_bound conclusion)
@@ -990,7 +1001,11 @@ struct
         when (List.exists (Lib.equal Strings) theories andalso
               Option.getOpt (SmtResource.optional_step_metadata
                 SmtStringProve.states_occurrence target, false))
-          "strings:lemmas" (fn () => close (lemmas (target, Lib.I)))
+          "strings:lemmas" (fn () => close (lemmas (target, Lib.I))) @
+        (if not (null premises) andalso
+            List.exists (Lib.equal Strings) theories then
+           [profile "strings:contextual" contextual_string]
+         else [])
     in
       (ladder conditional
          (close, close_propositional premises conclusion close)
