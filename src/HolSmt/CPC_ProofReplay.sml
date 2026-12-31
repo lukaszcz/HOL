@@ -11129,6 +11129,75 @@ local
         | [] => raise ERR "arith_sum_ub" "expected CPC premises"
     in result end
 
+  val int_le_as_negated_less = Conv.REWR_CONV (Thm.SYM
+    (Drule.SPEC_ALL integerTheory.INT_NOT_LT))
+  val int_relation_alias_conv = Conv.BINOP_CONV (fn term =>
+    if intSyntax.is_greater term then Conv.REWR_CONV integerTheory.INT_GT term
+    else if intSyntax.is_geq term then
+      Conv.THENC (Conv.REWR_CONV integerTheory.INT_GE,
+        int_le_as_negated_less) term
+    else if intSyntax.is_leq term then int_le_as_negated_less term
+    else Thm.REFL term)
+
+  val eliminate_scale_guard = Conv.THENC
+    (Conv.LAND_CONV SmtReplayCanon.ground_evaluate_conv,
+     Rewrite.PURE_ONCE_REWRITE_CONV
+       [boolTheory.AND_CLAUSES, boolTheory.OR_CLAUSES])
+  val int_scaled_equality_conv = Conv.EVERY_CONV
+    [Conv.REWR_CONV integerTheory.INT_ENTIRE, eliminate_scale_guard,
+     Conv.REWR_CONV integerTheory.INT_SUB_0]
+  val (int_product_pos, int_product_neg) =
+    Drule.CONJ_PAIR (Drule.SPEC_ALL integerTheory.INT_MUL_SIGN_CASES)
+  val int_difference_lt_zero = Conv.THENC
+    (Conv.REWR_CONV integerTheory.INT_LT_SUB_RADD,
+     Conv.RAND_CONV (Conv.REWR_CONV integerTheory.INT_ADD_LID))
+  val int_scaled_less_conv = Conv.EVERY_CONV
+    [Conv.FIRST_CONV (List.map Conv.REWR_CONV
+       [int_product_pos, int_product_neg]),
+     Conv.BINOP_CONV eliminate_scale_guard,
+     Rewrite.PURE_ONCE_REWRITE_CONV [boolTheory.OR_CLAUSES],
+     Conv.FIRST_CONV
+       [Conv.REWR_CONV integerTheory.INT_SUB_LT, int_difference_lt_zero]]
+
+  (* The premise already proves the arithmetic identity. Transfer the
+     comparison through it without normalizing the operands again. *)
+  fun prove_int_scaled_relation premise target =
+    let
+      fun dest_scaled_difference term =
+        let
+          val (scale, difference) = intSyntax.dest_mult term
+          val () = if intSyntax.is_int_literal scale then ()
+                   else raise ERR "arith_poly_norm_rel" "nonliteral scale"
+        in (scale, intSyntax.dest_minus difference) end
+      val (left, right) = boolSyntax.dest_eq (Thm.concl premise)
+      val (scale, (_, subtrahend)) = dest_scaled_difference left
+      val _ = dest_scaled_difference right
+      val aliases = int_relation_alias_conv target
+      val atom = boolSyntax.lhs (boolSyntax.rhs (Thm.concl aliases))
+      val zero = intSyntax.zero_tm
+      fun test_right oper = Thm.AP_THM (Thm.AP_TERM oper premise) zero
+      val proof =
+        if boolSyntax.is_eq atom then
+          Conv.CONV_RULE (Conv.BINOP_CONV int_scaled_equality_conv)
+            (test_right (Term.rator (Term.rator (Thm.concl premise))))
+        else
+          let
+            val negated = boolSyntax.is_neg atom
+            val less = if negated then boolSyntax.dest_neg atom else atom
+            val (first, _) = intSyntax.dest_less less
+            val negative =
+              Arbint.compare (intSyntax.int_of_term scale, Arbint.zero) = LESS
+            val test = if Term.aconv first subtrahend <> negative then
+              Thm.AP_TERM (Term.mk_comb (intSyntax.less_tm, zero)) premise
+              else test_right intSyntax.less_tm
+            val relation =
+              Conv.CONV_RULE (Conv.BINOP_CONV int_scaled_less_conv) test
+          in
+            if negated then Thm.AP_TERM boolSyntax.negation relation
+            else relation
+          end
+    in Thm.EQ_MP (Thm.SYM aliases) proof end
+
   fun replay_arith_rel prems args =
     let
       val target = expect_one_arg "arith_poly_norm_rel" args
@@ -11159,7 +11228,20 @@ local
         else ordinary ()
       val () = profile_event
         ("CPC(arith_rel:premises=" ^ Int.toString (List.length prems) ^ ")")
-    in profile "CPC(rung:arith_rel/general)" general () end
+      fun fallback () = profile "CPC(rung:arith_rel/general)" general ()
+    in
+      case prems of
+        [premise] =>
+          if Library.is_nonlinear target then
+            (profile "CPC(rung:arith_rel/scaled_int)"
+               (prove_int_scaled_relation premise) target
+             handle Conv.UNCHANGED => fallback ()
+                  | error as Feedback.HOL_ERR direct_error =>
+                      if SmtResource.is_limit direct_error then raise error
+                      else fallback ())
+          else fallback ()
+      | _ => fallback ()
+    end
 
   fun prove_distinct_value admit =
     profile "CPC(rung:datatype/prove)"
