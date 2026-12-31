@@ -9482,79 +9482,6 @@ local
                 else List.exists visit (SmtResource.term_children term)
               end
         in visit root end
-      fun replay_boolean_case_rewrite () =
-        let
-          val (left, right) = boolSyntax.dest_eq target
-          val _ = Term.type_of left = Type.bool andalso
-                  Term.type_of right = Type.bool orelse
-            raise ERR "trust" "not a Boolean equality"
-          fun condition_matches pivot encoding =
-            let
-              val (first, second) = boolSyntax.dest_eq encoding
-              fun conditional term =
-                let val (condition, _, _) = boolSyntax.dest_cond term
-                in Term.aconv condition pivot end
-                handle Feedback.HOL_ERR _ => false
-            in conditional first orelse conditional second end
-            handle Feedback.HOL_ERR _ => false
-          fun prove pivot encoding =
-            let
-              val _ = condition_matches pivot encoding orelse
-                raise ERR "trust"
-                  "Boolean equality is not a direct conditional encoding"
-              val trace =
-                cpc_trace_on ()
-                andalso SmtResource.dag_nodes_up_to 257 target > 256
-              fun report stage =
-                if trace then
-                  (Feedback.HOL_MESG
-                    ("CPC Boolean case bridge: " ^ stage);
-                   TextIO.flushOut TextIO.stdOut)
-                else ()
-              fun case_proof condition goal =
-                Tactical.TAC_PROOF (([], goal),
-                  Tactical.THEN (Tactic.BOOL_CASES_TAC condition,
-                    bossLib.ASM_SIMP_TAC (bossLib.srw_ss()) []))
-              fun schematic () =
-                let
-                  val variable = Term.genvar Type.bool
-                  val goal = Term.subst
-                    [{redex = pivot, residue = variable}] target
-                  val _ = report "schematic goal ready"
-                  val theorem = case_proof variable goal
-                in observed_inst
-                  [{redex = variable, residue = pivot}] theorem end
-              val _ = report "schematic attempt"
-            in
-              (SmtResource.with_resource_step_time "Skeleton"
-                "cpc-trust-boolean-case-schema" schematic ()
-               handle Feedback.HOL_ERR _ =>
-                 (report "bounded concrete fallback";
-                  SmtResource.with_resource_step_time "BitVector"
-                    "cpc-trust-boolean-case-concrete"
-                    (fn () => case_proof pivot target) ()))
-            end
-        in
-          prove left right handle Feedback.HOL_ERR _ => prove right left
-        end
-      fun replay_fp_eq_components () =
-        let
-          val (variables, body) =
-            if boolSyntax.is_forall target then
-              boolSyntax.strip_forall target
-            else ([], target)
-          val (left, _) = boolSyntax.dest_eq body
-          val (head, arguments) = boolSyntax.strip_comb left
-          val {Thy, Name, ...} = Term.dest_thy_const head
-          val _ = Thy = "smtfloat" andalso Name = "smtfp_eq" orelse
-            raise ERR "trust" "not an smtfp_eq component rewrite"
-          val theorem = Drule.ISPECL arguments smtfp_eq_components_law
-          val _ = Term.aconv (Thm.concl theorem) body orelse
-            raise ERR "trust" "smtfp_eq component endpoint mismatch"
-        in List.foldr
-          (fn (variable, result) => Thm.GEN variable result)
-          theorem variables
-        end
       fun fp_atom_rewrite_target () =
         let
           val body =
@@ -9663,9 +9590,6 @@ local
         if allow_defer andalso Susp.force scoped_root = Ordinary
         then raise OrdinaryTrustTail
         else specialist ()
-      fun ordinary_closed_front () =
-        allow_defer andalso not force_fp andalso
-        Susp.force scoped_root = Ordinary
       fun specialized () =
       if allow_defer andalso Option.isSome (#private_const_hyps state)
           andalso has_private_const target then
@@ -9730,15 +9654,7 @@ local
                   else checked_next_fp native
                     (fn () => checked_next_fp bridge defer)
                 end
-              fun component_or_remaining () =
-                if ordinary_closed_front () then remaining ()
-                else checked_next_fp
-                  (fn () => profile "CPC(rung:trust/fp-eq-components)"
-                    replay_fp_eq_components ()) remaining
-            in
-              checked_next_fp
-                (fn () => profile "CPC(rung:trust/boolean-case-rewrite)"
-                  replay_boolean_case_rewrite ()) component_or_remaining
+            in remaining ()
             end
         else if SmtResource.dag_nodes_up_to 257 target > 256 then
           if not allow_defer then
