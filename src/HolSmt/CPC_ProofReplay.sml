@@ -9136,8 +9136,7 @@ local
         (* Scoped arithmetic speeds refusal of feasible indexed-root bounds. *)
         (case Susp.force scoped_root of
            Ordinary => raise OrdinaryTrustTail
-         | _ => SmtResource.or_else arithmetic
-             (fn () => typed_step (context_terms ()) ()))
+         | _ => arithmetic ())
       else SmtResource.or_else arithmetic
         (fn () => typed_step (context_terms ()) ())
       fun attempt () =
