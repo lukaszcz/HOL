@@ -4892,6 +4892,84 @@ fun replay_cpc_fixture (assumptions, goal) make_steps =
 
 val _ = block (fn () =>
   let
+    val p = ``p:bool``
+    val premise = ``(p \/ p) \/ (p \/ p)``
+    fun alias translation variable =
+      let
+        val (_, names) = SmtLib.translation_dicts translation
+        val source = fst (Term.dest_var variable)
+        val name = Redblackmap.find (names, (variable, 0))
+      in
+        if name = source then ""
+        else "(define " ^ source ^ " () " ^ name ^ ")"
+      end
+    fun steps suffix translation =
+      alias translation p ^ "(assume @a (or (or p p) (or p p)))" ^ suffix
+    fun factor id result from =
+      "(step @" ^ id ^ result ^ " :rule factoring :premises (" ^ from ^ "))"
+    fun check_sequent premise goal theorem =
+      (check_oracle_tags "CPC factoring" theorem;
+       if Thm.concl theorem ~~ goal andalso
+          (case Thm.hyp theorem of [hyp] => hyp ~~ premise | _ => false)
+       then testutils.OK () else die "wrong factoring sequent")
+    fun check printed whole =
+      let
+        val _ = testutils.tprint ("CPC " ^
+          (if printed then "printed" else "omitted") ^ " factoring, " ^
+          (if whole then "whole pivot" else "inner pivot after two factors"))
+        fun conclusion term = if printed then " " ^ term else ""
+        val pivot = if whole then "(or p p)" else "p"
+        val goal = if whole then ``p \/ p`` else p
+        val first = factor "first" (conclusion "(or p p)") "@a"
+        val (factors, resolved) = if whole then (first, "@first")
+          else (first ^ factor "second" (conclusion "p") "@first", "@second")
+        val theorem = replay_cpc_fixture ([premise], goal) (steps
+          (factors ^ "(assume @neg (not " ^ pivot ^ "))" ^
+           "(step @end :rule resolution :premises (" ^ resolved ^
+           " @neg) :args (true " ^ pivot ^ "))"))
+      in check_sequent premise goal theorem end
+    fun check_inferred printed =
+      let
+        val _ = testutils.tprint ("CPC factoring, inferred operands from " ^
+          (if printed then "printed" else "omitted") ^ " instantiation")
+        val premise = ``!x:bool. x \/ p \/ (q \/ r)``
+        val goal = ``p \/ (q \/ r)``
+        val result = if printed then " (or p p (or q r))" else ""
+        fun input translation = String.concat
+          (List.map (alias translation) [p, ``q:bool``, ``r:bool``]) ^
+          "(assume @a (forall ((x Bool)) (or x p (or q r))))" ^
+          "(step @inst" ^ result ^ " :rule instantiate :premises (@a)" ^
+          " :args (p))" ^ factor "factor" "" "@inst" ^
+          "(assume @neg (not (or p (or q r))))" ^
+          "(step @end :rule resolution :premises (@factor @neg)" ^
+          " :args (true (or p (or q r))))"
+      in check_sequent premise goal
+        (replay_cpc_fixture ([premise], goal) input) end
+    fun reject (label, result, from) =
+      let
+        val _ = testutils.tprint label
+        val suffix = "(declare-const q Bool)" ^ factor "factor" result from ^
+          "(assume @neg (not (or p p)))" ^
+          "(step @end :rule contra :premises (@factor @neg))"
+      in
+        (ignore (replay_cpc_fixture ([premise], ``p \/ p``) (steps suffix));
+         die "accepted invalid factoring")
+        handle Feedback.HOL_ERR error =>
+          if String.isSubstring "CPC step @factor (rule factoring) failed"
+               (Feedback.message_of error)
+          then testutils.OK () else die (Feedback.message_of error)
+      end
+  in
+    List.app (fn printed => List.app (check printed) [false, true])
+      [false, true];
+    List.app check_inferred [false, true];
+    List.app reject
+      [("CPC factoring rejects unrelated conclusion", " q", "@a"),
+       ("CPC factoring requires one premise", " (or p p)", "@a @a")]
+  end)
+
+val _ = block (fn () =>
+  let
     fun check (label, quantifier, rule, (source, target)) =
       let
         val _ = testutils.tprint label
