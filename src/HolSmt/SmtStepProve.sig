@@ -24,6 +24,14 @@ sig
   val prove_with_context :
     Thm.thm list -> (unit -> Thm.thm list) -> Term.term -> Thm.thm
 
+  val prove_seq_with_admission : (Term.term -> unit) ->
+    Term.term list -> Term.term -> Thm.thm
+  val bag_contextual_rung : ((unit -> Thm.thm) -> Thm.thm) ->
+    Term.term list -> Term.term ->
+    SmtResource.step_budget -> Thm.thm option
+  val prove_set_with_context : Thm.thm list ->
+    Term.term list -> Term.term -> Thm.thm
+
   (* Arithmetic on projected counts, with congruence in the element theory. *)
   val prove_multiplicities : Term.term -> Thm.thm
 

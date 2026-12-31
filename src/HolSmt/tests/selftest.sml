@@ -5054,6 +5054,45 @@ val _ = block (fn () =>
 
 val _ = block (fn () =>
   let
+    val equality = ``(s:smtstr) = t``
+    val lengths = ``smtstr_len (s:smtstr) = smtstr_len t``
+    val denied = boolSyntax.mk_neg lengths
+    val assumptions = [equality, denied]
+    val (translation, _) = CVC.goal_to_SmtLib_translation
+      (assumptions, boolSyntax.T)
+    fun name variable = Redblackmap.find
+      (#2 (SmtLib.translation_dicts translation), (variable, 0))
+    val s = name ``s:smtstr``
+    val t = name ``t:smtstr``
+    val eq = "(= " ^ s ^ " " ^ t ^ ")"
+    val unequal_lengths = "(not (= (str.len " ^ s ^ ") " ^
+      "(str.len " ^ t ^ ")))"
+    fun pop id premise = "(step-pop " ^ id ^
+      " :rule scope :premises (" ^ premise ^ "))"
+    fun proof _ =
+      "(declare-const y Real)" ^
+      "(assume-push @root (@indexed_root_predicate 1 " ^
+        "(< y 0.0) (- y 3.0)))" ^
+      "(assume-push @eq " ^ eq ^ ")" ^
+      "(assume-push @neq " ^ unequal_lengths ^ ")" ^
+      "(step @trust false :rule trust)" ^
+      pop "@p1" "@trust" ^ pop "@p2" "@p1" ^
+      pop "@p3" "@p2" ^
+      "(assume @neg (not true))" ^
+      "(step @done false :rule generic :premises (@p3 @neg))"
+    val label = "Scoped CPC root closes live String facts"
+    val _ = testutils.tprint label
+    val theorem = Timeout.apply (Time.fromSeconds 5)
+      (replay_cpc_fixture (assumptions, boolSyntax.T)) proof
+    val _ = check_oracle_tags label theorem
+  in
+    if Thm.concl theorem ~~ boolSyntax.T andalso
+       List.null (Thm.hyp theorem)
+    then testutils.OK () else die (Hol_pp.thm_to_string theorem)
+  end)
+
+val _ = block (fn () =>
+  let
     val equality = "(= (@div_by_zero x) (/_total x 0.0))"
     fun proof argument_only valid =
       let
@@ -7793,7 +7832,144 @@ val _ = block (fn () =>
           if String.isSubstring "unknown premise ID '@source'"
                (Feedback.message_of error) then testutils.OK ()
           else die (Feedback.message_of error)
+      val label = "CPC refuses String TRUST from disallowed equality"
+      val _ = testutils.tprint label
+      val (restricted, _) = CVC.goal_to_SmtLib_translation ([], source)
+      val restricted_dicts = SmtLib.parser_dicts_for_solver_translation
+        "cvc5" restricted
+      fun restricted_name variable = Redblackmap.find
+        (#2 (SmtLib.translation_dicts restricted), (variable, 0))
+      val rs = restricted_name ``s:smtstr``
+      val rt = restricted_name ``t:smtstr``
+      val rogue_source = "(= " ^ rs ^ " " ^ rt ^ ")"
+      val rogue_target = rogue_source
+      val rogue_recording =
+        "((assume @rogue " ^ rogue_source ^ ")" ^
+        "(step @trust " ^ rogue_target ^
+          " :rule trust :premises (@rogue))" ^
+        "(assume @neg (not " ^ rogue_target ^ "))" ^
+        "(step @done false :rule contra :premises (@trust @neg)))"
+      val rogue_proof = Portable.bracket
+        (fn () => TextIO.openString rogue_recording) TextIO.closeIn
+        (CPC_ProofParser.parse_stream_with_version
+          restricted_dicts "1.3.4")
+      val _ = (ignore (Timeout.apply (Time.fromSeconds 5)
+        (CPC_ProofReplay.check_proof_for_translation
+          restricted restricted_dicts) ([], source, rogue_proof));
+        die "accepted disallowed String source")
+        handle Feedback.HOL_ERR error =>
+          if String.isSubstring "cannot discharge extra hypothesis"
+               (Feedback.message_of error) then testutils.OK ()
+          else die (Feedback.message_of error)
     in () end) ())
+
+val _ = block (fn () =>
+  let
+    val x = ``x:int``
+    val b = ``b:int bag``
+    val c = ``c:int bag``
+    val d = ``d:int bag``
+    val m = ``m:int``
+    val n = ``n:int``
+    val sources =
+      [``BAG_UNION (b:int bag) d = c``,
+       ``(m:int) <= &(b (x:int))``,
+       ``(n:int) <= &(d (x:int))``]
+    val target = ``(m:int) + n <= &(c (x:int))``
+    val (translation, _) = CVC.goal_to_SmtLib_translation
+      (sources, target)
+    fun name variable = Redblackmap.find
+      (#2 (SmtLib.translation_dicts translation), (variable, 0))
+    val count = if Option.isSome (#bag_array_sorts translation)
+      then "(select " ^ name c ^ " " ^ name x ^ ")"
+      else "(bag.count " ^ name x ^ " " ^ name c ^ ")"
+    fun source_count bag =
+      if Option.isSome (#bag_array_sorts translation)
+      then "(select " ^ name bag ^ " " ^ name x ^ ")"
+      else "(bag.count " ^ name x ^ " " ^ name bag ^ ")"
+    val proposition = "(<= (+ " ^ name m ^ " " ^ name n ^ ") " ^
+      count ^ ")"
+    val union = if Option.isSome (#bag_array_sorts translation)
+      then "(= " ^ name ``BAG_UNION (b:int bag) d`` ^ " " ^
+        name c ^ ")"
+      else "(= (bag.union_disjoint " ^ name b ^ " " ^ name d ^
+        ") " ^ name c ^ ")"
+    val first = "(<= " ^ name m ^ " " ^ source_count b ^ ")"
+    val second = "(<= " ^ name n ^ " " ^ source_count d ^ ")"
+    fun recording _ =
+      "(assume @union " ^ union ^ ")" ^
+      "(assume @first " ^ first ^ ")" ^
+      "(assume @second " ^ second ^ ")" ^
+      "(step @bag " ^ proposition ^
+        " :rule trust :premises (@union @first @second))" ^
+      "(assume @neg (not " ^ proposition ^ "))" ^
+      "(step @done false :rule contra :premises (@bag @neg))"
+    val label = "CPC Bag scalar TRUST uses exact sources"
+    val _ = testutils.tprint label
+    val theorem = replay_cpc_fixture (sources, target) recording
+    val _ = check_oracle_tags label theorem
+  in
+    if Thm.concl theorem ~~ target andalso
+       HOLset.equal (Thm.hypset theorem,
+         HOLset.fromList Term.compare sources)
+    then testutils.OK () else die (Hol_pp.thm_to_string theorem)
+  end)
+
+val _ = block (fn () =>
+  CPC_ProofParser.with_cpc_checked_post_scope (fn () =>
+    let
+      val x = ``x:int``
+      val c = ``c:int bag``
+      val m = ``m:num``
+      val n = ``n:num``
+      val sources =
+        [``BAG_UNION (b:int bag) d = c``,
+         ``BAG_INN (x:int) (m:num) (b:int bag)``,
+         ``BAG_INN (x:int) (n:num) (d:int bag)``]
+      val target = ``BAG_INN (x:int) (m + n) (c:int bag)``
+      val (translation, _) = CVC.goal_to_SmtLib_translation
+        (sources, target)
+      val dicts = SmtLib.parser_dicts_for_solver_translation
+        "cvc5" translation
+      val term_dict = #2 (SmtLib.translation_dicts translation)
+      fun name term = Redblackmap.find (term_dict, (term, 0))
+      fun operator term =
+        let val (head, args) = boolSyntax.strip_comb term in
+          Redblackmap.find (term_dict, (head, List.length args)) end
+      val proposition = "(" ^ operator target ^ " " ^ name x ^
+        " (" ^ operator ``(m:num) + n`` ^ " " ^ name m ^ " " ^
+        name n ^ ") " ^ name c ^ ")"
+      val recording =
+        "((assume @bag " ^ proposition ^ ")" ^
+        "(assume @neg (not " ^ proposition ^ "))" ^
+        "(step @done false :rule contra :premises (@bag @neg)))"
+      val proof = Portable.bracket
+        (fn () => TextIO.openString recording) TextIO.closeIn
+        (CPC_ProofParser.with_cpc_fp_private_source_terms
+          (target :: sources)
+          (CPC_ProofParser.parse_stream_with_version dicts "1.3.4"))
+      val label = "CPC native Bag source closure checks summed counts"
+      val _ = testutils.tprint label
+      val contradiction = CPC_ProofReplay.check_proof_for_translation
+        translation dicts (sources, target, proof)
+      val theorem = Thm.CCONTR target contradiction
+      val _ = check_oracle_tags label theorem
+      val _ = if Thm.concl theorem ~~ target andalso
+          HOLset.equal (Thm.hypset theorem,
+            HOLset.fromList Term.compare sources)
+        then testutils.OK () else die (Hol_pp.thm_to_string theorem)
+      val label = "CPC native Bag rejects omitted count source"
+      val _ = testutils.tprint label
+      val _ = (ignore (Timeout.apply (Time.fromSeconds 5)
+        (CPC_ProofReplay.check_proof_for_translation
+          translation dicts) (List.take (sources, 2), target, proof));
+        die "accepted omitted Bag source")
+        handle Feedback.HOL_ERR error =>
+          if not (SmtResource.is_limit error) then testutils.OK ()
+          else die (Feedback.message_of error)
+    in
+      ()
+    end) ())
 
 val _ = block (fn () =>
   let

@@ -959,17 +959,17 @@ struct
                     (fn () => prove (premises @ assumptions))
                     (fn error => (refused := true; raise error)))
         end
+      val string_contextual = Susp.delay (fn () =>
+        SmtStringProve.string_contextual_rung
+          (List.map Thm.concl premises) conclusion)
       fun contextual_string budget =
         let
-          val context = List.map Thm.concl premises
-          val rung = SmtStringProve.string_contextual_rung
-            context conclusion
           fun discharge theorem =
             List.foldl (fn (premise, result) =>
               Drule.PROVE_HYP premise result)
               (SmtSkeletonProve.exact_conclusion conclusion theorem)
               premises
-        in Option.map discharge (rung budget) end
+        in Option.map discharge ((Susp.force string_contextual) budget) end
       val early =
         when (not skip_card andalso
           SmtArrayProve.is_card_lower_bound conclusion)
@@ -1115,6 +1115,40 @@ struct
             [] => raise error
           | assumptions =>
               prove_using (!card_refused) NONE (premises @ assumptions) target)
+    end
+
+  fun prove_seq_with_admission admit context target =
+    SmtResource.budget_ladder
+      (fn budget => SmtSeqProve.seq_rung admit budget target)
+      [fn budget =>
+        SmtSeqProve.contextual_rung admit budget context target]
+
+  fun bag_contextual_rung use_combination context target =
+    SmtBagProve.bag_contextual_rung_using use_combination
+      prove_multiplicities context target
+
+  fun prove_set_with_context premises context target =
+    let
+      fun prove_context () = prove (List.map Thm.ASSUME context) target
+      val limit = SmtResource.max_bitblast_term_nodes
+      fun budgeted () =
+        if List.exists (fn term =>
+            SmtResource.term_nodes_up_to limit term > limit)
+            (target :: context) then NONE
+        else SOME (prove_context ())
+      fun resumed () =
+        if List.exists (Term.aconv target) context
+        then Thm.ASSUME target else prove_context ()
+      fun set_rung budget =
+        Option.map (SmtArrayProve.restore_used_context_facts premises)
+          (case budget of
+             SmtResource.Unbudgeted => SOME (resumed ())
+           | SmtResource.Budgeted =>
+               Option.join (SmtResource.try_resource_step_time
+                 "Set" "contextual" budgeted ()))
+    in
+      SmtResource.budget_ladder set_rung
+        [SmtArrayProve.array_rung target]
     end
 
 end
