@@ -6644,8 +6644,6 @@ local
      valid for smt_rdiv, so never assert it.  Return only a reflexive theorem
      for this exact shape; irrelevant congruence branches discard reflexive
      premises, while any proof that actually needs the rewrite still fails. *)
-  val smtfp_eq_components_law = smtfloatTheory.smtfp_eq_components
-
   val fp_canonical_fact_laws = ThreadCell.new (fn () =>
     (Redblackmap.mkDict Type.compare :
       (Type.hol_type, Term.term * Thm.thm) Redblackmap.dict))
