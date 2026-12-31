@@ -1471,6 +1471,12 @@ val _ = check
      (tableauLib.BLAST_TAC [clasetLib.Dest denied])
      ([], ``painted a a ==> ?s. a IN s /\ !x. x IN s ==> edge x x``))
 val _ = check
+  ("AUTO keeps the set named by a guarded membership rule",
+   fn () => List.all (fn rule => closes_within 20
+     (clasimpLib.AUTO_TAC [rule])
+     ([], ``painted a a ==> ?s. a IN s /\ !x. x IN s ==> edge x x``))
+     [clasetLib.Intro plain, clasetLib.Dest denied])
+val _ = check
   ("BLAST takes a triple comprehension from a stored introduction",
    fn () =>
      let val cs = clasetLib.add_rule

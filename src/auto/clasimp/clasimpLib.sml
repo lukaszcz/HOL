@@ -18752,6 +18752,130 @@ fun via_sources budget cs ss pieces views goal ctxt =
       | NONE => miss ()
   end
 
+(* A membership rule names a witness for [?s. a IN s /\ ...].
+   Specialize the written rule before simplifying away the set. Only
+   the other conjunct needs the membership conversion, at a parameter
+   independent of the example. *)
+fun member_witness budget cs ss argument (asl,w) =
+  let
+    open boolSyntax
+    val {candidate,application,normalization} = searchBudget.charger budget
+    val reserve = searchBudget.charge_many budget searchBudget.Candidate
+    fun infer f x = (application (); normalization (); f x)
+    (* On the indexed kernel raw_fold normalizes suspended substitutions
+       before calling back. Walk the application tree one node at a time
+       first. Open binders lazily with a dummy of the right type: only
+       the size matters, not the names. The named kernel has no such
+       suspensions, and its Beta would eagerly substitute throughout. *)
+    fun visit t =
+      (candidate ();
+       if is_comb t then (visit (rator t); visit (rand t))
+       else if is_abs t then
+         let
+           (* REFL instantiates equality at the result type too. *)
+           val ty = type_of t
+           val _ = specialization_scan candidate reserve [] (mk_var ("f",ty))
+           val x = mk_var ("x",fst (Type.dom_rng ty))
+           val eq = infer Thm.Beta (infer REFL (mk_comb (t,x)))
+         in visit (rhs (concl eq)) end
+       else ())
+    fun inspect t =
+      (if bound_as_variable then () else visit t;
+       specialization_scan candidate reserve [] t)
+    fun miss () = raise ERR "member_witness" "no guarded membership"
+    fun require b = if b then () else miss ()
+    fun same a b = (candidate (); aconv a b)
+    val _ = inspect w
+    val _ = inspect (concl argument)
+    fun closed th = HOLset.isEmpty (Thm.hypset th) andalso
+      (Tag.isEmpty (Thm.tag th) orelse Tag.isDisk (Thm.tag th))
+    val (given,target,finish) =
+      if is_imp_only w then
+        let val (a,b) = dest_imp_only w in (a::asl,b,infer (DISCH a)) end
+      else (asl,w,I)
+    val (s,body) = dest_exists target
+    val (example,property) = dest_conj body
+    val (a,set) = pred_setSyntax.dest_in example
+    val _ = require ((is_var a orelse is_const a) andalso same set s)
+    val (z,q) = dest_forall property
+    val (p,r) = dest_imp_only q
+    val (item,collection) = pred_setSyntax.dest_in p
+    val _ = require (same item z andalso same collection s andalso
+                     not (free_in s r))
+    val _ = candidate ()
+    val (backwards,rule) =
+      case infer clasetLib.destIntro argument of
+          SOME th => (false,th)
+        | NONE => (case infer clasetLib.destDest argument of
+                       SOME th => (true,th) | NONE => miss ())
+    val _ = require (closed rule)
+    val _ = inspect (concl rule)
+    val _ = require (null (free_vars (concl rule)))
+    val law = infer (SPEC a) rule
+    val (l,h) = dest_imp_only (concl law)
+    val (guard,m) = if backwards then (dest_neg h,dest_neg l) else (l,h)
+    val (x,b) = pred_setSyntax.dest_in m
+    val _ = require (same x a andalso null (free_vars b))
+    val (v,test) = case dest_builder b of SOME pair => pair | NONE => miss ()
+    fun atom t =
+      let val (head,args) = strip_comb t
+      in is_const head andalso not (null args) andalso List.all (same v) args
+      end
+    val (left,right) = dest_conj test
+    val _ = require (atom left andalso atom right)
+    val _ = require (in_branch candidate given guard)
+    val _ = require (own_pieces candidate (#history (traversal_flags ss)) [])
+    val _ = reserve (clasetLib.rule_count cs)
+    val rules = clasetLib.rules_of cs
+    fun active kind safe th =
+      let fun accepts (spec:clasetLib.rulespec,(_,other)) =
+            (candidate (); #kind spec = kind andalso #safe spec = safe andalso
+             HOLset.isEmpty (Thm.hypset other) andalso
+             same (concl other) (concl th))
+      in require (List.exists accepts rules) end
+    val _ = active (if backwards then clasetRules.Dest else clasetRules.Intro)
+              false rule
+    val _ = active clasetRules.Intro false clasetSeedTheory.EXISTS_INTRO_THM
+    val _ = active clasetRules.Intro true boolTheory.AND_INTRO_THM
+    val _ = active clasetRules.Elim true clasetSeedTheory.CONJ_ELIM_THM
+    (* Use the actual application equation, not the name or key of a
+       conversion. Restore its membership spelling for SET_SPEC_CONV. *)
+    fun source handle' =
+      let
+        val _ = candidate ()
+        val th = #2 (simpLib.source_rewrite handle')
+        val (set,v) = dest_comb (lhs (concl th))
+        val (head,f) = dest_comb set
+        val _ = require (same_const head pred_setSyntax.gspec_tm andalso
+                         is_var f andalso is_var v andalso closed th)
+        val _ = inspect (concl th)
+        val apply = infer (fn xs => Drule.ISPECL xs
+                              pred_setTheory.SPECIFICATION) [set,v]
+        val eq = infer (TRANS apply) th
+        val statement = infer (GEN f) (infer (GEN v) eq)
+      in if same (concl statement) (concl pred_setTheory.GSPECIFICATION)
+         then SOME statement else NONE end
+      handle HOL_ERR _ => NONE
+    val spec = case Lib.get_first source (simpLib.rewrite_source_handles ss) of
+                   SOME th => th | NONE => miss ()
+    val premise = infer ASSUME guard
+    val first = if not backwards then infer (MP law) premise
+      else let val denied = infer (MP law) (infer ASSUME l)
+               val absurd = infer (MP (infer NOT_ELIM denied)) premise
+           in infer (CCONTR m) absurd end
+    val member = subst [s |-> b] p
+    val eq = infer (fn t => PGspec.SET_SPEC_CONV spec t) member
+    val both = infer (EQ_MP eq) (infer ASSUME member)
+    val part = if same (fst (dest_conj (concl both))) r then CONJUNCT1
+               else CONJUNCT2
+    val proof = infer part both
+    val _ = require (same (concl proof) r)
+    val second = infer (GEN z) (infer (DISCH member) proof)
+    val answer = finish (infer (EXISTS (target,b)) (infer (CONJ first) second))
+    val _ = require (same (concl answer) w andalso
+                     local_support candidate asl answer)
+  in ([],K answer) end
+
 fun auto_depth name bounds start arguments goal ctxt =
   let
     (* Keep the invocation's own declarations and literal facts, not
@@ -18822,6 +18946,7 @@ fun auto_depth name bounds start arguments goal ctxt =
             val undo = searchBudget.checkpoint limit
             val attempted = !tried and prior = !cached
           in fn () => (undo (); tried := attempted; cached := prior) end
+        val fresh = ref true
         val body = auto_body_with (fn room => (early room,mark))
                      false bounds budget
         fun act (reading as {closing,facts,views}) state cs =
@@ -18829,12 +18954,35 @@ fun auto_depth name bounds start arguments goal ctxt =
             val BoundSimplification {rules=SuppliedRuleBinding data,initial,
               own_budget,checkpoint,familiar,...} = state
           in
-            if isSome closing orelse null facts orelse not own_budget orelse
-               not familiar orelse not (isSome checkpoint) orelse
+            if isSome closing orelse (null facts andalso null arguments)
+               orelse not own_budget orelse not familiar orelse
+               not (isSome checkpoint) orelse
                not (null (#controls data) andalso null (#witnessed data)
                     andalso null (#counters data)) orelse
                in_simplification () orelse not (private_trial cs initial ctxt)
             then body reading state cs
+            else if null facts then
+              (case arguments of
+                   [arg] => (fn g as (_,w) => fn c =>
+                     let fun next () = body reading state cs g c
+                         fun ready () = !fresh andalso #depth bounds >= 2
+                           andalso #blast bounds > 0 andalso null views
+                           andalso null (#pieces data) andalso
+                           (boolSyntax.is_exists w orelse
+                            boolSyntax.is_imp_only w andalso
+                            boolSyntax.is_exists (rand w)) andalso
+                           null (Context.Data.get
+                             clasetLib.assumed_hypotheses c)
+                     in
+                       if not (ready ()) then next ()
+                       else (fresh := false;
+                         try_proof (valOf checkpoint)
+                           (searchBudget.with_at_most budget
+                              searchBudget.Application witnessed_share
+                              (fn () => member_witness budget cs initial
+                                 arg g)) next)
+                     end)
+                 | _ => body reading state cs)
             else
               (if isSome (!saved) then ()
                else saved := SOME ((cs,initial,#pieces data,facts),limit);

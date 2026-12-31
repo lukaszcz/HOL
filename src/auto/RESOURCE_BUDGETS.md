@@ -641,6 +641,13 @@ the total, so the second can overdraw it.
   and an installed application law for composition. C pays for the
   term, type and inventory scans; A and N for specialization and proof.
   A miss returns the charges and leaves the ordinary readings intact.
+  A marked membership rule can name a set witness before AUTO
+  simplifies the set away. At depth two or more, with the tableau
+  enabled, one share covers the rule and witness introductions and
+  the proof of the remaining property from the installed application
+  equation for set comprehension. C pays for term, type, context and
+  source scans, A and N for specialization, conversion and replay.
+  A miss returns the charges without committing to a witness.
   AUTO uses one such share after the first tableau fails. When a sum
   meets a successor, it tries the successor as an offset. Where a cited
   implication has loose type variables, the tableau can also take it
