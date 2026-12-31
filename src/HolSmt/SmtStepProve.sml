@@ -1048,9 +1048,40 @@ struct
 
   val prove_fp_atom_bridge = SmtFpProve.prove_atom_bridge
 
+  (* A literal guard can make the equality reflexive without reasoning
+     about either branch. Compare only the selected branch. *)
+  fun closes_literal_conditional conditional other =
+    if boolSyntax.is_cond conditional then
+      let
+        val (guard, yes, no) = boolSyntax.dest_cond conditional
+        fun matches branch =
+          Portable.pointer_eq (branch, other) orelse
+          (SmtSkeletonProve.small_comparison branch other andalso
+           Term.aconv branch other)
+      in
+        Term.is_const guard andalso
+        ((Term.same_const guard boolSyntax.T andalso matches yes) orelse
+         (Term.same_const guard boolSyntax.F andalso matches no))
+      end
+    else false
+
   fun prove_using skip_card card_context premises target =
-    SmtSeqEquations.with_cancellation_cache
-      (prove_under skip_card card_context premises) target
+    let
+      fun ordinary () = SmtSeqEquations.with_cancellation_cache
+        (prove_under skip_card card_context premises) target
+      fun close side other =
+        Thm.EQ_MP (Thm.SYM (side Conv.COND_CONV target)) (Thm.REFL other)
+    in
+      if boolSyntax.is_eq target then
+        let val (left, right) = boolSyntax.dest_eq target in
+          if closes_literal_conditional left right then
+            close Conv.LHS_CONV right
+          else if closes_literal_conditional right left then
+            close Conv.RHS_CONV left
+          else ordinary ()
+        end
+      else ordinary ()
+    end
 
   val prove = prove_using false NONE
 
