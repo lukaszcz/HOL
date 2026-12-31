@@ -1168,6 +1168,73 @@ local
               else ()
           | _ => ()
     end
+
+  val witness_intro =
+    let
+      val p = mk_var ("P", Type.alpha --> Type.bool)
+      val x = mk_var ("x", Type.alpha)
+      val px = mk_comb (p,x)
+    in list_mk_forall ([p,x], mk_imp (px, mk_exists (x,px))) end
+
+  (* In the reading of a tuple comprehension, the equation in
+     [?x y. (a,b) = (x,y) /\ P x y] fixes every witness. Match the
+     binders in order, never search for an instance of an unsafe rule.
+     Require the corresponding introductions in the effective claset.
+     Keep the ordinary answer unless every condition is already known. *)
+  fun forced_tuples cs (result as (goals,validate)) =
+    if null goals orelse not (List.all (is_exists o snd) goals) orelse
+       clasetLib.has_wrappers cs then result
+    else let
+      exception Miss
+      fun require b = if b then () else raise Miss
+      fun enabled safe statement =
+        let fun same ({spec,thm,...} : clasetLib.aesop_rule) =
+              #kind spec = clasetRules.Intro andalso #safe spec = safe andalso
+              HOLset.isEmpty (Thm.hypset thm) andalso
+              aconv (concl thm) statement
+        in List.exists same
+             (clasetLib.rules_for_derived_concl cs statement) end
+      fun prove (asl,w) =
+        let
+          fun binders 0 _ = raise Miss
+            | binders n t =
+                if not (is_exists t) then ([],t)
+                else let val (v,b) = dest_exists t
+                         val (vs,body) = binders (n-1) b
+                     in require (not (tmem v vs)); (v::vs,body) end
+          val (vars,body) = binders 33 w
+          val (item,pattern) = dest_eq (fst (dest_conj body))
+          val _ = require (pairSyntax.is_pair pattern)
+          val forks = ref (length vars - 1)
+          fun take [] _ _ = raise Miss
+            | take (vs as v::rest) (p,t) args =
+                if pairSyntax.is_pair p then
+                  let val _ = (require (!forks > 0); forks := !forks - 1)
+                      val (x,y) = pairSyntax.dest_pair p
+                      val (a,b) = pairSyntax.dest_pair t
+                      val (left,args') = take vs (x,a) args
+                  in take left (y,b) args' end
+                else (require (aconv v p andalso (is_var t orelse is_const t)
+                               andalso not (tmem t vars)); (rest,t::args))
+          val (left,args) = take vars (pattern,item) []
+          val _ = require (null left)
+          val room = ref 64
+          fun known t =
+            (require (!room > 0); room := !room - 1;
+             if tmem t asl then ASSUME t
+             else let val (a,b) = dest_conj t in CONJ (known a) (known b) end)
+          fun build [] t = CONJ (REFL item) (known (snd (dest_conj t)))
+            | build (a::rest) t =
+                let val (v,b) = dest_exists t
+                in EXISTS (t,a) (build rest (subst [v |-> a] b)) end
+        in build (List.rev args) w end
+      fun close () =
+        let val proofs = map prove goals
+            val _ = require (enabled false witness_intro andalso
+                             enabled true (concl boolTheory.AND_INTRO_THM)
+                             andalso enabled true (concl boolTheory.EQ_REFL))
+        in ([],fn _ => validate proofs) end
+    in close () handle Miss => result | HOL_ERR _ => result end
 in
 (* The saturating tactics report a no-op as failure, and inserting a fact is
    not a no-op, so their progress test spans the whole invocation: an engine
@@ -1175,7 +1242,7 @@ in
    discarding them. The step tactics keep theirs, since one that could
    "succeed" by inserting alone would make NREPEAT insert for ever.
    Keep the first reduction unless the second closes more branches. *)
-fun progress tactic =
+fun progress complete tactic =
   let
     fun attempt check cs = NTactical.DETERM (NTactical.NTRY (tactic check cs))
     fun finish cs goal ctxt =
@@ -1195,11 +1262,14 @@ fun progress tactic =
                   else first
                 end handle Growing => first
             end
-  in fn facts => Tactical.CHANGED_TAC (safe_invocation finish facts) end
+    fun run cs goal ctxt = complete cs (finish cs goal ctxt)
+  in fn facts => Tactical.CHANGED_TAC (safe_invocation run facts) end
+
+fun SAFE_TAC theorems = progress forced_tuples safe_with theorems
+fun CLARIFY_TAC theorems =
+  progress (K Lib.I) (clarify_with Caller NONE) theorems
 end
 
-fun SAFE_TAC theorems = progress safe_with theorems
-fun CLARIFY_TAC theorems = progress (clarify_with Caller NONE) theorems
 fun SAFE_STEP_TAC theorems = public_safe CS_SAFE_STEP_TAC theorems
 fun CLARIFY_STEP_TAC theorems = public_safe CS_CLARIFY_STEP_TAC theorems
 fun STEP_TAC theorems = stepping CS_STEP_TAC theorems

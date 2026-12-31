@@ -1455,6 +1455,11 @@ val _ = check
      ([``painted a b``], ``?s. (a:num,b:num) IN s /\
                                 !x y. (x,y) IN s ==> edge x y``))
 val _ = check
+  ("SAFE matches a tuple against a comprehension of known facts",
+   fn () => solved (classicalLib.SAFE_TAC [])
+     ``edge a b /\ colour a b ==>
+       (a,b) IN {(x,y) | edge x y /\ colour x y}``)
+val _ = check
   ("BLAST uses an implication's guard at a repeated component",
    fn () => closes_within 20
      (tableauLib.BLAST_TAC [clasetLib.Intro diagonal])
