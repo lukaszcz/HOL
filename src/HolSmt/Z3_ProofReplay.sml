@@ -6788,8 +6788,11 @@ local
       val () = if Portable.pointer_eq (target, residue) then
           raise ERR "packed_word_alias_prove" "no packed alias in rewrite"
         else ()
-      val theorem = SmtFpProve.word_circuit_prove_with
-        (fresh_word_prove state SmtWordGraph.prove_with_retained_in) residue
+      val theorem =
+        if Term.aconv residue boolSyntax.T then boolTheory.TRUTH
+        else Drule.EQT_ELIM (SmtReplayCanon.reflexive_equality_conv residue)
+        handle Conv.UNCHANGED =>
+          raise ERR "packed_word_alias_prove" "packed rewrite left a residue"
     in
       Thm.EQ_MP (Thm.SYM conversion) theorem
     end
@@ -6834,6 +6837,7 @@ local
       val convert =
         if List.null choices then Thm.REFL target
         else Library.checked_definition_rewrite_conv choices target
+      (* The packed circuit proof speeds related signed-zero rewrites. *)
       val proof = SmtFpProve.fp_prove_with_packed_witnesses
         (SmtWordGraph.prove_with_retained_in (#word_context state))
         (packed_facts state) (boolSyntax.rhs (Thm.concl convert))
@@ -6967,9 +6971,10 @@ local
   fun fp_rewrite refuted state target =
     let
       val facts = Susp.delay (fn () => packed_facts state)
-      val prove = SmtFpProve.fp_prove_with_word_prover
-        (SmtWordGraph.prove_with_retained_in (#word_context state))
-        SmtArithProve.prove refuted (fn () => Susp.force facts)
+      (* The early FP proof speeds rewrites of packed comparisons. *)
+      val prove = SmtStepProve.prove_fp_rewrite
+        {prove_word = SmtWordGraph.prove_with_retained_in (#word_context state),
+         refuted = refuted, packed_facts = fn () => Susp.force facts}
       val (state, theorem) =
         (state, prove target)
         handle error as Feedback.HOL_ERR _ =>
