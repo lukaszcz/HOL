@@ -1071,6 +1071,21 @@ val _ =
              ((seed_key : 'a) IN FDOM (seed_map : 'a |-> 'c)) =
            seed_view (FLOOKUP seed_map seed_key <> NONE)``)
 
+val _ =
+  check
+    ("successful lookups give entries even with repeated keys",
+     fn () =>
+       List.all (closes_within 20 (clasimpLib.AUTO_TAC []))
+         [([], ``!env key value P.
+                   EVERY P env /\ ALOOKUP env key = SOME value ==>
+                   P (key,value)``),
+          ([], ``!env key a b v.
+                   SOME v = ALOOKUP (env ++ [(key,a);(key,b)]) key /\
+                   v <> a /\ v <> b ==> MEM (key,v) env``),
+          ([], ``!left right k v.
+                   ALOOKUP left k = SOME v /\ SOME v = ALOOKUP right k ==>
+                   (k,v) IN set left INTER set right``)])
+
 (* Map.thy:575 @ f7e02b7e.  The domain rewrite reads a membership as a
    lookup and FLOOKUP_DEF a lookup as a membership, so the rewrite stays
    out of srw_ss ([domIff] is simp del there): a plain simp of a theory

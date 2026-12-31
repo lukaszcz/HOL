@@ -100,6 +100,13 @@ Proof
   >> MATCH_ACCEPT_TAC alistTheory.ALOOKUP_ALL_DISTINCT_MEM
 QED
 
+(* A successful lookup gives an entry even when keys repeat
+   (map_of_SomeD, src/HOL/Map.thy:281 @ f7e02b7e). Neither spelling
+   is a safe destruction: a later entry can be shadowed. *)
+Theorem ALOOKUP_MEM_AUTO[dest] = alistTheory.ALOOKUP_MEM
+Theorem ALOOKUP_MEM_SYM_AUTO[dest] =
+  CONV_RULE (STRIP_QUANT_CONV (LAND_CONV SYM_CONV)) alistTheory.ALOOKUP_MEM
+
 (* src/HOL/Map.thy:185 @ f7e02b7e.  [map_of_eq_Some_iff] is simp. *)
 Theorem ALOOKUP_EQ_SOME_DISTINCT_AUTO[iff]:
   !association key value.
