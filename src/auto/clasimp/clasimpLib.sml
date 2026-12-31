@@ -16591,10 +16591,10 @@ fun force_search schedule {own_budget} {vain, tableau_budget} budget cs
                                   "all FORCE search engines exhausted")
   end
 
-(* Simplification can split every disjunction before search gets to
-   use a common premise. Try to prove that premise directly. Even when
-   the witness depends on a case, the two arms can prove the same
-   existential without splitting any other assumption. *)
+(* Simplifying a large context or splitting disjunctions can exhaust
+   the search before it uses a common premise. Try to prove that premise
+   directly. Even when the witness depends on a case, the two arms can
+   prove the same existential without splitting any other assumption. *)
 fun force_cases budget cs facts (asl,w) =
   let
     val limit = searchBudget.child budget
@@ -16684,9 +16684,18 @@ fun force_cases budget cs facts (asl,w) =
       end handle HOL_ERR _ => NONE | Miss => NONE
     fun attempt () =
       let
-        val _ = case List.filter disj asl of _::_::_ => () | _ => raise Miss
+        val splits = List.filter disj asl
         val premises = List.filter boolSyntax.is_imp_only asl
         val _ = require (not (null facts andalso null premises))
+        (* Outside a product of cases, leave citations with external
+           hypotheses to the ordinary search. Clarification alone may
+           give a proof needing none of that support. *)
+        fun closed f =
+          (candidate (); HOLset.isEmpty (Thm.hypset (clasetFacts.source f)))
+        val _ = case splits of
+                    _::_::_ => ()
+                  | _ => require (List.all closed facts andalso
+                           not (in_branch candidate asl boolSyntax.F))
         val _ = List.app scan (w::asl)
         (* Prefer identity to a citation with additional hypotheses. *)
         val _ = require (not (in_branch candidate asl w))

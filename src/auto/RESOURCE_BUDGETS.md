@@ -552,6 +552,12 @@ the total, so the second can overdraw it.
   close an existential with the witnesses its assumptions give. As for
   CLARSIMP, a remaining conjunct can be proved by safe simplification at
   the witness. That simplification comes out of the same share.
+  Before simplifying, FORCE can try to prove a cited or assumed
+  implication's existential premises from the assumptions. The first
+  reading has one trial of at most 10,000 C, A and N apiece. C pays
+  for term and type scans, rule lookup and premise comparisons. A and
+  N pay for proof operations, including projections, specialization,
+  case splits and replay. A miss restores the trial's checkpoint.
   On a fact reading with a conditional equation, a standalone call can
   first try the branch's equations before simplifying. Each attempt has
   at most 10,000 C, A and N apiece. C pays for inspecting citations,

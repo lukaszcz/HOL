@@ -13157,8 +13157,13 @@ val _ =
            in boolSyntax.mk_disj (mk_comb (``fcA``,n), mk_comb (``fcB``,n))
            end
          fun cases k ps = (List.tabulate (k,split) @ ps, ``fcW 0``)
-         fun proved facts ps =
-           case clasimpLib.FORCE_TAC facts (cases 9 ps)
+         val _ = new_constant ("fcR", ``:num -> num -> bool``)
+         fun atom j =
+           let val n = numSyntax.term_of_int (j + 1)
+               val m = numSyntax.term_of_int (j + 2)
+           in ``fcR ^n ^m`` end
+         fun proved_with context facts ps =
+           case clasimpLib.FORCE_TAC facts (context ps, ``fcW 0``)
                   (Context.snapshot ()) of
                ([],v) =>
                  let val th = v []
@@ -13169,7 +13174,11 @@ val _ =
                               expected
                  end
              | _ => false
+         val proved = proved_with (fn ps => List.tabulate (9,split) @ ps)
+         val many = proved_with (fn ps => ps @ List.tabulate (120,atom))
        in
+         many [fact] [``fcP 3 /\ fcQ 4``] andalso
+         many [] [concl fact,``fcP 3 /\ fcQ 4``] andalso
          proved [fact] [``fcP 3 /\ fcQ 4``] andalso
          proved [Thm.ASSUME (concl fact)] [``fcP 3 /\ fcQ 4``] andalso
          proved [Thm.CONJUNCT1 (Thm.ASSUME ``fcP 3 /\ fcA 3``),fact]
