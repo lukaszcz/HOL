@@ -4115,6 +4115,180 @@ fun close_assumptions node =
         NONE => NONE
       | SOME (_, next) => close_assumptions next
 
+(* The existential introduction, without loading its seed theory. *)
+val witness_intro =
+  let
+    val p = mk_var ("P", Type.alpha --> Type.bool)
+    val x = mk_var ("x", Type.alpha)
+    val px = mk_comb (p,x)
+  in list_mk_forall ([p,x], mk_imp (px, mk_exists (x,px))) end
+
+(* A diagonal introduction [R x x] suggests the identity for
+   [R (f y) y], or g for [R (f y z) (g y z)]. Do not bind f in the
+   search: another goal might instead need f constant. Check the whole
+   conjunction here, including any shared argument a second introduction
+   can name. Only a finished proof leaves this trial. *)
+local
+  exception Miss
+  exception Spent
+  fun require true = () | require false = raise Miss
+in
+fun function_witness ({candidate,application,normalization}
+                      : searchBudget.charger) cs w =
+  if not (is_exists w andalso is_abs (rand w)) then NONE
+  else let
+    val room = ref 8192
+    fun spend () =
+      if !room > 0 then room := !room - 1 else raise Spent
+    fun tick () = (spend (); candidate ())
+    fun charge () = (spend (); application (); normalization ())
+    fun infer f x = (charge (); f x)
+    fun count ty =
+      (tick (); if Type.is_vartype ty then ()
+                else List.app count (#Args (Type.dest_thy_typeid ty)))
+    (* Only substitute an atom or the identity. Never normalize a
+       general application, not even one recovered from a rule. *)
+    fun admit 0 = () | admit n = (tick (); admit (n-1))
+    fun inspect t =
+      let
+        (* Pay before exposing each suspended node. In particular,
+           the kernel's type query for a lambda can follow the entire
+           operator spine of its body before we see the result type. *)
+        fun expose () = (tick (); normalization ())
+        val _ = clasetNorm.visit_suspended
+          {node=expose,binder=count,inference=charge} t
+        val binders = ref 0
+        val size = Term.raw_fold
+          {atom=fn _ => fn a => (tick (); count (type_of a); 1),
+           bv=fn _ => fn _ => (tick (); 1),
+           comb=fn _ => fn a => fn b => (tick (); a+b+1),
+           abs=fn _ => fn _ => fn n =>
+             (tick (); binders := !binders + 1; n+1)} 0 t
+        (* Each binder opening can copy the rest of the term. *)
+        val _ = require (!binders <= 32)
+      in fn () => admit (size * (1 + !binders)) end
+    val _ = tick ()
+    (* Read the witness type from the quantifier, not its body. *)
+    val predicate = fst (Type.dom_rng (type_of (rator w)))
+    val _ = Type.dom_rng (fst (Type.dom_rng predicate))
+    val reserve = inspect w
+    val _ = reserve ()
+    val (f,rest) = dest_exists w
+    val (xs,body) =
+      if is_exists rest then
+        let val (x,b) = dest_exists rest in ([x],b) end
+      else ([],rest)
+    val _ = require (not (is_exists body orelse tmem f xs))
+    val _ = require (clasetLib.rule_count cs <= 1024)
+    fun binary t =
+      case strip_comb t of
+          (r,[x,y]) => (require (is_const r); (r,x,y))
+        | _ => raise Miss
+    fun first bound t =
+      if is_conj t then first bound (fst (dest_conj t))
+      else if is_forall t then
+        let val (x,b) = dest_forall t in first (x::bound) b end
+      else (bound,binary t)
+    val (bound,(r,l,h)) = first xs body
+    fun choose t u =
+      let
+        val (head,args) = strip_comb t
+        val _ = require (aconv f head andalso not (null args) andalso
+                         not (tmem f bound) andalso
+                         List.all (fn x => tmem x bound) args)
+        val (g,ys) = strip_comb u
+      in
+        if length args = 1 andalso aconv (hd args) u then mk_abs (u,u)
+        else (require ((is_const g orelse is_var g andalso
+                        not (tmem g (f::bound))) andalso
+                       ListPair.allEq (fn (x,y) => aconv x y) (args,ys)); g)
+      end
+    val value = choose l h handle Miss => choose h l
+    val _ = require (type_of f = type_of value)
+    (* Only inspect the live declarations. Forcing the derived index
+       here could pay for an unbounded history of deleted rules. *)
+    val _ = admit (clasetLib.rule_count cs)
+    val rules = clasetLib.rules_of cs
+    fun declared safe statement =
+      let
+        fun same (spec : clasetLib.rulespec, (_,thm)) =
+          (tick ();
+           if #kind spec = clasetRules.Intro andalso #safe spec = safe
+              andalso HOLset.isEmpty (Thm.hypset thm) andalso
+              aconv (concl thm) statement andalso
+              (Tag.isEmpty (Thm.tag thm) orelse Tag.isDisk (Thm.tag thm))
+           then SOME thm else NONE)
+      in
+        case Lib.get_first same rules of
+            SOME th => th
+          | NONE => raise Miss
+      end
+    val _ = declared false witness_intro
+    val x = mk_var ("x",type_of l)
+    fun relation a b = list_mk_comb (r,[a,b])
+    val diagonal = declared false (mk_forall (x,relation x x))
+    fun reduce t =
+      if is_comb t andalso is_abs (rator t) then
+        (require (aconv (rator t) value); infer BETA_CONV t)
+      else infer REFL t
+    fun prove other t =
+      if is_forall t then
+        let val (v,b) = dest_forall t in infer (GEN v) (prove other b) end
+      else if is_conj t then
+        let val (p,q) = dest_conj t
+            val _ = declared true (concl boolTheory.AND_INTRO_THM)
+        in infer (uncurry CONJ) (prove other p,prove other q) end
+      else let
+        val (s,u,v) = binary t
+        val _ = require (aconv r s)
+        val left = reduce u
+        val right = reduce v
+        val a = rhs (concl left) and b = rhs (concl right)
+        val proof =
+          if aconv a b then infer (SPEC a) diagonal
+          else case other of
+                   NONE => raise Miss
+                 | SOME (th,left) => infer (SPEC (if left then b else a)) th
+        val eq = infer MK_COMB (infer MK_COMB (infer REFL r,left),right)
+      in infer (EQ_MP (infer SYM eq)) proof end
+    fun instantiate t v =
+      let val (a,b) = dest_exists t
+      in normalization (); subst [a |-> v] b end
+    val target = instantiate w value
+    (* Only the second existential needs a net query. The unsafe
+       partition supplies possible constants, not proof authority:
+       check each statement against the original declaration. *)
+    fun fix z (_,(_,th)) =
+      let
+        val _ = tick ()
+        val _ = inspect (concl th) ()
+        val (v,p) = dest_forall (concl th)
+        val (s,a,b) = binary p
+        val _ = require (aconv r s)
+        val left = is_const a
+        val (c,u) = if left then (a,b) else (b,a)
+        val _ = require (is_const c andalso aconv u v)
+        val _ = require (type_of c = type_of z)
+        val law = declared false (concl th)
+        val _ = reserve ()
+        val proof = prove (SOME (law,left)) (instantiate target c)
+      in SOME (infer (EXISTS (target,c)) proof) end
+      handle Miss => NONE | HOL_ERR _ => NONE
+    val result =
+      case xs of
+          [] => (reserve (); prove NONE target)
+        | z::_ =>
+            let val choices = clasetLib.unify_intro_candidates_measured tick
+                  (clasetLib.unsafe_part cs)
+                  (clasetNet.termView tick (K true) true) (relation x x,[])
+            in case Lib.get_first (fix z) choices of
+                   SOME th => th | NONE => raise Miss
+            end
+    val th = infer (EXISTS (w,value)) result
+  in require (aconv w (concl th)); SOME th end
+  handle Miss => NONE | Spent => NONE | HOL_ERR _ => NONE
+end
+
 (* Look up the elimination by statement. Loading the theory that
    declares it would install its other rules even in a bare claset. *)
 val conjunction_elimination =

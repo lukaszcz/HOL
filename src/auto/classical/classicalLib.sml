@@ -992,6 +992,16 @@ val stepping_invocation =
   clasetFormer.with_context_claset clasetFormer.AtMemberships
     clasetLib.SearchFacts
 
+fun with_function tactic cs (goal as (_,w)) ctxt =
+  if boolSyntax.is_exists w andalso
+     not (isSome (clasetLib.reading_budget ctxt)) andalso
+     not (clasetLib.has_wrappers cs) andalso
+     null (Context.Data.get clasetLib.assumed_hypotheses ctxt) then
+    case clasetStep.function_witness searchBudget.free_charger cs w of
+        NONE => tactic cs goal ctxt
+      | SOME th => seq.result ([],K th)
+  else tactic cs goal ctxt
+
 fun closing tactic =
   closing_invocation (fn cs =>
     CS_SEARCH_APART ignore cs (NTactical.DETERM (tactic cs)))
@@ -1169,12 +1179,7 @@ local
           | _ => ()
     end
 
-  val witness_intro =
-    let
-      val p = mk_var ("P", Type.alpha --> Type.bool)
-      val x = mk_var ("x", Type.alpha)
-      val px = mk_comb (p,x)
-    in list_mk_forall ([p,x], mk_imp (px, mk_exists (x,px))) end
+  val witness_intro = clasetStep.witness_intro
 
   (* Verify a set's defining property with just the eliminations for
      tuples and conjunctions. In particular do not turn a guarded
@@ -1322,8 +1327,10 @@ fun progress complete tactic =
     fun run cs goal ctxt = complete cs (finish cs goal ctxt)
   in fn facts => Tactical.CHANGED_TAC (safe_invocation run facts) end
 
-fun FAST_TAC theorems = closing (choosing CS_FAST_TAC) theorems
-fun SLOW_TAC theorems = closing (choosing CS_SLOW_TAC) theorems
+fun FAST_TAC theorems =
+  closing (with_function (choosing CS_FAST_TAC)) theorems
+fun SLOW_TAC theorems =
+  closing (with_function (choosing CS_SLOW_TAC)) theorems
 fun SAFE_TAC theorems = progress forced_tuples safe_with theorems
 fun CLARIFY_TAC theorems =
   progress (K Lib.I) (clarify_with Caller NONE) theorems
@@ -1335,7 +1342,7 @@ fun STEP_TAC theorems = stepping CS_STEP_TAC theorems
 fun SLOW_STEP_TAC theorems = stepping CS_SLOW_STEP_TAC theorems
 fun INST_STEP_TAC theorems = stepping CS_INST_STEP_TAC theorems
 
-fun BEST_TAC theorems = closing CS_BEST_TAC theorems
+fun BEST_TAC theorems = closing (with_function CS_BEST_TAC) theorems
 fun SLOW_BEST_TAC theorems = closing CS_SLOW_BEST_TAC theorems
 fun FIRST_BEST_TAC theorems = closing CS_FIRST_BEST_TAC theorems
 fun ASTAR_TAC theorems = closing CS_ASTAR_TAC theorems
@@ -1353,7 +1360,7 @@ fun DEEPEN_TAC theorems =
           else clasetStep.reader_turn ctxt cs goal
       in deepen_with true extra cs {start = 2} goal ctxt end
   in
-    closing deepen theorems
+    closing (with_function deepen) theorems
   end
 
 end

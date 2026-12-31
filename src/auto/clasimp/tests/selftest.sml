@@ -16162,3 +16162,33 @@ val _ =
             ``Q (b + c : num) : bool``])])
     [("FORCE", clasimpLib.FORCE_TAC),
      ("FASTFORCE", clasimpLib.FASTFORCE_TAC)]
+
+val _ =
+  check ("A reflexive introduction can name a function after simplification",
+    in_new_theory "functionIntro" (fn () =>
+      let
+        val rel = new_definition ("points_def",
+          ``points (x:num) y <=> x = y \/ x = 0``)
+        val rule = Tactical.prove (``!x. points x x``,
+          simpLib.SIMP_TAC boolSimps.bool_ss [rel])
+        val args = [clasetLib.Intro rule]
+        val w = ``?f. !y. points (f y) y``
+        val cs = clasetLib.the_claset ()
+        val ss = clasimpLib.clasimp_ss ()
+        fun solved tactic =
+          case test_valid tactic ([],w) of
+              ([],v) =>
+                let val th = v []
+                in null (hyp th) andalso aconv w (concl th) andalso
+                   (Tag.isEmpty (Thm.tag th) orelse Tag.isDisk (Thm.tag th))
+                end
+            | _ => false
+        fun both (tac,using) =
+          solved (tac args) andalso solved (using cs ss args) andalso
+          tactic_fails (using clasetLib.empty_cs ss args) ([],w)
+      in
+        List.all both
+          [(clasimpLib.FASTFORCE_TAC,clasimpLib.CS_FASTFORCE_USING_TAC),
+           (clasimpLib.SLOWSIMP_TAC,clasimpLib.CS_SLOWSIMP_USING_TAC),
+           (clasimpLib.BESTSIMP_TAC,clasimpLib.CS_BESTSIMP_USING_TAC)]
+      end))

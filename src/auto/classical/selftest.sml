@@ -10872,6 +10872,38 @@ val _ =
          closes_in_time (classicalLib.SLOW_BEST_TAC rules) goal
        end)
 
+val _ =
+  let
+    val rel = new_definition ("reaches_def",
+      ``reaches (x:num) y <=> x = y \/ x = 0``)
+    fun rule w = clasetLib.Intro
+      (Tactical.prove (w, simpLib.SIMP_TAC boolSimps.bool_ss [rel]))
+    val refl = rule ``!x. reaches x x``
+    val zero = rule ``!y. reaches 0 y``
+    fun closes tactic args w =
+      case autoTestTimeout.apply
+             (Time.fromSeconds (Int.toLarge closing_budget_seconds))
+             (test_valid (tactic args)) ([],w) of
+          ([],v) => let val th = v []
+                    in null (hyp th) andalso aconv (concl th) w end
+        | _ => false
+    fun check t =
+      closes t [refl] ``?f. !y. reaches (f y) y`` andalso
+      closes t [refl] ``?f. !y z:num. reaches (f y z) (g y z)`` andalso
+      closes t [refl,zero] ``?f x. reaches (f x) x /\ !y. reaches (f x) y``
+    fun sibling t =
+      closes t [refl] ``?f x. reaches (f x) x /\ !y. reaches 0 (f y)``
+  in
+    test ("a reflexive rule can determine a function witness",
+          fn () => List.all check
+            [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+             classicalLib.BEST_TAC, classicalLib.DEEPEN_TAC]);
+    test ("a sibling can still choose a different function",
+          fn () => List.all sibling
+            [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+             classicalLib.FIRST_BEST_TAC])
+  end
+
 (* Each unknown of the chain is bound to a term that has the next one
    twice, so the first stands for a term exponential in their number.
    Whether that may have the eigenvariable [z] is asked without writing

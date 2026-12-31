@@ -552,6 +552,14 @@ the total, so the second can overdraw it.
   close an existential with the witnesses its assumptions give. As for
   CLARSIMP, a remaining conjunct can be proved by safe simplification at
   the witness. That simplification comes out of the same share.
+  After an unsuccessful turn (including a stopped one), FASTFORCE,
+  SLOWSIMP and BESTSIMP can check a function suggested by a
+  reflexive introduction. This uses the first reading's binder
+  trial once, not another search. C pays for term, type and declaration
+  scans. N pays for substitution and for exposing each suspended node
+  (including the kernel type query at a binder). A and N pay for each
+  proof operation. At most 48 applications are available. Only
+  a complete proof is retained; a miss restores the checkpoint.
   Before simplifying, FORCE can try to prove a cited or assumed
   implication's existential premises from the assumptions. The first
   reading has one trial of at most 10,000 C, A and N apiece. C pays

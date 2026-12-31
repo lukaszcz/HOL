@@ -13,6 +13,12 @@ sig
   type step_record = clasetReplay.step_record
   type step = node * goalpos -> (step_record * node) seq.seq
 
+  (* A complete proof from a function determined by a diagonal
+     introduction. No bindings escape into the caller's search. *)
+  val witness_intro : term
+  val function_witness : searchBudget.charger -> clasetLib.claset ->
+                         term -> thm option
+
   val kind_of : step_record -> step_kind
   val created_of : step_record -> created
   val validation_of : step_record -> validation

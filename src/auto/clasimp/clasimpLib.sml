@@ -16954,9 +16954,10 @@ fun searching_in_turns name body =
          val steps = search_budget ()
          (* Keep the first reading's declarations. A turn can stop a
             search and run the body again, but the binder trial belongs
-            to the call, once, after the ordinary readings. *)
+            to the call, once, when a round fails or stops. *)
          val pending = ref NONE
-         val first = ref (boolSyntax.is_forall (snd goal))
+         val first = ref (boolSyntax.is_forall (snd goal) orelse
+                          boolSyntax.is_exists (snd goal))
          fun offer trial =
            if !first then (first := false; pending := SOME trial) else ()
          val run = body (without_copies goal,offer) budget
@@ -17205,8 +17206,13 @@ fun search_readings (smaller,offer) budget name engine reading
         | SOME saved =>
             let
               fun trial () =
-                if boolSyntax.goal_eq goal original andalso
-                   guarded_witness budget w then
+                if not (boolSyntax.goal_eq goal original) then miss ()
+                else if boolSyntax.is_exists w then
+                  (case clasetStep.function_witness
+                          (searchBudget.charger budget) cs w of
+                       SOME th => ([],K th)
+                     | NONE => miss ())
+                else if guarded_witness budget w then
                   Tactical.VALID
                     (classicalLib.CS_DEPTH_SOLVE_TAC_BUDGETED budget
                        {dup=false} 6 (witness_claset budget initial cs))
