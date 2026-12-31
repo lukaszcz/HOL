@@ -520,7 +520,7 @@ fun safe_close splitting charge cs finish goal ctxt =
       reading_charge (simplifying_weight * closing_step) ctxt closing_work
     val ancestors = ref Termtab.empty
     fun step node pos : closing_split option =
-      case seq.cases (clasetStep.safe_step_in ctxt cs (node, pos)) of
+      case seq.cases (clasetStep.repeated_safe_step_in ctxt cs (node, pos)) of
           NONE => NONE
         | SOME ((record, next), _) =>
             let

@@ -174,6 +174,18 @@ sig
      A parameter absent from the formulas is left out: opening a universal
      again can replace a name by a fresh one without changing the goal. *)
   val open_goal_key : node -> int -> term
+
+  (* Position of the packed occurrence, source and rule. A conjunction
+     remembers whether it began after an earlier split; a disjunction
+     remembers the ordered source key and a missed direct closer for
+     the two copies of the returned goal. *)
+  type packing =
+    {pending : (int * (term * thm * bool * term option)) list,
+     once : thm list Termtab.table, inert : thm list Termtab.table,
+     returned : (term * thm * term * (store * goal) option ref) option}
+  val packing : clasetLib.claset -> node -> int -> packing option
+  val with_packing : clasetLib.claset -> packing -> node -> int -> node
+
   (* [grows_over (ancestor, child)]: the child is larger and poses the
      ancestor's goals again, in order among its own, each under the same
      assumptions and with a conclusion in which the ancestor's embeds

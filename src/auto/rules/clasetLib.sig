@@ -78,6 +78,12 @@ sig
   val app_safe_wrappers : claset -> NTactical.ntactic -> NTactical.ntactic
   val app_unsafe_wrappers : claset -> NTactical.ntactic -> NTactical.ntactic
   val has_wrappers : claset -> bool
+  (* Unlike arbitrary wrappers, these combinators cannot inspect a
+     successful safe step or replace one with a different result. *)
+  val has_opaque_wrappers : claset -> bool
+  val add_unsafe_alternatives :
+    string * NTactical.ntactic * NTactical.ntactic -> claset -> claset
+  val add_safe_fallback : string * NTactical.ntactic -> claset -> claset
 
   (* Declarations with a matching derived conclusion, in [rules_of] order.
      Classical replay checks the hypotheses and chooses the matching variant

@@ -11112,13 +11112,10 @@ fun search_simp
    of them twice; where a step applies the search goes on below it, and
    the commuted goal is offered where the steps run out. *)
 fun simp_wrapper (simplify, commuted) =
-  clasetLib.add_unsafe_wrapper
+  clasetLib.add_unsafe_alternatives
     ("asm_full_simp_tac",
-     fn step =>
-       NTactical.NAPPEND
-         (NTactical.NCHANGED (NTactical.LIFT simplify),
-          NTactical.NORELSE
-            (step, NTactical.NCHANGED (NTactical.LIFT commuted))))
+     NTactical.NCHANGED (NTactical.LIFT simplify),
+     NTactical.NCHANGED (NTactical.LIFT commuted))
 
 (* The simplifications of a search, as [simp_wrapper] takes them: [add]
    gives a claset the wrapper.  [notes] holds what the search has asked and
@@ -11180,16 +11177,8 @@ fun unless_repeated cs failures
   end
 
 fun add_safe_simp_wrapper_tactic simplify =
-  let
-    fun wrapper step =
-      NTactical.NORELSE
-        (step,
-         NTactical.NCHANGED
-           (NTactical.LIFT simplify))
-  in
-    clasetLib.add_safe_wrapper
-      ("safe_asm_full_simp_tac", wrapper)
-  end
+  clasetLib.add_safe_fallback ("safe_asm_full_simp_tac",
+    NTactical.NCHANGED (NTactical.LIFT simplify))
 
 fun search_simplification_bound viewed state =
   search_simplification

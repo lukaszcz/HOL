@@ -10085,6 +10085,57 @@ val _ =
           boolSyntax.mk_conj (holds, ``!w. opened_d w``)))
 end
 
+(* The two atoms are equivalent, so replacing pack_A by pack_Q is
+   invertible too. The first inverse split can make a new proof possible. *)
+local
+  val _ = new_constant ("pack_Q", ``:bool``)
+  val _ = new_constant ("pack_X", ``:bool``)
+  val def = new_definition ("pack_A_def", ``pack_A = pack_Q``)
+  val a = ``pack_A``
+  val q = ``pack_Q``
+  val p = ``pack_A /\ pack_A``
+  val d = ``pack_A \/ pack_A``
+  val x = ``pack_X``
+  fun rule t = Tactical.prove (t, Rewrite.REWRITE_TAC [def])
+  val use_a = rule ``pack_A ==> pack_Q``
+  val dup = rule ``pack_A ==> pack_A /\ pack_A``
+  val either = rule ``pack_A ==> pack_A \/ pack_A``
+  fun add kind n name th = clasetLib.add_rule
+    {kind = kind, safe = true, prio = SOME n} (name, th)
+  val dest = add clasetRules.Dest
+  val elim = add clasetRules.Elim
+  fun safe cs = NTactical.DETERM (classicalLib.CS_SAFE_TAC cs)
+  val or_cs = clasetLib.empty_cs
+    |> dest 1 "pack" either
+    |> elim 2 "split" boolTheory.OR_ELIM_THM
+in
+val _ = test
+  ("a second conjunction pack can meet the remaining copy",
+   fn () =>
+     let
+       val local_use = DISCH a (MP use_a (CONJUNCT1 (ASSUME p)))
+       val cs = clasetLib.the_claset_of (Context.snapshot ())
+         |> dest 0 "pack" dup
+         |> elim 1 "joint" local_use
+     in closes_in_time (safe cs) ([a], q) end)
+val _ = test
+  ("inert packing leaves the useful safe elimination available",
+   fn () => List.all (fn pack =>
+     let val rules = [clasetLib.SDest use_a, clasetLib.SDest pack]
+     in
+       closes_in_time (classicalLib.SAFE_TAC rules) ([a], q) andalso
+       closes_in_time (classicalLib.FAST_TAC rules) ([a], q)
+     end) [dup, either])
+val _ = test
+  ("duplicate disjunction keeps both ordinary residues at the cut",
+   fn () =>
+     let
+       fun both asl expected =
+         boolSyntax.goals_eq (#1 (test_valid (safe or_cs) (asl, q)))
+           [(expected, q), (expected, q)]
+     in both [a] [a] andalso both [x,a] [d,x] end)
+end
+
 (* An unknown one goal applies to arguments, [?P od_b |- F], is settled by
    a guess there and by a proof in a sibling, [od_r ?P].  Each goal below
    leaves such a pair, the applied unknown a negated conjunct, under a

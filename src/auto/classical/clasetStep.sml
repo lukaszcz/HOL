@@ -138,7 +138,7 @@ datatype direct =
      written : term list -> term list,
      (* What the search notes at the goal for this step
         ([clasetGoal.opened_offered], [clasetGoal.loose_taken]). *)
-     noted : clasetGoal.node -> int -> clasetGoal.node,
+     noted : node -> int -> node * (node -> node),
      store : clasetMeta.store}
 
 fun upd_direct z =
@@ -171,12 +171,24 @@ fun direct_closed (Direct {closed, ...}) = closed
 fun direct_written (Direct {written, ...}) = written
 fun direct_noted (Direct {noted, ...}) = noted
 
-fun nothing_noted node (_ : int) = node
+fun before_step note node pos = (note node pos, Lib.I)
+fun nothing_noted node (_ : int) = (node, Lib.I)
 
 fun also_noted note (Direct (fields as {noted, ...})) =
-  Direct
-    (upd_direct fields
-       (Fld #noted (fn node => fn pos => note (noted node pos) pos)) $$)
+  let fun both node pos =
+        let val (parent, finish) = noted node pos
+        in (note parent pos, finish) end
+  in Direct (upd_direct fields (Fld #noted both) $$) end
+
+(* Install the run only if the wrapper actually selects this result. *)
+fun continuing cs offset run (Direct (fields as {noted, ...})) =
+  let fun both node pos =
+        let
+          val (parent, finish) = noted node pos
+          fun carry next = clasetGoal.with_packing cs run (finish next)
+                             (pos + offset)
+        in (parent, carry) end
+  in Direct (upd_direct fields (Fld #noted both) $$) end
 
 fun tactic_direct_in ctxt kind node pos tactic =
   let
@@ -985,7 +997,7 @@ fun try_rule_admitting admit note_skip mode imitate origin node pos
                | NONE => w),
         noted =
           if null loosened then nothing_noted
-          else clasetGoal.loose_taken loosened,
+          else before_step (clasetGoal.loose_taken loosened),
         store = child_store},
      (* The major premise is consumed, and so is not a child. *)
      if is_elim then map (fn position => position - 1) postponed
@@ -1462,7 +1474,7 @@ fun meets_major readings node pos prepared =
    elimination may take as its major premise.  An assumption whose every
    reading is [clasetUnify.rigid_apart] from every reading of the major
    premise is passed over unfreshened: the attempt could only fail. *)
-fun rule_applications_with intro admit major_admitted note_skip mode
+fun reviewed_applications review intro admit major_admitted note_skip mode
       imitate cs duplicated tag_filter get_tagged (node, pos) =
   seq.delay
     (fn () =>
@@ -1490,7 +1502,8 @@ fun rule_applications_with intro admit major_admitted note_skip mode
                       (fn major as (major_pos, major_term) =>
                          if major_admitted major_pos andalso
                             meets major_pos major_term
-                         then attempt (SOME major)
+                         then review theorem major
+                                (fn () => attempt (SOME major))
                          else NONE)
                       asl))
             else
@@ -1514,6 +1527,8 @@ fun rule_applications_with intro admit major_admitted note_skip mode
         entries tagged
       end)
 
+fun ordinary _ _ attempt = attempt ()
+val rule_applications_with = reviewed_applications ordinary
 val rule_applications_admitting = rule_applications_with postponed_first
 
 fun rule_applications note_skip mode =
@@ -1781,11 +1796,12 @@ fun closing_results cs (input as (node, pos)) =
       end
   end
 
-fun rule_results_with derive note_skip mode cs duplicated part tag_filter
-      input =
+fun reviewed_results review derive note_skip mode cs duplicated part
+      tag_filter input =
   let
     val results =
-      rule_applications note_skip mode cs duplicated tag_filter
+      reviewed_applications review postponed_first (K true) (K true)
+        note_skip mode clasetUnify.NoImitation cs duplicated tag_filter
         (fn () => rule_candidates derive mode part input) input
   in
     if mode = clasetUnify.Unify then
@@ -1793,6 +1809,8 @@ fun rule_results_with derive note_skip mode cs duplicated part tag_filter
         (seq.delay (fn () => held_back_results cs part input))
     else results
   end
+
+val rule_results_with = reviewed_results ordinary
 
 fun rule_results note_skip =
   rule_results_with listUtil.no_checkpoint note_skip
@@ -2295,9 +2313,229 @@ fun close_plain goal =
       | SOME (result, _) => SOME result
   end
 
+(* Only a duplicate disjunction split back to its ordered source is a
+   repeat. In particular [X,A] -> [A \/ A,X] -> [A,X] is not one. *)
+fun returned_source cs node pos =
+  case clasetGoal.packing cs node pos of
+      SOME {returned = SOME (source, rule, key, missed), ...} =>
+        if aconv key (clasetGoal.open_goal_key node pos) then
+          SOME (source, rule, missed)
+        else NONE
+    | _ => NONE
+
+(* Observe the actual elimination on a fixed reading. The premise builder
+   deletes major i and prepends n assumptions; shift the other outstanding
+   occurrences accordingly. A different step ends the run. Neither a
+   second pending copy nor a fresh conjunct establishes a cycle. *)
+fun observe cs mode node pos =
+  let
+    val run = clasetGoal.packing cs node pos
+    val {pending, once, inert, ...} =
+      Option.getOpt (run, {pending = [], once = Termtab.empty,
+                           inert = Termtab.empty, returned = NONE})
+    val (asl, w) = clasetGoal.render node pos
+    val params = #params (clasetGoal.goal_at node pos)
+    val matching = mode = clasetUnify.Match
+    val cut = returned_source cs node pos
+    fun seen table source rule =
+      List.exists (theorem_equal rule) (Termtab.lookup_list table source)
+    fun repeated source rule =
+      case cut of
+          SOME (a, th, _) => aconv a source andalso theorem_equal th rule
+        | NONE => false
+    fun review rule (i, major) attempt =
+      let
+        fun shift n = List.mapPartial
+          (fn (j, pack) => if i = j then NONE
+                           else SOME (j + n - (if i < j then 1 else 0), pack))
+          pending
+        fun same ({params = ps, ...} : clasetGoal.cgoal) =
+          length ps = length params
+        fun inspect (direct, postponed) =
+          let
+            val goals = #1 (direct_result direct)
+            fun unchanged () =
+              null postponed andalso
+              Portable.pointer_eq (direct_store direct, clasetGoal.store node)
+              andalso List.all same (valOf (direct_children direct)) andalso
+              List.all (fn (_, target) => aconv w target) goals
+            fun packed key =
+              let
+                (* Another pack can use a pending premise and make it
+                   productive again. Do not count through that step. *)
+                val changed =
+                  not (Termtab.is_empty once orelse seen once major rule)
+                  orelse List.exists
+                    (fn (_,(a,th,_,_)) =>
+                       not (aconv a major andalso theorem_equal th rule))
+                    pending
+                val entry =
+                  (major, rule, not changed andalso seen once major rule, key)
+              in
+                continuing cs 0
+                  {pending = (1, entry) :: (if changed then [] else shift 1),
+                   once = if changed then Termtab.empty else once,
+                   inert = if changed then Termtab.empty else inert,
+                   returned = NONE} direct
+              end
+            fun pack p =
+              if is_conj p andalso
+                 (aconv major (fst (dest_conj p)) orelse
+                  aconv major (snd (dest_conj p))) then packed NONE
+              else if is_disj p andalso aconv major (fst (dest_disj p))
+                      andalso aconv major (snd (dest_disj p)) then
+                packed (SOME (clasetGoal.open_goal_key node pos))
+              else direct
+            fun unpack (source, expansion, again, key) =
+              let
+                fun add table = Termtab.cons_list (source, expansion) table
+                fun conjunction x y rest =
+                  let val (a, b) = dest_conj major
+                  in
+                    aconv a y andalso aconv b x andalso
+                    (aconv x y orelse boolSyntax.tmem
+                       (if aconv x source then y else x) rest)
+                  end
+              in
+                case (key, goals) of
+                    (NONE, [(x :: y :: rest, _)]) =>
+                      if is_conj major andalso conjunction x y rest andalso
+                         length asl = 1 + length rest andalso unchanged ()
+                      then continuing cs 0
+                        {pending = shift 2, returned = NONE,
+                         once = if again then once else add once,
+                         inert = if again then add inert else inert} direct
+                      else direct
+                  | (SOME key, [(x :: xs, _), (y :: ys, _)]) =>
+                      if aconv x source andalso aconv y source andalso
+                         length asl = 1 + length xs andalso
+                         length xs = length ys andalso unchanged () then
+                        let val branch =
+                              {pending = shift 1, once = once, inert = inert,
+                               returned = SOME (source, expansion, key,
+                                                ref NONE)}
+                        in
+                          continuing cs 1 branch
+                            (continuing cs 0 branch direct)
+                        end
+                      else direct
+                  | _ => direct
+              end
+            fun selected () =
+              case Lib.assoc1 i pending of
+                  SOME (_, entry) => unpack entry
+                | NONE =>
+                    case goals of
+                        [(p :: rest, _)] =>
+                          if length asl = 1 + length rest andalso unchanged ()
+                          then pack p else direct
+                      | _ => direct
+          in (selected (), postponed) end
+      in
+        (* Only look for a closer on the returned major. Scanning every
+           possible pack at every other position would make the check
+           quadratic in the size of an otherwise settled context. *)
+        if matching andalso isSome cut andalso i <> 1 orelse
+           seen inert major rule orelse repeated major rule then NONE
+        else if matching then Option.map inspect (attempt ())
+        else attempt ()
+      end
+  in
+    if (not matching andalso not (isSome run)) orelse
+       not (null (clasetGoal.written_at node pos)) orelse
+       clasetGoal.has_unknowns node pos then ordinary
+    else review
+  end
+
+(* At a repeated source a nonclosing safe step would be cut. A rule
+   whose sole premise is proved outright can still close the goal. Keep
+   its child proof in the ordinary nested replay, as in close_one_child. *)
+fun close_only_child (Direct (fields as {result, ...})) =
+  case result of
+      ([goal], validate) =>
+        (case close_plain goal of
+             SOME (proof as Direct {result = ([], prove), ...}) =>
+               let
+                 fun combined [] =
+                       validate [clasetNorm.align_goal goal (prove [])]
+                   | combined _ = raise Match
+               in
+                 SOME (Direct (upd_direct fields
+                   (Fld #result ([], combined)) (Fld #children (SOME []))
+                   (Fld #closed [SOME proof]) (Fld #noted nothing_noted) $$))
+               end
+           | _ => NONE)
+    | _ => NONE
+
+fun premise_results repeat note_skip mode cs (input as (node, pos)) =
+  let
+    val review =
+      if repeat andalso not (clasetLib.has_opaque_wrappers cs)
+      then observe cs mode node pos else ordinary
+    val part = clasetLib.safep_part cs
+    val derive = listUtil.no_checkpoint
+    val returned = if repeat andalso mode = clasetUnify.Match
+                   then returned_source cs node pos else NONE
+  in
+    case returned of
+      NONE => reviewed_results review derive note_skip mode cs false
+                part all_tags input
+    | SOME (_,_,missed) =>
+      (* Look up just a direct destruction of the returned major.
+         Do not try to build the child of an arbitrary introduction:
+         even one instantiation can expand its premise exponentially. *)
+      seq.delay (fn () =>
+        let
+          val (asl,w) = clasetGoal.render node pos
+          (* The prepared body is shared across sibling visits.
+             Opening every binder again here can repeatedly traverse
+             large premises even for unrelated conclusions. *)
+          fun direct r body =
+            let
+              val (a,rest) = dest_imp_only body
+              val (premise,t) = dest_imp_only rest
+              val (b,u) = dest_imp_only premise
+            in
+              aconv r t andalso aconv r u andalso
+              aconv a (hd asl) andalso aconv b w andalso
+              not (free_in r a orelse free_in r b)
+            end handle HOL_ERR _ => false
+          fun closes ((_,(true,th)),SOME prepared) =
+                HOLset.isEmpty (Thm.hypset th) andalso
+                (case Portable.HOLSusp.force prepared of
+                     {variables=[r],body,...} : clasetLib.prepared_form =>
+                       direct r body
+                   | _ => false)
+            | closes _ = false
+          (* Saturation starts at the first sibling again after each
+             advance. Do not compare every candidate's conclusion on
+             each visit. Share only lookup misses, never attempts. *)
+          val store = clasetGoal.store node
+          fun unchanged (old,goal) =
+            clasetMeta.shares_bindings old store andalso
+            boolSyntax.goal_eq (asl,w) goal
+          fun candidate () =
+            if Option.getOpt (Option.map unchanged (!missed),false) then []
+            else case List.find closes
+                        (rule_candidates derive mode part input) of
+                     SOME entry => [entry]
+                   | NONE => (missed := SOME (store,(asl,w)); [])
+          val results = rule_applications_with postponed_first (K true)
+            (fn i => i = 1) note_skip mode clasetUnify.NoImitation cs false
+            all_tags candidate input
+        in
+          case seq.cases results of
+              SOME (direct, _) =>
+                (case close_only_child direct of
+                     SOME proof => seq.cons proof seq.empty
+                   | NONE => seq.empty)
+            | NONE => seq.empty
+        end)
+  end
+
 (* The steps of the search ([before_rules] and [last] empty) and those of a
    tactic that ends with them. *)
-fun safe_cascade_with {before_rules, last} ctxt cs input =
+fun safe_cascade_with repeat {before_rules, last} ctxt cs input =
   let val note_skip = skip_note ctxt
   in
     first_nonempty
@@ -2308,14 +2546,13 @@ fun safe_cascade_with {before_rules, last} ctxt cs input =
         swapped_builtin_results_in ctxt,
         hyp_subst_results_in ctxt] @
        before_rules @
-       [rule_results note_skip clasetUnify.Match cs false
-          (clasetLib.safep_part cs) all_tags] @
+       [premise_results repeat note_skip clasetUnify.Match cs] @
        last)
       input
   end
 
-fun safe_cascade_in ctxt =
-  safe_cascade_with {before_rules = [], last = []} ctxt
+fun safe_cascade_in repeat ctxt =
+  safe_cascade_with repeat {before_rules = [], last = []} ctxt
 
 (* The opened safe rules: those whose premises assumptions close, and the
    others.  A premise may have no proof, so the others come after a goal's
@@ -2330,10 +2567,11 @@ fun matching_opened_rules cs =
      others = seq.filter (not o closed) o opened}
   end
 
-fun final_safe_cascade_in ctxt cs =
+fun final_safe_cascade_in repeat ctxt cs =
   let val {closed, others} = matching_opened_rules cs
   in
-    safe_cascade_with {before_rules = [closed], last = [others]} ctxt cs
+    safe_cascade_with repeat {before_rules = [closed], last = [others]}
+      ctxt cs
   end
 
 fun close_one_child direct =
@@ -2782,8 +3020,7 @@ val unmarked = {closings = Lib.I, rules = Lib.I}
 fun inst0_cascade derive = inst0_cascade_marking unmarked derive
 
 fun instp_cascade cs =
-  rule_results no_note clasetUnify.Unify cs false
-    (clasetLib.safep_part cs) all_tags
+  premise_results true no_note clasetUnify.Unify cs
 
 fun inst_cascade_marking (marking as {rules, ...}) derive cs input =
   append_results (inst0_cascade_marking marking derive cs)
@@ -2855,10 +3092,12 @@ fun offered_beside cs (input as (node, pos))
   end
 
 (* [beside] is applied to the steps other than the opened rules. *)
-fun unsafe_applications beside cs tagged input =
+fun unsafe_applications beside cs tagged (input as (node, pos)) =
   beside
     (append_results
-       (rule_applications no_note clasetUnify.Unify cs false all_tags tagged)
+       (reviewed_applications (observe cs clasetUnify.Unify node pos)
+          postponed_first (K true) (K true) no_note clasetUnify.Unify
+          clasetUnify.NoImitation cs false all_tags tagged)
        (held_back_results cs (clasetLib.unsafe_part cs)) input)
     (opened_results clasetUnify.Unify cs (rule_parts cs) input)
 
@@ -2872,9 +3111,14 @@ fun depth_cascade part cs (input as (node, pos)) =
       clasetGoal.has_unknowns node pos orelse
       unresolved_in_premises store created residual
   in
-    append_results (instp_cascade cs)
+    append_results
+      (if isSome (returned_source cs node pos)
+       then premise_results false no_note clasetUnify.Unify cs
+       else instp_cascade cs)
       (append_results
-         (rule_results no_note clasetUnify.Unify cs false part all_tags)
+         (reviewed_results (observe cs clasetUnify.Unify node pos)
+            listUtil.no_checkpoint no_note clasetUnify.Unify cs false part
+            all_tags)
          (append_results
             (opened_results_admitting left_over clasetUnify.Unify cs
                (safe_parts cs))
@@ -3241,16 +3485,17 @@ fun wrapped_step_in {written_too} ctxt apply_wrappers cascade cs
             else results
           end
 
-        fun stepped direct = direct_noted direct node pos
-
         fun replaced direct children =
-          let val store = direct_store direct
+          let
+            val store = direct_store direct
+            val (parent, finish) = direct_noted direct node pos
           in
-            clasetGoal.update_written (direct_written direct)
-              {pos = pos, count = length children}
-              (clasetGoal.replace_goal
-                 (clasetGoal.extend_store store (stepped direct))
-                 {pos = pos, children = children, store = store})
+            finish
+              (clasetGoal.update_written (direct_written direct)
+                {pos = pos, count = length children}
+                (clasetGoal.replace_goal
+                   (clasetGoal.extend_store store parent)
+                   {pos = pos, children = children, store = store}))
           end
 
         (* The node with the result in place, and the step that gives it.
@@ -3264,8 +3509,9 @@ fun wrapped_step_in {written_too} ctxt apply_wrappers cascade cs
                        SOME children => SOME (replaced direct children)
                      | NONE =>
                          Option.map #1
-                           (clasetGoal.unrender ctxt (stepped direct) pos
-                              (direct_result direct)))
+                           (clasetGoal.unrender ctxt
+                             (#1 (direct_noted direct node pos)) pos
+                             (direct_result direct)))
             | NONE =>
                 Option.map
                   (fn (next, result) =>
@@ -3323,15 +3569,37 @@ fun once_where_none cascade ctxt cs (input as (node, pos)) =
       else
         case seq.cases (cascade ctxt cs input) of
             SOME (first, rest) => seq.cons first rest
-          | NONE => (clasetGoal.set_safe_done cs node pos; seq.empty))
+          | NONE =>
+              (if isSome (clasetGoal.packing cs node pos) then ()
+               else clasetGoal.set_safe_done cs node pos;
+               seq.empty))
 
-fun safe_step_in ctxt cs =
-  wrapped_step_in {written_too = false} ctxt clasetLib.app_safe_wrappers
-    (once_where_none safe_cascade_in ctxt) cs
+fun safe_step cascade repeat ctxt cs (input as (node, pos)) =
+  let
+    val returned = repeat andalso isSome (returned_source cs node pos)
+    (* The ordinary step succeeded. Do not offer its cut to a fallback
+       as a fresh failure or spend its shared budget on a discarded step. *)
+    val wrap = if returned then (fn _ => Lib.I)
+               else clasetLib.app_safe_wrappers
+    val results =
+      wrapped_step_in {written_too = false} ctxt wrap
+        (once_where_none (cascade repeat) ctxt) cs input
+  in
+    (* A fresh saturation does not have the previous one's trail. Do not
+       restart its duplicate OR loop or commit a later safe alternative. *)
+    if returned then
+      seq.delay (fn () =>
+        case seq.cases results of
+            SOME (result as (_, next), rest) =>
+              if clasetGoal.child_count node next = 0 then seq.cons result rest
+              else seq.empty
+          | NONE => seq.empty)
+    else results
+  end
 
-fun final_safe_step_in ctxt cs =
-  wrapped_step_in {written_too = false} ctxt clasetLib.app_safe_wrappers
-    (once_where_none final_safe_cascade_in ctxt) cs
+val safe_step_in = safe_step safe_cascade_in false
+val final_safe_step_in = safe_step final_safe_cascade_in false
+val repeated_safe_step_in = safe_step safe_cascade_in true
 
 fun clarify_step_in ctxt cs =
   wrapped_step_in {written_too = false} ctxt clasetLib.app_safe_wrappers
@@ -3346,7 +3614,8 @@ fun inst0_step_with derive cs =
 
 fun inst_step_in ctxt cs =
   wrapped_step_in {written_too = false} ctxt no_wrappers
-    (inst_cascade listUtil.no_checkpoint) cs
+    (fn cs => append_results (inst0_cascade listUtil.no_checkpoint cs)
+                (premise_results false no_note clasetUnify.Unify cs)) cs
 
 fun first_result sequence =
   case seq.cases sequence of
@@ -3470,10 +3739,11 @@ fun fold_saturation step charge taken ctxt cs node collect initial =
     (safe_steps_at_with charge taken (step ctxt) collect)
     cs node initial
 
-fun fold_safe_saturation_with charge = fold_saturation safe_step_in charge
+fun fold_safe_saturation_with charge =
+  fold_saturation repeated_safe_step_in charge
 fun fold_safe_saturation charge = fold_safe_saturation_with charge ignore
 fun fold_final_safe_saturation charge =
-  fold_saturation final_safe_step_in charge ignore
+  fold_saturation (safe_step final_safe_cascade_in true) charge ignore
 
 (* [charge] ends a budgeted search among safe steps, which may go on for
    ever, and may cut it off there.  The search resumes by forcing the same
@@ -3497,7 +3767,10 @@ fun recharged charge =
 fun again recharge = Option.map (fn forcing => forcing ()) recharge
 
 fun safe_steps_at_in charge taken ctxt cs node pos ancestors =
-  case safe_steps_at_with charge taken (safe_step_in ctxt) keep_last
+  case safe_steps_at_with charge taken
+         (fn cs => fn input as (n, i) =>
+           if isSome (returned_source cs n i) then safe_step_in ctxt cs input
+           else repeated_safe_step_in ctxt cs input) keep_last
          cs node pos NONE ancestors of
       SOME (SOME result, _, extended) => SOME (result, extended)
     | _ => NONE
@@ -3740,7 +4013,9 @@ fun unsafe_rung derive order cs (input as (node, pos)) =
                     end
             end)
   in
-    case order of
+    (* At a repeated OR source a different instantiation may still be a
+       dead end. Leave the unsafe alternatives behind it, not cut off. *)
+    case if isSome (returned_source cs node pos) then Appended else order of
         Appended =>
           guesses_last metas
             (append_results (inst_cascade derive cs) unsafe_cascade input)

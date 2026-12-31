@@ -45,6 +45,11 @@ type reading =
 type leaving =
   {orders : unit -> bool, loose : int -> bool, loose_steps : int}
 
+type packing =
+  {pending : (int * (term * thm * bool * term option)) list,
+   once : thm list Termtab.table, inert : thm list Termtab.table,
+   returned : (term * thm * term * (store * goal) option ref) option}
+
 datatype node =
   Node of {goals : cgoal list,
            goal_count : int,
@@ -70,6 +75,7 @@ datatype node =
               and the unknowns they were about ([loose_taken]). *)
            untouched :
              {handed_over : term list, params : term list,
+              packing : (clasetLib.claset * store * packing) option,
               loose : {steps : int, unknowns : term list},
               offered :
                 {conclusion : term, assumptions : term list,
@@ -297,7 +303,7 @@ fun create_avoiding fixed handed_over context {goals, store, level} =
          (fn {params, asl, ...} : cgoal =>
             {handed_over = unmentioned asl handed_over,
              params = unmentioned asl params,
-             loose = {steps = 0, unknowns = []},
+             packing = NONE, loose = {steps = 0, unknowns = []},
              offered = NONE}) goals) []
       (avoid_goals goals (HOLset.addList (Term.empty_tmset, fixed)))
   end
@@ -601,7 +607,7 @@ fun replace_goal
       else not_read goals'
     val added =
       map (fn {asl, ...} : cgoal => new_assumptions old_asl asl) children
-    val {handed_over, params = old_untouched, loose, offered} =
+    val {handed_over, params = old_untouched, loose, offered, ...} =
       nth1 "replace_goal" untouched pos
     val split =
       isSome offered andalso
@@ -612,7 +618,7 @@ fun replace_goal
        params =
          unmentioned added
            (old_untouched @ List.drop (params, length old_params)),
-       loose = loose,
+       packing = NONE, loose = loose,
        offered =
          case offered of
              NONE => NONE
@@ -829,7 +835,7 @@ fun compare_form (left : form, right : form) =
 
 fun untouched_names (Node {untouched, ...}) pos =
   let
-    val {handed_over, params, loose = _, offered = _} =
+    val {handed_over, params, ...} =
       nth1 "untouched_names" untouched pos
   in
     {handed_over = handed_over, params = params}
@@ -867,14 +873,34 @@ fun noting note
      undetermined = undetermined, forms = forms, redexes = redexes,
      tried = tried, search = search, written = written, context = context}
 
+(* Replacement clears the run. A new store also invalidates pending
+   occurrences and conjunction history in untouched siblings. A completed
+   disjunction still has its exact source key to check against. *)
+fun packing cs (Node {untouched, store, ...}) pos =
+  case #packing (nth1 "packing" untouched pos) of
+      SOME (owner, old, run) =>
+        if not (Portable.pointer_eq (cs, owner)) then NONE
+        else if Portable.pointer_eq (old, store) then SOME run
+        else if isSome (#returned run) then
+          SOME {pending = [], once = Termtab.empty, inert = Termtab.empty,
+                returned = #returned run}
+        else NONE
+    | NONE => NONE
+
+fun with_packing cs run node =
+  noting (fn {handed_over, params, loose, offered, ...} =>
+    {handed_over = handed_over, params = params, loose = loose,
+     offered = offered, packing = SOME (cs, store node, run)}) node
+
 fun opened_offered node pos =
   let val {handed_over, params} = untouched_names node pos
   in
     if null handed_over andalso null params then node
     else
       noting
-        (fn {loose, ...} =>
+        (fn {loose, packing, ...} =>
            {handed_over = handed_over, params = params, loose = loose,
+            packing = packing,
             offered =
               SOME {conclusion = #2 (render node pos),
                     assumptions = #asl (goal_at node pos), divided = false}})
@@ -907,8 +933,9 @@ fun loose_taken about (node as Node {search = SOME fields, untouched, ...})
       then node
       else
         noting
-          (fn {handed_over, params, loose = {steps, unknowns}, offered} =>
-             {handed_over = handed_over, params = params,
+          (fn {handed_over, params, loose = {steps, unknowns}, offered,
+               packing} =>
+             {handed_over = handed_over, params = params, packing = packing,
               loose = {steps = steps + 1, unknowns = about @ unknowns},
               offered = offered})
           node pos

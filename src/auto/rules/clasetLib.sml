@@ -69,7 +69,8 @@ type cs_index =
    aesop_index : aesop_index, norm_decls : decl list}
 
 type cs_wrappers =
-  (string * NTactical.wrapper) list * (string * NTactical.wrapper) list
+  (string * (bool * NTactical.wrapper)) list *
+  (string * (bool * NTactical.wrapper)) list
 
 datatype claset =
   CS of {decls : decls, wrappers : cs_wrappers, index : cs_index,
@@ -711,11 +712,20 @@ fun map_unsafe_wrappers f =
   map_wrappers (fn (safe_wrappers, unsafe_wrappers) =>
                   (safe_wrappers, f unsafe_wrappers))
 
-fun add_safe_wrapper wrapper = map_safe_wrappers (update_alist wrapper)
-fun add_unsafe_wrapper wrapper = map_unsafe_wrappers (update_alist wrapper)
+fun add_safe_wrapper (name, f) =
+  map_safe_wrappers (update_alist (name, (false, f)))
+fun add_unsafe_wrapper (name, f) =
+  map_unsafe_wrappers (update_alist (name, (false, f)))
+fun add_safe_fallback (name, fallback) = map_safe_wrappers
+  (update_alist (name, (true, fn step => NTactical.NORELSE (step, fallback))))
+fun add_unsafe_alternatives (name, first, last) = map_unsafe_wrappers
+  (update_alist (name, (true, fn step => NTactical.NAPPEND
+      (first, NTactical.NORELSE (step, last)))))
+fun has_opaque_wrappers (CS {wrappers = (s, u), ...}) =
+  List.exists (not o #1 o #2) s orelse List.exists (not o #1 o #2) u
 
 fun apply_wrappers wrappers tac =
-  List.foldl (fn ((_, wrapper), acc) => wrapper acc) tac wrappers
+  List.foldl (fn ((_, (_,wrapper)), acc) => wrapper acc) tac wrappers
 
 fun app_safe_wrappers (CS {wrappers = (safe_wrappers, _), ...}) =
   apply_wrappers safe_wrappers

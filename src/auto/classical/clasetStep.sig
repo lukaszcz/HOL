@@ -31,6 +31,8 @@ sig
      built-in tactic calls.  A step without it snapshots the context at
      its invocation boundary. *)
   val safe_step_in : Context.t -> clasetLib.claset -> step
+  (* Internal step for repeated safe closure. *)
+  val repeated_safe_step_in : Context.t -> clasetLib.claset -> step
   (* The safe step of a tactic that does not go on after its safe steps: at
      what is left of a universal it also applies the safe rules that
      conclude one.  A search has those among its unsafe steps, from which
