@@ -4976,6 +4976,46 @@ val _ = block (fn () =>
 
 val _ = block (fn () =>
   let
+    val equality = ``(s:smtstr) = t``
+    val lengths = ``smtstr_len (s:smtstr) = smtstr_len t``
+    val denied = boolSyntax.mk_neg lengths
+    val assumptions = [equality, denied]
+    val (translation, _) = CVC.goal_to_SmtLib_translation
+      (assumptions, boolSyntax.T)
+    fun name variable = Redblackmap.find
+      (#2 (SmtLib.translation_dicts translation), (variable, 0))
+    val s = name ``s:smtstr``
+    val t = name ``t:smtstr``
+    val eq = "(= " ^ s ^ " " ^ t ^ ")"
+    val unequal_lengths = "(not (= (str.len " ^ s ^ ") " ^
+      "(str.len " ^ t ^ ")))"
+    fun pop id premise = "(step-pop " ^ id ^
+      " :rule scope :premises (" ^ premise ^ "))"
+    fun proof _ =
+      "(declare-const y Real)" ^
+      "(assume-push @root (@indexed_root_predicate 1 " ^
+        "(< y 0.0) (- y 3.0)))" ^
+      "(assume-push @eq " ^ eq ^ ")" ^
+      "(assume-push @neq " ^ unequal_lengths ^ ")" ^
+      "(step @trust false :rule trust)" ^
+      pop "@p1" "@trust" ^ pop "@p2" "@p1" ^
+      pop "@p3" "@p2" ^
+      "(assume @neg (not true))" ^
+      "(step @done false :rule generic :premises (@p3 @neg))"
+    val label = "Scoped CPC root closes live String facts"
+    val _ = testutils.tprint label
+    val theorem = Timeout.apply (Time.fromSeconds 5)
+      (replay_cpc_fixture (assumptions, boolSyntax.T)) proof
+    val _ = check_oracle_tags label theorem
+  in
+    if Thm.concl theorem ~~ boolSyntax.T andalso
+       HOLset.equal (Thm.hypset theorem,
+         HOLset.fromList Term.compare assumptions)
+    then testutils.OK () else die (Hol_pp.thm_to_string theorem)
+  end)
+
+val _ = block (fn () =>
+  let
     val equality = "(= (@div_by_zero x) (/_total x 0.0))"
     fun proof argument_only valid =
       let
@@ -7716,6 +7756,49 @@ val _ = block (fn () =>
                (Feedback.message_of error) then testutils.OK ()
           else die (Feedback.message_of error)
     in () end) ())
+
+val _ = block (fn () =>
+  let
+    val x = ``x:int``
+    val b = ``b:int bag``
+    val c = ``c:int bag``
+    val d = ``d:int bag``
+    val m = ``m:int``
+    val n = ``n:int``
+    val sources =
+      [``BAG_UNION (b:int bag) d = c``,
+       ``(m:int) <= &(b (x:int))``,
+       ``(n:int) <= &(d (x:int))``]
+    val target = ``(m:int) + n <= &(c (x:int))``
+    val (translation, _) = CVC.goal_to_SmtLib_translation
+      (sources, target)
+    fun name variable = Redblackmap.find
+      (#2 (SmtLib.translation_dicts translation), (variable, 0))
+    val count = if Option.isSome (#bag_array_sorts translation)
+      then "(select " ^ name c ^ " " ^ name x ^ ")"
+      else "(bag.count " ^ name x ^ " " ^ name c ^ ")"
+    val proposition = "(<= (+ " ^ name m ^ " " ^ name n ^ ") " ^
+      count ^ ")"
+    fun recording _ =
+      "(assume @bag " ^ proposition ^ ")" ^
+      "(assume @neg (not " ^ proposition ^ "))" ^
+      "(step @done false :rule contra :premises (@bag @neg))"
+    fun count_profile label =
+      case List.find (fn (name, _) => name = label) (Profile.results ()) of
+        NONE => 0
+      | SOME (_, info) => #n info
+    val label = "CPC Bag scalar callback proves its native obligation"
+    val before = count_profile "CPC(rung:trust/bag_combination)_OK"
+    val _ = testutils.tprint label
+    val theorem = replay_cpc_fixture (sources, target) recording
+    val after = count_profile "CPC(rung:trust/bag_combination)_OK"
+    val _ = check_oracle_tags label theorem
+  in
+    if Thm.concl theorem ~~ target andalso
+       HOLset.isSubset (Thm.hypset theorem,
+         HOLset.fromList Term.compare sources) andalso after = before + 1
+    then testutils.OK () else die (Hol_pp.thm_to_string theorem)
+  end)
 
 val _ = block (fn () =>
   let

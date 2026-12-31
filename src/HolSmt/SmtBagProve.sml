@@ -1689,6 +1689,4 @@ struct
           handle Conv.UNCHANGED => use_combination unchanged
         end))
 
-  val bag_contextual_rung =
-    bag_contextual_rung_using (fn combine => combine ())
 end

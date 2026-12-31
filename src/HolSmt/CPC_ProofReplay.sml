@@ -8782,11 +8782,8 @@ local
           val context =
             HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
             List.map Thm.concl prems
-          val thm =
-            SmtResource.budget_ladder
-              (fn budget => SmtSeqProve.seq_rung admit budget target)
-              [fn budget =>
-                SmtSeqProve.contextual_rung admit budget context target]
+          val thm = SmtStepProve.prove_seq_with_admission admit
+            context target
         in
           List.foldl (fn (premise, proved) => Drule.PROVE_HYP premise proved)
             thm prems
@@ -8976,6 +8973,13 @@ local
           (checked (profile "CPC(rung:trust/scoped_arithmetic)"
              prove_scoped_arithmetic))
           (checked (profile "CPC(rung:trust/rdiv)" replay_rdiv))
+      fun has_typed_scope () =
+        List.exists (fn term =>
+          SmtStringProve.has_string_theory_term term orelse
+          SmtSeqProve.has_seq_type term orelse
+          SmtBagProve.has_native_bag_encoding term orelse
+          SmtArrayProve.has_set_term term)
+          (HOLset.listItems (#asserted_hyps state) @ #scope_hyps state)
       exception OrdinaryTrustTail
       fun typed_trust specialist () =
         if allow_defer andalso Susp.force scoped_root = Ordinary
@@ -8985,43 +8989,12 @@ local
         exact (discharge_prems (SmtStepProve.prove
           (List.map Thm.ASSUME sources) target))
       fun bag_step budget =
-        case bag_sources of
+        Option.map discharge_prems (case bag_sources of
           SOME (allowed, use_combination) =>
-            let
-              val prove = typed_step (HOLset.listItems allowed)
-              val direct = SmtResource.budget_rung prove budget
-                handle Feedback.HOL_ERR _ => NONE
-            in
-              case direct of
-                SOME theorem => SOME theorem
-              | NONE => SOME (use_combination prove)
-            end
-        | NONE => SmtResource.budget_rung
-            (typed_step (context_terms ())) budget
-      fun set_step budget =
-        let
-          val context = context_terms ()
-          fun prove () = typed_step context ()
-          val limit = SmtResource.max_bitblast_term_nodes
-          fun budgeted () =
-            if List.exists (fn term =>
-                SmtResource.term_nodes_up_to limit term > limit)
-                (target :: context) then
-              NONE
-            else SOME (prove ())
-          fun resumed () =
-            if List.exists (Term.aconv target) context
-            then Thm.ASSUME target
-            else prove ()
-          val result =
-            case budget of
-              SmtResource.Unbudgeted => SOME (resumed ())
-            | SmtResource.Budgeted =>
-                Option.join (SmtResource.try_resource_step_time
-                  "Set" "contextual" budgeted ())
-        in Option.map (SmtArrayProve.restore_used_context_facts prems)
-             result
-        end
+            SmtStepProve.bag_contextual_rung use_combination
+              (HOLset.listItems allowed) target budget
+        | NONE => SmtStepProve.bag_contextual_rung
+            (fn combine => combine ()) (context_terms ()) target budget)
       fun specialized () =
       if allow_defer andalso Option.isSome (#private_const_hyps state)
           andalso has_private_const target then
@@ -9127,16 +9100,17 @@ local
       else if set_context () then
         (* Set closure keeps raw-tree preflight and array retry order. *)
         typed_trust (profile "CPC(rung:trust/set-shared)"
-          (fn () => SmtResource.budget_ladder
-          (checked_rung set_step)
-          [checked_rung (SmtArrayProve.array_rung target)])) ()
+          (fn () => exact (SmtStepProve.prove_set_with_context
+            prems (context_terms ()) target))) ()
       else if fp_context () then
         profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
       else if allow_defer then
         (* Scoped arithmetic speeds refusal of feasible indexed-root bounds. *)
         (case Susp.force scoped_root of
            Ordinary => raise OrdinaryTrustTail
-         | _ => arithmetic ())
+         | _ => SmtResource.or_else arithmetic (fn () =>
+             if has_typed_scope () then typed_step (context_terms ()) ()
+             else raise ERR "trust" "no typed scoped facts"))
       else SmtResource.or_else arithmetic
         (fn () => typed_step (context_terms ()) ())
       fun attempt () =
@@ -13782,7 +13756,8 @@ in
       val limited = ref Term.empty_tmset
       val contextual = ref (Redblackmap.mkDict Term.compare)
       fun defer_combination hypothesis combine =
-        (contextual := Redblackmap.insert (!contextual, hypothesis, combine);
+        (contextual := Redblackmap.insert (!contextual, hypothesis,
+           fn () => profile "CPC(rung:trust/bag_combination)" combine ());
          raise ERR "discharge_later_checked_steps"
            "contextual arithmetic can follow source hypothesis matching")
       fun prove_exact_hyp proof result =

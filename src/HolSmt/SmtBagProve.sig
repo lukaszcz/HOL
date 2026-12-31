@@ -30,6 +30,4 @@ sig
   val bag_contextual_rung_using : ((unit -> Thm.thm) -> Thm.thm) ->
     (Term.term -> Thm.thm) -> Term.term list -> Term.term ->
     SmtResource.step_budget -> Thm.thm option
-  val bag_contextual_rung : (Term.term -> Thm.thm) -> Term.term list ->
-    Term.term -> SmtResource.step_budget -> Thm.thm option
 end
