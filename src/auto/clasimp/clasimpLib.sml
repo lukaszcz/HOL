@@ -644,15 +644,17 @@ local
   fun current () = Option.join (ThreadLocal.get answers_cut_short)
 in
   fun keeping_answers_unless spent f =
-    let val outer = current ()
+    let
+      val outer = current ()
+      val cut_short =
+        case outer of
+            NONE => spent
+          | SOME earlier => fn () => spent () orelse earlier ()
     in
-      ThreadLocal.set
-        (answers_cut_short,
-         SOME (case outer of
-                   NONE => spent
-                 | SOME earlier => fn () => spent () orelse earlier ()));
       Portable.finally
-        (fn () => ThreadLocal.set (answers_cut_short, outer)) f ()
+        (fn () => ThreadLocal.set (answers_cut_short, outer))
+        (fn () => (ThreadLocal.set (answers_cut_short, SOME cut_short);
+                   f ())) ()
     end
 
   fun keeps_answers () =
@@ -1073,11 +1075,12 @@ in
     let
       val number = number_met ()
       val outer = current_growth ()
-      val _ = if outer = Met then ThreadLocal.set (growth, Unmet) else ()
       fun leave () =
         if outer = Met then ThreadLocal.set (growth, Met) else ()
       fun answer () =
-        let val result = f ()
+        let
+          val _ = if outer = Met then ThreadLocal.set (growth, Unmet) else ()
+          val result = f ()
         in
           (result, null (met_since number) andalso current_growth () <> Met)
         end
@@ -1479,10 +1482,11 @@ in
             val before_it = current_growth ()
             val take_back = mark ()
             fun attempt () =
-              let val answer = outcome budget run
+              let
+                val _ = ThreadLocal.set (first, NONE)
+                val _ = ThreadLocal.set (witnesses, offered)
+                val answer = outcome budget run
               in (answer, not (proved answer) andalso missed ()) end
-            val _ = ThreadLocal.set (first, NONE)
-            val _ = ThreadLocal.set (witnesses, offered)
             val (answer, in_vain) =
               Portable.finally
                 (fn () => ThreadLocal.set (witnesses, Taken)) attempt ()
@@ -2073,19 +2077,19 @@ in
         if local_rules orelse #limited (traversal_flags ss) then NONE
         else SOME ss
     in
-      ThreadLocal.set
-        (simplification,
-         SOME {predicates = predicates, simpset = simpset});
       Portable.finally
         (fn () => ThreadLocal.set (simplification, outer))
         (fn () =>
-           with_witnesses_last
-             (fn () =>
-                with_own_trials
-                  (fn () =>
-                     with_own_reading
-                       {keeps_walks = Option.isSome simpset}
-                       (fn () => tactic goal ctxt)))) ()
+           (ThreadLocal.set
+              (simplification,
+               SOME {predicates = predicates, simpset = simpset});
+            with_witnesses_last
+              (fn () =>
+                 with_own_trials
+                   (fn () =>
+                      with_own_reading
+                        {keeps_walks = Option.isSome simpset}
+                        (fn () => tactic goal ctxt))))) ()
     end
 end
 
@@ -8779,11 +8783,8 @@ fun callback_binding_for ss = List.find
   (!(callback_bindings ()))
 
 fun with_callback_binding binding action =
-  let val saved = !(callback_bindings ())
-  in
-    callback_bindings () := binding::saved;
-    Portable.finally (fn () => callback_bindings () := saved) action ()
-  end
+  let val bindings = callback_bindings ()
+  in Portable.with_flag (bindings, binding :: !bindings) action () end
 
 (* Where the two sides are sets -- functions into bool -- the pointwise
    reading is membership and not application.  Every set and list fact

@@ -2463,20 +2463,18 @@ val discard_stale_results =
 fun cached_prove narrow context tm =
   let
     val slot = ref (NONE : exn option)
-    val outer_slots = !(cached_error_slots ())
-    fun leave () = cached_error_slots () := outer_slots
+    val slots = cached_error_slots ()
     fun raise_recorded _ =
       (case !slot of
            SOME error =>
              (clear_linarith_caches (); raise error)
          | NONE => decline "")
     val _ = discard_stale_results (Context.snapshot ())
-    val _ = cached_error_slots () := slot :: outer_slots
     val result =
-      unguarded_cached_linarith narrow context tm
-      handle Portable.Interrupt => (leave (); raise Portable.Interrupt)
-           | error => (leave (); raise_recorded error)
-    val _ = leave ()
+      Portable.with_flag (slots, slot :: !slots)
+        (fn () => unguarded_cached_linarith narrow context tm) ()
+      handle Portable.Interrupt => raise Portable.Interrupt
+           | error => raise_recorded error
   in
     case !slot of
         SOME error => (clear_linarith_caches (); raise error)
@@ -3151,10 +3149,11 @@ fun memo_budgeted_with_arith ctxt budget =
     fun cached conversion narrow combined tm =
       let val outer = Option.join (ThreadLocal.get budgeted_conversion)
       in
-        ThreadLocal.set (budgeted_conversion, SOME conversion);
         Portable.finally
           (fn () => ThreadLocal.set (budgeted_conversion, outer))
-          (budgeted_cached narrow combined) tm
+          (fn () =>
+             (ThreadLocal.set (budgeted_conversion, SOME conversion);
+              budgeted_cached narrow combined tm)) ()
       end
     (* Both the solver and the reducer screen the query before asking. *)
     fun ask context tm =
