@@ -4499,8 +4499,13 @@ fun deciding_step_in ({derive, taken} : charges) ctxt cs node =
    premise until one happens to fit a sibling.  Every child is solved
    either way and each is offered all of its solutions, so this is an
    order and not a choice. *)
-fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
+fun depth_step_receipt receipt charge tried ctxt cs part bound (node, pos) =
   let
+    val receipt =
+      if isSome receipt andalso not (isSome charge) andalso
+         not (isSome (clasetLib.reading_budget ctxt)) andalso
+         not (clasetLib.has_wrappers cs)
+      then receipt else NONE
     fun derive () = charge_if charge searchBudget.Candidate
 
     (* An opened rule can start the very same cases with fresh unknowns.
@@ -4587,6 +4592,75 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
                 (wrapped_step_in {written_too = false} ctxt no_wrappers
                   (choose o matching_opened_rules) cs (current, target))
                 free_step)
+        (* Only compare direct one-child replacements of this very
+           goal, at the same paid depth with fresh trails. Only remember
+           a subtree that produced nothing and asked no schedule question. *)
+        val failed = ref NONE
+        fun identical (x,y) = Term.identical x y
+        fun terms xs ys = ListPair.allEq identical (xs,ys)
+        fun plain n =
+          let val {asl,w,params} = clasetGoal.goal_at n 1
+              val ts = params @ clasetGoal.written_at n 1 @ (w :: asl)
+          in null (clasetGoal.marked_terms ts) andalso
+             null (clasetGoal.marked_types ts) andalso
+             null (clasetGoal.loosened n 1) andalso
+             clasetGoal.loose_count n = 0 andalso
+             not (isSome (clasetGoal.packing cs n 1)) andalso
+             terms params (#params (clasetGoal.goal_at current 1)) andalso
+             clasetGoal.opened_offer n 1 = clasetGoal.EveryRule
+          end
+        fun same a b =
+          let val {asl,w,...} = clasetGoal.goal_at a 1
+              val {asl=bs,w=v,...} = clasetGoal.goal_at b 1
+              val x = clasetGoal.untouched_names a 1
+              val y = clasetGoal.untouched_names b 1
+          in identical (w,v) andalso terms asl bs andalso
+             terms (clasetGoal.written_at a 1) (clasetGoal.written_at b 1)
+             andalso terms (#params x) (#params y) andalso
+             terms (#handed_over x) (#handed_over y)
+          end
+        fun rule record =
+          case clasetReplay.kind_of record of
+              clasetReplay.RuleApplication {original,...} => SOME original
+            | _ => NONE
+        fun paid (result as (record,child)) =
+          let
+            fun run () = solve_children initial (m - 1) result
+            fun check mark replay original start =
+              let
+                fun fresh () =
+                  case seq.cases (run ()) of
+                      SOME (answer,rest) => seq.cons answer rest
+                    | NONE =>
+                        (case mark () of
+                             NONE => ()
+                           | SOME finish =>
+                               failed := SOME (child,original,
+                                               Arbnum.- (finish,start));
+                         seq.empty)
+              in
+                case !failed of
+                    SOME (earlier,th,cost) =>
+                      if Portable.pointer_eq (th,original) andalso
+                         same earlier child andalso plain child andalso
+                         plain earlier
+                      then (replay cost; seq.empty)
+                      else fresh ()
+                  | NONE => fresh ()
+              end
+          in
+            case receipt of
+                NONE => run ()
+              | SOME {mark,replay} =>
+                  if clasetGoal.goal_count current <> 1 orelse
+                     clasetGoal.goal_count child <> 1 then run ()
+                  else seq.delay (fn () =>
+                    case (mark (), rule record) of
+                        (SOME start,SOME original) =>
+                          if clasetGoal.has_unknowns current target then run ()
+                          else check mark replay original start
+                      | _ => run ())
+          end
         val branching =
           if m <= 0 then seq.empty
           else
@@ -4595,7 +4669,7 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
                 clasetLib.app_unsafe_wrappers
                 (guess_free_first (depth_cascade part)) cs
                 (current, target))
-              (solve_children initial (m - 1))
+              paid
         (* As free as the safe split step it stands for. *)
         fun split () =
           seq.bind
@@ -4615,5 +4689,7 @@ fun depth_step_in_with charge tried ctxt cs part bound (node, pos) =
   in
     if bound < 0 then seq.empty else solve_one initial bound (node, pos)
   end
+
+val depth_step_in_with = depth_step_receipt NONE
 
 end

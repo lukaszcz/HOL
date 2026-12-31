@@ -111,8 +111,16 @@ sig
      all of that bound's results are retained and no later bound is
      attempted.  [inc] must be positive.  [bounded] calls its first
      argument for each step it tries, with the state. *)
+  (* While a pass has not asked about leaving out any steps, it may
+     repeat a failed branch by accounting for the work between two
+     successful marks instead of making exactly those steps again. *)
+  type receipt =
+    {mark : unit -> Arbnum.num option, replay : Arbnum.num -> unit}
   (* An independent turn after an exhausted first bound. Its failure
      or exhaustion resumes the ordinary schedule, with its spent work. *)
+  val DEEPEN_SHARED :
+    node seq.seq -> traceUtil.level -> int * int ->
+    (receipt option -> (node -> unit) -> int -> expansion) -> int -> expansion
   val DEEPEN_BESIDE :
     node seq.seq -> traceUtil.level -> int * int ->
     ((node -> unit) -> int -> expansion) -> int -> expansion

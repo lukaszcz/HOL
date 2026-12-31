@@ -783,7 +783,8 @@ fun CS_SLOW_ASTAR_TAC cs goal ctxt =
   solve (astar_driver clasetSearch.ASTAR (meter_in ctxt)
            clasetStep.slow_step_in_with ctxt cs) goal ctxt
 
-fun bounded_depth_in_with charge (meter : meter) ctxt {dup} cs bound initial =
+fun bounded_receipt receipt charge (meter : meter) ctxt {dup} cs bound
+      initial =
   let
     val part =
       if dup then clasetLib.dup_part cs else clasetLib.unsafe_part cs
@@ -797,12 +798,13 @@ fun bounded_depth_in_with charge (meter : meter) ctxt {dup} cs bound initial =
              (fn child =>
                (clasetStep.charge_if charge searchBudget.Candidate; child))
              (project_steps
-                (clasetStep.depth_step_in_with charge (#stepping meter)
+                (clasetStep.depth_step_receipt receipt charge (#stepping meter)
                    ctxt cs part bound (node, 1))))))
   in
     search saturated
   end
 
+val bounded_depth_in_with = bounded_receipt NONE
 val bounded_depth_in = bounded_depth_in_with NONE
 
 fun CS_DEPTH_SOLVE_TAC config bound cs goal ctxt =
@@ -893,12 +895,12 @@ fun RESUME_DEPTH_SESSION
 
 (* All passes from one node share its meter, including across bounds in
    DEEPEN. Each pass also reports the steps it tries to the scheduler. *)
-fun scheduled_depth_in ctxt config cs =
+fun scheduled_receipt ctxt config cs =
   let
     val {expanding, stepping, reaching, going, both_orders} : meter =
       meter_in ctxt
-    fun bounded tried =
-      bounded_depth_in
+    fun bounded receipt tried =
+      bounded_receipt receipt NONE
         {expanding = expanding, reaching = reaching, going = going,
          both_orders = both_orders,
          stepping = fn input => (tried (#1 input); stepping input)}
@@ -909,16 +911,19 @@ fun scheduled_depth_in ctxt config cs =
 
 fun CS_AUTO_DEPTH_TAC config bound cs =
   NTactical.DETERM (fn goal => fn ctxt =>
-    solve (clasetSearch.AUTO_DEPTH (scheduled_depth_in ctxt config cs) bound)
+    solve
+      (clasetSearch.AUTO_DEPTH (scheduled_receipt ctxt config cs NONE) bound)
       goal ctxt)
 
-fun deepen_with extra cs {start} goal ctxt =
+fun deepen_with reuse extra cs {start} goal ctxt =
   solve
-    (clasetSearch.DEEPEN_BESIDE extra (classical_level ctxt) (2, 10)
-       (scheduled_depth_in ctxt {dup = true} cs) start)
+    (clasetSearch.DEEPEN_SHARED extra (classical_level ctxt) (2, 10)
+       (let val bounded = scheduled_receipt ctxt {dup = true} cs
+        in if reuse then bounded else K (bounded NONE) end)
+       start)
     goal ctxt
 
-val CS_DEEPEN_TAC = deepen_with seq.empty
+val CS_DEEPEN_TAC = deepen_with false seq.empty
 
 (* A tactic that closes the goal or fails reads every set former; one
    that can return goals reads only memberships in formers, so the goals
@@ -1164,7 +1169,7 @@ fun DEEPEN_TAC theorems =
           if isSome (clasetLib.reading_budget ctxt) orelse
              clasetLib.has_wrappers cs then seq.empty
           else clasetStep.reader_turn ctxt cs goal
-      in deepen_with extra cs {start = 2} goal ctxt end
+      in deepen_with true extra cs {start = 2} goal ctxt end
   in
     closing deepen theorems
   end

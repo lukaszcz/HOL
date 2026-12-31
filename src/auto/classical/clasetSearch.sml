@@ -1726,13 +1726,20 @@ val loose_share = 3
 
 exception LeftOutSpent
 
+type receipt =
+  {mark : unit -> Arbnum.num option, replay : Arbnum.num -> unit}
+
 fun depth_schedule {defer_orders} bounded initial =
   let
     val left_out = ref false
     val loose_left_out = ref false
     val loose_taken = ref false
-    val before_loose = ref 0
-    val spent = ref 0
+    (* Shared failures can stand for more work than a machine int. *)
+    val before_loose = ref Arbnum.zero
+    val spent = ref Arbnum.zero
+    fun mark () =
+      if !left_out orelse !loose_taken then NONE else SOME (!spent)
+    fun replay cost = spent := Arbnum.+ (!spent, cost)
     val leading = ref 0
     val whole = ref 0
     fun leave_out () = (left_out := true; true)
@@ -1747,19 +1754,21 @@ fun depth_schedule {defer_orders} bounded initial =
     fun add total node =
       total := !total + step_work + clasetGoal.formula_size node
     fun lead node =
-      (add spent node; if !left_out then add leading node else ())
+      (replay (Arbnum.fromInt (step_work + clasetGoal.formula_size node));
+       if !left_out then add leading node else ())
     fun lead_with_loose node =
-      if !spent >
-           Int.max (2 * first_bound,
-                    if !loose_taken then loose_share * !before_loose else 0)
+      if Arbnum.> (!spent, Arbnum.fromInt (2 * first_bound)) andalso
+         (not (!loose_taken) orelse
+          Arbnum.> (!spent,
+                    Arbnum.* (Arbnum.fromInt loose_share, !before_loose)))
       then raise LeftOutSpent
       else lead node
     fun leading_with loose count bound =
       seq.delay
         (fn () =>
-          (spent := 0;
+          (spent := Arbnum.zero;
            loose_taken := false;
-           bounded count bound
+           bounded (SOME {mark = mark, replay = replay}) count bound
              (clasetGoal.leaving_out
                 {orders = orders, loose = loose, loose_steps = 1}
                 initial)))
@@ -1781,7 +1790,8 @@ fun depth_schedule {defer_orders} bounded initial =
     fun at_first bound =
       let
         fun loose steps =
-          if !spent < left_out_bound then leave_out_loose steps
+          if Arbnum.< (!spent, Arbnum.fromInt left_out_bound) then
+            leave_out_loose steps
           else take_one steps
         fun count node =
           if !loose_taken then lead_with_loose node else lead node
@@ -1804,7 +1814,7 @@ fun depth_schedule {defer_orders} bounded initial =
           else add whole node
       in
         then_others (fn () => seq.empty)
-          (bounded count bound
+          (bounded NONE count bound
              (clasetGoal.leaving_out clasetGoal.leaving_nothing initial))
       end
     fun search bound =
@@ -1820,9 +1830,9 @@ fun depth_schedule {defer_orders} bounded initial =
 (* AUTO supplies its own bounds. Only loose steps wait, not alternative
    orders of the same steps. *)
 fun AUTO_DEPTH bounded bound initial =
-  depth_schedule {defer_orders = false} bounded initial bound
+  depth_schedule {defer_orders = false} (K bounded) initial bound
 
-fun DEEPEN_BESIDE extra level (increment, limit) bounded start initial =
+fun DEEPEN_SHARED extra level (increment, limit) bounded start initial =
   let
     val search = depth_schedule {defer_orders = true} bounded initial
     val _ =
@@ -1857,6 +1867,8 @@ fun DEEPEN_BESIDE extra level (increment, limit) bounded start initial =
     deepen start
   end
 
+fun DEEPEN_BESIDE extra level bounds bounded =
+  DEEPEN_SHARED extra level bounds (K bounded)
 val DEEPEN = DEEPEN_BESIDE seq.empty
 
 end

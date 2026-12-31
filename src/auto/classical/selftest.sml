@@ -10622,6 +10622,47 @@ val _ =
         [classicalLib.BEST_TAC, classicalLib.ASTAR_TAC])
   end
 
+(* Each copy of the negative assumption gives the same failed step.
+   Their work determines whether the loose proof is tried before the
+   competing direct one. Distinguish the proofs by their support. *)
+val _ =
+  let
+    val _ = new_constant ("dp_good", ``:num -> bool``)
+    val _ = new_constant ("dp_stuck", ``:num -> num -> bool``)
+    val _ = new_constant ("dp_aux", bool)
+    val defs =
+      [new_definition ("dp_ready_def", ``dp_ready = T``),
+       new_definition ("dp_start_def", ``dp_start = T``),
+       new_definition ("dp_box_def", ``dp_box (x:bool) = T``)]
+    fun intro tm =
+      clasetLib.Intro (Tactical.prove (tm, Rewrite.REWRITE_TAC defs))
+    val rules = map intro
+      [``!(P:num->num->bool). P 0 0 ==> P 0 0``,
+       ``dp_ready ==> dp_start``,
+       ``dp_aux ==> dp_box (dp_good 0)``,
+       ``!b. b ==> dp_box b``,
+       ``!(P:num->bool). dp_box (P 0) ==> dp_ready``,
+       ``dp_stuck 0 0 ==> dp_ready``]
+    fun check n expected =
+      let
+        val asl = List.tabulate (n, fn _ => ``~dp_stuck 0 0``) @
+                  [``dp_aux``, ``dp_good 0``]
+      in
+        case Tactical.VALID (classicalLib.DEEPEN_TAC rules)
+               (asl, ``dp_start``) (Context.snapshot ()) of
+            ([],v) => (case hyp (v []) of [h] => aconv h expected | _ => false)
+          | _ => false
+      end
+  in
+    test ("DEEPEN finishes repeated failed uses of the same major",
+      fn () => fails_within 20000
+        (classicalLib.DEEPEN_TAC
+          [intro ``!(P:num->num->bool) x y. P x y ==> P x y``])
+        ([], ``dp_stuck 0 0``));
+    test ("DEEPEN counts repeated failures before a loose step",
+      fn () => check 16 ``dp_aux`` andalso check 22 ``dp_good 0``)
+  end
+
 (* An introduction or destruction can read an unknown pair where the
    goal has already applied the function, or taken both projections. *)
 val _ =

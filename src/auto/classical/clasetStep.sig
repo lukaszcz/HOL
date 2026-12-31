@@ -179,4 +179,11 @@ sig
   val depth_step_in_with :
     (searchBudget.kind -> unit) option -> (node * int -> unit) ->
     Context.t -> clasetLib.claset -> clasetLib.claset_part -> int -> step
+  (* Only DEEPEN_SHARED's first pass can supply a receipt. The tried
+     callback must have no effects beyond counting its scheduled work.
+     Wrappers and budgeted searches always take each step afresh. *)
+  val depth_step_receipt :
+    {mark : unit -> Arbnum.num option, replay : Arbnum.num -> unit} option ->
+    (searchBudget.kind -> unit) option -> (node * int -> unit) ->
+    Context.t -> clasetLib.claset -> clasetLib.claset_part -> int -> step
 end
