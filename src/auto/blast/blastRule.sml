@@ -98,7 +98,7 @@ val cache_key_compare = Int.compare
 val shape_hash_nodes = 64
 val shape_hash_polls = 8
 
-fun shape_hash measured checkpoint safe formula =
+fun shape_hash private measured checkpoint safe formula =
   let
     val unknown = ref false
     val budget = ref shape_hash_nodes
@@ -113,6 +113,10 @@ fun shape_hash measured checkpoint safe formula =
           ((hash * 0w31 + Word.fromInt size) * 0w31 + character 0) * 0w31 +
           character (size - 1)
       end
+    (* A global fresh-name serial must not change the bucket lengths
+       seen by the private turn. Equality still checks the names. *)
+    fun name_hash (name, hash) =
+      if private then hash else string_hash (name, hash)
     fun walk (term, hash) =
       if !budget = 0 then (unknown := true; hash)
       else
@@ -128,8 +132,8 @@ fun shape_hash measured checkpoint safe formula =
                   | NONE => hash * 0w31 + 0w1)
            | Const ({Name, ...}, args) =>
                walks (args, string_hash (Name, hash * 0w31 + 0w2))
-           | Skolem (name, _, _) => string_hash (name, hash * 0w31 + 0w3)
-           | Fvar (name, _) => string_hash (name, hash * 0w31 + 0w4)
+           | Skolem (name, _, _) => name_hash (name, hash * 0w31 + 0w3)
+           | Fvar (name, _) => name_hash (name, hash * 0w31 + 0w4)
            | Goal => hash * 0w31 + 0w5
            | False => hash * 0w31 + 0w6
            | Bound index => (hash * 0w31 + 0w7) * 0w31 + Word.fromInt index
@@ -285,9 +289,10 @@ datatype cache = Cache of
    taken : int ref,
    reported : thm list ref,
    hits : int ref,
+   isolated : bool,
    level : traceUtil.level}
 
-fun newCache level =
+fun makeCache isolated level =
   Cache
     {contents = ref
        {entries = Redblackmap.mkDict cache_key_compare,
@@ -297,7 +302,11 @@ fun newCache level =
      recent = ref NONE,
      goal_terms = ref (Redblackmap.mkDict Term.compare),
      taken = ref 0, reported = ref [], hits = ref 0,
-     level = level}
+     isolated = isolated, level = level}
+
+val newCache = makeCache false
+val privateCache = makeCache true
+fun isPrivate (Cache {isolated, ...}) = isolated
 
 fun cache_level (Cache {level, ...}) = level
 
@@ -869,6 +878,8 @@ fun canonical_dataMeasured checkpoint (cache as Cache {goal_terms, ...})
              SOME value => SOME value
            | NONE => SOME (fixed_translator checkpoint goal_terms tm))
     in compute_canonical_data checkpoint fixed is_elim theorem end
+  else if isPrivate cache then
+    compute_canonical_data checkpoint no_fixed is_elim theorem
   else
     let
       val _ = forget cache
@@ -1128,7 +1139,8 @@ fun cachedWith measured checkpoint
        Cached {rules = rules_of entry, size = #size entry})
     fun lookup () =
       let
-        val (key, unknown) = shape_hash measured checkpoint safe formula
+        val (key, unknown) =
+          shape_hash (isPrivate cache) measured checkpoint safe formula
         val {entries, older, ...} = !contents
       in
         if List.exists (fn item => (poll (); same_formula item))
@@ -1469,12 +1481,13 @@ fun rigid_arguments body =
   end
 
 (* The claset's candidates for [body] in [part], read at [position]. *)
-fun select_candidates checkpoint goal part position pair_query =
+fun select_candidates private checkpoint goal part position pair_query =
   if goal then
     clasetLib.unify_intro_candidates_measured checkpoint part
       (query_view checkpoint) position
   else
-    clasetLib.unify_elim_candidates_with
+    (if private then clasetLib.unify_elim_candidates_fresh
+     else clasetLib.unify_elim_candidates_with)
       {checkpoint = checkpoint, derive = listUtil.no_checkpoint}
       part (query_view checkpoint) position
       (if clasetLib.has_distinct_rules part then pair_query else NONE)
@@ -1487,7 +1500,8 @@ fun observed_select (cache as Cache {checks, ...}) checkpoint
                     goal part position claset pair_query =
   let
     fun select poll cs =
-      select_candidates poll goal (part cs) position pair_query
+      select_candidates (isPrivate cache) poll goal (part cs) position
+        pair_query
   in
     if not (isSome (!checks)) then select checkpoint claset
     else
@@ -1602,7 +1616,7 @@ fun closingCandidatesMeasured ({checkpoint, ...} : monitor) measured
           List.foldl
             (fn (part, sofar) =>
                union_candidates sofar
-                 (select_candidates checkpoint goal part
+                 (select_candidates false checkpoint goal part
                     (At (body, depth, applied)) NONE))
             [] parts
         val stated = read false
@@ -1831,6 +1845,11 @@ fun shareable_rule ({pattern, premises, ...} : tableau_rule) =
 
 fun template rule : template =
   (rule, Portable.HOLSusp.delay (fn () => shareable_rule rule))
+
+fun introductions checkpoint cache vars formula : offer =
+  {rules = seq.fromList
+     (map template (pseudoRulesMeasured checkpoint cache formula)),
+   copy = rule_copier checkpoint true cache vars o #1}
 
 (* A rule's conversion is a function of the rule alone: its Skolems
    depend on [template_vars], which each copy replaces with the branch's
@@ -2145,7 +2164,8 @@ fun ruleTemplate checkpoint cache claset
           if Portable.pointer_eq (stated, theorem) then SOME converted
           else same rest
     val converted =
-      if not (List.null (Thm.hyp theorem)) then
+      if isPrivate cache then convert ()
+      else if not (List.null (Thm.hyp theorem)) then
         let
           (* These conversions never warm a template. A conversion that
              actually consults the goal's variables or the canonical

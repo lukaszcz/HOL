@@ -56,6 +56,8 @@ sig
      search. *)
   type cache
   val newCache : traceUtil.level -> cache
+  (* Neither consult nor warm global rule-conversion tables. *)
+  val privateCache : traceUtil.level -> cache
   val templatesTaken : cache -> int
   val hitCount : cache -> int
   (* Collect a certificate of the external reads of one fresh search.
@@ -111,6 +113,9 @@ sig
   (* Whether the rules for a formula include the search's own step for a
      universal or an implication to prove, which safe rules do. *)
   val has_pseudo_rules : bool -> pterm -> bool
+  (* Offer just the built-in introductions of a goal. *)
+  val introductions :
+    (unit -> unit) -> cache -> var list -> pterm -> offer
 
   (* Search monitoring is deliberately confined to these measured rule
      acquisition entry points.  candidate records a tagged rule presented

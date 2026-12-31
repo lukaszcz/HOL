@@ -6222,6 +6222,8 @@ val _ =
     val whole_t_def =
       Definition.new_definition ("whole_t_def", “whole_t (x:'a) <=> T”)
     fun asks_for_all p = reversible_intro (Thm.SPEC p whole_all_def)
+    val rules = asks_for_all “whole_p:'a -> bool”
+    val assumptions = [“!x:'a. whole_o ==> whole_p x”, “whole_o”]
   in
     List.app
       (fn (name, rules, goal) =>
@@ -6229,9 +6231,19 @@ val _ =
            ("BLAST_TAC takes a universal apart where a safe rule fails: " ^
             name,
             fn () => blast_solves (tableauLib.BLAST_TAC rules) goal))
-      [("assumptions", asks_for_all “whole_p:'a -> bool”,
-        ([“!x:'a. whole_o ==> whole_p x”, “whole_o”],
-         “!w:'a. whole_p w”)),
+      [("assumptions", rules, (assumptions, “!w:'a. whole_p w”)),
+       ("first conjunct", rules,
+        (assumptions, “(!w:'a. whole_p w) /\ whole_o”)),
+       ("second conjunct", rules,
+        (assumptions, “whole_o /\ !w:'a. whole_p w”)),
+       ("equivalence", rules,
+        (assumptions, “whole_o <=> !w:'a. whole_p w”)),
+       ("both conjuncts", rules,
+        (assumptions, “(!v:'a. whole_p v) /\ !w:'a. whole_p w”)),
+       ("a witness after deepening",
+        reversible_intro (Conv.BETA_RULE
+          (Thm.SPEC “λx:'a. ?y. y = x” whole_all_def)),
+        ([“whole_o”], “(!x:'a. ?y. y = x) /\ whole_o”)),
        ("a rule",
         asks_for_all “whole_t:'a -> bool” @
         [clasetLib.Intro

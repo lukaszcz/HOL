@@ -1453,7 +1453,7 @@ datatype interruption_cleanup = Restore | AbandonOwned
    cost can be as many as 2 ** depth.  In the other orders all formulas that
    bring an unknown wait for them, in [OwnLastFirst] only until there were
    more of them than the depth. *)
-datatype order = Usual | LastFirst | OwnLastFirst
+datatype order = Usual | LastFirst | OwnLastFirst | Introduce
 
 (* What a search tells before each step: whether the order made a difference
    in a branch so far, how many branches are open, and whether safe steps
@@ -1461,7 +1461,8 @@ datatype order = Usual | LastFirst | OwnLastFirst
 type front = {orders_differ : bool, open_branches : int, only_safe : bool}
 
 (* [step] is called before each step of the search. *)
-fun runGoal {trace_level, keep_history, resumable, order, step, reportWork}
+fun runGoal {trace_level, keep_history, resumable, order, step, reportWork,
+             blocked}
     rule_cache cleanup_policy instrumentation claset depth translate cont =
   let
     exception INTERRUPTED
@@ -1964,8 +1965,12 @@ fun runGoal {trace_level, keep_history, resumable, order, step, reportWork}
             val here = trailSize state
             val term = normAt mark term
             val equation = substitutes (fn () => checkpointAt mark) term
+            (* Lookahead can change the order before a depth cutoff
+               in the search itself. A bounded introduction turn may
+               then run out of polls before reaching the cheaper rule. *)
             fun plain premise =
-              levels > 0 andalso List.all (stands (levels - 1)) premise
+              if levels > 0 then List.all (stands (levels - 1)) premise
+              else (if order = Introduce then cut := true else (); false)
             fun disturbs concerns copy template =
               let
                 val rule : tableau_rule = copy template
@@ -2341,7 +2346,12 @@ fun runGoal {trace_level, keep_history, resumable, order, step, reportWork}
               val formula =
                 withRole (if taken then Taken else Whole)
                   (withTrackedTerm (normAt mark (trackedTerm formula)) formula)
-              val {rules, copy} = safeRulesFor vars (trackedTerm formula)
+              val {rules, copy} =
+                if order = Introduce andalso
+                   blastRule.has_pseudo_rules true (trackedTerm formula)
+                then blastRule.introductions (fn () => checkpointAt mark)
+                       rule_cache vars (trackedTerm formula)
+                else safeRulesFor vars (trackedTerm formula)
               val rules =
                 if taken then seq.empty else rulesLeft mark formula rules
               (* With other values for the unknowns in between they may
@@ -2507,9 +2517,10 @@ fun runGoal {trace_level, keep_history, resumable, order, step, reportWork}
                     not (own_step rule) andalso
                     blastRule.has_pseudo_rules true
                       (trackedTerm formula) andalso
-                    List.all
-                      (fn SafeRule {rule, ...} => own_step rule
-                        | _ => false) tacs
+                    (List.all
+                       (fn SafeRule {rule, ...} => own_step rule
+                         | _ => false) tacs orelse
+                     (blocked := true; false))
 
                   fun exhausted () =
                     (attempted := around; followed := around_followed;
@@ -3184,6 +3195,7 @@ fun searchInTurns memo ctxt resumable allowance claset depth goal accept =
     val trace_level = traceUtil.level_of blastRule.tracer ctxt
     val rule_cache = blastRule.newCache trace_level
     val prepared = ref NONE
+    val blocked = ref false
     (* Include completed runs in the alternate orders too. *)
     val totals = ref (0, 0)
     fun reportWork (work as {depth, branches, inferences}) =
@@ -3240,8 +3252,11 @@ fun searchInTurns memo ctxt resumable allowance claset depth goal accept =
       runGoal
         {trace_level = trace_level, keep_history = false,
          resumable = resumable, order = order, step = step,
-         reportWork = reportWork}
-        rule_cache Restore instrumentation claset depth translate cont
+         reportWork = reportWork, blocked = blocked}
+        (if order = Introduce then
+           (blastRule.forget rule_cache; blastRule.privateCache trace_level)
+         else rule_cache)
+        Restore instrumentation claset depth translate cont
 
     (* Only a private pause ends a turn early. A replay refusal leaves
        the very same turn to be continued by the caller. *)
@@ -3325,6 +3340,49 @@ fun searchInTurns memo ctxt resumable allowance claset depth goal accept =
         | SOME (RunYielded y) => yield y (fn () => last turn failed)
         | SOME proved => proved
 
+    (* A stored rule for a universal or implication below a split can
+       leave an unprovable premise. In a separate turn use the prover's
+       own introductions instead. Do not make a choice at each such
+       formula: even vacuous binders would double the work at each step.
+       Bound the whole turn, not each branch. Opening a single universal
+       can expose exponentially many branches at depth zero. *)
+    fun introduce (failed as RunDone {statistics=prior,...}) =
+      if not (!blocked) then failed
+      else
+        let
+          (* A single unfolding can multiply the size of the next term.
+             Count the visits to its parts, independently of the caller's
+             pauses or earlier searches. Replay still uses its own meter. *)
+          val left = ref 10000
+          fun stop () = (left := !left - 1; !left < 0)
+          fun resume (RunYielded y) = yield y (resume o #resume y)
+            | resume (done as RunDone {result=SOME _,...}) = done
+            (* Only the built-in step may have reached a depth cut.
+               Keep deepening in that case, not for a poll stop alone. *)
+            | resume (RunDone {statistics,...}) =
+                if #cut_by_depth prior orelse not (#cut_by_depth statistics)
+                then failed
+                else RunDone
+                  {completion=Completed,fullTrace=[],result=NONE,
+                   statistics=
+                     {configured_depth=depth,cut_by_depth=true,
+                      maximum_resource_cost= #maximum_resource_cost prior,
+                      inferences_performed= #inferences_performed prior,
+                      branches_created= #branches_created prior,
+                      branches_closed= #branches_closed prior,
+                      choices_pruned= #choices_pruned prior,
+                      rule_cache_hits= #rule_cache_hits prior,
+                      rule_templates_taken= #rule_templates_taken prior,
+                      remaining_trail_assignments=
+                        #remaining_trail_assignments prior,
+                      phase= #phase prior}}
+            | resume (RunPaused _) = raise Fail "unexpected pause"
+        in
+          resume (run (On {debug=false,checks=Poll stop})
+            {resumable=true,order=Introduce,step=fn _ => ()})
+        end
+      | introduce other = other
+
     fun first go_on =
       case go_on () handle OTHER_PROVED => valOf (!other_proof) of
           RunPaused resume => yield (valOf (!retry)) (fn () => first resume)
@@ -3334,8 +3392,10 @@ fun searchInTurns memo ctxt resumable allowance claset depth goal accept =
                      statistics = {cut_by_depth = true, ...}, ...} =>
             if !order_matters then
               last (#last_turn last_first ()) (fn () =>
-                last (#last_turn own_last_first ()) (fn () => failed))
-            else failed
+                last (#last_turn own_last_first ())
+                  (fn () => introduce failed))
+            else introduce failed
+        | failed as RunDone {result = NONE, ...} => introduce failed
         | finished => finished
     fun search () =
       Portable.finally flush first (fn () =>
@@ -3366,7 +3426,7 @@ fun searchGoalMeasured ctxt {debug, stop} claset depth goal cont =
     case runGoal
            {trace_level = trace_level, keep_history = true,
             resumable = false, order = Usual, step = fn _ => (),
-            reportWork = searchWork.note_tableau}
+            reportWork = searchWork.note_tableau, blocked = ref false}
            (blastRule.newCache trace_level) AbandonOwned
            (On {debug = debug, checks = Poll stop})
            claset depth translate cont of

@@ -116,6 +116,14 @@ sig
     {q : term, qvars : term HOLset.set, flexible_type : hol_type -> bool}
       option ->
     (tag * brl) list
+  (* As above, without consulting or populating the constructor-pair
+     cache. The checkpoint count is independent of previous calls. *)
+  val unify_elim_candidates_fresh :
+    {checkpoint : unit -> unit, derive : unit -> unit} ->
+    claset_part -> ('a -> 'a clasetNet.view) -> 'a ->
+    {q : term, qvars : term HOLset.set, flexible_type : hol_type -> bool}
+      option ->
+    (tag * brl) list
   val unify_intro_candidates_measured :
     (unit -> unit) -> claset_part -> ('a -> 'a clasetNet.view) -> 'a ->
     (tag * brl) list

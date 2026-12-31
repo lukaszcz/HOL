@@ -389,14 +389,14 @@ fun catch_up_distinct elts cs =
 (* A Boolean case discriminator proves a clash from the two case clauses.
    Unlike distinct_of, case_def_of is linear and exists for wide enums.
    [derive] runs once before each pair not yet in the cache. *)
-fun distinct_pair {checkpoint, derive}
+fun distinct_pair shared {checkpoint, derive}
       ({source = {name, constructors, cases, case_const, cache, ...},
         first} : distinct_entry) (i, j) =
   let
     val _ = checkpoint ()
     val n = Vector.length constructors
     val rule =
-      case Redblackmap.peek (!cache, (i, j)) of
+      case (if shared then Redblackmap.peek (!cache, (i, j)) else NONE) of
           SOME rule => rule
         | NONE =>
             let
@@ -441,7 +441,8 @@ fun distinct_pair {checkpoint, derive}
                 {name = pair_name, spec = selim_spec,
                  thm = #orig decl, info = #info decl}
             in
-              cache := Redblackmap.insert (!cache, (i, j), rule);
+              if shared then cache := Redblackmap.insert (!cache, (i, j), rule)
+              else ();
               rule
             end
   in
@@ -451,7 +452,7 @@ fun distinct_pair {checkpoint, derive}
 
 (* A query at a type variable enumerates every datatype only when that
    variable is schematic ([flexible_type]); a rigid one matches none. *)
-fun distinct_candidates_lazy (meter as {checkpoint, ...}) distinct
+fun distinct_candidates_using shared (meter as {checkpoint, ...}) distinct
       {q, qvars, flexible_type} =
   case Lib.total boolSyntax.dest_eq q of
       NONE => []
@@ -509,7 +510,8 @@ fun distinct_candidates_lazy (meter as {checkpoint, ...}) distinct
                       List.mapPartial
                         (fn j => (checkpoint ();
                           if i = j then NONE
-                          else SOME (distinct_pair meter entry (i, j)))) rs
+                          else SOME
+                            (distinct_pair shared meter entry (i, j)))) rs
                   in
                     List.concat (map pairs ls)
                   end
@@ -519,6 +521,8 @@ fun distinct_candidates_lazy (meter as {checkpoint, ...}) distinct
         in
           collect entries
         end
+
+val distinct_candidates_lazy = distinct_candidates_using true
 
 fun distinct_candidates meter distinct {q, qvars, flexible_type} =
   distinct_candidates_lazy meter distinct
@@ -773,7 +777,7 @@ fun unify_intro_candidates_measured checkpoint
 
 (* Only lazy pair generation distinguishes the query's genuine metas from
    its other unknowns. *)
-fun unify_elim_candidates_with (meter as {checkpoint, ...})
+fun unify_elim_using shared (meter as {checkpoint, ...})
       (({rules = (_, enet), ...}, distinct) : claset_part) view q
       pair_query =
   let
@@ -789,11 +793,14 @@ fun unify_elim_candidates_with (meter as {checkpoint, ...})
           NONE => []
         | SOME {q, qvars, flexible_type} =>
             map distinct_brl
-              (distinct_candidates_lazy meter distinct
+              (distinct_candidates_using shared meter distinct
                  {q = q, qvars = K qvars, flexible_type = flexible_type})
   in
     candidate_order_measured checkpoint (static @ pairs)
   end
+
+fun unify_elim_candidates_with meter = unify_elim_using true meter
+fun unify_elim_candidates_fresh meter = unify_elim_using false meter
 
 fun prepared_classical_candidates
       {unify, derive, query_metas, schematic, flexible_type}

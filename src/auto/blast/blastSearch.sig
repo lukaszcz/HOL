@@ -115,7 +115,8 @@ sig
 
      Fixed-depth search for reconstruction, returning its statistics.  The
      continuation receives the script, depth and branch counts of the
-     proof, with an empty trace field.  It polls no stop predicate.  Every
+     proof, with an empty trace field. Only a separate introduction
+     turn polls a private stop predicate. Every
      fixed-depth run, from any entry point, reports its depth, branch and
      inference counts to searchWork.
 
@@ -148,8 +149,9 @@ sig
      success means unification found a closer, whether or not later
      backtracking retains it.  cooperative_checkpoints is exactly the number
      of stop-predicate calls.  Unmeasured search (searchGoalForReplay)
-     reports zero for these fields, unless it runs on the budget of a
-     second reading (clasetLib.closing_retry).  An attempt is
+     reports zero for these fields, except on the budget of a second
+     reading (clasetLib.closing_retry) or in the final, separately
+     metered introduction search.  An attempt is
      recorded only after its immediately preceding cooperative poll
      succeeds, just before the candidate conversion, rule unification,
      equality substitution, or literal-close operation starts.
@@ -161,7 +163,11 @@ sig
   (* A search at one fixed depth, without the measurements.  What the safe
      steps leave is opened in Isabelle's order and, by turns, in the other
      one, since a formula opened first leaves less depth for the others.
-     The statistics are those of the search that ended it. *)
+     A stored introduction may preclude a built-in one inside a split.
+     After failure, a final turn can use the built-in introductions
+     instead, with 10000 successful polls across all branches. The stats
+     are those of the winning search, or on failure of the usual one
+     with depth cuts from the introduction turn included. *)
   val searchGoalForReplay :
     Context.t -> claset -> int -> blastRule.crossed_goal ->
     (proof -> 'a) ->
@@ -194,8 +200,8 @@ sig
      This is cooperative timing, not a hard real-time bound: no latency
      bound covers the stop predicate, the continuation and the proof
      reconstruction it may invoke, an indivisible kernel or other primitive
-     operation between checkpoints, or emergency rollback.  Unmeasured
-     search never constructs the measured workers. *)
+     operation between checkpoints, or emergency rollback. The ordinary
+     unbudgeted orders do not construct the measured workers. *)
   val searchGoalMeasured :
     Context.t -> {debug : bool, stop : unit -> bool} ->
     claset -> int -> goal -> (proof -> 'a) -> 'a measured_result
