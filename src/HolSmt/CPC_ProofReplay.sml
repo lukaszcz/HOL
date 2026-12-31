@@ -12746,9 +12746,39 @@ local
      checked normalization bridge, never an assumption drop. *)
   fun remove_extra_hyps prefer_retry retry (asl, g, thm) =
     let
-      val context = boolSyntax.mk_neg g :: asl
+      val denied = boolSyntax.mk_neg g
+      val context = denied :: asl
       val expected = HOLset.addList (Term.empty_tmset, context)
       val bad_hyps = HOLset.difference (Thm.hypset thm, expected)
+      val denied_set = HOLset.singleton Term.compare denied
+      fun improves_sources direct replay =
+        let
+          val direct_sources =
+            HOLset.difference (Thm.hypset direct, denied_set)
+          val replay_sources = HOLset.difference
+            (HOLset.intersection (Thm.hypset replay, expected), denied_set)
+        in HOLset.isSubset (direct_sources, replay_sources) andalso
+           HOLset.numItems direct_sources < HOLset.numItems replay_sources
+        end
+      (* Resolve an exact public premise and implication before searching
+         for a deferred hypothesis. This uses only the allowed sources. *)
+      fun source_implication [] = NONE
+        | source_implication (implication :: rest) =
+            if boolSyntax.is_imp implication then
+              let val (premise, conclusion) =
+                    boolSyntax.dest_imp implication
+              in
+                if Term.aconv conclusion g then
+                  case List.find (Term.aconv premise) asl of
+                    SOME source =>
+                      SOME (Thm.MP
+                        (Thm.NOT_ELIM (Thm.ASSUME denied))
+                        (Thm.MP (Thm.ASSUME implication)
+                          (Thm.ASSUME source)))
+                  | NONE => source_implication rest
+                else source_implication rest
+              end
+            else source_implication rest
       val reuse_context = HOLset.numItems bad_hyps > 1
       val index_context = index_hypotheses reuse_context context
       (* Match assumptions only after both sides pass through the same proved
@@ -12798,12 +12828,20 @@ local
       val premises = Susp.delay (fn () => List.map Thm.ASSUME context)
       fun remove_hyp (hyp, result) =
         let
+          val preferred = prefer_retry hyp
           fun general () = SmtStepProve.prove (Susp.force premises) hyp
           fun prove () =
             if SmtFpProve.has_fp_theory_term hyp orelse Susp.force fp_context
             then SmtResource.or_else (fn () => prove_fp_hyp hyp) general
             else general ()
-          fun ordinary retry_later () =
+          fun generic () = Drule.PROVE_HYP (prove ()) result
+          fun contextual_or_generic () =
+            if preferred then
+              (case Option.join (Lib.total (retry hyp) result) of
+                 SOME theorem => theorem
+               | NONE => generic ())
+            else generic ()
+          fun ordinary () =
             SmtResource.or_else
               (fn () => Drule.PROVE_HYP
                 (profile "CPC(remove_extra_hyps:canonical_assumption)"
@@ -12811,9 +12849,9 @@ local
               (fn () => SmtResource.or_else
                 (fn () => instantiate_isolated_definition
                   free_vars context_vars (hyp, result))
-                (fn () => Drule.PROVE_HYP (prove ()) result))
+                contextual_or_generic)
             handle Feedback.HOL_ERR holerr =>
-              case (if retry_later then
+              case (if not preferred then
                       Option.join (Lib.total (retry hyp) result)
                     else NONE) of
                 SOME theorem => theorem
@@ -12822,16 +12860,20 @@ local
                    Library.term_to_string hyp ^ ": " ^
                    Feedback.message_of holerr)
         in
-          (* A registered scalar combination gets its exact obligation
-             before the generic full-goal search. *)
-          if prefer_retry hyp then
-            (case Option.join (Lib.total (retry hyp) result) of
-               SOME theorem => theorem
-             | NONE => ordinary false ())
-          else ordinary true ()
+          (* Source bridges keep their original choice; a registered scalar
+             combination precedes only the generic full-goal search. *)
+          ordinary ()
         end
     in
-      HOLset.foldl remove_hyp thm bad_hyps
+      case source_implication asl of
+        SOME proof =>
+          (* Replace a nonallowed hypothesis; otherwise reduce support. *)
+          if not (HOLset.isEmpty bad_hyps) orelse
+             improves_sources proof thm then proof
+          else
+            let val replay = HOLset.foldl remove_hyp thm bad_hyps
+            in if improves_sources proof replay then proof else replay end
+      | NONE => HOLset.foldl remove_hyp thm bad_hyps
     end
 
   (* A hypothesis entailment past its CPU-time budget fails that attempt. *)
