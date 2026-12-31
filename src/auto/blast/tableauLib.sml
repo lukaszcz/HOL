@@ -565,10 +565,10 @@ val generator_basis =
   end
 
 in
-fun generated cs limit (goal as (asl, w)) ctxt =
+fun require true = () | require false = raise Miss
+
+fun small_input () =
   let
-    open boolSyntax
-    fun require true = () | require false = raise Miss
     (* Bound the input before opening binders, copying the rule or
        comparing terms. Reject redexes, including paired applications,
        and bound variables used as functions. Their expansion can be
@@ -586,6 +586,34 @@ fun generated cs limit (goal as (asl, w)) ctxt =
        bv = fn _ => fn _ => (tick (); true),
        comb = fn _ => fn f => fn _ => (tick (); require (not f); false),
        abs = fn _ => fn _ => fn _ => (tick (); true)} 0
+  in inspect end
+
+fun present rules (spec : clasetLib.rulespec, (_, th)) =
+  List.exists
+    (fn (other : clasetLib.rulespec, (_, rule)) =>
+       #kind spec = #kind other andalso #safe spec = #safe other andalso
+       HOLset.isEmpty (Thm.hypset rule) andalso
+       aconv (concl th) (concl rule)) rules
+
+fun short_search ctxt trial limit goal =
+  let
+    val polls = ref 131072
+    fun stop () = (polls := !polls - 1; !polls < 0)
+    fun accept (proof : proof) =
+      if length (#script proof) > 256 then NONE
+      else blastReconstruct.reconstructWith ctxt goal proof
+    val report = blastSearch.searchGoalMeasured ctxt
+      {debug = false, stop = stop} trial limit goal accept
+  in
+    case #result report of
+        SOME (SOME result) => result
+      | _ => raise Miss
+  end
+
+fun generated cs limit (goal as (asl, w)) ctxt =
+  let
+    open boolSyntax
+    val inspect = small_input ()
     val _ = inspect w
     val _ = require (is_conj (#2 (strip_exists w)))
     val _ = List.app (ignore o inspect) asl
@@ -606,13 +634,8 @@ fun generated cs limit (goal as (asl, w)) ctxt =
     val rest = List.filter (not o aconv h) others
     val _ = require (clasetLib.rule_count cs <= 1024)
     val rules = clasetLib.rules_of cs
-    fun present (spec : clasetLib.rulespec, (_, th)) =
-      List.exists
-        (fn (other : clasetLib.rulespec, (_, rule)) =>
-           #kind spec = #kind other andalso #safe spec = #safe other andalso
-           HOLset.isEmpty (Thm.hypset rule) andalso
-           aconv (concl th) (concl rule)) rules
-    val _ = require (List.all present (clasetLib.rules_of generator_basis))
+    val _ = require (List.all (present rules)
+                      (clasetLib.rules_of generator_basis))
     (* Rule replay can keep the eta-contracted hypothesis. Cite it in
        that spelling; [assuming] restores the original goal's spelling. *)
     val eq = Conv.QCONV (Conv.DEPTH_CONV Drule.ETA_CONV) h
@@ -623,21 +646,7 @@ fun generated cs limit (goal as (asl, w)) ctxt =
     (* One order at the configured ceiling, not a second deepening.
        Bound all cooperative work and replay only the first short script.
        A refusal, like a cutoff, leaves the ordinary search intact. *)
-    fun search _ ctxt =
-      let
-        val polls = ref 131072
-        fun stop () = (polls := !polls - 1; !polls < 0)
-        val reduced = (rest, w)
-        fun accept (proof : proof) =
-          if length (#script proof) > 256 then NONE
-          else blastReconstruct.reconstructWith ctxt reduced proof
-        val report = blastSearch.searchGoalMeasured ctxt
-          {debug = false, stop = stop} trial limit reduced accept
-      in
-        case #result report of
-            SOME (SOME result) => result
-          | _ => raise Miss
-      end
+    fun search _ ctxt = short_search ctxt trial limit (rest, w)
     val (goals, validate) = clasetLib.assuming [rule] search goal ctxt
     val _ = require (null goals)
     val th = validate []
@@ -645,6 +654,106 @@ fun generated cs limit (goal as (asl, w)) ctxt =
                      List.all (fn t => tmem t asl) (hyp th))
   in
     SOME ([], fn [] => th | _ => raise Fail "generated: closed goal")
+  end handle Miss => NONE | HOL_ERR _ => NONE
+
+(* An introduction of [a IN {f x | P x}] has already been read as
+   [?x. a = f x /\ P x]. If its guard holds, the rule supplies both
+   the set and a proof of membership. Try that set for [?s. a IN s /\
+   (!y. b y IN s ==> Q y)]. Only the second conjunct needs a search.
+   Never change the introduction's reading in the ordinary tableau. *)
+val pair_rules = List.filter
+  (fn (spec : clasetLib.rulespec, _) => #kind spec = clasetRules.Dest)
+  (clasetLib.iff_rules "pair" pairTheory.CLOSED_PAIR_EQ)
+
+fun comprehension cs limit (asl, w) ctxt =
+  let
+    open boolSyntax
+    val inspect = small_input ()
+    val _ = inspect w
+    val (set, body) = dest_exists w
+    val (member, property) = dest_conj body
+    val (item, s) = dest_IN member
+    val (args, implication) = strip_forall property
+    val (premise, result) = dest_imp_only implication
+    val (example, s') = dest_IN premise
+    val _ = require (aconv s set andalso aconv s' set andalso
+                     not (tmem set args) andalso
+                     not (List.exists (free_in set) [item, example, result]))
+    (* Ask only for a projection. The equality relates two tuples of
+       distinct variables; the other conjuncts are atoms. Require each
+       tuple to name all its binders so an unmatched parameter cannot
+       coincide by name with one from another scope. The set occurs
+       only in those two memberships and crossing either
+       cannot expose nested applications of an abstraction. *)
+    fun tuple vars t =
+      let
+        fun visit t seen =
+          if pairSyntax.is_pair t then
+            let val (a,b) = pairSyntax.dest_pair t
+            in visit b (visit a seen) end
+          else (require (tmem t vars andalso not (tmem t seen)); t::seen)
+      in require (length (visit t []) = length vars) end
+    fun atom t =
+      let val (head, xs) = strip_comb t
+      in is_const head andalso List.all is_var xs andalso
+         not (is_eq t orelse is_neg t orelse is_imp_only t orelse
+              is_disj t orelse is_conj t orelse is_forall t orelse
+              is_exists t orelse clasetNorm.is_membership t)
+      end
+    val _ = tuple args example
+    fun plain t =
+      if is_comb t then plain (rator t) andalso plain (rand t)
+      else not (is_abs t)
+    val _ = require (atom result andalso plain item)
+    val _ = List.app (ignore o inspect) asl
+    val _ = require (clasetLib.rule_count cs <= 1024)
+    val rules = clasetLib.rules_of cs
+    val _ = require (List.all (present rules)
+                      (clasetLib.rules_of generator_basis))
+    fun offer ({kind,safe,...} : clasetLib.rulespec, (_, th)) =
+      if kind <> clasetRules.Intro orelse safe orelse
+         not (HOLset.isEmpty (Thm.hypset th)) then NONE
+      else
+        let
+          val _ = small_input () (concl th)
+          val (vars, rule) = strip_forall (concl th)
+          val (guard, conclusion) = dest_imp_only rule
+          val (bound, pair) = strip_exists conclusion
+          val (eq, condition) = dest_conj pair
+          val (pattern, image) = dest_eq eq
+          val _ = require (atom guard andalso not (null bound) andalso
+                           not (List.exists (fn v => free_in v pattern) bound))
+          val _ = tuple vars pattern
+          val _ = tuple bound image
+          val parts = strip_conj condition
+          val (rename, tys) = match_term image example
+          val _ = require (null tys andalso List.all atom parts andalso
+                           tmem result (map (subst rename) parts))
+          val (sigma, types) = match_term pattern item
+          val _ = require (null types andalso tmem (subst sigma guard) asl)
+          val x = variant (free_varsl [image, condition] @ bound)
+                    (mk_var ("x",type_of item))
+          val pred = mk_abs (x, list_mk_exists
+            (bound, mk_conj (mk_eq (x, image), condition)))
+          val _ = require (null (free_vars pred))
+          val instance = Drule.SPECL (map (subst sigma) vars) th
+          val first = MP instance (ASSUME (subst sigma guard))
+          val eq = clasetNorm.goal_reduce_conv (mk_IN (item, pred))
+        in SOME (pred, EQ_MP (SYM eq) first) end
+        handle Miss => NONE | HOL_ERR _ => NONE
+    val (pred, first) =
+      case Lib.get_first offer rules of SOME r => r | NONE => raise Miss
+    fun add (r as (spec, named), trial) =
+      if present rules r then clasetLib.add_rule spec named trial else trial
+    val trial = List.foldl add generator_basis pair_rules
+    val question = subst [set |-> pred] property
+    val (goals, validate) = short_search ctxt trial (limit-1) ([], question)
+    val _ = require (null goals)
+    val th = Thm.EXISTS (w, pred) (CONJ first (validate []))
+    val _ = require (aconv (concl th) w andalso
+                     List.all (fn h => tmem h asl) (hyp th))
+  in
+    SOME ([], fn [] => th | _ => raise Fail "comprehension: closed goal")
   end handle Miss => NONE | HOL_ERR _ => NONE
 end
 
@@ -666,7 +775,13 @@ fun deepening private made cs (goal as (_, w)) ctxt =
          same_const (rator w) boolSyntax.existential andalso
          not (isSome (clasetLib.reading_budget ctxt)) andalso
          null (Context.Data.get clasetLib.assumed_hypotheses ctxt)
-      then generated (tableau_claset ctxt given) limit goal ctxt
+      then
+        let val active = tableau_claset ctxt given
+        in case generated active limit goal ctxt of
+               SOME result => SOME ("a guarded generator", result)
+             | NONE => Option.map (fn r => ("a set comprehension", r))
+                         (comprehension active limit goal ctxt)
+        end
       else NONE
     fun solved how result =
       (traceUtil.trace (traceUtil.level_of blastRule.tracer ctxt) 2
@@ -675,7 +790,7 @@ fun deepening private made cs (goal as (_, w)) ctxt =
   in
     case (shared, trial) of
         (SOME result, _) => solved "sharing implication premises" result
-      | (_, SOME result) => solved "a guarded generator" result
+      | (_, SOME (how, result)) => solved how result
       | _ => run_depths given initial (next_through limit) goal ctxt
   end
 

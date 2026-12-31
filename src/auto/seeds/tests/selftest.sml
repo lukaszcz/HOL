@@ -1419,6 +1419,48 @@ val _ =
               ([], ``(seed_former_n : num) < 3 ==> seed_former_n < 4``))
          [tableauLib.BLAST_TAC, classicalLib.FAST_TAC])
 
+(* The set itself is the witness. Reducing the conclusion to a formula
+   about the pair alone loses the set before the rule meets the goal. *)
+local
+  open pred_setTheory
+  val _ = List.app Theory.new_constant
+    [("edge", ``:num -> num -> bool``),
+     ("colour", ``:num -> num -> bool``),
+     ("triangle", ``:num -> num -> num -> bool``),
+     ("shade", ``:num -> num -> num -> bool``)]
+  val painted = Definition.new_definition
+    ("painted_def", ``painted x y <=> edge x y /\ colour x y``)
+  val shaded = Definition.new_definition
+    ("shaded_def", ``shaded x y z <=> triangle x y z /\ shade x y z``)
+  fun rule def t = Tactical.prove
+    (t, simpLib.SIMP_TAC boolSimps.bool_ss
+          [GSPECIFICATION, pairTheory.EXISTS_PROD, pairTheory.UNCURRY_DEF,
+           pairTheory.PAIR_EQ, def])
+  val pair = rule painted
+    ``!x y. painted x y ==> (x,y) IN {(a,b) | edge a b /\ painted a b}``
+  val triple = rule shaded
+    ``!x y z. shaded x y z ==>
+              (x,y,z) IN {(a,b,c) | triangle a b c /\ shaded a b c}``
+in
+val _ = check
+  ("BLAST takes a pair comprehension from a supplied introduction",
+   fn () => closes_within 20
+     (tableauLib.BLAST_TAC [clasetLib.Intro pair])
+     ([``painted a b``], ``?s. (a:num,b:num) IN s /\
+                                !x y. (x,y) IN s ==> edge x y``))
+val _ = check
+  ("BLAST takes a triple comprehension from a stored introduction",
+   fn () =>
+     let val cs = clasetLib.add_rule
+           {kind = clasetRules.Intro, safe = false, prio = NONE}
+           ("triples", triple) (clasetLib.the_claset ())
+     in closes_within 20 (tableauLib.CS_BLAST_TAC cs [])
+          ([``shaded a b c``],
+           ``?s. (a:num,b:num,c:num) IN s /\
+                 !x y z. (x,y,z) IN s ==> triangle x y z``)
+     end)
+end
+
 (* The safe methods read a membership in a former too: CLARIFY leaves
    the predicate itself as the assumption. *)
 val _ =
