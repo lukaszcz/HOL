@@ -5289,12 +5289,21 @@ local
                      provenance = step_provenance premise_step}
                 else [term]
             in SmtClause.from_literals literals theorem end
-      fun unique [] = []
-        | unique (literal :: rest) = literal ::
-            unique (List.filter (not o Term.aconv literal) rest)
-      val literals = SmtClause.literals premise
+      fun unique ([] : located_term list) = []
+        | unique (literal :: rest) = literal :: unique
+            (List.filter (not o Term.aconv (#term literal) o #term) rest)
+      val survivors = unique (resolution_occurrences
+        (step_located premise_step) (SmtClause.literals premise))
+      val clause = valOf (SmtClause.align (List.map #term survivors) premise)
+      val theorem = SmtClause.theorem clause
     in
-      valOf (SmtClause.align (unique literals) premise)
+      case survivors of
+        [only] => located_result "factoring" theorem only
+      | _ => {thm = theorem, clause = SOME clause,
+          located = {term = Thm.concl theorem,
+            provenance = if null survivors then AtomicProvenance
+                         else ApplicationProvenance
+                           ("or", List.map #provenance survivors)}}
     end
 
   (* The laws are stated over p and q; replay instantiates both at once. *)
@@ -12440,9 +12449,8 @@ local
               | _ => bad "macro resolution lacks its target clause")
           | _ => bad "unknown resolution rule"
         end
-      fun canonical_reordering () =
+      fun canonical_reordering target =
         let
-          val target = expect_one_arg "reordering" args
           fun contains_real_div term =
             Library.contains_const SmtReplayCanon.smt_rdiv_tm term orelse
             not (List.null
@@ -12466,6 +12474,16 @@ local
           handle Feedback.HOL_ERR _ =>
             replay_normalized_reordering strong_canon prems target
         end
+      fun align_reordering target =
+        case premise_steps of
+          [premise] =>
+            (case (#clause (#result premise), source_clause_literals target) of
+               (SOME clause, SOME literals) => SmtClause.align literals clause
+             | _ => NONE)
+        | _ => NONE
+      fun reorder target = SmtResource.or_else
+        (fn () => replay_reordering prems [target])
+        (fn () => canonical_reordering target)
       val handler = #replay_handler rule
       val (state_after, popped_hyp) =
         if pop_scope then
@@ -12529,6 +12547,9 @@ local
                            else general_step located))
         | _ => prove_stated ()
       fun recover fast_error =
+        if handler = HFactoring andalso length premise_steps <> 1 then
+          raise Feedback.HOL_ERR fast_error
+        else
         let
           val fallback = case target () of
               SOME located => SOME located
@@ -12666,26 +12687,26 @@ local
                in exact_result provenance theorem end
            | HImpliesElim => opaque ( replay_implies_elim prems)
            | HFactoring =>
-               clause_result "factoring has explicit occurrences"
-                 (replay_factoring premise_steps)
+               (case read_target (Option.map Susp.force) printed of
+                  NONE => replay_factoring premise_steps
+                | SOME target =>
+                    let
+                      val _ = expect_one_premise "factoring" prems
+                      val theorem = case align_reordering target of
+                          SOME clause => SmtClause.theorem clause
+                        | NONE => reorder (#term target)
+                    in located_result "factoring" theorem target end)
            | HReordering =>
                let
-                 val direct = case (premise_steps, located_args) of
-                     ([premise], [target]) =>
-                       (case (#clause (#result premise),
-                              source_clause_literals target) of
-                          (SOME clause, SOME literals) =>
-                            SmtClause.align literals clause
-                        | _ => NONE)
+                 val direct = case located_args of
+                     [target] => align_reordering target
                    | _ => NONE
                in case direct of
                    SOME clause => located_result "reordering"
                      (SmtClause.theorem clause) (List.hd located_args)
                  | NONE =>
                      let
-                       val theorem = SmtResource.or_else
-                         (fn () => replay_reordering prems args)
-                         canonical_reordering
+                       val theorem = reorder (expect_one_arg "reordering" args)
                      in case located_args of
                          [target] =>
                            if Term.aconv (Thm.concl theorem) (#term target) then
