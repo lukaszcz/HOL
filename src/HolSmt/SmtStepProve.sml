@@ -332,6 +332,35 @@ struct
     #theorem (SmtSkeletonDispatch.prove
       (SmtSkeletonDispatch.new_context leaf) t)
 
+  (* Keep the closed proof independent of contextual facts. If it
+     declines, check one implication over the ordered context and premises,
+     then replace explicit assumptions with their actual proof dependencies. *)
+  fun prove_scoped_skeleton premises scoped_terms target =
+    let
+      val context = SmtSkeletonDispatch.new_context SmtArithProve.prove
+      fun without_hypotheses () =
+        #theorem (SmtSkeletonDispatch.prove context target)
+      fun with_hypotheses () =
+        let
+          val hypotheses = scoped_terms () @ List.map Thm.concl premises
+          val implication =
+            List.foldr boolSyntax.mk_imp target hypotheses
+          val {theorem, ...} =
+            SmtSkeletonDispatch.prove context implication
+        in
+          List.foldl
+            (fn (hypothesis, result) =>
+              Thm.MP result (Thm.ASSUME hypothesis))
+            theorem hypotheses
+        end
+      val theorem = without_hypotheses ()
+        handle Feedback.HOL_ERR _ => with_hypotheses ()
+    in
+      List.foldl
+        (fn (premise, result) => Drule.PROVE_HYP premise result)
+        theorem premises
+    end
+
   (* The methods of one theory for [t], as rungs of a budget ladder.  The
      string searches are not among them (see [prove_under]).  String
      evaluation is left out if not [evaluate]. *)

@@ -9176,28 +9176,9 @@ local
               in proof end
         end
       fun replay_fp_contextual () =
-        let
-          val context = SmtSkeletonDispatch.new_context SmtArithProve.prove
-          fun without_hypotheses () =
-            #theorem (SmtSkeletonDispatch.prove context target)
-          fun with_hypotheses () =
-            let
-              val hypotheses = context_terms ()
-              val implication =
-                List.foldr boolSyntax.mk_imp target hypotheses
-              val {theorem, ...} =
-                SmtSkeletonDispatch.prove context implication
-            in
-              List.foldl
-                (fn (hypothesis, result) =>
-                  Thm.MP result (Thm.ASSUME hypothesis))
-                theorem hypotheses
-            end
-          val theorem = without_hypotheses ()
-            handle Feedback.HOL_ERR _ => with_hypotheses ()
-        in
-          discharge_prems theorem
-        end
+        SmtStepProve.prove_scoped_skeleton prems
+          (fn () => HOLset.listItems (#asserted_hyps state) @ #scope_hyps state)
+          target
       (* A CPC TRUST step is never accepted as a theorem.  Retain its exact
          proposition only as a deferred hypothesis; [check_proof_impl]
          removes it solely when another checked certificate step proves the
