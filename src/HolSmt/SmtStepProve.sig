@@ -40,7 +40,7 @@ sig
   (* A closed skeleton first, then checked asserted and live scope terms
      followed by the conclusions of the ordered actual premises. *)
   val prove_scoped_skeleton :
-    Thm.thm list -> (unit -> Term.term list) -> Term.term -> Thm.thm
+    Thm.thm list -> (unit -> Thm.thm list) -> Term.term -> Thm.thm
 
   (* A floating-point step with the caller's existing atom-lowering graph. *)
   val prove_fp_with_atom_lowering : Conv.conv -> Term.term -> Thm.thm

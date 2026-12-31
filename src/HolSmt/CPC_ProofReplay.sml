@@ -9177,8 +9177,8 @@ local
         end
       fun replay_fp_contextual () =
         SmtStepProve.prove_scoped_skeleton prems
-          (fn () =>
-            HOLset.listItems (#asserted_hyps state) @ #scope_hyps state)
+          (fn () => List.map Thm.ASSUME
+            (HOLset.listItems (#asserted_hyps state) @ #scope_hyps state))
           target
       (* A CPC TRUST step is never accepted as a theorem.  Retain its exact
          proposition only as a deferred hypothesis; [check_proof_impl]

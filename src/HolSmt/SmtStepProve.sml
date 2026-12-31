@@ -335,23 +335,27 @@ struct
   (* Keep the closed proof independent of contextual facts. If it
      declines, check one implication over the ordered context and premises,
      then replace explicit assumptions with their actual proof dependencies. *)
-  fun prove_scoped_skeleton premises scoped_terms target =
+  fun prove_scoped_skeleton premises scoped_premises target =
     let
       val context = SmtSkeletonDispatch.new_context SmtArithProve.prove
       fun without_hypotheses () =
         #theorem (SmtSkeletonDispatch.prove context target)
       fun with_hypotheses () =
         let
-          val hypotheses = scoped_terms () @ List.map Thm.concl premises
+          val scoped = scoped_premises ()
+          val explicit = List.map Thm.concl premises
+          val hypotheses = List.map Thm.concl scoped @ explicit
           val implication =
             List.foldr boolSyntax.mk_imp target hypotheses
           val {theorem, ...} =
             SmtSkeletonDispatch.prove context implication
+          val with_scope = List.foldl
+            (fn (premise, result) => Thm.MP result premise) theorem scoped
         in
           List.foldl
             (fn (hypothesis, result) =>
               Thm.MP result (Thm.ASSUME hypothesis))
-            theorem hypotheses
+            with_scope explicit
         end
       val theorem = without_hypotheses ()
         handle Feedback.HOL_ERR _ => with_hypotheses ()
