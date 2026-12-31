@@ -1,11 +1,12 @@
 (* The six tactics keep their search state per thread.  Four threads run
-   them at once on goals of the shapes their own suites use.  In each
+   them at once, each tactic on the goals of its own suite.  In each
    round one thread's tries are cut at random limits, and every try that
    finishes, the cut thread's later ones included, must give the result
    the tactic gave alone.  The threads also take Skolem names all along,
    and no name may come out twice.  Poly/ML only. *)
 open HolKernel Parse boolLib testutils
 open listTheory pred_setTheory
+open linarithCorpus clasimpCorpus pelletierCorpus aesopCorpus orderCorpus
 
 val thread_count = 4
 val round_count = 100
@@ -24,48 +25,20 @@ fun problems_for (tactic_name, tactic) goals : problem list =
 fun closed tm : goal = ([], tm)
 
 val problems =
-  problems_for ("AUTO_TAC", clasimpLib.AUTO_TAC [])
-    [closed ``!x:'a l. MEM x (x::l) /\ (LENGTH (x::l) = SUC (LENGTH l))``,
-     closed ``(x:'a) IN s /\ s SUBSET t ==> x IN t``,
-     closed ``(!x:'a. p x ==> q x) /\ p a ==> q a /\ ?y. q y``,
-     closed ``(m:num) < n /\ n < p ==> m + 1 < p /\ unknown m``] @
-  problems_for ("FORCE_TAC", clasimpLib.FORCE_TAC [])
-    [closed ``(!x:'a. p x ==> p (f x)) /\ p a ==> p (f (f (f a)))``,
-     closed ``(?x:'a. p x) /\ (!x. p x ==> q x) ==> ?y. q y``,
-     closed ``!l:'a list. (l = []) ==> (LENGTH (x::l) = 1)``,
-     closed ``(x:'a) IN s ==> x IN s UNION t``] @
+  problems_for ("AUTO_TAC", clasimpLib.AUTO_TAC []) auto_goals @
+  problems_for ("AUTO_TAC residue", clasimpLib.AUTO_TAC [])
+    auto_idempotence_goals @
+  problems_for ("FORCE_TAC", clasimpLib.FORCE_TAC []) force_goals @
   problems_for ("BLAST_TAC", tableauLib.BLAST_TAC [])
-    [closed ``?y:'a. !x. P y ==> P x``,
-     closed
-       ``~(?x:'a. ss x /\ Q x) /\ (!x. P x ==> Q x \/ R x) /\
-         (~(?x. P x) ==> ?x. Q x) /\ (!x. Q x \/ R x ==> ss x) ==>
-         ?x. P x /\ R x``,
-     closed
-       ``((?x:'a. !y. p x <=> p y) <=> ((?x. q x) <=> (!y. q y))) <=>
-         ((?x. !y. q x <=> q y) <=> ((?x. p x) <=> (!y. p y)))``,
-     closed
-       ``(!x:'a. f x /\ (g x ==> h x) ==> j x) /\
-         (!x. j x /\ h x ==> k x) /\ (!x. f x ==> g x) /\
-         (!x. f x ==> h x) ==> !x. f x ==> k x``] @
+    (map (closed o snd) pelletier_corpus) @
   problems_for ("AESOP_TAC", aesopLib.AESOP_TAC [])
-    [closed ``(p:bool) /\ q ==> q /\ p``,
-     closed ``(p ==> q) /\ (q ==> r) /\ p ==> (r:bool)``,
-     closed ``(!x:'a. p x ==> q x) /\ p a ==> ?y. q y``,
-     closed ``(x:'a) IN s INTER t ==> x IN t UNION u``] @
+    (map (closed o snd) list_strength_smoke @
+     map (closed o snd) pelletier_propositional_smoke @
+     map snd aesop_coupled_goals) @
   problems_for ("LINARITH_TAC", linarithLib.LINARITH_TAC [])
-    [closed ``(m:num) < n /\ n < p ==> m + 1 < SUC p - 1``,
-     closed ``(a:num) + b <= c ==> c < a ==> F``,
-     closed ``(x:num) DIV 4 <= x /\ x MOD 4 < 4``,
-     closed ``(x:num) < y ==> y < x``] @
+    (map (closed o #3) core_arith_examples) @
   problems_for ("ORDER_TAC", orderLib.ORDER_TAC [])
-    [closed
-       ``relation$WeakLinearOrder le ==> le a b /\ le b c ==>
-         le (a:'a) c``,
-     closed
-       ``!R a b c d.
-           relation$transitive R ==> R a b ==> R b c ==> R c d ==>
-           R (a:'a) d``,
-     closed ``!R a b c. R a b ==> R b c ==> R (a:'a) c``] @
+    (map (closed o snd) (order_proved @ order_refused)) @
   (* Supplied rules and facts, which each call keeps state for. *)
   problems_for ("AUTO_TAC supplied", clasimpLib.AUTO_TAC
                   [clasetLib.Intro SUBSET_TRANS])

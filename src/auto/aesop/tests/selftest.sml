@@ -7,6 +7,7 @@ fun test_valid tactic goal =
    assertion helpers once for the suites that reach linear arithmetic;
    with_arith_fact below is from there too. *)
 open linarithCorpus
+open aesopCorpus
 
 fun rewrite_rhs ss tm =
   snd
@@ -3849,16 +3850,6 @@ fun aesop_list_closes proposition =
       simpLib.++ (ss, list_strength_ss))
     aesop_closes proposition
 
-val list_strength_smoke =
-  [("append",
-   ``((x:'a) :: xs) ++ ys = x :: (xs ++ ys)``),
-   ("length",
-    ``LENGTH [(x:'a); y] = SUC (SUC 0)``),
-   ("reverse",
-    ``REVERSE [(x:'a); y] = [y; x]``),
-   ("membership",
-    ``MEM (x:'a) ([y] ++ xs) <=> (x = y) \/ MEM x xs``)]
-
 val _ =
   List.app
     (fn (name, proposition) =>
@@ -3866,13 +3857,6 @@ val _ =
         ("AESOP_TAC listTheory strength smoke: " ^ name,
          fn () => aesop_list_closes proposition))
     list_strength_smoke
-
-val pelletier_propositional_smoke =
-  [(1, ``(P ==> Q) <=> (~Q ==> ~P)``),
-   (2, ``~~P <=> P``),
-   (4, ``(~P ==> Q) <=> (~Q ==> P)``),
-   (5, ``((P \/ Q) ==> (P \/ R)) ==> (P \/ (Q ==> R))``),
-   (8, ``((P ==> Q) ==> P) ==> P``)]
 
 val _ =
   List.app
@@ -3893,17 +3877,6 @@ val _ =
    before one shared marker is assigned while another remains open; final
    replay must apply the available assignment rather than return the
    stale wrapper result unchanged. *)
-val aesop_coupled_goals =
-  [(30,
-    ([],
-     ``(!x:'a. P x \/ Q x ==> ~R x) /\
-       (!x. (Q x ==> ~ss x) ==> P x /\ R x) ==> !x. ss x``)
-    : Abbrev.goal),
-   (31,
-    ([],
-     ``~(?x:'a. P x /\ (Q x \/ R x)) /\ (?x. L x /\ P x) /\
-       (!x. ~R x ==> M x) ==> ?x. L x /\ M x``))]
-
 fun aesop_diagnostic goal =
   (ignore (residual (aesopLib.AESOP_TAC []) goal); "")
   handle error as HOL_ERR _ => General.exnMessage error

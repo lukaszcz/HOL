@@ -1,5 +1,6 @@
 open HolKernel testutils
 open orderLib
+open orderCorpus
 
 fun check (name, predicate) =
   (tprint name;
@@ -34,12 +35,9 @@ fun prove_with_budget budget theorems term =
     OrderLimitReached {kind = kind, usage = usage}
 
 val _ =
-  check
-    ("a chain of weak steps closes on transitivity alone",
-     fn () =>
-       proves
-         ``!R a b c d.
-             relation$transitive R ==> R a b ==> R b c ==> R c d ==> R a d``)
+  List.app
+    (fn (name, goal) => check (name, fn () => proves goal))
+    order_proved
 
 val _ =
   check
@@ -674,57 +672,6 @@ val _ =
 
 val _ =
   check
-    ("a named order is taken apart for its axioms",
-     fn () =>
-       proves
-         ``!le a b c.
-             relation$WeakLinearOrder le ==> le a b ==> le b c ==> le a c``)
-
-val _ =
-  check
-    ("two chains meeting head to tail are identified by antisymmetry",
-     fn () =>
-       proves
-         ``!le a b c.
-             relation$WeakOrder le ==>
-             le a b ==> le b c ==> le c a ==> (a = c)``)
-
-val _ =
-  check
-    ("a refused weak step is read as a strict one under totality",
-     fn () =>
-       proves
-         ``!le a b c.
-             relation$WeakLinearOrder le ==>
-             ~le a b ==> le a c ==> le c b ==> F``)
-
-val _ =
-  check
-    ("an equation joins the chain it stands in",
-     fn () =>
-       proves
-         ``!le a b c.
-             relation$WeakOrder le ==> le a b ==> (b = c) ==> le a c``)
-
-val _ =
-  check
-    ("a strict primitive chains as the strict part of its closure",
-     fn () =>
-       proves
-         ``!lt a b c.
-             relation$StrongLinearOrder lt ==>
-             lt a b ==> lt b c ==> ~(c = a)``)
-
-val _ =
-  check
-    ("a strict primitive chains in the spelling the goal uses",
-     fn () =>
-       proves
-         ``!lt a b c.
-             relation$StrongOrder lt ==> lt a b ==> lt b c ==> lt a c``)
-
-val _ =
-  check
     ("ORDER reuses strict goal reduction between admission and search",
      fn () =>
        let
@@ -793,17 +740,9 @@ val _ =
        end)
 
 val _ =
-  check
-    ("a step the chain does not reach is refused",
-     fn () =>
-       refuses
-         ``!R a b c.
-             relation$transitive R ==> R a b ==> R b c ==> R c a``)
-
-val _ =
-  check
-    ("a relation with no order axiom is refused",
-     fn () => refuses ``!R a b c. R a b ==> R b c ==> R a c``)
+  List.app
+    (fn (name, goal) => check (name, fn () => refuses goal))
+    order_refused
 
 (* The tactic reads the goal's own assumptions, which is how it is
    reached from inside a search: the axioms and the facts arrive there
