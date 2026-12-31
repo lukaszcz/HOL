@@ -492,7 +492,13 @@ Checked replay lowers square root, format conversion, and signed and
 unsigned word conversion through proved word circuits. Symbolic
 square-root lowering requires a packed width below 32 bits. Replay
 evaluates real conversions whose arguments are closed. Open real
-conversions enter the graph as opaque floating-point inputs.
+conversions enter the graph as opaque floating-point inputs. The
+`fp.rem` word circuit retains the full aligned dividend and has a checked
+all-format correspondence theorem. Shared proved simplification handles
+zero and infinite divisors before either checked solver is called; the
+solver is still invoked and its theorem is transported through that proof.
+Z3's incorrect finite nonzero remainder rewrite is refused by checked
+replay.
 
 Phase 4 FloatingPoint support and diagnostic matrix:
 

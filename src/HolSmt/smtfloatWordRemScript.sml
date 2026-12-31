@@ -1792,3 +1792,30 @@ Proof
   irule smtfp_rem_round_nonzero_sign >>
   metis_tac []
 QED
+
+(* The special divisor cases avoid the wide quotient circuit at every
+   format. They also give checked replay symbolic special-value rules. *)
+Theorem smtfp_rem_pzero:
+  smtfp_rem x (smtfp_pzero : ('t,'w) smtfp) = smtfp_nan
+Proof
+  qspec_then `x` strip_assume_tac smtfp_bits_surjective >>
+  `(smtfp_pzero : ('t,'w) smtfp) = smtfp_bits 0w 0w 0w` by
+    (irule smtfp_pzero_bits >> simp []) >>
+  asm_simp_tac (srw_ss())
+    [smtfp_rem_bits_cases, LET_THM, smtfp_nan_pattern_def,
+     smtfp_bits_nan]
+QED
+
+Theorem smtfp_rem_pinf:
+  smtfp_rem x (smtfp_pinf : ('t,'w) smtfp) =
+    if smtfp_is_nan x \/ smtfp_is_infinite x then smtfp_nan else x
+Proof
+  qspec_then `x` strip_assume_tac smtfp_bits_surjective >>
+  `(smtfp_pinf : ('t,'w) smtfp) = smtfp_bits 0w UINT_MAXw 0w` by
+    (irule smtfp_pinf_bits >> simp []) >>
+  asm_simp_tac (srw_ss())
+    [smtfp_rem_bits_cases, LET_THM, smtfp_is_nan_bits,
+     smtfp_is_infinite_bits, smtfp_nan_pattern_def] >>
+  Cases_on `e = UINT_MAXw` >> Cases_on `m = 0w` >>
+  fs [smtfp_bits_nan]
+QED

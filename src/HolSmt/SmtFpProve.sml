@@ -722,7 +722,10 @@ struct
       end
 
     val unconditional =
-      value_rule Conv.REWR_CONV smtfloatTheory.smtfp_mul_neg_neg ::
+      List.map (value_rule Conv.REWR_CONV)
+        [smtfloatWordRemTheory.smtfp_rem_pzero,
+         smtfloatWordRemTheory.smtfp_rem_pinf,
+         smtfloatTheory.smtfp_mul_neg_neg] @
       List.map (value_rule idempotent) idempotence_laws
 
     val translation_rewrites = List.map (value_rule Conv.REWR_CONV)

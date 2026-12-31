@@ -2601,6 +2601,19 @@ in
     (``smtfp_is_zero (x : (10,5) smtfp) /\ smtfp_is_infinite y ==>
        smtfp_is_zero (smtfp_div RTN x y)``, [thm_Z3p_v4]),
 
+    (* Remainder dispatch does not enter the wide division for these cases.
+       Check both the small format and binary32 through checked replay. *)
+    (``smtfp_rem (x : (4,3) smtfp) smtfp_pzero = smtfp_nan``,
+      [thm_Z3p_v4, thm_CVCp]),
+    (``~smtfp_is_nan (x : (4,3) smtfp) /\
+       ~smtfp_is_infinite x ==>
+       smtfp_rem x smtfp_pinf = x``, [thm_Z3p_v4, thm_CVCp]),
+    (``smtfp_rem (x : (23,8) smtfp) smtfp_pzero = smtfp_nan``,
+      [thm_Z3p_v4, thm_CVCp]),
+    (``~smtfp_is_nan (x : (23,8) smtfp) /\
+       ~smtfp_is_infinite x ==>
+       smtfp_rem x smtfp_pinf = x``, [thm_Z3p_v4, thm_CVCp]),
+
     (``smtfp_is_nan (smtfp_sqrt RNE (smtfp_ninf : (4,3) smtfp))``,
       [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_lt (x : (4,3) smtfp) smtfp_pzero ==>

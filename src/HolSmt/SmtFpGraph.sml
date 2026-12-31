@@ -383,6 +383,26 @@ struct
   val div_widths = normalised_rounder_widths
     (fn m => [("'p", Arbnum.+ (Arbnum.* (Arbnum.fromInt 3, m), Arbnum.two))])
 
+  (* Remainder aligns significands over the full exponent gap.  Its unsigned
+     dividend is wider than the rounder's intermediate word. *)
+  fun rem_widths formats =
+    let
+      val (e, f) = float_result formats
+      val n = exponent_max e
+      val s = Arbnum.+ (f, Arbnum.fromInt 5)
+      val dividend = Arbnum.+
+        (Arbnum.* (Arbnum.two, Arbnum.+ (n, f)), Arbnum.fromInt 5)
+      val bound = Arbnum.*
+        (Arbnum.two, Arbnum.+ (Arbnum.+ (n, f), Arbnum.fromInt 3))
+      val rounder = rounder_widths
+        {fraction = f, minimum = Arbnum.+ (e, Arbnum.two),
+         bound = bound}
+    in
+      [("'m", Arbnum.plus1 f), ("'d", dividend),
+       ("'h", Arbnum.* (Arbnum.two, s))] @
+      List.filter (fn (name, _) => name <> "'d") rounder
+    end
+
   val sqrt_widths = normalised_rounder_widths
     (fn m =>
       let val p = Arbnum.+ (m, Arbnum.fromInt 5)
@@ -1211,6 +1231,16 @@ struct
         {law = smtfloatWordDivTheory.smtfp_word_div_exact,
          circuit = smtfloatWordDivTheory.smtfp_word_div_def,
          widths = div_widths}},
+     {name = "smtfp_rem",
+      definitions =
+        smtfloatWordRemTheory.smtfp_word_rem_fields_def ::
+        smtfloatWordRemTheory.smtfp_word_rem_operands_def ::
+        smtfloatWordRemTheory.smtfp_word_rem_quotrem_def ::
+        rounder_definitions,
+      represent = rounded_representation
+        {law = smtfloatWordRemTheory.smtfp_word_rem_exact,
+         circuit = smtfloatWordRemTheory.smtfp_word_rem_def,
+         widths = rem_widths}},
      {name = "smtfp_sqrt",
       definitions = smtfloatWordSqrtTheory.smtfp_word_sqrt_step_def ::
         rounder_definitions,

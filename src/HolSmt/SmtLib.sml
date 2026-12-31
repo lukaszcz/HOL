@@ -10916,6 +10916,11 @@ end
   in
     (HOL_STRING_TO_SMT_TAC THEN
     NATIVE_FLOAT_TO_SMT_TAC THEN
+    (* Proved special divisors keep wide remainder circuits out of the
+       solver query, for both checked solver paths. *)
+    SIMP_TAC pureSimps.pure_ss
+      [smtfloatWordRemTheory.smtfp_rem_pzero,
+       smtfloatWordRemTheory.smtfp_rem_pinf] THEN
     (* This must precede num transfer: the native real numeral form lets the
        closed positivity proof erase the whole pow term, including its nat
        exponent. *)
