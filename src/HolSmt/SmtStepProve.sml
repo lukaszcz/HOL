@@ -369,6 +369,10 @@ struct
     SmtFpProve.fp_prove_with_atom_lowering lower_atom
       SmtArithProve.prove [] target
 
+  fun prove_fp_rewrite {prove_word, refuted, packed_facts} =
+    SmtFpProve.fp_prove_with_word_prover prove_word SmtArithProve.prove
+      refuted packed_facts
+
   (* The methods of one theory for [t], as rungs of a budget ladder.  The
      string searches are not among them (see [prove_under]).  String
      evaluation is left out if not [evaluate]. *)
@@ -382,8 +386,9 @@ struct
       case theory of
         FloatingPoint =>
           [rung "floating-point"
-             (SmtFpProve.fp_prove_with_decompositions_and_arith
-                SmtArithProve.prove [])]
+             (prove_fp_rewrite
+               {prove_word = SmtWordGraph.prove_with_retained,
+                refuted = Lib.K false, packed_facts = Lib.K []})]
       | Strings =>
           named "strings:rewrite" (SmtStringProve.string_step_rewrite_rung t)
           :: rung "strings:order" SmtSeqEquations.order_prove

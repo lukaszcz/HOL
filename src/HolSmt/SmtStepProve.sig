@@ -55,6 +55,12 @@ sig
      prove_boolean : Term.term list -> Term.term -> Thm.thm} ->
     Term.term list -> Term.term -> Thm.thm
 
+  (* An FP rewrite using the caller's checked packed facts and word context. *)
+  val prove_fp_rewrite :
+    {prove_word : Term.term -> Thm.thm, refuted : unit -> bool,
+     packed_facts : unit -> SmtFpProve.packed_witness list} ->
+    Term.term -> Thm.thm
+
   (* Equality of rounding modes expressed through their compared codes. *)
   val prove_rounding_comparison : Term.term -> Thm.thm option
   (* Fresh checked reconstruction under the caller's existing admission. *)
