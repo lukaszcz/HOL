@@ -15574,7 +15574,7 @@ type closing_retry =
    cut : searchBudget.budget -> unit,
    save : goal -> goal list * validation -> unit}
 
-fun auto_driver early make_support budget implications state viewed
+fun auto_driver (early,keep) make_support budget implications state viewed
       {deeper, searched, failures}
       {blast, depth}
       (closing : {rest : tactic, retry : closing_retry option} option)
@@ -15631,7 +15631,7 @@ fun auto_driver early make_support budget implications state viewed
         Tactical.EVERY
           [normalize, simplification,
            Tactical.THEN_LT (attempt initial_safe,early make_support),
-           attempt search, attempt final_safe])
+           attempt (keep search), attempt final_safe])
     fun close_with rest (retry : closing_retry option) simplification
           goal ctxt =
       let
@@ -15983,8 +15983,8 @@ fun with_pointwise_premise fresh depth cs facts
   end
 
 (* The views of auto in one reading of the invocation's facts. *)
-fun auto_bound (early,mark) fresh room extend bounds budget (deeper,finish)
-      {closing,facts,views=_} state cs (goal as (given,_)) =
+fun auto_bound (early,mark,last) fresh room extend bounds budget
+      (deeper,finish) {closing,facts,views=_} state cs (goal as (given,_)) =
   let
     fun polymorphic fact =
       if clasetFacts.has_schematic_types fact then
@@ -15998,8 +15998,55 @@ fun auto_bound (early,mark) fresh room extend bounds budget (deeper,finish)
       {deeper = deeper,
        searched = ref ([] : (Abbrev.goal * (unit -> deeper_search)) list),
        failures = ref []}
+    (* A witnessed equation can prove one branch as a rule but not as
+       an inserted premise. Keep the last proof made by ALLGOALS, after
+       branch_support, not a search or validation to repeat. *)
+    val BoundSimplification {own_budget,familiar,initial,checkpoint,
+          rules=SuppliedRuleBinding data,...} = state
+    fun independent () = own_budget andalso familiar andalso isSome checkpoint
+      andalso null (#controls data) andalso null (#counters data)
+    fun keep search g ctxt =
+      let val result as (left,validate) = search g ctxt
+      in
+        if null left andalso not (null facts) andalso
+           not (null (#witnessed data)) andalso independent () andalso
+           not (in_simplification ()) andalso private_trial cs initial ctxt
+        then ([],fn ts => let val th = validate ts
+                          in last := SOME (th,facts); th end)
+        else result
+      end
+    (* Only after the premise reading has finished. The two readings
+       need not have the same assumptions, even for the same conclusion.
+       Do not import an external hypothesis into either sequent. *)
+    fun complete (result as (gs,validate)) =
+      case (!last,gs,checkpoint) of
+          (SOME (th,originals),[(asl,w)],SOME saved) =>
+            let
+              val {candidate,application,...} = searchBudget.charger budget
+              (* Insertion validation runs outside this check. It can
+                 introduce the support even of an unused implication. *)
+              fun closed fact = (candidate (); null (clasetFacts.support fact))
+              fun local_proof context theorem =
+                let fun absent h =
+                      (candidate (); not (in_branch candidate context h))
+                in not (isSome (HOLset.find absent (Thm.hypset theorem))) end
+              fun trial () =
+                if (candidate (); aconv (concl th) w) andalso
+                   List.all closed originals andalso local_proof asl th then
+                  let val _ = application ()
+                      val proof = validate [th]
+                  in if local_proof given proof then ([],K proof)
+                     else result end
+                else result
+            in
+              if independent () then
+                try_proof saved trial (K result)
+              else result
+            end
+        | _ => result
     fun driver viewed closing =
-      auto_driver early (fn () => branch_support room given cs viewed state)
+      auto_driver (early,keep)
+        (fn () => branch_support room given cs viewed state)
         budget implications state viewed searches bounds closing
         (bound_simplification_driver viewed state) cs
   in
@@ -16019,9 +16066,9 @@ fun auto_bound (early,mark) fresh room extend bounds budget (deeper,finish)
             val retry = if extend then SOME {cut=cut,save=save,paths=paths}
                         else NONE
           in
-            closing_view_tactic state
+            complete (closing_view_tactic state
               (fn viewed => fn rest => driver viewed
-                 (SOME {rest=rest,retry=retry})) goal ctxt
+                 (SOME {rest=rest,retry=retry})) goal ctxt)
           end)
       | NONE =>
           with_pointwise_premise fresh (#depth bounds) cs facts state goal
@@ -16036,7 +16083,13 @@ fun auto_body_with early close_only bounds budget =
     val room = ref {candidates=witnessed_share, applications=witnessed_share,
                     normalization=witnessed_share}
     val extend = close_only orelse null (!callback_bindings)
-  in auto_bound (early room) (ref true) room extend bounds budget
+    val (start,mark) = early room
+    (* A proof cannot outlive the work refunded by a growth retry. *)
+    val last = ref NONE
+    fun save () =
+      let val saved = !last and undo = mark ()
+      in fn () => (last := saved; undo ()) end
+  in auto_bound (start,save,last) (ref true) room extend bounds budget
        (deeper_searches budget)
   end
 

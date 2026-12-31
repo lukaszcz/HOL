@@ -14771,6 +14771,52 @@ val _ =
              (((b ==> c) /\ (c ==> pointP10 ^s) /\ b) ==> ^ex)``
        end))
 
+(* Two labels for one code. The rule reading can use either to prove
+   the property of its value. The premise reading instead proves that
+   the packet is ready, by simplifying the conditional in that fact. *)
+val _ =
+  check
+    ("AUTO combines branch proofs from different readings of the facts",
+     in_new_theory "labelledPacketFixture" (fn () =>
+       let
+         val _ = new_constant ("code", ``:num -> num``)
+         val defs =
+           [new_definition ("link_def", ``link n x <=> code x = n``),
+            new_definition ("value_def", ``value n = SUC n``),
+            new_definition ("label_def", ``label x = SUC (code x)``),
+            new_definition ("ok_def", ``ok n <=> 0 < n:num``),
+            new_definition ("ready_def", ``ready n <=> 0 <= n:num``),
+            new_definition ("pack_def", ``pack n = SUC n``),
+            new_definition ("send_def",
+              ``send n = if ready (pack n) then pack n else 0``)]
+         fun rule tm = Tactical.prove (tm,Tactical.THEN
+           (Rewrite.REWRITE_TAC (arithmeticTheory.ZERO_LESS_EQ :: defs),
+            numLib.DECIDE_TAC))
+         val laws = map rule
+           [``!n. ready (pack n) ==> (send n = pack n)``,
+            ``!n. ok (pack n)``,
+            ``!b a c. ok a ==> ready (if b then a else c)``,
+            ``!n x. link n x ==> (value n = label x)``]
+         val auto = clasimpLib.AUTO_TAC laws
+         val links = [``link n x``,``link n y``]
+         val all = ``!x. P (label x)``
+         val property = ``(P:num->bool) (value n)``
+         val packet = ``ok (send n)``
+         val wire = ``wire:bool``
+         val extra = Drule.ADD_ASSUM wire (hd laws) :: tl laws
+         val compose = Tactical.EVERY
+           [Tactic.X_GEN_TAC wire, clasimpLib.AUTO_TAC extra,
+            Tactic.ACCEPT_TAC (rule packet)]
+         fun both pair = valid_closes auto
+           (links @ [all],boolSyntax.mk_conj pair)
+       in
+         both (property,packet) andalso both (packet,property) andalso
+         valid_closes compose
+           (links @ [all],``!wire:bool. ^property /\ ^packet``) andalso
+         leaves [(links,property)] auto
+           (links,``(^all ==> ^property) /\ ^property``)
+       end))
+
 (* A proof of the existential needs both assumptions. Even when the
    conclusion is shared, it cannot settle the other branch. *)
 val _ =

@@ -334,6 +334,17 @@ the total, so the second can overdraw it.
   ordinary search and its continuation; AUTO makes no extra cuts there.
   In an unsliced reading AUTO uses only the work left above one full
   goal's allowance, so that another goal can still have that allowance.
+  When a witnessed rewrite is supplied, standalone AUTO can keep the
+  last theorem its ordinary search proved. If a closing reading leaves
+  just that conclusion, require the original facts to be closed: their
+  insertion could otherwise add hypotheses after validation. Check the
+  theorem's hypotheses against the remaining assumptions and those of
+  the reconstructed proof against the inputs to that reading. Use the
+  call's witness share (C for facts, hypotheses and comparisons) and
+  one application for the validation. No search, rule or rewrite is
+  repeated. A miss restores the checkpoint; a growth retry discards the
+  proof with the work refunded. Detected counted rewrites, controls,
+  wrappers and callbacks preclude this reuse.
   In the reading that can leave goals, each classical stage of AUTO uses
   DEEPEN's schedule for loose steps (`clasetSearch.depth_schedule`).
   Splitting a formula about an unknown predicate can make almost every
