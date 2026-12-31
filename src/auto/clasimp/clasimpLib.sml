@@ -16537,12 +16537,25 @@ fun searching_in_turns name body =
        let
          val budget = normalization_budget ()
          val steps = search_budget ()
+         (* Keep the first reading's declarations. A turn can stop a
+            search and run the body again, but the binder trial belongs
+            to the call, once, after the ordinary readings. *)
+         val pending = ref NONE
+         val first = ref (boolSyntax.is_forall (snd goal))
+         fun offer trial =
+           if !first then (first := false; pending := SOME trial) else ()
+         val run = body (without_copies goal,offer) budget
+         fun round turns g c =
+           run turns g c handle error as HOL_ERR _ =>
+             case !pending of
+                 NONE => raise error
+               | SOME trial =>
+                   (pending := NONE; trial goal (fn () => raise error))
        in
          guard steps (fn () => guard budget (fn () =>
            searchTurns.taking_turns
              {charge = searchBudget.charge_many steps searchBudget.Application,
-              budget = budget}
-             (body (without_copies goal) budget) goal ctxt))
+              budget = budget} round goal ctxt))
        end)
 
 (* An existential conclusion whose witnesses the assumptions name is
@@ -16625,6 +16638,60 @@ fun clarsimp_driver changed budget
 val CS_CLARSIMP_TAC =
   CS_of_with "CS_CLARSIMP_TAC" normalization_budget true
     (clarsimp_driver Tactical.CHANGED_TAC)
+
+(* Opening [!x. ?n. (x = a ==> P x n) /\ Q x n] in clarification
+   makes x a caller free. Substitution can then fix n at a value good
+   only at a. Search from the binder instead: exI admits the parameter
+   and safe saturation keeps its equation while the witness is shared. *)
+fun guarded_witness budget w =
+  let
+    val _ = specialization_scan (#candidate (searchBudget.charger budget))
+      (searchBudget.charge_many budget searchBudget.Candidate) [] w
+    val (parameters, quantified) = boolSyntax.strip_forall w
+    val (witnesses, body) = boolSyntax.strip_exists quantified
+    val parts = boolSyntax.strip_conj body
+    fun guarded x =
+      not (boolSyntax.tmem x witnesses) andalso
+      List.exists (one_point_conjunct x) parts andalso
+      let
+        val mentions = List.filter (free_in x) parts
+        fun shared n =
+          case List.filter (free_in n) mentions of
+              uses as _ :: _ :: _ => List.exists (one_point_conjunct x) uses
+            | _ => false
+      in List.exists shared witnesses end
+  in not (null witnesses) andalso List.exists guarded parameters end
+
+(* A remaining conjunct [U n] may be a rewrite to truth only after
+   [n] is fixed. Match an installed equation at the root; do not invoke
+   the caller's simplifier or let a rewrite instantiate the witness. If
+   a rewrite could have a hidden bound, use the claset alone. *)
+fun witness_claset budget ss cs =
+  let
+    val {candidate,normalization,...} = searchBudget.charger budget
+    fun closing w source =
+      let
+        val _ = candidate ()
+        val rule = #2 (simpLib.source_rewrite source)
+      in
+        if boolSyntax.is_eq (concl rule) andalso
+           aconv (boolSyntax.rhs (concl rule)) boolSyntax.T andalso
+           HOLset.isEmpty (Thm.hypset rule) then
+          (normalization ();
+           SOME (Conv.REWR_CONV rule w) handle HOL_ERR _ => NONE)
+        else NONE
+      end
+    fun close (goal as (_,w)) ctxt =
+      case Lib.get_first (closing w) (simpLib.rewrite_source_handles ss) of
+          SOME eq => Tactic.ACCEPT_TAC (Drule.EQT_ELIM eq) goal ctxt
+        | NONE => raise ERR "witness_claset" "no closing rewrite"
+  in
+    if unbounded_rewrites ss andalso
+       visible_maker (#history (traversal_flags ss)) then
+      clasetLib.add_unsafe_wrapper
+        ("witness",fn step => NTactical.NORELSE (step,NTactical.LIFT close)) cs
+    else cs
+  end
 
 (* Before searching, try the witnesses the assumptions already give.
    No simplification is needed to prove [?x. P x /\ Q x] from [P c]
@@ -16709,12 +16776,48 @@ fun restore_normalized_target target validation theorems =
 fun deferred_bound_driver make _ state cs =
   deferred_view_tactic state (fn viewed => make viewed state cs)
 
+(* Do not run any of the user's procedures on the extra branch. Only
+   a closed proof valid for the original goal can leave this reading.
+   Limit applications too: safe steps can grow at any depth. *)
+fun search_readings (smaller,offer) budget name engine reading
+      (state as BoundSimplification
+         {checkpoint,initial,own_budget,rules=SuppliedRuleBinding data,...})
+      cs (goal as (_,w)) ctxt =
+  let
+    fun attempt original miss =
+      case checkpoint of
+          NONE => miss ()
+        | SOME saved =>
+            let
+              fun trial () =
+                if boolSyntax.goal_eq goal original andalso
+                   guarded_witness budget w then
+                  Tactical.VALID
+                    (classicalLib.CS_DEPTH_SOLVE_TAC_BUDGETED budget
+                       {dup=false} 6 (witness_claset budget initial cs))
+                    original ctxt
+                else miss ()
+            in
+              if own_budget andalso null (#controls data) andalso
+                 null (#counters data) andalso null (#witnessed data) andalso
+                 not (in_simplification ()) andalso
+                 private_trial cs initial ctxt then
+                try_proof saved
+                  (searchBudget.with_at_most budget
+                     searchBudget.Application 48 trial) miss
+              else miss ()
+            end
+    val _ = offer attempt
+  in
+    deferred_bound_driver (search_bound smaller budget name engine)
+      reading state cs goal ctxt
+  end
+
 fun CS_search name engine cs ss =
   searching_in_turns name
-    (fn smaller => fn budget => fn turns =>
+    (fn attempts => fn budget => fn turns =>
        CS_of_budget (fn () => budget) false
-         (fn _ => deferred_bound_driver
-           (search_bound smaller budget name (engine turns))) cs ss
+         (fn _ => search_readings attempts budget name (engine turns)) cs ss
          (fn _ => fn run => run ()))
 
 val fast_search = classicalLib.CS_FAST_TAC_IN_TURNS
@@ -18046,10 +18149,18 @@ fun force name =
 
 fun search name engine start arguments =
   searching_in_turns name
-    (fn smaller => fn budget => fn turns =>
+    (fn (smaller,offer) => fn budget => fn turns =>
        public_bound_using_checked true budget clasetLib.SearchFacts
-         (deferred_bound_driver
-            (search_bound smaller budget name (engine turns)))
+         (fn reading =>
+            let
+              (* The trial cannot discharge inserted facts from outside
+                 the interpretation of the arguments. *)
+              fun independent trial =
+                if null (#facts reading) then offer trial else ()
+            in
+              search_readings (smaller,independent) budget name (engine turns)
+                reading
+            end)
          start arguments)
 
 (* An inserted copy of a witnessed fact can spend the counted rewrites

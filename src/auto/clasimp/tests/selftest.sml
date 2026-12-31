@@ -14302,9 +14302,9 @@ val _ =
    and substitutes through them.  The search keeps the equality while
    another goal shares such an unknown, and substitutes where none does,
    and finds the proofs fast, slow and fast_force find in Isabelle2025-2.
-   FASTFORCE's simplification still rewrites with the equality where the
-   equality's branch comes first.  Not corpus entries; the review of
-   2026-12-22 found them. *)
+   Clarifying the outer universal before search would turn [x] into a
+   free variable, so the equality would no longer be kept. Not corpus
+   entries; the review of 2026-12-22 found them. *)
 fun keeps_admitted_equalities () =
   let
     val saved = Context.snapshot ()
@@ -14321,28 +14321,85 @@ fun keeps_admitted_equalities () =
             ("hs_kS_def", ``hs_kS (a:num) b <=> b = hs_kg a``)
         val t_def =
           boolLib.new_definition ("hs_kT_def", ``hs_kT (a:num) <=> a = hs_kc``)
-        fun rule definition statement =
-          clasetLib.Intro
-            (Tactical.prove
-               (statement, Rewrite.REWRITE_TAC [definition]))
-        val rules =
-          [rule r_def ``!a. hs_kR a (hs_kg a)``,
-           rule s_def ``!a. hs_kS a (hs_kg a)``,
-           rule t_def ``hs_kT hs_kc``]
+        fun proof definition statement =
+          Tactical.prove (statement, Rewrite.REWRITE_TAC [definition])
+        val r = proof r_def ``!a. hs_kR a (hs_kg a)``
+        val s = proof s_def ``!a. hs_kS a (hs_kg a)``
+        val rules = map clasetLib.Intro [r, s, proof t_def ``hs_kT hs_kc``]
         fun all_close tactics goals =
           List.all
             (fn tactic =>
                List.all (fn goal => closes (tactic rules) ([], goal)) goals)
             tactics
         val searches = [classicalLib.FAST_TAC, classicalLib.SLOW_TAC]
+        val guarded =
+          ``!x:num. ?n:num. (x = hs_kc ==> hs_kR x n) /\ hs_kS x n``
+        (* The viewed reading can close after a raw miss. An intervening
+           search could spend the only rewrite it needs at that point. *)
+        fun counted () =
+          let
+            val _ = new_constant ("hs_kh", ``:num -> num``)
+            val i = new_definition ("hs_ki_def", ``hs_ki (a:num) = hs_kh a``)
+            val v = new_definition
+              ("hs_kV_def", ``hs_kV (a:num) (b:num) = T``)
+            val w = new_definition ("hs_kW_def", ``hs_kW (a:num) = T``)
+            val y = new_definition ("hs_kY_def", ``hs_kY (a:num) = T``)
+            val cs = add_intros
+              [("hs_r",r),("hs_v",proof v ``!a. hs_kV a (hs_kg a)``)]
+              (clasetLib.the_claset ())
+            val ss = simpLib.++ (boolSimps.bool_ss, simpLib.rewrites
+              [i,proof y ``!a. hs_kY (hs_ki a)``,
+               proof v ``!a. hs_kV a (hs_kg (hs_ki hs_kc))``,
+               BoundedRewrites.Once (proof w ``!a. hs_kW (hs_kg a)``)])
+          in
+            closes (clasimpLib.CS_FASTFORCE_TAC cs ss)
+              ([], ``!x. ?n. (x = hs_kh hs_kc ==> hs_kR x n) /\
+                             hs_kV x n /\ hs_kW n /\ hs_kY (hs_kh n)``)
+          end
+        (* The last conjunct needs a rewrite after the witness is known.
+           Check the support of the replayed proof as well. *)
+        fun mixed () =
+          let
+            val u_def = new_definition ("hs_kU_def", ``hs_kU (a:num) = T``)
+            val rewrite = proof u_def ``!a. hs_kU (hs_kg a)``
+            (* Only the binder trial reaches [U (g x)]. It may use the
+               rewrite there but must not run a caller conversion. *)
+            val called = ref false
+            val observe = simpLib.std_conv_ss
+              {name="watch_witness",pats=[``hs_kU (hs_kg x)``],
+               conv=fn _ => (called := true; raise Conv.UNCHANGED)}
+            val base = simpLib.++ (clasimpLib.clasimp_ss (), observe)
+            val ss = simpLib.++ (base, simpLib.rewrites [rewrite])
+            val support = ``hs_support:bool``
+            val cs = add_intros [("hs_r", Drule.ADD_ASSUM support r),
+                                 ("hs_s", s)] (clasetLib.the_claset ())
+            val goal =
+              ``!x. ?n. (hs_kc = x ==> hs_kR x n) /\ hs_kS x n /\ hs_kU n``
+          in
+            case test_valid (clasimpLib.CS_FASTFORCE_TAC cs ss)
+                   ([support], goal) of
+                ([], validate) =>
+                  let val th = validate []
+                  in aconv (concl th) goal andalso
+                     Lib.list_eq aconv (hyp th) [support] andalso
+                     tactic_fails (clasimpLib.CS_FASTFORCE_TAC cs base)
+                       ([support], goal) andalso not (!called) end
+              | _ => false
+          end
       in
         all_close (clasimpLib.FASTFORCE_TAC :: searches)
           [``?m:num. !x:num. ?n:num. (x = m ==> hs_kR x n) /\ hs_kS x n``,
            ``?m:num. !x:num. ?n:num. hs_kS x n /\ (x = m ==> hs_kR x n)``,
            ``!x:num. ?n:num. x = hs_kc ==> hs_kT x \/ hs_kS n n``]
         andalso
-        all_close searches
-          [``!x:num. ?n:num. (x = hs_kc ==> hs_kR x n) /\ hs_kS x n``]
+        all_close (clasimpLib.FASTFORCE_TAC :: clasimpLib.SLOWSIMP_TAC ::
+                   clasimpLib.BESTSIMP_TAC :: searches) [guarded] andalso
+        mixed () andalso counted () andalso
+        tactic_fails (clasimpLib.FASTFORCE_TAC
+          (clasetLib.Del "clasetSeed$EXISTS_INTRO_THM" :: rules))
+          ([], guarded) andalso
+        tactic_fails (clasimpLib.FASTFORCE_TAC rules)
+          ([], ``?n:num. !x:num. (x = hs_kc ==> hs_kR x n) /\ hs_kS x n``)
       end
   in
     Portable.finally (fn () => Context.restore saved) run ()
