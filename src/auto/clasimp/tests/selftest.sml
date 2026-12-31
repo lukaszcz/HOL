@@ -13095,6 +13095,47 @@ val _ =
 fun opaque_rule definitions quotation =
   Tactical.prove (Parse.Term quotation, Rewrite.REWRITE_TAC definitions)
 
+(* A proof of the first case uses neither side of the unrelated splits.
+   The last split, in contrast, must supply the first witness on both
+   branches. *)
+val _ =
+  check
+    ("FORCE skips sibling cases only with a proof of their parent",
+     in_new_theory "forceCasesFixture" (fn () =>
+       let
+         val _ = List.app (fn n => new_constant (n, ``:num -> bool``))
+           ["fcP", "fcQ", "fcA", "fcB"]
+         val def = new_definition
+           ("fcW_def", ``fcW (x:num) = (($? fcP) /\ ($? fcQ))``)
+         val fact = opaque_rule [def] `($? fcP) /\ ($? fcQ) ==> fcW 0`
+         val force = clasimpLib.FORCE_TAC [fact]
+         fun split j =
+           let val n = numSyntax.term_of_int (j + 1)
+           in boolSyntax.mk_disj (mk_comb (``fcA``,n), mk_comb (``fcB``,n))
+           end
+         fun cases k ps = (List.tabulate (k,split) @ ps, ``fcW 0``)
+         fun proved facts ps =
+           case clasimpLib.FORCE_TAC facts (cases 9 ps)
+                  (Context.snapshot ()) of
+               ([],v) =>
+                 let val th = v []
+                     val expected = ps @ List.concat (map hyp facts)
+                 in aconv (concl th) ``fcW 0`` andalso
+                    List.all (fn h => Lib.op_mem aconv h expected) (hyp th)
+                    andalso List.all (fn h => Lib.op_mem aconv h (hyp th))
+                              expected
+                 end
+             | _ => false
+       in
+         proved [fact] [``fcP 3 /\ fcQ 4``] andalso
+         proved [Thm.ASSUME (concl fact)] [``fcP 3 /\ fcQ 4``] andalso
+         proved [Thm.CONJUNCT1 (Thm.ASSUME ``fcP 3 /\ fcA 3``),fact]
+           [``fcQ 4``] andalso
+         proved [] [concl fact,``fcP 3 /\ fcQ 4``] andalso
+         proved [fact] [``fcP 3 \/ fcP 5``, ``fcQ 4``] andalso
+         tactic_fails force (cases 3 [``fcP 3 \/ fcB 0``, ``fcQ 4``])
+       end))
+
 fun depth_searches_close goal rules =
   List.all (fn tactic => closes_within 10 (tactic rules) goal)
     [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,

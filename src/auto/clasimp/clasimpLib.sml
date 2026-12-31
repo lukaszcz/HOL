@@ -16595,7 +16595,118 @@ fun force_search schedule {own_budget} {vain, tableau_budget} budget cs
                                   "all FORCE search engines exhausted")
   end
 
-fun force_driver name own_budget {vain, failures, tableau_budget} budget
+(* Simplification can split every disjunction before search gets to
+   use a common premise. Try to prove that premise directly. Even when
+   the witness depends on a case, the two arms can prove the same
+   existential without splitting any other assumption. *)
+fun force_cases budget cs facts (asl,w) =
+  let
+    val limit = searchBudget.child budget
+      {candidates=SOME witnessed_share, applications=SOME witnessed_share,
+       normalization=SOME witnessed_share}
+    val undo = searchBudget.checkpoint limit
+    exception Miss
+    exception Spent
+    fun require b = if b then () else raise Miss
+    (* An unbounded ancestor may have less than a share of counter
+       space left. Reserve one unit without recording a refusal. *)
+    fun charge kind =
+      if searchBudget.reserve limit kind 1 = 1 then () else raise Spent
+    fun candidate () = charge searchBudget.Candidate
+    fun infer f x = (charge searchBudget.Application;
+                     charge searchBudget.Normalization; f x)
+    val scan = scan_rigid candidate
+    fun enabled kind safe = has_logical_rule candidate cs
+      (fn spec => #kind spec = kind andalso #safe spec = safe)
+    val intro = enabled clasetRules.Intro
+    val elim = enabled clasetRules.Elim true
+    fun disj t = (candidate (); boolSyntax.is_disj t)
+    fun prepare t =
+      let val th = infer ASSUME t
+      in
+        if boolSyntax.is_conj t then
+          (require (elim clasetSeedTheory.CONJ_ELIM_THM);
+           List.app (fn _ => charge searchBudget.Application)
+             (boolSyntax.strip_conj t);
+           infer Drule.CONJUNCTS th)
+        else [th]
+      end
+    val given = Susp.delay (fn () =>
+      List.concat (map prepare (List.filter (not o disj) asl)))
+    fun witness t =
+      let
+        val _ = require (is_comb t andalso
+                         same_const (rator t) boolSyntax.existential)
+        val p = rand t
+        fun names u = (candidate (); is_comb u andalso aconv (rator u) p)
+        fun introduce th =
+          let val rule = infer (Drule.ISPECL [p,rand (concl th)])
+                           clasetSeedTheory.EXISTS_INTRO_THM
+          in infer (Conv.CONV_RULE (Conv.RAND_CONV Drule.ETA_CONV))
+               (infer (MP rule) th) end
+        fun both u =
+          if not (disj u) then NONE
+          else
+            let val (l,r) = boolSyntax.dest_disj u
+                fun arm a = introduce (infer ASSUME a)
+            in
+              if names l andalso names r andalso elim boolTheory.OR_ELIM_THM
+              then SOME (infer (DISJ_CASES (infer ASSUME u) (arm l)) (arm r))
+              else NONE
+            end
+      in
+        case List.find (names o concl) (Susp.force given) of
+            SOME th => introduce th
+          | NONE =>
+              case Lib.get_first both asl of
+                  SOME th => th
+                | NONE => raise Miss
+      end
+    (* Inserted copies are still assumptions here. Their outer
+       validation supplies the actual facts and their hypotheses. *)
+    fun use rule =
+      let
+        val _ = candidate ()
+        val t = concl rule
+        val (premise,target) = boolSyntax.dest_imp_only t
+        val _ = scan t
+        val _ = require (aconv target w andalso null (free_vars t) andalso
+                         null (type_vars_in_term t))
+        val _ = HOLset.app scan (Thm.hypset rule)
+        val _ = require (intro false clasetSeedTheory.EXISTS_INTRO_THM)
+        val _ = require (not (boolSyntax.is_conj premise) orelse
+                         intro true boolTheory.AND_INTRO_THM)
+        fun prove_part p =
+          if boolSyntax.is_conj p then
+            let val (l,r) = boolSyntax.dest_conj p
+            in infer (CONJ (prove_part l)) (prove_part r) end
+          else witness p
+        val proof = infer (MP rule) (prove_part premise)
+      in
+        if aconv (concl proof) w andalso
+           supported candidate (hyp rule) asl proof then SOME proof else NONE
+      end handle HOL_ERR _ => NONE | Miss => NONE
+    fun attempt () =
+      let
+        val _ = case List.filter disj asl of _::_::_ => () | _ => raise Miss
+        val premises = List.filter boolSyntax.is_imp_only asl
+        val _ = require (not (null facts andalso null premises))
+        val _ = List.app scan (w::asl)
+        (* Prefer identity to a citation with additional hypotheses. *)
+        val _ = require (not (in_branch candidate asl w))
+        fun fact f = (candidate (); use (clasetFacts.source f))
+      in
+        case Lib.get_first fact facts of
+            NONE => if not (null premises) andalso
+                       elim clasetSeedTheory.IMP_CELIM_THM
+                    then Lib.get_first (use o infer ASSUME) premises else NONE
+          | proof => proof
+      end
+    val result = attempt ()
+      handle Spent => NONE | Miss => NONE | HOL_ERR _ => NONE
+  in case result of NONE => (undo (); NONE) | proof => proof end
+
+fun force_driver name own_budget {vain, failures, tableau_budget} budget early
       ({policy,ss,simplify,search_simp,written_out,...} :
         simplification_driver) cs =
   let
@@ -16634,7 +16745,10 @@ fun force_driver name own_budget {vain, failures, tableau_budget} budget
          Tactical.TRY safe,
          search]
   in
-    must_close name script
+    fn g => fn c =>
+      case early g c of
+          SOME th => ([],K th)
+        | NONE => must_close name script g c
   end
 
 (* The simplifier without its views, then with them.  The tableau does not
@@ -16645,14 +16759,25 @@ fun force_readings name (own as {own_budget}) budget =
   let
     val tableau_budget =
       if own_budget then searchBudget.create tableau_limits else budget
+    val fresh = ref true
   in
-    fn _ => fn state => fn cs =>
+    fn {closing,facts,views} => fn state => fn cs =>
       let
         val earlier =
           {vain = ref [], failures = ref [], tableau_budget = tableau_budget}
+        val BoundSimplification {rules=SuppliedRuleBinding data,initial,
+              familiar,checkpoint,...} = state
+        fun early (g as (_::_::_,_)) c =
+              if !fresh andalso not (isSome closing) andalso null views
+                 andalso familiar andalso isSome checkpoint andalso
+                 null (#controls data) andalso null (#counters data) andalso
+                 not (in_simplification ()) andalso private_trial cs initial c
+              then (fresh := false; force_cases budget cs facts g)
+              else NONE
+          | early _ _ = NONE
       in
         deferred_view_tactic state (fn viewed =>
-          force_driver name own earlier budget
+          force_driver name own earlier budget early
             (bound_simplification_driver viewed state) cs)
       end
   end
@@ -18463,10 +18588,10 @@ fun AUTO_TAC theorems =
 
 fun FORCE_TAC theorems = force "FORCE_TAC" in_context theorems
 
-fun FORCE_TAC_BUDGETED budget =
+fun FORCE_TAC_BUDGETED budget theorems goal ctxt =
   public_bound_using_callers budget clasetLib.SearchFacts
     (force_readings "FORCE_TAC" {own_budget = false} budget)
-    in_context
+    in_context theorems goal ctxt
 
 val FASTFORCE_TAC = search "FASTFORCE_TAC" fast_search in_context
 val SLOWSIMP_TAC = search "SLOWSIMP_TAC" slow_search in_context
