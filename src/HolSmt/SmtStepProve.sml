@@ -994,6 +994,20 @@ struct
                 (fn _ => NONE)
             else NONE
 
+  fun prove_rounding_comparison target =
+    case Lib.total boolSyntax.dest_eq target of
+      NONE => NONE
+    | SOME (comparison, _) =>
+        case Lib.total boolSyntax.dest_eq comparison of
+          NONE => NONE
+        | SOME (mode, _) =>
+            if SmtFpProve.is_rounding_type (Term.type_of mode) then
+              on_ordinary_refusal
+                (fn () => SOME (profile "rounding-comparison"
+                  SmtFpProve.prove_rounding_comparison target))
+                (fn _ => NONE)
+            else NONE
+
   fun prove_using skip_card card_context premises target =
     SmtSeqEquations.with_cancellation_cache
       (prove_under skip_card card_context premises) target

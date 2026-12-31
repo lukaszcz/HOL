@@ -39,4 +39,7 @@ sig
 
   (* An implication from an explicit guard to an application equality. *)
   val prove_guarded_congruence : Term.term -> Thm.thm option
+
+  (* Equality of rounding modes expressed through their compared codes. *)
+  val prove_rounding_comparison : Term.term -> Thm.thm option
 end

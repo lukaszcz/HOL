@@ -8188,26 +8188,7 @@ local
       val _ = collect target
     in !sources end
 
-  val rounding_type =
-    Type.mk_thy_type {Thy = "smtfloat", Tyop = "smt_rounding", Args = []}
-  fun is_rounding_type ty = ty = rounding_type
-
-  (* A CPC rounding comparison may use the concrete code for either
-     constructor. Evaluate only such codes, leaving symbolic modes opaque. *)
-  fun rounding_comparison target =
-    let
-      val (m, n) = boolSyntax.dest_eq (boolSyntax.lhs target)
-      val law = Drule.SPECL [m, n]
-        smtfloatReplayWordTheory.smtfp_cvc_rounding_compare
-      fun code term =
-        if Term.is_const (Term.rand term) then bossLib.EVAL term
-        else Thm.REFL term
-      val codes = Conv.RAND_CONV (Conv.RAND_CONV
-        (Conv.THENC (Conv.LAND_CONV code, Conv.RAND_CONV code)))
-    in
-      if Term.aconv target (Thm.concl law) then law
-      else SmtSkeletonProve.exact_conclusion target (Conv.CONV_RULE codes law)
-    end
+  val is_rounding_type = SmtFpProve.is_rounding_type
 
   fun replay_trust_admitted_mode_using word_circuit bag_sources
       candidate_validation
@@ -9629,13 +9610,7 @@ local
           profile "CPC(rung:trust/guarded-congruence)"
             SmtStepProve.prove_guarded_congruence target
         else
-          ((if boolSyntax.is_eq target andalso
-                 boolSyntax.is_eq (boolSyntax.lhs target) andalso
-                 is_rounding_type (Term.type_of
-                   (boolSyntax.lhs (boolSyntax.lhs target))) then
-           SOME (rounding_comparison target)
-         else NONE)
-           handle Feedback.HOL_ERR _ => NONE)
+            SmtStepProve.prove_rounding_comparison target
       fun word_equality_target () =
         let val (left, right) = boolSyntax.dest_eq target
         in
