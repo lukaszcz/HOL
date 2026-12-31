@@ -6670,8 +6670,6 @@ local
      valid for smt_rdiv, so never assert it.  Return only a reflexive theorem
      for this exact shape; irrelevant congruence branches discard reflexive
      premises, while any proof that actually needs the rewrite still fails. *)
-  val smtfp_eq_components_law = smtfloatTheory.smtfp_eq_components
-
   val fp_canonical_fact_laws = ThreadCell.new (fn () =>
     (Redblackmap.mkDict Type.compare :
       (Type.hol_type, Term.term * Thm.thm) Redblackmap.dict))
@@ -6683,12 +6681,9 @@ local
       (Term.term, Thm.thm) Redblackmap.dict))
   val fp_atom_bridge_laws = ThreadCell.new (fn () => ([] : Thm.thm list))
 
-  val rounding_partition_law =
-    smtfloatReplayRoundingTheory.smtfp_rounding_onehot
-
   (* Eliminate Boolean enum cases without opening the actual mode source.
      Unlike the pack-based law, this shares exactly the one-hot atoms used
-     by rounding_partition_law. *)
+     by smtfp_rounding_onehot. *)
   val rounding_boolean_case_law =
     smtfloatReplayRoundingTheory.smtfp_rounding_bool_case
 
@@ -8942,24 +8937,6 @@ local
         in
           prove left right handle Feedback.HOL_ERR _ => prove right left
         end
-      fun replay_fp_eq_components () =
-        let
-          val (variables, body) =
-            if boolSyntax.is_forall target then
-              boolSyntax.strip_forall target
-            else ([], target)
-          val (left, _) = boolSyntax.dest_eq body
-          val (head, arguments) = boolSyntax.strip_comb left
-          val {Thy, Name, ...} = Term.dest_thy_const head
-          val _ = Thy = "smtfloat" andalso Name = "smtfp_eq" orelse
-            raise ERR "trust" "not an smtfp_eq component rewrite"
-          val theorem = Drule.ISPECL arguments smtfp_eq_components_law
-          val _ = Term.aconv (Thm.concl theorem) body orelse
-            raise ERR "trust" "smtfp_eq component endpoint mismatch"
-        in List.foldr
-          (fn (variable, result) => Thm.GEN variable result)
-          theorem variables
-        end
       fun fp_atom_rewrite_target () =
         let
           val body =
@@ -9068,9 +9045,6 @@ local
         if allow_defer andalso Susp.force scoped_root = Ordinary
         then raise OrdinaryTrustTail
         else specialist ()
-      fun ordinary_closed_front () =
-        allow_defer andalso not force_fp andalso
-        Susp.force scoped_root = Ordinary
       fun specialized () =
       if allow_defer andalso Option.isSome (#private_const_hyps state)
           andalso has_private_const target then
@@ -9136,15 +9110,11 @@ local
                   else checked_next_fp native
                     (fn () => checked_next_fp bridge defer)
                 end
-              fun component_or_remaining () =
-                if ordinary_closed_front () then remaining ()
-                else checked_next_fp
-                  (fn () => profile "CPC(rung:trust/fp-eq-components)"
-                    replay_fp_eq_components ()) remaining
             in
+              (* Boolean cases speed forced replay of FP conditionals. *)
               checked_next_fp
                 (fn () => profile "CPC(rung:trust/boolean-case-rewrite)"
-                  replay_boolean_case_rewrite ()) component_or_remaining
+                  replay_boolean_case_rewrite ()) remaining
             end
         else if (let val maximum = SmtResource.scaled fp_native_dag_budget
                  in SmtResource.exceeds fp_native_dag_budget
