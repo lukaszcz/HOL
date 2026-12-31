@@ -5276,6 +5276,7 @@ local
       val premise_step = case premise_steps of
           [premise_step] => premise_step
         | _ => raise ERR "factoring" "expected exactly one CPC premise"
+      val source = step_located premise_step
       val premise = case #clause (#result premise_step) of
           SOME clause => clause
         | NONE =>
@@ -5283,27 +5284,30 @@ local
               val theorem = step_theorem premise_step
               val term = Thm.concl theorem
               val literals =
-                if boolSyntax.is_disj term then
-                  connective_operands
-                    {term = term,
-                     provenance = step_provenance premise_step}
+                if boolSyntax.is_disj term then connective_operands source
                 else [term]
             in SmtClause.from_literals literals theorem end
       fun unique ([] : located_term list) = []
         | unique (literal :: rest) = literal :: unique
             (List.filter (not o Term.aconv (#term literal) o #term) rest)
-      val survivors = unique (resolution_occurrences
-        (step_located premise_step) (SmtClause.literals premise))
+      val literals = SmtClause.literals premise
+      val survivors = unique (resolution_occurrences source literals)
       val clause = valOf (SmtClause.align (List.map #term survivors) premise)
       val theorem = SmtClause.theorem clause
+      val recorded_arity = case #provenance source of
+          ApplicationProvenance ("or", operands) =>
+            length operands = length literals
+        | _ => false
     in
       case survivors of
         [only] => located_result "factoring" theorem only
-      | _ => {thm = theorem, clause = SOME clause,
+      | _ => if recorded_arity orelse null survivors then
+          {thm = theorem, clause = SOME clause,
           located = {term = Thm.concl theorem,
             provenance = if null survivors then AtomicProvenance
                          else ApplicationProvenance
                            ("or", List.map #provenance survivors)}}
+        else clause_result "factoring lacks source operand boundaries" clause
     end
 
   (* The laws are stated over p and q; replay instantiates both at once. *)
