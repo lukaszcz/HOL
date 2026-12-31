@@ -9518,8 +9518,7 @@ local
                    (SmtResource.with_resource_step_time
                      "BitVector" "z3-bv-shared-word" shared) target)
                  handle Feedback.HOL_ERR _ => general ())
-            | Oversized =>
-                (general () handle Feedback.HOL_ERR error => retry error)
+            | Oversized => general ()
             | BinderLimit =>
                 (* The shared word prover owns the typed binder retry. *)
                 (general () handle Feedback.HOL_ERR error => retry error)
