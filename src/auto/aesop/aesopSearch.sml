@@ -52,6 +52,7 @@ datatype unsafe_candidate =
 
 val ERR = mk_HOL_ERR "aesopSearch"
 val postponed_percent = 90
+val choice_percent = 1
 
 fun charge NONE _ = ()
   | charge (SOME budget) kind = searchBudget.charge budget kind
@@ -179,8 +180,9 @@ fun application_assigned goal node =
    require -- where demanding determinism would silence the rule outright.
    For any other safe rule a second alternative is a genuine choice that
    the safe phase must not make, so such a rule applies only when it has
-   exactly one. *)
-fun safe_alternatives ctxt budget meter (rule : aesopRule.rule) node =
+   exactly one. Tell the full search about the ambiguity on the second
+   pull, without forcing any further alternatives. *)
+fun safe_alternatives ctxt budget meter remember (rule : aesopRule.rule) node =
   (* Delayed, so that a rule which raises while producing its sequence at
      all is caught by the walk over that sequence. *)
   if #once rule then
@@ -194,7 +196,7 @@ fun safe_alternatives ctxt budget meter (rule : aesopRule.rule) node =
           | SOME (result, rest) =>
               (case seq.cases rest of
                    NONE => seq.result result
-                 | SOME _ => seq.empty))
+                 | SOME _ => (remember rule result; seq.empty)))
   else
     let
       val remaining =
@@ -224,7 +226,8 @@ fun safe_alternatives ctxt budget meter (rule : aesopRule.rule) node =
                       (remaining := rest;
                        case !first of
                            NONE => (first := SOME result; unique ())
-                         | SOME _ => finish NONE))
+                         | SOME earlier =>
+                             (remember rule earlier; finish NONE)))
                handle HOL_ERR _ => finish NONE
                     | Match => finish NONE)
     in
@@ -255,15 +258,20 @@ type safe_scan =
      (aesopRule.rule *
       (clasetReplay.step_record list * clasetGoal.node) seq.seq)
        option ref,
-   postponed : aesopTree.rapp_data list ref}
+   postponed : aesopTree.rapp_data list ref,
+   choices : aesopRule.rule list ref}
 
 (* A yielded goal goes back into the queue, so scans of equal-priority
    goals can remain suspended at the same time. *)
 type safe_scan_cache =
-  {scans : safe_scan Inttab.table ref, active : bool ref}
+  {scans : safe_scan Inttab.table ref, active : bool ref,
+   recover : bool, pending : (gid * aesopRule.rule list) list ref,
+   choosing : unit Inttab.table ref,
+   retry : (unit -> tree option) option ref}
 
-fun empty_safe_scan_cache () : safe_scan_cache =
-  {scans = ref Inttab.empty, active = ref false}
+fun empty_safe_scan_cache recover : safe_scan_cache =
+  {scans = ref Inttab.empty, active = ref false, recover = recover,
+   pending = ref [], choosing = ref Inttab.empty, retry = ref NONE}
 
 fun same_safe_rules (previous, rules) =
   let
@@ -279,7 +287,7 @@ fun new_safe_scan ctxt goal rules resume_key : safe_scan =
   {goal = goal, node = aesopTree.child_node ctxt goal,
    resume_key = resume_key, remaining_rules = ref rules,
    current = ref NONE,
-   postponed = ref []}
+   postponed = ref [], choices = ref []}
 
 fun forget_safe_scan (cache : safe_scan_cache) id =
   (#scans cache := Inttab.delete_safe id (!(#scans cache));
@@ -300,7 +308,7 @@ fun safe_pieces ctxt rules goal =
           else
             case next_application
                    (safe_alternatives ctxt NONE searchBudget.free_charger
-                      rule node) of
+                      (fn _ => fn _ => ()) rule node) of
                 SOME ((_, next), _) =>
                   if aesopTree.changed node next then
                     if clasetGoal.goal_count next > 1 then
@@ -355,6 +363,42 @@ fun safe_phase ctxt level budget (cache : safe_scan_cache)
           NONE => false
         | SOME limit => aesopTree.rapp_count tree >= limit
 
+    (* Different assumptions can enable the same elimination or close
+       with different witnesses. Keep the rule, not just its first two
+       results. Retry eliminations only in Match mode, not the broader
+       unifying search. Only when ordinary search runs out of work
+       will the unsafe scan retry it, charging and resuming as usual
+       and installing all its alternatives together. Do not immediately
+       branch again on the same rule: that enumerates permutations of
+       the remaining assumptions. A unique application at the child
+       still commits as usual. *)
+    fun remember ({name, apply, ...} : aesopRule.rule) ([record], _) =
+          let
+            val eligible =
+              case (apply, clasetReplay.kind_of record) of
+                  (aesopRule.ContextualStep _,
+                   clasetReplay.RuleApplication {elim = true, ...}) =>
+                    not has_dependencies
+                | (aesopRule.EngineStep _,
+                   clasetReplay.Assumption _) => true
+                | (aesopRule.EngineStep _,
+                   clasetReplay.Contradiction _) => true
+                | _ => false
+            fun repeated () =
+              case #parent goal of
+                  NONE => false
+                | SOME rid => #rule (aesopTree.rapp tree rid) = name
+          in
+            if #recover cache andalso eligible andalso not (repeated ())
+            then
+              #choices scan :=
+                {name = name, apply = apply, once = false,
+                 phase = aesopRule.RUnsafe choice_percent} ::
+                !(#choices scan)
+            else ()
+          end
+      | remember _ _ = ()
+
     fun next_candidate () =
       case !(#current scan) of
           SOME (rule, alternatives) =>
@@ -375,7 +419,8 @@ fun safe_phase ctxt level budget (cache : safe_scan_cache)
                       #current scan :=
                         SOME
                           (rule,
-                           safe_alternatives ctxt budget meter rule node)
+                           safe_alternatives ctxt budget meter remember
+                             rule node)
                     else ();
                     next_candidate ()))
 
@@ -386,6 +431,12 @@ fun safe_phase ctxt level budget (cache : safe_scan_cache)
              let
                val postponed = List.rev (!(#postponed scan))
                val _ = forget_safe_scan cache id
+               val _ =
+                 case !(#choices scan) of
+                     [] => ()
+                   | choices =>
+                       #pending cache :=
+                         (id, List.rev choices) :: !(#pending cache)
              in
                Deferred postponed
              end
@@ -445,7 +496,7 @@ fun unsafe_cursor_rules source (rules : aesopRule.ruleset) goal mode =
 
 fun next_safe_with ctxt level include_irrelevant pop_goal
       (config as {max_depth, max_rapps, rules = source,
-                  budget, safe_cache,
+                  budget, safe_cache : safe_scan_cache,
                   checkpoint_ready, checkpoint_progress}) tree =
   case pop_goal tree of
       (NONE, remaining) => QueueEmpty remaining
@@ -458,6 +509,10 @@ fun next_safe_with ctxt level include_irrelevant pop_goal
         in
           if #level initial_goal >= max_depth then
             DepthLimit {goal = id, tree = remaining}
+          else if Inttab.defined (!(#choosing safe_cache)) id then
+            (* Reopened cursors are normalised and complete. In particular
+               do not repeat a charged source lookup on each resumption. *)
+            ReadyForUnsafe {goal = id, tree = remaining}
           else
             let
               (* A normalised goal has no normalisation work left, so an
@@ -536,7 +591,7 @@ fun next_safe_with ctxt level include_irrelevant pop_goal
 fun next_safe_including_irrelevant ctxt level {max_depth, rules} tree =
   next_safe_with ctxt level true aesopTree.pop_goal_including_irrelevant
     {max_rapps = NONE, max_depth = max_depth, rules = rules,
-     budget = NONE, safe_cache = empty_safe_scan_cache (),
+     budget = NONE, safe_cache = empty_safe_scan_cache false,
      checkpoint_ready = fn _ => fn _ => (),
      checkpoint_progress = fn _ => ()}
     tree
@@ -626,7 +681,7 @@ type unsafe_scan =
    registry_generation : int,
    remaining : (clasetReplay.step_record list * clasetGoal.node)
      seq.seq ref,
-   reversed : aesopTree.rapp_data list ref}
+   reversed : aesopTree.rapp_data list ref, collected : int ref}
 
 type scan_cache =
   {scans : unsafe_scan Inttab.table ref, active : unsafe_scan option ref}
@@ -643,27 +698,41 @@ fun new_unsafe_scan ctxt meter generation goal rule : unsafe_scan =
      remaining =
        ref (seq.delay (fn () =>
          aesopTree.rule_results_in ctxt meter rule node)),
-     reversed = ref []}
+     reversed = ref [], collected = ref 0}
   end
 
-fun finish_unsafe_scan budget
-      ({goal, rule, node, remaining, reversed, ...} : unsafe_scan) =
+fun finish_unsafe_scan budget room
+      ({goal, rule, node, remaining, reversed, collected, ...} : unsafe_scan) =
   let
     fun prepare (result as (_, next)) =
       if not (aesopTree.changed node next) then NONE
       else
         Option.map (application_data rule result)
           (admissible_forward goal rule next)
+    (* Elimination steps charge their own majors. The closers have no
+       meter, so pay for each pull of a recovered closer here. Stop as
+       soon as the batch cannot fit, keeping one excess application as
+       evidence for the ordinary all-or-nothing cap check. *)
+    fun pull () =
+      case (room, #apply rule) of
+          (SOME _, aesopRule.EngineStep _) =>
+            charge budget searchBudget.Candidate
+        | _ => charge_external_pull budget rule
+    fun over NONE = false
+      | over (SOME n) = !collected > n
     fun scan () =
-      case (charge_external_pull budget rule;
-            next_application (!remaining)) of
-          NONE => List.rev (!reversed)
-        | SOME (result, rest) =>
-            (remaining := rest;
-             (case prepare result of
-                  NONE => ()
-                | SOME data => reversed := data :: !reversed);
-             scan ())
+      if over room then List.rev (!reversed)
+      else
+        case (pull (); next_application (!remaining)) of
+            NONE => List.rev (!reversed)
+          | SOME (result, rest) =>
+              (remaining := rest;
+               (case prepare result of
+                    NONE => ()
+                  | SOME data =>
+                      (reversed := data :: !reversed;
+                       collected := !collected + 1));
+               scan ())
   in
     scan ()
   end
@@ -672,7 +741,8 @@ fun forget_unsafe_scan (cache : scan_cache) id =
   (#scans cache := Inttab.delete_safe id (!(#scans cache));
    #active cache := NONE)
 
-fun resumable_unsafe_applications ctxt budget (cache : scan_cache) goal rule =
+fun resumable_unsafe_applications ctxt budget room
+      (cache : scan_cache) goal rule =
   let
     val generation = aesopRule.registry_generation ()
     (* Restarted rule assembly makes a fresh closure, so pointer identity
@@ -701,7 +771,7 @@ fun resumable_unsafe_applications ctxt budget (cache : scan_cache) goal rule =
               fresh
             end
     val _ = #active cache := SOME scan
-    val offered = finish_unsafe_scan budget scan
+    val offered = finish_unsafe_scan budget room scan
     val _ = forget_unsafe_scan cache (#id goal)
   in
     offered
@@ -709,15 +779,16 @@ fun resumable_unsafe_applications ctxt budget (cache : scan_cache) goal rule =
   handle HOL_ERR _ => (forget_unsafe_scan cache (#id goal); [])
        | Match => (forget_unsafe_scan cache (#id goal); [])
 
-fun unsafe_applications ctxt budget cache goal rule =
+fun unsafe_applications ctxt budget room cache goal rule =
   case budget of
       NONE =>
-        (finish_unsafe_scan NONE
+        (finish_unsafe_scan NONE room
            (new_unsafe_scan ctxt searchBudget.free_charger
               (aesopRule.registry_generation ()) goal rule)
          handle HOL_ERR _ => []
               | Match => [])
-    | SOME _ => resumable_unsafe_applications ctxt budget cache goal rule
+    | SOME _ =>
+        resumable_unsafe_applications ctxt budget room cache goal rule
 
 fun stored_application data =
   [data_with_phase data (aesopRule.RUnsafe postponed_percent)]
@@ -804,11 +875,129 @@ fun wait_no_longer name percent id tree =
       tree (aesopTree.goals tree)
   end
 
-fun unsafe_phase ctxt level budget cache
-    (config as {max_rapps, ...} : aesop_config) id tree =
-  let val goal = aesopTree.goal tree id
+(* Even a very low priority can preempt an ordinary proof, spending
+   the last applications before a long branch is finished. Wait for
+   the queue to drain instead. Never replace an ordinary cursor: a goal
+   set aside as irrelevant can still have work on it. Reopening a stuck
+   goal may also bring such siblings back into play, so queue all open
+   work again and let the usual relevance check decide what to pursue.
+   Only these newly supplied cursors are subject to the width test. *)
+fun retry_choices budget
+      ({pending, choosing, retry, ...} : safe_scan_cache) tree =
+  let
+    fun drained (goal : aesopTree.goal) =
+      #safe_done goal andalso null (#unsafe_cursor goal) andalso
+      null (#postponed goal)
+    fun exhausted (id, _) = drained (aesopTree.goal tree id)
+    fun reopen ((id, choices), current) =
+      (choosing := Inttab.update (id, ()) (!choosing);
+       aesopTree.set_search_state id
+         {safe_done = true, unsafe_cursor = choices, postponed = []}
+         current)
+    fun enqueue (goal : aesopTree.goal, current) =
+      if #state goal <> aesopTree.Unknown orelse drained goal then current
+      else if Inttab.defined (!choosing) (#id goal) then
+        aesopTree.enqueue_goal_at choice_percent (#id goal) current
+      else aesopTree.enqueue_goal (#id goal) current
+    (* Pay once per pending entry inspected, and once per goal before
+       materialising the list. A yield leaves the tree unchanged and
+       retains the first unpaid operation, even under one-unit slices. *)
+    fun pay resume =
+      charge budget searchBudget.Candidate
+      handle exn as searchBudget.LimitReached _ =>
+        (retry := SOME resume; raise exn)
+    fun fund 0 ready waiting =
+          let val next = List.foldl reopen tree (List.rev ready)
+          in
+            pending := List.rev waiting;
+            SOME (List.foldl enqueue next (aesopTree.goals next))
+          end
+      | fund n ready waiting =
+          (pay (fn () => fund n ready waiting);
+           fund (n - 1) ready waiting)
+    fun scan [] [] _ = NONE
+      | scan [] ready waiting =
+          fund (if isSome budget then aesopTree.goal_count tree else 0)
+            ready waiting
+      | scan (items as item :: rest) ready waiting =
+          (pay (fn () => scan items ready waiting);
+           if exhausted item then scan rest (item :: ready) waiting
+           else scan rest ready (item :: waiting))
   in
-    case choose_unsafe goal of
+    case !retry of
+        SOME resume => (retry := NONE; resume ())
+      | NONE => scan (!pending) [] []
+  end
+
+(* Each of n competing eliminations may face the n - 1 other matches
+   again. And for a split, simplification can expand the whole product
+   of cases in each alternative. Only try the batch when both estimates
+   fit the search limit. Divide the allowance rather than multiply the
+   case counts. This is an admission heuristic, not a meter charge. *)
+fun wide_choice max_rapps needed candidate offered =
+  case (candidate, offered) of
+      (Rule {apply = aesopRule.ContextualStep _, ...},
+       ({records = [record], ...} : aesopTree.rapp_data) :: _) =>
+        let
+          fun reserve ({node, ...} : aesopTree.rapp_data, left) =
+            left div Int.max (1, clasetGoal.goal_count node)
+        in
+          needed > 1 andalso
+          (case clasetReplay.kind_of record of
+               clasetReplay.RuleApplication {elim = true, ...} =>
+                 let val share = max_rapps div needed
+                 in
+                   needed - 1 > share orelse
+                   List.foldl reserve share offered = 0
+                 end
+             | _ => false)
+        end
+    | _ => false
+
+(* A choice of witness may copy a whole cluster of dependent goals.
+   When the product is too wide, admit the batch only if a binding
+   also matches an assumption at a sibling. This is a hint, not a
+   proof: install every alternative together and replay as usual. The
+   session has its own meter and does not make this extra inspection. *)
+fun wide_copies tree (goal : aesopTree.goal) max_rapps needed offered =
+  let
+    fun linked id =
+      if id = #id goal then false
+      else
+        let
+          val sibling = aesopTree.goal tree id
+          fun compatible () =
+            let
+              val {asl,w,...} = aesopTree.active_cgoal sibling
+              val known = HOLset.addList (Term.empty_tmset,asl)
+              fun meets ({node,...} : aesopTree.rapp_data) =
+                HOLset.member (known,
+                  clasetMeta.instantiate (clasetGoal.store node) w)
+            in List.exists meets offered end
+        in
+          case #norm sibling of
+              aesopTree.NormProved _ => true
+            | _ => compatible ()
+        end
+  in
+    needed > 1 andalso needed - 1 > max_rapps div needed andalso
+    isSome (#parent goal) andalso
+    (case #goals (aesopTree.cluster tree (#cluster goal)) of
+         ids as _ :: _ :: _ => not (List.exists linked ids)
+       | _ => false)
+  end
+
+fun unsafe_phase ctxt level budget cache choosing
+    (config as {max_rapps, ...} : aesop_config) id tree =
+  let
+    val goal = aesopTree.goal tree id
+    val room =
+      if choosing then SOME (max_rapps - aesopTree.rapp_count tree)
+      else NONE
+  in
+    if Option.getOpt (room, 1) <= 0 then
+      UnsafeRappSkipped (aesopTree.exhaust_goal id tree)
+    else case choose_unsafe goal of
         NONE =>
           (* ReadyForUnsafe already marks the normalised goal safe-done. *)
           UnsafeContinue tree
@@ -830,7 +1019,8 @@ fun unsafe_phase ctxt level budget cache
                       repeated_late_percent
                     else percent)
                    id (left (due :: unsafe)))
-            else unsafe_phase ctxt level budget cache config id (left unsafe)
+            else unsafe_phase ctxt level budget cache choosing
+                   config id (left unsafe)
           end
       | SOME (candidate, unsafe, postponed) =>
           let
@@ -841,13 +1031,14 @@ fun unsafe_phase ctxt level budget cache
                      stored_application data)
                 | Rule rule =>
                     (#name rule,
-                     unsafe_applications ctxt budget cache goal rule)
+                     unsafe_applications ctxt budget room cache goal rule)
             val needed = length offered
             val _ =
               traceUtil.trace level 2
                 (fn () =>
                   "unsafe rule " ^ name ^ " produced " ^
-                  Int.toString needed ^ " rapp(s)")
+                  (if needed > Option.getOpt (room, needed) then "at least "
+                   else "") ^ Int.toString needed ^ " rapp(s)")
             (* The cap is global and the tree only grows, so a rule whose
                alternatives do not all fit now never fits later either.
                Installing a prefix of them would make the search silently
@@ -857,7 +1048,7 @@ fun unsafe_phase ctxt level budget cache
                only if no rule closes the goal. *)
             val skipped =
               needed > 0 andalso
-              aesopTree.rapp_count tree + needed > max_rapps
+              needed > max_rapps - aesopTree.rapp_count tree
             val _ =
               if not skipped then ()
               else
@@ -866,7 +1057,19 @@ fun unsafe_phase ctxt level budget cache
                     "unsafe rule " ^ name ^ " skipped: its " ^
                     Int.toString needed ^ " rapp(s) exceed the limit of " ^
                     Int.toString max_rapps)
-            val applications = if skipped then [] else offered
+            val wide =
+              choosing andalso not skipped andalso
+              (wide_choice max_rapps needed candidate offered orelse
+               (case (budget,candidate) of
+                    (NONE,Rule {apply=aesopRule.EngineStep _,...}) =>
+                      wide_copies tree goal max_rapps needed offered
+                  | _ => false))
+            val _ =
+              if wide then
+                traceUtil.trace level 2
+                  (fn () => "skipped wide choice of assumptions for " ^ name)
+              else ()
+            val applications = if skipped orelse wide then [] else offered
             val extended =
               install_alternatives level budget id applications tree
             val installed =
@@ -896,7 +1099,7 @@ fun unsafe_phase ctxt level budget cache
 
 fun safe_completion ctxt level budget {max_depth, rules} tree =
   let
-    val safe_cache = empty_safe_scan_cache ()
+    val safe_cache = empty_safe_scan_cache false
     fun complete current =
       case
         next_safe_with ctxt level true aesopTree.pop_goal_including_irrelevant
@@ -967,7 +1170,7 @@ datatype resume_outcome =
   | ResumedLimitReached of
       {kind : searchBudget.kind, usage : searchBudget.usage}
 
-fun search_core_with ctxt budget
+fun search_core_with permit ctxt budget
       (config as {max_rapps, max_depth} : aesop_config)
       rules initial checkpoint cache safe_cache =
   if max_rapps < 0 then
@@ -1027,6 +1230,10 @@ fun search_core_with ctxt budget
             NONE => ()
           | SOME _ => save limits (aesopTree.enqueue_goal id tree)
 
+      fun retry limited tree =
+        if null (!(#pending safe_cache)) orelse not (permit limited) then NONE
+        else retry_choices budget safe_cache tree
+
       fun loop (limits as {depth_limited, rapp_limited}) tree =
         let val _ = save limits tree
         in
@@ -1056,7 +1263,12 @@ fun search_core_with ctxt budget
                       (aesopTree.root exhausted)) =
                   aesopTree.Proved
                 then loop limits exhausted
-                else failed limits (exhausted_reason limits) exhausted
+                else
+                  (save limits exhausted;
+                   case retry depth_limited exhausted of
+                       NONE =>
+                         failed limits (exhausted_reason limits) exhausted
+                     | SOME next => loop limits next)
             | BoundedSafe (DepthLimit {goal, tree = limited}) =>
                 (traceUtil.trace level 2
                    (fn () =>
@@ -1081,8 +1293,9 @@ fun search_core_with ctxt budget
                      resumes from this same goal/rule generation. *)
                   val _ = save_queued limits goal ready
                 in
-                  case unsafe_phase ctxt level budget cache config goal
-                         ready of
+                  case unsafe_phase ctxt level budget cache
+                         (Inttab.defined (!(#choosing safe_cache)) goal)
+                         config goal ready of
                       UnsafeContinue next => loop limits next
                     | UnsafeRappSkipped next =>
                         loop
@@ -1108,17 +1321,20 @@ fun search_core_with ctxt budget
       outcome
     end
 
-fun search_core ctxt budget config rules initial =
-  search_core_with ctxt budget config rules initial
+fun search_core recover permit ctxt budget config rules initial =
+  search_core_with permit ctxt budget config rules initial
     (ref
       {tree = initial, depth_limited = false,
        rapp_limited = false})
-    (empty_scan_cache ()) (empty_safe_scan_cache ())
+    (empty_scan_cache ()) (empty_safe_scan_cache recover)
 
 fun search_in ctxt config rules initial =
-  search_core ctxt NONE config rules initial
+  search_core false (K false) ctxt NONE config rules initial
 
-fun new_budget_session_in ctxt budget config make_rules initial :
+fun search_choices_in permit ctxt config rules initial =
+  search_core true permit ctxt NONE config rules initial
+
+fun new_session recover ctxt budget config make_rules initial :
       budget_session =
   {context = ctxt, budget = budget, config = config,
    rules = make_rules budget,
@@ -1129,9 +1345,12 @@ fun new_budget_session_in ctxt budget config make_rules initial :
        {tree = initial, depth_limited = false,
         rapp_limited = false},
    cache = empty_scan_cache (),
-   safe_cache = empty_safe_scan_cache (),
+   safe_cache = empty_safe_scan_cache recover,
    finished = ref NONE,
    terminal = ref false}
+
+val new_budget_session_in = new_session false
+val new_choice_session_in = new_session true
 
 fun new_budget_session budget config make_rules initial =
   new_budget_session_in (Context.snapshot ()) budget config
@@ -1164,6 +1383,9 @@ fun resume_budget_session
                    rapp_limited = false};
                 #scans cache := Inttab.empty;
                 #scans safe_cache := Inttab.empty;
+                #retry safe_cache := NONE;
+                #pending safe_cache := [];
+                #choosing safe_cache := Inttab.empty;
                 traceUtil.trace level 2
                   (fn () =>
                     "registered tactic rules changed; " ^
@@ -1171,8 +1393,8 @@ fun resume_budget_session
            val _ = #active cache := NONE
            val _ = #active safe_cache := false
            val outcome =
-             search_core_with context (SOME budget) config rules initial
-               checkpoint cache safe_cache
+             search_core_with (K true) context (SOME budget) config rules
+               initial checkpoint cache safe_cache
            val _ = finished := SOME outcome
          in
            ResumedFinished outcome
@@ -1180,7 +1402,7 @@ fun resume_budget_session
   handle searchBudget.LimitReached (kind, usage) =>
     if kind = searchBudget.Candidate andalso
        (Option.isSome (!(#active cache)) orelse
-        !(#active safe_cache))
+        isSome (!(#retry safe_cache)) orelse !(#active safe_cache))
     then
       ResumedYielded
         {kind = kind, usage = usage, session = session}

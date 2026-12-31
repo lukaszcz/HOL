@@ -61,6 +61,8 @@ sig
   val rapp : tree -> rid -> rapp
   val cluster : tree -> cid -> cluster
   val goals : tree -> goal list
+  (* Size without materialising the list, for budgeting a traversal. *)
+  val goal_count : tree -> int
   val rapps : tree -> rapp list
   val clusters : tree -> cluster list
   (* The number of installed rule applications, without building their

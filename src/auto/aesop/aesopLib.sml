@@ -63,7 +63,7 @@ fun CS_AESOP_SESSION budget config claset simpset goal =
        budgets = clasimpLib.whole_budgets (), whole = aesopRule.ByRule,
        pieces = pieces ctxt claset false false, spent = fn () => ()}
   in
-    aesopSearch.new_budget_session_in ctxt budget config
+    aesopSearch.new_choice_session_in ctxt budget config
       (fn owned => rule_source ctxt (SOME owned) claset false false simp)
       (initial_tree ctxt goal)
   end
@@ -76,7 +76,7 @@ fun CS_AESOP_SESSION budget config claset simpset goal =
    form.  The one without counts the uses of a Once or Ntimes rewrite for
    the whole search, so that a commutative law comes to an end, and the
    other for each simplification. *)
-fun close_raw finish function_name config
+fun close_raw independent finish function_name config
       {negations, missed, budgets, by_parts, split_last}
       claset simpset simp_controls goal ctxt =
   let
@@ -102,18 +102,34 @@ fun close_raw finish function_name config
         if #withheld rules then missed := true else ();
         rules
       end
+    (* Recovery must not spend the allowance of another reading, of
+       the second search or of the final witness proof. At exhaustion
+       of the last search, try that proof first and keep its answer. *)
+    val finished = ref NONE
+    fun other_search depth_limited =
+      not split_last andalso
+      (!missed orelse depth_limited orelse
+       clasimpLib.counts_uses simpset simp_controls)
+    fun permit depth_limited =
+      independent andalso not (other_search depth_limited) andalso
+      (case !finished of
+           SOME _ => true
+         | NONE =>
+             let val answer = finish simpset goal ctxt
+             in finished := SOME (fn () => answer); false end
+             handle e as HOL_ERR _ =>
+               (finished := SOME (fn () => raise e); true))
   in
-    case aesopSearch.search_in ctxt config source
+    case aesopSearch.search_choices_in permit ctxt config source
            (initial_tree ctxt goal) of
         aesopSearch.SearchProved tree =>
           aesopSearch.REPLAY_TAC tree goal ctxt
       | aesopSearch.SearchFailed {depth_limited, ...} =>
-          (if depth_limited orelse
-              clasimpLib.counts_uses simpset simp_controls
-           then missed := true
-           else ();
-           if !missed andalso not split_last then Tactical.NO_TAC goal ctxt
-           else finish simpset goal ctxt)
+          if other_search depth_limited then
+            (missed := true; Tactical.NO_TAC goal ctxt)
+          else case !finished of
+              SOME answer => answer ()
+            | NONE => finish simpset goal ctxt
   end
 
 (* Ordinarily the rules for negated assumptions are left out at first:
@@ -299,7 +315,7 @@ fun process_args_with consumer
                   val withhold =
                     clasimpLib.withhold_undone_clasimp_simps ctxt views
                 in
-                  body cs
+                  body (null (clasetFacts.facts environment)) cs
                     (withhold ss,
                      Option.map (fn make => withhold o make) renewed)
                     (controls @ views) goal ctxt
@@ -314,12 +330,13 @@ fun process_args_with consumer
 fun process_args body =
   process_args_with clasetLib.SearchFacts body
 fun process_safe_args body =
-  process_args_with clasetLib.SafeFacts body
+  process_args_with clasetLib.SafeFacts (K body)
 
 fun CS_AESOP_TAC config claset simpset goal ctxt =
   in_two_searches false (clasimpLib.whole_budgets ())
     (fn how => fn ss =>
-      close_raw (K Tactical.NO_TAC) "CS_AESOP_TAC" config how claset ss [])
+      close_raw true (K Tactical.NO_TAC) "CS_AESOP_TAC" config how
+        claset ss [])
     (simpset, NONE) goal ctxt
 
 fun CS_AESOP_SAFE_TAC config claset simpset =
@@ -336,10 +353,10 @@ fun AESOP_TAC theorems goal ctxt =
                   else clasimpLib.whole_budgets ()
   in
     process_args
-      (fn claset => fn simpset => fn controls =>
+      (fn independent => fn claset => fn simpset => fn controls =>
         in_two_searches (List.exists clasimpLib.is_bounded controls) budgets
           (fn how => fn ss =>
-            close_raw (clasimpLib.search_witness budgets claset)
+            close_raw independent (clasimpLib.search_witness budgets claset)
               "AESOP_TAC" default_config how claset ss controls)
           simpset)
       (clasetLib.the_claset_of ctxt)

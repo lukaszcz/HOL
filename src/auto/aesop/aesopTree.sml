@@ -305,6 +305,7 @@ fun cluster (Tree {clusters, ...}) id =
         raise ERR "cluster" ("unknown cluster id " ^ Int.toString id)
 
 fun goals (Tree {goals, ...}) = Redblackmap.listItems' goals
+fun goal_count (Tree {goals, ...}) = Redblackmap.numItems goals
 fun rapps (Tree {rapps, ...}) = Redblackmap.listItems' rapps
 fun clusters (Tree {clusters, ...}) = Redblackmap.listItems' clusters
 

@@ -63,8 +63,12 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   The session applies every rule with its budget's `charger`, so rules
   from the `aesopRule` builders are charged as claset rules are; an
   unbudgeted search applies them with `free_charger`.  The rule source
-  receives the budget for candidate retrieval.  The simplifications of a
-  search are not charged to that budget: see "Aesop's simplifications".
+  receives the budget for candidate retrieval.  After ordinary exhaustion,
+  searches with choice recovery pay one C per pending goal checked, one
+  per tree goal when rebuilding the queue, and one per pull of a retried
+  assumption or contradiction closer. Retried eliminations pay for their
+  majors as usual. The simplifications of a search are not charged to
+  that budget: see "Aesop's simplifications".
 - BLAST (`tableauLib.CS_BLAST_DEPTH_RESUMABLE`).  C: scan and
   unification checkpoints.  A: committed tableau transitions.  N: term
   normalisation, equality substitution.
@@ -124,9 +128,9 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   After a cutoff among later safe steps they are made again, but charged
   only once.  A cutoff inside a constructor-pair lookup keeps the pairs
   derived so far.
-- Aesop resumes only a `Candidate` cutoff taken during a rule scan;
-  other cutoffs are terminal.  A change of the tactic-rule registry
-  generation restarts the search from the original goal under the same
+- Aesop resumes only a `Candidate` cutoff taken during a rule scan or
+  scheduling recovered choices; other cutoffs are terminal. A change of
+  the tactic-rule registry generation restarts the search under the same
   budget, so repeated work is charged again.
 - BLAST: `CS_BLAST_DEPTH_RESUMABLE` keeps trail, branches, script,
   rule cache and backtracking handlers across turns.

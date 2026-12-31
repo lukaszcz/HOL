@@ -85,6 +85,22 @@ sig
     (searchBudget.budget -> rule_source) -> tree -> budget_session
   val resume_budget_session : budget_session -> resume_outcome
 
+  (* As above, for sources such as aesopLib's built from the standard
+     closers and claset steps. After ordinary exhaustion the search can
+     run an ambiguous safe closer or matching elimination again as an
+     unsafe rule. Those steps must be repeatable and enumerate finite,
+     homogeneous alternatives. A Candidate cutoff while scheduling the
+     retries is resumable too. The ordinary entry points do not require
+     these properties of caller-supplied steps. *)
+  (* The predicate takes the depth-limited flag and decides whether
+     to recover choices now or leave the work to another search. *)
+  val search_choices_in :
+    (bool -> bool) -> Context.t -> aesop_config -> rule_source -> tree ->
+    search_outcome
+  val new_choice_session_in :
+    Context.t -> searchBudget.budget -> aesop_config ->
+    (searchBudget.budget -> rule_source) -> tree -> budget_session
+
   (* Select the winning forest of a proved tree and merge its final stores.
      Replay is exact: a failure after search success is an engine error. *)
   val extract : tree -> clasetReplay.grounded_script

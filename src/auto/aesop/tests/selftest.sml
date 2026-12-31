@@ -5391,6 +5391,38 @@ val _ =
            ([], ``hyp_fix_w``)
        end)
 
+(* Each assumption gives a different application of the same rule.
+   The destruction is reversible by definition. In the disjunction case
+   the two applications are of OR_ELIM, not of the supplied Dest. *)
+local
+  val bridge =
+    Tactical.prove
+      (``!x. hyp_fix_s x ==> hyp_fix_q x``,
+       Rewrite.REWRITE_TAC [hyp_fix_s_def])
+  fun both_orders args a b =
+    List.all
+      (fn asl => valid_closes (aesopLib.AESOP_TAC args)
+                   (asl, ``hyp_fix_q a``))
+      [[a, b], [b, a]]
+in
+val _ =
+  check
+    ("AESOP retries a reversible destruction on competing assumptions",
+     fn () => both_orders [clasetLib.SDest bridge]
+                ``hyp_fix_s a`` ``hyp_fix_s b``)
+val _ =
+  check
+    ("AESOP can choose between disjunctive assumptions before a Dest",
+     fn () => both_orders [clasetLib.Dest bridge]
+                ``hyp_fix_s a \/ hyp_fix_q a``
+                ``hyp_fix_s b \/ hyp_fix_q b``)
+val _ =
+  check
+    ("AESOP keeps competing witnesses for an existential",
+     fn () => valid_closes (aesopLib.AESOP_TAC [])
+                ([``hyp_fix_q a``, ``hyp_fix_q b``], ``?x. hyp_fix_q x``))
+end
+
 val _ =
   check
     ("AESOP replays sibling parameters of different types with one name",
