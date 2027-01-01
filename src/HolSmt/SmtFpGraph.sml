@@ -214,7 +214,7 @@ struct
     if numSyntax.is_numeral count then Thm.REFL count
     else
       let
-        val limit = SmtResource.max_bv_replay_term_nodes
+        val limit = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
         val source_limit = case Int.maxInt of SOME n => n
           | NONE => SmtResource.max_metric
         val graph = G.new ()
@@ -243,7 +243,7 @@ struct
                 val right = boolSyntax.rhs (Thm.concl children)
                 val reduced =
                   case SmtReplayImport.bounded_raw_size limit right of
-                    NONE => Thm.REFL right
+                    NONE => (SmtResource.step_breached (); Thm.REFL right)
                   | SOME _ =>
                       (SmtWordGraph.admit_primitive_type admission
                          (Term.type_of right);
@@ -407,6 +407,14 @@ struct
     (fn m =>
       let val p = Arbnum.+ (m, Arbnum.fromInt 5)
       in [("'p", p), ("'u", Arbnum.plus1 p)] end)
+
+  (* Include the hidden bit in the significand word. The count word
+     holds every input exponent and fraction position. *)
+  fun integral_widths formats =
+    let
+      val (e, f) = float_result formats
+      val m = Arbnum.plus1 f
+    in [("'m", m), ("'c", max_width (e, bits_for m))] end
 
   fun named_free name theorem =
     case List.find (fn variable =>
@@ -1249,6 +1257,16 @@ struct
         {law = smtfloatWordSqrtTheory.smtfp_word_sqrt_exact,
          circuit = smtfloatWordSqrtTheory.smtfp_word_sqrt_def,
          widths = sqrt_widths}},
+     {name = "smtfp_round_to_integral",
+      definitions =
+        [smtfloatWordIntegralTheory.smtfp_word_round_to_integral_fields_def,
+         smtfloatWordIntegralTheory.smtfp_word_integral_small_def,
+         smtfloatWordIntegralTheory.smtfp_word_integral_middle_def,
+         smtfloatWordRoundTheory.smtfp_word_round_increment_def],
+      represent = rounded_representation
+        {law = smtfloatWordIntegralTheory.smtfp_word_round_to_integral_exact,
+         circuit = smtfloatWordIntegralTheory.smtfp_word_round_to_integral_def,
+         widths = integral_widths}},
      {name = "smtfp_to_fp",
       definitions = smtfloatWordConvertTheory.smtfp_word_to_fp_fields_def ::
         smtfloatWordConvertTheory.smtfp_word_convert_unpack_def ::

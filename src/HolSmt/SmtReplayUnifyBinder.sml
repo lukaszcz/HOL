@@ -12,15 +12,18 @@ struct
   fun assignments (Relation {assignments,...}) = assignments
   fun left (Relation {left,...}) = left
   fun right (Relation {right,...}) = right
+  fun exhaustion limit message =
+    (SmtResource.growing_limit_reached limit; raise ERR "admission" message)
+
   fun raw limit term =
     case SmtReplayImport.bounded_raw_size limit term of SOME _ => ()
-      | NONE => raise ERR "admission" "bounded binder operand/output exhausted"
+      | NONE => exhaustion limit "bounded binder operand/output exhausted"
   fun types limit ty =
     let
       fun walk [] _ = ()
         | walk (ty::rest) count =
-            if count >= limit then raise ERR "admission"
-              "bounded binder type exhausted"
+            if count >= limit then
+              exhaustion limit "bounded binder type exhausted"
             else walk ((if Type.is_vartype ty then [] else
               #2 (Type.dest_type ty)) @ rest) (count+1)
     in walk [ty] 0 end
@@ -37,7 +40,8 @@ struct
           (if internal_types then G.reachable graph nodes else [])
     in () end
 
-  fun admit_using check_types graph limit (saved : G.source) : G.source =
+  fun admit_using refuse check_types graph limit (saved : G.source)
+      : G.source =
     let
       val memo = ref (Redblackmap.mkDict Int.compare)
       fun visit node = case Redblackmap.peek (!memo,G.node_id node) of
@@ -48,7 +52,7 @@ struct
               val result = case G.view graph node of
                   G.OpaqueRetained =>
                     (case SmtReplayImport.bounded_raw_size limit original of
-                         NONE => (node,Thm.REFL original)
+                         NONE => (refuse (); (node,Thm.REFL original))
                        | SOME _ =>
                            let
                              val _ = if check_types then
@@ -80,7 +84,7 @@ struct
     in {node = node,original = #original saved,
         bridge = Thm.TRANS (#bridge saved) bridge} end
 
-  fun admit graph = admit_using true graph
+  fun admit refuse graph = admit_using refuse true graph
 
   fun equality graph scope variable residue =
     let
@@ -118,12 +122,12 @@ struct
           case SmtReplayImport.bounded_raw_size limit
               (G.representative graph residue) of
               SOME size => Redblackmap.insert (table,G.node_id variable,size)
-            | NONE => raise ERR "admission" "bounded binder output exhausted")
+            | NONE => exhaustion limit "bounded binder output exhausted")
         (Redblackmap.mkDict Int.compare) definitions
       val counts = ref (Redblackmap.mkDict Int.compare)
       fun add left right =
         if left > limit-right then
-          raise ERR "admission" "bounded binder output exhausted"
+          exhaustion limit "bounded binder output exhausted"
         else left+right
       fun count node = case Redblackmap.peek (!counts,G.node_id node) of
           SOME size => size
@@ -182,7 +186,8 @@ struct
           (flexible @ free))
       fun import_residue residue =
         let
-          val source = admit_using internal_types graph limit
+          fun refuse () = exhaustion limit "bounded residue binder exhausted"
+          val source = admit_using refuse internal_types graph limit
             (G.import graph imports limit residue)
           val memo = ref (Redblackmap.mkDict Int.compare)
           fun rehome node = case Redblackmap.peek (!memo,G.node_id node) of
@@ -253,7 +258,7 @@ struct
          A replacement is opaque to simultaneous substitution. *)
       val counts = ref (Redblackmap.mkDict Int.compare)
       fun add left right = if left > limit-right then
-          raise ERR "admission" "bounded binder output exhausted"
+          exhaustion limit "bounded binder output exhausted"
         else left+right
       fun count original = case Redblackmap.peek
           (!counts,G.node_id original) of SOME size => size
@@ -264,8 +269,8 @@ struct
                     SOME replacement =>
                       (case G.unfolded_nodes graph G.RawNodes limit
                           replacement of SOME size =>
-                            if size <= limit then size else raise ERR
-                              "admission" "bounded binder output exhausted"
+                            if size <= limit then size else
+                              exhaustion limit "bounded binder output exhausted"
                         | NONE => raise ERR "normalize"
                             "unknown normalized binder residue")
                   | NONE => case G.view graph original of

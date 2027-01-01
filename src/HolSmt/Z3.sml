@@ -114,8 +114,10 @@ structure Z3 = struct
             else ()
           fun remove_partial () = SolverSpec.remove_temp target
           val _ =
-            (Timeout.apply max_capture_time
-               (fn () => copy_file_bounded_memory source target) ()
+            (SmtResource.run_clock
+               (fn copy => Timeout.apply max_capture_time copy ())
+               (fn _ => raise Fail "diagnostic capture time limit reached")
+               (fn () => copy_file_bounded_memory source target)
              handle exn =>
                SmtResource.resolve_diagnostic_exception exn remove_partial
                  (fn original => raise original))

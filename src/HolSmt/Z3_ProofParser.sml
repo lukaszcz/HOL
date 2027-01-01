@@ -694,6 +694,15 @@ local
                  SmtLib_Theories.decline "<z3_string_dict._>" detail)
           | NONE => SmtLib_Theories.decline "<z3_string_dict._>"
               "not a proof string literal")),
+        ("re.reverse", SmtLib_Theories.K_zero_one (fn r =>
+          Term.mk_comb (Term.prim_mk_const
+            {Thy = "smtstring", Name = "reglan_reverse"}, r))),
+        ("re.derivative", SmtLib_Theories.K_zero_two (fn (c, r) =>
+          if is_z3_char c then
+            Term.list_mk_comb (Term.prim_mk_const
+              {Thy = "smtstring", Name = "re_deriv"}, [z3_char_to_num c, r])
+          else SmtLib_Theories.decline "<z3_string_dict.re.derivative>"
+            "expected a Char argument")),
         ("re.diff", SmtLib_Theories.K_zero_two (fn (x, y) =>
           if Library.same_const
               (Term.prim_mk_const
@@ -1026,13 +1035,12 @@ local
       in
         wordsSyntax.mk_word_mod (t, zero)
       end)),
-    (* In [(_ map f) ...], Z3 treats the lifted function as an index rather
-       than as an applied term.  The recorded Set slice uses Boolean [and],
-       [or], and [not]; the Bag slice uses Int addition.  Preserve precisely
-       those observed typed operators for the checked pointwise lowering. *)
+    (* In [(_ map f) ...], Z3 writes the lifted operator as an index,
+       including the integer operators used for bag counts. *)
     ("+", SmtLib_Theories.zero_zero (fn token =>
       if token = "+" then intSyntax.plus_tm
       else SmtLib_Theories.decline "<z3_builtin_dict.+>" "not an Int addition")),
+    ("abs", SmtLib_Theories.K_zero_zero intSyntax.absval_tm),
     (* Z3 proofs write the empty conjunction and disjunction as a bare [and]
        and [or], e.g. when rewriting an equation between equal constants of a
        datatype.  The same atoms name the functions of an array map, below. *)
@@ -1589,10 +1597,12 @@ local
       val cfg : SmtLib_Parser.parser_cfg = {
         mk_let_bindings = z3_mk_let_bindings,
         mk_let = SmtLib_Parser.smtlib_mk_let,
+        mk_let_var = Term.genvar o Lib.snd,
         bind_let = SOME bind_let,
         lambda_body_position = fn _ => SmtLib_Parser.Operand,
-        with_binder_body = Portable.with_flag (under_binder, true),
+        with_binder_body = fn _ => Portable.with_flag (under_binder, true),
         mk_lambda = mk_lambda,
+        build_binder = Lib.K Lib.I,
         mk_bound_var = Term.genvar o Lib.snd,
         record_bound_sort = record_bound_sort,
         lookup_binder_list = fn _ => NONE,

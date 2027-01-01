@@ -191,12 +191,18 @@ struct
      inputs : (term,term) Lib.subst, memo : (int,term) Redblackmap.dict,
      cost : int, dag : int, id : term -> int}
 
+  (* Admission steers oversized programs to their original checked proof. *)
+  val word_program_node_limit = 8192
+  val word_program_type_limit = 64
+  val word_program_width_limit = 32
+  val word_program_alias_limit = 5000
+
   fun word_program {decline,word_width,worth_sharing,equation} hole source =
     let
-      val limit = 8192
+      val limit = word_program_node_limit
       fun small_type ty =
         let
-          val remaining = ref 64
+          val remaining = ref word_program_type_limit
           fun walk ty =
             (remaining := !remaining - 1;
              if !remaining < 0 then raise decline
@@ -220,7 +226,8 @@ struct
       fun small_word ty =
         if wordsSyntax.is_word_type ty then
           let val width = word_width (wordsSyntax.dest_word_type ty)
-          in if width > 0 andalso width <= 32 then () else raise decline end
+          in if width > 0 andalso width <= word_program_width_limit then ()
+             else raise decline end
         else ()
         handle Feedback.HOL_ERR _ => raise decline | Overflow => raise decline
       val counts = ref (Redblackmap.mkDict Int.compare)
@@ -260,7 +267,8 @@ struct
                       andalso worth_sharing (uses,term,body) then
                     let
                       val index = !alias_count
-                      val _ = index < 5000 orelse raise decline
+                      val _ = index < word_program_alias_limit orelse
+                        raise decline
                       val variable = hole (4000+index) ty
                       val _ = alias_count := index+1
                       val _ = aliases := (variable,term) :: !aliases

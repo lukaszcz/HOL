@@ -7,7 +7,7 @@ sig
      equation : SmtReplayGraph.node}
   (* Admit only bounded opaque binder atoms, retaining an exact source bridge
      and every outer application edge. Large outer DAGs remain graphs. *)
-  val admit : SmtReplayGraph.graph -> int -> SmtReplayGraph.source ->
+  val admit : (unit -> unit) -> SmtReplayGraph.graph -> int -> SmtReplayGraph.source ->
     SmtReplayGraph.source
   val discover : SmtReplayGraph.graph -> SmtReplayGraph.scope ->
     {left : SmtReplayGraph.node, right : SmtReplayGraph.node,

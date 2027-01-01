@@ -106,16 +106,20 @@ struct
              List.take (!recent,Int.min (7,length (!recent))) else ())
     in annotations end
 
+  fun raw_admission_limit () =
+    (SmtResource.step_breached ();
+     raise ERR "prove" "arithmetic operator schema exceeds local admission")
+
   fun new_term_check_using unique {limit,observe} =
     let
       val check_type = new_type_check observe
       val annotations = new_annotation_check unique observe check_type
     in fn term =>
       (case SmtReplayImport.bounded_raw_size_with_type_check_observed
-          {check_type=check_type,observe=observe,limit=limit} term of
+          {check_type=check_type,observe=observe,
+           limit=SmtResource.scaled limit} term of
          SOME _ => annotations term
-       | NONE => raise ERR "prove"
-           "arithmetic operator schema exceeds local admission")
+       | NONE => raw_admission_limit ())
     end
 
   val new_term_check = new_term_check_using false
@@ -190,15 +194,14 @@ struct
                in record term n;n end
              else 1)
     in
-      fn term => ignore (size false limit term)
+      fn term => ignore (size false (SmtResource.scaled limit) term)
         (* Outside an opened binder we follow the native preorder
            and remaining raw count. An admitted application has already
            passed the binder checks for its whole tree. If its cached
            size is too large for the remaining count, the native scan
            of any prefix of it has the same size refusal. An explicit
            binder preflight returning NONE already ran that scan. *)
-        handle Exceeds true => raise ERR "prove"
-                 "arithmetic operator schema exceeds local admission"
+        handle Exceeds true => raw_admission_limit ()
              | Exceeds false => full term
              | Feedback.HOL_ERR _ => full term
     end

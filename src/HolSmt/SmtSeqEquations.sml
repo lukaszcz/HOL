@@ -238,9 +238,10 @@ struct
         (append_to opaque (t, nil_tm))
     end
 
-  (* A shared concatenation is opened like any other term, unless writing
-     the sides out would be much larger than they are as graphs.  Then the
-     shared concatenations are segments of their own. *)
+  (* Estimated expansion steers repeated concatenations to shared segments
+     to avoid flattening copies of the same stored nodes. *)
+  val segment_expansion_threshold = 1000
+  val segment_work_per_node = 4
   fun shared_segments sides =
     let
       val repeated = ref false
@@ -273,7 +274,9 @@ struct
         else 1
       val total = List.foldl (fn (t, n) => add (n, size t)) 0 sides
     in
-      if !repeated andalso total > 1000 + 4 * !nodes then
+      if !repeated andalso
+         total > segment_expansion_threshold + segment_work_per_node * !nodes
+      then
         SOME (fn t =>
           case SmtPointerTable.probe shared t of
             SmtPointerTable.Bound () => true

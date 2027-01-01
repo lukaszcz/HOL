@@ -242,8 +242,10 @@ struct
           val operands = List.map #stored reflexive
           val _ = List.app (fn node =>
             case G.unfolded_nodes graph metric limit node of SOME size =>
-                if size <= limit then () else raise ERR
-                  "resolve_checked_variables" "reflexive witness exceeds limit"
+                if size <= limit then () else
+                  (SmtResource.growing_limit_reached limit;
+                   raise ERR "resolve_checked_variables"
+                     "reflexive witness exceeds limit")
               | NONE => raise ERR "resolve_checked_variables"
                   "unknown reflexive witness size") operands
           val _ = List.app (check_type o G.type_of graph)

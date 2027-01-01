@@ -46,10 +46,11 @@ struct
     let
       (* This grammar has no binders. Reject them on the syntax frontier,
          before a count-only opener can execute native range-Type work. *)
+      val maximum = SmtResource.scaled template_limit
       fun size [] count = count
         | size (term :: rest) count =
-            if count >= template_limit then
-              raise ERR "checked_graph_schema" "expanded operator schema"
+            if count >= maximum then
+              SmtResource.node_limit "checked_graph_schema" maximum
             else if Term.is_comb term then
               let val (operator,operand) = Term.dest_comb term
               in size (operator :: operand :: rest) (count + 1) end
@@ -151,7 +152,7 @@ struct
     | _ => NONE end
     | realize_boolean_root_schema _ _ _ = NONE
 
-  fun realize_typed_root_schema graph type_limit
+  fun realize_typed_root_schema_using exhausted graph type_limit
       (GraphConversion {source,result,steps,...}) =
     let
       val remaining = ref type_limit
@@ -181,9 +182,11 @@ struct
                 (holes,operands)
             in SOME (SmtReplayRuleObservation.INST substitution theorem) end
           else NONE
-      | _ => NONE) handle LargeType => NONE
+      | _ => NONE) handle LargeType => (exhausted (); NONE)
     end
-    | realize_typed_root_schema _ _ _ = NONE
+    | realize_typed_root_schema_using _ _ _ _ = NONE
+
+  val realize_typed_root_schema = realize_typed_root_schema_using (fn () => ())
 
   fun graph_schema_source (GraphSchema {left,...}) = template_node left
   fun graph_schema_result (GraphSchema {right,...}) = template_node right

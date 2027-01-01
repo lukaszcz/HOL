@@ -594,15 +594,28 @@ in
     (``!(a:'a) b. CARD {a; b} = 2 <=> a <> b``, [thm_CVCp]),
     (``!(a:'a) b c. CARD {a; b; c} = 3 <=>
         a <> b /\ a <> c /\ b <> c``, [thm_CVCp]),
-    (* Z3 proves this through an array lemma outside its checked Bag replay
-       ladder; cvc5 supplies the native checked Bag certificate. *)
-    (``BAG_IN (x : bool) (BAG_INSERT y EMPTY_BAG) <=> x = y``, [thm_CVCp]),
+    (``BAG_IN (x : bool) (BAG_INSERT y EMPTY_BAG) <=> x = y``,
+      [thm_Z3p, thm_CVCp]),
+    (``BAG_UNION (BAG_UNION (a:int bag) b) (BAG_UNION c d) =
+        BAG_UNION (BAG_UNION a c) (BAG_UNION d b)``, [thm_Z3p, thm_CVCp]),
+    (``BAG_INTER (a:int bag) b = BAG_INTER b a``, [thm_Z3p, thm_CVCp]),
+    (``BAG_UNION (a (k:bool):bool bag) b = BAG_UNION b (a k)``, [thm_Z3p]),
+    (``BAG_UNION (a T:bool bag) b = BAG_UNION b (a F)``, [sat_Z3p]),
+    (``BAG_IN (x:bool) (if p then a else b:bool bag) <=>
+        0i < &((if p then a else b) x)``, [thm_Z3p]),
+    (``BAG_IN (x:bool) (if p then a else b:bool bag) <=>
+        0i < &((if p then b else a) x)``, [sat_Z3p]),
+    (``BAG_IN (x:word8) (a T) /\ BAG_IN x (a F) ==>
+        0i < &(a p x)``, [thm_Z3p]),
+    (``(k:bool) = j ==>
+        (BAG_IN (x:bool) ((if p then a else b) k) <=>
+         0i < &((if p then a else b) j x))``, [thm_Z3p]),
     (``!(b:int -> num) x.
         FINITE_BAG b ==> BAG_IN x b ==> 0i < &(b x)``, [thm_CVCp_ho]),
     (``!(p:(int -> int) -> bool) (b:int -> num) x.
         p (\k. k + 1) ==> FINITE_BAG b ==> BAG_IN x b ==>
         (if &(b x) <= 0i then 0i else 1i) = 1i``, [thm_CVCp_ho, thm_Z3p]),
-    (Thm.concl combinTheory.UPDATE_def, [thm_Z3p]),
+    (Thm.concl combinTheory.UPDATE_def, [thm_Z3p, thm_CVCp]),
     (``(smt_set_of (a : 'a) = (s : 'b set)) /\ (a = b) ==>
         (s = smt_set_of b)``, [thm_Z3p_v4, thm_CVCp]),
     (* Sets in cvc5's array encoding: a singleton, an applied set and an
@@ -717,6 +730,14 @@ in
       [thm_Z3p_v4, thm_CVCp]),
     (``~(smtstring$smt_in_re (smtstring$SmtStr [97]) r /\
          ~smtstring$smt_in_re (smtstring$SmtStr [97]) r)``,
+      [thm_Z3p_v4, thm_CVCp]),
+    (``smtstring$smt_in_re s (smtstring$reglan_union r r) <=>
+        smtstring$smt_in_re s r``, [thm_Z3p_v4, thm_CVCp]),
+    (``smtstring$smt_in_re s
+          (smtstring$reglan_concat r smtstring$reglan_none) <=>
+        smtstring$smt_in_re s smtstring$reglan_none``, [thm_Z3p_v4, thm_CVCp]),
+    (``smtstring$smt_in_re s (smtstring$reglan_star (smtstring$reglan_star r))
+        <=> smtstring$smt_in_re s (smtstring$reglan_star r)``,
       [thm_Z3p_v4, thm_CVCp]),
     (``smtstring$smtstr_to_int (smtstring$SmtStr [49; 50]) = 12``,
       [thm_Z3p_v4, thm_CVCp]),
@@ -1388,6 +1409,10 @@ in
        0 <= i / a + j / b + k / c /\
        i / a + j / b + k / c <= i + j + k``,
       [z3_checked_division, thm_CVCp]),
+    (* Exercise the direct Euclidean-division certificate too. *)
+    (``0 < (a:int) /\ 0 < b /\ 0 < c /\ 0 <= i /\ 0 <= j /\ 0 <= k ==>
+       0 <= ediv i a + ediv j b + ediv k c /\
+       ediv i a + ediv j b + ediv k c <= i + j + k``, [thm_Z3p_v4]),
 
     (* arithmetic inequalities: <, <=, >, >= *)
 
@@ -1601,7 +1626,7 @@ in
        non-empty sorts) can prove it *)
     (``?x. x = x``, thm_no_yices_v4),
     (``(?y. !x. P x y) ==> (!x. ?y. P x y)``,
-      [thm_AUTO, (*thm_CVC,*) thm_YO, thm_Z3, thm_Z3p_v4 (*, thm_CVCp *)]),
+      [thm_AUTO, thm_YO, thm_Z3, thm_Z3p_v4, thm_CVCp]),
     (* CVC5 1.0.8 and Yices 1.0.28 report `unknown' for the next goal *)
     (``(!x. ?y. P x y) ==> (?y. !x. P x y)``,
       [(* sat_Z3, sat_Z3p: Z3 4.11 returns unknown on this polymorphic
@@ -1730,12 +1755,13 @@ in
     (* Yices does not support bit-vector division *)
 
     (``x:word32 / 4w = x / 2w / 2w``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
     (``x:word32 / 6w = x / 2w / 3w``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+    (``x:word8 / 6w = x / 2w / 3w``, [thm_Z3p]),
     (``x:word32 / x = 1w``, sat_all),
     (``x:word32 <> 0w ==> (x / x = 1w)``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``y:word8 <> 0w ==> (x / y = -x / -y)``, sat_all),
     (``y:word8 <> 0w ==> (x / y = -(-x / y))``, sat_all),
     (``y:word8 <> 0w ==> (x / y = -(x / -y))``, sat_all),
@@ -1749,30 +1775,30 @@ in
     (``x:word32 // 4w = x // 2w // 2w``,
       [thm_AUTO, thm_CVC, thm_CVCp, (*thm_YO,*) thm_Z3, thm_Z3p]),
     (``x:word32 // 6w = x // 2w // 3w``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``x:word32 // x = 1w``, sat_all),
     (``x:word32 <> 0w ==> (x // x = 1w)``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
 
     (``y:word8 <> 0w ==> (x = x // y * y + word_mod x y)``,
       [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``y:word8 <> 0w ==> word_mod x y <+ y``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3, thm_CVCp(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3, thm_CVCp, thm_Z3p]),
 
     (``y:word8 <> 0w ==> (x = x / y * y + word_rem x y)``,
-      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
 
     (``x:word8 < 0w /\ y < 0w  ==> (word_rem x y = -word_mod (-x) (-y))``,
       [(*thm_AUTO, thm_YO,*)thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``x:word8 < 0w /\ y >= 0w ==> (word_rem x y = -word_mod (-x) y)``,
       [thm_CVC, thm_CVCp (*thm_AUTO, thm_YO, thm_Z3, thm_Z3p*)]),
     (``x:word8 >= 0w /\ y < 0w ==> (word_rem x y = word_mod x (-y))``,
-      [(*thm_AUTO, thm_YO,*)thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*) thm_CVC, thm_CVCp, thm_Z3, thm_Z3p]),
     (``x:word8 >= 0w /\ y >= 0w ==> (word_rem x y = word_mod x y)``,
       [thm_CVC, thm_CVCp, (*thm_AUTO, thm_YO,*) thm_Z3_v4(*, thm_Z3p_v4*)]),
 
     (``x:word8 < 0w /\ y < 0w  ==> (word_smod x y = -word_mod (-x) (-y))``,
-      [(*thm_AUTO, thm_YO,*)thm_CVC, thm_Z3(*, thm_Z3p*)]),
+      [(*thm_AUTO, thm_YO,*)thm_CVC, thm_CVCp, thm_Z3(*, thm_Z3p*)]),
     (``x:word8 < 0w /\ y >= 0w ==> (word_smod x y = -word_mod (-x) y + y)``,
       sat_no_yices),
     (``x:word8 >= 0w /\ y < 0w ==> (word_smod x y = word_mod x (-y) + y)``,
@@ -2033,9 +2059,14 @@ in
       [thm_AUTO, thm_CVC, thm_YO, thm_Z3, thm_Z3p, thm_CVCp]),
     (``~ 0w >=+ 0w:word32``, thm_all),
 
-    (* The oracles translate the Int/bit-vector conversions natively. *)
-    (``w2i (x:word8) = -1 ==> x = 255w``, [thm_Z3, thm_CVC]),
-    (``i2w (i:int) = (x:word8) ==> &w2n x = i % 256``, [thm_Z3, thm_CVC]),
+    (* The interpreted question translates Int/bit-vector conversions. *)
+    (``w2i (x:word8) = -1 ==> x = 255w``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``i2w (i:int) = (x:word8) ==> &w2n x = i % 256``,
+      [thm_Z3, thm_CVC, thm_Z3p, thm_CVCp]),
+    (``w2i (x:word32) = -1 ==> x = 0xFFFFFFFFw``, [thm_Z3p, thm_CVCp]),
+    (``i2w i = (x:word16) ==> &w2n x = i % 65536``, [thm_Z3p, thm_CVCp]),
+    (``(x:word8) = i2w i ==> &w2n x = i % 256``, [thm_Z3p, thm_CVCp]),
     (``w2i (x:word8) = 5 ==> x = 6w``, [sat_Z3, sat_CVC]),
 
     (* Entangled naturals retain their arithmetic and coercion laws.
@@ -2113,7 +2144,7 @@ in
      (b <=+ a /\ a <> b <=> b <+ a) /\ (a <> b /\ b <=+ a <=> b <+ a) /\
      (b <= a /\ a <> b <=> b < a) /\ (a <> b /\ b <= a <=> b < a) /\
      (((v:word32) - w = 0w) <=> (v = w)) /\ (w - 0w = w)``,
-      [(*thm_AUTO,*) thm_CVC, thm_YO, thm_Z3, thm_Z3p]),
+      [(*thm_AUTO,*) thm_CVC, thm_CVCp, thm_YO, thm_Z3, thm_Z3p]),
 
     (* from Yogesh Mahajan *)
     (``!(w: 18 word). (sw2sw w): 32 word = w2w ((16 >< 0) w: 17 word) +
@@ -2135,11 +2166,11 @@ in
     (``foo <> bar``, [thm_AUTO, thm_CVCp, thm_YO, thm_Z3p, thm_Z3p_v4]),
     (``foo <> baz``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``bar <> baz``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
-    (``[] <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
+    (``[] <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``NONE <> SOME (x:'a)``, [thm_AUTO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
-    (``h::l <> l``, [thm_Z3p, thm_Z3p_v4]),
+    (``h::l <> l``, [thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (``dtConsF t f <> f``, [thm_Z3p, thm_Z3p_v4, thm_CVCp]),
-    (``xs <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4]),
+    (``xs <> x::xs``, [thm_AUTO, thm_YO, thm_Z3p, thm_Z3p_v4, thm_CVCp]),
     (* cvc5 proves these with its sequence rewrites *)
     (``isPREFIX (x:'a list) x``, [thm_CVCp]),
     (``!x:int list. isPREFIX x x``, [thm_CVCp]),
@@ -2532,6 +2563,11 @@ in
          (smtfp_bits 0w 5w 4w : (4,3) smtfp)
          (smtfp_bits 0w 4w 0w : (4,3) smtfp) =
        smtfp_bits 0w 3w 0w``, [thm_Z3p_v4, thm_CVCp]),
+    (``smtfp_round_to_integral RTZ
+         (smtfp_round_to_integral RNE (x : (4,3) smtfp)) =
+       smtfp_round_to_integral RNE x``, [thm_Z3p_v4]),
+    (``smtfp_is_zero (x : (4,3) smtfp) ==>
+       smtfp_round_to_integral RTP x = x``, [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_round_to_integral RNA
          (smtfp_bits 1w 4w 4w : (4,3) smtfp) =
        smtfp_bits 1w 4w 8w``, [thm_Z3p_v4, thm_CVCp]),
@@ -2767,7 +2803,7 @@ in
 
     (``!(x:real). 2 <= x /\ x <= 3 ==>
       0 < x - (x pow 3) / 6 + (x pow 5) / 120 - (x pow 7) / 5040``,
-        [(*thm_AUTO, thm_CVC,*) thm_Z3_v4(*, thm_Z3p_v4*)]),
+        [thm_Z3_v4, thm_CVCp]),
 
     (* Nested CPC applications in congruence sources. *)
     (``(if c then (f:int->int) else g) a = 1 ==> c ==> f a = 1``,
@@ -3007,12 +3043,48 @@ val _ = block (fn () =>
    proves cvc ([], ``smtstr_replace_all s t t = s``)))
 
 val _ = block (fn () =>
+  proves cvc ([], ``(0 : int) <= n ==> smtstr_from_int n <> SmtStr []``))
+
+val _ = block (fn () =>
+  proves cvc ([], ``~smtstr_contains x (SmtStr [97]) ==>
+                  smtstr_replace_all x (SmtStr [97]) z = x``))
+
+val _ = block (fn () =>
   proves z3 ([], ``(s:string) <<= t ==> STRLEN s <= STRLEN t``))
 
 val _ = block (fn () =>
   List.app (fn goal => proves cvc ([], goal))
     [``(s = STRCAT s t) <=> (t = "")``,
      ``(s = STRCAT t s) <=> (t = "")``])
+
+val _ = block (fn () =>
+  let
+    fun step (goal as (asms, target)) =
+      ACCEPT_TAC (SmtStepProve.prove (map ASSUME asms) target) goal
+    val checked = ("checked SMT step", true, step)
+    val bounds =
+      ``0 <= (i:int) /\ 0 <= (j:int) /\ 0 <= (m - j) - n``
+    val nullable =
+      ``(p:bool) /\ n <= smtstr_len s /\ smt_in_re (SmtStr []) r /\ -1 <= n``
+  in
+    List.app (fn goal => proves cvc ([], goal))
+      [``~((x:'a) :: xs = [])``,
+       ``STRCAT s t = "" ==> s = ""``,
+       ``smtstr_contains (smtstr_replace s t r) r <=>
+           smtstr_contains s t \/ smtstr_contains s r``];
+    List.app (proves checked)
+      [([bounds], ``smtstr_substr (smtstr_substr s i m) j n =
+                    smtstr_substr s (i + j) n``),
+       ([bounds], ``smt_seq_extract (smt_seq_extract (s:num list) i m) j n =
+                    smt_seq_extract s (i + j) n``),
+       ([nullable], ``smtstr_indexof_re s r n = n``),
+       ([], ``smtstr_indexof_re s (reglan_union reglan_none reglan_none) n =
+               -1``),
+       ([], ``smtstr_replace_re s (reglan_union reglan_none reglan_none) u =
+               s``),
+       ([], ``smtstr_replace_re_all s
+               (reglan_union reglan_none reglan_none) u = s``)]
+  end)
 
 val _ = new_constant ("eq_num_f", ``:num -> num``)
 val _ = new_constant ("eq_num_g", ``:num -> num``)
@@ -3315,6 +3387,12 @@ val proved_goals = [
   ([z3], ([``(\i:int. Num (h i)) =
       (if p then (\i. if i = k then (1:num) else 0)
        else (\i. if i = j then 1 else 0))``], ``(x:int) < x + 1``)),
+  (* Natural casts of LET variables and record projections. *)
+  ([z3, cvc], ([``(r:num option) =
+        (let n = Num i in if &n <= (k:int) then NONE else SOME n)``,
+      ``r = (NONE:num option)``, ``(i:int) < 0``], ``-i <= (k:int)``)),
+  ([z3, cvc], ([``(p:person) = q with age := (if b then Num i else n)``,
+      ``b:bool``, ``(i:int) < 0``], ``-(i:int) = &((p:person).age)``)),
   (* Datatypes in function domains, nested and recursive datatypes. *)
   ([z3, cvc], ([``(f:smt_keyed_store -> int) x < f y``],
      ``(x:smt_keyed_store) <> y``)),
@@ -4827,6 +4905,288 @@ fun replay_cpc_fixture (assumptions, goal) make_steps =
 
 val _ = block (fn () =>
   let
+    val p = ``p:bool``
+    val premise = ``(p \/ p) \/ (p \/ p)``
+    fun alias translation variable =
+      let
+        val (_, names) = SmtLib.translation_dicts translation
+        val source = fst (Term.dest_var variable)
+        val name = Redblackmap.find (names, (variable, 0))
+      in
+        if name = source then ""
+        else "(define " ^ source ^ " () " ^ name ^ ")"
+      end
+    fun steps suffix translation =
+      alias translation p ^ "(assume @a (or (or p p) (or p p)))" ^ suffix
+    fun factor id result from =
+      "(step @" ^ id ^ result ^ " :rule factoring :premises (" ^ from ^ "))"
+    fun check_sequent premise goal theorem =
+      (check_oracle_tags "CPC factoring" theorem;
+       if Thm.concl theorem ~~ goal andalso
+          (case Thm.hyp theorem of [hyp] => hyp ~~ premise | _ => false)
+       then testutils.OK () else die "wrong factoring sequent")
+    fun check printed whole =
+      let
+        val _ = testutils.tprint ("CPC " ^
+          (if printed then "printed" else "omitted") ^ " factoring, " ^
+          (if whole then "whole pivot" else "inner pivot after two factors"))
+        fun conclusion term = if printed then " " ^ term else ""
+        val pivot = if whole then "(or p p)" else "p"
+        val goal = if whole then ``p \/ p`` else p
+        val first = factor "first" (conclusion "(or p p)") "@a"
+        val (factors, resolved) = if whole then (first, "@first")
+          else (first ^ factor "second" (conclusion "p") "@first", "@second")
+        val theorem = replay_cpc_fixture ([premise], goal) (steps
+          (factors ^ "(assume @neg (not " ^ pivot ^ "))" ^
+           "(step @end :rule resolution :premises (" ^ resolved ^
+           " @neg) :args (true " ^ pivot ^ "))"))
+      in check_sequent premise goal theorem end
+    fun check_inferred printed =
+      let
+        val _ = testutils.tprint ("CPC factoring, inferred operands from " ^
+          (if printed then "printed" else "omitted") ^ " instantiation")
+        val premise = ``!x:bool. x \/ p \/ (q \/ r)``
+        val goal = ``p \/ (q \/ r)``
+        val result = if printed then " (or p p (or q r))" else ""
+        fun input translation = String.concat
+          (List.map (alias translation) [p, ``q:bool``, ``r:bool``]) ^
+          "(assume @a (forall ((x Bool)) (or x p (or q r))))" ^
+          "(step @inst" ^ result ^ " :rule instantiate :premises (@a)" ^
+          " :args (p))" ^ factor "factor" "" "@inst" ^
+          "(assume @neg (not (or p (or q r))))" ^
+          "(step @end :rule resolution :premises (@factor @neg)" ^
+          " :args (true (or p (or q r))))"
+      in check_sequent premise goal
+        (replay_cpc_fixture ([premise], goal) input) end
+    fun reject (label, result, from) =
+      let
+        val _ = testutils.tprint label
+        val suffix = "(declare-const q Bool)" ^ factor "factor" result from ^
+          "(assume @neg (not (or p p)))" ^
+          "(step @end :rule contra :premises (@factor @neg))"
+      in
+        (ignore (replay_cpc_fixture ([premise], ``p \/ p``) (steps suffix));
+         die "accepted invalid factoring")
+        handle Feedback.HOL_ERR error =>
+          if String.isSubstring "CPC step @factor (rule factoring) failed"
+               (Feedback.message_of error)
+          then testutils.OK () else die (Feedback.message_of error)
+      end
+  in
+    List.app (fn printed => List.app (check printed) [false, true])
+      [false, true];
+    List.app check_inferred [false, true];
+    List.app reject
+      [("CPC factoring rejects unrelated conclusion", " q", "@a"),
+       ("CPC factoring requires one premise", " (or p p)", "@a @a")]
+  end)
+
+val _ = block (fn () =>
+  let
+    fun check (label, quantifier, rule, (source, target)) =
+      let
+        val _ = testutils.tprint label
+        val steps =
+          "(assume-push @p0 (" ^ quantifier ^
+          " ((b (Bag Int))) " ^ source ^ "))" ^
+          "(step @p1 (" ^ quantifier ^
+          " ((c (Bag Int))) " ^ target ^ ") :rule " ^ rule ^
+          " :premises (@p0))(step-pop @p2 :rule scope :premises (@p1))" ^
+          "(assume @p3 (not true))" ^
+          "(step @p4 false :rule generic :premises (@p2 @p3))"
+        val premises =
+          [``FINITE_BAG (bb:int -> num)``, ``BAG_IN (2:int) (bb:int -> num)``]
+        val theorem = replay_cpc_fixture (premises, boolSyntax.T) (Lib.K steps)
+        val _ = check_oracle_tags label theorem
+      in
+        if null (Thm.hyp theorem) andalso Thm.concl theorem ~~ T
+        then testutils.OK () else die "unexpected quantified count theorem"
+      end
+    val single = ("(bag.member 2 b)", "(< 0 (bag.count 2 c))")
+    val compound =
+      ("(and (bag.member 2 b) (bag.member 3 b))",
+       "(and (< 0 (bag.count (+ 1 1) c)) (< 0 (bag.count 3 c)))")
+  in
+    List.app check
+      [("Scoped CPC existential count", "exists", "generic", single),
+       ("Scoped CPC universal count", "forall", "generic", single),
+       ("Scoped CPC existential count with trust", "exists", "trust", single),
+       ("Scoped CPC universal count with trust", "forall", "trust", single),
+       ("Scoped CPC compound existential count", "exists", "generic", compound),
+       ("Scoped CPC compound universal count", "forall", "trust", compound)]
+  end)
+
+val _ = block (fn () =>
+  let
+    val irrational = ["(<= 1.0 x)", "(<= x 2.0)", "(<= (* x x) 2.0)",
+                      "(<= 2.0 (* x x))"]
+    val contradiction = ["(<= 2.0 y)", "(<= y 3.0)", "(<= (* y y) 1.0)"]
+    val consistent = ["(<= 1.0 x)", "(<= x 2.0)", "(<= (* x x) 4.0)",
+                      "(<= 1.0 (* x x))"]
+    val root = "(@indexed_root_predicate 1 (< x 0.0) (- x 3.0))"
+    fun replay assumptions =
+      let
+        val scope = root :: assumptions
+        fun push (i,t) =
+          "(assume-push @a" ^ Int.toString i ^ " " ^ t ^ ")"
+        fun pop 0 premise steps = (premise, String.concat (List.rev steps))
+          | pop i premise steps =
+              let
+                val id = "@s" ^ Int.toString i
+                val step = "(step-pop " ^ id ^ " :rule scope :premises (" ^
+                           premise ^ "))"
+              in pop (i-1) id (step :: steps) end
+        val (last, pops) = pop (length scope) "@trust" []
+        val text = "(declare-const x Real)(declare-const y Real)" ^
+          String.concat (List.map push (Lib.enumerate 0 scope)) ^
+          "(step @trust false :rule trust)" ^ pops ^
+          "(assume @neg (not true))(step @done false :rule generic :premises (" ^
+          last ^ " @neg))"
+      in Timeout.apply (Time.fromSeconds 5)
+           (replay_cpc_fixture ([], T)) (Lib.K text) end
+    fun succeed label assumptions =
+      let
+        val _ = testutils.tprint label
+        val theorem = replay assumptions
+        val _ = check_oracle_tags label theorem
+      in
+        if null (Thm.hyp theorem) andalso Thm.concl theorem ~~ T
+        then testutils.OK () else die "unexpected scoped root theorem"
+      end
+    val _ = succeed "Scoped CPC root with feasible group pushed first"
+      (irrational @ contradiction)
+    val _ = succeed "Scoped CPC root with feasible group pushed last"
+      (contradiction @ irrational)
+    val _ = testutils.tprint "Scoped CPC root with consistent bounds"
+  in
+    (ignore (replay consistent); die "accepted consistent scoped root bounds")
+    handle Feedback.HOL_ERR error =>
+      if String.isSubstring "CPC step @trust" (Feedback.message_of error)
+      then testutils.OK () else raise Feedback.HOL_ERR error
+  end)
+
+val _ = block (fn () =>
+  let
+    val equality = ``(s:smtstr) = t``
+    val lengths = ``smtstr_len (s:smtstr) = smtstr_len t``
+    val denied = boolSyntax.mk_neg lengths
+    val assumptions = [equality, denied]
+    val (translation, _) = CVC.goal_to_SmtLib_translation
+      (assumptions, boolSyntax.T)
+    fun name variable = Redblackmap.find
+      (#2 (SmtLib.translation_dicts translation), (variable, 0))
+    val s = name ``s:smtstr``
+    val t = name ``t:smtstr``
+    val eq = "(= " ^ s ^ " " ^ t ^ ")"
+    val unequal_lengths = "(not (= (str.len " ^ s ^ ") " ^
+      "(str.len " ^ t ^ ")))"
+    fun pop id premise = "(step-pop " ^ id ^
+      " :rule scope :premises (" ^ premise ^ "))"
+    fun proof _ =
+      "(declare-const y Real)" ^
+      "(assume-push @root (@indexed_root_predicate 1 " ^
+        "(< y 0.0) (- y 3.0)))" ^
+      "(assume-push @eq " ^ eq ^ ")" ^
+      "(assume-push @neq " ^ unequal_lengths ^ ")" ^
+      "(step @trust false :rule trust)" ^
+      pop "@p1" "@trust" ^ pop "@p2" "@p1" ^
+      pop "@p3" "@p2" ^
+      "(assume @neg (not true))" ^
+      "(step @done false :rule generic :premises (@p3 @neg))"
+    val label = "Scoped CPC root closes live String facts"
+    val _ = testutils.tprint label
+    val theorem = Timeout.apply (Time.fromSeconds 5)
+      (replay_cpc_fixture (assumptions, boolSyntax.T)) proof
+    val _ = check_oracle_tags label theorem
+  in
+    if Thm.concl theorem ~~ boolSyntax.T andalso
+       List.null (Thm.hyp theorem)
+    then testutils.OK () else die (Hol_pp.thm_to_string theorem)
+  end)
+
+val _ = block (fn () =>
+  let
+    val equality = "(= (@div_by_zero x) (/_total x 0.0))"
+    fun proof argument_only valid =
+      let
+        val assumptions = "(assume-push @p0 (or " ^ equality ^ " q))" ^
+          (if valid then "(assume-push @p1 (or " ^ equality ^ " (not q)))"
+           else "(assume-push @p1 q)")
+        val trust =
+          if argument_only then " :rule trust :args (" ^ equality ^ ")"
+          else " " ^ equality ^ " :rule trust"
+      in
+        "(declare-const x Real)(declare-const q Bool)" ^ assumptions ^
+        "(step @p2" ^ trust ^ " :premises (@p0 @p1))" ^
+        "(step-pop @p3 :rule scope :premises (@p2))" ^
+        "(step-pop @p4 :rule scope :premises (@p3))" ^
+        "(assume @p5 (not true))" ^
+        "(step @p6 false :rule generic :premises (@p4 @p5))"
+      end
+    fun replay argument_only valid =
+      replay_cpc_fixture ([], boolSyntax.T)
+        (Lib.K (proof argument_only valid))
+    fun check (label, argument_only) =
+      let
+        val _ = testutils.tprint label
+        val theorem = replay argument_only true
+        val _ = check_oracle_tags label theorem
+        val _ = if null (Thm.hyp theorem) andalso Thm.concl theorem ~~ T
+          then () else die "unexpected trust theorem"
+        val _ = (ignore (replay argument_only false);
+                 die "proved an unsupported division equality")
+          handle Feedback.HOL_ERR error =>
+            if String.isSubstring "CPC step @p2" (message_of error) then ()
+            else raise Feedback.HOL_ERR error
+      in testutils.OK () end
+  in
+    List.app check
+      [("Scoped CPC trust with printed target", false),
+       ("Scoped CPC trust with argument target", true)]
+  end)
+
+val _ = block (fn () =>
+  let
+    val proposition = ``p:bool``
+    val sources = [proposition, boolSyntax.mk_neg proposition]
+    fun check (label, declaration, definition) =
+      let
+        val _ = testutils.tprint label
+        fun steps translation =
+          let
+            val (_, names) = SmtLib.translation_dicts translation
+            val p = Redblackmap.find (names, (proposition, 0))
+          in
+            declaration ^
+            "(assume @p0 " ^ p ^ ")" ^
+            "(assume @p1 (not " ^ p ^ "))" ^
+            "(assume @p2 " ^ definition ^ ")" ^
+            "(step @p3 (and " ^ p ^ " " ^ definition ^
+              ") :rule and_intro :premises (@p0 @p2))" ^
+            "(step @p4 " ^ p ^
+              " :rule and_elim :premises (@p3) :args (0))" ^
+            "(step @p5 false :rule contra :premises (@p4 @p1))"
+          end
+        val theorem = replay_cpc_fixture (sources, boolSyntax.F) steps
+        val _ = check_oracle_tags label theorem
+      in
+        if Thm.concl theorem ~~ boolSyntax.F andalso
+           HOLset.equal (Thm.hypset theorem,
+             HOLset.addList (Term.empty_tmset, sources))
+        then testutils.OK () else die "unexpected CPC definition sequent"
+      end
+  in
+    List.app check
+      [("CPC isolated value definition",
+        "(declare-const fresh_value Int)", "(= fresh_value 7)"),
+       ("CPC isolated function definition",
+        "(declare-fun fresh_function (Int Int) Int)",
+        "(forall ((x Int)) (forall ((y Int))" ^
+        " (= (fresh_function x y) (+ x y))))")]
+  end)
+
+val _ = block (fn () =>
+  let
     fun check (rule, goal, expression, args) =
       let
         val _ = testutils.tprint ("CPC " ^ rule)
@@ -5079,6 +5439,49 @@ val _ = block (fn () =>
       handle Feedback.HOL_ERR _ => ()
   in testutils.OK () end)
 
+val _ = block (fn () =>
+  let
+    val label = "CPC integer comparison through a scaled difference"
+    val _ = testutils.tprint label
+    fun check (premise, goal, left_scale, right_scale, comparison) =
+      let
+        fun steps translation =
+          let
+            fun symbol tm = Redblackmap.find (#tmdict translation, (tm, 0))
+            fun binary oper a b = "(" ^ oper ^ " " ^ a ^ " " ^ b ^ ")"
+            val a = binary "*" (symbol ``x:int``) (symbol ``y:int``)
+            val b = symbol ``b:int``
+            val (c, d) = (symbol ``c:int``, symbol ``d:int``)
+            val identity = binary "="
+              (binary "*" left_scale (binary "-" a b))
+              (binary "*" right_scale (binary "-" c d))
+            val relation =
+              binary "=" (binary comparison a b) (binary comparison c d)
+          in
+            "(assume @p1 " ^ identity ^ ")" ^
+            "(assume @p2 (not " ^ relation ^ "))" ^
+            "(step @p3 " ^ relation ^
+              " :rule arith_poly_norm_rel :premises (@p1) :args (" ^
+              relation ^ "))" ^
+            "(step @p4 false :rule contra :premises (@p2 @p3))"
+          end
+        val theorem = replay_cpc_fixture ([premise], goal) steps
+        val _ = check_oracle_tags label theorem
+      in
+        if Term.aconv goal (Thm.concl theorem) andalso
+           HOLset.equal (Thm.hypset theorem,
+             HOLset.add (Term.empty_tmset, premise))
+        then () else die "wrong scaled comparison sequent"
+      end
+    val _ = List.app check
+      [(``(2:int) * (x * y - b) = -3 * (c - d)``,
+        ``((x:int) * y = b) = ((c:int) = d)``, "2", "(- 3)", "="),
+       (``(-2:int) * (x * y - b) = -3 * (c - d)``,
+        ``((x:int) * y < b) = ((c:int) < d)``, "(- 2)", "(- 3)", "<"),
+       (``(2:int) * (x * y - b) = 3 * (c - d)``,
+        ``((x:int) * y >= b) = ((c:int) >= d)``, "2", "3", ">=")]
+  in testutils.OK () end)
+
 (* The CPC signature also admits tightening directly from a comparison
    between a coerced integer and a real literal. *)
 val _ = block (fn () =>
@@ -5124,7 +5527,7 @@ val _ = block (fn () =>
             val text = expression (fn v => Redblackmap.find (names, (v,0)))
           in
             "(assume @p1 (not " ^ text ^ "))" ^
-            "(step @p2 " ^ text ^ " :rule arith)" ^
+            "(step @p2 " ^ text ^ " :rule generic_arithmetic)" ^
             "(step @p3 false :rule contra :premises (@p2 @p1))"
           end
         val theorem = replay_cpc_fixture ([], goal) steps
@@ -5162,6 +5565,33 @@ val _ = block (fn () =>
                     (if ~p then 1 else 0) = 1``
       (fn name => "(= (+ (ite " ^ name p ^ " 1 0) (ite (not " ^
                   name p ^ ") 1 0)) 1)")
+    val x = ``x:int``
+    val y = ``y:int``
+    val z = ``z:int``
+    val guards = List.tabulate (12, fn i =>
+      Term.mk_var ("p" ^ Int.toString i, Type.bool))
+    val sum = List.foldl (fn (guard, acc) =>
+      intSyntax.mk_plus (acc, boolSyntax.mk_cond (guard, x, y)))
+      intSyntax.zero_tm guards
+    val base = ``12 * x:int``
+    val _ = arith (boolSyntax.mk_imp (intSyntax.mk_leq (x,y),
+      intSyntax.mk_geq (boolSyntax.mk_cond (``0 <= z:int``,sum,base),base)))
+      (fn name =>
+        let
+          val total = List.foldl (fn (p, acc) =>
+            "(+ " ^ acc ^ " (ite " ^ name p ^ " " ^ name x ^ " " ^
+            name y ^ "))") "0" guards
+          val bound = "(* 12 " ^ name x ^ ")"
+        in
+          "(=> (<= " ^ name x ^ " " ^ name y ^ ") (>= (ite (<= 0 " ^
+          name z ^ ") " ^ total ^ " " ^ bound ^ ") " ^ bound ^ "))"
+        end)
+    val _ = arith
+      ``0 <= if (if p then (x:int) <= y else x < y) then y - x else x - y``
+      (fn name => "(<= 0 (ite (ite " ^ name p ^ " (<= " ^ name x ^ " " ^
+                  name y ^ ") (< " ^ name x ^ " " ^ name y ^ ")) (- " ^
+                  name y ^ " " ^ name x ^ ") (- " ^ name x ^ " " ^ name y ^
+                  ")))")
   in
     testutils.OK ();
     proves cvc ([],
@@ -5190,18 +5620,16 @@ val _ = block (fn () =>
         if Term.aconv goal (Thm.concl th) andalso null (Thm.hyp th)
         then () else die "unexpected str-contains-refl theorem"
       end
-    fun reject declared premises expected =
-      (ignore (replay declared premises "");
-       die "accepted bad str-contains-refl")
-      handle Feedback.HOL_ERR e =>
-        if String.isSubstring expected (Feedback.message_of e) then ()
-        else die (Feedback.message_of e)
+    fun reject premises =
+      (ignore (replay "false" premises "");
+       die "accepted false CPC conclusion")
+      handle Feedback.HOL_ERR error =>
+        if String.isSubstring "CPC step @p2" (Feedback.message_of error)
+        then () else raise Feedback.HOL_ERR error
     val _ = check "" ""
     val _ = check result ""
     val _ = check "" ":premises (@p1)"
-    val _ = reject "false" "" "final CPC conclusion is not F"
-    val _ = reject "false" ":premises (@refl)"
-      "premises do not match its synthesized theorem hypotheses"
+    val _ = List.app reject ["", ":premises (@refl)"]
   in testutils.OK () end)
 
 (* A split preserves the compound pivot as one clause literal. *)
@@ -6099,6 +6527,48 @@ val _ = block (fn () =>
         else die (Hol_pp.thm_to_string th)
       end)
   in () end)
+
+val _ = block (fn () =>
+  if not (Z3.is_configured ()) then () else
+  let
+    val selected = ``(if p then a else b) T:word8 bag``
+    val shared = Term.subst [``b:word8 bag`` |-> selected]
+      ``BAG_MERGE (b:word8 bag) b``
+    val instantiate = Term.subst [``m:word8 bag`` |-> shared]
+    val premise = instantiate ``BAG_IN (x:word8) m``
+    val same = instantiate ``BAG_IN (x:word8) (BAG_MERGE m m)``
+    val other = instantiate ``BAG_IN (y:word8) (BAG_MERGE m m)``
+    val bridge = boolSyntax.mk_imp (premise,other)
+    fun check (label,asms,goal,required) = run_test (fn () =>
+      let
+        val _ = testutils.tprint label
+        val theorem = Tactical.TAC_PROOF ((asms,goal),HolSmtLib.Z3_TAC)
+        val hyps = Thm.hyp theorem
+      in
+        if Thm.concl theorem ~~ goal
+           andalso List.all (fn h => List.exists (Term.aconv h) hyps) required
+           andalso List.all (fn h => List.exists (Term.aconv h) asms) hyps then
+          (check_oracle_tags label theorem; testutils.OK ())
+        else die (Hol_pp.thm_to_string theorem)
+      end)
+  in
+    List.app check
+      [("Z3 keeps membership of a shared conditional bag",
+        [premise,``q:bool``],same,[premise]),
+       ("Z3 shares bag terms across a premise and an implication",
+        [premise,bridge],other,[premise,bridge]),
+       ("Z3 shares bag terms across an implication and a premise",
+        [bridge,premise],other,[premise,bridge])];
+    run_test (fn () =>
+      let
+        val _ = testutils.tprint "Z3 leaves a shared conditional bag open"
+        val leaf = ``(if p then a else b) T:bool bag``
+        val shared = Term.subst [``c:bool bag`` |-> leaf]
+          ``BAG_MERGE (c:bool bag) c``
+        val goal = Term.subst [``m:bool bag`` |-> shared]
+          ``BAG_MERGE (m:bool bag) m = EMPTY_BAG``
+      in expect_sat "Z3 (proofs)" HolSmtLib.Z3_TAC goal; testutils.OK () end)
+  end)
 
 val _ = block (fn () =>
   if not (CVC.is_configured ()) then () else
@@ -7371,6 +7841,193 @@ val _ = block (fn () =>
     end) ())
 
 val _ = block (fn () =>
+  CPC_ProofParser.with_cpc_checked_post_scope (fn () =>
+    let
+      val source = ``(s:smtstr) = t``
+      val goal = ``smtstr_len (s:smtstr) = smtstr_len t``
+      val input = ([source], goal)
+      val (translation, _) = CVC.goal_to_SmtLib_translation input
+      val dicts =
+        SmtLib.parser_dicts_for_solver_translation "cvc5" translation
+      fun name variable = Redblackmap.find
+        (#2 (SmtLib.translation_dicts translation), (variable, 0))
+      val s = name ``s:smtstr``
+      val t = name ``t:smtstr``
+      val equality = "(= " ^ s ^ " " ^ t ^ ")"
+      val target = "(= (str.len " ^ s ^ ") (str.len " ^ t ^ "))"
+      fun recording with_source =
+        "(" ^
+        (if with_source then "(assume @source " ^ equality ^ ")"
+         else "") ^
+        "(step @trust " ^ target ^
+          " :rule trust :premises (@source))" ^
+        "(assume @neg (not " ^ target ^ "))" ^
+        "(step @done false :rule contra :premises (@trust @neg))" ^
+        ")"
+      fun parse with_source =
+        Portable.bracket (fn () => TextIO.openString
+          (recording with_source)) TextIO.closeIn
+          (CPC_ProofParser.parse_stream_with_version dicts "1.3.4")
+      val label = "CPC checks contextual String TRUST with exact source"
+      val _ = testutils.tprint label
+      val proof = parse true
+      val th = Thm.CCONTR goal
+        (CPC_ProofReplay.check_proof_for_translation translation dicts
+          (#1 input, goal, proof))
+      val hypotheses = Thm.hyp th
+      val _ = if Thm.concl th ~~ goal andalso
+          List.length hypotheses = 1 andalso
+          List.exists (Term.aconv source) hypotheses then
+          (check_oracle_tags label th; testutils.OK ())
+        else die (Hol_pp.thm_to_string th)
+      val label = "CPC rejects String TRUST without certificate premise"
+      val _ = testutils.tprint label
+      val _ = (ignore (parse false);
+               die "unexpected parse of missing CPC premise")
+        handle Feedback.HOL_ERR error =>
+          if String.isSubstring "unknown premise ID '@source'"
+               (Feedback.message_of error) then testutils.OK ()
+          else die (Feedback.message_of error)
+      val label = "CPC refuses String TRUST from disallowed equality"
+      val _ = testutils.tprint label
+      val (restricted, _) = CVC.goal_to_SmtLib_translation ([], source)
+      val restricted_dicts = SmtLib.parser_dicts_for_solver_translation
+        "cvc5" restricted
+      fun restricted_name variable = Redblackmap.find
+        (#2 (SmtLib.translation_dicts restricted), (variable, 0))
+      val rs = restricted_name ``s:smtstr``
+      val rt = restricted_name ``t:smtstr``
+      val rogue_source = "(= " ^ rs ^ " " ^ rt ^ ")"
+      val rogue_target = rogue_source
+      val rogue_recording =
+        "((assume @rogue " ^ rogue_source ^ ")" ^
+        "(step @trust " ^ rogue_target ^
+          " :rule trust :premises (@rogue))" ^
+        "(assume @neg (not " ^ rogue_target ^ "))" ^
+        "(step @done false :rule contra :premises (@trust @neg)))"
+      val rogue_proof = Portable.bracket
+        (fn () => TextIO.openString rogue_recording) TextIO.closeIn
+        (CPC_ProofParser.parse_stream_with_version
+          restricted_dicts "1.3.4")
+      val _ = (ignore (Timeout.apply (Time.fromSeconds 5)
+        (CPC_ProofReplay.check_proof_for_translation
+          restricted restricted_dicts) ([], source, rogue_proof));
+        die "accepted disallowed String source")
+        handle Feedback.HOL_ERR error =>
+          if String.isSubstring "cannot discharge extra hypothesis"
+               (Feedback.message_of error) then testutils.OK ()
+          else die (Feedback.message_of error)
+    in () end) ())
+
+val _ = block (fn () =>
+  let
+    val x = ``x:int``
+    val b = ``b:int bag``
+    val c = ``c:int bag``
+    val d = ``d:int bag``
+    val m = ``m:int``
+    val n = ``n:int``
+    val sources =
+      [``BAG_UNION (b:int bag) d = c``,
+       ``(m:int) <= &(b (x:int))``,
+       ``(n:int) <= &(d (x:int))``]
+    val target = ``(m:int) + n <= &(c (x:int))``
+    val (translation, _) = CVC.goal_to_SmtLib_translation
+      (sources, target)
+    fun name variable = Redblackmap.find
+      (#2 (SmtLib.translation_dicts translation), (variable, 0))
+    val count = if Option.isSome (#bag_array_sorts translation)
+      then "(select " ^ name c ^ " " ^ name x ^ ")"
+      else "(bag.count " ^ name x ^ " " ^ name c ^ ")"
+    fun source_count bag =
+      if Option.isSome (#bag_array_sorts translation)
+      then "(select " ^ name bag ^ " " ^ name x ^ ")"
+      else "(bag.count " ^ name x ^ " " ^ name bag ^ ")"
+    val proposition = "(<= (+ " ^ name m ^ " " ^ name n ^ ") " ^
+      count ^ ")"
+    val union = if Option.isSome (#bag_array_sorts translation)
+      then "(= " ^ name ``BAG_UNION (b:int bag) d`` ^ " " ^
+        name c ^ ")"
+      else "(= (bag.union_disjoint " ^ name b ^ " " ^ name d ^
+        ") " ^ name c ^ ")"
+    val first = "(<= " ^ name m ^ " " ^ source_count b ^ ")"
+    val second = "(<= " ^ name n ^ " " ^ source_count d ^ ")"
+    fun recording _ =
+      "(assume @union " ^ union ^ ")" ^
+      "(assume @first " ^ first ^ ")" ^
+      "(assume @second " ^ second ^ ")" ^
+      "(step @bag " ^ proposition ^
+        " :rule trust :premises (@union @first @second))" ^
+      "(assume @neg (not " ^ proposition ^ "))" ^
+      "(step @done false :rule contra :premises (@bag @neg))"
+    val label = "CPC Bag scalar TRUST uses exact sources"
+    val _ = testutils.tprint label
+    val theorem = replay_cpc_fixture (sources, target) recording
+    val _ = check_oracle_tags label theorem
+  in
+    if Thm.concl theorem ~~ target andalso
+       HOLset.equal (Thm.hypset theorem,
+         HOLset.fromList Term.compare sources)
+    then testutils.OK () else die (Hol_pp.thm_to_string theorem)
+  end)
+
+val _ = block (fn () =>
+  CPC_ProofParser.with_cpc_checked_post_scope (fn () =>
+    let
+      val x = ``x:int``
+      val c = ``c:int bag``
+      val m = ``m:num``
+      val n = ``n:num``
+      val sources =
+        [``BAG_UNION (b:int bag) d = c``,
+         ``BAG_INN (x:int) (m:num) (b:int bag)``,
+         ``BAG_INN (x:int) (n:num) (d:int bag)``]
+      val target = ``BAG_INN (x:int) (m + n) (c:int bag)``
+      val (translation, _) = CVC.goal_to_SmtLib_translation
+        (sources, target)
+      val dicts = SmtLib.parser_dicts_for_solver_translation
+        "cvc5" translation
+      val term_dict = #2 (SmtLib.translation_dicts translation)
+      fun name term = Redblackmap.find (term_dict, (term, 0))
+      fun operator term =
+        let val (head, args) = boolSyntax.strip_comb term in
+          Redblackmap.find (term_dict, (head, List.length args)) end
+      val proposition = "(" ^ operator target ^ " " ^ name x ^
+        " (" ^ operator ``(m:num) + n`` ^ " " ^ name m ^ " " ^
+        name n ^ ") " ^ name c ^ ")"
+      val recording =
+        "((assume @bag " ^ proposition ^ ")" ^
+        "(assume @neg (not " ^ proposition ^ "))" ^
+        "(step @done false :rule contra :premises (@bag @neg)))"
+      val proof = Portable.bracket
+        (fn () => TextIO.openString recording) TextIO.closeIn
+        (CPC_ProofParser.with_cpc_fp_private_source_terms
+          (target :: sources)
+          (CPC_ProofParser.parse_stream_with_version dicts "1.3.4"))
+      val label = "CPC native Bag source closure checks summed counts"
+      val _ = testutils.tprint label
+      val contradiction = CPC_ProofReplay.check_proof_for_translation
+        translation dicts (sources, target, proof)
+      val theorem = Thm.CCONTR target contradiction
+      val _ = check_oracle_tags label theorem
+      val _ = if Thm.concl theorem ~~ target andalso
+          HOLset.equal (Thm.hypset theorem,
+            HOLset.fromList Term.compare sources)
+        then testutils.OK () else die (Hol_pp.thm_to_string theorem)
+      val label = "CPC native Bag rejects omitted count source"
+      val _ = testutils.tprint label
+      val _ = (ignore (Timeout.apply (Time.fromSeconds 5)
+        (CPC_ProofReplay.check_proof_for_translation
+          translation dicts) (List.take (sources, 2), target, proof));
+        die "accepted omitted Bag source")
+        handle Feedback.HOL_ERR error =>
+          if not (SmtResource.is_limit error) then testutils.OK ()
+          else die (Feedback.message_of error)
+    in
+      ()
+    end) ())
+
+val _ = block (fn () =>
   let
     fun check (name, configured, tac) divisor = run_test (fn () =>
       if not configured then () else
@@ -7451,6 +8108,38 @@ val _ = block (fn () =>
        ("Z3 replays a renamed rule inside a let",
         ("unit-resolution", "new-rule"))]
   end)
+
+val _ = block (fn () =>
+  List.app (fn goal => proves cvc ([], goal))
+    [``intreal$is_int x <=> (x = real_of_int (intreal$INT_FLOOR x))``,
+     ``abs (x:real) = if x < 0 then -x else x``,
+     ``(?x:'a. P x /\ Q x) ==> (?x. P x) /\ ?x. Q x``,
+     ``s SUBSET t /\ t SUBSET u ==> s SUBSET (u:'a set)``])
+
+val _ = block (fn () =>
+  List.app (fn goal => proves cvc ([], goal))
+    [``smtstring$smt_in_re (smtstring$SmtStr [97; 97])
+         (smtstring$reglan_loop
+           (smtstring$reglan_to_re (smtstring$SmtStr [97])) 1 3)``,
+     ``~smtstring$smt_in_re s
+         (smtstring$reglan_loop
+           (smtstring$reglan_to_re (smtstring$SmtStr [97])) 3 1)``])
+
+
+(* Symbolic goals whose cvc5 proofs expand these operators with
+   string_reduction. Literal evaluation would bypass the replay schemas. *)
+val _ = block (fn () =>
+  List.app (fn goal => proves cvc ([], goal))
+    [``smtstr_contains x y /\ 0 < smtstr_len y ==>
+       smtstr_len (smtstr_replace x y z) =
+         (smtstr_len x - smtstr_len y) + smtstr_len z``,
+     ``smtstr_contains (smtstr_substr x n (smtstr_len x - n)) y /\
+       0 < smtstr_len y /\ 0 <= n /\ n <= smtstr_len x ==>
+       smtstr_indexof x y n <> -1``,
+     ``0 <= n /\ n < smtstr_len x /\ 0 < smtstr_len y ==>
+       smtstr_substr (smtstr_update x n y) n 1 = smtstr_substr y 0 1``,
+     ``0 <= n /\ n < &(LENGTH (a : int list)) ==>
+       smt_seq_extract a n 1 = [smt_seq_nth a n]``])
 
 val () =
   case List.rev (!failures) of
