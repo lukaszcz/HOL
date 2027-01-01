@@ -2708,6 +2708,20 @@ val _ =
 
 val public_min = numSyntax.mk_min (public_x, public_y)
 val public_max = numSyntax.mk_max (public_x, public_y)
+
+val _ =
+  check
+    ("LINARITH transfers a predicate across the tie in a MAX split",
+     fn () =>
+       let
+         val p = Term.mk_var ("P", function_ty numSyntax.num Type.bool)
+         fun at_arg t = Term.mk_comb (p,t)
+       in
+         valid_closes (linarithLib.LINARITH_TAC [])
+           ([at_arg public_max, public_x_le_y,
+             boolSyntax.mk_neg (at_arg public_y)], boolSyntax.F)
+       end)
+
 val min_le_left = num_leq public_min public_x
 val left_le_max = num_leq public_x public_max
 

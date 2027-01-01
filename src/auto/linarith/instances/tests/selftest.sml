@@ -18,6 +18,20 @@ val i8 = intSyntax.term_of_int (Arbint.fromInt 8)
 val im1 = intSyntax.term_of_int (Arbint.fromInt ~1)
 val im3 = intSyntax.term_of_int (Arbint.fromInt ~3)
 
+val _ =
+  check
+    ("LINARITH identifies both integer extrema when the order is known",
+     fn () =>
+       let
+         fun closes (t,x) =
+           valid_closes (linarithLib.LINARITH_TAC [])
+             ([``P (^t:int) : bool``, ``^ix <= ^iy``, ``~P (^x:int)``],
+              boolSyntax.F)
+       in
+         closes (intSyntax.mk_max (ix,iy),iy) andalso
+         closes (intSyntax.mk_min (ix,iy),ix)
+       end)
+
 fun iplus left right = intSyntax.mk_plus (left, right)
 fun ileq left right = intSyntax.mk_leq (left, right)
 fun iless left right = intSyntax.mk_less (left, right)

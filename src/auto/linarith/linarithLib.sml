@@ -898,13 +898,17 @@ fun consistent_with (work : work) config decomposed disjunct =
 (* A final proof can use either of two sufficient sets of assumptions.
    Not so a proof that may answer another question from the cache or
    settle both arms of a split: changing its support can lose that use.
+   Standalone also allows a predicate transfer on exhaustion.
    Shared records the premises common to both arms while trying the
    first arm of a final disjunction. Deciding gives the other polarity
    priority over extra attempts after reaching the operator limit. *)
-datatype purpose = Final | Deciding of unit -> bool
+datatype purpose = Standalone | Final | Deciding of unit -> bool
                  | Supporting | Shared of term list
 
-fun final_call Final = true
+datatype transfer = Disabled | Available | Finishing of goal
+
+fun final_call Standalone = true
+  | final_call Final = true
   | final_call (Deciding _) = true
   | final_call _ = false
 
@@ -912,7 +916,7 @@ fun final_call Final = true
    A disjunct [a <= b] across it, with [y <= a] and [b <= x], gives
    a small refutation. Take bounds as stated, allowing identical ends.
    No elimination or path search is needed to choose the premises. *)
-fun across_interval work facts =
+fun interval_bounds work facts =
   let
     open linarithSolve
     fun directions (tm, Decomp {rel, negated, ...}) =
@@ -943,6 +947,10 @@ fun across_interval work facts =
       if Term.aconv a b then SOME []
       else Option.mapPartial (fn table => Termtab.lookup table b)
              (Termtab.lookup bounds a)
+  in (bound, excluded, directions) end
+
+fun across_interval work facts =
+  let val (bound, excluded, directions) = interval_bounds work facts
   in
     case excluded of
         [neq] =>
@@ -1039,6 +1047,78 @@ local
       in PROVE_HYP (exclude left) (PROVE_HYP (exclude right) contradiction)
       end
 in
+(* A conditional split can select P x under ~(x < y) even though we
+   were given x <= y and ~P y. The arithmetic alone is consistent;
+   the two predicate literals exclude exactly the remaining tie.
+   Use just the two opposing bounds and that exclusion. *)
+fun predicate_tie work config ctxt assumptions =
+  let
+    fun denied (tm, table) =
+      (candidate work;
+       if not (boolSyntax.is_neg tm) then table
+       else let val body = boolSyntax.dest_neg tm
+            in
+              if Term.is_comb body andalso
+                 not (Term.is_comb (Term.rator body)) then
+                Termtab.map_default (Term.rand body, [])
+                  (fn ps => (Term.rator body,tm)::ps) table
+              else table
+            end)
+    val negative = List.foldl denied Termtab.empty assumptions
+    fun apply f x = (normalization work; f x)
+    fun exclude (p,neg) x y =
+      let
+        val pos = Term.mk_comb (p,x)
+        val eq = boolSyntax.mk_eq (x,y)
+        val step = apply (Thm.AP_TERM p) (apply Thm.ASSUME eq)
+        val th = apply (Thm.EQ_MP step) (apply Thm.ASSUME pos)
+        val contra = apply (Thm.MP (apply Thm.ASSUME neg)) th
+      in apply Thm.NOT_INTRO (apply (Thm.DISCH eq) contra) end
+    fun refute known neq bounds =
+      case prove_order false work config ctxt (Thm.concl neq :: bounds) of
+          NONE => NONE
+        | SOME proof =>
+            let
+              val th =
+                if HOLset.member (Thm.hypset proof, Thm.concl neq)
+                then apply (PROVE_HYP neq) proof else proof
+              fun local_hyp tm = (candidate work; Termtab.defined known tm)
+            in if List.all local_hyp (Thm.hyp th) then SOME th else NONE end
+    fun find () =
+      let
+        fun add (tm, set) = (candidate work; Termtab.insert_set tm set)
+        val known = List.foldl add Termtab.empty assumptions
+        fun row tm =
+          (candidate work; normalization work; (tm,linarithDecomp.decomp tm))
+        val facts = map row assumptions
+        val (bound,_,directions) = interval_bounds work facts
+        fun attempt (x,y) =
+          let
+            fun matches (p,_) =
+              (candidate work; Termtab.defined known (Term.mk_comb (p,x)))
+          in
+            candidate work;
+            case Termtab.lookup negative y of
+                NONE => NONE
+              | SOME ps =>
+                  (case (bound x y,bound y x) of
+                       (SOME [a],SOME [b]) =>
+                         if Term.type_of x <> Term.type_of y then NONE
+                         else (case List.find matches ps of
+                                   NONE => NONE
+                                 | SOME pair =>
+                                     refute known (exclude pair x y) [a,b])
+                     | _ => NONE)
+          end
+        fun test (tm,d) =
+          (candidate work;
+           case d of
+               NONE => NONE
+             | SOME r => if exclusion r then NONE
+                         else Lib.get_first attempt (directions (tm,r)))
+      in Lib.get_first test facts end
+  in if Termtab.is_empty negative then NONE else find () end
+
 (* Prefer a tied pair of comparisons if both already force an
    excluded equality. Require both proofs before changing course. *)
 fun prove_tie work config ctxt facts pairs =
@@ -1210,7 +1290,7 @@ end
    cases.  Connectedness cannot distinguish whole disjunctions because
    they have no decomposed atoms; scoring their cases is arithmetic unit
    propagation and avoids enumerating unrelated total-order choices. *)
-fun disj_elim_tac_with caller pending work config ctxt
+fun disj_elim_tac_with caller pending transfer work config ctxt
                        (assumptions, conclusion) =
   let
     val (disjunctions, literals) =
@@ -1288,7 +1368,8 @@ fun disj_elim_tac_with caller pending work config ctxt
             (* The other arm can add exclusions that put the arithmetic
                over its split limit. On genuine exhaustion try the tied
                comparisons in the original context. *)
-            (run () handle error as Exhausted _ => tie (fn () => raise error))
+            (Portable.with_flag (transfer, Disabled) run ()
+             handle error as Exhausted _ => tie (fn () => raise error))
           else tie run
       in
         (best, prefer)
@@ -1578,6 +1659,11 @@ fun split_on_demand_with caller work function config
   let
     val limit = #split_limit config
     val _ = normalization work
+    (* Keep earlier fallbacks first. If congruence rescues a leaf,
+       its siblings must close without further search: opening another
+       disjunction here could turn a single miss into a full tree. *)
+    val transfer =
+      ref (case caller of Standalone => Available | _ => Disabled)
     val carrier_rule = carrier_nnf_rule ()
     val flatten = nnf_flatten carrier_rule false
     (* Shortening support deeper in the tree can skip a sibling whose
@@ -1634,7 +1720,8 @@ fun split_on_demand_with caller work function config
             (* The original system was over the disequality limit. Give
                its operator rules the same chance to settle the goal
                before taking on the newly available case analysis. *)
-            (branch true scope hint spent goal ctxt
+            (Portable.with_flag (transfer, Disabled)
+               (branch true scope hint spent goal) ctxt
              handle error as Exhausted _ =>
                case split () of
                    SOME tactic => tactic goal ctxt
@@ -1646,7 +1733,8 @@ fun split_on_demand_with caller work function config
         val ordered = connected_split_entries assumptions
         val ordered_goal = (map #1 ordered, conclusion)
       in
-        case optional (disj_elim_tac_with scope pending work config ctxt)
+        case optional
+               (disj_elim_tac_with scope pending transfer work config ctxt)
                ordered_goal of
             SOME (first, split) =>
               let
@@ -1771,7 +1859,17 @@ fun split_on_demand_with caller work function config
            told NONE, and augmentation has nothing to add, so the leaf
            is exhausted: report it rather than searching it again. *)
         if null facts then
-          raise Exhausted (NoMore, exhausted work function hint goal)
+          let val proof =
+                if (case !transfer of Available => true | _ => false) andalso
+                   #neq_limit config > 0 andalso
+                   Term.aconv (snd goal) boolSyntax.F then
+                  predicate_tie work config ctxt assumptions
+                else NONE
+          in case proof of
+                 SOME th => (transfer := Finishing goal; ([], K th))
+               | NONE => raise Exhausted
+                           (NoMore, exhausted work function hint goal)
+          end
         else if augmentations >= limit then
           limit_exceeded NoMore work function limit
         else
@@ -1795,7 +1893,15 @@ fun split_on_demand_with caller work function config
         fun refute refutations [] = validation refutations
           | refute refutations (case_goal :: rest) =
               let
-                val (_, justify) = continue rest hint spent case_goal ctxt
+                val (_, justify) =
+                  case !transfer of
+                      Finishing failed =>
+                        (application work; normalization work;
+                         case flatten case_goal ctxt of
+                             result as ([],_) => result
+                           | _ => raise Exhausted
+                               (NoMore, exhausted work function hint failed))
+                    | _ => continue rest hint spent case_goal ctxt
                 val refutation = justify []
               in
                 if List.all (fn tm => boolSyntax.tmem tm assumptions)
@@ -1846,7 +1952,8 @@ fun cfg_linarith_tac_with make_work function config arguments =
             (linarithData.arith_facts_of ctxt @ argument_facts),
           let
             val search =
-              split_on_demand_with Final work function config (split ctxt)
+              split_on_demand_with Standalone work function config
+                (split ctxt)
           in
             fn inner as (_, conclusion) =>
               full_search work search conclusion inner

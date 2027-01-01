@@ -94,6 +94,12 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   too, so a failed alternative always means the same thing. A caller
   cutoff is not a failure to cache; a local cutoff goes on to the
   original search. Neither refunds work.
+  Once per full arithmetic tactic invocation, on the first exhausted
+  leaf outside speculative branches, two opposing bounds can transfer a
+  predicate. C pays for literal, predicate and hypothesis scans, N for
+  decomposition and proof replay. The ordinary arithmetic charges and
+  disequality limit apply to refuting the excluded equality.
+  Remaining siblings have to close during flattening, without search.
   The installed solver uses the same ceiling for a direct order test
   on normal operands. It can also try one round of atom facts after
   a miss, or to replace an answer needing extra hypotheses. In the
