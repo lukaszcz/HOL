@@ -16444,7 +16444,7 @@ val last_depth_turn : force_slice =
      [vain] holds the goals on which the tableau has failed in this call,
    with the claset [cs], and [tableau_budget] is what the tableau has. *)
 fun force_search schedule {own_budget} {vain, tableau_budget} budget cs
-      search_cs goal ctxt =
+      search_cs finish goal ctxt =
   let
     val {best, tableau, depth, blast_depth, classical_depth} =
       schedule
@@ -16659,19 +16659,21 @@ fun force_search schedule {own_budget} {vain, tableau_budget} budget cs
             within_budget depth_turn] of
         SOME result => (give_back (); result)
       | NONE =>
-          raise getOpt (!spent, ERR "force_search"
-                                  "all FORCE search engines exhausted")
+          case !spent of
+              SOME e => raise e
+            | NONE =>
+                (finish give_back;
+                 raise ERR "force_search" "all FORCE search engines exhausted")
   end
 
 (* Simplifying a large context or splitting disjunctions can exhaust
    the search before it uses a common premise. Try to prove that premise
    directly. Even when the witness depends on a case, the two arms can
    prove the same existential without splitting any other assumption. *)
-fun force_cases budget cs facts (asl,w) =
+fun force_cases budget left root cs facts (asl,w) =
   let
-    val limit = searchBudget.child budget
-      {candidates=SOME witnessed_share, applications=SOME witnessed_share,
-       normalization=SOME witnessed_share}
+    val late = isSome root
+    val limit = searchBudget.child budget (!left)
     val undo = searchBudget.checkpoint limit
     exception Miss
     exception Spent
@@ -16683,9 +16685,27 @@ fun force_cases budget cs facts (asl,w) =
     fun candidate () = charge searchBudget.Candidate
     fun infer f x = (charge searchBudget.Application;
                      charge searchBudget.Normalization; f x)
-    val scan = scan_rigid candidate
-    fun enabled kind safe = has_logical_rule candidate cs
-      (fn spec => #kind spec = kind andalso #safe spec = safe)
+    fun inspect () = (candidate ();
+                      if late then charge searchBudget.Normalization else ())
+    val scan = scan_rigid inspect
+    fun clean th = Tag.isEmpty (Thm.tag th) orelse Tag.isDisk (Thm.tag th)
+    (* Only the live declarations. Do not force a derived index with
+       pending updates for an unbounded history of deleted rules. *)
+    val rules = Susp.delay (fn () =>
+      let fun pay 0 = () | pay n = (candidate (); pay (n-1))
+      in pay (clasetLib.rule_count cs); clasetLib.rules_of cs end)
+    fun declared kind safe statement =
+      let
+        fun same (spec : clasetLib.rulespec,(_,th)) =
+          (candidate ();
+           if #kind spec = kind andalso #safe spec = safe andalso
+              HOLset.isEmpty (Thm.hypset th) andalso clean th andalso
+              aconv (concl th) statement then SOME th else NONE)
+      in Lib.get_first same (Susp.force rules) end
+    fun enabled kind safe rule =
+      if late then isSome (declared kind safe (concl rule))
+      else has_logical_rule candidate cs
+             (fn spec => #kind spec = kind andalso #safe spec = safe) rule
     val intro = enabled clasetRules.Intro
     val elim = enabled clasetRules.Elim true
     fun disj t = (candidate (); boolSyntax.is_disj t)
@@ -16730,6 +16750,41 @@ fun force_cases budget cs facts (asl,w) =
                   SOME th => th
                 | NONE => raise Miss
       end
+    (* A pointwise implication can also use a premise true everywhere.
+       Instantiate it only at the argument named in the goal. *)
+    fun universal rule =
+      let
+        val t = concl rule
+        val _ = require (boolSyntax.is_forall t andalso is_comb w andalso
+                         is_const (rator w))
+        val _ = scan (rator t)
+        val ty = fst (dom_rng (fst (dom_rng (type_of (rator t)))))
+        (* Open just this binder for sizing. No specialization at the
+           goal type until both predicates have been checked. *)
+        val x = mk_var ("x",ty)
+        val body = if clasetNorm.bound_as_variable then Term.body (rand t)
+                   else concl (infer (Thm.Specialize x) rule)
+        val _ = scan body
+        val (v,b) = boolSyntax.dest_forall t
+        val (p,q) = boolSyntax.dest_imp_only b
+        fun unary r = is_comb r andalso is_const (rator r) andalso
+                      aconv (rand r) v
+        val _ = require (unary p andalso unary q andalso
+                         same_const (rator q) (rator w))
+        val y = rand w
+        val _ = scan w
+        val _ = require (null (type_vars_in_term y))
+        val premise = boolSyntax.mk_forall (v,p)
+        val all = if ty = type_of y then premise
+                  else (require (Type.is_vartype ty);
+                        Term.inst [ty |-> type_of y] premise)
+        val thm = case declared clasetRules.Intro false all of
+                      SOME th => th
+                    | NONE => raise Miss
+        val link = infer (Drule.ISPEC y) rule
+        val proof = infer (MP link) (infer (Thm.Specialize y) thm)
+      in if aconv (concl proof) w then SOME proof else NONE end
+      handle HOL_ERR _ => NONE | Miss => NONE
     (* Inserted copies are still assumptions here. Their outer
        validation supplies the actual facts and their hypotheses. *)
     fun use rule =
@@ -16756,31 +16811,62 @@ fun force_cases budget cs facts (asl,w) =
       end handle HOL_ERR _ => NONE | Miss => NONE
     fun attempt () =
       let
-        val splits = List.filter disj asl
-        val premises = List.filter boolSyntax.is_imp_only asl
+        val splits = if late then [] else List.filter disj asl
+        val premises =
+          if late then [] else List.filter boolSyntax.is_imp_only asl
         val _ = require (not (null facts andalso null premises))
         (* Outside a product of cases, leave citations with external
            hypotheses to the ordinary search. Clarification alone may
            give a proof needing none of that support. *)
         fun closed f =
           (candidate (); HOLset.isEmpty (Thm.hypset (clasetFacts.source f)))
-        val _ = case splits of
+        val _ = if late then require (List.all closed facts)
+                else case splits of
                     _::_::_ => ()
                   | _ => require (List.all closed facts andalso
                            not (in_branch candidate asl boolSyntax.F))
         val _ = List.app scan (w::asl)
         (* Prefer identity to a citation with additional hypotheses. *)
         val _ = require (not (in_branch candidate asl w))
-        fun fact f = (candidate (); use (clasetFacts.source f))
+        fun fact f =
+          let val _ = candidate ()
+              val rule = clasetFacts.source f
+          in
+            if late andalso not (clean rule) then NONE
+            else if late andalso boolSyntax.is_forall (concl rule) then
+              universal rule
+            else use rule
+          end
       in
         case Lib.get_first fact facts of
-            NONE => if not (null premises) andalso
+            NONE => if not late andalso not (null premises) andalso
                        elim clasetSeedTheory.IMP_CELIM_THM
                     then Lib.get_first (use o infer ASSUME) premises else NONE
           | proof => proof
       end
-    val result = attempt ()
+    (* A marked rule used to expose the leaf might have imported a
+       hypothesis. Check the reconstructed proof before committing it
+       in preference to a later reading of the invocation. *)
+    fun check th =
+      case root of
+          NONE => th
+        | SOME ((given,target),validate) =>
+            let
+              fun local_hyp h =
+                (candidate (); require (in_branch candidate given h))
+              val proof = infer validate [th]
+            in
+              require (clean proof andalso aconv (concl proof) target);
+              HOLset.app local_hyp (Thm.hypset proof);
+              proof
+            end
+    val result = Option.map check (attempt ())
       handle Spent => NONE | Miss => NONE | HOL_ERR _ => NONE
+    (* A miss returns its charges to the search, not to this trial. *)
+    val remaining = searchBudget.remaining limit
+    val _ = left := {candidates=remaining searchBudget.Candidate,
+                     applications=remaining searchBudget.Application,
+                     normalization=remaining searchBudget.Normalization}
   in case result of NONE => (undo (); NONE) | proof => proof end
 
 fun checked_schedule name =
@@ -16794,7 +16880,7 @@ fun checked_schedule name =
     else raise ERR name "invalid FORCE schedule"
   end
 
-fun force_driver name own_budget {vain, failures, tableau_budget} budget early
+fun force_driver name own_budget {vain, failures, tableau_budget} budget trial
       ({policy,ss,simplify,search_simp,written_out,...} :
         simplification_driver) cs =
   let
@@ -16810,24 +16896,55 @@ fun force_driver name own_budget {vain, failures, tableau_budget} budget early
     val safe =
       NTactical.DETERM
         (classicalLib.CS_SAFE_TAC_BEFORE_SEARCH (SOME budget) search_cs)
-    val search =
-      unless_repeated cs failures search_simp
-        (force_search schedule own_budget
-           {vain = vain, tableau_budget = tableau_budget} budget cs search_cs)
     val inventory = extensional_inventory ss
-    val script =
-      Tactical.EVERY
-        [Tactical.TRY clarify,
-         Tactical.TRY
-           (extensional_normalize_with (#charge policy) inventory
-              written_out),
-         simplify,
-         with_extensionality_with (#charge policy) (#heads inventory) simplify,
-         Tactical.TRY safe,
-         search]
+    val steps =
+      [Tactical.TRY clarify,
+       Tactical.TRY
+         (extensional_normalize_with (#charge policy) inventory written_out),
+       simplify,
+       with_extensionality_with (#charge policy) (#heads inventory) simplify,
+       Tactical.TRY safe]
+    (* Keep the ordinary depth-first order. Only try another premise
+       when all engines have failed and no other goal is waiting: a
+       partial success could spend the next reading's search budget. *)
+    fun script g c =
+      let
+        val pending = ref 1
+        fun track tac goal ctxt =
+          let val result as (gs,_) = tac goal ctxt
+          in pending := !pending - 1 + length gs; result end
+        val exhausted = ref NONE
+        val retry = ref NONE
+        fun finish give_back =
+          if !pending = 1 andalso #classical_depth schedule >= 3 then
+            exhausted := SOME give_back
+          else ()
+        val search =
+          unless_repeated cs failures search_simp
+            (force_search schedule own_budget
+               {vain = vain, tableau_budget = tableau_budget}
+               budget cs search_cs finish)
+        (* Record the original failed search even if the trial needs
+           the validation of its enclosing script. Keep the tableau
+           charges until a complete proof earns their return. *)
+        fun close goal ctxt =
+          search goal ctxt handle e as HOL_ERR _ =>
+            case !exhausted of
+                NONE => raise e
+              | SOME refund =>
+                  (retry := SOME (e,refund); Tactical.ALL_TAC goal ctxt)
+        val result = Tactical.EVERY (map track (steps @ [close])) g c
+      in
+        case (result,!retry) of
+            (([leaf],v),SOME (e,refund)) =>
+              (case trial (SOME (g,v)) leaf c of
+                   SOME th => (refund (); ([],K th))
+                 | NONE => raise e)
+          | _ => result
+      end
   in
     fn g => fn c =>
-      case early g c of
+      case trial NONE g c of
           SOME th => ([],K th)
         | NONE => must_close name script g c
   end
@@ -16841,6 +16958,10 @@ fun force_readings name (own as {own_budget}) budget =
     val tableau_budget =
       if own_budget then searchBudget.create tableau_limits else budget
     val fresh = ref true
+    val pending = ref true
+    val left = ref {candidates=SOME witnessed_share,
+                    applications=SOME witnessed_share,
+                    normalization=SOME witnessed_share}
   in
     fn {closing,facts,views} => fn state => fn cs =>
       let
@@ -16848,17 +16969,23 @@ fun force_readings name (own as {own_budget}) budget =
           {vain = ref [], failures = ref [], tableau_budget = tableau_budget}
         val BoundSimplification {rules=SuppliedRuleBinding data,initial,
               familiar,checkpoint,...} = state
-        fun early (g as (_::_::_,_)) c =
-              if !fresh andalso not (isSome closing) andalso null views
-                 andalso familiar andalso isSome checkpoint andalso
-                 null (#controls data) andalso null (#counters data) andalso
-                 not (in_simplification ()) andalso private_trial cs initial c
-              then (fresh := false; force_cases budget cs facts g)
-              else NONE
-          | early _ _ = NONE
+        fun trial root (g as (asl,_)) c =
+          let
+            val late = isSome root
+            val ready = if late then pending else fresh
+            val possible = if late then own_budget andalso not (null facts)
+                           else case asl of _::_::_ => true | _ => false
+          in
+            if !ready andalso possible andalso not (isSome closing) andalso
+               null views andalso familiar andalso isSome checkpoint andalso
+               null (#controls data) andalso null (#counters data) andalso
+               not (in_simplification ()) andalso private_trial cs initial c
+            then (ready := false; force_cases budget left root cs facts g)
+            else NONE
+          end
       in
         deferred_view_tactic state (fn viewed =>
-          force_driver name own earlier budget early
+          force_driver name own earlier budget trial
             (bound_simplification_driver viewed state) cs)
       end
   end

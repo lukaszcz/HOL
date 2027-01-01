@@ -3155,3 +3155,35 @@ val _ =
            (List.tabulate (11, fn n => step (n + 1)),
             ``0 <= x3 + (x1:real)``)
        end)
+
+val _ =
+  check
+    ("FORCE proves a cited premise after rewriting another conjunct",
+     fn () =>
+       let
+         val saved = Context.snapshot ()
+         fun run () =
+           let
+             val _ = new_constant ("starts", ``:num -> bool``)
+             val _ = new_constant ("ends", ``:num -> bool``)
+             val _ = new_constant ("stage", ``:num -> num``)
+             val defs = map Definition.new_definition
+               [("valid_def", ``valid (x:'a) = T``),
+                ("ready_def", ``ready (x:'a) = T``),
+                ("complete_def", ``complete = (($? starts) /\ ($? ends))``),
+                ("same_def", ``stage_eq x y = (stage x = stage y)``),
+                ("copy_def", ``stage_copy x = stage x``)]
+             fun law t = Tactical.prove (t, SIMP_TAC boolSimps.bool_ss defs)
+             val eq = law
+               ``!x y. stage_eq x y ==> (stage x = stage_copy y)``
+             val both = law ``($? starts) /\ ($? ends) ==> complete``
+             val all = law ``!x:'a. valid x ==> ready x``
+             val instances = clasetLib.Intro (law ``!s:num set. valid s``)
+             fun ask facts w = solved (clasimpLib.FORCE_TAC (facts @ [eq]))
+               ``stage_eq a b ==> starts 3 /\ ends 4 ==>
+                 starts (stage_copy b) ==> starts (stage a) /\ ^w``
+           in
+             ask [both] ``complete`` andalso
+             ask [all,instances] ``ready {3n}``
+           end
+       in Portable.finally (fn () => Context.restore saved) run () end)

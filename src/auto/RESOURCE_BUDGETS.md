@@ -592,6 +592,13 @@ the total, so the second can overdraw it.
   for term and type scans, rule lookup and premise comparisons. A and
   N pay for proof operations, including projections, specialization,
   case splits and replay. A miss restores the trial's checkpoint.
+  At classical depth three or more, standalone FORCE can spend the
+  balance on the last open goal after ordinary search fails. It can
+  use existential premises here too, or specialize a pointwise citation
+  whose premise is a declared universal introduction. C pays for live
+  declarations and C and N for exposing terms and types. Only a complete
+  proof supported at the root can replace the failure. No caller budget
+  funds this second part of the trial.
   On a fact reading with a conditional equation, a standalone call can
   first try the branch's equations before simplifying. Each attempt has
   at most 10,000 C, A and N apiece. C pays for inspecting citations,
