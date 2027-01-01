@@ -8353,8 +8353,8 @@ val clasimp_value_of_srw =
 val {get = _, get_of = clasimp_held_of} =
   BasicProvers.make_simpset_derived_value "clasimpLib.clasimp_ss"
     (fn ss => fn _ =>
-       memoUtil.per_thread_held (fn () => clasimp_value_of_srw ss))
-    (fn () => fn _ => fn _ =>
+       memoUtil.per_thread_held (fn () => (ss,clasimp_value_of_srw ss)))
+    (fn () => (simpLib.empty_ss,fn _ => fn _ =>
        {full = simpLib.empty_ss, positions = no_positions,
         working = owned_working_simpset
                     (Susp.delay (fn () =>
@@ -8363,25 +8363,26 @@ val {get = _, get_of = clasimp_held_of} =
                         procedures = Susp.delay (fn () => []),
                         ordered = Susp.delay (fn () => false),
                         reads = SOME (K [])}))
-                    simpLib.empty_ss})
-
-fun clasimp_derived_of ctxt = clasimp_held_of ctxt ()
+                    simpLib.empty_ss}))
 
 val selected_default =
-  memoUtil.per_thread (fn () => ref (NONE : working_simpset option))
+  memoUtil.per_thread (fn () =>
+    ref (NONE : (working_simpset * simpLib.simpset * thm list) option))
 
 fun clasimp_value_of ctxt =
-  let val value =
-        clasimp_derived_of ctxt (clasimp_simp_rewrites_of ctxt)
-          (linarithData.arith_facts_of ctxt)
-  in selected_default () := SOME (#working value); value end
+  let
+    val (srw,derive) = clasimp_held_of ctxt ()
+    val rewrites = clasimp_simp_rewrites_of ctxt
+    val facts = linarithData.arith_facts_of ctxt
+    val value = derive rewrites facts
+  in selected_default () := SOME (#working value,srw,facts); value end
 
 fun clasimp_ss_of ctxt = #full (clasimp_value_of ctxt)
 fun clasimp_ss () = clasimp_ss_of (Context.snapshot ())
 
 fun working_simpset_of ss =
   case !(selected_default ()) of
-      SOME state =>
+      SOME (state,_,_) =>
         if Portable.pointer_eq (ss,working_original state) then state
         else cached_working_simpset (stripped_view_base ss) ss
     | NONE => cached_working_simpset (stripped_view_base ss) ss
@@ -10186,15 +10187,153 @@ fun read_throughout close charge ss rules equations (goal as (asl, w)) ctxt =
     else raise ERR "read_throughout" "instantiated a hypothesis"
   end
 
+fun specialization_scan candidate reserve =
+  let
+    fun type_nodes sub ty =
+      (candidate ();
+       if Type.is_vartype ty then
+         Option.app (type_nodes []) (Lib.subst_assoc (equal ty) sub)
+       else List.app (type_nodes sub) (#Args (Type.dest_thy_typeid ty)))
+    (* Account for the types a specialization copies and for
+       opening a prefix of binders with overlapping names. *)
+    fun scan sub t =
+      let
+        val binders = ref 0
+        fun leaf _ x = (type_nodes sub (type_of x); 1)
+        val nodes = raw_fold
+          {atom=leaf,bv=fn _ => fn _ => (candidate (); 1),
+           comb=fn _ => fn a => fn b => (candidate (); a+b+1),
+           abs=fn _ => fn _ => fn n =>
+             (candidate (); binders := !binders + 1; n+1)} 0 t
+      in reserve (nodes * !binders); nodes end
+  in scan end
+
+(* One prepared entry per installed piece. Other prepared fragments
+   may have hidden bounds even on apparently unconditional laws. *)
+fun own_pieces candidate history pieces =
+  let
+    fun ordinary [] pieces = null pieces
+      | ordinary (entry::rest) pieces =
+          (candidate ();
+           case entry of
+               simpLib.FRAGMENT {has_prepared_rules=true,...} =>
+                 (case pieces of [] => false
+                    | _::left => ordinary rest left)
+             | _ => ordinary rest pieces)
+  in
+    case history of simpLib.FRAGMENT _ :: _ => ordinary history pieces
+      | _ => false
+  end
+
+(* Respect individual deletions, not just removal of the fragment.
+   Reinstalling the actual fragment installs all its conversions. *)
+fun active_conversions candidate history owner conversions =
+  let
+    fun update (entry,rules) =
+      (candidate ();
+       case entry of
+           simpLib.FRAGMENT {fragment,...} =>
+             if Portable.pointer_eq (fragment,owner) then conversions
+             else rules
+         | simpLib.RULE_EXCLUSIONS xs =>
+             let
+               fun keep (name,_) =
+                 not (List.exists (fn {pattern,...} =>
+                   (candidate ();
+                    simpLib.prepare_entry_name_match [pattern] NONE name)) xs)
+             in List.filter keep rules end
+         | _ => rules)
+  in List.foldl update [] history end
+
+(* [D (f P) ==> E {x | P x}] may need the set [s] that the goal
+   names, not its body as a predicate. If a supplied fact states that
+   very condition, specialize before the literal reading fixes [P].
+   Use the original rule's own guarded reading as evidence that the
+   parameter is schematic, and GEN to check its hypotheses. Give the
+   pure pass just this instance and its base, not a growing rule. *)
+fun builder_instance budget base history pieces rules target =
+  let
+    val {candidate,normalization,application} = searchBudget.charger budget
+    val reserve = searchBudget.charge_many budget searchBudget.Candidate
+    val scan = specialization_scan candidate reserve []
+    fun pay () = (application (); normalization ())
+    val visit = clasetNorm.visit_suspended
+      {node=candidate,inference=pay,
+       binder=fn ty => ignore (scan (mk_var ("f",ty)))}
+    fun inspect t = (visit t; ignore (scan t))
+    fun miss () = raise ERR "builder_instance" "no matching premise"
+    fun need b = if b then () else miss ()
+    fun check th =
+      (inspect (concl th);
+       HOLset.app (fn h => (candidate (); inspect h)) (hypset th))
+    val _ = inspect target
+    val (h,set) = dest_comb target
+    fun unary t = is_const t andalso
+      not (same_const t boolSyntax.universal orelse
+           same_const t boolSyntax.existential)
+    val _ = need (unary h andalso isSome (dest_builder set))
+    val _ = need (case #subgoaler (simpLib.traverseconfig_for_ss base) of
+                      SOME sub => Portable.pointer_eq (sub,witness_subgoaler)
+                    | NONE => false)
+    val _ = need (own_pieces candidate history pieces)
+    val reads = [("GSPEC_ETA",()),("mem_Collect_eq",())]
+    val _ = need (active_conversions candidate history
+                    predicate_membership_ss reads = reads)
+    fun offered th test source =
+      let
+        val _ = candidate ()
+        val rule = #2 (simpLib.source_rewrite source)
+        val _ = check rule
+      in aconv test (concl rule) andalso HOLset.equal (hypset th,hypset rule)
+      end
+    fun terminal wanted (th,sources) =
+      (candidate (); check th;
+       aconv wanted (concl th) andalso List.exists
+         (offered th (boolSyntax.mk_eq (wanted,boolSyntax.T))) sources)
+    fun link (th,sources) =
+      let
+        val _ = candidate ()
+        val _ = check th
+        val (condition,result) = boolSyntax.dest_imp_only (concl th)
+        val (outer,inner) = dest_comb condition
+        val (f,p) = dest_comb inner
+        val _ = need (is_var p andalso unary outer andalso is_const f)
+        val _ = need (aconv (rator result) h)
+        val (x,b) = case dest_builder (rand result) of
+            SOME pair => pair | NONE => miss ()
+        val _ = need (aconv b (mk_comb (p,x)))
+        val read = mk_comb (h,p)
+        val alias = boolSyntax.list_mk_imp
+          ([read_at_guard read [p],condition],
+           boolSyntax.mk_eq (read,boolSyntax.T))
+        val _ = need (List.exists (offered th alias) sources)
+        val wanted = mk_comb (outer,mk_comb (f,set))
+        val fact = case List.find (terminal wanted) rules of
+            SOME (t,_) => t | NONE => miss ()
+        val _ = pay ()
+        val law = Thm.GEN p th
+        val _ = pay ()
+        val instance = Thm.SPEC set law
+        val _ = check instance
+        (* Reserve the final support comparisons (two temporary
+           assumptions at most), two discharges and acceptance. *)
+        val n = HOLset.numItems (hypset instance) +
+                HOLset.numItems (hypset fact)
+        val _ = reserve ((n+2) * (n+2))
+        val _ = (pay (); pay (); pay ())
+      in SOME [instance,fact] end handle HOL_ERR _ => NONE
+  in case Lib.get_first link rules of SOME facts => facts | NONE => miss () end
+
 (* Only try this where the simpset actually offered a conditional
    reading. Use the same share and checkpoint as for witnessed rewrites.
    A fact's schematic view may have renamed a variable it shares with
    another fact but not with the goal. Take their literal statements. *)
-fun with_read_conditions views
+fun with_read_conditions views base unwrapped
       (BoundSimplification {rules = SuppliedRuleBinding data, initial,
-                            checkpoint, policy, ...}) step goal ctxt =
+                            checkpoint, policy, own_budget, familiar,
+                            budget, ...}) step goal ctxt =
   let
-    fun trial saved =
+    fun trial saved history =
       let
         fun read () =
           let
@@ -10210,9 +10349,20 @@ fun with_read_conditions views
               then List.filter (boolSyntax.is_eq o concl)
                      (map (#2 o simpLib.source_rewrite) sources)
               else []
+            val attempt = read_throughout true (#charge policy) initial
           in
-            read_throughout true (#charge policy) initial (map literal rules)
-              (List.concat (map equations rules)) goal ctxt
+            attempt (map literal rules) (List.concat (map equations rules))
+              goal ctxt
+            handle e as HOL_ERR _ =>
+              if own_budget andalso familiar andalso null supplied andalso
+                 null (#witnessed data) andalso null (fst goal) andalso
+                 null (!(callback_bindings ())) andalso unwrapped () andalso
+                 not (in_simplification ()) andalso
+                 not (isSome (clasetLib.reading_budget ctxt)) then
+                read_throughout false (#charge policy) initial
+                  (builder_instance budget base history (#pieces data)
+                     rules (snd goal)) [] goal ctxt
+              else raise e
           end
       in try_proof saved read (fn () => step goal ctxt) end
   in
@@ -10220,9 +10370,10 @@ fun with_read_conditions views
         NONE => step goal ctxt
       | SOME saved =>
           if null (#controls data) andalso null (#counters data) andalso
-             has_conditional_reading (#rules data) andalso
-             not (Option.isSome (#limit (simpLib.dest_simpset initial)))
-          then trial saved
+             has_conditional_reading (#rules data)
+          then (case simpLib.dest_simpset initial of
+                    {limit=NONE,history,...} => trial saved history
+                  | _ => step goal ctxt)
           else step goal ctxt
   end
 
@@ -10230,6 +10381,231 @@ fun must_close name =
   Tactical.check_delta
     (ERR name "tactic did not close the goal")
     (fn (_, goals) => null goals)
+
+(* Keep the actual fragment. A different reducer could carry the same
+   initial context but produce results unrelated to the declarations. *)
+val installed_bottom_up : simpLib.ssfrag option Context.Data.slot =
+  Context.Data.new {name = "clasimp.bottom_up_fragment", empty = NONE,
+                    pp = fn _ => "<bottom-up fragment>"}
+
+(* The remaining question must not need the predicate through an
+   ambient rewrite (even through its conditions), a context rule or a
+   hypothesis. Index all constants, not just rewrite heads. Conversions
+   keyed below an atom may still change its argument: do not try them
+   here or depend on its normal form. Reject user strategies and any
+   other unfamiliar conversion, including on an enclosing connective. *)
+local
+  fun same_rules (NONE,NONE) = true
+    | same_rules (SOME a,SOME b) = Portable.pointer_eq (a,b)
+    | same_rules _ = false
+  fun same (b,c,s,r,a) (strict,cs,ss,srw,arithmetic) =
+    b = strict andalso
+    same_rules (c,cs) andalso Portable.pointer_eq (s,ss) andalso
+    Portable.pointer_eq (r,srw) andalso same_arithmetic a arithmetic
+  val tables =
+    memoUtil.per_thread_function (fn () =>
+      memoUtil.bounded_memo 4 same
+        (fn (_ : bool, _ : clasetLib.claset option, _ : simpLib.simpset,
+             _ : simpLib.simpset, _) =>
+           ref (NONE : KernelSig.kernelid HOLset.set option)))
+  (* Range separation needs all declarations free of hypotheses and
+     every conversion identified. A key, even one on membership, tells
+     us nothing about which operators the result might introduce. *)
+  fun inventory strict charge cs ss srw ctxt
+        ({facts,splits,...} : arithmetic_data) =
+    let
+      val layer = if strict then Context.Data.get installed_bottom_up ctxt
+                  else NONE
+      fun own f = case layer of
+          SOME actual => Portable.pointer_eq (actual,f)
+        | NONE => false
+      fun declared (instance,acc) =
+        (charge ();
+         case linarithData.instance_reductions instance of
+             SOME fs => fs::acc
+           | NONE => raise ERR "inventory" "unknown arithmetic instance")
+      val reductions =
+        if strict then List.foldl declared [] (linarithData.all_instances ())
+        else []
+      fun present f = List.exists (List.exists (fn known =>
+        (charge (); Portable.pointer_eq (f,known)))) reductions
+      fun argument ({key=SOME (_,pat),...} : simpLib.convdata) =
+            let val h = #1 (strip_comb pat)
+            in is_const h andalso
+               (same_const h pred_setSyntax.gspec_tm orelse
+                same_const h pred_setSyntax.in_tm) end
+        | argument _ = false
+      fun known (simpLib.FRAGMENT {fragment,has_prepared_rules=false}) =
+            let val {has_extensions,convs,dprocs,relsimps,...} =
+                      simpLib.dest_ssfrag fragment
+            in
+              charge ();
+              not has_extensions andalso
+              (not strict orelse
+               (null dprocs orelse own fragment orelse
+                Portable.pointer_eq
+                  (fragment,patternMatchesLib.PMATCH_SIMP_ss))
+               andalso (null relsimps orelse
+                        Portable.pointer_eq (fragment,numSimps.MOD_ss)))
+              andalso (null convs orelse
+               not strict andalso List.all
+                 (fn {cd,...} => (charge (); argument cd)) convs orelse
+               List.exists (fn f => Portable.pointer_eq (fragment,f))
+                 [boolSimps.BOOL_ss,boolSimps.UNWIND_ss,boolSimps.ABBREV_ss,
+                  boolSimps.NORMEQ_ss,numSimps.REDUCE_ss,listSimps.LIST_EQ_ss]
+               orelse present fragment)
+            end
+        | known (simpLib.RULE_EXCLUSIONS _) = (charge (); true)
+        | known _ = false
+      val _ = if List.all known (#history (simpLib.dest_simpset srw)) then ()
+              else raise ERR "inventory" "unknown simplification strategy"
+      val heads = ref (HOLset.empty KernelSig.id_compare)
+      fun atom _ a =
+        (charge ();
+         if is_const a then
+           heads := HOLset.add (!heads,#Name (Term.dest_thy_constid a))
+         else ())
+      val walk = raw_fold
+        {atom=atom,bv=fn _ => fn _ => charge (),
+         comb=fn _ => fn _ => fn _ => charge (),
+         abs=fn _ => fn _ => fn _ => charge ()} 0
+      fun record th =
+        (charge ();
+         if not (isSome cs) andalso
+            not (Tag.isEmpty (Thm.tag th) orelse Tag.isDisk (Thm.tag th))
+         then raise ERR "inventory" "unverified rewrite"
+         else if strict andalso not (HOLset.isEmpty (Thm.hypset th)) then
+           raise ERR "inventory" "external hypothesis"
+         else (walk (concl th); List.app walk (hyp th)))
+      fun fragment f =
+        let
+          val _ = charge ()
+          val {congs,threaded_congs,dprocs,ac,relsimps,rewrs,...} =
+            simpLib.dest_ssfrag f
+          fun pair (l,r) = (record l; record r)
+          fun relational {refl,trans,weakenings,subsets,rewrs} =
+            (record refl; record trans; List.app record weakenings;
+             List.app record subsets; List.app record rewrs)
+          fun rules p =
+            case #initial (Traverse.dest_reducer p) of
+                bottom_up_context ths => List.app record ths
+              | _ => ()
+        in
+          (* A different maker can expose a currently hidden equation. *)
+          if isSome cs then () else List.app (record o #2) rewrs;
+          List.app pair ac; List.app relational relsimps;
+          List.app rules dprocs; List.app record congs;
+          List.app record threaded_congs
+        end
+      fun injection ({injection={inj,hom={le,lt,eq,add,mul},...},...}
+                     : linarithData.derived_injection) =
+        (charge (); walk inj; List.app record [le,lt,eq,add,mul])
+      fun carrier (instance as {kit,discrete,pre_split,nnf_rules,...}
+                   : linarithData.linarith_instance) =
+        let val {add_mono,mult_mono,not_le,not_less,neqE,...} = kit
+        in
+          charge (); List.app record [not_le,not_less,neqE];
+          List.app (List.app record) [add_mono,mult_mono,pre_split,nnf_rules];
+          List.app record (linarithData.instance_comparisons instance);
+          Option.app (List.app record o #lessD) discrete
+        end
+      val _ = if strict then
+                (List.app injection (linarithData.derived_injections ());
+                 List.app carrier (linarithData.all_instances ()))
+              else ()
+      val _ = List.app record facts
+      val _ = List.app record splits
+      val _ = List.app (record o #2) (#1 (simpLib.rewrite_sources ss []))
+      val _ = List.app fragment (simpLib.ssfrags_of ss)
+      val _ = Option.app (List.app (fn (_,(_,th)) => record th) o
+                          clasetLib.rules_of) cs
+    in !heads end
+in
+  fun isolated_in strict charge cs ss srw ctxt =
+    let
+      val arithmetic = arithmetic_data ctxt
+      val table = tables (strict,cs,ss,srw,arithmetic)
+      val heads = case !table of
+          SOME ids => ids
+        | NONE =>
+            let val ids = inventory strict charge cs ss srw ctxt arithmetic
+            in table := SOME ids; ids end
+    in fn h => not (HOLset.member (heads,#Name (Term.dest_thy_constid h))) end
+  fun isolated_heads strict charge cs ss ctxt =
+    isolated_in strict charge (SOME cs) ss (BasicProvers.srw_ss_of ctxt) ctxt
+end
+
+(* A proof-only spelling retry cannot help if the available rules
+   admit a countermodel. In a closed universal clause, interpret the
+   predicate variable at the head of the conclusion as constantly
+   false and every undeclared premise predicate as constantly true.
+   A disequality at a type variable is false in a singleton instance.
+   For an equivalence it suffices to refute the forward implication.
+   A strict upper bound on a number or a list length leaves that
+   interpretation possible: choose SUC of the lower endpoint (a list
+   of that length exists by LENGTH_GENLIST). The endpoint must not
+   depend on the chosen variable. This is about the original question,
+   not a residual, which may have lost solutions.
+
+   Use only the exact default and its recorded source. In particular
+   never force a context's pending updates to test an explicit call. *)
+fun independent_clause budget ss ([],w) ctxt =
+      let
+        exception Miss
+        fun need true = () | need false = raise Miss
+        fun check () =
+          let
+            val _ = need (boolSyntax.is_forall w andalso
+              not (in_simplification ()) andalso
+              null (!(callback_bindings ())) andalso
+              not (isSome (clasetLib.reading_budget ctxt)))
+            val (state,srw,facts) = case !(selected_default ()) of
+                SOME source => source | NONE => raise Miss
+            val _ = need (Portable.pointer_eq (ss,working_original state))
+            val {candidate,...} = searchBudget.charger budget
+            val scan = specialization_scan candidate
+              (searchBudget.charge_many budget searchBudget.Candidate) []
+            val _ = ignore (scan w)
+            val _ = need (null (free_vars w))
+            fun larger bound =
+              let
+                val (m,b) = numSyntax.dest_less bound
+                val v = if is_var b then b else listSyntax.dest_length b
+              in need (is_var v andalso not (free_in v m)) end
+            fun false_at_one t =
+              is_var (fst (strip_comb t)) orelse
+              (boolSyntax.is_neg t andalso boolSyntax.is_eq (rand t) andalso
+               is_vartype (type_of (boolSyntax.lhs (rand t))))
+            fun walk bound heads t =
+              if boolSyntax.is_forall t then
+                walk bound heads (#2 (boolSyntax.dest_forall t))
+              else if boolSyntax.is_imp_only t orelse boolSyntax.is_iff t then
+                let val (a,b) = (rand (rator t),rand t)
+                in
+                  if numSyntax.is_less a then
+                    (need (not bound); larger a; walk true heads b)
+                  else let val (h,args) = strip_comb a
+                       in need (is_const h andalso not (null args) andalso
+                                List.all is_var args andalso
+                                not (TypeBase.is_case_of ctxt a));
+                          walk bound (h::heads) b end
+                end
+              else (need (false_at_one t); heads)
+            val heads = walk false [] w
+            val _ = need (not (null heads) andalso
+              same_theorems facts (linarithData.arith_facts_of ctxt) andalso
+              null (splitLib.named_split_thms_of ctxt) andalso
+              unbounded_rewrites ss andalso unbounded_rewrites srw andalso
+              visible_maker (#history (simpLib.dest_simpset srw)))
+            val fresh = isolated_in true candidate NONE ss srw ctxt
+            val {stripped,...} = working_plain_decision_base state
+            fun opaque h =
+              not (Lib.mem (#Thy (dest_thy_const h)) ["min","bool"]) andalso
+              not (orderData.order_predicate h) andalso fresh h andalso
+              private_predicate stripped h
+          in List.all opaque heads end
+      in check () handle HOL_ERR _ => false | Miss => false end
+  | independent_clause _ _ _ _ = false
 
 (* What reads as a successor may be a summand a rule or an unknown
    needs to match. Try sums as sums too, but only to close the original
@@ -10241,7 +10617,7 @@ val keep_sums =
     memoUtil.keyed_memo (Lib.curry Portable.pointer_eq)
       (remove_present_frags ["SUCCESSOR"]))
 
-fun sum_reading own_budget budget ss arguments make goal ctxt =
+fun sum_reading standalone own_budget budget ss arguments make goal ctxt =
   let
     fun rewritten tm =
       numSyntax.is_plus tm andalso
@@ -10283,7 +10659,9 @@ fun sum_reading own_budget budget ss arguments make goal ctxt =
           if List.all is_assumption_control simp_controls andalso
              not (List.exists (is_bounded o strip_requirements)
                     (simp_rules @ iff_rules @ rest))
-          then SOME (selected simp_controls)
+          then if standalone andalso null arguments andalso
+                  independent_clause budget ss goal ctxt then NONE
+               else SOME (selected simp_controls)
           else NONE
         end
       else NONE
@@ -10643,7 +11021,7 @@ fun with_final_rewrite spell close budget ss goal ctxt run =
             | _ => original ()
   end
 
-fun standalone_simp name bound ss arguments =
+fun standalone_simp private_call name bound ss arguments =
   private_simplification (failing_when_spent name
     (fn guard => fn goal => fn ctxt =>
     let
@@ -10676,7 +11054,7 @@ fun standalone_simp name bound ss arguments =
               else inspecting_witnesses budget normal
             end
         in
-          with_read_conditions (fn () => []) state
+          with_read_conditions (fn () => []) base (K private_call) state
             (simp_with_state step state resolved) current ctxt
         end
     in
@@ -10685,13 +11063,13 @@ fun standalone_simp name bound ss arguments =
           (fn resolved => fn current => fn ctxt =>
             with_final_rewrite (isolated_argument (K true) current arguments)
               false budget ss current ctxt
-              (fn observe => sum_reading true budget ss resolved
+              (fn observe => sum_reading private_call true budget ss resolved
                                 (make observe resolved) current ctxt))
           arguments goal ctxt)
     end))
 
-val asm_full_simp =
-  standalone_simp "asm_full_simp"
+fun full_simp private_call =
+  standalone_simp private_call "asm_full_simp"
     (fn budget => fn viewed => fn state =>
       let
         val BoundSimplification {rules=SuppliedRuleBinding data,...} = state
@@ -10702,8 +11080,9 @@ val asm_full_simp =
            Tactical.TRY (from_selected selection
              (close_by_parts_of_assumption budget)))
       end)
+val asm_full_simp = full_simp true
 val safe_asm_full_simp =
-  standalone_simp "safe_asm_full_simp" (K safe_asm_full_simp_bound)
+  standalone_simp false "safe_asm_full_simp" (K safe_asm_full_simp_bound)
 
 (* This wrapper passes the arguments on unprepared. A named fragment
    can install counted rewrites too. *)
@@ -11259,8 +11638,8 @@ fun add_safe_simp_wrapper_bound viewed state =
    goes on to its other steps. *)
 fun add_simp_wrapper ss simp_args =
   simp_wrapper
-    (asm_full_simp ss simp_args,
-     standalone_simp "add_simp_wrapper"
+    (full_simp false ss simp_args,
+     standalone_simp false "add_simp_wrapper"
        (K (instance_simp_bound CommutedInstances)) ss simp_args)
 
 fun add_safe_simp_wrapper ss simp_args =
@@ -11677,11 +12056,6 @@ val simp_bottom_up_rewrites : thm list Context.Data.slot = Context.Data.new
    the fragment, applied or queued.  Neither update records a simp delta:
    the bottom-up tables record the declarations, and their replay
    installs the fragment again. *)
-(* Keep the actual fragment. A different reducer could carry the same
-   initial context but produce results unrelated to the declarations. *)
-val installed_bottom_up : simpLib.ssfrag option Context.Data.slot =
-  Context.Data.new {name = "clasimp.bottom_up_fragment", empty = NONE,
-                    pp = fn _ => "<bottom-up fragment>"}
 (* The order solver receives normal operands. Even a simpset with no
    subgoaler must not walk them again on each enclosing operator. *)
 val flat_cong = Thm.REFL (boolSyntax.lhs (concl
@@ -13347,7 +13721,8 @@ fun process_clasimp_bound_args consumer own_budget budget runtime body
                       (fact_theorems environment) arguments
                   val bound = prepare ambient
                   val step = with_read_conditions
-                    (fn () => clasetFacts.schematic_views environment) bound
+                    (fn () => clasetFacts.schematic_views environment) ambient
+                    (fn () => not (clasetLib.has_wrappers cs)) bound
                     (body bound cs environment)
                 in
                   before_rewriting consumer cs bound
@@ -15514,44 +15889,6 @@ fun keeping_progress own_budget budget script goal ctxt =
              (fn () => Tactical.TRY tactic current context)
   in script attempt goal ctxt end
 
-fun specialization_scan candidate reserve =
-  let
-    fun type_nodes sub ty =
-      (candidate ();
-       if Type.is_vartype ty then
-         Option.app (type_nodes []) (Lib.subst_assoc (equal ty) sub)
-       else List.app (type_nodes sub) (#Args (Type.dest_thy_typeid ty)))
-    (* Account for the types a specialization copies and for
-       opening a prefix of binders with overlapping names. *)
-    fun scan sub t =
-      let
-        val binders = ref 0
-        fun leaf _ x = (type_nodes sub (type_of x); 1)
-        val nodes = raw_fold
-          {atom=leaf,bv=fn _ => fn _ => (candidate (); 1),
-           comb=fn _ => fn a => fn b => (candidate (); a+b+1),
-           abs=fn _ => fn _ => fn n =>
-             (candidate (); binders := !binders + 1; n+1)} 0 t
-      in reserve (nodes * !binders); nodes end
-  in scan end
-
-(* One prepared entry per installed piece. Other prepared fragments
-   may have hidden bounds even on apparently unconditional laws. *)
-fun own_pieces candidate history pieces =
-  let
-    fun ordinary [] pieces = null pieces
-      | ordinary (entry::rest) pieces =
-          (candidate ();
-           case entry of
-               simpLib.FRAGMENT {has_prepared_rules=true,...} =>
-                 (case pieces of [] => false
-                    | _::left => ordinary rest left)
-             | _ => ordinary rest pieces)
-  in
-    case history of simpLib.FRAGMENT _ :: _ => ordinary history pieces
-      | _ => false
-  end
-
 (* A marked rule can fire with an external hypothesis. While the
    premises of the selected branch are still in scope, discharge that
    hypothesis if the branch proves it. A later DISCH, after a split or
@@ -17376,143 +17713,6 @@ val CS_FASTFORCE_TAC = CS_search "CS_FASTFORCE_TAC" fast_search
 val CS_SLOWSIMP_TAC = CS_search "CS_SLOWSIMP_TAC" slow_search
 val CS_BESTSIMP_TAC = CS_search "CS_BESTSIMP_TAC" best_search
 
-(* The remaining question must not need the predicate through an
-   ambient rewrite (even through its conditions), a context rule or a
-   hypothesis. Index all constants, not just rewrite heads. Conversions
-   keyed below an atom may still change its argument: do not try them
-   here or depend on its normal form. Reject user strategies and any
-   other unfamiliar conversion, including on an enclosing connective. *)
-local
-  fun same (b,c,s,r,a) (strict,cs,ss,srw,arithmetic) =
-    b = strict andalso
-    Portable.pointer_eq (c,cs) andalso Portable.pointer_eq (s,ss) andalso
-    Portable.pointer_eq (r,srw) andalso same_arithmetic a arithmetic
-  val tables =
-    memoUtil.per_thread_function (fn () =>
-      memoUtil.bounded_memo 4 same
-        (fn (_ : bool, _ : clasetLib.claset, _ : simpLib.simpset,
-             _ : simpLib.simpset, _) =>
-           ref (NONE : KernelSig.kernelid HOLset.set option)))
-  (* Range separation needs all declarations free of hypotheses and
-     every conversion identified. A key, even one on membership, tells
-     us nothing about which operators the result might introduce. *)
-  fun inventory strict charge cs ss srw ctxt
-        ({facts,splits,...} : arithmetic_data) =
-    let
-      val layer = if strict then Context.Data.get installed_bottom_up ctxt
-                  else NONE
-      fun own f = case layer of
-          SOME actual => Portable.pointer_eq (actual,f)
-        | NONE => false
-      fun declared (instance,acc) =
-        (charge ();
-         case linarithData.instance_reductions instance of
-             SOME fs => fs::acc
-           | NONE => raise ERR "inventory" "unknown arithmetic instance")
-      val reductions =
-        if strict then List.foldl declared [] (linarithData.all_instances ())
-        else []
-      fun present f = List.exists (List.exists (fn known =>
-        (charge (); Portable.pointer_eq (f,known)))) reductions
-      fun argument ({key=SOME (_,pat),...} : simpLib.convdata) =
-            let val h = #1 (strip_comb pat)
-            in is_const h andalso
-               (same_const h pred_setSyntax.gspec_tm orelse
-                same_const h pred_setSyntax.in_tm) end
-        | argument _ = false
-      fun known (simpLib.FRAGMENT {fragment,has_prepared_rules=false}) =
-            let val {has_extensions,convs,dprocs,relsimps,...} =
-                      simpLib.dest_ssfrag fragment
-            in
-              charge ();
-              not has_extensions andalso
-              (not strict orelse
-               (null dprocs orelse own fragment orelse
-                Portable.pointer_eq
-                  (fragment,patternMatchesLib.PMATCH_SIMP_ss))
-               andalso (null relsimps orelse
-                        Portable.pointer_eq (fragment,numSimps.MOD_ss)))
-              andalso (null convs orelse
-               not strict andalso List.all
-                 (fn {cd,...} => (charge (); argument cd)) convs orelse
-               List.exists (fn f => Portable.pointer_eq (fragment,f))
-                 [boolSimps.BOOL_ss,boolSimps.UNWIND_ss,boolSimps.ABBREV_ss,
-                  boolSimps.NORMEQ_ss,numSimps.REDUCE_ss,listSimps.LIST_EQ_ss]
-               orelse present fragment)
-            end
-        | known (simpLib.RULE_EXCLUSIONS _) = (charge (); true)
-        | known _ = false
-      val _ = if List.all known (#history (simpLib.dest_simpset srw)) then ()
-              else raise ERR "inventory" "unknown simplification strategy"
-      val heads = ref (HOLset.empty KernelSig.id_compare)
-      fun atom _ a =
-        (charge ();
-         if is_const a then
-           heads := HOLset.add (!heads,#Name (Term.dest_thy_constid a))
-         else ())
-      val walk = raw_fold
-        {atom=atom,bv=fn _ => fn _ => charge (),
-         comb=fn _ => fn _ => fn _ => charge (),
-         abs=fn _ => fn _ => fn _ => charge ()} 0
-      fun record th =
-        (charge ();
-         if strict andalso not (HOLset.isEmpty (Thm.hypset th)) then
-           raise ERR "inventory" "external hypothesis"
-         else (walk (concl th); List.app walk (hyp th)))
-      fun fragment f =
-        let
-          val _ = charge ()
-          val {congs,threaded_congs,dprocs,ac,relsimps,...} =
-            simpLib.dest_ssfrag f
-          fun pair (l,r) = (record l; record r)
-          fun relational {refl,trans,weakenings,subsets,rewrs} =
-            (record refl; record trans; List.app record weakenings;
-             List.app record subsets; List.app record rewrs)
-          fun rules p =
-            case #initial (Traverse.dest_reducer p) of
-                bottom_up_context ths => List.app record ths
-              | _ => ()
-        in
-          List.app pair ac; List.app relational relsimps;
-          List.app rules dprocs; List.app record congs;
-          List.app record threaded_congs
-        end
-      fun injection ({injection={inj,hom={le,lt,eq,add,mul},...},...}
-                     : linarithData.derived_injection) =
-        (charge (); walk inj; List.app record [le,lt,eq,add,mul])
-      fun carrier (instance as {kit,discrete,pre_split,nnf_rules,...}
-                   : linarithData.linarith_instance) =
-        let val {add_mono,mult_mono,not_le,not_less,neqE,...} = kit
-        in
-          charge (); List.app record [not_le,not_less,neqE];
-          List.app (List.app record) [add_mono,mult_mono,pre_split,nnf_rules];
-          List.app record (linarithData.instance_comparisons instance);
-          Option.app (List.app record o #lessD) discrete
-        end
-      val _ = if strict then
-                (List.app injection (linarithData.derived_injections ());
-                 List.app carrier (linarithData.all_instances ()))
-              else ()
-      val _ = List.app record facts
-      val _ = List.app record splits
-      val _ = List.app (record o #2) (#1 (simpLib.rewrite_sources ss []))
-      val _ = List.app fragment (simpLib.ssfrags_of ss)
-      val _ = List.app (fn (_,(_,th)) => record th) (clasetLib.rules_of cs)
-    in !heads end
-in
-  fun isolated_heads strict charge cs ss ctxt =
-    let
-      val srw = BasicProvers.srw_ss_of ctxt
-      val arithmetic = arithmetic_data ctxt
-      val table = tables (strict,cs,ss,srw,arithmetic)
-      val heads = case !table of
-          SOME ids => ids
-        | NONE =>
-            let val ids = inventory strict charge cs ss srw ctxt arithmetic
-            in table := SOME ids; ids end
-    in fn h => not (HOLset.member (heads,#Name (Term.dest_thy_constid h))) end
-end
-
 (* With no declarations about any of the atoms, a closed recursive
    predicate and its base form an independent component. Settle every
    occurrence by a proof from those citations alone. Simplifying the
@@ -18196,7 +18396,7 @@ fun public_bound_using_unchecked citation_depth own_budget budget consumer
           factor cs base theorems
       end
     val (goals,validation) =
-      sum_reading own_budget budget ss theorems make goal ctxt
+      sum_reading false own_budget budget ss theorems make goal ctxt
   in (goals,restore_normalized_target target validation) end
 
 (* The call's plain theorems enter the goal as assumptions, so a driver
@@ -18734,25 +18934,8 @@ fun scan_cited candidate inputs =
       else raise ERR "scan_cited" "unknown abstraction"
   in scan_applications candidate check end
 
-(* Respect individual deletions, not just removal of the fragment.
-   Reinstalling the actual fragment installs all its conversions. *)
 fun citation_offsets candidate history =
-  let
-    fun update (entry,rules) =
-      (candidate ();
-       case entry of
-           simpLib.FRAGMENT {fragment,...} =>
-             if Portable.pointer_eq (fragment,successor_ss) then offset_rules
-             else rules
-         | simpLib.RULE_EXCLUSIONS xs =>
-             let
-               fun keep (name,_) =
-                 not (List.exists (fn {pattern,...} =>
-                   (candidate ();
-                    simpLib.prepare_entry_name_match [pattern] NONE name)) xs)
-             in List.filter keep rules end
-         | _ => rules)
-  in List.foldl update [] history end
+  active_conversions candidate history successor_ss offset_rules
 
 (* Only an early trial can still cut the hypotheses of marked rules.
    Check the resulting proof against the actual branch before reusing it. *)

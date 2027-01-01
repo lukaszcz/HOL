@@ -41,7 +41,13 @@ described in `../RESOURCE_BUDGETS.md`.
   the residual goals. An offset only in the result of a conditional
   rewrite does not start it unless a sum occurs elsewhere in the goal,
   facts or rules. It keeps ignored assumptions out of the proof
-  and does not recompile counted rewrites. A supplied equation in the
+  and does not recompile counted rewrites. For a closed universal
+  clause with no arguments, standalone simplification can omit this
+  closing retry if the default rules admit a countermodel. It checks
+  the original clause and all sources of the default, including raw
+  rewrites that changing the spelling could expose. An explicit
+  extension or an unknown procedure keeps the ordinary retry.
+  A supplied equation in the
   opposite direction, e.g. `ADD1`, can also close by safe simplification
   in the sum spelling before search (`preferred_sums`); failure restores
   the checkpoint.
@@ -52,6 +58,15 @@ described in `../RESOURCE_BUDGETS.md`.
   meet a fact expressed in the other notation, even at the end of a
   chain. The trial uses literal facts (shared free variables stay fixed),
   and also their readings under the supplied unconditional equations.
+  If that fails, a rule `D (f P) ==> E {x | P x}` can ask for the
+  set `s` in `E s` before the literal reading fixes `P`. Only a guarded
+  reading of the rule and a supplied unconditional `D (f s)` enable
+  this trial. It generalises `P` on the original theorem (so not if
+  `P` occurs free in a hypothesis) and gives the pure pass just the
+  instance at `s` and its premise. It requires the builder and
+  membership readings and the usual conditional subgoaler. This is a
+  closing proof before ordinary simplification, not a call to user
+  procedures. It needs no goal assumptions or classical steps.
   The pure simplifier uses the call's conditional depth. A final step
   to truth must be an installed rewrite. The trial uses the same share
   and checkpoint as a trial of witnessed rewrites. A failed trial gives

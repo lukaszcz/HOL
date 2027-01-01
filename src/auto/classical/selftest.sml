@@ -9767,6 +9767,31 @@ val _ =
 
 val _ =
   test
+    ("a cited existential premise need not wait for a growing rule",
+     fn () =>
+       let
+         val facts = [rule ``!n. opened_a n ==> opened_a (SUC n)``,
+                      rule ``(?n. opened_a n) ==> opened_c``]
+       in
+         closes_in_time (classicalLib.FAST_TAC facts)
+           ([], ``opened_a 5 ==> opened_c``)
+       end)
+
+val _ =
+  test
+    ("a disjunct can be a universal with a pointwise introduction",
+     fn () =>
+       let val intro = clasetLib.Intro (rule ``opened_a z ==> opened_d w``)
+       in
+         List.all
+           (fn tac => closes_in_time (tac [intro])
+              ([``opened_a a``], ``p \/ (!w. opened_d w)``))
+           [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+            classicalLib.BEST_TAC, classicalLib.DEEPEN_TAC]
+       end)
+
+val _ =
+  test
     ("FAST_TAC opens an eta-contracted universal conclusion",
      fn () =>
        let

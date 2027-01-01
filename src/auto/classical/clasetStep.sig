@@ -20,7 +20,8 @@ sig
                          term -> thm option
 
   (* Read closed polymorphic citations backwards against the supplied
-     introductions alone. Pass the same invocation's base and effective
+     introductions, or use the existential introduction on an explicit
+     antecedent. Pass the same invocation's base and effective
      clasets and read arguments. Raise HOL_ERR on a miss. *)
   val cited_intros :
     int -> searchBudget.budget -> clasetLib.claset -> clasetLib.claset ->

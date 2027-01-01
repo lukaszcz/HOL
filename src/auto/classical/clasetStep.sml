@@ -2117,8 +2117,12 @@ fun split_unknown_results_in derive (node, pos) =
         end)
   end
 
+(* A disjunction can leave a negated universal with its predicate
+   eta-contracted. Swap a predicate constant too, but not a bare
+   unknown: a destruction can need the current goal to settle it.
+   Build each swapped context only when that alternative is pulled. *)
 fun swapped_builtin_results_in ctxt (node, pos) =
-  list_seq
+  seq.delay
     (fn () =>
       let
         val (asl, _) = clasetGoal.render node pos
@@ -2130,7 +2134,10 @@ fun swapped_builtin_results_in ctxt (node, pos) =
             val supported =
               case positive of
                   SOME tm =>
-                    can dest_imp_only tm orelse can dest_forall tm
+                    can dest_imp_only tm orelse can dest_forall tm orelse
+                    (is_comb tm andalso is_const (rand tm) andalso
+                     is_const (rator tm) andalso
+                     same_const (rator tm) boolSyntax.universal)
                 | NONE => false
           in
             if supported then
@@ -2146,7 +2153,7 @@ fun swapped_builtin_results_in ctxt (node, pos) =
             else NONE
           end
       in
-        List.mapPartial attempt (numbered asl)
+        map_numbered_results attempt asl
       end)
 
 fun internal_hyp_subst_results_in ctxt (node, pos) =
@@ -4995,6 +5002,36 @@ fun cited_intros depth parent base current args (_,w) ctxt =
         val _ = require (not (List.exists (same_const head) heads))
         val _ = List.foldl (fn (p,gs) => snd (atom gs p)) [] prems
       in (th::rules,head::heads,marked orelse intro,cited orelse not intro) end
+    (* A forward rule can keep producing larger instances of P before
+       the search reads the other implications as assumptions. When
+       P a is already the antecedent, resolve an existential premise
+       directly with the active introduction, without guessing a. *)
+    fun witnessed target =
+      let
+        val _ = require (depth >= 3 andalso is_imp_only w)
+        val (p,a) = dest_comb (fst (dest_imp_only w))
+        val _ = require (is_const p andalso null (free_vars target))
+        val x = mk_var ("x",type_of a)
+        val needed = mk_imp (mk_exists (x,mk_comb (p,x)),target)
+        fun matches th =
+          (candidate (); pay searchBudget.Candidate (!volume);
+           clean th andalso aconv (concl th) needed)
+        val fact = case List.find matches args of
+            SOME th => th | NONE => miss ()
+        val _ = pay searchBudget.Candidate (clasetLib.rule_count current)
+        fun intro (spec : clasetLib.rulespec,(_,th)) =
+          (candidate ();
+           #kind spec = clasetRules.Intro andalso not (#safe spec) andalso
+           clean th andalso aconv (concl th) witness_intro)
+        val rule = case List.find intro (clasetLib.rules_of current) of
+            SOME (_,(_,th)) => th | NONE => miss ()
+        (* Type instance, two specializations and composition. *)
+        val _ = pay searchBudget.Normalization (4 * !volume)
+        val _ = (infer (); infer (); infer ())
+        val step = Drule.ISPECL [p,a] rule
+        val _ = infer ()
+        val proof = Drule.IMP_TRANS step fact
+      in require (clean proof andalso aconv (concl proof) w); proof end
     fun attempt () =
       let
         fun size n [] = n
@@ -5012,6 +5049,13 @@ fun cited_intros depth parent base current args (_,w) ctxt =
           else (w,Lib.I)
         val _ = require (null (type_vars_in_term target))
         val _ = atom [] target
+        fun plain th = is_forall (concl th) orelse is_imp_only (concl th)
+      in
+        if List.all plain args then witnessed target
+        else backward target finish
+      end
+    and backward target finish =
+      let
         val (rev_rules,_,marked,cited) =
           List.foldl rule ([],[],false,false) args
         val _ = require (marked andalso cited)

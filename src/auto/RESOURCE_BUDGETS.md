@@ -50,8 +50,13 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   backwards with the introductions of the call. FORCE, FASTFORCE,
   SLOWSIMP and BESTSIMP share this trial on their first reading, within
   the budget of the call. A miss restores their checkpoint. Only the
-  supplied rules participate, at most four, with at most two premises
-  apiece. Depth is at most four and respects FORCE's classical depth.
+  supplied rules participate in the backward search, at most four,
+  with at most two premises apiece. With plain implications instead,
+  an antecedent can witness a cited existential premise. This needs
+  depth three and the active existential introduction. C pays for the
+  live rule inventory and comparisons; A and N cover specialization
+  and composition. Both paths use the same limits.
+  Depth is at most four and respects FORCE's classical depth.
   The trial has at most 2,048 C, 48 A and 2,048 N. C covers term, type
   and rule scans, including each attempted introduction. A and N cover
   opening suspended binders, reading markers, setting up and expanding
@@ -295,6 +300,15 @@ the total, so the second can overdraw it.
   its search and most often there is no proof to find: 70000000
   candidates, 12000000 applications and 9600000 normalizations.  Each
   limit is two to three seconds of the work that charges it.
+  - After a literal conditional reading fails, an invocation with its
+    own budget may try a builder rule at the set named in the goal.
+    Both attempts share one checkpoint and one witnessed allowance
+    (10000 C and N). C counts history, exclusion, source, rule and
+    hypothesis visits, term and type scans, binder opening work and
+    the final support comparisons. A and N cover opening suspensions,
+    generalisation and specialisation, two discharges and acceptance.
+    N also counts the pure traversal. A miss restores the checkpoint
+    before ordinary simplification.
   - Candidates limit the tableau, in BLAST_TAC and in AUTO's searches.  It
     charges what it does in a turn, for all depths together.  Most proofs
     we know need less than 500000. In its own second reading BLAST_TAC

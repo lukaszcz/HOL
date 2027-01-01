@@ -4638,6 +4638,32 @@ val _ =
             clasimpLib.FASTFORCE_TAC, clasimpLib.CLARSIMP_TAC]
        end)
 
+val _ =
+  check
+    ("a conditional builder rule can ask about the set itself",
+     fn () =>
+       let
+         val law = ``!P. ovr_c (ovr_k P) ==> ovr_c {x | P x}``
+         val fact = ``ovr_c (ovr_k {x | x < 3n})``
+         val target = ``ovr_c {x | x < 3n}``
+         val rules = [Drule.SPEC_ALL (ASSUME law), ASSUME fact]
+         val marked = map clasetLib.Simp rules
+         fun supplied tactic =
+           case test_valid (fn (_,w) => tactic ([],w))
+                  ([law,fact],target) of
+               ([],v) =>
+                 let val th = v []
+                 in aconv (concl th) target andalso
+                    HOLset.equal (hypset th,
+                      HOLset.addList (Term.empty_tmset,[law,fact]))
+                 end
+             | _ => false
+       in
+         List.all supplied
+           [simp rules, clasimpLib.AUTO_TAC marked,
+            clasimpLib.FASTFORCE_TAC marked]
+       end)
+
 (* The assumption proves the condition of the rule's first use, or the goal
    itself.  A further use would ask for a larger set each time. *)
 val _ =
