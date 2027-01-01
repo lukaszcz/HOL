@@ -29,6 +29,7 @@ local
   val op |-> = Lib.|->
 
   val ERR = Feedback.mk_HOL_ERR "Z3_ProofReplay"
+  exception CheckedNonentailment
 
   val replay_free_variables = SmtReplayImport.free_variables_dag
 
@@ -7671,7 +7672,8 @@ local
     in prove end
 
     fun z3_rewrite_in_step prove_closed defer_recovery under_binder
-        source_match (refuted, remember_refutation) (state, t) =
+        source_match (refuted, remember_refutation, nonentailing)
+        (state, t) =
   let
     val retry_required_rungs = not (isSome defer_recovery)
     val deferred_congruences = ref ([] : (unit -> state * thm) list)
@@ -7680,7 +7682,7 @@ local
     fun recorded_child pending under_binder input =
       z3_rewrite_in_step prove_closed
         (SOME (fn resume => pending := SOME resume)) under_binder NONE
-        (Lib.K false, Lib.K ()) input
+        (Lib.K false, Lib.K (), Lib.K false) input
     fun required_child under_binder input =
       let val pending = ref NONE in
         recorded_child pending under_binder input
@@ -8839,7 +8841,9 @@ local
          | resume_children (next :: rest) =
              next () handle Feedback.HOL_ERR _ => resume_children rest
        fun recover () =
-         let
+         if nonentailing () then
+           raise CheckedNonentailment
+         else let
            fun children () = resume_children (List.rev (!deferred_congruences))
            fun resume () =
              case !checked_normalization of
@@ -11138,7 +11142,7 @@ local
          false instance into a contextual non-entailment certificate.
          Proof-local and translation definitions may constrain its inputs,
          so this fast refusal requires none relevant to the target. *)
-      fun certified_nonentailment () =
+      val certificate = Susp.delay (fn () =>
         let
           val assertions = HOLset.listItems (HOLset.union
             (#asserted_hyps state,#allowed_asserted_hyps state))
@@ -11154,21 +11158,22 @@ local
           val closure = definition_closure state (variables relevant)
           val no_target_definitions =
             null closure
-        in HOLset.isEmpty (#definition_hyps state) andalso
+          val result = HOLset.isEmpty (#definition_hyps state) andalso
            null (#translation_definitions state) andalso
            no_target_definitions andalso independent andalso
            Susp.force counterexample andalso
-           SmtFpProve.has_checked_assertion_model assertions end
-        handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
-      val _ = if certified_nonentailment () then
-        raise ERR "z3_rewrite_step"
-          "checked counterexample satisfies the active assertions"
-        else ()
+           SmtFpProve.has_checked_assertion_model assertions
+        in result end
+        handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false)
+      fun certified_nonentailment () = Susp.force certificate
     in
-      z3_rewrite_entry prove_closed (refuted, remember_refutation)
+      z3_rewrite_entry prove_closed
+        (refuted, remember_refutation, certified_nonentailment)
         (state, target)
       handle failure as Feedback.HOL_ERR _ =>
-        ((state,
+        if certified_nonentailment () then
+          raise CheckedNonentailment
+        else ((state,
           if refuted () then prove_from_assertions prove_closed state target
           else finish_with_assertions prove_closed "rewrite(step)"
                  state target)
@@ -11209,6 +11214,12 @@ local
     val (state, thm) = replay_rule name z3_rule_fn (state, concl)
       handle Feedback.HOL_ERR holerr =>
         raise_replay_error name state name [] concl [] holerr
+           | CheckedNonentailment =>
+        (case ERR "z3_rewrite_step"
+                "checked counterexample satisfies the active assertions" of
+           Feedback.HOL_ERR holerr =>
+             raise_replay_error name state name [] concl [] holerr
+         | other => raise other)
     val _ = profile_step "check_thm" check_thm (name, thm, concl)
       handle Feedback.HOL_ERR holerr =>
         raise_replay_error "check_thm" state name [] concl [thm] holerr
