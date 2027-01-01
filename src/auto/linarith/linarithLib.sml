@@ -2539,17 +2539,26 @@ fun direct_answers () =
 val direct_global = memoUtil.per_thread (fn () => ref (direct_answers ()))
 val direct_budgeted = memoUtil.per_thread (fn () => ref (direct_answers ()))
 
+fun operand_answers () =
+  linarithData.memo_with_splits (fn _ =>
+    memoUtil.answer_tables recent_contexts memoUtil.same_statements :
+      thm list -> thm option Termtab.table ref)
+val operand_global = memoUtil.per_thread (fn () => ref (operand_answers ()))
+val operand_budgeted = memoUtil.per_thread (fn () => ref (operand_answers ()))
+
 (* A long-lived solver must also forget its local theorem on a reset. *)
 val budgeted_epoch = memoUtil.per_thread (fn () => ref (ref ()))
 
 fun clear_budgeted_caches () =
   (budgeted_epoch () := ref ();
    direct_budgeted () := direct_answers ();
+   operand_budgeted () := operand_answers ();
    budgeted_answers () := NONE; budgeted_proofs () := Termtab.empty;
    clear_budgeted_components ())
 
 fun clear_linarith_caches () =
   (direct_global () := direct_answers ();
+   operand_global () := operand_answers ();
    global_answers () := NONE; global_proofs () := Termtab.empty;
    clear_components (); clear_budgeted_caches ())
 
@@ -2841,6 +2850,9 @@ fun answers_for clear latest (envelope : envelope) =
              use_answers answers)
   end
 
+val operand_limits =
+  {candidates=SOME 65536, applications=SOME 2048, normalization=SOME 4096}
+
 (* A component sees an arithmetic atom as one variable. For example,
    i < j is in neither component of min i j < max i j. Splitting the
    operators exposes both variables. Try the local rows on just those
@@ -2941,7 +2953,35 @@ local
       val _ = require (!reached orelse isSome translated andalso null rows)
     in rows end
 
-  fun projected work ctxt context tm parts =
+  (* Conversely, a bound on x can follow from an equation about an
+     atom containing x. For example, the division algorithm connects
+     x DIV k to x. Ask about one such row in isolation; do not merge
+     components or admit every equation mentioning x. *)
+  fun equation_row work context question x =
+    let
+      val _ = require (is_var x)
+      val _ = normalization work
+      val _ = require (case decomp_atoms question of
+                           [v] => aconv v x
+                         | _ => false)
+      fun linked th =
+        let
+          val _ = candidate work
+          fun uses t =
+            is_comb t andalso is_comb (rator t) andalso
+            (aconv (rand (rator t)) x orelse aconv (rand t) x)
+        in
+          boolSyntax.is_eq (concl th) andalso
+          (normalization work;
+           case decomp_atoms (concl th) of
+                [t] => uses t andalso not (null (facts_for_with work t))
+              | _ => false)
+        end
+    in
+      case List.find linked context of SOME th => [th] | NONE => raise Skip
+    end
+
+  fun split_rows work ctxt context tm parts =
     let
       val bridge = reading work (comparisons ()) parts
       val (_,left,right) = parts
@@ -2970,6 +3010,10 @@ local
                        direct (rand (rator question)))
       val _ = require (not (List.exists same_sides context))
       val rows = local_rows work direct opn context question
+    in (rows,change,question) end
+
+  fun prove_rows work ctxt (rows,change,question) =
+    let
       val proof =
         case forward_prove_with Supporting work "projected" ctxt
                (map Thm.concl rows) question of
@@ -2980,16 +3024,32 @@ local
       val raw = case change of
           NONE => proof
         | SOME th => (normalization work; EQ_MP (SYM th) proof)
-      fun discharge th result =
-        (normalization work; discharge_used th result)
-    in (raw,Lib.rev_itlist discharge rows raw) end
+    in raw end
+
+  fun discharge_rows work rows raw =
+    let fun discharge th result =
+          (normalization work; discharge_used th result)
+    in Lib.rev_itlist discharge rows raw end
 
   (* A fixed ceiling on the extra search, not an allowance on top of
      the caller's. A local cutoff leaves the native search to answer.
      A caller cutoff must escape: no miss may stand for that question. *)
+  fun trial ctxt parent make =
+    let
+      val budget = case parent of
+          NONE => searchBudget.create operand_limits
+        | SOME b => searchBudget.child b operand_limits
+      val work = budget_work budget
+                   (traceUtil.level_of linarithData.tracer ctxt)
+      fun attempt check =
+        let
+          val result = SOME (make work) handle Skip => NONE
+        in
+          case check () of NONE => result | SOME e => raise e
+        end
+      fun try () = searchBudget.with_cutoffs budget attempt
+    in searchBudget.on_refusal budget (K NONE) try end
 in
-  val operand_limits =
-    {candidates=SOME 65536, applications=SOME 2048, normalization=SOME 4096}
   fun with_operands remember ctxt parent context tm run =
     if boolSyntax.is_disj tm orelse
        not (is_comb tm andalso is_comb (rator tm)) then run ()
@@ -3000,25 +3060,90 @@ in
         then run ()
         else
           let
-            val budget = case parent of
-                NONE => searchBudget.create operand_limits
-              | SOME b => searchBudget.child b operand_limits
-            val work = budget_work budget
-                         (traceUtil.level_of linarithData.tracer ctxt)
-            fun attempt check =
+            fun make work =
               let
-                val result = SOME (projected work ctxt context tm parts)
-                             handle Skip => NONE
-              in
-                case check () of NONE => result | SOME e => raise e
-              end
-            fun try () = searchBudget.with_cutoffs budget attempt
+                val input as (rows,_,_) = split_rows work ctxt context tm parts
+                val raw = prove_rows work ctxt input
+              in (raw,discharge_rows work rows raw) end
           in
-            case searchBudget.on_refusal budget (K NONE) try of
+            case trial ctxt parent make of
                 SOME (raw,th) => (remember tm raw; th)
               | NONE => run ()
           end
       end
+
+  (* Only after the native decision, including the opposite polarity
+     or the solver's direct order test. Use a separate table: learning
+     a proof from a quotient must not displace a component proof from
+     the dividend, usable later without the quotient. An instance can
+     have asked a nested question in another context, so check the
+     registry and splits here too. This trial uses only local rows. *)
+  fun recover context_of parent context goal =
+    let
+      val negative = boolSyntax.is_neg goal
+      val tm = if negative then rand goal else goal
+      val _ = if null context orelse boolSyntax.is_disj tm orelse
+                 not (is_comb tm andalso is_comb (rator tm)) then decline ""
+              else ()
+      val parts as (_,left,right) = linarithDecomp.binary_parts tm
+      (* Leave comparisons of variables, even with a unary shift, to
+         the native search. It can already have certified a model for
+         the whole forest without spending a normalization. *)
+      fun simple t = is_var t orelse
+        (is_comb t andalso is_const (rator t) andalso is_var (rand t))
+      val _ = if not (is_comb left orelse is_comb right) orelse
+                 simple left andalso simple right orelse
+                 not (negative orelse is_var left orelse is_var right) then
+                decline ""
+              else ()
+      val tables = if isSome parent then operand_budgeted else operand_global
+      val ctxt = context_of ()
+      val context = reached_by Term.empty_tmset context goal
+      val _ = if null context then decline "" else ()
+      val table = (!(tables ())) ctxt context
+      val previous = Termtab.lookup (!table) goal
+      val _ = case previous of SOME NONE => decline "" | _ => ()
+      fun make work =
+        let
+          fun lift th =
+            (normalization work; AP_TERM boolSyntax.negation th)
+          val input as (rows,_,_) =
+            if negative then
+              let val (rows,eq,q) = split_rows work ctxt context tm parts
+              in (rows,Option.map lift eq,boolSyntax.mk_neg q) end
+            else
+              let val x = if is_var left then left else right
+              in (equation_row work context tm x,NONE,tm) end
+          val raw = prove_rows work ctxt input
+          fun stated h = List.exists
+            (fn th => (candidate work; aconv h (concl th))) rows
+          val _ = HOLset.app (fn h => (candidate work; require (stated h)))
+                    (Thm.hypset raw)
+        in raw end
+      fun decide work =
+        let
+          val raw = case previous of
+              SOME th => th
+            | NONE => SOME (make work) handle Skip => NONE
+          fun replay th =
+            let
+              val _ = normalization work
+              val exact = EQ_MP (ALPHA (concl th) goal) th
+              fun used row = (candidate work;
+                HOLset.member (Thm.hypset exact,concl row))
+            in discharge_rows work (List.filter used context) exact end
+        in (raw,Option.map replay raw,!(#limited work)) end
+    in
+      case trial ctxt parent decide of
+          NONE => decline ""
+        | SOME (raw,result,limited) =>
+            let
+              val _ = if limited orelse isSome previous then () else
+                let val kept = if Termtab.size (!table) < #capacity cache_size
+                               then !table else Termtab.empty
+                in table := Termtab.update (goal,raw) kept end
+            in case result of SOME th => th | NONE => decline "" end
+    end
 end
 
 (* The conversion and solver screen queries before calling this. *)
@@ -3045,16 +3170,20 @@ fun cached_with_source source context tm =
    double negation can pass the screen without decomposing themselves.
    Neither needs a second question. In particular a term the screen
    rejects needs no negation built for it at all. *)
-fun cached_ladder failure prove tm =
+fun cached_ladder failure fallback prove tm =
   if cache_check tm then
-    ladder failure tm (attempt prove tm) (fn () =>
-      if linarithDecomp.is_relevant tm then
-        attempt prove (boolSyntax.mk_neg tm)
-      else NONE)
+    let
+      fun decide ask fail =
+        ladder fail tm (attempt ask tm) (fn () =>
+          if linarithDecomp.is_relevant tm then
+            attempt ask (boolSyntax.mk_neg tm)
+          else NONE)
+    in decide prove (fn _ => decide fallback failure) end
   else failure tm
 
 fun cached_decide_with failure source context =
-  cached_ladder failure (cached_with_source source context)
+  cached_ladder failure (recover Context.snapshot NONE context)
+    (cached_with_source source context)
 
 fun CACHED_LINARITH context tm =
   cached_decide_with (hinted_failure "CACHED_LINARITH") global_envelope
@@ -3389,8 +3518,12 @@ fun LINARITH_ss_by reducer =
         ac = [], dprocs = [reducer]}]
 
 fun LINARITH_REDUCER_BUDGETED ctxt budget =
-  linarith_reducer NONE
-    (cached_ladder reducer_failure o memo_budgeted_with_arith ctxt budget)
+  let val prove = memo_budgeted_with_arith ctxt budget
+  in
+    linarith_reducer NONE (fn context =>
+      cached_ladder reducer_failure (recover (K ctxt) (SOME budget) context)
+        (prove context))
+  end
 
 fun LINARITH_ss_budgeted ctxt budget =
   LINARITH_ss_by (LINARITH_REDUCER_BUDGETED ctxt budget)
@@ -3689,7 +3822,7 @@ in
    every session that declares a single [arith] fact, and send every
    non-arithmetic side condition through a contradiction search that
    cannot succeed. *)
-fun linarith_solver_core test prove : Traverse.ssolver =
+fun linarith_solver_core test fallback prove : Traverse.ssolver =
   {name = linarith_solver_name,
    solve = fn {context_thms, ...} => fn tm =>
      let
@@ -3710,7 +3843,8 @@ fun linarith_solver_core test prove : Traverse.ssolver =
          else raise ERR linarith_solver_name "no arithmetic in the context"
      in
        (if is_order_test tm then test false context tm
-        else if cache_check tm then native ()
+        else if cache_check tm then
+          (native () handle Declined _ => fallback context tm)
         else if arithmetic_alternatives tm then
           if refutable then
             (contradiction () handle Declined _ => prove context tm)
@@ -3723,6 +3857,7 @@ fun linarith_solver_from source =
   linarith_solver_core
     (direct_order Context.snapshot NONE
        (fn () => #source_facts (source ())))
+    (recover Context.snapshot NONE)
     (cached_with_source source)
 
 fun linarith_solver_with_facts facts =
@@ -3737,6 +3872,7 @@ fun linarith_solver_budgeted ctxt budget =
     linarith_solver_core
       (direct_order (K ctxt) (SOME budget)
          (fn () => #source_facts (arith_envelope facts)))
+      (recover (K ctxt) (SOME budget))
       (memo_budgeted_with_arith ctxt budget)
   end
 

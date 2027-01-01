@@ -32,6 +32,19 @@ val _ =
          closes (intSyntax.mk_min (ix,iy),ix)
        end)
 
+val _ =
+  check
+    ("a lower bound on an operand refutes a bound on the maximum",
+     fn () =>
+       let
+         val given = intSyntax.mk_less (i2,ix)
+         val bound = intSyntax.mk_leq (intSyntax.mk_max (ix,iy),i2)
+         val ss = simpLib.++ (boolSimps.bool_ss, linarithLib.LINARITH_ss)
+       in
+         valid_closes (simpLib.ASM_SIMP_TAC ss [])
+           ([given], boolSyntax.mk_neg bound)
+       end)
+
 fun iplus left right = intSyntax.mk_plus (left, right)
 fun ileq left right = intSyntax.mk_leq (left, right)
 fun iless left right = intSyntax.mk_less (left, right)

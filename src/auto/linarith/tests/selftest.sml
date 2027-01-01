@@ -5395,6 +5395,18 @@ val _ =
 
 val _ =
   check
+    ("an equation for the quotient bounds the dividend",
+     fn () =>
+       let
+         val given = ``x DIV 3 = 4``
+         val goal = ``x <= 14n``
+         val ss = simpLib.++ (boolSimps.bool_ss, linarithLib.LINARITH_ss)
+       in
+         valid_closes (simpLib.ASM_SIMP_TAC ss []) ([given], goal)
+       end)
+
+val _ =
+  check
     ("dividend bounds suffice despite a conditional quotient fact",
      fn () =>
        let

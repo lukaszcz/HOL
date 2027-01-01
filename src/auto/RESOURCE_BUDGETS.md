@@ -107,6 +107,13 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   too, so a failed alternative always means the same thing. A caller
   cutoff is not a failure to cache; a local cutoff goes on to the
   original search. Neither refunds work.
+  After both answers of a decision or all ordinary solver attempts
+  fail, the same ceiling applies per question to a negated comparison
+  on hidden operands or a bound implied by one local equation on an
+  augmented atom. This has separate answer tables, by registry, splits
+  and reached local statements. C pays for row and support scans and N
+  for replay on the current rows, including on a hit. Cutoffs are not
+  stored as misses.
   Once per full arithmetic tactic invocation, on the first exhausted
   leaf outside speculative branches, two opposing bounds can transfer a
   predicate. C pays for literal, predicate and hypothesis scans, N for
