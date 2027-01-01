@@ -10,6 +10,7 @@ INCLUDES = .. $(HOLDIR)/src/auto/rules \
            $(HOLDIR)/src/auto/order \
            $(HOLDIR)/src/simp/src \
            $(HOLDIR)/src/metis
+INCLUDES += $(HOLDIR)/src/auto/testsupport/corpus
 
 ifdef POLY
 INCLUDES += $(HOLDIR)/src/auto/testsupport/poly
