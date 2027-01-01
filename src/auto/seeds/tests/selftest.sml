@@ -1003,6 +1003,12 @@ val _ =
          ([], ``PERM (seed_sort_list : 'a list)
                      (QSORT seed_sort_order seed_sort_list)``))
 
+val _ =
+  check
+    ("SAFE refutes incompatible memberships under mutual inclusions",
+     fn () => solved (classicalLib.SAFE_TAC [])
+       ``A SUBSET B ==> B SUBSET A ==> x IN B ==> x NOTIN A ==> F``)
+
 (* src/HOL/Set.thy:1088 @ f7e02b7e.  Not a corpus entry.  [psubsetE]
    [elim!] reads a proper subset as a subset whose converse fails, so a
    safe step refutes the converse. *)

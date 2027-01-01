@@ -1297,6 +1297,89 @@ local
                              andalso enabled true (concl boolTheory.EQ_REFL))
         in ([],fn _ => validate proofs) end
     in close () handle Miss => result | HOL_ERR _ => result end
+
+  (* Mutual bounds can contradict P x and ~P y without changing any
+     variable of the goal. Ask for x=y in isolation. Take only the first
+     safe introduction with premises, and only if both are the bounds
+     as given. Never expand a competing rule's premises for this test. *)
+  fun opposing cs (g as (asl,w)) ctxt =
+    let
+      exception Miss
+      fun require b = if b then () else raise Miss
+      fun atomic t = is_var t orelse is_const t
+      fun equality x y xy yx =
+        let
+          val eq = mk_eq (x,y)
+          val node = clasetGoal.from_goal_in ctxt ([],eq)
+          val forms = clasetGoal.lookup_spellings node 1
+          fun entries part =
+            let val opened = clasetLib.opened_candidates clasetMeta.is_meta
+                               part (#conclusion forms)
+                val _ = require (null opened)
+            in
+              clasetLib.prepared_classical_candidates
+                {unify=false, derive=ignore, query_metas=K Term.empty_varset,
+                 schematic=K false, flexible_type=K false} part forms
+            end
+          (* Distinct endpoints cannot match reflexivity. *)
+          fun refl ((_,(_,th)),_) =
+            aconv (concl th) (concl boolTheory.EQ_REFL)
+          val _ = require (List.all refl (entries (clasetLib.safe0_part cs)))
+          val rule = case entries (clasetLib.safep_part cs) of
+                         ((_,(false,th)),SOME _)::_ => th
+                       | _ => raise Miss
+          val _ = require (HOLset.isEmpty (Thm.hypset rule) andalso
+                           (Tag.isEmpty (Thm.tag rule) orelse
+                            Tag.isDisk (Thm.tag rule)))
+          val _ = clasetFormer.small_input () (concl rule)
+          (* Both parameters must be determined by matching the equation,
+             not by choosing a value for a premise-only variable. *)
+          val (vars,body) = strip_forall (concl rule)
+          val (u,v) = case vars of [u,v] => (u,v) | _ => raise Miss
+          val (premises,answer) = strip_imp_only body
+          val (l,r) = case premises of [l,r] => (l,r) | _ => raise Miss
+          val rel = rator (rator l)
+          val _ = require (not (aconv u v) andalso is_const rel andalso
+                           aconv answer (mk_eq (u,v)) andalso
+                           aconv l (list_mk_comb (rel,[u,v])) andalso
+                           aconv r (list_mk_comb (rel,[v,u])))
+          val instance = Drule.ISPECL [x,y] rule
+          val _ = require (aconv (concl instance) (list_mk_imp ([xy,yx],eq)))
+        in Drule.LIST_MP [ASSUME xy,ASSUME yx] instance end
+      fun check () =
+        let
+          val _ = require (aconv w F andalso length asl <= 64)
+          val _ = app (clasetFormer.small_input ()) asl
+          fun target tm =
+            let val (pred,y) = dest_comb (dest_neg tm)
+            in if atomic y then SOME (pred,y,tm) else NONE end
+            handle HOL_ERR _ => NONE
+          val negatives = List.mapPartial target asl
+          fun pair xy =
+            let
+              val (rx,y) = dest_comb xy
+              val (r,x) = dest_comb rx
+              val _ = require (is_const r andalso atomic x andalso atomic y
+                               andalso not (aconv x y) andalso
+                               type_of x = type_of y)
+              val yx = list_mk_comb (r,[y,x])
+              val _ = require (tmem yx asl)
+              fun conflicts (p,b,neg) =
+                if aconv b y andalso tmem (mk_comb (p,x)) asl
+                then SOME (p,neg) else NONE
+              val (p,neg) = case Lib.get_first conflicts negatives of
+                                NONE => raise Miss | SOME answer => answer
+              val eq = equality x y xy yx
+              val pos = EQ_MP (AP_TERM p eq) (ASSUME (mk_comb (p,x)))
+            in SOME (MP (ASSUME neg) pos) end
+            handle HOL_ERR _ => NONE | Miss => NONE
+        in
+          case if null negatives then NONE else Lib.get_first pair asl of
+              NONE => raise Miss
+            | SOME proof => ([], K proof)
+        end
+    in check () handle HOL_ERR _ => Tactical.ALL_TAC g ctxt
+                     | Miss => Tactical.ALL_TAC g ctxt end
 in
 (* The saturating tactics report a no-op as failure, and inserting a fact is
    not a no-op, so their progress test spans the whole invocation: an engine
@@ -1324,16 +1407,28 @@ fun progress complete tactic =
                   else first
                 end handle Growing => first
             end
-    fun run cs goal ctxt = complete cs (finish cs goal ctxt)
+    fun run cs goal ctxt = complete cs goal ctxt (finish cs goal ctxt)
   in fn facts => Tactical.CHANGED_TAC (safe_invocation run facts) end
 
 fun FAST_TAC theorems =
   closing (with_function (choosing CS_FAST_TAC)) theorems
 fun SLOW_TAC theorems =
   closing (with_function (choosing CS_SLOW_TAC)) theorems
-fun SAFE_TAC theorems = progress forced_tuples safe_with theorems
+fun SAFE_TAC theorems =
+  let
+    fun complete cs goal ctxt answer =
+      let val result as (gs,_) = forced_tuples cs answer
+      in
+        if not (List.exists (aconv F o snd) gs) orelse
+           clasetLib.has_wrappers cs orelse clasetLib.rule_count cs > 1024
+           orelse isSome (clasetLib.reading_budget ctxt) orelse
+           not (null (Context.Data.get clasetLib.assumed_hypotheses ctxt))
+        then result
+        else Tactical.THEN (K (K result), opposing cs) goal ctxt
+      end
+  in progress complete safe_with theorems end
 fun CLARIFY_TAC theorems =
-  progress (K Lib.I) (clarify_with Caller NONE) theorems
+  progress (fn _ => fn _ => fn _ => Lib.I) (clarify_with Caller NONE) theorems
 end
 
 fun SAFE_STEP_TAC theorems = public_safe CS_SAFE_STEP_TAC theorems
