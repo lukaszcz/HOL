@@ -16183,9 +16183,9 @@ val _ =
                    (Tag.isEmpty (Thm.tag th) orelse Tag.isDisk (Thm.tag th))
                 end
             | _ => false
-        fun both (tac,using) =
-          solved (tac args) andalso solved (using cs ss args) andalso
-          tactic_fails (using clasetLib.empty_cs ss args) ([],w)
+        fun both (tac,explicit) =
+          solved (tac args) andalso solved (explicit cs ss args) andalso
+          tactic_fails (explicit clasetLib.empty_cs ss args) ([],w)
       in
         List.all both
           [(clasimpLib.FASTFORCE_TAC,clasimpLib.CS_FASTFORCE_USING_TAC),
