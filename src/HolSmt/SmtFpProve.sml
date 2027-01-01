@@ -1283,13 +1283,13 @@ struct
           raise Conv.UNCHANGED
         val {Args = [fraction_type,exponent_type], ...} =
           Type.dest_thy_type (Term.type_of left)
-        val fraction = Arbnum.toInt
-          (fcpSyntax.dest_numeric_type fraction_type)
-        val exponent = Arbnum.toInt
-          (fcpSyntax.dest_numeric_type exponent_type)
-        val width = fraction + exponent + 1
-        val _ = fraction >= 2 andalso exponent >= 2 andalso
-          width <= SmtResource.max_fp_arithmetic_circuit_width orelse
+        val fraction = fcpSyntax.dest_numeric_type fraction_type
+        val exponent = fcpSyntax.dest_numeric_type exponent_type
+        val width = Arbnum.plus1 (Arbnum.+ (fraction,exponent))
+        val _ = Arbnum.>= (fraction,Arbnum.two) andalso
+          Arbnum.>= (exponent,Arbnum.two) andalso
+          Arbnum.<= (width,Arbnum.fromInt
+            SmtResource.max_fp_arithmetic_circuit_width) orelse
           raise Conv.UNCHANGED
         val definitions = List.map
           (fn ({definition,...} : packed_witness) => definition)
@@ -1303,11 +1303,11 @@ struct
           (HOLset.listItems free)
         val _ = not (null inputs) andalso List.all (fn variable =>
           wordsSyntax.is_word_type (Term.type_of variable) andalso
-          Arbnum.toInt (wordsSyntax.size_of variable) = width) inputs
+          wordsSyntax.size_of variable = width) inputs
           orelse raise Conv.UNCHANGED
-        val high = ((IntInf.pow (2,exponent) - 2) *
-                    IntInf.pow (2,fraction)) + 1
-        val high = IntInf.toInt high
+        val high = Arbnum.plus1 (Arbnum.*
+          (Arbnum.- (Arbnum.pow (Arbnum.two,exponent),Arbnum.two),
+           Arbnum.pow (Arbnum.two,fraction)))
         val anchors = List.take (inputs,Int.min
           (SmtResource.max_fp_counterexample_anchors,length inputs))
         val ordered_pairs = List.concat (List.map (fn first =>
@@ -1317,7 +1317,7 @@ struct
         val candidates = [] ::
           List.map (fn variable => [(variable,high)]) anchors @
           List.map (fn (first,second) =>
-            [(first,high),(second,3)]) ordered_pairs
+            [(first,high),(second,Arbnum.fromInt 3)]) ordered_pairs
         val samples = List.take (candidates,Int.min
           (SmtResource.max_fp_counterexample_samples,length candidates))
         fun closed definitions term =
@@ -1332,12 +1332,12 @@ struct
             val evaluate = new_factor_evaluation ()
             fun assignment (variable,value) = Thm.ASSUME
               (boolSyntax.mk_eq (variable,wordsSyntax.mk_n2w
-                (numSyntax.term_of_int value,
+                (numSyntax.mk_numeral value,
                  wordsSyntax.dest_word_type (Term.type_of variable))))
             fun chosen variable =
               case List.find (fn (selected,_) =>
                 Term.aconv selected variable) changes of
-                SOME (_,value) => value | NONE => 0
+                SOME (_,value) => value | NONE => Arbnum.zero
             val primitive = List.map (fn variable =>
               assignment (variable,chosen variable)) inputs
             fun add_definition (definition,known) =
@@ -1602,12 +1602,13 @@ struct
         val _ = List.all supported inputs orelse raise Conv.UNCHANGED
         val anchors = List.take (inputs,Int.min
           (SmtResource.max_fp_counterexample_anchors,length inputs))
+        fun unordered_pairs [] = []
+          | unordered_pairs (first::rest) =
+              List.map (fn second => [first,second]) rest @
+              unordered_pairs rest
         val candidates = [] ::
           List.map (fn variable => [variable]) anchors @
-          List.concat (List.map (fn first =>
-            List.map (fn second => [first,second])
-              (List.filter (fn variable =>
-                not (Term.aconv first variable)) anchors)) anchors)
+          unordered_pairs anchors
         val samples = List.take (candidates,Int.min
           (SmtResource.max_fp_counterexample_samples,length candidates))
         fun literal alternate variable =
