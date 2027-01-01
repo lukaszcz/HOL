@@ -10904,6 +10904,39 @@ val _ =
              classicalLib.FIRST_BEST_TAC])
   end
 
+val _ =
+  test ("an introduction fixes the type of a cited premise",
+    fn () =>
+      let
+        val saved = Context.snapshot ()
+        fun run () =
+          let
+            val laws =
+              [new_definition ("reached_def", ``reached = T``),
+               new_definition ("leads_def", ``leads (x:'a) = T``),
+               new_definition ("starts_def", ``starts (x:'a) = T``)]
+            fun fact t = Tactical.prove (t, Rewrite.REWRITE_TAC laws)
+            val facts =
+              [fact ``!x:'a. leads x ==> reached``,
+               clasetLib.Intro (fact ``!x:'a. starts [x] ==> leads x``),
+               clasetLib.Intro (fact ``!s:num list. starts s``)]
+            val both =
+              [fact ``!(x:'a) (y:'b). leads x ==> starts y ==> reached``,
+               clasetLib.Intro (fact ``!s:num list. leads s``),
+               clasetLib.Intro (fact ``!y:bool. starts y``)]
+            val g = ([``starts T ==> p:bool``], ``reached``)
+            fun check tac =
+              closes_in_time (tac facts) ([], ``reached``) andalso
+              case test_valid (tac both) g of
+                  ([],v) => null (hyp (v []))
+                | _ => false
+          in
+            List.all check
+              [classicalLib.FAST_TAC, classicalLib.SLOW_TAC,
+               classicalLib.BEST_TAC, classicalLib.DEEPEN_TAC]
+          end
+      in Portable.finally (fn () => Context.restore saved) run () end)
+
 (* Each unknown of the chain is bound to a term that has the next one
    twice, so the first stands for a term exponential in their number.
    Whether that may have the eigenvariable [z] is asked without writing

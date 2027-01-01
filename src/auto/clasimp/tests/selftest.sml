@@ -16164,6 +16164,30 @@ val _ =
      ("FASTFORCE", clasimpLib.FASTFORCE_TAC)]
 
 val _ =
+  check ("The last rule can fix the type of several cited implications",
+    in_new_theory "citedTypes" (fn () =>
+      let
+        val laws =
+          [new_definition ("result_def", ``result = T``),
+           new_definition ("ready_def", ``ready (x:'a) = T``),
+           new_definition ("initial_def", ``initial (x:'a) = T``)]
+        fun fact t = Tactical.prove (t, Rewrite.REWRITE_TAC laws)
+        val args =
+          [fact ``!x:'a. ready x ==> result``,
+           fact ``!x:'a. initial x ==> ready x``,
+           clasetLib.Intro (fact ``initial ([]:num list)``)]
+        val cs = clasetLib.the_claset ()
+        val ss = clasimpLib.clasimp_ss ()
+        fun both (tac,explicit) =
+          valid_closes (tac args) ([], ``result``) andalso
+          valid_closes (explicit cs ss args) ([], ``result``)
+      in
+        List.all both
+          [(clasimpLib.FORCE_TAC,clasimpLib.CS_FORCE_USING_TAC),
+           (clasimpLib.FASTFORCE_TAC,clasimpLib.CS_FASTFORCE_USING_TAC)]
+      end))
+
+val _ =
   check ("A reflexive introduction can name a function after simplification",
     in_new_theory "functionIntro" (fn () =>
       let

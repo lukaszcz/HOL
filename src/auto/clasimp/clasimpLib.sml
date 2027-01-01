@@ -17870,8 +17870,8 @@ datatype public_mode = ExplicitProgress | ClosingCall | ProgressCall
 (* [start] gives the claset and the simpset the call runs with, from the
    context it is applied in: the context's own for the context entries,
    the caller's for the explicit ones. *)
-fun public_bound_using_unchecked own_budget budget consumer body start
-      theorems
+fun public_bound_using_unchecked citation_depth own_budget budget consumer
+      body start theorems
       (goal as (_,target)) ctxt =
   let
     val (mode,(cs,ss)) = start ctxt
@@ -18031,6 +18031,19 @@ fun public_bound_using_unchecked own_budget budget consumer body start
                       in (gs,Thm.EQ_MP (Thm.SYM eq) o finish) end
               end
             fun usual () = case !plan of SOME p => apply p | NONE => run g c
+            fun cited () =
+              let
+                val depth = !citation_depth
+                fun backward _ limit =
+                  clasetStep.cited_intros depth limit cs current
+                    theorems goal c
+              in
+                if depth > 0 andalso forward andalso
+                   consumer = clasetLib.SearchFacts andalso
+                   (case theorems of _::_::_ => true | _ => false)
+                then (citation_depth := 0; inspect backward)
+                else NONE
+              end
             fun direct _ limit = branch_equations limit
               (forward andalso consumer = clasetLib.SearchFacts)
               current ss (#initial data) (#pieces rules)
@@ -18045,7 +18058,9 @@ fun public_bound_using_unchecked own_budget budget consumer body start
                andalso null (#witnessed rules)
             then case inspect direct of
                 SOME proof => ([],K proof)
-              | NONE => usual ()
+              | NONE => (case cited () of
+                             SOME proof => ([],K proof)
+                           | NONE => usual ())
             else usual ()
           end
       in
@@ -18060,14 +18075,14 @@ fun public_bound_using_unchecked own_budget budget consumer body start
 (* The call's plain theorems enter the goal as assumptions, so a driver
    that spends them and leaves the caller's goal as it was has changed
    the goal it was given: the call is held to the caller's goal. *)
-fun public_bound_using_checked own_budget budget consumer body start
-      theorems =
+fun public_bound_using_checked fresh own_budget budget consumer body
+      start theorems =
   Tactical.CHANGED_TAC
-    (public_bound_using_unchecked own_budget budget consumer body start
-       theorems)
+    (public_bound_using_unchecked fresh own_budget budget consumer body
+       start theorems)
 
 fun public_bound_using_budgeted budget =
-  public_bound_using_checked false budget
+  public_bound_using_checked (ref 0) false budget
 
 (* A limit met in a side condition, which the simplifier reads as a
    condition it cannot prove, is raised once the call is over, unless the
@@ -18086,25 +18101,24 @@ fun public_bound_using_callers budget consumer body start theorems
       handle e as HOL_ERR _ => unless_refused (fn () => raise e)
     end)
 
-fun public_bound_using_then name allocate consumer make_body finish start
-      arguments =
+fun public_bound_using_then name allocate consumer depth make_body finish
+      start arguments =
   failing_when_spent name
     (fn guard => fn goal => fn ctxt =>
        let
          val budget = allocate ()
          fun invoke () =
            let
+             val citation_depth = ref (depth ())
              val body = make_body budget
              val input as (_,base) = start ctxt
-             fun ordinary observe = public_bound_using_checked true budget
-               consumer
+             fun ordinary observe =
+               public_bound_using_checked citation_depth true
+               budget consumer
                (fn reading => fn state => (observe state; body reading state))
                (K input) arguments goal ctxt
            in finish budget base arguments goal ctxt ordinary end
        in guard budget invoke end)
-
-fun public_bound_using_with name allocate consumer make_body =
-  public_bound_using_then name allocate consumer make_body keep_answer
 
 (* Only the context's own progress tactics can fold cited predicates.
    Explicit simpsets may have their own solvers and loopers. *)
@@ -18999,7 +19013,7 @@ fun auto_depth name bounds start arguments goal ctxt =
       end
   in
     public_bound_using_then name normalization_budget clasetLib.SearchFacts
-      prepare finish start arguments goal ctxt
+      (K 0) prepare finish start arguments goal ctxt
   end
 
 fun cs_auto name close_only bounds cs ss =
@@ -19013,26 +19027,30 @@ val CS_AUTO_TAC = cs_auto "CS_AUTO_TAC" false
 val CS_AUTO_CLOSE_TAC = cs_auto "CS_AUTO_CLOSE_TAC" true
 
 fun force name =
-  public_bound_using_with name force_budget clasetLib.SearchFacts
-    (fn budget =>
-       (ignore (checked_schedule name);
-        force_readings "FORCE_TAC" {own_budget = true} budget))
+  public_bound_using_then name force_budget clasetLib.SearchFacts
+    (fn () => #classical_depth (checked_schedule name))
+    (force_readings "FORCE_TAC" {own_budget = true}) keep_answer
 
 fun search name engine start arguments =
   searching_in_turns name
-    (fn (smaller,offer) => fn budget => fn turns =>
-       public_bound_using_checked true budget clasetLib.SearchFacts
-         (fn reading =>
-            let
-              (* The trial cannot discharge inserted facts from outside
-                 the interpretation of the arguments. *)
-              fun independent trial =
-                if null (#facts reading) then offer trial else ()
-            in
-              search_readings (smaller,independent) budget name (engine turns)
-                reading
-            end)
-         start arguments)
+    (fn (smaller,offer) => fn budget =>
+       let
+         (* One backward reading for the call, not one per turn. *)
+         val citation_depth = ref 4
+         fun run turns (reading as {closing=_,facts,views=_}) =
+           let
+             (* The binder trial cannot discharge inserted facts from
+                outside the interpretation of the arguments. *)
+             fun independent trial =
+               if null facts then offer trial else ()
+           in
+             search_readings (smaller,independent) budget name (engine turns)
+               reading
+           end
+       in
+         fn turns => public_bound_using_checked citation_depth true budget
+           clasetLib.SearchFacts (run turns) start arguments
+       end)
 
 (* An inserted copy of a witnessed fact can spend the counted rewrites
    needed on the conclusion. Try the conclusion first with just those
@@ -19098,7 +19116,7 @@ fun clarsimp_readings budget =
 
 fun clarsimp name =
   public_bound_using_then name normalization_budget clasetLib.SafeFacts
-    clarsimp_readings
+    (K 0) clarsimp_readings
     (fn budget => fn (cs,ss) => fn args => fn goal => fn ctxt => fn run =>
        case isolated_argument (fn () => not (clasetLib.has_wrappers cs))
                               goal args of

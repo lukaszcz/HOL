@@ -4866,4 +4866,196 @@ fun depth_step_receipt receipt charge tried ctxt cs part bound (node, pos) =
 
 val depth_step_in_with = depth_step_receipt NONE
 
+(* A polymorphic fact read forwards can miss a proof when it is a
+   later introduction that determines the type of its premise. Keep
+   that choice open in a private backward search on the supplied rules
+   alone. No assumptions, substitutions or failed branches escape. *)
+fun cited_intros depth parent base current args (_,w) ctxt =
+  let
+    fun miss () = raise mk_HOL_ERR "clasetStep" "cited_intros" "no proof"
+    fun require b = if b then () else miss ()
+    val _ = require (depth > 0 andalso
+                     not (clasetLib.has_wrappers current) andalso
+                     not (isSome (clasetLib.reading_budget ctxt)) andalso
+                     null (Context.Data.get clasetLib.assumed_hypotheses ctxt))
+    val budget = searchBudget.child parent
+      {candidates=SOME 2048, applications=SOME 48, normalization=SOME 2048}
+    val {candidate,application,normalization} = searchBudget.charger budget
+    fun infer () = (application (); normalization ())
+    fun tick () = (candidate (); normalization ())
+    fun count ty =
+      let val left = ref 64
+          fun walk t =
+            (tick (); require (!left > 0); left := !left - 1;
+             if Type.is_vartype t then ()
+             else List.app walk (#Args (Type.dest_thy_typeid t)))
+      in walk ty end
+    val pay = searchBudget.charge_many budget
+    val volume = ref 0
+    (* Only universal binders. Before walking the body read the type
+       off the quantifier, never the abstraction. Specialize opens it
+       lazily on the indexed kernel. The named kernel can read the
+       body directly. Variable names do not affect the size check. *)
+    fun inspect t =
+      let
+        val binders = ref 0
+        fun opened a ty =
+          if clasetNorm.bound_as_variable then Term.body (rand a)
+          else let
+            val x = mk_var ("x",fst (Type.dom_rng (fst (Type.dom_rng ty))))
+            val _ = infer ()
+            val th = ASSUME a
+            val _ = infer ()
+          in concl (Thm.Specialize x th) end
+        fun walk a =
+          (tick ();
+           if is_forall a then
+             let
+               val _ = require (!binders < 2)
+               val _ = binders := !binders + 1
+               val _ = (tick (); tick (); tick ())
+               val ty = type_of (rator a)
+               val _ = count ty
+             in 4 + walk (opened a ty) end
+           else if is_comb a then 1 + walk (rator a) + walk (rand a)
+           else (require (not (is_abs a)); count (type_of a); 1))
+        val size = walk t
+        val units = size * (2 + !binders)
+      in
+        pay searchBudget.Candidate units;
+        pay searchBudget.Normalization units;
+        volume := !volume + size
+      end
+    fun clean th = HOLset.isEmpty (Thm.hypset th) andalso
+                   (Tag.isEmpty (Thm.tag th) orelse Tag.isDisk (Thm.tag th))
+    (* Only linear data contexts. A type parameter can gain a unary
+       constructor, but cannot be copied into two components. *)
+    fun data ty =
+      (candidate ();
+       Type.is_vartype ty orelse
+       (not (can Type.dom_rng ty) andalso
+        case #Args (Type.dest_thy_typeid ty) of
+            [inner] => data inner
+          | parts => not (Type.polymorphic ty) andalso List.all data parts))
+    fun rigid h =
+      let val {Thy,Name,...} = dest_thy_const h
+      in require (not (clasetNorm.formula_connective {Thy=Thy,Name=Name})
+                  andalso not (clasetNet.reads_pairs h)) end
+    fun atom guards t =
+      let
+        val seen = ref []
+        fun variable x = (require (not (tmem x (!seen))); seen := x :: !seen)
+        fun value level a =
+          let val _ = (candidate (); require (level <= 4))
+              val ty = type_of a
+          in
+            if is_var a then variable a
+            else let val (h,args) = strip_comb a
+                     val _ = (rigid h; require (length args <= 2))
+                     fun nested x = (require (data (type_of x));
+                                     value (level + 1) x)
+                 in List.app nested args end;
+            if data ty then ()
+            else let val (dom,rng) = Type.dom_rng ty
+                 in require (not (is_comb a) andalso rng = Type.bool andalso
+                             data dom) end
+          end
+        val (head,args) = strip_comb t
+        val _ = require (length args <= 2)
+        val _ = if is_const head then rigid head
+                else (require (tmem head guards andalso
+                               length args = 1 andalso is_var (hd args));
+                      variable head)
+        fun argument a =
+          let val before_arg = length (!seen)
+          in value 0 a; require (length (!seen) <= before_arg + 1) end
+        val _ = List.app argument args
+      in (head,List.filter is_var args) end
+    fun rule (source,(rules,heads,marked,cited)) =
+      let
+        val _ = inspect (concl source)
+        val _ = require (clean source)
+        val _ = infer ()
+        val (intro,th) =
+          case clasetLib.marker_of source of
+              SOME {name="Intro",payload=clasetLib.Theorem th,...} => (true,th)
+            | NONE => (false,source)
+            | _ => miss ()
+        val t = concl th
+        val _ = require (clean th andalso not (markerLib.is_directive th)
+                         andalso null (free_vars t))
+        val (xs,body) = strip_forall t
+        val _ = require (length xs <= 2 andalso
+                         (intro orelse is_imp_only body andalso
+                          not (null (type_vars_in_term t))))
+        val (ps,result) = strip_imp_only body
+        val prems = List.concat (map strip_conj ps)
+        val _ = require (length prems <= 2)
+        val (head,_) = atom [] result
+        val _ = require (not (List.exists (same_const head) heads))
+        val _ = List.foldl (fn (p,gs) => snd (atom gs p)) [] prems
+      in (th::rules,head::heads,marked orelse intro,cited orelse not intro) end
+    fun attempt () =
+      let
+        fun size n [] = n
+          | size n (_::rest) = (candidate (); require (n < 4); size (n+1) rest)
+        val n = size 0 args
+        (* Each marker and each unmarked implication must have been
+           admitted on the first reading. No deletions or other tags. *)
+        val _ = require (n >= 2 andalso clasetLib.rule_count current =
+                         clasetLib.rule_count base + n)
+        val _ = inspect w
+        val (target,finish) =
+          if is_imp_only w then
+            let val (a,b) = dest_imp_only w
+            in (b,fn th => (infer (); DISCH a th)) end
+          else (w,Lib.I)
+        val _ = require (null (type_vars_in_term target))
+        val _ = atom [] target
+        val (rev_rules,_,marked,cited) =
+          List.foldl rule ([],[],false,false) args
+        val _ = require (marked andalso cited)
+        (* Only introductions. Take the first application at each
+           position, without built-ins, guessing or backtracking.
+           All caller variables stay rigid, even in a nested proof. *)
+        val goal = ([],target)
+        val _ = infer ()
+        val root = clasetGoal.for_search (clasetGoal.from_goal goal)
+        val rules = rev rev_rules
+        (* Each argument grows by a linear context per substitution.
+           Reserve the whole input volume at each expansion, before
+           even selecting a goal. There are at most four steps. *)
+        fun expand () = (infer (); pay searchBudget.Normalization (!volume))
+        fun first [] _ = miss ()
+          | first (th::rest) input =
+              let
+                val _ = candidate ()
+                val results = supplied_rule_results_with infer no_note
+                  clasetUnify.Unify clasetLib.empty_cs
+                  {theorem=th,elim=false}
+              in
+                case seq.cases (direct_step results input) of
+                    SOME ((_,next),_) => next
+                  | NONE => first rest input
+              end
+        fun close left node =
+          if clasetGoal.goal_count node = 0 then node
+          else let
+            val _ = require (left > 0)
+            val _ = (expand (); candidate ())
+            val pos = clasetGoal.first_settled_position node
+              {start=1,count=clasetGoal.goal_count node}
+          in close (left-1) (first rules (node,pos)) end
+        val node = close (Int.min (4,depth)) root
+        val _ = expand ()
+        val script = clasetReplay.ground (clasetGoal.store node)
+                       (clasetGoal.replay node)
+        val _ = infer ()
+        val (gs,validate) = clasetReplay.REPLAY_TAC script goal ctxt
+        val _ = require (null gs)
+        val _ = infer ()
+        val proof = finish (validate [])
+      in require (clean proof andalso aconv w (concl proof)); proof end
+  in searchBudget.on_refusal budget (fn _ => miss ()) attempt end
+
 end

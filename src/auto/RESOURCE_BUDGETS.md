@@ -46,6 +46,19 @@ Each consumer charges C (`Candidate`), A (`Application`) and N
   `CS_DEPTH_SOLVE_TAC_BUDGETED`).  C: heap selections, lazy child
   pulls, forward-rule premise scans, safe steps tried.  A: node
   expansions, safe steps made.  N: each kernel replay attempt.
+- FAST, SLOW, BEST and DEEPEN can read a closed polymorphic implication
+  backwards with the introductions of the call. FORCE, FASTFORCE,
+  SLOWSIMP and BESTSIMP share this trial on their first reading, within
+  the budget of the call. A miss restores their checkpoint. Only the
+  supplied rules participate, at most four, with at most two premises
+  apiece. Depth is at most four and respects FORCE's classical depth.
+  The trial has at most 2,048 C, 48 A and 2,048 N. C covers term, type
+  and rule scans, including each attempted introduction. A and N cover
+  opening suspended binders, reading markers, setting up and expanding
+  nodes, each rule attempt (including specialization), grounding,
+  replay and validation. C and N reserve further walks of each term for
+  its binders and shape checks. Each expansion and grounding prepays
+  another N per input node for growth. No alternative is resumed.
 - Safe passes (`classicalLib.CS_SAFE_TAC_BEFORE_SEARCH`,
   `CS_CLARIFY_TAC_BEFORE_SEARCH`).  C: steps tried.  A: steps made.  N: the
   growth of the goal, for these steps and for those of the searches: a
