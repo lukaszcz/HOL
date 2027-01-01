@@ -4868,7 +4868,9 @@ val _ = block (fn () =>
     val _ = List.app (check REWRITE)
       [``emod a (if b < 0 then -b else b) = emod a b``,
        ``emod a (if b < 0 then -b else b) =
-         emod a (if 0 <= b then b else -1 * b)``]
+         emod a (if 0 <= b then b else -1 * b)``,
+       ``(if 0 = -3 * ((x:int) * 2) then 1 else ediv y (-3 * (x * 2))) + z =
+         z + (if x = 0 then 1 else ediv y (-3 * (x * 2)))``]
     val _ = (ignore (replay arith ``(x:int) < x``);
              die "accepted false arithmetic lemma")
       handle Feedback.HOL_ERR _ => ()
