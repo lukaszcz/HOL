@@ -274,6 +274,22 @@ in
     [HolSmtTheory.p001, HolSmtTheory.p002]
 end  (* local *)
 
+  (* A side condition identical to the target, including equality symmetry,
+     gives this candidate no progress toward the target. Decline it before
+     simplifying a potentially large symbolic term. *)
+  fun repeats_goal target hyp =
+    let
+      fun same a b =
+        Portable.pointer_eq (a, b) orelse Term.aconv a b
+    in
+      same target hyp orelse
+      case (Lib.total boolSyntax.dest_eq target,
+            Lib.total boolSyntax.dest_eq hyp) of
+        (SOME (left, right), SOME (hleft, hright)) =>
+          same left hright andalso same right hleft
+      | _ => false
+    end
+
   (* finds a matching theorem, instantiates it, attempts to prove all
      hypotheses of the instantiated theorem (by instantiation or
      simplification) *)
@@ -284,6 +300,9 @@ end  (* local *)
           val th = Drule.INST_TY_TERM (Term.match_term (Thm.concl th) t) th
           fun prove_hyp (hyp, th) =
             let
+              val _ = if repeats_goal t hyp then
+                raise ERR "prove" "candidate premise repeats the goal"
+                else ()
               val hyp_th = prove prove_hyp_thms hyp
                 handle Feedback.HOL_ERR _ =>
                   simpLib.SIMP_PROVE
@@ -327,6 +346,10 @@ end  (* local *)
 
         fun prove_hyp (hyp, th) =
           let
+            val _ = if repeats_goal t hyp then
+              raise ERR "prove_rewrite"
+                "candidate premise repeats the goal"
+              else ()
             val hyp_th = prove prove_hyp_thms hyp
               handle Feedback.HOL_ERR _ =>
                 simpLib.SIMP_PROVE

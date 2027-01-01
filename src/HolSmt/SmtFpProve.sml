@@ -1271,19 +1271,128 @@ struct
             end
         in node end
 
+    (* A shared FP equality needs both operands evaluated at the same
+       closed assignment. The high finite/subnormal samples stress long
+       quotients without inspecting the operation being rewritten. A
+       counterexample only rejects this rewrite; it proves no symbolic
+       negation. *)
+    fun refutes_shared_fp_rewrite packed_facts target =
+      let
+        val (left,right) = boolSyntax.dest_eq target
+        val _ = fp_value left andalso fp_value right orelse
+          raise Conv.UNCHANGED
+        val {Args = [fraction_type,exponent_type], ...} =
+          Type.dest_thy_type (Term.type_of left)
+        val fraction = Arbnum.toInt
+          (fcpSyntax.dest_numeric_type fraction_type)
+        val exponent = Arbnum.toInt
+          (fcpSyntax.dest_numeric_type exponent_type)
+        val width = fraction + exponent + 1
+        val _ = fraction >= 2 andalso exponent >= 2 andalso
+          width <= SmtResource.max_fp_arithmetic_circuit_width orelse
+          raise Conv.UNCHANGED
+        val definitions = List.map
+          (fn ({definition,...} : packed_witness) => definition)
+          (packed_facts ())
+        val defined = List.map (boolSyntax.lhs) definitions
+        val free = List.foldl (fn (term,variables) =>
+          HOLset.union (SmtReplayImport.free_variables_dag term,variables))
+          Term.empty_tmset (target :: definitions)
+        val inputs = List.filter (fn variable =>
+          not (List.exists (Term.aconv variable) defined))
+          (HOLset.listItems free)
+        val _ = not (null inputs) andalso List.all (fn variable =>
+          wordsSyntax.is_word_type (Term.type_of variable) andalso
+          Arbnum.toInt (wordsSyntax.size_of variable) = width) inputs
+          orelse raise Conv.UNCHANGED
+        val high = ((IntInf.pow (2,exponent) - 2) *
+                    IntInf.pow (2,fraction)) + 1
+        val high = IntInf.toInt high
+        val anchors = List.take (inputs,Int.min
+          (SmtResource.max_fp_counterexample_anchors,length inputs))
+        val ordered_pairs = List.concat (List.map (fn first =>
+          List.map (fn second => (first,second))
+            (List.filter (fn variable =>
+              not (Term.aconv first variable)) anchors)) anchors)
+        val candidates = [] ::
+          List.map (fn variable => [(variable,high)]) anchors @
+          List.map (fn (first,second) =>
+            [(first,high),(second,3)]) ordered_pairs
+        val samples = List.take (candidates,Int.min
+          (SmtResource.max_fp_counterexample_samples,length candidates))
+        fun closed definitions term =
+          let val result = boolSyntax.rhs (Thm.concl
+                (Library.checked_definition_rewrite_conv definitions term))
+          in
+            if SmtReplayImport.has_free_variables_dag result then
+              raise Conv.UNCHANGED else result
+          end
+        fun check changes =
+          let
+            val evaluate = new_factor_evaluation ()
+            fun assignment (variable,value) = Thm.ASSUME
+              (boolSyntax.mk_eq (variable,wordsSyntax.mk_n2w
+                (numSyntax.term_of_int value,
+                 wordsSyntax.dest_word_type (Term.type_of variable))))
+            fun chosen variable =
+              case List.find (fn (selected,_) =>
+                Term.aconv selected variable) changes of
+                SOME (_,value) => value | NONE => 0
+            val primitive = List.map (fn variable =>
+              assignment (variable,chosen variable)) inputs
+            fun add_definition (definition,known) =
+              let
+                val (word,source) = boolSyntax.dest_eq definition
+                val value = boolSyntax.rhs (Thm.concl
+                  (evaluate (closed known source)))
+                val _ = wordsSyntax.is_word_literal value orelse
+                  raise Conv.UNCHANGED
+              in known @ [Thm.ASSUME (boolSyntax.mk_eq (word,value))] end
+            val assignments = List.foldl add_definition primitive definitions
+            fun true_premise premise =
+              let val proof = evaluate (closed assignments premise)
+              in boolSyntax.Teq (boolSyntax.rhs (Thm.concl proof)) andalso
+                 null (Thm.hyp proof) andalso
+                 (Library.check_oracle_tags "SmtFpProve"
+                    "concrete FP premise" proof; true)
+              end
+            val _ = List.all true_premise definitions orelse
+              raise Conv.UNCHANGED
+            val instance = closed assignments target
+            val exposed = Conv.EVERY_CONV
+              [Conv.REWR_CONV (Thm.SYM smtfloatTheory.smtfp_rep_11),
+               Conv.REWR_CONV
+                 binary_ieeeTheory.float_component_equality] instance
+            val outcome = Thm.TRANS exposed
+              (evaluate (boolSyntax.rhs (Thm.concl exposed)))
+          in
+            Library.check_oracle_tags "SmtFpProve"
+              "concrete FP rewrite" outcome;
+            null (Thm.hyp outcome) andalso
+            boolSyntax.Feq (boolSyntax.rhs (Thm.concl outcome))
+          end
+          handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
+      in List.exists check samples end
+      handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
+
     (* Check that a concrete assignment makes the rewrite false while
        satisfying every packed definition available to the FP methods. *)
     fun refutes_word_rewrite packed_facts target =
       let
         val (left,right) = boolSyntax.dest_eq target
-        val _ = Term.type_of left = Type.bool orelse raise Conv.UNCHANGED
         val left_fp = has_fp_theory_term left
         val right_fp = has_fp_theory_term right
         val pure_word = not left_fp andalso not right_fp
-        val _ = left_fp <> right_fp orelse
+        val _ = left_fp andalso right_fp orelse
+          Term.type_of left = Type.bool orelse raise Conv.UNCHANGED
+        val _ = left_fp andalso right_fp orelse
+          left_fp <> right_fp orelse
           (pure_word andalso SmtWordProve.has_word_atom target) orelse
           raise Conv.UNCHANGED
         fun test () =
+          if left_fp andalso right_fp then
+            refutes_shared_fp_rewrite packed_facts target
+          else
           let
             val _ = SmtResource.check_nodes "concrete-word-rewrite"
               SmtResource.dag_nodes_up_to SmtResource.max_bv_replay_term_nodes
@@ -1453,6 +1562,114 @@ struct
         val theory = if pure_word then "BitVector" else "FloatingPoint"
       in Option.getOpt (SmtResource.try_resource_step_time theory
            "concrete-word-rewrite" test (), false) end
+      handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
+
+    (* A context model is useful only as a Boolean non-entailment check.
+       Assign every free input, then verify every closed assertion with
+       kernel evaluation. Asserted equalities may supply candidate values
+       for other variables, but none is trusted without that final check. *)
+    fun has_checked_assertion_model assertions =
+      let
+        val _ = length assertions <=
+          SmtResource.max_fp_counterexample_assertions orelse
+          raise Conv.UNCHANGED
+        val _ = List.app (SmtResource.check_nodes
+          "concrete-fp-context" SmtResource.dag_nodes_up_to
+          SmtResource.max_bv_replay_term_nodes) assertions
+        fun definition assertion =
+          case Lib.total boolSyntax.dest_eq assertion of
+            SOME (variable,source) =>
+              if Term.is_var variable andalso
+                 not (HOLset.member
+                   (SmtReplayImport.free_variables_dag source,variable))
+              then SOME (Thm.ASSUME assertion) else NONE
+          | NONE => NONE
+        val definitions = List.mapPartial definition assertions
+        val defined = List.map
+          (boolSyntax.lhs o Thm.concl) definitions
+        val free = List.foldl (fn (assertion,variables) =>
+          HOLset.union
+            (SmtReplayImport.free_variables_dag assertion,variables))
+          Term.empty_tmset assertions
+        val inputs = List.filter (fn variable =>
+          not (List.exists (Term.aconv variable) defined))
+          (HOLset.listItems free)
+        fun supported variable =
+          let val ty = Term.type_of variable in
+            ty = Type.bool orelse fp_value variable orelse
+            wordsSyntax.is_word_type ty
+          end
+        val _ = List.all supported inputs orelse raise Conv.UNCHANGED
+        val anchors = List.take (inputs,Int.min
+          (SmtResource.max_fp_counterexample_anchors,length inputs))
+        val candidates = [] ::
+          List.map (fn variable => [variable]) anchors @
+          List.concat (List.map (fn first =>
+            List.map (fn second => [first,second])
+              (List.filter (fn variable =>
+                not (Term.aconv first variable)) anchors)) anchors)
+        val samples = List.take (candidates,Int.min
+          (SmtResource.max_fp_counterexample_samples,length candidates))
+        fun literal alternate variable =
+          let val ty = Term.type_of variable in
+            if ty = Type.bool then
+              if alternate then boolSyntax.T else boolSyntax.F
+            else if wordsSyntax.is_word_type ty then
+              wordsSyntax.mk_n2w
+                (numSyntax.term_of_int (if alternate then 1 else 0),
+                 wordsSyntax.dest_word_type ty)
+            else if fp_value variable then
+              let val name = if alternate then "smtfp_pinf"
+                             else "smtfp_pzero"
+                  val value = Term.prim_mk_const
+                    {Thy="smtfloat",Name=name}
+              in Term.inst (Type.match_type
+                   (Term.type_of value) ty) value end
+            else raise Conv.UNCHANGED
+          end
+        fun closed assignments term =
+          let val result = boolSyntax.rhs (Thm.concl
+                (Library.checked_definition_rewrite_conv
+                  assignments term))
+          in if SmtReplayImport.has_free_variables_dag result then
+               raise Conv.UNCHANGED else result end
+        val compare_fields = Conv.EVERY_CONV
+          [Conv.REWR_CONV (Thm.SYM smtfloatTheory.smtfp_rep_11),
+           Conv.REWR_CONV binary_ieeeTheory.float_component_equality]
+        fun expose term =
+          if boolSyntax.is_eq term andalso
+             fp_value (boolSyntax.lhs term)
+          then Lib.total compare_fields term else NONE
+        fun check selected =
+          let
+            val chosen = HOLset.addList (Term.empty_tmset,selected)
+            val primitive = List.map (fn variable => Thm.ASSUME
+              (boolSyntax.mk_eq (variable,literal
+                (HOLset.member (chosen,variable)) variable))) inputs
+            val assignments = definitions @ primitive
+            val fields = SmtReplayCanon.new_shared_rewriter
+              SmtSkeletonProve.anchor_left
+                {whole=Lib.K NONE,node=expose}
+            val evaluate = new_factor_evaluation ()
+            fun true_assertion assertion =
+              let
+                val instance = closed assignments assertion
+                val exposed = case fields instance of
+                    SOME theorem => theorem
+                  | NONE => Thm.REFL instance
+                val proof = Thm.TRANS exposed
+                  (evaluate (boolSyntax.rhs (Thm.concl exposed)))
+              in
+                Library.check_oracle_tags "SmtFpProve"
+                  "concrete FP context" proof;
+                null (Thm.hyp proof) andalso
+                boolSyntax.Teq (boolSyntax.rhs (Thm.concl proof))
+              end
+          in List.all true_assertion assertions end
+          handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
+        fun test () = List.exists check samples
+      in Option.getOpt (SmtResource.try_resource_step_time
+        "FloatingPoint" "concrete-fp-context" test (),false) end
       handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
 
   end

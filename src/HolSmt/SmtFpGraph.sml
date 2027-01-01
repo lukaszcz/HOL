@@ -1234,6 +1234,7 @@ struct
      {name = "smtfp_rem",
       definitions =
         smtfloatWordRemTheory.smtfp_word_rem_fields_def ::
+        smtfloatWordRemTheory.smtfp_word_rem_fields_wide_def ::
         smtfloatWordRemTheory.smtfp_word_rem_operands_def ::
         smtfloatWordRemTheory.smtfp_word_rem_quotrem_def ::
         rounder_definitions,

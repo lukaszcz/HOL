@@ -495,8 +495,12 @@ evaluates real conversions whose arguments are closed. Open real
 conversions enter the graph as opaque floating-point inputs. The
 `fp.rem` word circuit retains the full aligned dividend and has a checked
 all-format correspondence theorem. Shared proved simplification handles
-zero and infinite divisors before either checked solver is called; the
-solver is still invoked and its theorem is transported through that proof.
+divisor terms matching the canonical `smtfp_pzero` and `smtfp_pinf`
+constants before either checked solver is called. Other expressions that
+evaluate to zero or infinity are not covered by that simplifier. The solver
+is still invoked and its theorem is transported through the proof.
+The same laws are also available later to proof-local floating-point
+rewrite replay; that use checks proof steps after a solver response.
 Z3's incorrect finite nonzero remainder rewrite is refused by checked
 replay.
 

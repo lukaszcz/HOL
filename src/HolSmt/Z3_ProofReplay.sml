@@ -11134,6 +11134,36 @@ local
           handle Feedback.HOL_ERR _ => ()
         else ()
       fun refuted () = !bv_refuted orelse Susp.force counterexample
+      (* Only a joint model of every active assertion can turn a closed
+         false instance into a contextual non-entailment certificate.
+         Proof-local and translation definitions may constrain its inputs,
+         so this fast refusal requires none relevant to the target. *)
+      fun certified_nonentailment () =
+        let
+          val assertions = HOLset.listItems (HOLset.union
+            (#asserted_hyps state,#allowed_asserted_hyps state))
+          val facts = packed_facts state
+          val relevant = target :: List.map
+            (fn ({definition,...} : SmtFpProve.packed_witness) =>
+              definition) facts
+          fun variables terms = List.foldl (fn (term,all) =>
+            HOLset.union (SmtReplayImport.free_variables_dag term,all))
+            Term.empty_tmset terms
+          val independent = HOLset.isEmpty (HOLset.intersection
+            (variables relevant,variables assertions))
+          val closure = definition_closure state (variables relevant)
+          val no_target_definitions =
+            null closure
+        in HOLset.isEmpty (#definition_hyps state) andalso
+           null (#translation_definitions state) andalso
+           no_target_definitions andalso independent andalso
+           Susp.force counterexample andalso
+           SmtFpProve.has_checked_assertion_model assertions end
+        handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
+      val _ = if certified_nonentailment () then
+        raise ERR "z3_rewrite_step"
+          "checked counterexample satisfies the active assertions"
+        else ()
     in
       z3_rewrite_entry prove_closed (refuted, remember_refutation)
         (state, target)

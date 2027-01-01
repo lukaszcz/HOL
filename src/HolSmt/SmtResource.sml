@@ -138,6 +138,9 @@ struct
     end
 
   val max_fp_arithmetic_circuit_width = 32
+  val max_fp_counterexample_anchors = 4
+  val max_fp_counterexample_samples = 16
+  val max_fp_counterexample_assertions = 16
   val max_bitblast_step_time = Time.fromSeconds 10
   val max_bitblast_term_nodes = 200000
   (* TASK_17 measurement, commit 1f0a12403, Poly/ML 5.9.2: the authentic

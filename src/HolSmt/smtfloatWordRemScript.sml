@@ -174,8 +174,8 @@ Definition smtfp_word_rem_quotrem_def:
       (up, if up then complement else residue)
 End
 
-Definition smtfp_word_rem_fields_def:
-  smtfp_word_rem_fields (sx : word1) (ex : 'w word) (fx : 't word)
+Definition smtfp_word_rem_fields_wide_def:
+  smtfp_word_rem_fields_wide (sx : word1) (ex : 'w word) (fx : 't word)
       (sy : word1) (ey : 'w word) (fy : 't word)
       (widths : ('m # 's # 'd # 'h # 'c) itself) :
       word1 # 'w word # 't word =
@@ -203,12 +203,12 @@ Definition smtfp_word_rem_fields_def:
           (sign, e, f)
 End
 
-Definition smtfp_word_rem_def:
-  smtfp_word_rem (sx : word1) (ex : 'w word) (fx : 't word)
+Definition smtfp_word_rem_wide_def:
+  smtfp_word_rem_wide (sx : word1) (ex : 'w word) (fx : 't word)
       (sy : word1) (ey : 'w word) (fy : 't word)
       (widths : ('m # 's # 'd # 'h # 'c) itself) : ('t,'w) smtfp =
     let (sign, exponent, fraction) =
-      smtfp_word_rem_fields sx ex fx sy ey fy widths in
+      smtfp_word_rem_fields_wide sx ex fx sy ey fy widths in
       smtfp_bits sign exponent fraction
 End
 
@@ -223,6 +223,19 @@ Proof
     (SPEC_ALL smtfp_nearest_remainder)) >>
   asm_simp_tac bool_ss [LET_THM, LESS_DIV_EQ_ZERO, LESS_MOD,
     EVEN, real_of_int_num, REAL_MUL_RZERO, REAL_SUB_RZERO]
+QED
+
+Theorem smtfp_nearest_remainder_half:
+  0 < b /\ 2 * a <= b ==>
+  smt_nearest_integer (&a / &b) = 0
+Proof
+  strip_tac >>
+  `a < b` by decide_tac >>
+  `2 * a < b \/ 2 * a = b` by decide_tac >>
+  mp_tac (Q.INST [`a` |-> `a`, `b` |-> `b`]
+    (SPEC_ALL smtfp_nearest_remainder)) >>
+  asm_simp_tac bool_ss [LET_THM, LESS_DIV_EQ_ZERO, LESS_MOD,
+    EVEN, real_of_int_num]
 QED
 
 Theorem smtfp_word_rem_quotrem_value:
@@ -256,6 +269,25 @@ Proof
   Cases_on `B - A MOD B < A MOD B` >>
   Cases_on `B - A MOD B = A MOD B` >>
   simp [WORD_LO]
+QED
+
+Theorem smtfp_word_rem_quotrem_one:
+  0 < ny /\ ny < nx /\ nx < 2 * ny /\
+  8 * nx < dimword (:'d) /\ 16 * ny < dimword (:'d) ==>
+  smtfp_word_rem_quotrem
+    (n2w (8 * nx) : 'd word) (n2w (16 * ny)) =
+    (T, n2w (8 * (2 * ny - nx)))
+Proof
+  strip_tac >>
+  `8 * nx < 16 * ny /\
+   0 < 16 * ny /\
+   16 * ny - 8 * nx < 8 * nx` by decide_tac >>
+  mp_tac (Q.INST [`A` |-> `8 * nx`, `B` |-> `16 * ny`]
+    (SPEC_ALL smtfp_word_rem_quotrem_value)) >>
+  asm_simp_tac bool_ss [LET_THM, LESS_DIV_EQ_ZERO, LESS_MOD] >>
+  BETA_TAC >>
+  `16 * ny - 8 * nx = 8 * (2 * ny - nx)` by decide_tac >>
+  asm_simp_tac bool_ss []
 QED
 
 Theorem smtfp_word_rem_operands_words:
@@ -709,6 +741,21 @@ Proof
     REAL_SUB_RZERO]
 QED
 
+Theorem smtfp_rem_scaled_nearest_half:
+  0 < B /\ 2 * A <= B /\ c <> (0 : real) ==>
+  smt_nearest_integer
+    ((if sx then -(&A * c) else &A * c) /
+     (if sy then -(&B * c) else &B * c)) = 0
+Proof
+  strip_tac >>
+  `smt_nearest_integer (&A / &B) = 0` by
+    metis_tac [smtfp_nearest_remainder_half] >>
+  asm_simp_tac bool_ss [smtfp_rem_scaled_ratio] >>
+  Cases_on `sx = sy` >>
+  asm_simp_tac bool_ss [smtfp_nearest_ratio_neg,
+    INT_NEG_0]
+QED
+
 Theorem smtfp_rem_centered_scale:
   r <= B /\ M = (if up then B - r else r) ==>
   (if sx = 1w then
@@ -953,7 +1000,7 @@ Theorem smtfp_word_rem_circuit_split:
   smtfp_word_rem_quotrem (n2w A : 'd word) (n2w B) =
     (up, n2w M) /\
   M < dimword (:'d) /\ M < dimword (:'s) ==>
-  smtfp_word_rem sx ex fx sy ey fy
+  smtfp_word_rem_wide sx ex fx sy ey fy
     (ARB : ('m # 's # 'd # 'h # 'c) itself) =
     if M = 0 then (smtfp_bits sx 0w 0w : ('t,'w) smtfp)
     else smtfp_word_round RNE (if up then ~sx else sx)
@@ -966,8 +1013,8 @@ Proof
     asm_simp_tac bool_ss [w2w_def, w2n_n2w, LESS_MOD] >>
   `((n2w M : 'd word) = 0w <=> M = 0)` by
     metis_tac [word_0_n2w, w2n_n2w, LESS_MOD] >>
-  asm_simp_tac bool_ss [smtfp_word_rem_def,
-    smtfp_word_rem_fields_def,
+  asm_simp_tac bool_ss [smtfp_word_rem_wide_def,
+    smtfp_word_rem_fields_wide_def,
     smtfloatWordRoundTheory.smtfp_word_round_def,
     LET_THM, pairTheory.UNCURRY_DEF] >>
   Cases_on `M = 0` >> asm_simp_tac bool_ss [] >>
@@ -1005,7 +1052,7 @@ Theorem smtfp_word_rem_finite_nonzero:
   x = (if sx = 1w then -(&A * c) else &A * c) /\
   y = (if sy = 1w then -(&B * c) else &B * c) /\
   c = 2 pow a / 2 pow (b + dimindex (:'t) + 3) ==>
-  smtfp_word_rem sx ex fx sy ey fy
+  smtfp_word_rem_wide sx ex fx sy ey fy
     (ARB : ('m # 's # 'd # 'h # 'c) itself) =
   (SmtFp (canon (smt_float_round RNE
     ((if up then ~(sx : word1) else sx) = 1w)
@@ -1021,12 +1068,12 @@ Proof
      strip_tac >> first_assum ACCEPT_TAC) >>
   `M < dimword (:'d)` by decide_tac >>
   `M <> 0` by decide_tac >>
-  `smtfp_word_rem sx ex fx sy ey fy
+  `smtfp_word_rem_wide sx ex fx sy ey fy
       (ARB : ('m # 's # 'd # 'h # 'c) itself) =
    smtfp_word_round RNE (if up then ~sx else sx)
      (n2w M : 's word)
      (if expx < expy then expx else expy) (ARB : 'h word)` by
-    (`smtfp_word_rem sx ex fx sy ey fy
+    (`smtfp_word_rem_wide sx ex fx sy ey fy
         (ARB : ('m # 's # 'd # 'h # 'c) itself) =
       (if M = 0 then smtfp_bits sx 0w 0w
        else smtfp_word_round RNE (if up then ~sx else sx)
@@ -1038,7 +1085,7 @@ Proof
         MAP_EVERY qexists_tac [`A`, `B`, `sigx`, `sigy`] >>
         asm_rewrite_tac []) >>
      qpat_x_assum
-       `smtfp_word_rem sx ex fx sy ey fy _ = _`
+       `smtfp_word_rem_wide sx ex fx sy ey fy _ = _`
        (fn th => rewrite_tac [th]) >>
      asm_rewrite_tac []) >>
   `x - y * real_of_int (smt_nearest_integer (x / y)) =
@@ -1050,7 +1097,7 @@ Proof
      irule (BETA_RULE (PURE_REWRITE_RULE [LET_THM]
        smtfp_rem_scaled_center)) >>
      asm_rewrite_tac [] >> simp []) >>
-  qpat_assum `smtfp_word_rem sx ex fx sy ey fy _ = _`
+  qpat_assum `smtfp_word_rem_wide sx ex fx sy ey fy _ = _`
     (fn th => rewrite_tac [th]) >>
   qpat_assum `x - y * real_of_int _ = _`
     (fn th => rewrite_tac [th]) >>
@@ -1089,7 +1136,7 @@ Theorem smtfp_word_rem_finite_zero:
   x = (if sx = 1w then -(&A * c) else &A * c) /\
   y = (if sy = 1w then -(&B * c) else &B * c) /\
   c <> (0 : real) ==>
-  smtfp_word_rem sx ex fx sy ey fy
+  smtfp_word_rem_wide sx ex fx sy ey fy
     (ARB : ('m # 's # 'd # 'h # 'c) itself) =
   (SmtFp (canon (smt_float_round RNE (sx = 1w)
     (x - y * real_of_int (smt_nearest_integer (x / y))))) :
@@ -1107,10 +1154,10 @@ Proof
        (rpt conj_tac >> first_assum ACCEPT_TAC) >>
      strip_tac >> first_assum ACCEPT_TAC) >>
   `M < dimword (:'d)` by decide_tac >>
-  `smtfp_word_rem sx ex fx sy ey fy
+  `smtfp_word_rem_wide sx ex fx sy ey fy
       (ARB : ('m # 's # 'd # 'h # 'c) itself) =
    smtfp_bits sx 0w 0w` by
-    (`smtfp_word_rem sx ex fx sy ey fy
+    (`smtfp_word_rem_wide sx ex fx sy ey fy
         (ARB : ('m # 's # 'd # 'h # 'c) itself) =
       (if M = 0 then smtfp_bits sx 0w 0w
        else smtfp_word_round RNE (if up then ~sx else sx)
@@ -1403,6 +1450,40 @@ Proof
   asm_rewrite_tac []
 QED
 
+Theorem smtfp_rem_nearest_zero:
+  2 <= dimindex (:'w) /\
+  ~(smtfp_nan_pattern ex fx) /\
+  ~(smtfp_nan_pattern ey fy) /\
+  ex <> UINT_MAXw /\ ey <> UINT_MAXw /\
+  ~(ex = 0w /\ fx = 0w) /\ ~(ey = 0w /\ fy = 0w) /\
+  smt_nearest_integer
+    (float_to_real <|Sign := sx; Exponent := ex; Significand := fx|> /
+     float_to_real <|Sign := sy; Exponent := ey; Significand := fy|>)
+    = 0 ==>
+  smtfp_rem (smtfp_bits sx (ex : 'w word) (fx : 't word))
+            (smtfp_bits sy ey fy) = smtfp_bits sx ex fx
+Proof
+  strip_tac >>
+  qabbrev_tac `x = <|Sign := sx; Exponent := ex;
+    Significand := fx|> : ('t,'w) float` >>
+  `float_is_finite x` by
+    fs [Abbr `x`, binary_ieeeTheory.float_is_finite_def,
+      binary_ieeeTheory.float_value_def] >>
+  `float_to_real x <> 0` by
+    (simp [Abbr `x`, float_to_real_EQ0] >>
+     wordsLib.Cases_on_word_value `sx` >>
+     fs [float_plus_zero_def, float_minus_zero_def,
+       float_component_equality]) >>
+  `smt_float_round RNE (sx = 1w) (float_to_real x) = x` by
+    (irule smt_float_round_representable_nonzero >>
+     asm_rewrite_tac []) >>
+  asm_simp_tac bool_ss [smtfp_rem_bits_cases, LET_THM,
+    real_of_int_num, REAL_MUL_RZERO, REAL_SUB_RZERO] >>
+  BETA_TAC >>
+  asm_simp_tac bool_ss [Abbr `x`, smtfp_bits_def,
+    real_of_int_num, REAL_MUL_RZERO, REAL_SUB_RZERO]
+QED
+
 Theorem smtfp_rem_round_all_modes:
   2 <= dimindex (:'w) /\
   float_value (f : ('t,'w) float) = Float r /\ r <> 0 ==>
@@ -1507,7 +1588,7 @@ Proof
   strip_tac >> Cases_on `p` >> fs []
 QED
 
-Theorem smtfp_word_rem_exact:
+Theorem smtfp_word_rem_wide_exact:
   2 <= dimindex (:'w) /\
   dimindex (:'m) = dimindex (:'t) + 1 /\
   dimindex (:'s) = dimindex (:'t) + 5 /\
@@ -1517,7 +1598,7 @@ Theorem smtfp_word_rem_exact:
   dimindex (:'w) + 2 <= dimindex (:'c) /\
   2 * words$INT_MAX (:'w) + 2 * dimindex (:'t) + 5 <=
     dimindex (:'d) ==>
-  smtfp_word_rem sx (ex : 'w word) (fx : 't word)
+  smtfp_word_rem_wide sx (ex : 'w word) (fx : 't word)
     sy ey fy (ARB : ('m # 's # 'd # 'h # 'c) itself) =
   smtfp_rem (smtfp_bits sx ex fx) (smtfp_bits sy ey fy)
 Proof
@@ -1529,20 +1610,20 @@ Proof
     smtfp_nan_pattern ey fy \/ ex = UINT_MAXw \/
     (ey = 0w /\ fy = 0w)`
   >- (
-      asm_simp_tac bool_ss [smtfp_word_rem_def,
-        smtfp_word_rem_fields_def, LET_THM,
+      asm_simp_tac bool_ss [smtfp_word_rem_wide_def,
+        smtfp_word_rem_fields_wide_def, LET_THM,
         pairTheory.UNCURRY_DEF] >>
       BETA_TAC >> simp []) >>
   Cases_on `ey = UINT_MAXw`
   >- (
-      asm_simp_tac bool_ss [smtfp_word_rem_def,
-        smtfp_word_rem_fields_def, LET_THM,
+      asm_simp_tac bool_ss [smtfp_word_rem_wide_def,
+        smtfp_word_rem_fields_wide_def, LET_THM,
         pairTheory.UNCURRY_DEF] >>
       BETA_TAC >> simp []) >>
   Cases_on `ex = 0w /\ fx = 0w`
   >- (
-      asm_simp_tac bool_ss [smtfp_word_rem_def,
-        smtfp_word_rem_fields_def, LET_THM,
+      asm_simp_tac bool_ss [smtfp_word_rem_wide_def,
+        smtfp_word_rem_fields_wide_def, LET_THM,
         pairTheory.UNCURRY_DEF] >>
       BETA_TAC >> simp [smtfp_SmtFp_round_zero] >>
       simp [float_to_real_def, REAL_DIV_LZERO,
@@ -1768,7 +1849,7 @@ Proof
         <|Sign := sx; Exponent := ex; Significand := fx|> /
        float_to_real
         <|Sign := sy; Exponent := ey; Significand := fy|>))` >>
-  `smtfp_word_rem sx ex fx sy ey fy
+  `smtfp_word_rem_wide sx ex fx sy ey fy
       (ARB : ('m # 's # 'd # 'h # 'c) itself) =
     (SmtFp (canon (smt_float_round RNE
       ((if takeup then ~(sx : word1) else sx) = 1w) rr)) :
@@ -1786,11 +1867,534 @@ Proof
      simp_tac bool_ss [Abbr `r`] >>
      asm_simp_tac bool_ss []) >>
   qpat_assum
-    `smtfp_word_rem sx ex fx sy ey fy _ = _`
+    `smtfp_word_rem_wide sx ex fx sy ey fy _ = _`
     (fn th => once_rewrite_tac [th]) >>
   AP_TERM_TAC >> AP_TERM_TAC >>
   irule smtfp_rem_round_nonzero_sign >>
   metis_tac []
+QED
+
+Theorem smtfp_word_rem_wide_gap_one:
+  ~(smtfp_nan_pattern ex fx) /\
+  ~(smtfp_nan_pattern ey fy) /\
+  ex <> UINT_MAXw /\ ey <> UINT_MAXw /\
+  ~(ex = 0w /\ fx = 0w) /\ ~(ey = 0w /\ fy = 0w) /\
+  smtfp_word_unpack ex fx = (sigx : 'm word, expx : 'c word) /\
+  smtfp_word_unpack ey fy = (sigy : 'm word, expy : 'c word) /\
+  expx < expy /\ w2n (expy - expx) = 1 /\
+  nx = w2n sigx /\ ny = w2n sigy /\
+  0 < ny /\ ny < nx /\ nx < 2 * ny /\
+  8 * nx < dimword (:'d) /\ 16 * ny < dimword (:'d) /\
+  8 * (2 * ny - nx) < dimword (:'s) ==>
+  smtfp_word_rem_wide sx ex fx sy ey fy
+    (ARB : ('m # 's # 'd # 'h # 'c) itself) =
+  smtfp_word_round RNE (~sx)
+    (n2w (8 * (2 * ny - nx)) : 's word)
+    expx (ARB : 'h word) : ('t,'w) smtfp
+Proof
+  strip_tac >>
+  `0 < 8 * (2 * ny - nx) /\
+   8 * (2 * ny - nx) < dimword (:'d)` by decide_tac >>
+  `2 ** (0 + 3) = 8 /\ 2 ** (1 + 3) = 16` by EVAL_TAC >>
+  `smtfp_word_rem_operands sigx expx sigy expy
+      (ARB : 'd word) = (n2w (nx * 8), n2w (ny * 16))` by
+    (mp_tac (SIMP_RULE bool_ss [LET_THM]
+       smtfp_word_rem_operands_words) >>
+     asm_simp_tac bool_ss []) >>
+  `nx * 8 = 8 * nx /\ ny * 16 = 16 * ny` by decide_tac >>
+  `smtfp_word_rem_operands sigx expx sigy expy
+      (ARB : 'd word) = (n2w (8 * nx), n2w (16 * ny))` by
+    asm_rewrite_tac [] >>
+  `smtfp_word_rem_quotrem (n2w (8 * nx) : 'd word)
+      (n2w (16 * ny)) =
+    (T, n2w (8 * (2 * ny - nx)))` by
+    (irule smtfp_word_rem_quotrem_one >>
+     asm_rewrite_tac []) >>
+  `smtfp_word_rem_wide sx ex fx sy ey fy
+      (ARB : ('m # 's # 'd # 'h # 'c) itself) =
+    if 8 * (2 * ny - nx) = 0 then smtfp_bits sx 0w 0w
+    else smtfp_word_round RNE (~sx)
+      (n2w (8 * (2 * ny - nx)) : 's word)
+      expx (ARB : 'h word)` by
+    (mp_tac (Q.INST
+       [`A` |-> `8 * nx`, `B` |-> `16 * ny`,
+        `M` |-> `8 * (2 * ny - nx)`, `up` |-> `T`,
+        `sigx` |-> `sigx : 'm word`,
+        `sigy` |-> `sigy : 'm word`,
+        `expx` |-> `expx : 'c word`,
+        `expy` |-> `expy : 'c word`]
+       (SPEC_ALL smtfp_word_rem_circuit_split)) >>
+     impl_tac >- (asm_rewrite_tac [] >> decide_tac) >>
+     asm_simp_tac bool_ss []) >>
+  fs []
+QED
+
+Theorem smtfp_word_rem_one_magnitude:
+  nx = w2n (sigx : 'm word) /\
+  ny = w2n (sigy : 'm word) /\ nx <= 2 * ny ==>
+  ((((w2w sigy : 's word) << 1) - w2w sigx) << 3) =
+    n2w (8 * (2 * ny - nx))
+Proof
+  strip_tac >>
+  `(((w2w sigy : 's word) << 1) - w2w sigx) =
+    n2w (2 * ny - nx)` by
+    (asm_simp_tac std_ss [w2w_def, WORD_MUL_LSL,
+       word_mul_n2w, MULT_COMM] >>
+     irule (GSYM n2w_sub) >> decide_tac) >>
+  asm_simp_tac std_ss [WORD_MUL_LSL, word_mul_n2w, MULT_COMM]
+QED
+
+(* Negative normalized exponent gaps need no widened division.  With a gap
+   of one, the nearest quotient is zero at and below the halfway tie, and
+   one above it.  The latter residue is 2*sigy-sigx at exponent expx.
+   Under expx < expy, a difference other than one is at least two. *)
+Definition smtfp_word_rem_fields_def:
+  smtfp_word_rem_fields (sx : word1) (ex : 'w word) (fx : 't word)
+      (sy : word1) (ey : 'w word) (fy : 't word)
+      (widths : ('m # 's # 'd # 'h # 'c) itself) :
+      word1 # 'w word # 't word =
+    let xzero = (ex = 0w /\ fx = 0w) in
+    let yzero = (ey = 0w /\ fy = 0w) in
+    if smtfp_nan_pattern ex fx \/ smtfp_nan_pattern ey fy \/
+       ex = UINT_MAXw \/ yzero then (0w, UINT_MAXw, 1w)
+    else if ey = UINT_MAXw \/ xzero then (sx, ex, fx)
+    else
+      let (sigx, expx) = smtfp_word_unpack ex fx :
+        'm word # 'c word in
+      let (sigy, expy) = smtfp_word_unpack ey fy :
+        'm word # 'c word in
+      if expx < expy /\ expy - expx <> 1w then (sx, ex, fx)
+      else if expx < expy /\ expy - expx = 1w then
+        if sigx <=+ sigy then (sx, ex, fx)
+        else
+          let magnitude =
+            (((w2w sigy : 's word) << 1) - w2w sigx) << 3 in
+          let sign = ~sx in
+          let (e, f) = smtfp_word_round_fields RNE sign
+            magnitude expx (ARB : 'h word) in
+            (sign, e, f)
+      else smtfp_word_rem_fields_wide sx ex fx sy ey fy widths
+End
+
+Definition smtfp_word_rem_def:
+  smtfp_word_rem (sx : word1) (ex : 'w word) (fx : 't word)
+      (sy : word1) (ey : 'w word) (fy : 't word)
+      (widths : ('m # 's # 'd # 'h # 'c) itself) : ('t,'w) smtfp =
+    let (sign, exponent, fraction) =
+      smtfp_word_rem_fields sx ex fx sy ey fy widths in
+      smtfp_bits sign exponent fraction
+End
+
+Theorem smtfp_word_rem_fast_zero:
+  2 <= dimindex (:'w) /\
+  ~(smtfp_nan_pattern (ex : 'w word) fx) /\
+  ~(smtfp_nan_pattern ey fy) /\
+  ex <> UINT_MAXw /\ ey <> UINT_MAXw /\
+  ~(ex = 0w /\ fx = 0w) /\ ~(ey = 0w /\ fy = 0w) /\
+  smtfp_word_unpack ex fx = (sigx : 'm word, expx : 'c word) /\
+  smtfp_word_unpack ey fy = (sigy : 'm word, expy : 'c word) /\
+  expx < expy /\
+  (expy - expx <> 1w \/ sigx <=+ sigy) /\
+  0 < B /\ c <> (0 : real) /\ 2 * A <= B /\
+  float_to_real <|Sign := sx; Exponent := ex; Significand := fx|> =
+    (if sx = 1w then -(&A * c) else &A * c) /\
+  float_to_real <|Sign := sy; Exponent := ey; Significand := fy|> =
+    (if sy = 1w then -(&B * c) else &B * c) /\
+  smtfp_word_rem_wide sx ex fx sy ey fy
+    (ARB : ('m # 's # 'd # 'h # 'c) itself) =
+  smtfp_rem (smtfp_bits sx ex fx) (smtfp_bits sy ey fy) ==>
+  smtfp_word_rem sx ex fx sy ey fy
+    (ARB : ('m # 's # 'd # 'h # 'c) itself) =
+  smtfp_word_rem_wide sx ex fx sy ey fy
+    (ARB : ('m # 's # 'd # 'h # 'c) itself)
+Proof
+  disch_then (fn th => MAP_EVERY assume_tac (CONJUNCTS th)) >>
+  `smt_nearest_integer
+    (float_to_real <|Sign := sx; Exponent := ex; Significand := fx|> /
+     float_to_real <|Sign := sy; Exponent := ey;
+       Significand := fy|>) = 0` by
+    (asm_rewrite_tac [] >>
+     irule smtfp_rem_scaled_nearest_half >>
+     asm_rewrite_tac []) >>
+  `smtfp_rem (smtfp_bits sx ex fx) (smtfp_bits sy ey fy) =
+   smtfp_bits sx ex fx` by
+    (irule smtfp_rem_nearest_zero >> asm_rewrite_tac []) >>
+  `smtfp_word_rem sx ex fx sy ey fy
+      (ARB : ('m # 's # 'd # 'h # 'c) itself) =
+   smtfp_bits sx ex fx` by
+    (asm_simp_tac bool_ss [smtfp_word_rem_def,
+       smtfp_word_rem_fields_def, LET_THM,
+       pairTheory.UNCURRY_DEF] >>
+     BETA_TAC >>
+     Cases_on `expy - expx = 1w` >> fs []) >>
+  metis_tac []
+QED
+
+Theorem smtfp_word_rem_fast_one:
+  ~(smtfp_nan_pattern ex fx) /\
+  ~(smtfp_nan_pattern ey fy) /\
+  ex <> UINT_MAXw /\ ey <> UINT_MAXw /\
+  ~(ex = 0w /\ fx = 0w) /\ ~(ey = 0w /\ fy = 0w) /\
+  smtfp_word_unpack ex fx = (sigx : 'm word, expx : 'c word) /\
+  smtfp_word_unpack ey fy = (sigy : 'm word, expy : 'c word) /\
+  expx < expy /\ expy - expx = 1w /\
+  nx = w2n sigx /\ ny = w2n sigy /\
+  0 < ny /\ ny < nx /\ nx < 2 * ny /\
+  8 * nx < dimword (:'d) /\ 16 * ny < dimword (:'d) /\
+  8 * (2 * ny - nx) < dimword (:'s) ==>
+  smtfp_word_rem sx ex fx sy ey fy
+    (ARB : ('m # 's # 'd # 'h # 'c) itself) =
+  smtfp_word_rem_wide sx ex fx sy ey fy
+    (ARB : ('m # 's # 'd # 'h # 'c) itself)
+Proof
+  disch_then (fn th => MAP_EVERY assume_tac (CONJUNCTS th)) >>
+  `w2n (expy - expx) = 1` by
+    asm_simp_tac bool_ss [word_1_n2w, ONE_LT_dimword] >>
+  `smtfp_word_rem_wide sx ex fx sy ey fy
+      (ARB : ('m # 's # 'd # 'h # 'c) itself) =
+    smtfp_word_round RNE (~sx)
+      (n2w (8 * (2 * ny - nx)) : 's word)
+      expx (ARB : 'h word)` by
+    (irule (Q.INST
+       [`sigx` |-> `sigx : 'm word`,
+        `sigy` |-> `sigy : 'm word`,
+        `expx` |-> `expx : 'c word`,
+        `expy` |-> `expy : 'c word`]
+       (SPEC_ALL smtfp_word_rem_wide_gap_one)) >>
+     asm_rewrite_tac [] >>
+     conj_tac >-
+       (qexists_tac `sigx` >> asm_rewrite_tac []) >>
+     qexists_tac `expy` >> qexists_tac `sigy` >>
+     asm_rewrite_tac []) >>
+  `((((w2w sigy : 's word) << 1) - w2w sigx) << 3) =
+     n2w (8 * (2 * ny - nx))` by
+    (irule smtfp_word_rem_one_magnitude >>
+     asm_rewrite_tac [] >> decide_tac) >>
+  `~(sigx <=+ sigy)` by fs [WORD_LS] >>
+  asm_simp_tac bool_ss [smtfp_word_rem_def,
+    smtfp_word_rem_fields_def, LET_THM,
+    pairTheory.UNCURRY_DEF] >>
+  BETA_TAC >>
+  asm_simp_tac bool_ss
+    [smtfloatWordRoundTheory.smtfp_word_round_def,
+     LET_THM, pairTheory.UNCURRY_DEF] >>
+  qabbrev_tac `fields = smtfp_word_round_fields RNE (~sx)
+    (n2w (8 * (2 * w2n sigy - w2n sigx)) : 's word)
+    expx (ARB : 'h word)` >>
+  PairCases_on `fields` >> fs [pairTheory.UNCURRY_DEF]
+QED
+
+Theorem smtfp_word_rem_fast_eq_wide:
+  2 <= dimindex (:'w) /\
+  dimindex (:'m) = dimindex (:'t) + 1 /\
+  dimindex (:'s) = dimindex (:'t) + 5 /\
+  dimindex (:'h) = 2 * dimindex (:'s) /\
+  2 * (words$INT_MAX (:'w) + dimindex (:'t) + 3) <=
+    words$INT_MIN (:'c) /\
+  dimindex (:'w) + 2 <= dimindex (:'c) /\
+  2 * words$INT_MAX (:'w) + 2 * dimindex (:'t) + 5 <=
+    dimindex (:'d) ==>
+  smtfp_word_rem sx (ex : 'w word) (fx : 't word)
+    sy ey fy (ARB : ('m # 's # 'd # 'h # 'c) itself) =
+  smtfp_word_rem_wide sx ex fx sy ey fy
+    (ARB : ('m # 's # 'd # 'h # 'c) itself)
+Proof
+  disch_then (fn th => MAP_EVERY assume_tac (CONJUNCTS th)) >>
+  Cases_on `smtfp_nan_pattern ex fx \/
+    smtfp_nan_pattern ey fy \/ ex = UINT_MAXw \/
+    (ey = 0w /\ fy = 0w)`
+  >- (asm_simp_tac bool_ss [smtfp_word_rem_def,
+        smtfp_word_rem_fields_def, smtfp_word_rem_wide_def,
+        smtfp_word_rem_fields_wide_def, LET_THM,
+        pairTheory.UNCURRY_DEF] >> BETA_TAC >> simp []) >>
+  Cases_on `ey = UINT_MAXw`
+  >- (asm_simp_tac bool_ss [smtfp_word_rem_def,
+        smtfp_word_rem_fields_def, smtfp_word_rem_wide_def,
+        smtfp_word_rem_fields_wide_def, LET_THM,
+        pairTheory.UNCURRY_DEF] >> BETA_TAC >> simp []) >>
+  Cases_on `ex = 0w /\ fx = 0w`
+  >- (asm_simp_tac bool_ss [smtfp_word_rem_def,
+        smtfp_word_rem_fields_def, smtfp_word_rem_wide_def,
+        smtfp_word_rem_fields_wide_def, LET_THM,
+        pairTheory.UNCURRY_DEF] >> BETA_TAC >> simp []) >>
+  fs [DE_MORGAN_THM] >>
+  qabbrev_tac `t = dimindex (:'t)` >>
+  qabbrev_tac `N = words$INT_MAX (:'w)` >>
+  `0 < t` by simp [Abbr `t`] >>
+  `0 < N` by
+    (
+     `dimword (:'w) = 2 * words$INT_MIN (:'w) /\
+      N = words$INT_MIN (:'w) - 1` by
+       (simp [Abbr `N`, dimword_IS_TWICE_INT_MIN,
+         wordsTheory.INT_MAX_def] ) >>
+     `2 <= words$INT_MIN (:'w)` by
+       (`2 ** 1 <= 2 ** (dimindex (:'w) - 1)` by
+          (
+           simp [EXP_BASE_LE_MONO]) >>
+        fs [wordsTheory.INT_MIN_def]) >>
+     decide_tac) >>
+  `N + t <= words$INT_MAX (:'c)` by
+    (simp [wordsTheory.INT_MAX_def] >> decide_tac) >>
+  `2 * (N + t) <= words$INT_MIN (:'c)` by decide_tac >>
+  `?sigx expx. smtfp_word_unpack ex fx =
+    (sigx : 'm word, expx : 'c word)` by
+    metis_tac [pairTheory.PAIR] >>
+  `?sigy expy. smtfp_word_unpack ey fy =
+    (sigy : 'm word, expy : 'c word)` by
+    metis_tac [pairTheory.PAIR] >>
+  mp_tac (Q.INST [`e` |-> `ex`, `f` |-> `fx`,
+    `sig` |-> `sigx`, `exp` |-> `expx`,
+    `s` |-> `sx`] (SPEC_ALL smtfp_word_unpack_exact)) >>
+  impl_tac >- fs [Abbr `t`, Abbr `N`] >>
+  strip_tac >>
+  rename [`w2i expx = &ax - &bx`] >>
+  mp_tac (Q.INST [`e` |-> `ey`, `f` |-> `fy`,
+    `sig` |-> `sigy`, `exp` |-> `expy`,
+    `s` |-> `sy`] (SPEC_ALL smtfp_word_unpack_exact)) >>
+  impl_tac >- fs [Abbr `t`, Abbr `N`] >>
+  strip_tac >>
+  rename [`w2i expy = &ay - &by`] >>
+  qabbrev_tac `kx = if expx < expy then 0 else w2n (expx - expy)` >>
+  qabbrev_tac `ky = if expx < expy then w2n (expy - expx) else 0` >>
+  `ay + bx + kx = ax + by + ky /\
+   kx <= 2 * N + t /\ ky <= 2 * N + t` by
+    (qunabbrev_tac `kx` >> qunabbrev_tac `ky` >>
+     irule (BETA_RULE (PURE_REWRITE_RULE [LET_THM]
+      smtfp_rem_exponent_relation)) >>
+     fs [Abbr `N`, Abbr `t`] ) >>
+  qabbrev_tac `nx = w2n sigx` >>
+  qabbrev_tac `ny = w2n sigy` >>
+  qabbrev_tac `A = nx * 2 ** (kx + 3)` >>
+  qabbrev_tac `B = ny * 2 ** (ky + 3)` >>
+  qabbrev_tac `c = 2 pow ax / 2 pow (bx + kx + t + 3)` >>
+  `0 < ny` by
+    (`0 < 2 ** dimindex (:'t)` by simp [] >>
+     decide_tac) >>
+  `2 ** t <= ny` by
+    (simp_tac bool_ss [Abbr `t`, Abbr `ny`] >>
+     qpat_assum
+       `2 ** dimindex (:'t) <= w2n sigy` ACCEPT_TAC) >>
+  `0 < ny /\ 0 < B /\ 0 < c` by
+    simp [Abbr `ny`, Abbr `B`, Abbr `c`] >>
+  `A < dimword (:'d) /\ B < dimword (:'d)` by
+    (qunabbrev_tac `A` >> qunabbrev_tac `B` >>
+     qunabbrev_tac `nx` >> qunabbrev_tac `ny` >>
+     irule smtfp_rem_dividend_capacity >>
+     qexists_tac `N` >> qexists_tac `t` >>
+     fs [Abbr `N`, Abbr `t`]) >>
+  `smtfp_word_rem_operands sigx expx sigy expy
+     (ARB : 'd word) = (n2w A, n2w B)` by
+    (simp_tac bool_ss
+       [SIMP_RULE bool_ss [LET_THM]
+          smtfp_word_rem_operands_words,
+        Abbr `A`, Abbr `B`, Abbr `nx`, Abbr `ny`,
+        Abbr `kx`, Abbr `ky`] >>
+     BETA_TAC) >>
+  `float_to_real <|Sign := sx; Exponent := ex;
+      Significand := fx|> =
+      (if sx = 1w then -(&A * c) else &A * c) /\
+   float_to_real <|Sign := sy; Exponent := ey;
+      Significand := fy|> =
+      (if sy = 1w then -(&B * c) else &B * c)` by
+    (qunabbrev_tac `A` >> qunabbrev_tac `B` >>
+     qunabbrev_tac `c` >>
+     irule (BETA_RULE (PURE_REWRITE_RULE [LET_THM]
+       smtfp_rem_scaled_operands)) >>
+     conj_tac >- fs [Abbr `nx`, Abbr `t`] >>
+     qexists_tac `ay` >> qexists_tac `by` >>
+     fs [Abbr `ny`, Abbr `t`] ) >>
+  `dimword (:'m) = 2 ** (t + 1)` by
+    asm_simp_tac std_ss [dimword_def, Abbr `t`] >>
+  `nx < 2 ** (t + 1)` by
+    (qpat_assum `dimword (:'m) = 2 ** (t + 1)`
+       (fn th => once_rewrite_tac [GSYM th]) >>
+     simp [Abbr `nx`, w2n_lt]) >>
+  `c <> (0 : real)` by realLib.REAL_ASM_ARITH_TAC >>
+  Cases_on `expx < expy`
+  >- (`smtfp_word_rem_wide sx ex fx sy ey fy
+          (ARB : ('m # 's # 'd # 'h # 'c) itself) =
+        smtfp_rem (smtfp_bits sx ex fx) (smtfp_bits sy ey fy)` by
+        (irule smtfp_word_rem_wide_exact >>
+         asm_rewrite_tac [] >>
+         fs [Abbr `N`, Abbr `t`]) >>
+      `kx = 0 /\ ky = w2n (expy - expx)` by
+        fs [Abbr `kx`, Abbr `ky`] >>
+      `expy - expx <> 0w` by
+        (strip_tac >>
+         `expy = expx` by
+           (once_rewrite_tac [GSYM WORD_EQ_SUB_ZERO] >>
+            asm_rewrite_tac []) >>
+         fs []) >>
+      `w2n (expy - expx) <> 0` by
+        (once_rewrite_tac [w2n_eq_0] >> asm_rewrite_tac []) >>
+      `ky <> 0` by
+        (qpat_assum `ky = w2n (expy - expx)`
+           (fn th => once_rewrite_tac [th]) >>
+         qpat_assum `w2n (expy - expx) <> 0` ACCEPT_TAC) >>
+      `0 < ky` by
+        (qpat_assum `ky <> 0`
+           (fn th => ACCEPT_TAC (EQ_MP
+             (Q.SPEC `ky` arithmeticTheory.NOT_ZERO_LT_ZERO) th))) >>
+      Cases_on `ky = 1`
+      >- (`w2n (expy - expx) = 1` by
+            (qpat_assum `ky = w2n (expy - expx)` (fn gap =>
+               qpat_assum `ky = 1` (fn one =>
+                 ACCEPT_TAC (TRANS (SYM gap) one)))) >>
+          `w2n (1w : 'c word) = 1` by
+            simp [word_1_n2w, ONE_LT_dimword] >>
+          `expy - expx = 1w` by
+            (once_rewrite_tac [GSYM w2n_11] >>
+             qpat_assum `w2n (expy - expx) = 1`
+               (fn th => once_rewrite_tac [th]) >>
+             qpat_assum `w2n (1w : 'c word) = 1`
+               (fn th => once_rewrite_tac [th]) >>
+             REFL_TAC) >>
+          `A = 8 * nx /\ B = 16 * ny` by
+            (simp_tac bool_ss [Abbr `A`, Abbr `B`] >>
+             qpat_assum `kx = 0`
+               (fn th => once_rewrite_tac [th]) >>
+             qpat_assum `ky = 1`
+               (fn th => once_rewrite_tac [th]) >>
+             simp_tac bool_ss
+               [EVAL ``2 ** (0 + 3)``, EVAL ``2 ** (1 + 3)``,
+                MULT_COMM]) >>
+          Cases_on `sigx <=+ sigy`
+          >- (`nx <= ny` by
+                (simp_tac bool_ss
+                   [Abbr `nx`, Abbr `ny`, GSYM WORD_LS] >>
+                 qpat_assum `sigx <=+ sigy` ACCEPT_TAC) >>
+              `2 * A <= B` by decide_tac >>
+              irule smtfp_word_rem_fast_zero >>
+              asm_simp_tac bool_ss
+                [GSYM wordsTheory.WORD_NEG_1] >>
+              conj_tac >-
+                (qexists_tac `A` >> qexists_tac `B` >>
+                 qexists_tac `c` >>
+                 rpt conj_tac
+                 >- (qpat_assum `c <> (0 : real)` ACCEPT_TAC)
+                 >- (simp [Abbr `B`])
+                 >- (qpat_assum `2 * A <= B` ACCEPT_TAC)
+                 >- (qpat_assum `A = 8 * nx`
+                       (fn th => once_rewrite_tac
+                         [SYM th]) >>
+                     REFL_TAC) >>
+                 qpat_assum `B = 16 * ny`
+                   (fn th => once_rewrite_tac
+                     [SYM th]) >>
+                 REFL_TAC) >>
+              qexists_tac `expx` >> qexists_tac `expy` >>
+              qexists_tac `sigx` >> qexists_tac `sigy` >>
+              rpt conj_tac
+              >- REFL_TAC >- REFL_TAC
+              >- (strip_tac >>
+                  qpat_assum `sigx <=+ sigy` ACCEPT_TAC) >>
+              qpat_assum `expx < expy` ACCEPT_TAC) >>
+          `~(nx <= ny)` by
+            (simp_tac bool_ss
+               [Abbr `nx`, Abbr `ny`, GSYM WORD_LS] >>
+             qpat_assum `~(sigx <=+ sigy)` ACCEPT_TAC) >>
+          `ny < nx` by decide_tac >>
+          `2 ** (t + 1) = 2 * 2 ** t` by
+            simp [EXP_ADD, MULT_COMM] >>
+          `nx < 2 * ny` by decide_tac >>
+          `8 * nx < dimword (:'s)` by
+            (`nx * 2 ** (0 + 3) < dimword (:'s)` by
+               (irule (Q.INST [`m` |-> `t + 1`]
+                 (SPEC_ALL smtfp_rem_shift_capacity)) >>
+                qexists_tac `t` >>
+                conj_tac >-
+                  (qpat_assum `nx < 2 ** (t + 1)` ACCEPT_TAC) >>
+                qpat_assum `dimindex (:'s) = t + 5`
+                  (fn th => once_rewrite_tac [th]) >>
+                decide_tac) >>
+             qpat_assum
+               `nx * 2 ** (0 + 3) < dimword (:'s)`
+               (fn th => mp_tac th) >>
+             simp_tac bool_ss [EVAL ``2 ** (0 + 3)``] >>
+             decide_tac) >>
+          `8 * (2 * ny - nx) < dimword (:'s)` by decide_tac >>
+          irule smtfp_word_rem_fast_one >>
+          asm_simp_tac bool_ss
+            [GSYM wordsTheory.WORD_NEG_1] >>
+          qexists_tac `expx` >> qexists_tac `expy` >>
+          qexists_tac `sigx` >> qexists_tac `sigy` >>
+          asm_simp_tac bool_ss [Abbr `nx`, Abbr `ny`] >>
+          decide_tac) >>
+      `2 <= ky` by decide_tac >>
+      `expy - expx <> 1w` by
+        (strip_tac >>
+         `w2n (expy - expx) = 1` by
+           asm_simp_tac bool_ss [word_1_n2w, ONE_LT_dimword] >>
+         fs []) >>
+      `2 * A < B` by
+        (mp_tac (Q.INST [`t` |-> `t`, `ny` |-> `ny`,
+          `nx` |-> `nx`, `k` |-> `ky`]
+          (SPEC_ALL smtfp_rem_gap_two)) >>
+         asm_simp_tac bool_ss [Abbr `A`, Abbr `B`, EXP_0] >>
+         strip_tac >>
+         simp_tac bool_ss
+           [EVAL ``2 ** (0 + 3)``, EVAL ``2 ** 3``] >>
+         qpat_assum
+           `2 * (nx * 2 ** 3) <
+              ny * 2 ** (w2n (expy - expx) + 3)`
+           (fn th => mp_tac th) >>
+         simp_tac bool_ss [EVAL ``2 ** 3``]) >>
+      irule smtfp_word_rem_fast_zero >>
+      asm_simp_tac bool_ss
+        [GSYM wordsTheory.WORD_NEG_1] >>
+      conj_tac >-
+        (qexists_tac `A` >> qexists_tac `B` >>
+         qexists_tac `c` >>
+         rpt conj_tac
+         >- (qpat_assum `c <> (0 : real)` ACCEPT_TAC)
+         >- simp [Abbr `B`]
+         >- decide_tac
+         >- REFL_TAC >> REFL_TAC) >>
+      qexists_tac `expx` >> qexists_tac `expy` >>
+      qexists_tac `sigx` >> qexists_tac `sigy` >>
+      rpt conj_tac
+      >- REFL_TAC >- REFL_TAC
+      >- (qpat_assum `expy - expx <> 1w`
+            (fn th => simp_tac bool_ss [th])) >>
+      qpat_assum `expx < expy` ACCEPT_TAC) >>
+  `~(ey = 0w /\ fy = 0w)` by
+    (qpat_assum `ey = 0w ==> fy <> 0w`
+       (fn th => mp_tac th) >>
+     tautLib.TAUT_TAC) >>
+  `~(ex = 0w /\ fx = 0w)` by
+    (qpat_assum `ex = 0w ==> fx <> 0w`
+       (fn th => mp_tac th) >>
+     tautLib.TAUT_TAC) >>
+  asm_simp_tac bool_ss [smtfp_word_rem_def,
+    smtfp_word_rem_fields_def, smtfp_word_rem_wide_def,
+    LET_THM, pairTheory.UNCURRY_DEF,
+    GSYM wordsTheory.WORD_NEG_1] >>
+  BETA_TAC >>
+  asm_simp_tac bool_ss []
+QED
+
+Theorem smtfp_word_rem_exact:
+  2 <= dimindex (:'w) /\
+  dimindex (:'m) = dimindex (:'t) + 1 /\
+  dimindex (:'s) = dimindex (:'t) + 5 /\
+  dimindex (:'h) = 2 * dimindex (:'s) /\
+  2 * (words$INT_MAX (:'w) + dimindex (:'t) + 3) <=
+    words$INT_MIN (:'c) /\
+  dimindex (:'w) + 2 <= dimindex (:'c) /\
+  2 * words$INT_MAX (:'w) + 2 * dimindex (:'t) + 5 <=
+    dimindex (:'d) ==>
+  smtfp_word_rem sx (ex : 'w word) (fx : 't word)
+    sy ey fy (ARB : ('m # 's # 'd # 'h # 'c) itself) =
+  smtfp_rem (smtfp_bits sx ex fx) (smtfp_bits sy ey fy)
+Proof
+  disch_then (fn th => MAP_EVERY assume_tac (CONJUNCTS th)) >>
+  `smtfp_word_rem sx ex fx sy ey fy
+      (ARB : ('m # 's # 'd # 'h # 'c) itself) =
+   smtfp_word_rem_wide sx ex fx sy ey fy
+      (ARB : ('m # 's # 'd # 'h # 'c) itself)` by
+    (irule smtfp_word_rem_fast_eq_wide >> asm_rewrite_tac []) >>
+  asm_rewrite_tac [] >>
+  irule smtfp_word_rem_wide_exact >> asm_rewrite_tac []
 QED
 
 (* The special divisor cases avoid the wide quotient circuit at every
