@@ -20,6 +20,7 @@ sig
   val count_trial_time : Time.time
   val count_assumption_rung : Thm.thm list -> Term.term ->
     SmtResource.step_budget -> Thm.thm option
+  val concrete_membership_countermodel : Term.term list -> Term.term -> bool
 
   (* [reduce goal] returns a pointwise obligation and a checked way back. *)
   val reduce : Term.term -> Term.term * (Thm.thm -> Thm.thm)

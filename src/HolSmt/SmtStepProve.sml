@@ -890,6 +890,18 @@ struct
 
   fun prove_under skip_card card_context premises conclusion =
     let
+      (* A checked instance of every premise and the negated conclusion
+         avoids repeating a futile mixed Bag search at larger budgets.
+         Require assumption premises: a theorem premise could carry other
+         hypotheses that this instance does not cover. *)
+      fun is_assumption theorem = HOLset.equal
+        (Thm.hypset theorem,
+         HOLset.singleton Term.compare (Thm.concl theorem))
+      val _ = if SmtResource.step_factor () > 1 andalso
+          List.all is_assumption premises andalso
+          SmtBagProve.concrete_membership_countermodel
+            (List.map Thm.concl premises) conclusion
+        then raise ERR "prove" "checked Bag countermodel" else ()
       val target = boolSyntax.list_mk_imp (List.map Thm.concl premises,
         conclusion)
       val (theories, string_atoms, finiteness, conditional, lowered_bags,
@@ -1117,38 +1129,8 @@ struct
               prove_using (!card_refused) NONE (premises @ assumptions) target)
     end
 
-  fun prove_seq_with_admission admit context target =
-    SmtResource.budget_ladder
-      (fn budget => SmtSeqProve.seq_rung admit budget target)
-      [fn budget =>
-        SmtSeqProve.contextual_rung admit budget context target]
-
   fun bag_contextual_rung use_combination context target =
     SmtBagProve.bag_contextual_rung_using use_combination
       prove_multiplicities context target
-
-  fun prove_set_with_context premises context target =
-    let
-      fun prove_context () = prove (List.map Thm.ASSUME context) target
-      val limit = SmtResource.max_bitblast_term_nodes
-      fun budgeted () =
-        if List.exists (fn term =>
-            SmtResource.term_nodes_up_to limit term > limit)
-            (target :: context) then NONE
-        else SOME (prove_context ())
-      fun resumed () =
-        if List.exists (Term.aconv target) context
-        then Thm.ASSUME target else prove_context ()
-      fun set_rung budget =
-        Option.map (SmtArrayProve.restore_used_context_facts premises)
-          (case budget of
-             SmtResource.Unbudgeted => SOME (resumed ())
-           | SmtResource.Budgeted =>
-               Option.join (SmtResource.try_resource_step_time
-                 "Set" "contextual" budgeted ()))
-    in
-      SmtResource.budget_ladder set_rung
-        [SmtArrayProve.array_rung target]
-    end
 
 end

@@ -8251,7 +8251,7 @@ local
 
   fun replay_trust_admitted_mode_using word_circuit bag_sources
       candidate_validation
-      admit allow_defer force_fp state prems target =
+      allow_defer force_fp state prems target =
     SmtSeqProve.with_admission_errors (fn () =>
     let
       val _ = Term.type_of target = Type.bool orelse
@@ -8525,19 +8525,6 @@ local
               boolSyntax.list_mk_forall (variables, target)
             in Drule.SPECL variables (Thm.ASSUME closed) end
         end
-      fun replay_seq () =
-        let
-          val context =
-            HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
-            List.map Thm.concl prems
-          val thm = SmtStepProve.prove_seq_with_admission admit
-            context target
-        in
-          List.foldl (fn (premise, proved) => Drule.PROVE_HYP premise proved)
-            thm prems
-        end
-      fun set_context () =
-        List.exists SmtArrayProve.has_set_term (target :: context_terms ())
       fun bag_context () =
         List.exists SmtBagProve.has_native_bag_encoding
           (target :: context_terms ())
@@ -8832,20 +8819,12 @@ local
               (fn () => profile "CPC(rung:trust/fp)" replay_fp ())
               (fn () => profile "CPC(rung:trust/fp_deferred)"
                 deferred_fp_trust ())))
-      else if SmtSeqProve.has_seq_type target then
-        (* CPC Seq TRUST keeps its exact typed admission callback. *)
-        typed_trust (profile "CPC(rung:trust/seq)" replay_seq) ()
       else if bag_context () then
         (* Direct Bag count TRUST speeds conditional membership steps. *)
         typed_trust (fn () => SmtResource.budget_ladder
           (profile "CPC(rung:trust/bag)" (checked_rung replay_bag))
           [profile "CPC(rung:trust/bag_context-shared)"
             (checked_rung bag_step)]) ()
-      else if set_context () then
-        (* Set closure keeps raw-tree preflight and array retry order. *)
-        typed_trust (profile "CPC(rung:trust/set-shared)"
-          (fn () => exact (SmtStepProve.prove_set_with_context
-            prems (context_terms ()) target))) ()
       else if fp_context () then
         profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
       else if allow_defer then
@@ -8874,9 +8853,9 @@ local
   val replay_trust_admitted_mode =
     replay_trust_admitted_mode_using bounded_fp_word_circuit NONE
 
-  fun replay_trust_admitted admit state prems target =
+  fun replay_trust_admitted state prems target =
     replay_trust_admitted_mode_using bounded_fp_word_circuit NONE
-      false admit true false state prems target
+      false true false state prems target
 
   fun replay_ite_eq args =
     let
@@ -11790,8 +11769,7 @@ local
                replay_arrays_read_over_write (#name rule) prems args)
            | HTrust =>
                let
-                 val prove = replay_trust_admitted datatype_admit
-                   state prems
+                 val prove = replay_trust_admitted state prems
                in
                  case target () of
                    SOME located =>
@@ -13186,9 +13164,8 @@ in
                     "instantiate_cpc_fp_unbound_markers"
                     (fn () => SmtResource.scoped_rung (fn error => raise error)
                       (fn () => SmtSkeletonProve.exact_conclusion instance
-                        (replay_trust_admitted_mode true
-                          (SmtDatatypeProve.default_admission ())
-                          false true state [] instance))
+                        (replay_trust_admitted_mode true false true
+                          state [] instance))
                       SmtResource.Budgeted) ()
                   val _ = trace_private (fn () =>
                     "bridge proved at exact source endpoint")
@@ -13599,7 +13576,6 @@ in
             (fn () =>
               replay_trust_admitted_mode_using word_circuit
                 (SOME (allowed, defer_combination hypothesis)) false
-                (SmtDatatypeProve.default_admission ())
                 false false state [] hypothesis)
             SmtResource.Budgeted
           val _ = HOLset.member (Thm.hypset proof, hypothesis) andalso

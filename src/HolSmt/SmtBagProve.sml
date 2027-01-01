@@ -1689,4 +1689,58 @@ struct
           handle Conv.UNCHANGED => use_combination unchanged
         end))
 
+  (* A proved instance of the sources and the negated goal rules out a
+     checked closure. Keep this bounded and optional: other assignments
+     and theory methods retain their usual route when it finds nothing. *)
+  fun concrete_membership_countermodel sources target =
+    let
+      val (head, _) = boolSyntax.strip_comb target
+      val _ = named "bag" ["BAG_INN"] head orelse
+        raise ERR "countermodel" "outside membership search"
+      val small = List.length sources <= 4 andalso
+        List.all (fn term => SmtResource.dag_nodes_up_to 257 term <= 256)
+          (target :: sources)
+      val _ = small orelse
+        raise ERR "countermodel" "outside small membership search"
+      val formula = boolSyntax.list_mk_conj
+        (sources @ [boolSyntax.mk_neg target])
+      val variables = HOLset.listItems
+        (SmtReplayImport.free_variables_dag formula)
+      val bags = List.filter (bagSyntax.is_bag_ty o Term.type_of) variables
+      val numbers = List.filter
+        (fn variable => Term.type_of variable = numSyntax.num) variables
+      val _ = List.length bags <= 4 andalso List.length numbers <= 4
+        andalso not (List.null numbers) orelse
+        raise ERR "countermodel" "too many witness variables"
+      val empty_bags = List.map (fn variable =>
+        {redex = variable,
+         residue = Term.inst
+           [{redex = Type.alpha,
+             residue = bagSyntax.base_type variable}]
+           bagSyntax.EMPTY_BAG_tm}) bags
+      val zeroes = List.map (fn variable =>
+        {redex = variable, residue = numSyntax.zero_tm}) numbers
+      val trial = Time.fromReal 0.2
+      fun witness selected () =
+        let
+          val replacements =
+            {redex = selected, residue = numSyntax.term_of_int 1} ::
+            List.filter (fn {redex, ...} => not (Term.aconv redex selected))
+              zeroes @ empty_bags
+          val instance = Term.subst replacements formula
+          val theorem = Tactical.TAC_PROOF (([], instance),
+            bossLib.SIMP_TAC (bossLib.srw_ss ())
+              [bagTheory.BAG_INN, bagTheory.BAG_UNION,
+               bagTheory.EMPTY_BAG])
+        in
+          HOLset.isEmpty (Thm.hypset theorem) andalso
+          Term.aconv (Thm.concl theorem) instance
+        end
+      fun attempt variable = Option.getOpt (Option.join
+        (SmtResource.optional_step_metadata
+          (fn () => SmtResource.try_cpu_slice trial
+            (witness variable) ()) ()), false)
+    in List.exists attempt numbers end
+    handle Feedback.HOL_ERR _ => false
+
 end

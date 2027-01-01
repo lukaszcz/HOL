@@ -7960,6 +7960,14 @@ val _ = block (fn () =>
         then testutils.OK () else die (Hol_pp.thm_to_string theorem)
       val label = "CPC native Bag rejects omitted count source"
       val _ = testutils.tprint label
+      val _ = if SmtBagProve.concrete_membership_countermodel
+          (List.take (sources, 2)) target
+        then () else die "missing checked Bag countermodel"
+      val _ = if SmtBagProve.concrete_membership_countermodel sources target
+        then die "countermodel of valid Bag sources" else ()
+      val _ = if SmtBagProve.concrete_membership_countermodel
+          (boolSyntax.F :: List.take (sources, 2)) target
+        then die "countermodel of contradictory Bag sources" else ()
       val _ = (ignore (Timeout.apply (Time.fromSeconds 5)
         (CPC_ProofReplay.check_proof_for_translation
           translation dicts) (List.take (sources, 2), target, proof));
