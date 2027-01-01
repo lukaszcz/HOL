@@ -11218,10 +11218,11 @@ local
              String.concatWith ", "
                (List.map (Library.term_to_string o Thm.concl) prems) ^
              "; underlying error=" ^ Feedback.message_of general_error)
+      val quantified = matches Library.has_quantifier
       (* The enclosing replay step already reports a quantified decline.
          Its diagnostic need not open the original binders to render them. *)
       fun general () =
-        if matches Library.has_quantifier then
+        if quantified then
           profile "CPC(arith_rel:fragment/quantified)"
             (prove_from_prems SmtArithProve.prove_quantified_linear prems)
             target
@@ -11232,7 +11233,7 @@ local
     in
       case prems of
         [premise] =>
-          if Library.is_nonlinear target then
+          if not quantified andalso Library.is_nonlinear target then
             (profile "CPC(rung:arith_rel/scaled_int)"
                (prove_int_scaled_relation premise) target
              handle Conv.UNCHANGED => fallback ()
