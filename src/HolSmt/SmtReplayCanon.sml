@@ -1537,7 +1537,7 @@ struct
               end
       in
         if may_trigger trigger root then
-          rewrite_shared {whole = whole, node = cancel} root
+          new_shared_rewriter exact_left {whole = whole, node = cancel} root
         else NONE
       end
   in
