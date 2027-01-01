@@ -3896,7 +3896,7 @@ local
     end
 
   (* Laws over operand objects for clause and rewrite shapes that the set
-     simplifier, the case split and rewrite(19)'s simplifier prove by
+     simplifier and the case split prove by
      walking their operands as trees.  One classification reads the
      disjunction spine and a fixed number of nodes per literal and picks
      the one law that can apply; a miss raises once and the rung's own
@@ -3919,8 +3919,6 @@ local
   val imp_disj_law = Library.specialised_law boolTheory.IMP_DISJ_THM
   val disj_eq_imp_law = Library.specialised_law boolTheory.DISJ_EQ_IMP
   val disj_comm_law = Library.specialised_law boolTheory.DISJ_COMM
-  val int_ge_law = Library.specialised_law integerTheory.int_ge
-  val real_ge_law = Library.specialised_law realTheory.real_ge
 
   (* For an equation I = v or v = I where I is a conditional: whether I is
      the left side, I, and v.  The left side wins when both are. *)
@@ -4099,101 +4097,6 @@ local
                 conditional_both_clause clause first second
               else guarded_path_clause clause literals
           | _ => guarded_path_clause clause literals
-    end
-
-  (* rewrite(19): the conditional laws above; T = (x <= x) and x >= x
-     over integers and reals; p /\ q and p \/ q = v by a unit or
-     idempotence clause; (p ==> q) = (~p \/ q) or (q \/ ~p) under
-     negations of both sides; either orientation *)
-  fun rewrite_operand_law equation =
-    let
-      val (left, right) = boolSyntax.dest_eq equation
-      fun reflexive_order term =
-        let
-          val (le, refl, ge) =
-            if binary_const intSyntax.leq_tm term then
-              (true, integerTheory.INT_LE_REFL, int_ge_law)
-            else if binary_const intSyntax.geq_tm term then
-              (false, integerTheory.INT_LE_REFL, int_ge_law)
-            else if binary_const realSyntax.leq_tm term then
-              (true, realTheory.REAL_LE_REFL, real_ge_law)
-            else if binary_const realSyntax.geq_tm term then
-              (false, realTheory.REAL_LE_REFL, real_ge_law)
-            else no_operand_law ()
-          val x = Term.rand (Term.rator term)
-          val _ = Term.aconv x (Term.rand term) orelse no_operand_law ()
-          val reflexive = Drule.ISPEC x refl
-        in
-          if le then reflexive
-          else Thm.EQ_MP (Thm.SYM (Library.law_specl ge [x, x])) reflexive
-        end
-      (* T op p, p op T, F op p, p op F and p op p: the conjuncts of
-         AND_CLAUSES and OR_CLAUSES in that order *)
-      fun connective term value =
-        let
-          val law =
-            if binary_const boolSyntax.conjunction term then
-              boolTheory.AND_CLAUSES
-            else boolTheory.OR_CLAUSES
-          val a = Term.rand (Term.rator term)
-          val b = Term.rand term
-          val (index, p) =
-            if Term.same_const a boolSyntax.T then (0, b)
-            else if Term.same_const b boolSyntax.T then (1, a)
-            else if Term.same_const a boolSyntax.F then (2, b)
-            else if Term.same_const b boolSyntax.F then (3, a)
-            else if Term.aconv a b then (4, a)
-            else no_operand_law ()
-          val theorem =
-            List.nth (Drule.CONJUNCTS (Drule.ISPEC p law), index)
-        in
-          if Term.aconv (boolSyntax.rhs (Thm.concl theorem)) value then
-            theorem
-          else no_operand_law ()
-        end
-      fun is_connective term =
-        binary_const boolSyntax.conjunction term orelse
-        binary_const boolSyntax.disjunction term
-      (* |- term = value *)
-      fun side term value =
-        if is_connective term then connective term value
-        else if Term.same_const value boolSyntax.T then
-          Drule.EQT_INTRO (reflexive_order term)
-        else no_operand_law ()
-      fun is_negation term = applied_const boolSyntax.negation term
-      fun is_implication term =
-        binary_const boolSyntax.implication term orelse
-        is_negation term andalso is_implication (Term.rand term)
-      (* |- term = value for an implication [term] and a disjunction
-         [value] in either order, as canonical orientation leaves it *)
-      fun implication term value =
-        let
-          val theorem = Library.law_specl imp_disj_law
-            [Term.rand (Term.rator term), Term.rand term]
-          val disjunction = boolSyntax.rhs (Thm.concl theorem)
-          val commuted = Library.law_specl disj_comm_law
-            [Term.rand (Term.rator disjunction), Term.rand disjunction]
-        in
-          if Term.aconv disjunction value then theorem
-          else if Term.aconv (boolSyntax.rhs (Thm.concl commuted)) value
-          then Thm.TRANS theorem commuted
-          else no_operand_law ()
-        end
-      fun disjunctive left right =
-        if is_negation left andalso is_negation right then
-          Thm.AP_TERM (Term.rator left)
-            (disjunctive (Term.rand left) (Term.rand right))
-        else if binary_const boolSyntax.implication left then
-          implication left right
-        else Thm.SYM (implication right left)
-    in
-      if is_conditional left orelse is_conditional right then
-        conditional_law equation
-      else if is_implication left orelse is_implication right then
-        disjunctive left right
-      else if is_connective left orelse Term.same_const right boolSyntax.T
-      then side left right
-      else Thm.SYM (side right left)
     end
 
   fun def_axiom_case_split target =
@@ -5452,360 +5355,17 @@ local
     SmtWordProve.bv_resource_prove_after_admission "rewrite(17)"
       (rewrite17_under_budget normalize decide definitions) target
 
-  fun exposed_comparison_node term = Term.is_var term orelse Term.is_abs term
-
-  fun comparison_tree_open root =
-    let
-      fun scan [] = false
-        | scan (term :: rest) =
-            exposed_comparison_node term orelse
-            (if Term.is_comb term then
-               let val (operator, operand) = Term.dest_comb term
-               in scan (operator :: operand :: rest) end
-             else scan rest)
-    in scan [root] end
-
-  (* Keep one bounded-cache walk throughout closure checking. After
-     its first eviction, try argument-depth speculation and then a
-     nonforgetting walk keyed by physical identity. Charge exact bucket
-     comparisons to the bounded walk to limit collision work. *)
-  fun comparison_dag_open root =
-    let
-      exception OpenComparison
-      exception ClosedComparison
-      exception Incomplete
-      exception Evicted
-      datatype 'a action = Done
-                         | Visit of Term.term * int * 'a action
-                         | Finish of Term.term * 'a * 'a action
-      val bucket_count = 4093
-      (* Memoize applications only. Leaves are settled by the head check. *)
-      fun new_walk initial next advance lookup save =
-        let
-          val pending = ref initial
-          fun visit term depth rest =
-            (advance ();
-             if exposed_comparison_node term then raise OpenComparison
-             else if Term.is_comb term then
-               (case lookup term depth of
-                  NONE => pending := rest
-                | SOME entry =>
-                    let val (operator, operand) = Term.dest_comb term
-                    in pending := Visit (operator, depth,
-                         Visit (operand, depth+1,
-                                Finish (term, entry, rest))) end)
-             else pending := rest)
-          fun step () =
-            case !pending of
-              Done =>
-                (case next () of
-                   NONE => raise ClosedComparison
-                 | SOME (term, depth) => visit term depth Done)
-            | Finish (term, entry, rest) =>
-                (save term entry; pending := rest)
-            | Visit (term, depth, rest) => visit term depth rest
-        in (step, fn () => !pending) end
-      fun run step = (step (); run step)
-      val ways = 8
-      val recent = Array.array (bucket_count * ways, NONE)
-      val cursors = Array.array (bucket_count, 0)
-      val evicted = ref false
-      fun bucket term = SmtResource.pointer_bucket bucket_count term
-      fun remember term slot =
-        let val next = Array.sub (cursors, slot)
-            val index = slot*ways + next
-            val () = if !evicted orelse
-                        not (Option.isSome (Array.sub (recent, index)))
-                     then () else evicted := true
-        in Array.update (recent, index, SOME term);
-           Array.update (cursors, slot, (next+1) mod ways) end
-      (* A walk can promote a hit to the newest slot. A miss replaces
-         the oldest entry only after the subtree is known to be closed. *)
-      fun known promote term slot =
-        let
-          val base = slot * ways
-          val newest = (Array.sub (cursors, slot) + ways-1) mod ways
-          val latest = Array.sub (recent, base+newest)
-          fun seek 0 _ = false
-            | seek count index =
-                case Array.sub (recent, base+index) of
-                  NONE => false
-                | found as SOME saved =>
-                    if Portable.pointer_eq (term, saved) then
-                      (if not promote orelse index = newest then () else
-                         (Array.update (recent, base+index, latest);
-                          Array.update (recent, base+newest, found)); true)
-                    else seek (count-1)
-                      (if index = 0 then ways-1 else index-1)
-        in seek ways newest end
-      val group = 128
-      val new_visits_left = ref 0
-      val target = ref NONE
-      fun recent_lookup term _ =
-        let val slot = bucket term in
-          case !target of
-            SOME saved =>
-              if Portable.pointer_eq (term, saved) then
-                (if known true term slot then () else remember term slot;
-                 target := NONE; new_visits_left := 0; NONE)
-              else if known true term slot then NONE else SOME slot
-          | NONE => if known true term slot then NONE else SOME slot
-        end
-      val (companion, pending) = new_walk (Visit (root, 0, Done))
-        (fn () => NONE) (fn () => ()) recent_lookup remember
-      (* A pending save only records a visit whose head was already
-         checked. Read the remaining unchecked subtrees from a private
-         cursor into the companion's immutable pending frames. *)
-      fun unchecked () =
-        let
-          val remaining = ref (pending ())
-          fun next () =
-            case !remaining of
-              Done => NONE
-            | Visit (term, depth, rest) =>
-                (remaining := rest; SOME (term, depth))
-            | Finish (_, _, rest) => (remaining := rest; next ())
-        in next end
-      val advance = companion
-      fun preview () =
-        run (fn () => if !evicted then raise Evicted else companion ())
-      fun speculate () =
-        let
-          val remaining = ref SmtResource.max_bv_replay_term_nodes
-          fun spend () =
-            if !remaining = 0 then raise Incomplete
-            else remaining := !remaining - 1
-          fun code (term, depth) =
-            0w37 * SmtResource.pointer_code term + Word.fromInt depth
-          val table = SmtPointerTable.new
-            {hint = code, initial = 31, plateau = bucket_count}
-          fun same ((left, depth), (right, other_depth)) =
-            (spend (); depth = other_depth andalso
-                       Portable.pointer_eq (left, right))
-          (* Account for a depth-cache hit when the bounded cache
-             lacks that closed subtree. Keep credit for at most one
-             saved scan and spend it on subsequent miss batches. *)
-          val credit = ref 0
-          val miss_stride = 16
-          fun advance_miss 0 = ()
-            | advance_miss n = (companion (); advance_miss (n-1))
-          fun lookup term depth =
-            case SmtPointerTable.probe_with same table (term, depth) of
-              SmtPointerTable.Bound cached_work =>
-                (if cached_work > !credit andalso
-                    not (known false term (bucket term))
-                 then credit := cached_work else (); NONE)
-            | SmtPointerTable.Unbound place =>
-                let val paid = Int.min (miss_stride, !credit)
-                in credit := !credit - paid;
-                   advance_miss (miss_stride-paid);
-                   SOME (place, depth, !remaining)
-                end
-          fun save term (place, depth, start) =
-            SmtPointerTable.settle table place (term, depth)
-              (start - !remaining)
-          fun visit () = (companion (); spend ())
-          val (step, _) = new_walk Done (unchecked ()) visit lookup save
-        in run step end
-      fun race () =
-        let
-          val eager = 2
-          val comparisons_left = ref eager
-          val complete = SmtPointerTable.new
-            {hint = SmtResource.pointer_code, initial = 1,
-             plateau = Array.maxLen}
-          (* Give the exact walk a group of comparisons only when it
-             supplies a completed application absent from the recent
-             cache. The companion resumes eager steps after it uses the
-             result or the exact walk has made a group of first visits.
-             Each physical node may be offered once. *)
-          val offered = ref (HOLset.empty Int.compare)
-          (* Entry IDs track offers. The exact keys remain terms. *)
-          val next_node = ref 0
-          fun exact_hit node term =
-            if Term.is_comb (Term.rator term) andalso
-               not (HOLset.member (!offered, node)) andalso
-               not (known true term (bucket term)) then
-              (offered := HOLset.add (!offered, node);
-               target := SOME term; new_visits_left := group)
-            else ()
-          fun charge compared =
-            if compared < !comparisons_left then
-              comparisons_left := !comparisons_left - compared
-            else
-              let val rest = compared - !comparisons_left
-              in advance (); comparisons_left :=
-                   (if !new_visits_left = 0 then eager else group);
-                 charge rest end
-          fun lookup term _ =
-            let val (found, compared) =
-                  SmtPointerTable.probe_counted complete term
-            in
-              case found of
-                SmtPointerTable.Bound node =>
-                  (exact_hit node term; charge compared; NONE)
-              | SmtPointerTable.Unbound place =>
-                  (new_visits_left := Int.max (0, !new_visits_left-1);
-                   charge compared; SOME place)
-            end
-          fun save term place =
-            let val node = !next_node
-            in next_node := node+1;
-               SmtPointerTable.settle complete place term node end
-          val (step, _) = new_walk Done (unchecked ()) advance lookup save
-        in run step end
-    in (preview () handle Evicted =>
-          (speculate () handle Incomplete => race ()))
-       handle OpenComparison => true | ClosedComparison => false
-    end
-
-  datatype comparison_bound = UpperBound of int | TooDeep | UnknownSize
-
-  (* A missed identity can only count a term again. The bounded buckets
-     keep each visit cheap even when many allocated literals are equal.
-     A single application path contains distinct nodes. Binders leave the
-     decision to exact counting and its guarded opening. *)
-  fun comparison_bound observe limit root =
-    let
-      val seen = SmtReplayCanon.new_pointer_table ()
-      datatype task = Visit of Term.term * int | Finish of Term.term
-      fun remember term = SmtPointerTable.remember seen (Lib.K ()) term
-      fun children term =
-        let val (operator, operand) = Term.dest_comb term in
-          if Term.is_comb operand andalso not (Term.is_comb operator)
-          then (operand, operator)
-          else (operator, operand)
-        end
-      (* Once the upper bound is inconclusive, continue along only one
-         path. This can still establish a depth breach on a long spine. *)
-      fun depth remaining term =
-        if remaining = 0 then TooDeep
-        else if Term.is_comb term then
-          depth (remaining - 1) (#1 (children term))
-        else UnknownSize
-      fun scan [] count = UpperBound count
-        | scan (Finish term :: rest) count =
-            (remember term; scan rest count)
-        | scan (Visit (term, remaining) :: rest) count =
-            if remaining = 0 then TooDeep
-            else if Term.is_abs term then UnknownSize
-            else if Option.isSome (SmtPointerTable.lookup seen term) then
-              scan rest count
-            else if count = limit then depth remaining term
-            else if Term.is_comb term then
-              let val (first, second) = children term
-                  val next = remaining - 1
-              in scan (Visit (first, next) :: Visit (second, next) ::
-                       Finish term :: rest) (count + 1) end
-            else (observe term; remember term; scan rest (count + 1))
-    in scan [Visit (root, limit)] 0 end
-
-  (* For an inconclusive bound, retain exact identities. Charge only
-     bucket comparisons to the effective limit: node visits already have
-     their own count. Exhaustion steers replay without giving a size. *)
-  fun comparison_distinct_count observe limit root =
-    let
-      val seen = SmtReplayCanon.new_pointer_table ()
-      val remaining = ref limit
-      fun scan [] nodes = nodes
-        | scan ((term, under_binder) :: rest) nodes =
-            let
-              val (found, compared) =
-                SmtPointerTable.lookup_counted seen (!remaining) term
-              val () = remaining := !remaining - compared
-              val () = if !remaining > 0 then () else
-                (SmtResource.budget_breached ();
-                 SmtResource.raise_limit "rewrite16"
-                   ("DAG admission used " ^ Int.toString limit ^
-                    " pointer comparisons"))
-            in
-              case found of
-                SOME () => scan rest nodes
-              | NONE =>
-                  let val () = observe term
-                      val children =
-                        SmtResource.term_children_under under_binder term
-                  in
-                    if nodes = limit then limit + 1
-                    else
-                      let val under = under_binder orelse Term.is_abs term
-                          val () = SmtPointerTable.insert seen term ()
-                          val pending = List.foldr
-                            (fn (child, todo) => (child, under) :: todo)
-                            rest children
-                      in scan pending (nodes + 1) end
-                  end
-            end
-    in scan [(root, false)] 0 end
-
-  (* Within this attempt a completed distinct count answers both
-     limits. A tree upper bound admits either one when it fits. *)
-  fun comparison_admission term =
-    let
-      val upper = ref NONE
-      val distinct = ref NONE
-      val exposed = ref NONE
-      val witness = ref false
-      fun observe node =
-        if !witness orelse not (exposed_comparison_node node) then ()
-        else witness := true
-      (* A partial traversal cannot certify absence. *)
-      fun complete result size =
-        (result := SOME size; exposed := SOME (!witness); size)
-      fun count_bounded limit =
-        case comparison_bound observe limit term of
-          UpperBound size => complete upper size
-        | TooDeep => limit + 1
-        | UnknownSize =>
-            let val size = comparison_distinct_count observe limit term
-            in if size <= limit then complete distinct size else size end
-      fun count limit (_ : Term.term) =
-        case !distinct of
-          SOME size => if size <= limit then size else limit + 1
-        | NONE =>
-            case !upper of
-              SOME size =>
-                if size <= limit then size else count_bounded limit
-            | NONE =>
-                let val size = SmtResource.term_nodes_up_to limit term
-                in
-                  if size <= limit then (upper := SOME size; size)
-                  else count_bounded limit
-                end
-      fun is_open () =
-        case !exposed of
-          SOME answer => answer
-        | NONE => if Option.isSome (!upper) then comparison_tree_open term
-                  else comparison_dag_open term
-    in (count, is_open) end
-
   fun rewrite16_boolean_equality target =
     boolSyntax.is_eq target andalso
     Term.type_of (boolSyntax.lhs target) = Type.bool
 
   fun rewrite16 rewrite_profile target =
     let
-      (* The shared evaluator also handles closed word comparisons that
-         have a Boolean conclusion, outside the symbolic word-ring domain. *)
-      fun ground_word is_open equation =
-        if is_open ()
-        then raise ERR "rewrite16" "word comparison is not closed"
-        else Drule.EQT_ELIM (SmtReplayCanon.ground_reduce_conv equation)
-      val (admit, require, name, arithmetic) =
-        if rewrite16_boolean_equality target then
-          let val (measure, is_open) = comparison_admission target in
-            (SmtWordProve.bv_resource_prove_after_admission_using measure,
-             Library.require_fastpath_using measure, "ground-word",
-             ground_word is_open)
-          end
-        else (SmtWordProve.bv_resource_prove_after_admission,
-              Library.require_fastpath, "WORD_ARITH_CONV",
-              SmtWordProve.ring_prove)
-      val rule = "rewrite(16)(" ^ name ^ ")"
+      val rule = "rewrite(16)(WORD_ARITH_CONV)"
     in
-      admit "rewrite(16)"
-        (require ("Z3 rewrite " ^ name) target
-          (rewrite_profile rule arithmetic)) target
+      SmtWordProve.bv_resource_prove_after_admission "rewrite(16)"
+        (Library.require_fastpath "Z3 rewrite WORD_ARITH_CONV" target
+          (rewrite_profile rule SmtWordProve.ring_prove)) target
     end
 
   (* Unfolded size steers an oversized optional proforma retry to the
@@ -6956,7 +6516,8 @@ local
       val facts = Susp.delay (fn () => packed_facts state)
       (* The early FP proof speeds rewrites of packed comparisons. *)
       val prove = SmtStepProve.prove_fp_rewrite
-        {prove_word = SmtWordGraph.prove_with_retained_in (#word_context state),
+        {prove_word =
+           SmtWordGraph.prove_with_retained_in (#word_context state),
          refuted = refuted, packed_facts = fn () => Susp.force facts}
       val (state, theorem) =
         (state, prove target)
@@ -8165,7 +7726,8 @@ local
       (state, rewrite_profile "propositional" "rewrite(21-)(propositional)"
         (SmtResource.with_resource_step_time
           "Skeleton" "z3-rewrite-propositional"
-          (SmtSkeletonProve.propositional_prove_in (#frontier_context state))) t)
+          (SmtSkeletonProve.propositional_prove_in
+            (#frontier_context state))) t)
   in
     (* E1(a): kernel reflexivity decides the reflexive-equality fragment. *)
     (if l ~~ r then
@@ -8190,8 +7752,8 @@ local
         (fn () => SmtResource.or_else
             (fn () =>
               let
-                (* E1(b): the general Seq prover, on its family,
-                   tested first as for bags. *)
+                (* Keep typed Seq replay only when RegLan needs its
+                   admitted theory route. *)
                 val thm = rewrite_profile "sequences" "rewrite(6)(seq)"
                   (fn t =>
                      if SmtSeqProve.has_seq_type t andalso
@@ -8204,8 +7766,8 @@ local
                 (state_cache_thm state thm, thm)
               end)
             (fn () =>
-              (* Equations between concatenations of strings, before
-                 the rungs below search on their constructors. *)
+              (* Preserve word normalization for RegLan context before
+                 later constructor search. *)
               (state, rewrite_profile "strings/regex"
                 "rewrite(6a)(word-equations)"
                 (fn target =>
@@ -9874,10 +9436,11 @@ local
     val context = HOLset.listItems (#asserted_hyps state)
     val () = gate t'
     fun theory make =
-      (* E1(b): the general String/regex procedure gates its family. *)
+      (* The typed String gate preserves the RegLan family boundary. *)
       make (profile ("th_lemma[" ^ dispatch_theory ^ "](1)(theory)")) t'
     fun contextual () budget =
-      if dispatch_theory = "char" andalso not (keep_reglan_replay state t') then
+      if dispatch_theory = "char" andalso
+         not (keep_reglan_replay state t') then
         raise ERR "z3_th_lemma_char" "contextual String ablation"
       else
         SmtStringProve.string_contextual_rung_cached

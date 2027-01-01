@@ -1732,6 +1732,8 @@ struct
             bossLib.SIMP_TAC (bossLib.srw_ss ())
               [bagTheory.BAG_INN, bagTheory.BAG_UNION,
                bagTheory.EMPTY_BAG])
+          val _ = Library.check_oracle_tags "SmtBagProve"
+            "concrete membership countermodel" theorem
         in
           HOLset.isEmpty (Thm.hypset theorem) andalso
           Term.aconv (Thm.concl theorem) instance

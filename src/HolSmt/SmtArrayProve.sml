@@ -13,26 +13,18 @@ struct
     Library.require_fastpath component t (profile name prove) t
 
   (* Restore only hypotheses used by the original contextual theorem.
-     Pointwise projection requires a source for every remaining hypothesis. *)
-  fun restore_context_facts_using select facts theorem =
+     Every projected hypothesis must have a checked source fact. *)
+  fun restore_context_facts facts theorem =
     let
       val order = SmtSkeletonProve.new_semantic_order ()
       fun restore (hyp, th) =
         if HOLset.member (Thm.hypset th, hyp) then
-          (case select (fn fact => order (Thm.concl fact, hyp) = EQUAL)
-                  facts of
-             SOME fact => Drule.PROVE_HYP fact th
-           | NONE => th)
+          let
+            val fact = Lib.first (fn fact =>
+              order (Thm.concl fact, hyp) = EQUAL) facts
+          in Drule.PROVE_HYP fact th end
         else th
     in HOLset.foldl restore theorem (Thm.hypset theorem) end
-
-  fun restore_context_facts facts =
-    restore_context_facts_using
-      (fn matches => fn facts => SOME (Lib.first matches facts)) facts
-
-  fun restore_used_context_facts [] theorem = theorem
-    | restore_used_context_facts facts theorem =
-        restore_context_facts_using List.find facts theorem
 
   fun dest_card_lower_bound target =
     let
