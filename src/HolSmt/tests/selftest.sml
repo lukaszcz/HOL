@@ -5426,6 +5426,49 @@ val _ = block (fn () =>
       handle Feedback.HOL_ERR _ => ()
   in testutils.OK () end)
 
+val _ = block (fn () =>
+  let
+    val label = "CPC integer comparison through a scaled difference"
+    val _ = testutils.tprint label
+    fun check (premise, goal, left_scale, right_scale, comparison) =
+      let
+        fun steps translation =
+          let
+            fun symbol tm = Redblackmap.find (#tmdict translation, (tm, 0))
+            fun binary oper a b = "(" ^ oper ^ " " ^ a ^ " " ^ b ^ ")"
+            val a = binary "*" (symbol ``x:int``) (symbol ``y:int``)
+            val b = symbol ``b:int``
+            val (c, d) = (symbol ``c:int``, symbol ``d:int``)
+            val identity = binary "="
+              (binary "*" left_scale (binary "-" a b))
+              (binary "*" right_scale (binary "-" c d))
+            val relation =
+              binary "=" (binary comparison a b) (binary comparison c d)
+          in
+            "(assume @p1 " ^ identity ^ ")" ^
+            "(assume @p2 (not " ^ relation ^ "))" ^
+            "(step @p3 " ^ relation ^
+              " :rule arith_poly_norm_rel :premises (@p1) :args (" ^
+              relation ^ "))" ^
+            "(step @p4 false :rule contra :premises (@p2 @p3))"
+          end
+        val theorem = replay_cpc_fixture ([premise], goal) steps
+        val _ = check_oracle_tags label theorem
+      in
+        if Term.aconv goal (Thm.concl theorem) andalso
+           HOLset.equal (Thm.hypset theorem,
+             HOLset.add (Term.empty_tmset, premise))
+        then () else die "wrong scaled comparison sequent"
+      end
+    val _ = List.app check
+      [(``(2:int) * (x * y - b) = -3 * (c - d)``,
+        ``((x:int) * y = b) = ((c:int) = d)``, "2", "(- 3)", "="),
+       (``(-2:int) * (x * y - b) = -3 * (c - d)``,
+        ``((x:int) * y < b) = ((c:int) < d)``, "(- 2)", "(- 3)", "<"),
+       (``(2:int) * (x * y - b) = 3 * (c - d)``,
+        ``((x:int) * y >= b) = ((c:int) >= d)``, "2", "3", ">=")]
+  in testutils.OK () end)
+
 (* The CPC signature also admits tightening directly from a comparison
    between a coerced integer and a real literal. *)
 val _ = block (fn () =>
