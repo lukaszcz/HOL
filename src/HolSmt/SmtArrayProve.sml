@@ -33,7 +33,8 @@ struct
         else
           let val (lower, injected_card) = intSyntax.dest_leq target
           in (injected_card, lower) end
-      val set = pred_setSyntax.dest_card (intSyntax.dest_injected injected_card)
+      val set = pred_setSyntax.dest_card
+        (intSyntax.dest_injected injected_card)
     in (set, lower) end
 
   fun is_card_lower_bound target =

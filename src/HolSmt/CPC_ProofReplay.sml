@@ -12751,7 +12751,6 @@ in
 
   val prove_boolean_circuit =
     prove_boolean_circuit_tautology
-  val sharing_aware_aconv = shared_aconv
   val compact_word_target = compact_word_target
   val word_circuit_node_conversion = word_circuit_node_conversion
 

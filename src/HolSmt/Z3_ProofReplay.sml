@@ -1052,33 +1052,6 @@ local
       end
     else state_inst_cached_net s t
 
-  (* FP decomposition theorems carry proof-local packed-word definitions.
-     Instantiating one cached decomposition at a different FP/BV pair creates
-     a second definition for the same skolem and breaks checked definition
-     elimination.  FP replay therefore reuses only the exact recorded
-     conclusion; its cheap proforma rung can simply re-prove other instances. *)
-  fun state_exact_cached_thm (s : state) (t : Term.term) : Thm.thm =
-    let
-      fun lookup_net () =
-        Lib.tryfind
-          (fn thm =>
-            if Thm.concl thm ~~ t then thm
-            else raise ERR "state_exact_cached_thm"
-              "different conclusion")
-          (Net.match t (#thm_cache s))
-    in
-      if not (List.null (#large_thm_cache s)) andalso
-         SmtResource.term_nodes_up_to theorem_net_node_limit t >
-           theorem_net_node_limit then
-        (case List.find
-           (fn (saved, _) =>
-             CPC_ProofReplay.sharing_aware_aconv saved t)
-           (#large_thm_cache s) of
-           SOME (_, thm) => thm
-         | NONE => lookup_net ())
-      else lookup_net ()
-    end
-
   (***************************************************************************)
   (* auxiliary functions                                                     *)
   (***************************************************************************)
@@ -1164,12 +1137,6 @@ local
   end
 
   val type_contains = Library.type_contains  (* shared, see Library.sml *)
-
-  fun has_arith_atom tm =
-    Library.term_contains_type
-      (fn ty =>
-        Type.compare (ty, intSyntax.int_ty) = EQUAL orelse
-        Type.compare (ty, realSyntax.real_ty) = EQUAL) tm
 
   fun is_function_type ty =
     Lib.can Type.dom_rng ty
@@ -2562,95 +2529,6 @@ local
           structural_prove ()
         end) target
 
-  (* A clause can be false propositionally exactly when its literals
-     impose consistent truth values on their atoms. In that case TAUT_PROVE
-     would run SAT and construct a counterexample, only to discard it.
-     Leave other Boolean shapes and unindexed terms to the usual prover. *)
-  fun falsifiable_clause target =
-    let
-      val limit = SmtResource.max_skeleton_replay_dag_nodes
-      val index = SmtSkeletonProve.new_cache_index limit
-      val values = ref (Redblackmap.mkDict Int.compare)
-      val remaining = ref limit
-      fun assign value atom =
-        case index atom of
-          NONE => false
-        | SOME key =>
-            (case Redblackmap.peek (!values,key) of
-               SOME previous => previous = value
-             | NONE => (values := Redblackmap.insert (!values,key,value);
-                        true))
-      fun require value term =
-        if !remaining = 0 then false
-        else
-          (remaining := !remaining - 1;
-           case SmtSkeletonProve.skeleton_children term of
-             NONE => not (boolSyntax.is_forall term) andalso assign value term
-           | SOME [] => Term.aconv term boolSyntax.T = value
-           | SOME [arg] => require (not value) arg
-           | SOME [left,right] =>
-               if not value andalso boolSyntax.is_imp term then
-                 require true left andalso require false right
-               else (if value then boolSyntax.is_conj term
-                     else boolSyntax.is_disj term) andalso
-                    require value left andalso require value right
-           | _ => false)
-    in require false target end
-
-  (* TAUT_PROVE as one of several methods: past its size limit or budget it
-     fails with a HOL_ERR. *)
-  fun bounded_taut_prove case_id target =
-    SmtResource.with_resource_step_time "Skeleton" case_id
-      (fn target =>
-        let
-          val maximum = SmtResource.max_bitblast_term_nodes
-          val _ = SmtResource.check_nodes "bounded_taut_prove"
-            SmtResource.dag_nodes_up_to maximum target
-        in
-          if falsifiable_clause target then
-            raise ERR "bounded_taut_prove" "not a propositional tautology"
-          else tautLib.TAUT_PROVE target
-        end) target
-
-  (* Initial limits for word replay by conditional case splitting. *)
-  val conditional_word_dag_budget = 128
-  val conditional_word_width_budget = 8
-
-  fun bounded_conditional_word_prove target =
-    let
-      val _ = SmtWordProve.has_word_atom target orelse
-        raise ERR "bounded_conditional_word_prove"
-          "goal is outside the finite-word fragment"
-      val _ = not (has_arith_atom target) orelse
-        raise ERR "bounded_conditional_word_prove"
-          "mixed arithmetic/word goal is outside this fragment"
-      val _ = #found (Library.term_contains_measure boolSyntax.is_cond target)
-        orelse raise ERR "bounded_conditional_word_prove"
-          "finite-word goal contains no conditional"
-      val width = Arbnum.fromInt
-        (SmtResource.scaled conditional_word_width_budget)
-      fun oversized_word subterm =
-        wordsSyntax.is_word_type (Term.type_of subterm) andalso
-        Arbnum.> (wordsSyntax.size_of subterm,width)
-      val _ = if #found (Library.term_contains_measure oversized_word target)
-        then SmtResource.raise_limit "bounded_conditional_word_prove"
-          "conditional word width exceeds its admission budget"
-        else ()
-      val _ = SmtResource.check_nodes "bounded_conditional_word_prove"
-        SmtResource.dag_nodes_up_to conditional_word_dag_budget target
-    in
-      SmtResource.with_resource_step_time "BitVector"
-        "z3-rewrite-conditional-fp-word"
-        (fn target =>
-          (SmtResource.check_nodes "bounded_conditional_word_prove"
-             SmtResource.term_nodes_up_to
-             SmtResource.max_bv_replay_term_nodes target;
-           Tactical.default_prover (target,
-             Tactical.REPEAT Tactic.COND_CASES_TAC THEN
-             Tactical.REPEAT (POP_ASSUM MP_TAC) THEN
-             Tactic.CONV_TAC Library.replay_BBLAST_CONV))) target
-    end
-
   fun def_axiom_guarded_conditional target =
     let
       val order = SmtSkeletonProve.new_semantic_order ()
@@ -3918,7 +3796,6 @@ local
   val cond_id_law = Library.specialised_law boolTheory.COND_ID
   val imp_disj_law = Library.specialised_law boolTheory.IMP_DISJ_THM
   val disj_eq_imp_law = Library.specialised_law boolTheory.DISJ_EQ_IMP
-  val disj_comm_law = Library.specialised_law boolTheory.DISJ_COMM
 
   (* For an equation I = v or v = I where I is a conditional: whether I is
      the left side, I, and v.  The left side wins when both are. *)
@@ -5248,112 +5125,12 @@ local
   fun bv_next_rung first second target =
     SmtResource.or_else (fn () => first target) (fn () => second target)
 
-  fun word_decide_raw target =
-    let
-      val decide = SmtWordProve.with_native_tree "word_decide_raw"
-        Library.replay_bblast_prove
-    in
-      profile "word-decide(1)(BBLAST)"
-        (HOLFlags.with_bflags [(blastLib.print_counterexamples, false)]
-          (SmtWordProve.prove_with_shared_names decide)) target
-    end
+  datatype bv_rewrite_route = DirectBV | LoweredBV | OutsideBV
 
-  fun occurring_translation_definitions definitions target =
-    List.filter
-      (fn definition =>
-        let
-          val head = SmtLib.emitted_definition_head definition
-          fun matches subterm =
-            if Term.is_const head andalso Term.is_const subterm then
-              Term.same_const head subterm
-            else
-              subterm ~~ head
-        in
-          #found (Library.term_contains_measure matches target)
-        end)
-      definitions
-
-  (* A definition can admit the BV rewrite rung only when its registered,
-     kernel-checked unfolding itself exposes the word family.  Merely
-     occurring in the target is not enough: integer totalizations, for
-     example, are emitted definitions but do not make an integer goal BV. *)
-  fun definition_exposes_bv_family definition =
-    SmtWordProve.has_word_atom (Thm.concl
-      (SmtLib.emitted_definition_theorem definition))
-
-  datatype bv_rewrite_route =
-      DirectBV of SmtLib.emitted_definition list
-    | LoweredBV
-    | DefinedBV of SmtLib.emitted_definition list
-    | OutsideBV
-
-  fun classify_bv_rewrite direct_bv lowered_bv definitions target =
-    let
-      val occurring = List.filter definition_exposes_bv_family
-        (occurring_translation_definitions definitions target)
-    in
-      if direct_bv target then DirectBV occurring
-      else if lowered_bv target then LoweredBV
-      else if List.null occurring then OutsideBV
-      else DefinedBV occurring
-    end
-
-  (* One resource envelope owns the complete rewrite(17) operation: both
-     size checks, the kernel normalization, and the final BBLAST.  Filtering
-     definitions before entering this boundary prevents unrelated emitted
-     definitions from admitting or charging a non-BV rewrite. *)
-  fun rewrite17_under_budget normalize decide definitions target =
-    let
-      val theorems = List.map SmtLib.emitted_definition_theorem definitions
-      val _ = not (List.null definitions) orelse
-        raise ERR "rewrite17_under_budget"
-          "translation emitted no definitional symbols"
-      fun work target =
-        let
-          val normalization = normalize theorems target
-          val (normalization_lhs, normalized) =
-            boolSyntax.dest_eq (Thm.concl normalization)
-          val _ = normalization_lhs ~~ target orelse
-            raise ERR "rewrite17_under_budget"
-              "normalization theorem has the wrong left-hand side"
-          val _ = not (Term.aconv target normalized) orelse
-            raise ERR "rewrite17_under_budget"
-              "translation definitions did not occur in rewrite"
-          val _ = SmtWordProve.require_bv_family "rewrite17_under_budget"
-            normalized
-          val _ = SmtResource.check_nodes "rewrite17_under_budget"
-            SmtResource.term_nodes_up_to
-            SmtResource.max_bv_replay_term_nodes normalized
-          val decision = decide normalized
-        in Thm.EQ_MP (Thm.SYM normalization) decision end
-    in SmtWordProve.with_native_tree "rewrite(17)" work target end
-    handle Conv.UNCHANGED =>
-      raise ERR "rewrite17_under_budget"
-        "translation definitions did not occur in rewrite"
-
-  (* Unfolds the translator's definitions.  The word division constants
-     unfold to a zero-divisor case split, which BBLAST does not decide even
-     for a literal divisor: settle conditions that compare word literals. *)
-  fun unfold_translation_definitions theorems =
-    let
-      fun literal_word_eq_conv tm =
-        let
-          val (l, r) = boolSyntax.dest_eq tm
-        in
-          if wordsSyntax.is_word_literal l andalso
-             wordsSyntax.is_word_literal r
-          then wordsLib.WORD_EVAL_CONV tm
-          else Conv.NO_CONV tm
-        end
-    in
-      Conv.THENC (Rewrite.PURE_REWRITE_CONV theorems,
-        Conv.TRY_CONV (Conv.THENC (Conv.DEPTH_CONV literal_word_eq_conv,
-          Rewrite.PURE_REWRITE_CONV [boolTheory.COND_CLAUSES])))
-    end
-
-  fun rewrite17 normalize decide definitions target =
-    SmtWordProve.bv_resource_prove_after_admission "rewrite(17)"
-      (rewrite17_under_budget normalize decide definitions) target
+  fun classify_bv_rewrite direct_bv lowered_bv target =
+    if direct_bv target then DirectBV
+    else if lowered_bv target then LoweredBV
+    else OutsideBV
 
   fun rewrite16_boolean_equality target =
     boolSyntax.is_eq target andalso
@@ -5390,9 +5167,9 @@ local
 
   fun bv_rewrite_prove_with_word_prover shared_word lowered_word
       word_arithmetic rewrite_profile direct_bv lowered_bv
-      pre_bblast definitions remember_refutation target =
+      pre_bblast remember_refutation target =
     let
-      val route = classify_bv_rewrite direct_bv lowered_bv definitions target
+      val route = classify_bv_rewrite direct_bv lowered_bv target
       val decomposition_attempted = ref false
       fun decompose_once target =
         if !decomposition_attempted then
@@ -5422,10 +5199,6 @@ local
         handle Refuted =>
           raise ERR "z3_rewrite(BBLAST)"
             "word decision procedure found a counterexample"
-      fun rewrite17_production definitions target =
-        rewrite_profile "rewrite(17)(translator-definitions+word)"
-          (rewrite17 unfold_translation_definitions word_decide_raw
-            definitions) target
       fun rewrite18 case_id target =
         SmtWordProve.bv_resource_prove_after_admission case_id
           (fn target =>
@@ -5437,20 +5210,17 @@ local
                     (bblast target)))) target) target
     in
       case route of
-        DirectBV occurring =>
+        DirectBV =>
           (* Ring proofs avoid bit-blasting symbolic word products. *)
           shared_circuit false shared_word
             (if rewrite16_boolean_equality target then NONE
              else SOME (word_arithmetic rewrite_profile))
-            (if null occurring then rewrite18 "rewrite(18)"
-             else bv_next_rung (rewrite17_production occurring)
-               (rewrite18 "rewrite(18)")) target
+            (rewrite18 "rewrite(18)") target
       | LoweredBV =>
           (* Boolean fpa2bv residue bypasses WORD_ARITH and uses the same
              gated complete BBLAST. *)
           shared_circuit true lowered_word NONE
             (rewrite18 "rewrite(18)(lowered-bv)") target
-      | DefinedBV occurring => rewrite17_production occurring target
       | OutsideBV =>
           raise ERR "bv_rewrite_prove" "goal is outside the BV rewrite family"
     end
@@ -6274,7 +6044,7 @@ local
       rewrite_profile SmtWordProve.has_word_atom
       (fn target => not (HOLset.isEmpty (#fresh_bits state)) andalso
         has_fresh_bit state (SmtReplayImport.free_variables_dag target))
-      pre_bblast (#translation_definitions state) remember_refutation
+      pre_bblast remember_refutation
 
   (* Check the listed bits of the word as it stands. A proof-local source
      stays flexible for a later definition of the whole word. *)
