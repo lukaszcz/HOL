@@ -10,4 +10,10 @@ sig
      bag_count : Term.term -> bool,
      string_to_smt : Conv.conv} ->
     Term.term list * Term.term -> Thm.thm list
+
+  (* Prove the integer value of a Num used through a LET or record field. *)
+  val cast_value_facts :
+    (Term.term -> {constructor : Term.term, selector_index : int,
+                   scrutinee : Term.term} option) ->
+    Term.term list * Term.term -> Thm.thm list
 end

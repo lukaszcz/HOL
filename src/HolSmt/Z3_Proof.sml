@@ -295,10 +295,14 @@ struct
 
   type proof_steps = (int, proofterm) Redblackmap.dict
 
+  datatype sequence_witness =
+      PrefixSuffix | CommonPrefix | LeftHead | RightHead | LeftRest | RightRest
+
   type proof = {
     steps : proof_steps,
     binder_steps : int Redblackset.set,
     vars : Term.term HOLset.set,
+    sequence_witnesses : (Term.term * sequence_witness) list,
     z3_version : string,
     supplied_version : string,
     introductions : Term.term list Susp.susp
@@ -308,11 +312,12 @@ struct
     | collect_introductions (node, found) =
         List.foldl collect_introductions found (proofterm_premises node)
 
-  fun mk_proof_with_scope binder_steps
+  fun mk_proof_with_scope binder_steps sequence_witnesses
       (steps, vars, z3_version, supplied_version) : proof = {
     steps = steps,
     binder_steps = binder_steps,
     vars = vars,
+    sequence_witnesses = sequence_witnesses,
     z3_version = z3_version,
     supplied_version = supplied_version,
     introductions = Susp.delay (fn () =>
@@ -320,7 +325,7 @@ struct
         collect_introductions (node, found)) [] steps)
   }
 
-  val mk_proof = mk_proof_with_scope (Redblackset.empty Int.compare)
+  val mk_proof = mk_proof_with_scope (Redblackset.empty Int.compare) []
 
   fun empty_proof_with_dialect supplied_version dialect = mk_proof
     (Redblackmap.mkDict Int.compare, Term.empty_tmset, dialect, supplied_version)
@@ -331,6 +336,7 @@ struct
   fun proof_step_under_binder (proof : proof) id =
     Redblackset.member (#binder_steps proof, id)
   fun proof_vars (proof : proof) = #vars proof
+  fun sequence_witnesses (proof : proof) = #sequence_witnesses proof
   fun proof_version (proof : proof) = #z3_version proof
   fun supplied_version (proof : proof) = #supplied_version proof
   fun proof_introductions (proof : proof) =
@@ -348,13 +354,14 @@ struct
         | _ => retained
       val binder_steps = Redblackset.foldl unchanged
         (Redblackset.empty Int.compare) (#binder_steps proof)
-    in mk_proof_with_scope binder_steps
+    in mk_proof_with_scope binder_steps (#sequence_witnesses proof)
       (steps, #vars proof, #z3_version proof, #supplied_version proof) end
 
   fun put_steps (proof : proof) steps binder_steps introductions : proof = {
     steps = steps,
     binder_steps = binder_steps,
     vars = #vars proof,
+    sequence_witnesses = #sequence_witnesses proof,
     z3_version = #z3_version proof,
     supplied_version = #supplied_version proof,
     introductions = introductions
@@ -373,7 +380,7 @@ struct
         else old_scope
     in
       if Redblackmap.numItems steps = Redblackmap.numItems old_steps then
-        mk_proof_with_scope binder_steps
+        mk_proof_with_scope binder_steps (#sequence_witnesses proof)
           (steps, #vars proof, #z3_version proof, #supplied_version proof)
       else
         let
@@ -396,6 +403,17 @@ struct
     steps = #steps proof,
     binder_steps = #binder_steps proof,
     vars = vars,
+    sequence_witnesses = #sequence_witnesses proof,
+    z3_version = #z3_version proof,
+    supplied_version = #supplied_version proof,
+    introductions = #introductions proof
+  }
+
+  fun update_sequence_witnesses (proof : proof) witnesses : proof = {
+    steps = #steps proof,
+    binder_steps = #binder_steps proof,
+    vars = HOLset.addList (#vars proof, List.map #1 witnesses),
+    sequence_witnesses = witnesses,
     z3_version = #z3_version proof,
     supplied_version = #supplied_version proof,
     introductions = #introductions proof

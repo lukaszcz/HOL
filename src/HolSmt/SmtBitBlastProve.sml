@@ -5,6 +5,12 @@ open HolKernel;
 exception Terminal of exn;
 type context = {convert:Conv.conv,atomic:Conv.conv,boolean:Conv.conv,
   prove:Conv.conv};
+(* Size steers larger Boolean sources to the caller's checked SAT prover. *)
+val native_boolean_node_limit = 8192;
+(* Cache admission steers large entries to direct checked conversion. *)
+val cached_source_node_limit = 8192;
+val cache_node_capacity = 8192;
+
 fun build bit_override prover_override : context =
  let
 datatype result = Taut of thm | NotTaut | Unknown;
@@ -15,7 +21,8 @@ fun boolean_eligible source =
     else case SmtSkeletonProve.skeleton_children term of
         NONE => false
       | SOME children => List.all boolean children
- in SmtResource.term_nodes_up_to 8193 source<=8192 andalso boolean source end;
+ in SmtResource.term_nodes_up_to native_boolean_node_limit source <=
+      native_boolean_node_limit andalso boolean source end;
 fun prove source =
  if not (boolean_eligible source) then Unknown else
  let
@@ -55,8 +62,8 @@ fun bit_eligible source =
   fun inspect term=not (Term.is_abs term) andalso
     small_type (Term.type_of term) andalso
     List.all inspect (SmtResource.term_children term)
- in Option.isSome (SmtReplayImport.bounded_raw_size 8192 source) andalso
-   inspect source end;
+ in Option.isSome (SmtReplayImport.bounded_raw_size
+      cached_source_node_limit source) andalso inspect source end;
 fun cached_conversion kind allowed worker source =
  if not allowed then worker source else
  let
@@ -80,18 +87,20 @@ fun cached_conversion kind allowed worker source =
      val _=assert null (Thm.hyp theorem)
      val _=Library.check_oracle_tags "SmtBitBlastProve" "bit" theorem
      val theorem=SmtSkeletonProve.nodewise_exact_left source theorem
-     val cost=SmtResource.dag_nodes_up_to 8193 (Thm.concl theorem)
+     val cost=SmtResource.dag_nodes_up_to cache_node_capacity
+       (Thm.concl theorem)
      fun fit [] nodes=([],nodes)
        | fit (older as (_,_,old_cost)::rest) nodes =
-         if nodes+cost<=8192 then (older,nodes)
+         if nodes+cost<=cache_node_capacity then (older,nodes)
          else fit rest (nodes-old_cost)
      val _=refresh ()
      val _=case key of NONE=>() | SOME id=>
-      if cost>8192 orelse
+      if cost>cache_node_capacity orelse
         not (SmtSkeletonProve.cache_signature_matches witness) then () else
        let
         val nodes= !retained
-        val (older,nodes)=if nodes+cost<=8192 then (!entries,nodes)
+        val (older,nodes)=
+          if nodes+cost<=cache_node_capacity then (!entries,nodes)
           else let val (oldest_first,nodes)=fit (List.rev (!entries)) nodes
                in (List.rev oldest_first,nodes) end
        in entries:=(id,theorem,cost)::older;

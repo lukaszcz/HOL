@@ -12,6 +12,98 @@ struct
   fun array_fastpath name component prove t =
     Library.require_fastpath component t (profile name prove) t
 
+  (* Restore only hypotheses used by the original contextual theorem.
+     Every projected hypothesis must have a checked source fact. *)
+  fun restore_context_facts facts theorem =
+    let
+      val order = SmtSkeletonProve.new_semantic_order ()
+      fun restore (hyp, th) =
+        if HOLset.member (Thm.hypset th, hyp) then
+          let
+            val fact = Lib.first (fn fact =>
+              order (Thm.concl fact, hyp) = EQUAL) facts
+          in Drule.PROVE_HYP fact th end
+        else th
+    in HOLset.foldl restore theorem (Thm.hypset theorem) end
+
+  fun dest_card_lower_bound target =
+    let
+      val (injected_card, lower) =
+        if intSyntax.is_geq target then intSyntax.dest_geq target
+        else
+          let val (lower, injected_card) = intSyntax.dest_leq target
+          in (injected_card, lower) end
+      val set = pred_setSyntax.dest_card
+        (intSyntax.dest_injected injected_card)
+    in (set, lower) end
+
+  fun is_card_lower_bound target =
+    (intSyntax.is_geq target orelse intSyntax.is_leq target) andalso
+    (case Lib.total dest_card_lower_bound target of
+       SOME (_, lower) => Term.aconv lower intSyntax.zero_tm orelse
+         Term.aconv lower intSyntax.one_tm
+     | NONE => false)
+
+  fun prove_card_lower_bound premises target =
+    let
+      val (set, lower) = dest_card_lower_bound target
+      val number = pred_setSyntax.mk_card set
+      val context = List.map Thm.concl premises
+      val theorem =
+        if Term.aconv lower intSyntax.zero_tm then
+          let
+            val n = Term.genvar numSyntax.num
+            val proof = Tactical.TAC_PROOF
+              (([], intSyntax.mk_geq
+                 (Term.mk_comb (intSyntax.int_injection, n), lower)),
+               intLib.ARITH_TAC)
+          in Thm.INST [{redex = n, residue = number}] proof end
+        else
+          let
+            val _ = Term.aconv lower intSyntax.one_tm orelse
+              raise ERR "prove_card_lower_bound"
+                "expected cardinality lower bound one"
+            fun member_of_set tm =
+              case Lib.total pred_setSyntax.dest_in tm of
+                SOME (_, member_set) => Term.aconv member_set set
+              | NONE => false
+            val membership =
+              case List.find member_of_set context of
+                SOME tm => tm
+              | NONE => raise ERR "prove_card_lower_bound"
+                  "missing Set membership premise"
+            val (element, _) = pred_setSyntax.dest_in membership
+            val finite = Tactical.TAC_PROOF
+              ((context, pred_setSyntax.mk_finite set),
+               bossLib.ASM_SIMP_TAC (bossLib.srw_ss ()) [])
+            val s = Term.genvar (Term.type_of set)
+            val x = Term.genvar (Term.type_of element)
+            val member = pred_setSyntax.mk_in (x, s)
+            val nonzero = boolSyntax.mk_neg
+              (boolSyntax.mk_eq
+                (pred_setSyntax.mk_card s, numSyntax.zero_tm))
+            val nonzero_proof = Tactical.TAC_PROOF
+              (([member, pred_setSyntax.mk_finite s], nonzero),
+               bossLib.METIS_TAC
+                 [pred_setTheory.CARD_EQ_0,
+                  pred_setTheory.MEMBER_NOT_EMPTY])
+            val positive = Tactical.TAC_PROOF
+              (([nonzero], intSyntax.mk_geq
+                 (Term.mk_comb (intSyntax.int_injection,
+                    pred_setSyntax.mk_card s), intSyntax.one_tm)),
+               intLib.ARITH_TAC)
+            val instantiated = Thm.INST [{redex = s, residue = set},
+                 {redex = x, residue = element}]
+              (Drule.PROVE_HYP nonzero_proof positive)
+          in
+            restore_context_facts premises
+              (Drule.PROVE_HYP finite instantiated)
+          end
+    in
+      if intSyntax.is_geq target then theorem
+      else Conv.CONV_RULE (Conv.REWR_CONV integerTheory.int_ge) theorem
+    end
+
   fun unsupported t =
     raise ERR "array_prove"
       ("unsupported th-lemma shape: theory=array; checked replay is only " ^
@@ -175,6 +267,67 @@ struct
      boolTheory.FUN_EQ_THM] @
     Library.goal_directed_rewrites set_fact_table t
 
+  (* Replay heaps load without a current theory; derive these rules on use. *)
+  val set_update_conv = Susp.delay (fn () =>
+    let
+      val element = Type.alpha
+      val x = Term.mk_var ("x", element)
+      val s = Term.mk_var ("s", Type.--> (element, Type.bool))
+      val applied = List.map
+        (Rewrite.PURE_REWRITE_RULE [pred_setTheory.SPECIFICATION])
+        [pred_setTheory.IN_INSERT, pred_setTheory.IN_DELETE]
+      fun prove (left, right) = Drule.GEN_ALL
+        (Tactical.TAC_PROOF (([], boolSyntax.mk_eq (left, right)),
+          Tactical.THEN
+            (Tactic.CONV_TAC (Conv.REWR_CONV boolTheory.FUN_EQ_THM),
+             Tactical.THEN (Tactic.GEN_TAC,
+               Tactical.THEN
+                 (Rewrite.PURE_REWRITE_TAC
+                    (applied @ [combinTheory.APPLY_UPDATE_THM,
+                      pred_setTheory.EMPTY_DEF, pred_setTheory.UNIV_DEF,
+                      combinTheory.K_THM]),
+                  Tactical.THEN
+                    (Tactic.CONV_TAC (Conv.DEPTH_CONV Thm.BETA_CONV),
+                     Tactical.THEN
+                       (Tactical.REPEAT boolLib.COND_CASES_TAC,
+                        bossLib.ASM_SIMP_TAC boolSimps.bool_ss
+                          [boolTheory.EQ_SYM_EQ])))))))
+      fun update value = Term.mk_comb (combinSyntax.mk_update (x, value), s)
+      val equations = List.map prove
+        [(pred_setSyntax.mk_insert (x, s), update boolSyntax.T),
+         (pred_setSyntax.mk_delete (s, x), update boolSyntax.F),
+         (pred_setSyntax.mk_empty element,
+          combinSyntax.mk_K_1 (boolSyntax.F, element)),
+         (pred_setSyntax.mk_univ element,
+          combinSyntax.mk_K_1 (boolSyntax.T, element))]
+      val diff_applied = Rewrite.PURE_REWRITE_RULE
+        [pred_setTheory.SPECIFICATION] pred_setTheory.IN_DIFF
+    in
+      Conv.QCONV (Conv.THENC
+        (Rewrite.PURE_REWRITE_CONV
+           (pred_setTheory.SPECIFICATION :: pred_setTheory.SUBSET_applied ::
+            diff_applied :: equations),
+         Conv.DEPTH_CONV Thm.BETA_CONV))
+    end)
+
+  val set_echo_heads =
+    [pred_setSyntax.in_tm, pred_setSyntax.insert_tm, pred_setSyntax.delete_tm,
+     pred_setSyntax.empty_tm, pred_setSyntax.univ_tm, pred_setSyntax.subset_tm,
+     pred_setSyntax.diff_tm]
+
+  fun is_set_echo_node tm =
+    if Term.is_const tm then List.exists (Term.same_const tm) set_echo_heads
+    else (combinSyntax.is_update_comb tm orelse combinSyntax.is_K_1 tm) andalso
+         pred_setSyntax.is_set_type (Term.type_of tm)
+
+  (* Match a HOL set and its Boolean array spelling under any common
+     surrounding context, including binders and uninterpreted applications. *)
+  fun set_assumption premises target =
+    SmtReplayCanon.prove_normalized_assumption
+      (SmtReplayCanon.compose
+        [Susp.force set_update_conv, Rewrite.REWRITE_CONV []])
+      premises target
+
   val existential_singleton_choice =
     let
       val definition = Drule.SPEC_ALL pred_setTheory.SING_DEF
@@ -306,13 +459,15 @@ struct
   (* Normalization of quantified Boolean formulas stays local to the
      existing array ladder, whose predicate applications can be opaque. *)
   fun general_prove t =
-    if boolSyntax.is_eq t andalso
-       Term.type_of (boolSyntax.lhs t) = Type.bool andalso
-       SmtResource.exists_dag
-         (fn s => boolSyntax.is_forall s orelse boolSyntax.is_exists s) t then
-      quantified_simplify t
-      handle Feedback.HOL_ERR _ => general_array_prove t
-    else general_array_prove t
+    (if boolSyntax.is_eq t andalso
+        Term.type_of (boolSyntax.lhs t) = Type.bool andalso
+        SmtResource.exists_dag
+          (fn s => boolSyntax.is_forall s orelse boolSyntax.is_exists s) t then
+       quantified_simplify t
+       handle Feedback.HOL_ERR _ => general_array_prove t
+     else general_array_prove t)
+    handle Conv.UNCHANGED =>
+      raise ERR "general_prove" "array normalization made no change"
 
   val update_tm = Term.prim_mk_const {Thy = "combin", Name = "UPDATE"}
   val const_array_tm = Term.prim_mk_const {Thy = "combin", Name = "K"}
@@ -409,18 +564,28 @@ struct
         end
     end
 
+  type pointwise_rules =
+    {rewrite : Conv.conv option,
+     constructor : Term.term -> bool,
+     parts : Term.term -> (Term.term option * Term.term list) option}
+
+  val no_extra_rules : pointwise_rules =
+    {rewrite = NONE, constructor = fn _ => false, parts = fn _ => NONE}
+
   (* Lower each observed read through its store, set constructor, or
      abstraction. Memoize the conversion at both the source node and the
      read, including the observations introduced by a law. *)
-  fun read_normalizer () =
+  fun read_normalizer rewrite =
     let
       val order = SmtSkeletonProve.new_semantic_order ()
-      val reads = SmtPointerTable.new
+      fun new_pairs () = SmtPointerTable.new
         {hint = fn (f, x) => Word.+ (SmtResource.pointer_code f,
                                      SmtResource.pointer_code x),
          initial = 31, plateau = 4093}
-      fun same_read ((f, x), (g, y)) =
+      fun same_pair ((f, x), (g, y)) =
         Portable.pointer_eq (f, g) andalso Portable.pointer_eq (x, y)
+      val reads = new_pairs ()
+      val comparisons = new_pairs ()
       val steps = SmtReplayCanon.new_pointer_table ()
       val rebuilt = SmtReplayCanon.new_pointer_table ()
       fun exposed t = List.mapPartial Lib.I
@@ -430,7 +595,7 @@ struct
           if order (l, r) = EQUAL then instance theorem [l]
           else raise Conv.UNCHANGED
         end
-      fun law t =
+      fun array_law t =
         if pred_setSyntax.is_in t then
           let val (j, f) = pred_setSyntax.dest_in t
           in instance membership [f, j] end
@@ -456,6 +621,8 @@ struct
         else if boolSyntax.is_conj t then
           idempotent boolSyntax.dest_conj and_idem t
         else select_read order t
+      val law = case rewrite of NONE => array_law
+        | SOME reduce => fn t => reduce t handle Conv.UNCHANGED => array_law t
       val seen = SmtReplayCanon.new_pointer_table ()
       fun visit t = SmtPointerTable.memo seen t (fn () =>
         if boolSyntax.is_select t then NONE
@@ -487,8 +654,12 @@ struct
         else NONE)
       and read t =
         let
-          val conversion = SmtPointerTable.memo_with same_read reads
-            (Term.dest_comb t) (fn () =>
+          (* A split builds new equality spines over existing operands. *)
+          val (table, operands) =
+            if boolSyntax.is_eq t then (comparisons, boolSyntax.dest_eq t)
+            else (reads, Term.dest_comb t)
+          val conversion = SmtPointerTable.memo_with same_pair table
+            operands (fn () =>
               (let
                  val equation = law t
                  val raw = thm_rhs equation
@@ -498,7 +669,8 @@ struct
                     | Feedback.HOL_ERR _ => NONE))
         in
           Option.map (fn (raw, theorem) =>
-            (SmtPointerTable.insert steps t raw; theorem)) conversion
+            (SmtPointerTable.insert steps t raw;
+             SmtReplayTermBridge.exact_left t theorem)) conversion
         end
 
     in (visit, exposed) end
@@ -618,9 +790,10 @@ struct
      Names are local to the reduced goal. The inverse substitutes their
      source terms and applies the observation theorems. Observe a
      function-valued read in turn at its smaller range type. *)
-  fun reduce_body congruences target =
+  fun reduce_body (rules : pointwise_rules) congruences target =
     let
-      val (normalize, exposed) = read_normalizer ()
+      val (normalize, exposed) = read_normalizer (#rewrite rules)
+      fun owned head = constructor head orelse #constructor rules head
       val normal = normalize target
       val term = case normal of NONE => target
                 | SOME th => boolSyntax.rhs (Thm.concl th)
@@ -738,7 +911,7 @@ struct
             SOME (NONE, [pred_setSyntax.dest_compl t])
           else if boolSyntax.is_cond t then
             let val (_, a, b) = boolSyntax.dest_cond t in both (a, b) end
-          else NONE
+          else #parts rules t
         end
 
       (* A read reads through a store or an ordinary set constructor at
@@ -810,7 +983,7 @@ struct
                 formula = formula, left = l, right = r} end
           fun record t =
             let val (head, _) = boolSyntax.strip_comb t in
-              if Term.is_const head andalso not (constructor head) andalso
+              if Term.is_const head andalso not (owned head) andalso
                  not (boolSyntax.is_cond t) then
                 array_heads := HOLset.add (!array_heads, head)
               else ()
@@ -895,9 +1068,9 @@ struct
                 end
               else if Term.is_abs t orelse boolSyntax.is_select t then name t
               else if Term.is_comb t andalso
-                      constructor (#1 (boolSyntax.strip_comb t)) then name t
+                      owned (#1 (boolSyntax.strip_comb t)) then name t
               else if Term.is_comb t then combination t
-              else if constructor t orelse is_set_syntax t then name t
+              else if owned t orelse is_set_syntax t then name t
               else t)
       and combination t =
         let
@@ -1124,30 +1297,78 @@ struct
     in
       if Option.isSome normal orelse not (List.null facts) then
         let
-          val (goal, restore) = SmtCongruence.instantiate_shared (!names)
-            (boolSyntax.list_mk_imp (List.map #1 facts, view))
-          fun back theorem =
-            let val restored = List.foldl
-                  (fn ((_, fact), th) => SmtReplayTermBridge.match_mp th fact)
-                  (restore theorem) facts
-            in case normal of NONE => restored
-               | SOME eq =>
-                   SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) restored
-            end
-        in (goal, back) end
+          val observations = List.map #1 facts
+          val (defs, goal, restore) = SmtCongruence.instantiate_shared (!names)
+            (boolSyntax.list_mk_imp (observations, view))
+          fun back theorem = List.foldl
+            (fn ((_, fact), th) => SmtReplayTermBridge.match_mp th fact)
+            (restore theorem) facts
+          fun original theorem =
+            case normal of NONE => theorem
+            | SOME eq =>
+                SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) theorem
+        in {defs = defs, observations = observations, goal = goal,
+            back = back, original = original, normalize = normalize} end
       else raise Conv.UNCHANGED
     end
 
-  fun reduce_with congruences target =
+  fun pointwise_obligations rules congruences target =
     let
       val (variables, body) =
         if boolSyntax.is_forall target then boolSyntax.strip_forall target
         else ([], target)
-      val (reduced, back) = reduce_body (congruences body) body
+      val {defs, goal, back, original, ...} =
+        reduce_body rules (congruences body) body
     in
-      (reduced, fn theorem => Thm.GENL variables (back theorem))
+      (defs, goal, fn theorem => Thm.GENL variables (original (back theorem)))
     end
 
+  fun reduce_pointwise rules congruences target =
+    let val (defs, goal, back) = pointwise_obligations rules congruences target
+    in (boolSyntax.list_mk_imp (defs, goal), back) end
+
+  (* Supply read observations as local facts for the scalar proof. Close
+     just these and the auxiliary definitions before instantiating the
+     scalar names. The remaining hypotheses are projected source facts. *)
+  fun contextual_pointwise rules (simplify, combine, use_combination)
+                            context target =
+    let
+      val input = boolSyntax.list_mk_imp (context, target)
+      val {defs, observations, goal, back, normalize, ...} =
+        reduce_body rules [] input
+      fun peel [] term = ([], term)
+        | peel (_ :: pending) term =
+            let val (premise, rest) = boolSyntax.dest_imp_only term
+                val (premises, conclusion) = peel pending rest
+            in (premise :: premises, conclusion) end
+      fun source p =
+        let val assumption = Thm.ASSUME p in
+          case normalize p of NONE => assumption
+          | SOME eq => SmtReplayTermBridge.match_eq_mp eq assumption
+        end
+      val sources = Susp.delay (fn () => List.map source context)
+      fun simple () =
+        if List.null observations then
+          raise ERR "contextual_pointwise" "no additional observations"
+        else
+          let
+            val (observed, body) = peel observations goal
+            val (premises, conclusion) = peel context body
+            val auxiliary = defs @ observed
+            val proof = simplify (auxiliary @ premises, conclusion)
+            val projected = back (List.foldr (fn (p, th) => Thm.DISCH p th)
+              proof auxiliary)
+          in restore_context_facts (Susp.force sources) projected end
+      fun combined () =
+        List.foldl (fn (fact, th) => SmtReplayTermBridge.match_mp th fact)
+          (back (combine defs goal)) (Susp.force sources)
+      fun original theorem =
+        case normalize target of NONE => theorem
+        | SOME eq => SmtReplayTermBridge.match_eq_mp (Thm.SYM eq) theorem
+    in SmtResource.or_else (original o simple)
+         (fn () => use_combination (original o combined)) end
+
+  val reduce_with = reduce_pointwise no_extra_rules
   val reduce = reduce_with (fn _ => [])
 
   fun has_update_comb t =

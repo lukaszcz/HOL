@@ -66,18 +66,62 @@ struct
           end
     in compare end
 
-  (* REFL only classifies the prefix up to the first Type variable. Do not
-     admit the unused suffix, or optional metadata, as a new prerequisite. *)
+  (* REFL only classifies the prefix up to the first Type variable. Count
+     that same prefix, including the multiplicity of shared occurrences. *)
   fun admit_type ty =
     let
-      val visited = ref 0
-      fun visit ty =
-        (visited := !visited + 1;
-         SmtResource.check_limit "canon-type-work"
-           SmtResource.max_bv_replay_term_nodes (!visited);
-         Type.is_vartype ty orelse
-           List.exists visit (#Args (Type.dest_thy_typeid ty)))
-    in ignore (visit ty) end
+      val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
+      val operation = "canon-type-work"
+      val check = SmtResource.check_effective_limit operation maximum
+      fun native debit =
+        let
+          val visited = ref 0
+          fun walk ty =
+            (visited := !visited + 1; debit (!visited);
+             Type.is_vartype ty orelse
+             List.exists walk (#Args (Type.dest_thy_typeid ty)))
+        in ignore (walk ty) end
+      exception Large
+      exception SummaryLimit
+      fun summarize () =
+        let
+          val memo = ref ([] : (Type.hol_type * (bool * int)) list)
+          val probes = ref 64
+          fun find _ [] = NONE
+            | find ty ((saved, result) :: rest) =
+                (if !probes = 0 then raise SummaryLimit else ();
+                 probes := !probes - 1;
+                 if Portable.pointer_eq (ty, saved) then SOME result
+                 else find ty rest)
+          fun plus count work = if work <= maximum - count then count + work
+            else SmtResource.node_limit operation maximum
+          fun visit before_count ty =
+            let val current = plus before_count 1 in
+              probes := !probes + 4;
+              case find ty (!memo) of
+                SOME (poly, work) => (poly, plus before_count work)
+              | NONE =>
+                  let
+                    fun children count [] = (false, count)
+                      | children count (child :: rest) =
+                          let val (poly, next) = visit count child in
+                            if poly then (true, next) else children next rest
+                          end
+                    val (poly, after_count) = if Type.is_vartype ty
+                      then (true, current)
+                      else children current (#Args (Type.dest_thy_typeid ty))
+                    val _ = memo := (ty, (poly, after_count - before_count))
+                                    :: !memo
+                  in (poly, after_count) end
+            end
+        in ignore (visit 0 ty) end
+    in
+      if SOME maximum = Int.maxInt then ()
+      else
+        (native (fn count =>
+           (check count; if count > 64 then raise Large else ()))
+         handle Large => (summarize () handle SummaryLimit => native check))
+    end
 
   fun checked_refl term = (admit_type (Term.type_of term); Thm.REFL term)
 
@@ -225,9 +269,14 @@ struct
   fun admit_body_result term = admit_native_up_to "canon-binder-result"
     (SmtResource.max_bv_replay_term_nodes - 1) term
 
+  fun free_variable_order types (left,right) =
+    case String.compare (#1 (Term.dest_var left), #1 (Term.dest_var right)) of
+      EQUAL => types (Term.type_of left, Term.type_of right)
+    | result => result
+
   (* Share the same term and type comparison caches with callers that
      admit native binder comparisons differently. *)
-  fun new_term_order_with_binder_order binder_order () =
+  fun new_term_order_using variable_order binder_order () =
     let
       val types = new_type_order ()
       val count = 4093
@@ -255,12 +304,7 @@ struct
                            EQUAL => compare (Term.rand left,Term.rand right)
                          | result => result)
                       else if Term.is_var left then
-                        (case String.compare
-                            (#1 (Term.dest_var left),
-                             #1 (Term.dest_var right)) of
-                           EQUAL => types
-                             (Term.type_of left,Term.type_of right)
-                         | result => result)
+                        variable_order types (left,right)
                       else if Term.is_const left then
                         (case KernelSig.id_compare
                             (#Name (Term.dest_thy_constid left),
@@ -268,7 +312,7 @@ struct
                            EQUAL => types
                              (Term.type_of left,Term.type_of right)
                          | result => result)
-                      else binder_order (left,right)
+                      else binder_order types (left,right)
                   | result => result
                 val _ = Array.update (memo,bucket,
                   (left,right,result) :: Array.sub (memo,bucket))
@@ -276,11 +320,58 @@ struct
           end
     in compare end
 
+  fun new_term_order_with_binder_order binder_order =
+    new_term_order_using free_variable_order (Lib.K binder_order)
+
   fun new_term_order () =
     new_term_order_with_binder_order (fn (left,right) =>
       (admit_native "canon-binder-comparison" left;
        admit_native "canon-binder-comparison" right;
        Term.compare (left,right))) ()
+
+  (* An opened binder's variable is ordered by its position, while free
+     variables still use their names. A comparison cache belongs to one
+     scope because the same variable syntax can be free in another scope. *)
+  fun new_term_order_under [] = new_term_order ()
+    | new_term_order_under bound =
+      let
+        fun position term =
+          let
+            fun find _ [] = NONE
+              | find index (variable :: rest) =
+                  if Term.aconv variable term then SOME index
+                  else find (index + 1) rest
+          in find 0 bound end
+        fun variables types (left,right) =
+          case (position left, position right) of
+            (NONE, NONE) => free_variable_order types (left,right)
+          | (NONE, SOME _) => LESS
+          | (SOME _, NONE) => GREATER
+          | (SOME i, SOME j) => Int.compare (i,j)
+        fun binders types (left,right) =
+          let
+            val _ = List.app (admit_native "canon-binder-comparison")
+              [left,right]
+            val (domain,_) = Type.dom_rng (Term.type_of left)
+            val (other,_) = Type.dom_rng (Term.type_of right)
+          in
+            case types (domain,other) of
+              EQUAL =>
+                let
+                  fun fresh () =
+                    let val v = Term.genvar domain in
+                      if Term.free_in v left orelse Term.free_in v right
+                      then fresh () else v
+                    end
+                  val v = fresh ()
+                  fun open_body tm = Term.beta_conv (Term.mk_comb (tm,v))
+                in
+                  new_term_order_under (v :: bound)
+                    (open_body left, open_body right)
+                end
+            | result => result
+          end
+      in new_term_order_using variables binders () end
 
   (* Each anchor compares just one freshly rebuilt application: its
      children already have the exact requested endpoint pointers. Never

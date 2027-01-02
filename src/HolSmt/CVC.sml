@@ -323,7 +323,8 @@ structure CVC = struct
   (* CPC is the sole checked cvc5 proof format. *)
   val cpc_proof_cmd =
     " --quiet --produce-proofs --proof-format-mode=cpc " ^
-    "--proof-granularity=dsl-rewrite --fp-exp --sets-exp --lang smt "
+    "--proof-granularity=dsl-rewrite --proof-print-conclusion " ^
+    "--fp-exp --sets-exp --lang smt "
 
   fun cpc_command_with options (_, (_, arrays_exp)) =
     cpc_proof_cmd ^ options ^ arrays_exp_option arrays_exp
@@ -361,13 +362,39 @@ structure CVC = struct
      prover = cpc_prover options checked_simp_tac}
 
   fun CVC_SMT_CPC_Prover goal =
-    SolverSpec.with_retries
-      [SmtLib.interpreted_retry SmtLib.NativeSetAlgebra (cpc_prover "")
-         checked_simp_tac,
-       SmtLib.predicate_sets_retry (cpc_prover "") checked_simp_tac,
-       options_retry mentions_word "--solve-bv-as-int=sum ",
-       options_retry (Lib.K true) "--decision=internal "]
-      (cpc_prover "" checked_simp_tac) goal
+    let
+      val interpreted = SmtLib.interpreted_retry_group
+        SmtLib.NativeSetAlgebra checked_simp_tac
+      val sum_option = "--solve-bv-as-int=sum "
+      val interpreted_model = ref NONE
+      fun ordinary simp_tac goal =
+        let val result = cpc_prover "" simp_tac goal in
+          (case result of
+             SolverSpec.SAT _ => interpreted_model := SOME result
+           | _ => ());
+          result
+        end
+      fun sum_after outcome =
+        let
+          fun ask simp_tac goal =
+            case !interpreted_model of
+              SOME result =>
+                if outcome = SolverSpec.Sat then result
+                else SolverSpec.UNKNOWN NONE
+            | NONE => cpc_prover sum_option simp_tac goal
+          val {applies, prover, ...} =
+            interpreted SmtLib.has_native_int_bv ask
+        in {after = [outcome], applies = applies, prover = prover} end
+    in
+      SolverSpec.with_retries
+        [interpreted (Lib.K true) ordinary,
+         sum_after SolverSpec.Sat,
+         SmtLib.predicate_sets_retry (cpc_prover "") checked_simp_tac,
+         options_retry mentions_word sum_option,
+         sum_after SolverSpec.Unknown,
+         options_retry (Lib.K true) "--decision=internal "]
+        (cpc_prover "" checked_simp_tac) goal
+    end
 
   (* cvc5, SMT-LIB file format, checked proofs. *)
   val CVC_SMT_Prover = CVC_SMT_CPC_Prover

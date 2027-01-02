@@ -18,20 +18,31 @@ sig
 
   val prove_with_cases : Term.term -> Thm.thm
 
+  (* Prove a ring equality while keeping its scalar operands opaque. *)
+  val prove_polynomial_projection : Term.term -> Thm.thm
+
   (* Checked linear proof for goals with nested quantifiers. *)
   val prove_quantified_linear : Term.term -> Thm.thm
+
+  (* Checked linear consequences over opaque values outside binders. *)
+  val prove_projected_linear : Term.term -> Thm.thm
 
   (* Checked linear normalization of integer casts into real arithmetic. *)
   val prove_cast_linear : Term.term -> Thm.thm
 
+  (* A short ordinary attempt and opaque projection precede branch proofs.
+     The caller schedules the rungs in that order. *)
+  val step_conditional_rungs : Term.term ->
+    {ordinary : SmtResource.step_budget -> Thm.thm option,
+     opaque : SmtResource.step_budget -> Thm.thm option,
+     bounds : SmtResource.step_budget -> Thm.thm option,
+     split : SmtResource.step_budget -> Thm.thm option}
+
+  (* Orient order guards, normalize their operands and simplify minima. *)
+  val ordered_conditional_conv : Conv.conv
+
   (* Split the guards of numeric conditionals and prove their branches. *)
   val conditional_prove : Term.term -> Thm.thm
-
-  (* When a conclusion bounds a remainder using its divisor's magnitude,
-     prepare the checked proof of that bound. Mixed quotient clauses keep
-     ordinary arithmetic first. *)
-  val remainder_bounds : Term.term ->
-    {mixed : bool, prove : unit -> Thm.thm} option
 
   (* A point suggested by variable comparisons in the premises refutes the
      goal. Unknown operations prevent a result unless their values cannot

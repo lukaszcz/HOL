@@ -23,6 +23,8 @@ sig
   (* Completed binder-free typed root law. The entire compact theorem's
      Type portfolio is bounded before its single final operand insertion.
      Oversized Types decline to the ordinary compact block assembler. *)
+  val realize_typed_root_schema_using : (unit -> unit) ->
+    SmtReplayGraph.graph -> int -> graph_conversion -> Thm.thm option
   val realize_typed_root_schema : SmtReplayGraph.graph ->
     int -> graph_conversion -> Thm.thm option
   val realize_boolean_root_schema : SmtReplayGraph.graph ->

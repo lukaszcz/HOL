@@ -961,7 +961,8 @@ struct
                binder = local_proof}
             else general ()
         in Thm.TRANS left (Thm.TRANS theorem (Thm.SYM right)) end
-      val binder_limit = SmtResource.max_bv_replay_term_nodes
+      val binder_limit =
+        SmtResource.scaled SmtResource.max_bv_replay_term_nodes
       fun graph_attempt (left : ReplayG.source) (right : ReplayG.source) =
         let
           val relations = ref []
@@ -1030,17 +1031,18 @@ struct
                  (if !raw_needed then "bounded binder mismatch" else reason)
            | InstantiationDeclined (_,true) => NONE
         end
-      fun admit_nodes (left : ReplayG.source) (right : ReplayG.source) =
-        (ReplayB.admit graph binder_limit left,
-         ReplayB.admit graph binder_limit right)
     in case graph_attempt left right of SOME theorem => theorem
-      | NONE => let val (left,right) = admit_nodes left right in
-          case graph_attempt left right of SOME theorem => theorem
+      | NONE =>
+          let
+            val exhausted = ref false
+            fun refuse () = exhausted := true
+            val admit = ReplayB.admit refuse graph binder_limit
+          in case graph_attempt (admit left) (admit right) of
+              SOME theorem => theorem
             | NONE =>
-                (* Only an opaque binder beyond local admission can remain.
-                   Never retry native discovery/substitution over the input
-                   application DAG, even when the DAG itself is small. *)
-                instantiation_declined "binder admission"
+                (if !exhausted then
+                   SmtResource.growing_limit_reached binder_limit else ();
+                 instantiation_declined "binder admission")
           end end
   end
 
@@ -2033,6 +2035,67 @@ struct
   fun exact_inst thm t =
     Drule.INST_TY_TERM (Term.match_term (Thm.concl thm) t) thm
 
+  (* ALL_DISTINCT [x; y] = ~(x = y) *)
+  val distinct_pair_law = Rewrite.REWRITE_CONV
+    [listTheory.ALL_DISTINCT, listTheory.MEM]
+    (listSyntax.mk_all_distinct (listSyntax.mk_list
+      ([Term.mk_var ("x", Type.alpha), Term.mk_var ("y", Type.alpha)],
+       Type.alpha)))
+
+  (* ALL_DISTINCT (h::t) = ~MEM h t /\ ALL_DISTINCT t *)
+  val all_distinct_cons_law =
+    specialised_law HolSmtTheory.ALL_DISTINCT_CONS
+
+  (* ~MEM x (h::t) = ~(x = h) /\ ~MEM x t and ~MEM x [h] = ~(x = h) *)
+  val (not_member_cons_law, not_member_last_law) =
+    let
+      val x = Term.mk_var ("x", Type.alpha)
+      val h = Term.mk_var ("h", Type.alpha)
+      val t = Term.mk_var ("t", listSyntax.mk_list_type Type.alpha)
+      fun law list = Rewrite.REWRITE_CONV
+        [listTheory.MEM, boolTheory.DE_MORGAN_THM]
+        (boolSyntax.mk_neg (listSyntax.mk_mem (x, list)))
+    in
+      (([x, h, t], law (listSyntax.mk_cons (h, t))),
+       ([x, h], law (listSyntax.mk_list ([h], Type.alpha))))
+    end
+
+  (* ALL_DISTINCT [x1; ...; xn] = C for n >= 2, C conjoining ~(xi = xj)
+     for i < j in lexicographic order.  Each law instance takes the list's
+     own sublists, so the kernel's comparisons stop at them and the proof
+     is linear in the pairs. *)
+  fun all_distinct_unfolded list =
+    let
+      fun not_member element list =
+        let val (head, tail) = listSyntax.dest_cons list in
+          if listSyntax.is_nil tail
+          then law_specl not_member_last_law [element, head]
+          else
+            let
+              val step = law_specl not_member_cons_law
+                [element, head, tail]
+            in
+              Thm.TRANS step (Thm.AP_TERM
+                (Term.rator (boolSyntax.rhs (Thm.concl step)))
+                (not_member element tail))
+            end
+        end
+      val (head, tail) = listSyntax.dest_cons list
+      val (second, rest) = listSyntax.dest_cons tail
+    in
+      if listSyntax.is_nil rest
+      then exact_inst distinct_pair_law (boolSyntax.mk_eq
+        (listSyntax.mk_all_distinct list,
+         boolSyntax.mk_neg (boolSyntax.mk_eq (head, second))))
+      else
+        let val step = law_specl all_distinct_cons_law [head, tail]
+        in
+          Thm.TRANS step (Thm.MK_COMB
+            (Thm.AP_TERM boolSyntax.conjunction (not_member head tail),
+             all_distinct_unfolded tail))
+        end
+    end
+
   fun term_contains_measure pred tm =
     let
       val seen = ref Term.empty_tmset
@@ -2526,175 +2589,199 @@ struct
         else
           is_nonpolynomial_head head orelse
           is_symbolic_power_application head arguments
+      val seen = SmtPointerTable.new
+        {hint = SmtReplayImport.pointer_code 4, initial = 31, plateau = 4093}
       fun search term =
-        case Lib.total Term.dest_abs term of
-          SOME (_, body) => search body
-        | NONE =>
-            let val (head, arguments) = boolSyntax.strip_comb term in
-              is_nonpolynomial_application head arguments orelse
-              (case arguments of
-                 [left, right] =>
-                   search left orelse
-                   (not (Portable.pointer_eq (left, right)) andalso
-                    search right)
-               | _ => List.exists search arguments)
-            end
+        SmtPointerTable.mark seen term andalso
+        (case Lib.total Term.dest_abs term of
+           SOME (_, body) => search body
+         | NONE =>
+             let val (head, arguments) = boolSyntax.strip_comb term in
+               is_nonpolynomial_application head arguments orelse
+               List.exists search arguments
+             end)
     in search tm end
 
   (* Import a closed arithmetic proof through flat constructor names. Native
      INST then sees only the compact context and variable aliases, never the
      expanded application DAG. Callers may allow native instantiation for
      obligations that exceed the graph's binder or type admission. *)
-  fun prove_abstracting_atoms_with {native_fallback} prove atoms target =
-    let
-      exception BinderObligation
-      val maximum = case Int.maxInt of SOME n => n | NONE => 1073741823
-      fun native () =
-        if not native_fallback then
-          raise Feedback.mk_HOL_ERR "Library" "prove_abstracting_atoms"
-            "the goal requires native abstraction"
-        else let
-          val replacements = List.map
-            (fn atom => (Term.genvar (Term.type_of atom), atom)) atoms
-          val abstract = Term.subst (List.map (fn (variable,atom) =>
-            {redex=atom,residue=variable}) replacements) target
-        in Thm.INST (List.map (fn (variable,atom) =>
-          {redex=variable,residue=atom}) replacements) (prove abstract) end
-      fun graph_proof () =
-        let
-          val graph = ReplayG.new ()
-          val root = ReplayG.root_scope graph
-          val original = ReplayG.import graph root maximum target
-          val reachable = ReplayG.reachable graph [#node original]
-          val _ = List.app (fn node => case ReplayG.view graph node of
-              ReplayG.OpaqueRetained => raise BinderObligation
-            | ReplayG.AdmittedBinder _ => raise BinderObligation
-            | _ => ()) reachable
-          val initial = List.map (fn atom =>
-            let
-              val _ = ReplayG.import graph root maximum atom
-              val variable = ReplayG.fresh_flexible_variable graph root
-                (Term.genvar (Term.type_of atom))
-            in (atom,variable) end) atoms
-          val flexible = List.map #2 initial
-          val scope = ReplayG.new_scope graph root (List.map
-            (fn variable => (ReplayG.representative graph variable,variable))
-            flexible)
-          val concrete = ReplayG.import graph scope maximum target
-          val replacements = List.foldl (fn ((atom,variable),table) =>
-            let val node = #node (ReplayG.import graph scope maximum atom)
-            in Redblackmap.insert (table,ReplayG.node_id node,variable) end)
-            (Redblackmap.mkDict Int.compare) initial
-          val abstracted = ref (Redblackmap.mkDict Int.compare)
-          fun abstract node =
-            case Redblackmap.peek (!abstracted,ReplayG.node_id node) of
-              SOME result => result
-            | NONE =>
-                let
-                  val result = case Redblackmap.peek
-                      (replacements,ReplayG.node_id node) of
-                      SOME variable => variable
-                    | NONE => (case ReplayG.view graph node of
-                        ReplayG.Application (operator,operand) =>
-                          ReplayG.application graph scope
-                            (abstract operator,abstract operand)
-                      | _ => node)
-                  val _ = abstracted := Redblackmap.insert
-                    (!abstracted,ReplayG.node_id node,result)
-                in result end
-          val abstract_root = abstract (#node concrete)
-          val proof = prove (ReplayG.representative graph abstract_root)
-          val _ = if null (Thm.hyp proof) then () else
-            raise Feedback.mk_HOL_ERR "Library" "prove_abstracting_atoms"
-              "arithmetic procedure returned an open theorem"
-          val held = ReplayG.import graph scope maximum (Thm.concl proof)
-          val _ = if #node held = abstract_root then () else
-            raise Feedback.mk_HOL_ERR "Library" "prove_abstracting_atoms"
-              "arithmetic procedure changed its conclusion"
-          val canonical = Thm.EQ_MP (#bridge held) proof
-          val plan = graph_gen_instantiation graph
-            {scope=scope,flexible=flexible,lhs=abstract_root,
-             rhs= #node concrete}
-          val obligations = ReplayN.obligations plan
-          val sources = List.map #equation obligations
-          val roots = ReplayN.roots plan @ [abstract_root,#node concrete]
-          val resolution = case ReplayR.prepare graph scope
-              {flexible=flexible,assignments=List.map #assignment obligations,
-               roots=roots @ sources,preserved=[#node concrete]} of
-              ReplayR.Resolved result =>
-                ReplayR.record_assignment_sources result sources
-            | ReplayR.Refused _ =>
-                raise Feedback.mk_HOL_ERR "Library" "prove_abstracting_atoms"
-                  "arithmetic abstraction could not be resolved"
-          val block = ReplayP.freeze graph
-            {scope=scope,roots=roots @ ReplayR.roots resolution,
-             sources=sources,template_limit=maximum}
-          val converted = ref (Redblackmap.mkDict Int.compare)
-          val aliases = ref ([] : (Term.term * Term.term) list)
-          val definitions = ref ([] : ReplayP.edge list)
-          fun definition node =
-            let val edge = ReplayP.definition block node
-            in definitions := edge :: !definitions;
-               ReplayP.theorem block edge end
-          fun convert node =
-            case Redblackmap.peek (!converted,ReplayG.node_id node) of
-              SOME theorem => theorem
-            | NONE =>
-                let
-                  val original = ReplayG.representative graph node
-                  val theorem = case ReplayG.view graph node of
-                      ReplayG.Variable _ =>
-                        let val name = ReplayP.name block node
-                        in aliases := (original,name) :: !aliases;
-                           Thm.ASSUME (boolSyntax.mk_eq (original,name)) end
-                    | ReplayG.Constant _ => Thm.SYM (definition node)
-                    | ReplayG.Application (operator,operand) =>
-                        Thm.TRANS (Thm.REFL original)
-                          (Thm.TRANS
-                            (Thm.MK_COMB (convert operator,convert operand))
-                            (Thm.SYM (definition node)))
-                    | _ => raise BinderObligation
-                  val _ = converted := Redblackmap.insert
-                    (!converted,ReplayG.node_id node,theorem)
-                in theorem end
-          val named = Thm.EQ_MP (convert abstract_root) canonical
-          val renamed = Thm.INST (List.map (fn (variable,name) =>
-            {redex=variable,residue=name}) (!aliases)) named
-          val closed_aliases = List.foldl (fn ((_,name),theorem) =>
-            Drule.PROVE_HYP (Thm.REFL name) theorem) renamed (!aliases)
-          val abstract_edge = ReplayP.compose block
-            (fn _ => closed_aliases) (!definitions)
-          val indices = List.foldl (fn (node,(index,table)) =>
-            (index+1,Redblackmap.insert
-              (table,ReplayG.node_id node,index)))
-            (0,Redblackmap.mkDict Int.compare) sources
-          val equalities = ReplayN.assemble block plan
-            (fn {equation,...} => ReplayP.source block
-              (Redblackmap.find (#2 indices,ReplayG.node_id equation)))
-          val equation = #target (List.last (ReplayN.equations plan))
-          val equality = ReplayP.compose block
-            (fn [constructor,theorem] => Thm.EQ_MP constructor theorem
-              | _ => raise Fail "arithmetic abstraction equality arity")
-            [ReplayP.constructor block equation,List.last equalities]
-          val result = ReplayP.compose block
-            (fn [equality,theorem] => Thm.EQ_MP equality theorem
-              | _ => raise Fail "arithmetic abstraction proof arity")
-            [equality,abstract_edge]
-          val realized = ReplayP.realize_resolved block resolution
-            (#node concrete) result
-        in Thm.EQ_MP (Thm.SYM (#bridge concrete)) realized end
-    in
-      graph_proof ()
-      handle BinderObligation => native ()
-           | Feedback.HOL_ERR error =>
-               if SmtResource.is_limit error andalso
-                  Feedback.top_function_of error = "canon-type-work"
-               then native ()
-               else raise Feedback.HOL_ERR error
-    end
+  local
+    exception BinderObligation
+    fun graph_projection atoms target =
+      let
+        val maximum = case Int.maxInt of SOME n => n | NONE => 1073741823
+        val graph = ReplayG.new ()
+        val root = ReplayG.root_scope graph
+        val original = ReplayG.import graph root maximum target
+        val reachable = ReplayG.reachable graph [#node original]
+        val _ = List.app (fn node => case ReplayG.view graph node of
+            ReplayG.OpaqueRetained => raise BinderObligation
+          | ReplayG.AdmittedBinder _ => raise BinderObligation
+          | _ => ()) reachable
+        val initial = List.map (fn atom =>
+          let
+            val _ = ReplayG.import graph root maximum atom
+            val variable = ReplayG.fresh_flexible_variable graph root
+              (Term.genvar (Term.type_of atom))
+          in (atom,variable) end) atoms
+        val flexible = List.map #2 initial
+        val scope = ReplayG.new_scope graph root (List.map
+          (fn variable => (ReplayG.representative graph variable,variable))
+          flexible)
+        val concrete = ReplayG.import graph scope maximum target
+        val replacements = List.foldl (fn ((atom,variable),table) =>
+          let val node = #node (ReplayG.import graph scope maximum atom)
+          in Redblackmap.insert (table,ReplayG.node_id node,variable) end)
+          (Redblackmap.mkDict Int.compare) initial
+        val abstracted = ref (Redblackmap.mkDict Int.compare)
+        fun abstract node =
+          case Redblackmap.peek (!abstracted,ReplayG.node_id node) of
+            SOME result => result
+          | NONE =>
+              let
+                val result = case Redblackmap.peek
+                    (replacements,ReplayG.node_id node) of
+                    SOME variable => variable
+                  | NONE => (case ReplayG.view graph node of
+                      ReplayG.Application (operator,operand) =>
+                        ReplayG.application graph scope
+                          (abstract operator,abstract operand)
+                    | _ => node)
+                val _ = abstracted := Redblackmap.insert
+                  (!abstracted,ReplayG.node_id node,result)
+              in result end
+        val abstract_root = abstract (#node concrete)
+        fun restore proof =
+          let
+            val _ = if null (Thm.hyp proof) then () else
+              raise Feedback.mk_HOL_ERR "Library" "prove_abstracting_atoms"
+                "arithmetic procedure returned an open theorem"
+            val held = ReplayG.import graph scope maximum (Thm.concl proof)
+            val _ = if #node held = abstract_root then () else
+              raise Feedback.mk_HOL_ERR "Library" "prove_abstracting_atoms"
+                "arithmetic procedure changed its conclusion"
+            val canonical = Thm.EQ_MP (#bridge held) proof
+            val plan = graph_gen_instantiation graph
+              {scope=scope,flexible=flexible,lhs=abstract_root,
+               rhs= #node concrete}
+            val obligations = ReplayN.obligations plan
+            val sources = List.map #equation obligations
+            val roots = ReplayN.roots plan @ [abstract_root,#node concrete]
+            val resolution = case ReplayR.prepare graph scope
+                {flexible=flexible,
+                 assignments=List.map #assignment obligations,
+                 roots=roots @ sources,preserved=[#node concrete]} of
+                ReplayR.Resolved result =>
+                  ReplayR.record_assignment_sources result sources
+              | ReplayR.Refused _ =>
+                  raise Feedback.mk_HOL_ERR "Library" "prove_abstracting_atoms"
+                    "arithmetic abstraction could not be resolved"
+            val block = ReplayP.freeze graph
+              {scope=scope,roots=roots @ ReplayR.roots resolution,
+               sources=sources,template_limit=maximum}
+            val converted = ref (Redblackmap.mkDict Int.compare)
+            val aliases = ref ([] : (Term.term * Term.term) list)
+            val definitions = ref ([] : ReplayP.edge list)
+            fun definition node =
+              let val edge = ReplayP.definition block node
+              in definitions := edge :: !definitions;
+                 ReplayP.theorem block edge end
+            fun convert node =
+              case Redblackmap.peek (!converted,ReplayG.node_id node) of
+                SOME theorem => theorem
+              | NONE =>
+                  let
+                    val original = ReplayG.representative graph node
+                    val theorem = case ReplayG.view graph node of
+                        ReplayG.Variable _ =>
+                          let val name = ReplayP.name block node
+                          in aliases := (original,name) :: !aliases;
+                             Thm.ASSUME (boolSyntax.mk_eq (original,name)) end
+                      | ReplayG.Constant _ => Thm.SYM (definition node)
+                      | ReplayG.Application (operator,operand) =>
+                          Thm.TRANS (Thm.REFL original)
+                            (Thm.TRANS
+                              (Thm.MK_COMB (convert operator,convert operand))
+                              (Thm.SYM (definition node)))
+                      | _ => raise BinderObligation
+                    val _ = converted := Redblackmap.insert
+                      (!converted,ReplayG.node_id node,theorem)
+                  in theorem end
+            val named = Thm.EQ_MP (convert abstract_root) canonical
+            val renamed = Thm.INST (List.map (fn (variable,name) =>
+              {redex=variable,residue=name}) (!aliases)) named
+            val closed_aliases = List.foldl (fn ((_,name),theorem) =>
+              Drule.PROVE_HYP (Thm.REFL name) theorem) renamed (!aliases)
+            val abstract_edge = ReplayP.compose block
+              (fn _ => closed_aliases) (!definitions)
+            val indices = List.foldl (fn (node,(index,table)) =>
+              (index+1,Redblackmap.insert
+                (table,ReplayG.node_id node,index)))
+              (0,Redblackmap.mkDict Int.compare) sources
+            val equalities = ReplayN.assemble block plan
+              (fn {equation,...} => ReplayP.source block
+                (Redblackmap.find (#2 indices,ReplayG.node_id equation)))
+            val equation = #target (List.last (ReplayN.equations plan))
+            val equality = ReplayP.compose block
+              (fn [constructor,theorem] => Thm.EQ_MP constructor theorem
+                | _ => raise Fail "arithmetic abstraction equality arity")
+              [ReplayP.constructor block equation,List.last equalities]
+            val result = ReplayP.compose block
+              (fn [equality,theorem] => Thm.EQ_MP equality theorem
+                | _ => raise Fail "arithmetic abstraction proof arity")
+              [equality,abstract_edge]
+            val realized = ReplayP.realize_resolved block resolution
+              (#node concrete) result
+          in Thm.EQ_MP (Thm.SYM (#bridge concrete)) realized end
+      in (ReplayG.representative graph abstract_root, restore) end
+
+    fun requires_native () =
+      raise Feedback.mk_HOL_ERR "Library" "prove_abstracting_atoms"
+        "the goal requires native abstraction"
+  in
+    fun prepare_arithmetic_abstraction atoms target =
+      graph_projection atoms target
+      handle BinderObligation => requires_native ()
+
+    fun native_arithmetic_abstraction prove atoms target =
+      let
+        val replacements = List.map (fn atom =>
+          (Term.genvar (Term.type_of atom), atom)) atoms
+        val abstract = Term.subst (List.map (fn (variable,atom) =>
+          {redex=atom,residue=variable}) replacements) target
+      in Thm.INST (List.map (fn (variable,atom) =>
+          {redex=variable,residue=atom}) replacements) (prove abstract)
+      end
+
+    fun prove_abstracting_atoms_with {native_fallback} prove atoms target =
+      let
+        fun native () =
+          if native_fallback then
+            native_arithmetic_abstraction prove atoms target
+          else requires_native ()
+      in
+        let val (goal, restore) = graph_projection atoms target
+        in restore (prove goal) end
+        handle BinderObligation => native ()
+             | Feedback.HOL_ERR error =>
+                 if SmtResource.is_limit error andalso
+                    Feedback.top_function_of error = "canon-type-work"
+                 then native ()
+                 else raise Feedback.HOL_ERR error
+      end
+  end
 
   fun prove_abstracting_atoms prove atoms target =
     prove_abstracting_atoms_with {native_fallback = true} prove atoms target
+
+  fun small_arithmetic_target target =
+    Option.isSome (SmtReplayImport.bounded_raw_size 256 target)
+
+  fun prove_arithmetic_shell prove atoms target =
+    if small_arithmetic_target target then
+      native_arithmetic_abstraction prove atoms target
+    else prove_abstracting_atoms prove atoms target
 
   fun arith_conditional_atoms tm =
     let
@@ -2749,10 +2836,12 @@ struct
   (* Bound each conditional by its branches when their order follows from
      the premises.  Arithmetic over the abstracted atoms can use these
      facts without enumerating all combinations of guards. *)
-  fun arith_prove_conditional_bounds nonlinear atoms tm =
+  fun arith_prove_conditional_bounds prove atoms tm =
     let
       val (ants, body) = boolSyntax.strip_imp_only tm
-      val assumptions = HOLset.fromList Term.compare ants
+      val compare = SmtReplayTermBridge.new_term_order ()
+      val assumptions = HOLset.fromList compare ants
+      val conditional_terms = HOLset.fromList compare atoms
       val clean = List.filter (not o contains_conditional) ants
       val clean_facts = List.map Thm.ASSUME clean
       val clean_variables = List.foldl
@@ -2760,7 +2849,7 @@ struct
           HOLset.union (SmtReplayImport.free_variables_dag ant, vars))
         Term.empty_tmset clean
       val orders = ref (Redblackmap.mkDict
-        (Lib.pair_compare (Term.compare, Term.compare)))
+        (Lib.pair_compare (compare, compare)))
       fun order_syntax ty =
         if ty = intSyntax.int_ty then
           (intSyntax.leq_tm, integerTheory.INT_LE_REFL, intLib.ARITH_PROVE)
@@ -2812,7 +2901,7 @@ struct
           | NONE => decide ()
         end
       fun ordered a b =
-        let val key = if Term.compare (a,b) = GREATER then (b,a) else (a,b)
+        let val key = if compare (a,b) = GREATER then (b,a) else (a,b)
         in
           case Redblackmap.peek (!orders, key) of
             SOME result => result
@@ -2853,24 +2942,18 @@ struct
               end
         end
       val facts = List.concat (List.map bounds
-        (HOLset.listItems (HOLset.fromList Term.compare atoms)))
+        (HOLset.listItems conditional_terms))
       val _ = if null facts then
         raise Feedback.mk_HOL_ERR "Library" "arith_prove_conditional_bounds"
           "no proved branch bounds"
         else ()
-      val extended = boolSyntax.list_mk_imp (ants @ List.map Thm.concl facts,
-                                          body)
-      fun prove target =
-        (if term_contains_real_ty target
-         then arith_profile "real-arith" RealField.REAL_ARITH target
-         else arith_profile "int-arith" intLib.ARITH_PROVE target)
-        handle Feedback.HOL_ERR error =>
-          if is_nonlinear target andalso
-             not (contains_nonpolynomial_arithmetic target)
-          then arith_profile "nonlinear" nonlinear target
-          else raise Feedback.HOL_ERR error
-      val theorem = prove_abstracting_atoms prove
-        (arith_conditional_atoms extended) extended
+      val conclusions = List.map Thm.concl facts
+      val extended = boolSyntax.list_mk_imp (ants @ conclusions, body)
+      val introduced = arith_conditional_atoms
+        (boolSyntax.list_mk_conj conclusions)
+      val abstract = HOLset.addList (conditional_terms, introduced)
+      val theorem = prove_arithmetic_shell prove
+        (HOLset.listItems abstract) extended
       val result = List.foldr (fn (ant,thm) => Thm.DISCH ant thm)
         (Drule.LIST_MP (List.map Thm.ASSUME ants @ facts) theorem) ants
     in
@@ -2880,43 +2963,62 @@ struct
         "unexpected sequent"
     end
 
+  (* Arithmetic over opaque branches may suffice before deriving their
+     bounds. Both methods return proofs over the original conditionals. *)
+  fun arith_prove_abstracted_conditionals abstract linear atoms target =
+    prove_arithmetic_shell abstract atoms target
+    handle Feedback.HOL_ERR _ =>
+      arith_profile "conditional-bounds"
+        (SmtResource.with_resource_step_time "Arithmetic"
+          "arith-conditional-bounds"
+          (arith_prove_conditional_bounds linear atoms)) target
+
+  fun int_ring_prove target =
+    arith_profile "int-ring" Tactical.TAC_PROOF
+      (([], target), intLib.INT_RING_TAC)
+
   (* Polynomial arithmetic should treat conditional branches as opaque atoms;
      splitting them first is both unnecessary and potentially exponential. *)
-  fun arith_prove_raw nonlinear tm =
+  (* Initial allowance for the native conditional arithmetic fallback. *)
+  val conditional_arith_node_budget = 256
+
+  fun arith_prove_raw_using ring nonlinear tm =
     let
       fun raw target =
-        arith_profile "int-ring" Tactical.TAC_PROOF
-          (([], target), intLib.INT_RING_TAC)
+        ring target
         handle Feedback.HOL_ERR _ =>
           arith_profile "int-arith" intLib.ARITH_PROVE target
         handle Feedback.HOL_ERR _ =>
           arith_profile "real-arith" RealField.REAL_ARITH target
       val atoms = arith_conditional_atoms tm
-      fun abstract_proof () = prove_abstracting_atoms
-        (fn abstract => raw abstract
-          handle Feedback.HOL_ERR error =>
-            if is_nonlinear abstract andalso
-               not (contains_nonpolynomial_arithmetic abstract)
-            then arith_profile "nonlinear" nonlinear abstract
-            else raise Feedback.HOL_ERR error) atoms tm
+      fun with_nonlinear solve target = solve target
+        handle Feedback.HOL_ERR error =>
+          if is_nonlinear target andalso
+             not (contains_nonpolynomial_arithmetic target)
+          then arith_profile "nonlinear" nonlinear target
+          else raise Feedback.HOL_ERR error
+      fun linear target =
+        if term_contains_real_ty target
+        then arith_profile "real-arith" RealField.REAL_ARITH target
+        else arith_profile "int-arith" intLib.ARITH_PROVE target
     in
       if List.null atoms then raw tm
       else
-        (abstract_proof ()
-         handle Feedback.HOL_ERR _ =>
-           arith_profile "conditional-bounds"
-             (SmtResource.with_resource_step_time "Arithmetic"
-               "arith-conditional-bounds"
-               (arith_prove_conditional_bounds nonlinear atoms)) tm
+        (arith_prove_abstracted_conditionals (with_nonlinear raw)
+           (with_nonlinear linear) atoms tm
          handle Feedback.HOL_ERR error =>
-           if Option.isSome (SmtReplayImport.bounded_raw_size 256 tm)
-           then raw tm else raise Feedback.HOL_ERR error)
+           let val limit = SmtResource.scaled conditional_arith_node_budget in
+             case SmtReplayImport.bounded_raw_size limit tm of
+               SOME _ => raw tm
+             | NONE =>
+                 (SmtResource.step_breached (); raise Feedback.HOL_ERR error)
+           end)
     end
 
   (* cvc5 and Z3 may lower MIN/MAX or natural subtraction to conditionals.
      Normalize just that shape before arithmetic, rather than broadening the
      ordinary arithmetic path to case-split every goal. *)
-  fun arith_prove_conditional nonlinear tm =
+  fun arith_prove_conditional_using ring nonlinear tm =
     if not (contains_conditional tm) then
       raise Feedback.mk_HOL_ERR "Library" "arith_prove_conditional"
         "no conditional arithmetic subterm"
@@ -2937,20 +3039,24 @@ struct
           raise Feedback.mk_HOL_ERR "Library" "arith_prove_conditional"
             "conditional normalization made no progress"
         else
-          Thm.EQ_MP (Thm.SYM tm_eq_tm') (arith_prove_raw nonlinear tm')
+          Thm.EQ_MP (Thm.SYM tm_eq_tm')
+            (arith_prove_raw_using ring nonlinear tm')
       end
 
   (* The caller prepares the goal and supplies the same nonlinear search
      for the original target and for goals derived by conditional bounds. *)
-  fun arith_prove_with_cases nonlinear tm =
-    arith_prove_raw nonlinear tm
+  fun arith_prove_with_cases_using ring nonlinear tm =
+    arith_prove_raw_using ring nonlinear tm
     handle Feedback.HOL_ERR _ =>
-    arith_prove_conditional nonlinear tm
+    arith_prove_conditional_using ring nonlinear tm
     handle Feedback.HOL_ERR _ =>
     if is_nonlinear tm andalso not (contains_nonpolynomial_arithmetic tm) then
       arith_profile "nonlinear" nonlinear tm
     else raise Feedback.mk_HOL_ERR "Library" "arith_prove_with_cases"
       ("failed: " ^ term_to_string tm)
+
+  fun arith_prove_with_cases nonlinear tm =
+    arith_prove_with_cases_using int_ring_prove nonlinear tm
 
   fun NLA_TAC (goal as (_, term)) ctxt =
     if term_contains_real_ty term then

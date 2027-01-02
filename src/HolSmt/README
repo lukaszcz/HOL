@@ -11,7 +11,8 @@ CPC_ProofReplay.sml     Kernel-checked replay of supported CPC rules.
 CPC_RareInstance.{sig,sml}
                         Instances of cvc5's RARE rewrite rules, built as
                         unelaborated CPC terms.
-CPC_RareRules.sml       Generated table of cvc5's RARE rewrite rules.
+CPC_RareRules.sml       This table is generated from cvc5's Rewrites.eo.
+                        HOL proves every instance used in replay.
 Holmakefile             Makefile for Holmake.  Also builds the smtheap HOL
                         heap, the preloaded smtreplayheap for proof drivers,
                         and smtfloat-diff.exe.
@@ -39,7 +40,8 @@ SmtNonlinearProve.{sig,sml} Checked nonlinear arithmetic by case splits,
                         facts, including univariate polynomial certificates.
 SmtListedBits.{sig,sml} Proofs about a word given as a list of its bits.
 SmtSeqEquations.{sig,sml}
-                        Equations between concatenations of lists and strings.
+                        Concatenation, prefix, suffix, order and replacement
+                        proofs for lists and strings.
 SmtSeqProve.{sig,sml}   Checked proofs for SMT-LIB sequence operations.
 SmtStepProve.{sig,sml}  The general prover for one proof step of either
                         solver: propositional skeleton, then the provers of
@@ -49,8 +51,8 @@ SmtStepProve.{sig,sml}  The general prover for one proof step of either
                         congruence and first-order search.
 SmtStringProve.sml      Checked proofs for SMT-LIB String and RegLan operations.
 SmtWordProve.{sig,sml}  Checked proofs of bit-vector goals.
-SmtRegLanDecide.{sig,sml} Equivalence and inclusion of closed RegLan
-                        expressions, decided by derivatives.
+SmtRegLanDecide.{sig,sml} Checked membership, equivalence and inclusion for
+                        regular languages by Boolean reasoning and derivatives.
 SmtResource.sml         Budgets of ordered replay alternatives; term measures.
 SolverSpec.sml          Definition of SMT solvers.
 TRUSTED_CODE_BASE.md    Higher-order trusted-translation note.
@@ -121,9 +123,9 @@ target: `UNSAT NONE` from the generic SMT tactic is not an acceptable
 it is outside the checked `Z3_TAC` trusted-code-base boundary.
 
 `CVC_TAC` is the checked cvc5 tactic.  Its default proof format is cvc5 CPC
-with `--proof-granularity=dsl-rewrite`; the CPC parser version-gates every
-rule and the replay engine reconstructs a HOL theorem before `CVC.sml` checks
-its hypotheses, conclusion, and oracle tags.  Set `HOL4_CVC_EXECUTABLE` to
+with `--proof-granularity=dsl-rewrite` and `--proof-print-conclusion`.
+Replay reconstructs a HOL theorem before `CVC.sml` checks its hypotheses,
+conclusion, and oracle tags.  Set `HOL4_CVC_EXECUTABLE` to
 select cvc5, or set it to the empty string to disable cvc5.  If unset,
 HolSmt tries `CVC5` and then `cvc5` on `PATH`.  CPC is the sole checked
 cvc5 replay format.
@@ -406,18 +408,15 @@ Coverage within these rows is mechanism-based rather than a list of
 recorded proof shapes.  Core CPC terms cross one proved canonical-form
 boundary and arithmetic rewrites use polynomial normal forms.  Before linear
 arithmetic decision, a proof-producing one-pass conversion covers closed
-compounds for which resource-bounded EVAL produces a changed theorem.  The
-hard guards refuse inputs above 4096 syntax nodes or a traversal requiring a
-ninth closed-compound attempt; neither refusal returns a rewrite, and the
-step runs without the conversion.  Each EVAL call instead has a soft
-100000-step stopper.  At that boundary EVAL may return
-a partially changed, kernel-proved theorem, and replay accepts that partial
-rewrite.  A changed compound is not traversed again; an unchanged compound is
-traversed once to find nested EVAL-reducible compounds.  Wholly unsupported or
-unchanged terms produce no rewrite and remain for the other checked replay
-procedures, which may fail closed.  String and regex replay specializes
-parametric transition theorems for the state in the proof. String and sequence
-word equations share cancellation and length cuts. When these leave a split,
+compounds for which resource-bounded EVAL produces a changed theorem. The
+pass has admission budgets for syntax size and the number of compounds to
+try. Reaching either defers the conversion until a retry. Each EVAL call can
+produce a checked partial rewrite within its own budget. A changed compound
+is rewritten once. The conversion visits the children of unchanged compounds
+and leaves unresolved terms to other checked procedures. String and regex
+replay specializes parametric transition theorems for the proof state.
+String and sequence word equations share cancellation and length cuts.
+When these leave a split,
 search starts with a depth bound based on the equation system. A retry deepens
 the search under the caller's time budget. Sequence replay also normalizes
 numeral spellings and searches append-boundary witnesses.
@@ -453,8 +452,12 @@ then uses the general word decision procedures.
 CPC word replay supports whole-word extraction (`bv-extract-whole`),
 extraction from the lower word of a concatenation (`bv-extract-concat-1`),
 literal logical shifts (`bv-shl-by-const-1`, `bv-lshr-by-const-1`) and
-`bv-bitwise-slicing`. It also eliminates quantified word variables in
-conditions of the form `!x. word_1comp x <> a \/ P x`, when `a` does not
+`bv-bitwise-slicing`. It checks individual CPC steps for word repeat,
+unsigned word-to-integer and integer-to-word conversion, and signed and
+unsigned multiplication overflow. The `bv_poly_norm_eq` step derives an
+equivalence of word equalities from a premise equating the differences
+scaled by odd coefficients. Replay also eliminates quantified word variables
+in conditions of the form `!x. word_1comp x <> a \/ P x`, when `a` does not
 contain `x`.
 
 Use ordinary HOL strings for equality, ordering, `STRCAT`, `STRLEN`,
@@ -465,8 +468,7 @@ for the full SMT-LIB alphabet and regular-language operations.
 
 The transfer rewrites literal images to `SmtStr` values for checked replay.
 CPC replay uses substring identities for symbolic prefixes and suffixes.
-When cvc5 omits the result of `str-contains-refl`, replay derives it
-from the argument and checks any explicit result against that theorem.
+CPC replay derives the result of `str-contains-refl` from its argument.
 
 FloatingPoint replay covers goals stated over the canonical-NaN `smtfp`
 carrier.  Native `binary_ieee` goals reach the SMT FloatingPoint sort only
@@ -483,15 +485,34 @@ min/max/rem, round-to-integral, real and IEEE-bit conversions, and
 signed and unsigned bit-vector conversions.  Classifications include finite,
 signalling and integral values; guarded raw-result transfers preserve source
 zero signs rather than choosing an arbitrary structural zero.
+Transfer of native round-to-integral requires proof that the finite input
+cannot round to an integer outside the format, in addition to the nonzero
+result guard. Rounding toward zero (RTZ), or a fraction width at most the
+maximum unbiased exponent, suffices for the overflow condition. Replay can
+also discharge the condition on closed operands by checked evaluation.
 It does not claim that raw `float` record equality is SMT FloatingPoint
 equality: any residual raw-float term is emitted with an uninterpreted sort,
 never an FP sort.  Checked Z3 and cvc5 replay covers the corpus-demonstrated
 part of this surface; unsupported symbolic shapes are named D2 gates.
 
-Checked replay lowers format conversion and signed and unsigned word
-conversion through proved word circuits. It evaluates real conversions whose
-arguments are closed. Open real conversions enter the graph as opaque
-floating-point inputs.
+Checked replay lowers square root, rounding to an integral value, format
+conversion, and signed and unsigned word conversion through proved word
+circuits. The integral-rounding circuit handles symbolic operands.
+Checked Z3 covers the nested integral-rounding selftest, and both checked
+Z3 and cvc5 cover its signed-zero companion. Symbolic
+square-root lowering requires a packed width below 32 bits. Replay
+evaluates real conversions whose arguments are closed. Open real
+conversions enter the graph as opaque floating-point inputs. The
+`fp.rem` word circuit retains the full aligned dividend and has a checked
+all-format correspondence theorem. Shared proved simplification handles
+divisor terms matching the canonical `smtfp_pzero` and `smtfp_pinf`
+constants before either checked solver is called. Other expressions that
+evaluate to zero or infinity are not covered by that simplifier. The solver
+is still invoked and its theorem is transported through the proof.
+The same laws are also available later to proof-local floating-point
+rewrite replay; that use checks proof steps after a solver response.
+Z3's incorrect finite nonzero remainder rewrite is refused by checked
+replay.
 
 Phase 4 FloatingPoint support and diagnostic matrix:
 
@@ -721,8 +742,9 @@ relates those images to the HOL data used by functions and constructors.
 
 A constant defined by recursion over a list, string or non-literal number, or
 by choice, stays uninterpreted, so that `sat` for a goal that mentions one
-need not be a countermodel.  The same holds for w2n, w2i and i2w in the
-checked tactics, whose replay has no rules for the native conversions.
+need not be a countermodel. The first question leaves `w2n`, `w2i` and
+`i2w` uninterpreted. The interpreted question uses the native Int and
+bit-vector conversions in both checked and oracle tactics.
 
 Checked replay architecture and kernel boundary:
 
@@ -755,25 +777,17 @@ and the experimental kernel.  Outside HolSmt and HolSat, the libraries it
 uses carry only independent additions; existing definitions, interfaces and
 initialization are unchanged.
 
-Checked replay accepts proof text of any size. A caller can set a deadline
-for the whole invocation. Each proof step and final obligation starts with
-the initial limits. If a round fails with a `HOL_ERR` after reaching a
-scalable limit, replay retries from the same input with eight times the
-previous scalable limits. Success or a failure without a limit hit ends
-replay of that step or obligation. Caller timeouts and interrupts propagate.
+Replay budgets determine the order of checked procedures for each proof
+step and final obligation. Each starts with the initial budgets. If its
+methods decline after reaching a scalable budget, replay retries the same
+obligation with larger budgets. Some methods also have a local continuation
+that runs after the other methods decline. A successful method ends replay
+of the obligation. Failure without a budget hit produces a diagnostic.
 
-Local replay ladders try their procedures in order. If the other methods
-decline, a method that reached its own bound can run a local continuation.
-The general prover's case-split and final Metis searches use the scaled
-clock in each round and receive more time through replay retries. Fixed
-format restrictions and independent termination guards keep their own
-bounds.
-
-The initial per-attempt limits in `SmtResource.sml` are 200,000 term nodes
-and 10 seconds for bit blasting, 2,000,000 term nodes and 90 seconds for
-bit-vector replay, and 8,192 DAG nodes and 30 seconds for skeleton replay.
-Deferred hypothesis entailment starts with 10 seconds. Metis rungs and the
-general prover's case-split search start with 1 second each.
+CPU budgets for bit blasting, hypothesis entailment, case splitting and
+Metis grow with the replay round. A caller can set a deadline for the whole
+invocation. That deadline and caller interrupts terminate ongoing retries.
+The floating-point support restrictions described above still apply.
 
 CPU budgets use the replaying thread's time from `/proc/thread-self/stat`
 where available, or the lesser of wall-clock and process CPU time. A
@@ -870,15 +884,15 @@ proof format is CPC at `dsl-rewrite` granularity.
 
 - `CVC.sml` records the original goal, invokes cvc5 in CPC mode, validates the
   reconstructed theorem against that goal, and rejects oracle tags.
-- `CPC_Proof.sml` version-gates the cvc5 CPC rule vocabulary.
-- `CPC_ProofParser.sml` treats CPC proof text as untrusted input; unknown
-  constructs or rules fail with the cvc5 version in the diagnostic.
-- `CPC_ProofReplay.sml` reconstructs supported steps through HOL kernel
-  inferences and checked tactic certificates. If a rewrite handler declines
-  or proves a different conclusion, the shared step prover tries the stated
-  conclusion from the cited premises. A rewrite without its own handler
-  uses the shared prover directly. When cvc5 omits the conclusion, replay
-  builds it from the published rewrite schema and the proof arguments.
+- `CPC_Proof.sml` selects specialized handlers for the measured CPC dialect.
+- `CPC_ProofParser.sml` treats proof text as untrusted input. Definitions
+  and printed conclusions are elaborated on demand in their original
+  declaration environments.
+- `CPC_ProofReplay.sml` reconstructs each step through HOL kernel inferences
+  and checked tactic certificates. When a rule has no specialized handler
+  or its handler declines, the shared step prover tries the stated
+  conclusion from the cited premises. When a rewrite omits its conclusion,
+  replay builds it from the published rewrite schema and proof arguments.
 
 `CVC_ORACLE_TAC` and `CVC.CVC_SMT_Oracle` are outside this checked boundary.
 For `CVC_TAC`, `UNSAT NONE` is not accepted: CPC replay must produce

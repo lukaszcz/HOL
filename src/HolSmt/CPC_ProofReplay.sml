@@ -21,8 +21,6 @@ local
   val reglan_ty =
     Type.mk_thy_type {Thy = "smtstring", Tyop = "reglan", Args = []}
 
-  val rare_seq_contains_refl = HolSmtTheory.IS_SUBLIST_refl
-
   fun profile name f x =
     Profile.profile_with_exn_name name f x
 
@@ -57,6 +55,10 @@ local
       fun visit AtomicProvenance = emit "atom"
         | visit (ParameterProvenance name) =
             (emit "parameter("; emit name; emit ")")
+        | visit (ArithmeticReductionProvenance _) =
+            emit "arithmetic reduction operand syntax"
+        | visit StringReductionValueOperand =
+            emit "string reduction value operand"
         | visit (ApplicationProvenance (head, operands)) =
             (emit "application("; emit head; emit ",";
              visit_operands operands; emit ")")
@@ -89,38 +91,6 @@ local
      so a later CONG still has the exact source tree it must rewrite.  An
      unavailable or ambiguous occurrence is deliberately not compacted: it
      may contain a conjunction and must continue to fail closed. *)
-  val provenance_bucket_count = 4093
-
-  fun provenance_bucket item =
-    let
-      (* Bucket hints must stay cheap on wide occurrences or long names:
-         a shared occurrence can be looked up once per incoming edge. *)
-      fun string_hash string =
-        let
-          val limit = Int.min (String.size string, 32)
-          fun loop index hash =
-            if index = limit then hash
-            else loop (index + 1)
-              ((hash * 33 + Char.ord (String.sub (string, index))) mod
-               provenance_bucket_count)
-        in loop 0 5381 end
-      fun arity 0 _ = 0
-        | arity _ [] = 0
-        | arity left (_ :: rest) = 1 + arity (left - 1) rest
-      val code = case item of
-          AtomicProvenance => 0
-        | ParameterProvenance name => 59 * string_hash name
-        | ApplicationProvenance (head, operands) =>
-            17 * string_hash head + arity 8 operands
-        | BinderProvenance (head, _) => 31 * string_hash head + 1
-        | BinderBlockProvenance (head, size, _) =>
-            37 * string_hash head + size
-        | EqualityProvenance _ => 41
-        | ConjunctionProvenance (_, operands) => 43 + arity 8 operands
-        | UnavailableProvenance reason => 47 * string_hash reason
-        | AmbiguousProvenance reason => 53 * string_hash reason
-    in code mod provenance_bucket_count end
-
   fun may_hold_conjunction root =
     let
       fun matches (ConjunctionProvenance _) = true
@@ -195,10 +165,9 @@ local
   fun definitely_no_conjunction AtomicProvenance = true
     | definitely_no_conjunction root = not (may_hold_conjunction root)
 
-  (* Live metadata retains equality endpoints and source binder blocks because
-     semantic rules consume those exact boundaries even when no conjunction
-     occurs below them.  Other conjunction-irrelevant application and binder
-     shells can still be collapsed to keep large arithmetic proofs bounded. *)
+  (* Keep equality endpoints and source binder blocks. An enclosing shell
+     can collapse only if no conjunction or concatenation boundary needs
+     its path. *)
   fun compact_live_provenance AtomicProvenance = AtomicProvenance
     | compact_live_provenance (item as UnavailableProvenance _) = item
     | compact_live_provenance (item as AmbiguousProvenance _) = item
@@ -226,16 +195,18 @@ local
                   case item of
                     AtomicProvenance => (AtomicProvenance, true, false)
                   | ParameterProvenance _ => (item, true, false)
+                  | ArithmeticReductionProvenance _ => (item, true, false)
+                  | StringReductionValueOperand => (item, true, false)
                   | UnavailableProvenance _ => (item, false, false)
                   | AmbiguousProvenance _ => (item, false, false)
                   | EqualityProvenance (left, right) =>
                       let
-                        val (left', left_clear, left_block) = summarize left
-                        val (right', right_clear, right_block) =
+                        val (left', drop_left, left_block) = summarize left
+                        val (right', drop_right, right_block) =
                           summarize right
                       in
                         (EqualityProvenance (left', right'),
-                         left_clear andalso right_clear,
+                         drop_left andalso drop_right,
                          left_block orelse right_block)
                       end
                   | ConjunctionProvenance (source, operands) =>
@@ -266,26 +237,28 @@ local
                   | ApplicationProvenance (head, operands) =>
                       let
                         val summaries = List.map summarize operands
-                        val clear = List.all #2 summaries
                         val block = List.exists #3 summaries
-                        val compact = if clear andalso not block then
+                        val concat = head = "str.++" orelse head = "seq.++" orelse
+                          head = "re.++"
+                        val droppable = not concat andalso List.all #2 summaries
+                        val compact = if droppable andalso not block then
                             AtomicProvenance
                           else ApplicationProvenance
                             (head, List.map #1 summaries)
-                      in (compact, clear, block) end
+                      in (compact, droppable, block) end
                   | BinderProvenance (head, body) =>
                       let
-                        val (body', clear, block) = summarize body
-                        val compact = if clear andalso not block then
+                        val (body', droppable, block) = summarize body
+                        val compact = if droppable andalso not block then
                             AtomicProvenance
                           else BinderProvenance (head, body')
-                      in (compact, clear, block) end
+                      in (compact, droppable, block) end
                   | BinderBlockProvenance (head, size, body) =>
                       let
-                        val (body', clear, _) = summarize body
+                        val (body', droppable, _) = summarize body
                       in
                         (BinderBlockProvenance (head, size, body'),
-                         clear, true)
+                         droppable, true)
                       end
                 val _ = put (bucket, (item, result) :: entries bucket)
               in result end
@@ -347,15 +320,24 @@ local
     else plain_shape
 
   fun term_shape term =
-    if Term.is_comb term then
+    if CPC_ProofParser.is_binder term then
+      SmtPointerTable.memo (!term_shapes) term (fn () =>
+        let val binder = {conjunction = false, regroups = false, binder = true}
+        in
+          case CPC_ProofParser.closure_parts term of
+            SOME parts => List.foldl (fn (part, shape) =>
+              join_shapes (term_shape part) shape) binder parts
+          | NONE =>
+              (case CPC_ProofParser.open_binder term of
+                 SOME {body, ...} => join_shapes binder (term_shape body)
+               | NONE => unshared_shape term)
+        end)
+    else if Term.is_comb term then
       SmtPointerTable.memo (!term_shapes) term (fn () =>
         let val (operator, operand) = Term.dest_comb term in
           application_shape term
             (join_shapes (term_shape operator) (term_shape operand))
         end)
-    else if Term.is_abs term then
-      SmtPointerTable.memo (!term_shapes) term (fn () =>
-        unshared_shape term)
     else plain_shape
 
   val term_contains_conjunction = #conjunction o term_shape
@@ -449,10 +431,6 @@ local
      replay of a large, already explicit CPC proof DAG.  Actual insert/probe
      work also passes through the one shared fast-path resource boundary
      below. *)
-  val theorem_cache_enabled =
-    OS.Process.getEnv "HOL4_CPC_THEOREM_CACHE" = SOME "1" andalso
-    not (Library.no_fastpath ())
-
   (* The theorem cache is a replay acceleration only: CPC's explicit premise
      graph is the authoritative liveness relation.  Retain just small,
      hypothesis-free results, whose contexts cannot capture a large scope,
@@ -463,27 +441,24 @@ local
 
   val max_cached_theorem_entries = 1024
 
-  fun cacheable_theorem theorem =
-    HOLset.isEmpty (Thm.hypset theorem) andalso
-    SmtResource.dag_nodes_up_to
-      (max_cached_theorem_dag_nodes + 1) (Thm.concl theorem) <=
+  fun cacheable_conclusion term =
+    SmtResource.dag_nodes_up_to (max_cached_theorem_dag_nodes + 1) term <=
     max_cached_theorem_dag_nodes
 
   type cache_stats = {
+    enabled : bool,
     hits : int ref,
     misses : int ref,
-    context_rejections : int ref,
-    omitted_bypasses : int ref,
     cardinality : int ref,
     peak_cardinality : int ref,
     step_cardinality : int ref
   }
 
   fun new_cache_stats () : cache_stats = {
+    enabled = OS.Process.getEnv "HOL4_CPC_THEOREM_CACHE" = SOME "1" andalso
+      not (Library.no_fastpath ()),
     hits = ref 0,
     misses = ref 0,
-    context_rejections = ref 0,
-    omitted_bypasses = ref 0,
     cardinality = ref 0,
     peak_cardinality = ref 0,
     step_cardinality = ref 0
@@ -492,16 +467,6 @@ local
   type cached_theorem = {
     thm : Thm.thm
   }
-
-  datatype cache_probe_outcome =
-      CacheProbeHit of {
-        theorem : Thm.thm,
-        context_rejections : int,
-        hypfree : bool
-      }
-    | CacheProbeMiss of {
-        context_rejections : int
-      }
 
   type replay_result = {
     thm : Thm.thm,
@@ -646,10 +611,7 @@ local
       (SmtReplayImport.FVL_dag [tm] Term.empty_tmset))
 
   fun cache_thm state thm =
-    if not theorem_cache_enabled then
-      (profile_event "CPC(cache:insert_disabled)";
-       state)
-    else if not (cacheable_theorem thm) then
+    if not (HOLset.isEmpty (Thm.hypset thm)) then
       (profile_event "CPC(cache:insert_not_cacheable)";
        state)
     else
@@ -657,15 +619,22 @@ local
         val stats = #cache_stats state
         val reset = !(#cardinality stats) >= max_cached_theorem_entries
         val thm_cache = if reset then Net.empty else #thm_cache state
-        val () = if reset then profile_event "CPC(cache:reset)" else ()
+        val conclusion = Thm.concl thm
+        (* Admit the native tree before the DAG counter can open a binder. *)
+        fun insert () =
+          if cacheable_conclusion conclusion then
+            SOME (Net.insert (conclusion, {thm = thm}) thm_cache)
+          else NONE
       in
-      case Library.optional_fastpath "CPC theorem cache" (Thm.concl thm)
-          (fn () => Net.insert (Thm.concl thm, {thm = thm})
-            thm_cache) () of
+      case Library.optional_fastpath "CPC theorem cache" conclusion insert () of
         NONE =>
         (profile_event "CPC(cache:insert_budget_refused)";
          state)
-      | SOME thm_cache => let
+      | SOME NONE =>
+        (profile_event "CPC(cache:insert_not_cacheable)";
+         state)
+      | SOME (SOME thm_cache) => let
+          val () = if reset then profile_event "CPC(cache:reset)" else ()
           val cardinality = if reset then 1 else !(#cardinality stats) + 1
           val () = #cardinality stats := cardinality
           val () = #peak_cardinality stats :=
@@ -764,76 +733,27 @@ local
     handle Redblackmap.NotFound =>
       raise ERR what ("CPC premise step '" ^ id ^ "' was not found")
 
+  fun theorem_cache_enabled (state : state) = #enabled (#cache_stats state)
+
   fun cached_thm state tm =
-    if not theorem_cache_enabled then
+    if not (theorem_cache_enabled state) then
       (profile_event "CPC(cache:probe_disabled)";
        raise ERR "cached_thm" "CPC theorem cache is disabled")
-    else let
+    else
+      let
         fun compute () =
-          let
-            val available = HOLset.addList
-              (#asserted_hyps state, #scope_hyps state)
-            fun conclusion_matches cached =
-              Term.aconv (Thm.concl (#thm cached)) tm
-            fun context_available cached =
-              HOLset.isSubset (Thm.hypset (#thm cached), available)
-            fun is_raw_assumption cached =
-              HOLset.member
-                (Thm.hypset (#thm cached), Thm.concl (#thm cached))
-            fun classify (cached, acc as (derived, raw, rejected)) =
-              if not (conclusion_matches cached) then acc
-              else if not (context_available cached) then
-                (derived, raw, rejected + 1)
-              else if Option.isSome derived then acc
-              else if not (is_raw_assumption cached) then
-                (SOME cached, raw, rejected)
-              else if Option.isSome raw then acc
-              else (derived, SOME cached, rejected)
-            val (derived, raw, context_rejections) = List.foldl classify
-              (NONE, NONE, 0) (Net.match tm (#thm_cache state))
-            val selected = case derived of NONE => raw | SOME _ => derived
-          in
-            case selected of
-              SOME cached => CacheProbeHit {
-                theorem = #thm cached,
-                context_rejections = context_rejections,
-                hypfree = HOLset.isEmpty (Thm.hypset (#thm cached))
-              }
-            | NONE => CacheProbeMiss {
-                context_rejections = context_rejections
-              }
-          end
-
-        fun commit_rejections count =
-          let
-            val stats = #cache_stats state
-            val () = #context_rejections stats :=
-              !(#context_rejections stats) + count
-            fun emit 0 = ()
-              | emit remaining =
-                  (profile_event "CPC(cache:context_rejected)";
-                   emit (remaining - 1))
-          in
-            emit count
-          end
-
-        fun commit outcome =
-          case outcome of
-            CacheProbeHit {theorem, context_rejections, hypfree} =>
-              (commit_rejections context_rejections;
-               #hits (#cache_stats state) :=
-                 !(#hits (#cache_stats state)) + 1;
+          List.find (fn {thm} => Term.aconv (Thm.concl thm) tm)
+            (Net.match tm (#thm_cache state))
+        val stats = #cache_stats state
+        fun commit (SOME {thm}) =
+              (#hits stats := !(#hits stats) + 1;
                profile_event "CPC(cache:hit)";
-               if hypfree then profile_event "CPC(cache:hypfree_hit)"
-               else ();
-               theorem)
-          | CacheProbeMiss {context_rejections} =>
-              (commit_rejections context_rejections;
-               #misses (#cache_stats state) :=
-                 !(#misses (#cache_stats state)) + 1;
+               profile_event "CPC(cache:hypfree_hit)";
+               thm)
+          | commit NONE =
+              (#misses stats := !(#misses stats) + 1;
                profile_event "CPC(cache:miss)";
-               raise ERR "cached_thm"
-                 "no alpha-identical cached CPC theorem")
+               raise ERR "cached_thm" "no alpha-identical cached CPC theorem")
       in
         case Library.optional_fastpath "CPC theorem cache" tm compute () of
           NONE =>
@@ -846,8 +766,6 @@ local
     let val stats = #cache_stats state in {
       hits = !(#hits stats),
       misses = !(#misses stats),
-      context_rejections = !(#context_rejections stats),
-      omitted_bypasses = !(#omitted_bypasses stats),
       cardinality = !(#cardinality stats),
       peak_cardinality = !(#peak_cardinality stats),
       step_cardinality = !(#step_cardinality stats)
@@ -863,23 +781,13 @@ local
       profile_event ("CPC(steps:cardinality=" ^ Int.toString steps ^ ")")
     end
 
-  (* Tactics receive the original theorems as lemmas, but their goal context
-     must be exactly the union of the original hypotheses.  Replacing theorem
-     premises with fresh assumptions loses provenance (and lets METIS
-     instantiate problem variables), which is unsound for CPC replay. *)
-  fun metis_prove thms target =
-    let
-      val hyps = List.foldl
-        (fn (thm, acc) => HOLset.union (acc, Thm.hypset thm))
-        Term.empty_tmset thms
-    in
-      profile "CPC(rung:resolution/METIS)" Tactical.TAC_PROOF
-        ((HOLset.listItems hyps, target), metisLib.METIS_TAC thms)
-    end
-
   fun expect_one_arg name args =
     case args of [arg] => arg
     | _ => raise ERR name "expected exactly one CPC :args term"
+
+  fun operand_index name numeral =
+    Arbnum.toInt numeral
+    handle Overflow => raise ERR name "CPC operand index is out of range"
 
   fun expect_one_premise name prems =
     case prems of [prem] => prem
@@ -909,6 +817,7 @@ local
   fun replay_reglan_cong_from_source source prems =
     let
       val (left, right) = dest_reglan_equiv source
+      val same = SmtRegLanProve.new_operand_equality ()
       val (left_premise, right_premise) =
         case prems of
           [left_premise, right_premise] =>
@@ -916,19 +825,19 @@ local
         | _ => raise ERR "cong"
             "RegLan relation congruence expects two operand premises"
       fun orient operand premise =
-        let val (source, destination) =
-          dest_reglan_equiv (Thm.concl premise)
-        in
-          if Term.aconv source operand then premise
-          else if Term.aconv destination operand then replay_reglan_sym premise
+        let val (first, last) = dest_reglan_equiv (Thm.concl premise) in
+          if same (first, operand) then (premise, last)
+          else if same (last, operand) then
+            (replay_reglan_sym premise, first)
           else raise ERR "cong"
             "RegLan congruence premise does not start at its source operand"
         end
-      val left_premise = orient left left_premise
-      val right_premise = orient right right_premise
+      val (left_premise, left') = orient left left_premise
+      val (right_premise, right') = orient right right_premise
+      val target = boolSyntax.mk_eq
+        (source, SmtRegLanProve.mk_equiv (left', right'))
     in
-      Drule.MATCH_MP smtstringTheory.reglan_equiv_equiv_eq
-        (Thm.CONJ left_premise right_premise)
+      replay_reglan_cong target [left_premise, right_premise]
     end
 
   (* Omitted-conclusion CONG/NARY_CONG steps name the source application in
@@ -939,6 +848,7 @@ local
   fun replay_reglan_producer_cong_from_source source prems =
     let
       val remaining = ref prems
+      val same = SmtRegLanProve.new_operand_equality ()
       fun take orient operand fallback =
         let
           fun search skipped [] = (fallback operand, operand)
@@ -954,8 +864,8 @@ local
         let
           val (left, right) = dest_reglan_equiv (Thm.concl premise)
         in
-          if Term.aconv left operand then (premise, right)
-          else if Term.aconv right operand then
+          if same (left, operand) then (premise, right)
+          else if same (right, operand) then
             (replay_reglan_sym premise, left)
           else raise ERR "cong"
             "RegLan premise does not rewrite this constructor operand"
@@ -964,8 +874,8 @@ local
         let
           val (left, right) = boolSyntax.dest_eq (Thm.concl premise)
         in
-          if Term.aconv left operand then (premise, right)
-          else if Term.aconv right operand then (Thm.SYM premise, left)
+          if same (left, operand) then (premise, right)
+          else if same (right, operand) then (Thm.SYM premise, left)
           else raise ERR "cong"
             "equality premise does not rewrite this constructor operand"
         end
@@ -981,40 +891,41 @@ local
         case Lib.total Term.dest_thy_const head of
           SOME {Thy, Name, ...} => Thy = thy andalso Name = name
         | NONE => false
-      fun semantic_target destination =
+      fun semantic_target destination oriented =
         let
           val _ = require_consumed ()
           val target = Term.list_mk_comb
             (reglan_equiv_tm, [source, destination])
         in
-          replay_reglan_cong target prems
+          replay_reglan_cong target oriented
         end
       val (head, operands) = boolSyntax.strip_comb source
       fun unary make =
         case operands of
           [regex] =>
-            let val (_, regex') = reglan_operand regex
-            in semantic_target (make regex') end
+            let val (premise, regex') = reglan_operand regex
+            in semantic_target (make regex') [premise] end
         | _ => raise ERR "cong" "RegLan unary constructor has wrong arity"
       fun binary make =
         case operands of
           [left, right] =>
             let
-              val (_, left') = reglan_operand left
-              val (_, right') = reglan_operand right
+              val (left_premise, left') = reglan_operand left
+              val (right_premise, right') = reglan_operand right
             in
-              semantic_target (make left' right')
+              semantic_target (make left' right') [left_premise, right_premise]
             end
         | _ => raise ERR "cong" "RegLan binary constructor has wrong arity"
       fun rebuild operator arguments = Term.list_mk_comb (operator, arguments)
       fun conditional () =
         let
           val (test, yes, no) = boolSyntax.dest_cond source
-          val (_, test') = equality_operand test
-          val (_, yes') = reglan_operand yes
-          val (_, no') = reglan_operand no
+          val (guard, test') = equality_operand test
+          val (yes_premise, yes') = reglan_operand yes
+          val (no_premise, no') = reglan_operand no
         in
           semantic_target (boolSyntax.mk_cond (test', yes', no'))
+            [guard, yes_premise, no_premise]
         end
     in
       if boolSyntax.is_cond source then conditional ()
@@ -1051,97 +962,90 @@ local
             (string_premise, regex_premise)
         | _ => raise ERR "cong"
             "smt_in_re congruence expects two operand premises"
-      val (string_source, string_destination) =
-        boolSyntax.dest_eq (Thm.concl string_premise)
+      val same = SmtRegLanProve.new_operand_equality ()
+      fun orient operand dest symmetric premise =
+        let val (first, last) = dest (Thm.concl premise) in
+          if same (first, operand) then (premise, last)
+          else if same (last, operand) then (symmetric premise, first)
+          else raise ERR "cong"
+            "membership congruence premise has a different source operand"
+        end
       val (string_premise, string_destination) =
-        if Term.aconv string_source string then
-          (string_premise, string_destination)
-        else if Term.aconv string_destination string then
-          (Thm.SYM string_premise, string_source)
-        else raise ERR "cong"
-          "string congruence premise does not start at its source operand"
-      val (regex_source, regex_destination) =
-        dest_reglan_equiv (Thm.concl regex_premise)
+        orient string boolSyntax.dest_eq Thm.SYM string_premise
       val (regex_premise, regex_destination) =
-        if Term.aconv regex_source regex then
-          (regex_premise, regex_destination)
-        else if Term.aconv regex_destination regex then
-          (replay_reglan_sym regex_premise, regex_source)
-        else raise ERR "cong"
-          "RegLan congruence premise does not start at its source operand"
-      fun membership string regex = Term.list_mk_comb
-        (Term.prim_mk_const {Thy = "smtstring", Name = "smt_in_re"},
-         [string, regex])
-      val binder = Term.variant
-        (Term.free_vars source @ Term.free_vars (Thm.concl string_premise))
-        (Term.mk_var ("cpc_string", Term.type_of string))
-      val string_lift = Conv.BETA_RULE (Thm.AP_TERM
-        (Term.mk_abs (binder, membership binder regex)) string_premise)
-      val regex_target = boolSyntax.mk_imp
-        (Thm.concl regex_premise,
-         boolSyntax.mk_eq
-           (membership string_destination regex,
-            membership string_destination regex_destination))
-      val generic = Drule.SPEC_ALL
-        smtstringTheory.smt_in_re_equiv_eq
-      val specialized = Drule.INST_TY_TERM
-        (Term.match_term (Thm.concl generic) regex_target) generic
-      val regex_lift = Thm.MP specialized regex_premise
+        orient regex dest_reglan_equiv replay_reglan_sym regex_premise
+      val target = boolSyntax.mk_eq
+        (source, Term.list_mk_comb
+          (head, [string_destination, regex_destination]))
     in
-      Thm.TRANS string_lift regex_lift
+      replay_reglan_cong target [string_premise, regex_premise]
     end
 
-  fun replay_refl conclusion args =
-    case conclusion of
-      SOME eq =>
-        (case Lib.total dest_reglan_equiv eq of
-           SOME (left, right) =>
-             if Term.aconv left right then replay_reglan_refl left
-             else raise ERR "refl"
-               "CPC RegLan refl conclusion is not reflexive"
-         | NONE =>
-             let val (left, right) = boolSyntax.dest_eq eq in
-               if Term.aconv left right then Thm.REFL left
-               else raise ERR "refl" "CPC refl conclusion is not reflexive"
-             end)
-    | NONE =>
-        let val argument = expect_one_arg "refl" args in
-          if Type.compare
-              (Term.type_of argument, reglan_ty) = EQUAL
-          then replay_reglan_refl argument
-          else Thm.REFL argument
-        end
+  fun replay_refl args =
+    let val argument = expect_one_arg "refl" args in
+      if Type.compare (Term.type_of argument, reglan_ty) = EQUAL then
+        replay_reglan_refl argument
+      else Thm.REFL argument
+    end
 
   fun replay_eq_refl args =
     Drule.EQT_INTRO (Thm.REFL (expect_one_arg "eq-refl" args))
 
-  (* Each SPEC rebuilds the body, with the operands earlier SPECs put
-     there.  Fresh variables and one INST keep compound operands shared. *)
   fun replay_instantiate args prems =
     let
       val premise = expect_one_premise "instantiate" prems
       fun atomic term = Term.is_var term orelse Term.is_const term
+      fun ordinary earlier =
+        if List.all atomic earlier then Drule.SPECL args premise
+        else
+          let val variables = List.map (Term.genvar o Term.type_of) args in
+            Thm.INST (ListPair.mapEq (fn (redex, residue) =>
+                {redex = redex, residue = residue}) (variables, args))
+              (Drule.SPECL variables premise)
+          end
     in
       case List.rev args of
-        _ :: earlier =>
-          if List.all atomic earlier then Drule.SPECL args premise
-          else
-            let val variables = List.map (Term.genvar o Term.type_of) args
-            in
-              Thm.INST (ListPair.map (fn (variable, arg) =>
-                  {redex = variable, residue = arg}) (variables, args))
-                (Drule.SPECL variables premise)
-            end
-      | [] => premise
+        [] => premise
+      | _ :: earlier =>
+          if CPC_ProofParser.contains_compact (Thm.concl premise) orelse
+             List.exists CPC_ProofParser.contains_compact args then
+            CPC_ProofParser.specialize_cpc args premise
+          else CPC_ProofParser.finish_ordinary_specialization
+            args premise (ordinary earlier)
     end
 
   fun conversion_equal name conv target =
     Library.conversion_equal name conv (boolSyntax.dest_eq target)
 
+  fun beta_boundary tm =
+    if CPC_ProofParser.contains_compact tm then
+      Conv.QCONV CPC_ProofParser.beta_cpc tm
+    else Thm.BETA_CONV tm
+
   fun replay_beta_reduce args =
-    conversion_equal "beta-reduce"
-      (Conv.TOP_DEPTH_CONV Thm.BETA_CONV)
-      (expect_one_arg "beta-reduce" args)
+    let
+      val target = expect_one_arg "beta-reduce" args
+      val (left, right) = boolSyntax.dest_eq target
+      fun directed source expected =
+        let
+          val theorem = if CPC_ProofParser.contains_compact source then
+            CPC_ProofParser.beta_cpc_depth source
+          else Conv.TOP_DEPTH_CONV Thm.BETA_CONV source
+          val result = boolSyntax.rhs (Thm.concl theorem)
+        in Thm.TRANS theorem (CPC_ProofParser.align_cpc_binders result expected)
+        end
+        handle Conv.UNCHANGED => raise ERR "beta-reduce"
+          "conversion made no change"
+    in
+      if CPC_ProofParser.contains_compact left orelse
+         CPC_ProofParser.contains_compact right then
+        (directed left right
+         handle Feedback.HOL_ERR _ => Thm.SYM (directed right left))
+      else (conversion_equal "beta-reduce" (Conv.TOP_DEPTH_CONV Thm.BETA_CONV)
+        target handle Feedback.HOL_ERR error =>
+          (Thm.ALPHA left right handle Feedback.HOL_ERR _ =>
+            raise Feedback.HOL_ERR error))
+    end
 
   fun replay_lambda_elim args =
     let
@@ -1185,31 +1089,6 @@ local
 
   fun canonical_term target =
     boolSyntax.rhs (Thm.concl (SmtReplayCanon.cpc_canon_conv target))
-
-  (* Normalize the certificate conclusion with 'canon', check that the
-     replayed result matches it, and map the result back to the conclusion
-     the certificate declared. Semantic validation and checked nodewise
-     transport are mandatory, independently of optional cache capacity. *)
-  fun restore_with canon what name conclusion theorem =
-    case conclusion of
-      NONE => theorem
-    | SOME target =>
-        let
-          val target_norm = canon target
-          val normalized_target = boolSyntax.rhs (Thm.concl target_norm)
-          val order = SmtSkeletonProve.new_semantic_order ()
-          val _ = order (Thm.concl theorem,normalized_target) = EQUAL orelse
-            raise ERR name
-              (what ^ " result differs from the certificate conclusion; " ^
-               "result=" ^ Library.term_to_string (Thm.concl theorem) ^
-               "; target=" ^ Library.term_to_string normalized_target)
-        in
-          Thm.EQ_MP (Thm.SYM target_norm)
-            (SmtSkeletonProve.exact_conclusion normalized_target theorem)
-        end
-
-  val restore_canonical_conclusion =
-    restore_with SmtReplayCanon.cpc_canon_conv "canonical"
 
   fun canonical_premises prems =
     List.map SmtReplayCanon.cpc_canon_rule prems
@@ -1331,10 +1210,6 @@ local
     in
       convert
     end
-
-  fun restore_strong_canonical_conclusion canon name conclusion theorem =
-    restore_with canon "strong canonical" name conclusion
-      (Conv.CONV_RULE canon theorem)
 
   (* Canonicalization can discharge a premise completely.  Such a proof is
      logically neutral in the surrounding chain, but its hypotheses must
@@ -1652,17 +1527,8 @@ local
   fun replay_true_intro prems =
     Drule.EQT_INTRO (expect_one_premise "true_intro" prems)
 
-  fun replay_evaluate conclusion args =
-    let val arg = expect_one_arg "evaluate" args
-        val th = SmtReplayCanon.ground_evaluate_conv arg
-    in
-      case conclusion of
-        NONE => th
-      | SOME target =>
-          if Term.aconv (Thm.concl th) target then th
-          else raise ERR "evaluate"
-            "CPC evaluate result differs from its declared conclusion"
-    end
+  fun replay_evaluate args =
+    SmtReplayCanon.ground_evaluate_conv (expect_one_arg "evaluate" args)
 
   fun conjunction_source_name ParsedConjunction = "parsed"
     | conjunction_source_name RecoveredConjunction = "recovered"
@@ -1673,14 +1539,14 @@ local
     | conjunction_source_name EqResolveConjunction = "eq_resolve"
     | conjunction_source_name CongruenceConjunction = "congruence"
 
-  fun replay_and_elim conclusion args (premise_step : replayed_step) =
+  fun replay_and_elim args (premise_step : replayed_step) =
     let
       val premise = step_theorem premise_step
       val conjunction = Thm.concl premise
       val provenance = step_provenance premise_step
-      val index =
-        Arbnum.toInt (numSyntax.dest_numeral (intSyntax.dest_injected
-          (expect_one_arg "and_elim" args)))
+      val index_term = expect_one_arg "and_elim" args
+      val index = operand_index "and_elim"
+        (numSyntax.dest_numeral (intSyntax.dest_injected index_term))
       val _ = boolSyntax.is_conj conjunction orelse raise ERR "and_elim"
         ("CPC and_elim premise is no conjunction: " ^
          Library.term_to_string conjunction)
@@ -1703,12 +1569,6 @@ local
              recovered_checked_provenance
                "and_elim selected an operand after metadata compaction"
                conjunct)
-      val _ = case conclusion of
-          NONE => ()
-        | SOME target =>
-            if Term.aconv target (Thm.concl theorem) then ()
-            else raise ERR "and_elim"
-              "declared CPC result differs from its indexed conjunct"
     in
       (theorem, conjunct_provenance)
     end
@@ -1729,89 +1589,14 @@ local
     handle Feedback.HOL_ERR _ =>
       raise ERR name "could not prove the captured CPC rewrite shape"
 
-  fun xor_tautology target =
-    Tactical.TAC_PROOF (([], target),
-      Tactical.THEN
-        (profile "CPC(xor_tautology:simp)"
-           (bossLib.SIMP_TAC (bossLib.srw_ss())
-             [HolSmtTheory.xor_def]),
-         profile "CPC(xor_tautology:taut)" tautLib.TAUT_TAC))
-
-  fun tautological_consequence premise target =
-    Thm.MP (tautLib.TAUT_PROVE
-      (boolSyntax.mk_imp (Thm.concl premise, target))) premise
-
-  (* The Seq RARE names have deliberately narrow, recorded schemas.  Keeping
-     them out of the generic RARE ladder means an unrecognised Seq rule stays
-     a named CPC obligation rather than becoming an accidental simplifier. *)
-  fun replay_seq_rewrite admit name prems conclusion args =
-    let
-      fun prove_string target =
-        List.foldl (fn (premise, proof) => Drule.PROVE_HYP premise proof)
-          (SmtStringProve.string_contextual_prove
-            (List.map Thm.concl prems) target) prems
-      fun substr_concat_target (prefix, suffix, start, length) =
-        let
-          val string_ty = Term.type_of prefix
-          val concat = Term.mk_thy_const {Thy = "smtstring",
-            Name = "smtstr_concat", Ty = Type.--> (string_ty,
-              Type.--> (string_ty, string_ty))}
-          val substr = Term.mk_thy_const {Thy = "smtstring",
-            Name = "smtstr_substr", Ty = Type.--> (string_ty,
-              Type.--> (intSyntax.int_ty, Type.--> (intSyntax.int_ty,
-                string_ty)))}
-        in
-          boolSyntax.mk_eq
-            (Term.list_mk_comb (substr,
-               [Term.list_mk_comb (concat, [prefix, suffix]), start, length]),
-             Term.list_mk_comb (substr, [prefix, start, length]))
-        end
-    in
-      case (name, conclusion, args) of
-        ("str-substr-concat1", SOME target, [prefix, suffix, start, length]) =>
-          let val expected = substr_concat_target (prefix, suffix, start, length)
-          in
-            if Term.aconv target expected then prove_string target
-            else raise ERR name "conclusion does not match arguments"
-          end
-      | ("str-substr-concat1", NONE, [prefix, suffix, start, length]) =>
-          prove_string (substr_concat_target (prefix, suffix, start, length))
-      | (_, _, [target]) =>
-          SmtSeqProve.seq_prove_with_admission admit target
-      | _ => raise ERR name "expected one Seq rewrite proposition"
-    end
+  fun replay_seq_rewrite admit name args =
+    case args of
+      [target] => SmtSeqProve.seq_prove_with_admission admit target
+    | _ => raise ERR name "expected one Seq rewrite proposition"
 
   fun is_smtstr_type ty =
     Type.compare (ty, Type.mk_thy_type
       {Thy = "smtstring", Tyop = "smtstr", Args = []}) = EQUAL
-
-  fun instantiate_smtstr theorem sequence =
-    case List.filter (fn variable =>
-        is_smtstr_type (Term.type_of variable))
-      (Term.free_vars (Thm.concl theorem)) of
-      [variable] => Thm.INST
-        [{redex = variable, residue = sequence}] theorem
-    | _ => raise ERR "instantiate_smtstr" "expected one String variable"
-
-  fun replay_str_contains_refl admit args =
-    case args of
-      [sequence] =>
-        if is_smtstr_type (Term.type_of sequence) then
-          Drule.EQT_INTRO (instantiate_smtstr
-            smtstringTheory.smtstr_contains_refl sequence)
-        else
-          let
-            val sequence_ty = Term.type_of sequence
-            val empty = listSyntax.mk_nil (listSyntax.eltype sequence)
-            val contains = Term.mk_thy_const {Thy = "rich_list",
-              Name = "IS_SUBLIST", Ty = Type.--> (sequence_ty,
-                Type.--> (sequence_ty, Type.bool))}
-            val target = Term.list_mk_comb (contains, [sequence, sequence])
-            val proof = SmtSeqProve.seq_prove_with_admission admit target
-          in
-            Drule.EQT_INTRO proof
-          end
-    | _ => raise ERR "str-contains-refl" "expected one sequence argument"
 
   (* [~(f = g)] |- ~(f (@x. ~(f x = g x)) = g (@x. ~(f x = g x))) *)
   val ext_witness_law =
@@ -1844,14 +1629,10 @@ local
         end
     | _ => raise ERR name "expected one disequality premise"
 
-  (* Set rewrites are deliberately driven by the certificate conclusion.
-     Their names are closed explicitly in CPC_Proof's frozen inventory; this
-     makes a future sets-* rule a versioned, loud registry error rather than
-     a generic simplifier admission.  The actual proof is shared with the
-     ArrayEx/set ladder because D13 represents a Set as [a -> bool]. *)
-  fun replay_sets state name prems conclusion args =
+  (* Prove the result specified by a set rewrite's arguments. Arrays
+     and sets share the same prover because a set is a HOL predicate. *)
+  fun replay_sets state name prems args =
     let
-      fun empty set = pred_setSyntax.mk_empty (pred_setSyntax.eltype set)
       fun singleton element = pred_setSyntax.mk_insert
         (element, pred_setSyntax.mk_empty (Term.type_of element))
       fun card set = Term.mk_comb
@@ -1947,58 +1728,12 @@ local
         | ("sets-card-singleton", [element]) =>
             boolSyntax.mk_eq (card (singleton element),
               intSyntax.term_of_int (Arbint.fromInt 1))
-        | ("sets-choose-singleton", [element]) =>
-            boolSyntax.mk_eq (pred_setSyntax.mk_choice (singleton element),
-              element)
         | ("sets-eval-op", [target]) => target
         | ("sets-insert-elim", [target]) => target
-        | ("sets-inter-comm", [left, right]) =>
-            boolSyntax.mk_eq (pred_setSyntax.mk_inter (left, right),
-              pred_setSyntax.mk_inter (right, left))
-        | ("sets-inter-member", [element, left, right]) =>
-            boolSyntax.mk_eq
-              (pred_setSyntax.mk_in
-                 (element, pred_setSyntax.mk_inter (left, right)),
-               boolSyntax.mk_conj (pred_setSyntax.mk_in (element, left),
-                 pred_setSyntax.mk_in (element, right)))
-        | ("sets-is-empty-elim", [set, _]) =>
-            let val is_empty = boolSyntax.mk_eq (set, empty set)
-            in boolSyntax.mk_eq (is_empty, is_empty) end
-        | ("sets-is-singleton-elim", [set]) =>
-            boolSyntax.mk_eq (pred_setSyntax.mk_sing set,
-              boolSyntax.mk_eq (set,
-                singleton (pred_setSyntax.mk_choice set)))
-        | ("sets-member-emp", [element, set, _]) =>
-            boolSyntax.mk_eq (pred_setSyntax.mk_in (element, set),
-              boolSyntax.F)
-        | ("sets-member-singleton", [element, singleton_element]) =>
-            boolSyntax.mk_eq
-              (pred_setSyntax.mk_in (element, singleton singleton_element),
-               boolSyntax.mk_eq (element, singleton_element))
-        | ("sets-minus-member", [element, left, right]) =>
-            boolSyntax.mk_eq
-              (pred_setSyntax.mk_in
-                 (element, pred_setSyntax.mk_diff (left, right)),
-               boolSyntax.mk_conj (pred_setSyntax.mk_in (element, left),
-                 boolSyntax.mk_neg (pred_setSyntax.mk_in (element, right))))
-        | ("sets-minus-self", [set, _]) =>
-            boolSyntax.mk_eq (pred_setSyntax.mk_diff (set, set), empty set)
-        | ("sets-subset-elim", [left, right]) =>
-            boolSyntax.mk_eq (pred_setSyntax.mk_subset (left, right),
-              boolSyntax.mk_eq (pred_setSyntax.mk_union (left, right), right))
-        | ("sets-union-comm", [left, right]) =>
-            boolSyntax.mk_eq (pred_setSyntax.mk_union (left, right),
-              pred_setSyntax.mk_union (right, left))
-        | ("sets-union-member", [element, left, right]) =>
-            boolSyntax.mk_eq
-              (pred_setSyntax.mk_in
-                 (element, pred_setSyntax.mk_union (left, right)),
-               boolSyntax.mk_disj (pred_setSyntax.mk_in (element, left),
-                 pred_setSyntax.mk_in (element, right)))
         | _ => raise ERR name
             "omitted conclusion has an unsupported recorded argument shape"
     in
-      prove (case conclusion of SOME target => target | NONE => omitted_target ())
+      prove (omitted_target ())
     end
 
   (* A successful producer knows its SMALL constructor template and the
@@ -2103,12 +1838,6 @@ local
     let val (terms, types) = Term.match_term (Thm.concl law) target
     in Thm.INST terms (Thm.INST_TYPE types law) end
 
-  (* Implication laws of the Boolean rewrites, specialised once *)
-  val imp_clauses = Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.IMP_CLAUSES)
-  val true_implies_law = List.nth (imp_clauses, 0)  (* (T ==> t) = t *)
-  val implies_true_law = List.nth (imp_clauses, 1)  (* (t ==> T) = T *)
-  val implies_false_law = List.nth (imp_clauses, 4)  (* (t ==> F) = ~t *)
-
   (* R (if c then t else e) r = if c then R t r else R e r *)
   val cond_lift_law =
     let
@@ -2128,166 +1857,41 @@ local
         boolTheory.COND_RATOR
     in Thm.TRANS (Thm.AP_THM rand right) rator end
 
-  (* ALL_DISTINCT [x; y] = ~(x = y) *)
-  val distinct_pair_law = Rewrite.REWRITE_CONV
-    [listTheory.ALL_DISTINCT, listTheory.MEM]
-    (listSyntax.mk_all_distinct (listSyntax.mk_list
-      ([Term.mk_var ("x", Type.alpha), Term.mk_var ("y", Type.alpha)],
-       Type.alpha)))
-
-  (* ALL_DISTINCT (h::t) = ~MEM h t /\ ALL_DISTINCT t *)
-  val all_distinct_cons_law =
-    Library.specialised_law HolSmtTheory.ALL_DISTINCT_CONS
-
-  (* ~MEM x (h::t) = ~(x = h) /\ ~MEM x t and ~MEM x [h] = ~(x = h) *)
-  val (not_member_cons_law, not_member_last_law) =
-    let
-      val x = Term.mk_var ("x", Type.alpha)
-      val h = Term.mk_var ("h", Type.alpha)
-      val t = Term.mk_var ("t", listSyntax.mk_list_type Type.alpha)
-      fun law list = Rewrite.REWRITE_CONV
-        [listTheory.MEM, boolTheory.DE_MORGAN_THM]
-        (boolSyntax.mk_neg (listSyntax.mk_mem (x, list)))
-    in
-      (([x, h, t], law (listSyntax.mk_cons (h, t))),
-       ([x, h], law (listSyntax.mk_list ([h], Type.alpha))))
-    end
-
-  (* ALL_DISTINCT [x1; ...; xn] = C for n >= 2, C conjoining ~(xi = xj)
-     for i < j in lexicographic order.  Each law instance takes the list's
-     own sublists, so the kernel's comparisons stop at them and the proof
-     is linear in the pairs. *)
-  fun all_distinct_unfolded list =
-    let
-      fun not_member element list =
-        let val (head, tail) = listSyntax.dest_cons list in
-          if listSyntax.is_nil tail
-          then Library.law_specl not_member_last_law [element, head]
-          else
-            let
-              val step = Library.law_specl not_member_cons_law
-                [element, head, tail]
-            in
-              Thm.TRANS step (Thm.AP_TERM
-                (Term.rator (boolSyntax.rhs (Thm.concl step)))
-                (not_member element tail))
-            end
-        end
-      val (head, tail) = listSyntax.dest_cons list
-      val (second, rest) = listSyntax.dest_cons tail
-    in
-      if listSyntax.is_nil rest
-      then law_instance distinct_pair_law (boolSyntax.mk_eq
-        (listSyntax.mk_all_distinct list,
-         boolSyntax.mk_neg (boolSyntax.mk_eq (head, second))))
-      else
-        let val step = Library.law_specl all_distinct_cons_law [head, tail]
-        in
-          Thm.TRANS step (Thm.MK_COMB
-            (Thm.AP_TERM boolSyntax.conjunction (not_member head tail),
-             all_distinct_unfolded tail))
-        end
-    end
-
-  (* ~~w = w *)
-  val not_not_law = Drule.SPEC_ALL wordsTheory.WORD_NOT_NOT
-
-  (* w ?? w = 0w *)
-  val xor_self_law = List.last
-    (Drule.CONJUNCTS (Drule.SPEC_ALL wordsTheory.WORD_XOR_CLAUSES))
-
-  (* w <<~ 0w = w, w >>>~ 0w = w and w >>~ 0w = w *)
-  val (lsl_zero_law, lsr_zero_law, asr_zero_law) =
-    let
-      val word = Term.mk_var ("w", wordsSyntax.mk_word_type Type.alpha)
-      val zero = wordsSyntax.mk_n2w (numSyntax.zero_tm, Type.alpha)
-      fun law definition = Conv.CONV_RULE (Conv.RAND_CONV
-          (Rewrite.REWRITE_CONV
-            [wordsTheory.word_0_n2w, wordsTheory.SHIFT_ZERO]))
-        (Drule.SPECL [word, zero] definition)
-    in
-      (law wordsTheory.word_lsl_bv_def, law wordsTheory.word_lsr_bv_def,
-       law wordsTheory.word_asr_bv_def)
-    end
-
-  (* ~(y = 0) ==> y * (x / y) = x *)
-  val real_div_lmul_law = Drule.SPEC_ALL realTheory.REAL_DIV_LMUL
-
-  (* Multi-operand laws, for Library.law_specl *)
-  val ediv_reduction_law =
-    Library.specialised_law HolSmtTheory.smt_ediv_reduction
-  val emod_reduction_law =
-    Library.specialised_law HolSmtTheory.smt_emod_reduction
-  val rdiv_reduction_law =
-    Library.specialised_law HolSmtTheory.smt_rdiv_reduction
-  val ediv_total_bounds_law =
-    Library.specialised_law HolSmtTheory.smt_ediv_total_bounds
-  val ediv_total_bounds_pos_law =
-    Library.specialised_law HolSmtTheory.smt_ediv_total_bounds_pos
-  val ediv_total_bounds_neg_law =
-    Library.specialised_law HolSmtTheory.smt_ediv_total_bounds_neg
-  val emod_total_ediv_law =
-    Library.specialised_law HolSmtTheory.smt_emod_total_ediv
-  val abs_gt_law = Library.specialised_law HolSmtTheory.smt_int_abs_gt
-  val ediv_total_eq_law =
-    Library.specialised_law HolSmtTheory.smt_ediv_total_eq_ediv
-  val emod_total_eq_law =
-    Library.specialised_law HolSmtTheory.smt_emod_total_eq_emod
-  val ediv_total_neg_law =
-    Library.specialised_law HolSmtTheory.smt_ediv_total_neg
-  val emod_total_neg_law =
-    Library.specialised_law HolSmtTheory.smt_emod_total_neg
-  val update_apply_law = Library.specialised_law combinTheory.UPDATE_APPLY1
-  val update_eq_law = Library.specialised_law combinTheory.UPDATE_EQ
-  val update_id_law = Library.specialised_law combinTheory.APPLY_UPDATE_ID
-
-  (* (a =+ b) f c = if c = a then b else f c *)
-  val update_split_law =
-    let
-      val (variables, law) =
-        Library.specialised_law combinTheory.APPLY_UPDATE_THM
-    in
-      (variables, Conv.CONV_RULE (Conv.RAND_CONV (Conv.RATOR_CONV
-         (Conv.RATOR_CONV (Conv.RAND_CONV Conv.SYM_CONV)))) law)
-    end
-
-  (* [(a = b) = F] |- (a =+ x) f b = f b *)
-  val update_other_law =
-    let
-      val (variables, law) = Library.specialised_law
-        (Thm.CONJUNCT2 combinTheory.UPDATE_APPLY)
-      val distinct = boolSyntax.dest_neg (#1 (boolSyntax.dest_imp
-        (Thm.concl law)))
-    in
-      (variables, Thm.MP law (Drule.EQF_ELIM (Thm.ASSUME
-         (boolSyntax.mk_eq (distinct, boolSyntax.F)))))
-    end
-
-  (* (a =+ f b) f b = f b *)
-  val update_read_back_law =
-    let
-      val f = Term.mk_var ("f", Type.--> (Type.alpha, Type.beta))
-      val a = Term.mk_var ("a", Type.alpha)
-      val b = Term.mk_var ("b", Type.alpha)
-      val read = Term.mk_comb (f, b)
-      val target = boolSyntax.mk_eq (Term.list_mk_comb
-        (combinSyntax.mk_update (a, read), [f, b]), read)
-    in
-      ([f, a, b], Drule.EQT_ELIM (Rewrite.REWRITE_CONV
-        [combinTheory.APPLY_UPDATE_THM, boolTheory.COND_ID] target))
-    end
-
-  (* [(b = a) = F] |- (a =+ c) ((b =+ d) f) = (b =+ d) ((a =+ c) f) *)
-  val update_commutes_law =
-    let
-      val (variables, law) =
-        Library.specialised_law combinTheory.UPDATE_COMMUTES
-      val (left, right) = boolSyntax.dest_eq (boolSyntax.dest_neg
-        (#1 (boolSyntax.dest_imp (Thm.concl law))))
-    in
-      (variables, Thm.MP law (Drule.NOT_EQ_SYM (Drule.EQF_ELIM (Thm.ASSUME
-         (boolSyntax.mk_eq (boolSyntax.mk_eq (right, left), boolSyntax.F))))))
-    end
+  (* Keep only laws whose replacement caused a measured replay slowdown.
+     Names select candidates, while HOL checks the complete target. *)
+  val rare_laws : (string * Thm.thm) list =
+    List.map (fn (name, law) => (name, Drule.SPEC_ALL law))
+      [("arith-abs-eq", integerTheory.INT_ABS_EQ_ABS),
+       ("arith-abs-int-gt", HolSmtTheory.smt_int_abs_gt),
+       ("arith-geq-norm1-int", cpcRewriteTheory.int_geq_difference),
+       ("arith-geq-tighten", cpcRewriteTheory.int_not_geq),
+       ("arith-max-geq2", Drule.EQT_INTRO
+          (Drule.SPEC_ALL cpcRewriteTheory.int_max_cond_right)),
+       ("arith-geq-ite-lift", cond_lift_law),
+       ("arith-leq-ite-lift", cond_lift_law),
+       ("bool-double-not-elim", Thm.CONJUNCT1 boolTheory.NOT_CLAUSES),
+       ("bool-eq-false", List.nth
+          (Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.EQ_CLAUSES), 3)),
+       ("bool-eq-true", List.nth
+          (Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.EQ_CLAUSES), 1)),
+       ("bool-xor-comm", cpcRewriteTheory.xor_symmetric),
+       ("bool-xor-true", cpcRewriteTheory.xor_true_right),
+       ("bool-xor-false", cpcRewriteTheory.xor_false_right),
+       ("bv-extract-concat-1", cpcRewriteTheory.word_extract_concat_low),
+       ("bv-extract-whole", cpcRewriteTheory.word_extract_whole),
+       ("bv-lshr-by-const-1", cpcRewriteTheory.word_lsr_bv_concat),
+       ("bv-shl-by-const-1", cpcRewriteTheory.word_lsl_bv_concat),
+       ("bv-zero-extend-eliminate-0", wordsTheory.w2w_id),
+       ("distinct-binary-elim", Library.distinct_pair_law),
+       ("eq-symm", boolTheory.EQ_SYM_EQ),
+       ("ite-else-false", List.nth
+          (Drule.CONJUNCTS boolTheory.COND_BOOL_CLAUSES, 3)),
+       ("ite-then-false", List.nth
+          (Drule.CONJUNCTS boolTheory.COND_BOOL_CLAUSES, 2)),
+       ("eq-ite-lift", cond_lift_law),
+       ("ite-false-cond", List.nth
+          (Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.COND_CLAUSES), 1)),
+       ("ite-not-cond", HolSmtTheory.COND_NEG)]
 
   (* [target], with each distinct operand object that is not an atom
      abstracted to a fresh variable, proved by [prove] and instantiated
@@ -2378,860 +1982,266 @@ local
              if SmtResource.is_limit detail then theorem
              else raise error
 
-  (* Whether [terms] unfold to far more application nodes than they have
-     distinct ones (SmtPointerTable.shared_enough from 16).  The fallback
-     uses the schematic proof only after the legacy tactic declines. *)
-  fun shared_operands terms =
-    SmtPointerTable.shared_enough 16
-      (fn term =>
-         if Term.is_comb term then [Term.rator term, Term.rand term]
-         else [])
-      {hint = SmtResource.pointer_code, same = Portable.pointer_eq} terms
-
-  (* A duplicated COND layer contributes at least five nodes besides
-     the two copies of its child. Check the first unfolded-size cutoff
-     without walking a tree or building a sharing table. *)
-  fun large_conditional_divisor term =
+  (* ALL_DISTINCT [x1; ...; xn] = R holds of any elements when R
+     conjoins ~(xi = xj) once for every pair i < j, in any nesting,
+     order and orientation.  One pass over R both checks that, by the
+     elements' objects, and rebuilds R over variables v1, ..., vn,
+     where the left side unfolds to C, the pairs in order; the pair
+     theorems of each side, oriented by NOT_EQ_SYM, assemble the
+     other, and INST puts the elements back, so the proof is linear
+     in the pairs and never opens an element.  R = F holds when two
+     positions hold one object, proved over the abstracted elements.
+     Any other R can depend on what the elements are, so goes to the
+     simplifier whole. *)
+  fun distinct_lemma target =
     let
-      fun large bound term =
-        bound <= 1 orelse
-        let val (_, left, right) = boolSyntax.dest_cond term
-        in Portable.pointer_eq (left, right) andalso
-           large ((bound - 4) div 2) left
-        end handle Feedback.HOL_ERR _ => false
-    in large (16 * 16 + 1) term end
-
-  local
-    open Thm boolSyntax
-
-    (* Use the actual registered theorem, with the three premise shapes
-       checked once. Its six independent variables are instantiated
-       together after the contextual conversions. Successive GEN/SPEC
-       of the opened rule would repeatedly rebuild the matched terms. *)
-    val conditional_rule = List.find (fn rule =>
+      fun prove goal = Tactical.TAC_PROOF (([], goal),
+        bossLib.SIMP_TAC (bossLib.srw_ss())
+          [HolSmtTheory.ALL_DISTINCT_NIL,
+           HolSmtTheory.ALL_DISTINCT_CONS])
+      (* |- ALL_DISTINCT [v1; ...; vn] = general, n >= 2 *)
+      fun expanded element_type variables general =
         let
-          val (_,body) = strip_forall (concl rule)
-          val (_,tail) = dest_imp body
-          val (_,tail) = dest_imp tail
-          val (_,result) = dest_imp tail
-        in is_cond (lhs result) end handle Feedback.HOL_ERR _ => false)
-      (#congs (simpLib.dest_ssfrag boolSimps.CONG_ss))
-
-    fun one_instantiation rule =
-      let
-        fun bind redex residue = {redex = redex, residue = residue}
-        val template = INST_TYPE [bind Type.alpha intSyntax.int_ty]
-          (Drule.GSPEC (Drule.GEN_ALL rule))
-        val (guard_eq, tail) = dest_imp (concl template)
-        val (left_imp, tail) = dest_imp tail
-        val (right_imp, result) = dest_imp tail
-        val (old, next) = dest_eq result
-        val (g,l,r) = dest_cond old
-        val (g',l',r') = dest_cond next
-        val vars = [g,l,r,g',l',r']
-        val valid = null (hyp template) andalso List.all Term.is_var vars
-          andalso HOLset.numItems (HOLset.fromList Term.compare vars) = 6
-          andalso Term.aconv guard_eq (mk_eq (g,g'))
-          andalso Term.aconv left_imp (mk_imp (g',mk_eq (l,l')))
-          andalso Term.aconv right_imp (mk_imp (mk_neg g',mk_eq (r,r')))
-        fun assemble depther (guard,left,right) =
-          let
-            fun evaluate assms t =
-              let val oper = Term.rator (Term.rator (mk_eq (t,t))) in
-                (depther (assms,oper) t, true)
-                handle Feedback.HOL_ERR _ => (REFL t,false)
-              end
-            val (guard_th, guard_changed) = evaluate [] guard
-            val guard' = rhs (concl guard_th)
-            val negative = mk_neg guard'
-            val (left_th,left_changed) = evaluate [ASSUME guard'] left
-            val negative_th = ASSUME negative
-            val right_context = Conv.CONV_RULE
-              (depther ([],equality)) negative_th
-              handle Feedback.HOL_ERR _ => negative_th
-            val (right_th,right_changed) = evaluate [right_context] right
-          in
-            if guard_changed orelse left_changed orelse right_changed then
-              let
-                val opened = INST [bind g guard, bind l left, bind r right,
-                  bind g' guard', bind l' (rhs (concl left_th)),
-                  bind r' (rhs (concl right_th))] template
-              in
-                MP (MP (MP opened guard_th) (DISCH guard' left_th))
-                  (DISCH negative right_th)
-              end
-            else raise Conv.UNCHANGED
-          end
-        fun replace (old : Opening.congproc) relation =
-          let val original = old relation in
-            fn (args as {depther,...}) => fn term =>
-              case Lib.total dest_cond term of
-                SOME (parts as (_,left,_)) =>
-                  if Type.compare (Term.type_of left,intSyntax.int_ty) = EQUAL
-                  then assemble depther parts
-                  else original args term
-              | NONE => original args term
-          end
-      in if valid then SOME (rule,replace) else NONE end
-      handle Feedback.HOL_ERR _ => NONE
-
-    val conditional = Option.mapPartial one_instantiation conditional_rule
-
-    fun extra_equality (preorder as Travrules.PREORDER (rel,_,_)) =
-      Term.same_const rel equality andalso
-      not (Portable.pointer_eq (preorder,Travrules.EQ_preorder))
-
-    fun relsimp_equality ({refl,...} : simpLib.relsimpdata) =
-      let val (_,body) = strip_forall (concl refl)
-      in Term.same_const (Term.rator (Term.rator body)) equality end
-  in
-    (* Native traversal orders congruences from the newest simpset
-       fragment to the oldest, then its default equality congruence.
-       Deletions affect the rewrite net, and weakeners add procedures
-       to the separate weakening list. Keep the actual procedures in
-       order and replace only the registered conditional. *)
-    fun q3_conditional_conv ss rules =
-      case conditional of
-        NONE => NONE
-      | SOME (rule,replace) =>
-          let
-            val {history,...} = simpLib.dest_simpset ss
-            val config = simpLib.traverseconfig_for_ss ss
-            val plain =
-              case config of
-                {subgoaler=NONE,solvers=[],cond_depth=NONE,term_ord=NONE} =>
-                  true
-              | _ => false
-            val {rewriters,dprocs,relation,travrules,limit} =
-              if plain then simpLib.traversedata_for_ss ss
-              else #1 (simpLib.xtraversedata_for_ss ss)
-            val Travrules.TRAVRULES {relations,congprocs,weakenprocs} =
-              travrules
-            fun sources [] = []
-              | sources (simpLib.FRAGMENT {fragment,...} :: rest) =
-                  let val {congs,threaded_congs,relsimps,...} =
-                        simpLib.dest_ssfrag fragment
-                  in
-                    if not (null threaded_congs) then
-                      raise ERR "q3_conditional_conv" "threaded congruences"
-                    else if List.exists relsimp_equality relsimps then
-                      raise ERR "q3_conditional_conv" "custom equality preorder"
-                    else congs @ sources rest
-                  end
-              | sources (simpLib.WEAKENER (rels,_,_) :: rest) =
-                  if List.exists extra_equality rels then
-                    raise ERR "q3_conditional_conv" "custom equality preorder"
-                  else sources rest
-              | sources (_ :: rest) = sources rest
-            fun corresponding installed [] [base] =
-                  if installed then SOME [base] else NONE
-              | corresponding installed (source::rest) (proc::tail) =
-                  if Portable.pointer_eq (source,rule) then
-                    Option.map (fn procs => replace proc :: procs)
-                      (corresponding true rest tail)
-                  else Option.map (fn procs => proc :: procs)
-                    (corresponding installed rest tail)
-              | corresponding _ _ _ = NONE
-            fun traverse congprocs =
-              let
-                val data =
-                  {rewriters=rewriters,dprocs=dprocs,relation=relation,
-                   limit=limit,travrules=Travrules.TRAVRULES
-                     {relations=relations,congprocs=congprocs,
-                      weakenprocs=weakenprocs}}
-              in
-                Conv.TRY_CONV
-                  (if plain then Traverse.TRAVERSE data rules
-                   else Traverse.XTRAVERSE (data,config) rules)
-              end
-          in
-            Option.map traverse
-              (corresponding false (sources (rev history)) congprocs)
-          end handle Feedback.HOL_ERR _ => NONE
-  end
-
-  (* [~(n = 0), n int_divides t] |- smt_emod_total t n = 0, with fewer
-     hypotheses where the simplifier decides the divisibility *)
-  fun divisible_elim n t =
-    let
-      val guard =
-        boolSyntax.mk_neg (boolSyntax.mk_eq (n, intSyntax.zero_tm))
-      val divisible = intSyntax.mk_divides (n, t)
-      val total_eq = Thm.MP (Library.law_specl emod_total_eq_law [t, n])
-        (Thm.ASSUME guard)
-      val ss = bossLib.srw_ss ()
-      val rules = [integerTheory.EMOD_DEF, integerTheory.INT_ABS]
-      val simp =
-        case if large_conditional_divisor n then q3_conditional_conv ss rules
-             else NONE of
-          SOME conv => Tactic.CONV_TAC conv
-        | NONE => bossLib.SIMP_TAC ss rules
-      val remainder_zero = Tactical.TAC_PROOF
-        (([guard, divisible],
-          boolSyntax.mk_eq
-            (SmtLib_Theories.mk_int_emod (t, n), intSyntax.zero_tm)),
-         Tactical.THEN
-           (simp,
-            Tactical.THEN (Tactic.COND_CASES_TAC,
-              metisLib.METIS_TAC
-                [integerTheory.INT_DIVIDES_MOD0,
-                 integerTheory.INT_DIVIDES_NEG])))
-    in
-      Thm.TRANS total_eq remainder_zero
-    end
-
-  (* The same over variables, so with both hypotheses *)
-  val divisible_elim_law = ThreadCell.new (fn () =>
-    let
-      val n = Term.mk_var ("n", intSyntax.int_ty)
-      val t = Term.mk_var ("t", intSyntax.int_ty)
-    in ([n, t], divisible_elim n t) end)
-
-  (* The laws of the arith-mod-over-mod rules, which hold of any operands
-     and context, so are applied without looking inside them *)
-  val emod_total_absorb_law =
-    Library.specialised_law HolSmtTheory.smt_emod_total_absorb
-  val emod_total_add_laws =
-    (Library.specialised_law HolSmtTheory.smt_emod_total_add_left,
-     Library.specialised_law HolSmtTheory.smt_emod_total_add_right)
-  val emod_total_mult_laws =
-    (Library.specialised_law HolSmtTheory.smt_emod_total_mult_left,
-     Library.specialised_law HolSmtTheory.smt_emod_total_mult_right)
-
-  fun replay_rare_rewrite name args =
-    let
-      val smt_emod_total_tm = Term.prim_mk_const
-        {Thy = "HolSmt", Name = "smt_emod_total"}
-      fun smt_emod_total (a, b) = Term.list_mk_comb
-        (smt_emod_total_tm, [a, b])
-      fun bool_xor (left, right) = Term.list_mk_comb
-        (Term.prim_mk_const {Thy = "HolSmt", Name = "xor"},
-         [left, right])
-      fun arith_leq (left, right) =
-        intSyntax.mk_leq (left, right)
-        handle Feedback.HOL_ERR _ => realSyntax.mk_leq (left, right)
-      fun arith_geq (left, right) =
-        intSyntax.mk_geq (left, right)
-        handle Feedback.HOL_ERR _ => realSyntax.mk_geq (left, right)
-      fun arith_ite_lift relation
-          [condition, then_term, else_term, right] =
-        law_instance cond_lift_law (boolSyntax.mk_eq
-          (relation
-             (boolSyntax.mk_cond (condition, then_term, else_term), right),
-           boolSyntax.mk_cond
-             (condition, relation (then_term, right),
-              relation (else_term, right))))
-        | arith_ite_lift _ _ =
-            raise ERR name "expected condition, branches, and right operand"
-      fun guard_not_zero term = boolSyntax.mk_neg
-        (boolSyntax.mk_eq (term, intSyntax.zero_tm))
-      fun guarded name guard target tactic =
-        let
-          val thm = Tactical.TAC_PROOF (([guard], target), tactic)
-        in
-          (Thm.MP thm
-             (Tactical.TAC_PROOF (([], guard), intLib.ARITH_TAC))
-           handle Feedback.HOL_ERR _ => thm)
-        end
-      fun guard_thm guard =
-        Tactical.TAC_PROOF (([], guard), intLib.ARITH_TAC)
-        handle Feedback.HOL_ERR _ => Thm.ASSUME guard
-      (* ALL_DISTINCT [x1; ...; xn] = R holds of any elements when R
-         conjoins ~(xi = xj) once for every pair i < j, in any nesting,
-         order and orientation.  One pass over R both checks that, by the
-         elements' objects, and rebuilds R over variables v1, ..., vn,
-         where the left side unfolds to C, the pairs in order; the pair
-         theorems of each side, oriented by NOT_EQ_SYM, assemble the
-         other, and INST puts the elements back, so the proof is linear
-         in the pairs and never opens an element.  R = F holds when two
-         positions hold one object, proved over the abstracted elements.
-         Any other R can depend on what the elements are, so goes to the
-         simplifier whole. *)
-      fun distinct_lemma target =
-        let
-          fun prove goal = Tactical.TAC_PROOF (([], goal),
-            bossLib.SIMP_TAC (bossLib.srw_ss())
-              [HolSmtTheory.ALL_DISTINCT_NIL,
-               HolSmtTheory.ALL_DISTINCT_CONS])
-          (* |- ALL_DISTINCT [v1; ...; vn] = general, n >= 2 *)
-          fun expanded element_type variables general =
-            let
-              val n = Vector.length variables
-              val index = Vector.foldli
-                (fn (i, variable, map) =>
-                   Redblackmap.insert (map, variable, i))
-                (Redblackmap.mkDict Term.compare) variables
-              fun pair term =
-                let val (left, right) =
-                  boolSyntax.dest_eq (boolSyntax.dest_neg term)
-                in
-                  (Redblackmap.find (index, left),
-                   Redblackmap.find (index, right))
-                end
-              fun slot (i, j) = Int.min (i, j) * n + Int.max (i, j)
-              val pairs = Array.array (n * n, boolTheory.TRUTH)
-              fun spread theorem term =
-                if boolSyntax.is_conj term then
-                  let val (left, right) = boolSyntax.dest_conj term in
-                    spread (Thm.CONJUNCT1 theorem) left;
-                    spread (Thm.CONJUNCT2 theorem) right
-                  end
-                else
-                  let val (i, j) = pair term in
-                    Array.update (pairs, slot (i, j),
-                      if i < j then theorem else Drule.NOT_EQ_SYM theorem)
-                  end
-              fun assemble term =
-                if boolSyntax.is_conj term then
-                  let val (left, right) = boolSyntax.dest_conj term in
-                    Thm.CONJ (assemble left) (assemble right)
-                  end
-                else
-                  let
-                    val (i, j) = pair term
-                    val theorem = Array.sub (pairs, slot (i, j))
-                  in
-                    if i < j then theorem else Drule.NOT_EQ_SYM theorem
-                  end
-              val unfolded = all_distinct_unfolded (listSyntax.mk_list
-                (Vector.foldr op:: [] variables, element_type))
-              val ordered = boolSyntax.rhs (Thm.concl unfolded)
-              val _ = spread (Thm.ASSUME ordered) ordered
-              val forward = assemble general
-              val _ = spread (Thm.ASSUME general) general
-              val backward = assemble ordered
+          val n = Vector.length variables
+          val index = Vector.foldli
+            (fn (i, variable, map) =>
+               Redblackmap.insert (map, variable, i))
+            (Redblackmap.mkDict Term.compare) variables
+          fun pair term =
+            let val (left, right) =
+              boolSyntax.dest_eq (boolSyntax.dest_neg term)
             in
-              Thm.TRANS unfolded (Drule.IMP_ANTISYM_RULE
-                (Thm.DISCH ordered forward) (Thm.DISCH general backward))
+              (Redblackmap.find (index, left),
+               Redblackmap.find (index, right))
             end
-          fun lemma (elements, element_type) right =
+          fun slot (i, j) = Int.min (i, j) * n + Int.max (i, j)
+          val pairs = Array.array (n * n, boolTheory.TRUTH)
+          fun spread theorem term =
+            if boolSyntax.is_conj term then
+              let val (left, right) = boolSyntax.dest_conj term in
+                spread (Thm.CONJUNCT1 theorem) left;
+                spread (Thm.CONJUNCT2 theorem) right
+              end
+            else
+              let val (i, j) = pair term in
+                Array.update (pairs, slot (i, j),
+                  if i < j then theorem else Drule.NOT_EQ_SYM theorem)
+              end
+          fun assemble term =
+            if boolSyntax.is_conj term then
+              let val (left, right) = boolSyntax.dest_conj term in
+                Thm.CONJ (assemble left) (assemble right)
+              end
+            else
+              let
+                val (i, j) = pair term
+                val theorem = Array.sub (pairs, slot (i, j))
+              in
+                if i < j then theorem else Drule.NOT_EQ_SYM theorem
+              end
+          val unfolded = Library.all_distinct_unfolded (listSyntax.mk_list
+            (Vector.foldr op:: [] variables, element_type))
+          val ordered = boolSyntax.rhs (Thm.concl unfolded)
+          val _ = spread (Thm.ASSUME ordered) ordered
+          val forward = assemble general
+          val _ = spread (Thm.ASSUME general) general
+          val backward = assemble ordered
+        in
+          Thm.TRANS unfolded (Drule.IMP_ANTISYM_RULE
+            (Thm.DISCH ordered forward) (Thm.DISCH general backward))
+        end
+      fun lemma (elements, element_type) right =
+        let
+          val n = List.length elements
+          val positions = SmtPointerTable.new
+            {hint = SmtReplayImport.pointer_code 4, initial = 7,
+             plateau = 4093}
+          fun place (term, (i, repeated)) =
+            if Option.isSome (SmtPointerTable.lookup positions term)
+            then (i + 1, true)
+            else (SmtPointerTable.insert positions term i;
+                  (i + 1, repeated))
+          val (_, repeated) = List.foldl place (0, false) elements
+          (* R over the variables, if R conjoins each pair once *)
+          fun generalised () =
             let
-              val n = List.length elements
-              val positions = SmtPointerTable.new
-                {hint = SmtReplayImport.pointer_code 4, initial = 7,
-                 plateau = 4093}
-              fun place (term, (i, repeated)) =
-                if Option.isSome (SmtPointerTable.lookup positions term)
-                then (i + 1, true)
-                else (SmtPointerTable.insert positions term i;
-                      (i + 1, repeated))
-              val (_, repeated) = List.foldl place (0, false) elements
-              (* R over the variables, if R conjoins each pair once *)
-              fun generalised () =
-                let
-                  val variables = Vector.fromList
-                    (List.map (fn _ => Term.genvar element_type) elements)
-                  val seen = Array.array (n * n, false)
-                  fun literal term =
-                    case Lib.total (boolSyntax.dest_eq o boolSyntax.dest_neg)
-                        term of
-                      SOME (left, right) =>
-                        (case (SmtPointerTable.lookup positions left,
-                               SmtPointerTable.lookup positions right) of
-                           (SOME i, SOME j) =>
-                             let val k = Int.min (i, j) * n + Int.max (i, j)
-                             in
-                               if i = j orelse Array.sub (seen, k) then NONE
-                               else
-                                 (Array.update (seen, k, true);
-                                  SOME (boolSyntax.mk_neg (boolSyntax.mk_eq
-                                    (Vector.sub (variables, i),
-                                     Vector.sub (variables, j)))))
-                             end
-                         | _ => NONE)
+              val variables = Vector.fromList
+                (List.map (fn _ => Term.genvar element_type) elements)
+              val seen = Array.array (n * n, false)
+              fun literal term =
+                case Lib.total (boolSyntax.dest_eq o boolSyntax.dest_neg)
+                    term of
+                  SOME (left, right) =>
+                    (case (SmtPointerTable.lookup positions left,
+                           SmtPointerTable.lookup positions right) of
+                       (SOME i, SOME j) =>
+                         let val k = Int.min (i, j) * n + Int.max (i, j)
+                         in
+                           if i = j orelse Array.sub (seen, k) then NONE
+                           else
+                             (Array.update (seen, k, true);
+                              SOME (boolSyntax.mk_neg (boolSyntax.mk_eq
+                                (Vector.sub (variables, i),
+                                 Vector.sub (variables, j)))))
+                         end
+                     | _ => NONE)
+                | NONE => NONE
+              fun rebuild term =
+                if boolSyntax.is_conj term then
+                  let val (left, right) = boolSyntax.dest_conj term in
+                    case rebuild left of
+                      SOME left' =>
+                        Option.map (fn right' =>
+                            boolSyntax.mk_conj (left', right'))
+                          (rebuild right)
                     | NONE => NONE
-                  fun rebuild term =
-                    if boolSyntax.is_conj term then
-                      let val (left, right) = boolSyntax.dest_conj term in
-                        case rebuild left of
-                          SOME left' =>
-                            Option.map (fn right' =>
-                                boolSyntax.mk_conj (left', right'))
-                              (rebuild right)
-                        | NONE => NONE
-                      end
-                    else literal term
-                in
-                  Option.map (fn general => (variables, general))
-                    (rebuild right)
-                end
-            in
-              if Term.same_const right boolSyntax.F then
-                (* a closed element stays: the simplifier evaluates it *)
-                schematic prove
-                  (if repeated
-                   then List.filter
-                     (Library.exists_shared_subterm Term.is_var) elements
-                   else [])
-                  target
-              else if repeated orelse
-                      List.length (boolSyntax.strip_conj right) <>
-                      n * (n - 1) div 2
-              then prove target
-              else
-                case generalised () of
-                  SOME (variables, general) =>
-                    Thm.INST
-                      (ListPair.map
-                         (fn (variable, element) =>
-                            {redex = variable, residue = element})
-                         (Vector.foldr op:: [] variables, elements))
-                      (expanded element_type variables general)
-                | NONE => prove target
-            end
-        in
-          case Lib.total boolSyntax.dest_eq target of
-            SOME (left, right) =>
-              (case Lib.total (listSyntax.dest_list o
-                     listSyntax.dest_all_distinct) left of
-                 SOME list => lemma list right
-               | NONE => prove target)
-          | NONE => prove target
-        end
-      fun total_eq_ediv a b = Library.law_specl ediv_total_eq_law [a, b]
-      fun total_eq_emod a b = Library.law_specl emod_total_eq_law [a, b]
-      fun list_terms term =
-        #1 (listSyntax.dest_list term)
-        handle Feedback.HOL_ERR _ =>
-          raise ERR name "expected a CPC :list argument"
-      fun fold_int operation terms =
-        case terms of
-          [] => intSyntax.zero_tm
-        | first :: rest => List.foldl
-            (fn (right, left) => operation (left, right)) first rest
-      (* [~(c = 0)] |- smt_emod_total (smt_emod_total r c) c =
-         smt_emod_total r c *)
-      fun absorbed c r =
-        Thm.MP (Library.law_specl emod_total_absorb_law [c, r])
-          (Thm.ASSUME (guard_not_zero c))
-      (* [~(c = 0)] |- smt_emod_total (fold (ts @ [smt_emod_total r c] @
-         ss)) c = smt_emod_total (fold (ts @ [r] @ ss)) c, from absorbed
-         by the congruence laws along the context: no operand is looked
-         inside *)
-      fun mod_congruence c ts r ss (left_law, right_law) operation =
-        let
-          val nonzero = Thm.ASSUME (guard_not_zero c)
-          fun congruence law (theorem, s) =
-            let
-              val (left, right) = boolSyntax.dest_eq (Thm.concl theorem)
-            in
-              Thm.MP (Thm.MP (Library.law_specl law
-                  [c, Term.rand (Term.rator left),
-                   Term.rand (Term.rator right), s])
-                nonzero)
-                theorem
-            end
-          val prefixed = case ts of
-              [] => absorbed c r
-            | _ => congruence right_law (absorbed c r, fold_int operation ts)
-        in
-          List.foldl (fn (s, theorem) => congruence left_law (theorem, s))
-            prefixed ss
-        end
-      fun mod_context c ts r ss laws operation =
-        let
-          val ts = list_terms ts
-          val ss = list_terms ss
-          val inner = smt_emod_total (r, c)
-          val left_context = fold_int operation (ts @ [inner] @ ss)
-          val right_context = fold_int operation (ts @ [r] @ ss)
-          val target = boolSyntax.mk_eq
-            (smt_emod_total (left_context, c),
-             smt_emod_total (right_context, c))
-          val guard = guard_not_zero c
-        in
-          guarded name guard target
-            (bossLib.ASM_SIMP_TAC (bossLib.srw_ss())
-              [HolSmtTheory.smt_emod_total_def,
-               integerTheory.EMOD_DEF,
-               integerTheory.INT_MOD_MOD,
-               integerTheory.INT_MOD_ADD_MULTIPLES])
-          handle primary as Feedback.HOL_ERR _ =>
-            if shared_operands (c :: r :: ts @ ss) then
-              (mod_congruence c ts r ss laws operation
-               handle Feedback.HOL_ERR _ => raise primary)
-            else raise primary
-        end
-      fun mod_context_add args =
-        (case args of
-           [c, ts, r, ss] => mod_context c ts r ss emod_total_add_laws intSyntax.mk_plus
-         | _ => raise ERR name "expected c, ts, r, ss arguments")
-      fun mod_context_mult args =
-        (case args of
-           [c, ts, r, ss] => mod_context c ts r ss emod_total_mult_laws intSyntax.mk_mult
-         | _ => raise ERR name "expected c, ts, r, ss arguments")
-    in case (name, args) of
-      ("exists-elim", [target]) =>
-        let
-        in
-          Tactical.TAC_PROOF (([], target),
-            bossLib.SIMP_TAC (bossLib.srw_ss()) [boolTheory.NOT_FORALL_THM])
-        end
-    | ("bool-double-not-elim", [p]) =>
-        let
-          val variable = Term.genvar Type.bool
-          val law = Thm.SPEC variable (Thm.CONJUNCT1 boolTheory.NOT_CLAUSES)
-        in observed_inst [{redex = variable, residue = p}] law end
-    | ("bool-impl-elim", [left, right]) =>
-        let
-          val left_variable = Term.genvar Type.bool
-          val right_variable = Term.genvar Type.bool
-          val law = Drule.SPECL [left_variable, right_variable]
-            boolTheory.IMP_DISJ_THM
-        in
-          observed_inst
-            [{redex = left_variable, residue = left},
-             {redex = right_variable, residue = right}] law
-        end
-    | ("bool-eq-false", [p]) =>
-        let
-          val variable = Term.genvar Type.bool
-          val law = List.nth (Drule.CONJUNCTS
-            (Thm.SPEC variable boolTheory.EQ_CLAUSES), 3)
-        in observed_inst [{redex = variable, residue = p}] law end
-    | ("bool-eq-true", [p]) =>
-        let
-          val variable = Term.genvar Type.bool
-          val law = List.nth (Drule.CONJUNCTS
-            (Thm.SPEC variable boolTheory.EQ_CLAUSES), 1)
-        in observed_inst [{redex = variable, residue = p}] law end
-    | ("bool-xor-comm", [left, right]) =>
-        let
-          val left_variable = Term.genvar Type.bool
-          val right_variable = Term.genvar Type.bool
-          val law = xor_tautology (boolSyntax.mk_eq
-            (bool_xor (left_variable, right_variable),
-             bool_xor (right_variable, left_variable)))
-        in
-          observed_inst
-            [{redex = left_variable, residue = left},
-             {redex = right_variable, residue = right}] law
-        end
-    | ("bool-xor-false", [p]) =>
-        let
-          val variable = Term.genvar Type.bool
-          val law = xor_tautology (boolSyntax.mk_eq
-            (bool_xor (variable, boolSyntax.F), variable))
-        in observed_inst [{redex = variable, residue = p}] law end
-    | ("bool-xor-true", [p]) =>
-        let
-          val variable = Term.genvar Type.bool
-          val law = xor_tautology (boolSyntax.mk_eq
-            (bool_xor (variable, boolSyntax.T),
-             boolSyntax.mk_neg variable))
-        in observed_inst [{redex = variable, residue = p}] law end
-    | ("bool-impl-false1", [p]) =>
-        law_instance implies_false_law (boolSyntax.mk_eq
-          (boolSyntax.mk_imp (p, boolSyntax.F), boolSyntax.mk_neg p))
-    | ("bool-impl-true1", [p]) =>
-        law_instance implies_true_law (boolSyntax.mk_eq
-          (boolSyntax.mk_imp (p, boolSyntax.T), boolSyntax.T))
-    | ("bool-impl-true2", [p]) =>
-        law_instance true_implies_law (boolSyntax.mk_eq
-          (boolSyntax.mk_imp (boolSyntax.T, p), p))
-    | ("bool-eq-nrefl", [p]) =>
-        law_instance HolSmtTheory.polarity_eq_neg (boolSyntax.mk_eq
-          (boolSyntax.mk_eq (p, boolSyntax.mk_neg p), boolSyntax.F))
-    | ("eq-symm", [left, right]) =>
-        let
-          val left_right = boolSyntax.mk_eq (left,right)
-          val right_left = boolSyntax.mk_eq (right,left)
-          val l = Term.genvar (Term.type_of left)
-          val r = Term.genvar (Term.type_of right)
-          val lr = boolSyntax.mk_eq (l,r)
-          val rl = boolSyntax.mk_eq (r,l)
-          val template = boolSyntax.mk_eq (lr,rl)
-          (* IMP_ANTISYM_RULE specializes twice. Do that on the small
-             template, not after inserting an already realized operand:
-             the second specialization otherwise rebuilds the first. *)
-          val small = Drule.IMP_ANTISYM_RULE
-            (Thm.DISCH lr (Thm.SYM (Thm.ASSUME lr)))
-            (Thm.DISCH rl (Thm.SYM (Thm.ASSUME rl)))
-          val theorem = observed_inst
-            [{redex=l,residue=left},{redex=r,residue=right}] small
-          val operands = [(l,left),(r,right)]
-          val target = CPC_ProducerCandidate.candidate template operands
-            (boolSyntax.mk_eq (left_right,right_left))
-        in retain_producer_conclusion template operands target theorem end
-    | ("bool-not-eq-elim2", [left, right]) =>
-        schematic (tautology name) [left, right] (boolSyntax.mk_eq
-          (boolSyntax.mk_neg (boolSyntax.mk_eq (left, right)),
-           boolSyntax.mk_eq (left, boolSyntax.mk_neg right)))
-    | ("bool-not-eq-elim1", [left, right]) =>
-        schematic (tautology name) [left, right] (boolSyntax.mk_eq
-          (boolSyntax.mk_neg (boolSyntax.mk_eq (left, right)),
-           boolSyntax.mk_eq (boolSyntax.mk_neg left, right)))
-    | ("distinct-elim", [target]) => distinct_lemma target
-    | ("distinct-false", [target]) => distinct_lemma target
-    | ("eq-ite-lift", operands as [_, _, _, _]) =>
-        arith_ite_lift boolSyntax.mk_eq operands
-    | ("arith-leq-ite-lift", operands) =>
-        arith_ite_lift arith_leq operands
-    | ("arith-geq-ite-lift", operands) =>
-        arith_ite_lift arith_geq operands
-    | ("bool-or-taut2", [prefix, atom, middle, suffix]) =>
-        let
-          fun disjuncts term =
-            if Term.aconv term boolSyntax.F then []
-            else boolSyntax.strip_disj term
-          val prefix = disjuncts prefix
-          val middle = disjuncts middle
-          val suffix = disjuncts suffix
-        in
-          schematic (tautology name) (atom :: prefix @ middle @ suffix)
-            (boolSyntax.mk_eq (boolSyntax.list_mk_disj (prefix @
-               [boolSyntax.mk_neg atom] @ middle @ [atom] @ suffix),
-             boolSyntax.T))
-        end
-    | ("bool-or-de-morgan", [left, right, rest]) =>
-        let
-          val tail = if Term.aconv rest boolSyntax.F then right
-            else boolSyntax.mk_disj (right, rest)
-        in
-          schematic (tautology name) [left, right, rest] (boolSyntax.mk_eq
-            (boolSyntax.mk_neg (boolSyntax.mk_disj (left, tail)),
-             boolSyntax.mk_conj (boolSyntax.mk_neg left, boolSyntax.mk_neg tail)))
-        end
-    | ("bool-and-de-morgan", [left, right, rest]) =>
-        let
-          val tail = if Term.aconv rest boolSyntax.T then right
-            else boolSyntax.mk_conj (right, rest)
-        in
-          schematic (tautology name) [left, right, rest] (boolSyntax.mk_eq
-            (boolSyntax.mk_neg (boolSyntax.mk_conj (left, tail)),
-             boolSyntax.mk_disj (boolSyntax.mk_neg left, boolSyntax.mk_neg tail)))
-        end
-    | ("bool-implies-de-morgan", [left, right]) =>
-        schematic (tautology name) [left, right] (boolSyntax.mk_eq
-          (boolSyntax.mk_neg (boolSyntax.mk_imp (left, right)),
-           boolSyntax.mk_conj (left, boolSyntax.mk_neg right)))
-    | ("distinct-binary-elim", [left, right]) =>
-        law_instance distinct_pair_law (boolSyntax.mk_eq
-          (listSyntax.mk_all_distinct
-             (listSyntax.mk_list ([left, right], Term.type_of left)),
-           boolSyntax.mk_neg (boolSyntax.mk_eq (left, right))))
-    | ("array-read-over-write-split",
-       [array, index, value, update_index]) =>
-        (Library.law_specl update_split_law
-           [array, update_index, value, index]
-         handle Feedback.HOL_ERR holerr =>
-           raise ERR "array-read-over-write-split"
-             ("APPLY_UPDATE_THM instantiation failed: " ^
-              Feedback.message_of holerr))
-    | ("array-read-over-write", [array, index, value]) =>
-        Library.law_specl update_apply_law [index, value, array]
-    | ("array-read-over-write2", [array, update_index, index, value]) =>
-        (* writing the value read at [index] needs no guard *)
-        if Term.aconv value (Term.mk_comb (array, index)) then
-          Library.law_specl update_read_back_law [array, update_index, index]
-        else
-          Library.law_specl update_other_law
-            [update_index, index, value, array]
-    | ("array-store-overwrite", [array, index, old_value, new_value]) =>
-        Library.law_specl update_eq_law [array, index, old_value, new_value]
-    | ("array-store-self", [array, index]) =>
-        Library.law_specl update_id_law [array, index]
-    | ("array-store-swap",
-       [array, left_index, right_index, left_value, right_value]) =>
-        Library.law_specl update_commutes_law
-          [array, right_index, left_index, right_value, left_value]
-    | ("absorb", [target]) =>
-        let
-          fun schematic_absorb () =
-            let
-              val (left, right) = boolSyntax.dest_eq target
-              val variable = Term.genvar Type.bool
-              fun instantiate law operand = observed_inst
-                [{redex = variable, residue = operand}] law
-              val conj_left_law = tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                (boolSyntax.mk_conj (boolSyntax.F, variable), boolSyntax.F))
-              val conj_right_law = tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                (boolSyntax.mk_conj (variable, boolSyntax.F), boolSyntax.F))
-              val disj_left_law = tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                (boolSyntax.mk_disj (boolSyntax.T, variable), boolSyntax.T))
-              val disj_right_law = tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                (boolSyntax.mk_disj (variable, boolSyntax.T), boolSyntax.T))
-              fun nested_absorb dest absorber left_law right_law term =
-                if Term.aconv term absorber then Thm.REFL term
-                else
-                  let
-                    val (first, second) = dest term
-                    val (application, _) = Term.dest_comb term
-                    val (operator, _) = Term.dest_comb application
-                    fun through_right theorem =
-                      let
-                        val congruence = Thm.MK_COMB
-                          (Thm.MK_COMB (Thm.REFL operator,
-                            Thm.REFL first), theorem)
-                        val congruence = Thm.TRANS
-                          (Thm.REFL term) congruence
-                      in Thm.TRANS congruence
-                        (instantiate right_law first) end
-                    fun through_left theorem =
-                      let
-                        val congruence = Thm.MK_COMB
-                          (Thm.MK_COMB (Thm.REFL operator, theorem),
-                            Thm.REFL second)
-                        val congruence = Thm.TRANS
-                          (Thm.REFL term) congruence
-                      in Thm.TRANS congruence
-                        (instantiate left_law second) end
-                  in
-                    through_right
-                      (nested_absorb dest absorber left_law right_law second)
-                    handle Feedback.HOL_ERR _ =>
-                      through_left
-                        (nested_absorb dest absorber left_law right_law first)
                   end
+                else literal term
             in
-              if Term.aconv right boolSyntax.F andalso
-                 Option.isSome (Lib.total boolSyntax.dest_conj left) then
-                nested_absorb boolSyntax.dest_conj boolSyntax.F
-                  conj_left_law conj_right_law left
-              else if Term.aconv right boolSyntax.T andalso
-                      Option.isSome (Lib.total boolSyntax.dest_disj left) then
-                nested_absorb boolSyntax.dest_disj boolSyntax.T
-                  disj_left_law disj_right_law left
-              else case Lib.total boolSyntax.dest_conj left of
-                SOME (first, second) =>
-                  if Term.aconv first boolSyntax.F andalso
-                     Term.aconv right boolSyntax.F then
-                    instantiate
-                      (tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                        (boolSyntax.mk_conj (boolSyntax.F, variable),
-                         boolSyntax.F))) second
-                  else if Term.aconv second boolSyntax.F andalso
-                          Term.aconv right boolSyntax.F then
-                    instantiate
-                      (tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                        (boolSyntax.mk_conj (variable, boolSyntax.F),
-                         boolSyntax.F))) first
-                  else raise ERR "absorb" "not conjunction absorption"
-              | NONE =>
-                  (case Lib.total boolSyntax.dest_disj left of
-                     SOME (first, second) =>
-                       if Term.aconv first boolSyntax.T andalso
-                          Term.aconv right boolSyntax.T then
-                         instantiate
-                           (tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                             (boolSyntax.mk_disj
-
-                                (boolSyntax.T, variable), boolSyntax.T)))
-                           second
-                       else if Term.aconv second boolSyntax.T andalso
-                               Term.aconv right boolSyntax.T then
-                         instantiate
-                           (tautLib.TAUT_PROVE (boolSyntax.mk_eq
-                             (boolSyntax.mk_disj
-                                (variable, boolSyntax.T), boolSyntax.T)))
-                           first
-                       else raise ERR "absorb" "not disjunction absorption"
-                   | NONE => raise ERR "absorb" "not Boolean absorption")
+              Option.map (fn general => (variables, general))
+                (rebuild right)
             end
         in
-          schematic_absorb ()
-          handle Feedback.HOL_ERR _ =>
-            (profile "CPC(rung:RARE/absorb/simp)" Tactical.TAC_PROOF
-               (([], target), bossLib.SIMP_TAC boolSimps.bool_ss [])
-             handle Feedback.HOL_ERR _ =>
-               profile "CPC(rung:RARE/absorb/word_arith)"
-                 wordsLib.WORD_ARITH_PROVE target)
+          if Term.same_const right boolSyntax.F then
+            (* a closed element stays: the simplifier evaluates it *)
+            schematic prove
+              (if repeated
+               then List.filter
+                 (Library.exists_shared_subterm Term.is_var) elements
+               else [])
+              target
+          else if repeated orelse
+                  List.length (boolSyntax.strip_conj right) <>
+                  n * (n - 1) div 2
+          then prove target
+          else
+            case generalised () of
+              SOME (variables, general) =>
+                Thm.INST
+                  (ListPair.map
+                     (fn (variable, element) =>
+                        {redex = variable, residue = element})
+                     (Vector.foldr op:: [] variables, elements))
+                  (expanded element_type variables general)
+            | NONE => prove target
         end
-    | ("arith-div-total-zero-real", [term]) =>
-        law_instance SmtReplayCanon.real_div_zero_law (boolSyntax.mk_eq
-          (realSyntax.mk_div (term, realSyntax.zero_tm), realSyntax.zero_tm))
-    | ("arith-div-total-zero-int", [term]) =>
-        law_instance SmtReplayCanon.real_div_zero_law (boolSyntax.mk_eq
-          (realSyntax.mk_div (intrealSyntax.mk_real_of_int term,
-             realSyntax.zero_tm),
-           realSyntax.zero_tm))
-    | ("arith-int-div-total", [a, b]) =>
-        Thm.SYM
-          (Thm.MP (total_eq_ediv a b)
-            (guard_thm (guard_not_zero b)))
-    | ("arith-int-div-total-one", [a]) =>
-        Thm.SPEC a HolSmtTheory.smt_ediv_total_one
-    | ("arith-int-div-total-zero", [a]) =>
-        Thm.SPEC a HolSmtTheory.smt_ediv_total_zero
-    | ("arith-int-div-total-neg", [a, b]) =>
-        Thm.MP (Library.law_specl ediv_total_neg_law [a, b])
-          (guard_thm (intSyntax.mk_less (b, intSyntax.zero_tm)))
-    | ("arith-int-mod-total", [a, b]) =>
-        Thm.SYM
-          (Thm.MP (total_eq_emod a b)
-            (guard_thm (guard_not_zero b)))
-    | ("arith-int-mod-total-one", [a]) =>
-        Thm.SPEC a HolSmtTheory.smt_emod_total_one
-    | ("arith-int-mod-total-zero", [a]) =>
-        Thm.SPEC a HolSmtTheory.smt_emod_total_zero
-    | ("arith-int-mod-total-neg", [a, b]) =>
-        Thm.MP (Library.law_specl emod_total_neg_law [a, b])
-          (guard_thm (intSyntax.mk_less (b, intSyntax.zero_tm)))
-    | ("arith-divisible-elim", [n, t]) =>
-        (divisible_elim n t handle primary as Feedback.HOL_ERR _ =>
-          if shared_operands [n, t] then
-            (Library.law_specl (!(divisible_elim_law ())) [n, t]
-             handle Feedback.HOL_ERR _ => raise primary)
-          else raise primary)
-    | ("arith-mod-over-mod-1", [c, r]) =>
-        let
-          val guard = guard_not_zero c
-          val target = boolSyntax.mk_eq
-            (smt_emod_total (smt_emod_total (r, c), c),
-             smt_emod_total (r, c))
-        in
-          guarded name guard target
-            (bossLib.ASM_SIMP_TAC (bossLib.srw_ss())
-              [HolSmtTheory.smt_emod_total_def,
-               integerTheory.EMOD_DEF,
-               integerTheory.INT_MOD_MOD])
-        end
-    | ("arith-mod-over-mod", args) => mod_context_add args
-    | ("arith-mod-over-mod-mult", args) => mod_context_mult args
-    | _ => raise ERR name "unsupported CPC RARE rewrite argument shape"
-    end
-
-  fun rare_rewrite_provenance name (located_args : located_term list)
-      theorem =
-    let
-      fun semantic_provenance () =
-        conjunction_free_semantic_provenance
-          ("CPC RARE rewrite " ^ name ^
-           " produced a result containing an exact conjunction")
-          (Thm.concl theorem)
-      fun exact_argument_or_semantic located =
-        if Term.aconv (#term located) (Thm.concl theorem) then
-          #provenance located
-        else semantic_provenance ()
     in
-      case (name, located_args) of
-          ("bool-double-not-elim", [located]) =>
-            let val operand = #provenance located in
-              EqualityProvenance
-                (ApplicationProvenance ("not",
-                   [ApplicationProvenance ("not", [operand])]), operand)
-            end
-        | ("eq-symm", [left, right]) =>
-            let
-              val left_provenance = #provenance left
-              val right_provenance = #provenance right
-            in
-              EqualityProvenance
-                (EqualityProvenance
-                   (left_provenance, right_provenance),
-                 EqualityProvenance
-                   (right_provenance, left_provenance))
-            end
-        | ("bool-eq-false", [located]) =>
-            let val operand = #provenance located in
-              EqualityProvenance
-                (EqualityProvenance
-                   (operand, AtomicProvenance),
-                 ApplicationProvenance ("not", [operand]))
-            end
-        | (_, [located]) => exact_argument_or_semantic located
-        | _ => semantic_provenance ()
+      case Lib.total boolSyntax.dest_eq target of
+        SOME (left, right) =>
+          (case Lib.total (listSyntax.dest_list o
+                 listSyntax.dest_all_distinct) left of
+             SOME list => lemma list right
+           | NONE => prove target)
+      | NONE => prove target
     end
+
+  fun replay_absorb target =
+    if is_reglan_equiv target then SmtRegLanProve.rewrite target
+    else let
+      fun schematic_absorb () =
+        let
+          val (left, right) = boolSyntax.dest_eq target
+          val variable = Term.genvar Type.bool
+          fun instantiate law operand = observed_inst
+            [{redex = variable, residue = operand}] law
+          val conj_left_law = tautLib.TAUT_PROVE (boolSyntax.mk_eq
+            (boolSyntax.mk_conj (boolSyntax.F, variable), boolSyntax.F))
+          val conj_right_law = tautLib.TAUT_PROVE (boolSyntax.mk_eq
+            (boolSyntax.mk_conj (variable, boolSyntax.F), boolSyntax.F))
+          val disj_left_law = tautLib.TAUT_PROVE (boolSyntax.mk_eq
+            (boolSyntax.mk_disj (boolSyntax.T, variable), boolSyntax.T))
+          val disj_right_law = tautLib.TAUT_PROVE (boolSyntax.mk_eq
+            (boolSyntax.mk_disj (variable, boolSyntax.T), boolSyntax.T))
+          fun nested_absorb dest absorber left_law right_law term =
+            if Term.aconv term absorber then Thm.REFL term
+            else
+              let
+                val (first, second) = dest term
+                val (application, _) = Term.dest_comb term
+                val (operator, _) = Term.dest_comb application
+                fun through_right theorem =
+                  let
+                    val congruence = Thm.MK_COMB
+                      (Thm.MK_COMB (Thm.REFL operator,
+                        Thm.REFL first), theorem)
+                    val congruence = Thm.TRANS
+                      (Thm.REFL term) congruence
+                  in Thm.TRANS congruence
+                    (instantiate right_law first) end
+                fun through_left theorem =
+                  let
+                    val congruence = Thm.MK_COMB
+                      (Thm.MK_COMB (Thm.REFL operator, theorem),
+                        Thm.REFL second)
+                    val congruence = Thm.TRANS
+                      (Thm.REFL term) congruence
+                  in Thm.TRANS congruence
+                    (instantiate left_law second) end
+              in
+                through_right
+                  (nested_absorb dest absorber left_law right_law second)
+                handle Feedback.HOL_ERR _ =>
+                  through_left
+                    (nested_absorb dest absorber left_law right_law first)
+              end
+        in
+          if Term.aconv right boolSyntax.F andalso
+             Option.isSome (Lib.total boolSyntax.dest_conj left) then
+            nested_absorb boolSyntax.dest_conj boolSyntax.F
+              conj_left_law conj_right_law left
+          else if Term.aconv right boolSyntax.T andalso
+                  Option.isSome (Lib.total boolSyntax.dest_disj left) then
+            nested_absorb boolSyntax.dest_disj boolSyntax.T
+              disj_left_law disj_right_law left
+          else case Lib.total boolSyntax.dest_conj left of
+            SOME (first, second) =>
+              if Term.aconv first boolSyntax.F andalso
+                 Term.aconv right boolSyntax.F then
+                instantiate
+                  (tautLib.TAUT_PROVE (boolSyntax.mk_eq
+                    (boolSyntax.mk_conj (boolSyntax.F, variable),
+                     boolSyntax.F))) second
+              else if Term.aconv second boolSyntax.F andalso
+                      Term.aconv right boolSyntax.F then
+                instantiate
+                  (tautLib.TAUT_PROVE (boolSyntax.mk_eq
+                    (boolSyntax.mk_conj (variable, boolSyntax.F),
+                     boolSyntax.F))) first
+              else raise ERR "absorb" "not conjunction absorption"
+          | NONE =>
+              (case Lib.total boolSyntax.dest_disj left of
+                 SOME (first, second) =>
+                   if Term.aconv first boolSyntax.T andalso
+                      Term.aconv right boolSyntax.T then
+                     instantiate
+                       (tautLib.TAUT_PROVE (boolSyntax.mk_eq
+                         (boolSyntax.mk_disj
+
+                            (boolSyntax.T, variable), boolSyntax.T)))
+                       second
+                   else if Term.aconv second boolSyntax.T andalso
+                           Term.aconv right boolSyntax.T then
+                     instantiate
+                       (tautLib.TAUT_PROVE (boolSyntax.mk_eq
+                         (boolSyntax.mk_disj
+                            (variable, boolSyntax.T), boolSyntax.T)))
+                       first
+                   else raise ERR "absorb" "not disjunction absorption"
+               | NONE => raise ERR "absorb" "not Boolean absorption")
+        end
+    in
+      schematic_absorb ()
+      handle Feedback.HOL_ERR _ =>
+        (profile "CPC(rung:RARE/absorb/simp)" Tactical.TAC_PROOF
+           (([], target), bossLib.SIMP_TAC boolSimps.bool_ss [])
+         handle Feedback.HOL_ERR _ =>
+           profile "CPC(rung:RARE/absorb/word_arith)"
+             wordsLib.WORD_ARITH_PROVE target)
+    end
+
+  fun replay_exists_elim target =
+    Tactical.TAC_PROOF (([], target),
+      bossLib.SIMP_TAC (bossLib.srw_ss()) [boolTheory.NOT_FORALL_THM])
 
   fun arithmetic_endpoint_equality target =
     let
@@ -3246,6 +2256,9 @@ local
       handle Conv.UNCHANGED =>
         raise ERR "arithmetic_endpoint_equality" "polynomial forms unchanged"
     end
+
+  (* Initial leaf allowance for the checked word AC schema. *)
+  val word_ac_atom_budget = 64
 
   fun replay_aci_norm_fallback admit target =
     let
@@ -3430,8 +2443,8 @@ local
             handle Feedback.HOL_ERR _ => atom term
           val generic_target = boolSyntax.mk_eq
             (abstract left, abstract right)
-          val _ = Redblackmap.numItems (!atoms) <= 64 orelse
-            raise ERR "aci_norm" "word AC schema has too many leaves"
+          val _ = SmtResource.check_limit "word-ac-schema"
+            word_ac_atom_budget (Redblackmap.numItems (!atoms))
           val laws =
             if Name = "word_and" then
               (wordsTheory.WORD_AND_ASSOC, wordsTheory.WORD_AND_COMM)
@@ -3484,7 +2497,8 @@ local
 
   fun replay_aci_norm_admitted admit args =
     let val target = expect_one_arg "aci_norm" args in
-      SmtResource.or_else
+      if is_reglan_equiv target then SmtRegLanProve.rewrite target
+      else SmtResource.or_else
         (fn () => arithmetic_endpoint_equality target)
         (fn () => replay_aci_norm_fallback admit target)
     end
@@ -3509,158 +2523,6 @@ local
 
   val blast_word_rewrite = try_word_proof "CPC(rung:word/blast_rewrite)"
     Library.replay_BBLAST_PROVE
-
-  fun replay_bv_word_rewrite name args =
-    let
-      fun natural term = Arbint.toNat (intSyntax.int_of_term term)
-      fun extract high low word =
-        let
-          val hi = natural high
-          val lo = natural low
-          val _ = Arbnum.<= (lo, hi) orelse
-            raise ERR name "extraction lower bound exceeds upper bound"
-        in wordsSyntax.mk_word_extract
-          (numSyntax.mk_numeral hi, numSyntax.mk_numeral lo, word,
-           fcpLib.index_type (Arbnum.plus1 (Arbnum.- (hi, lo)))) end
-      fun literal value width = wordsSyntax.mk_word (value, width)
-      val zero_int = intSyntax.zero_tm
-      (* Each rewrite holds of any word operands given the literals *)
-      val (operands, target) =
-        case (name, args) of
-          ("bv-extract-whole", [word, high]) =>
-            let
-              val width = fcpLib.index_to_num (wordsSyntax.dim_of word)
-              val _ = natural high = Arbnum.- (width, Arbnum.one) orelse
-                raise ERR name "whole extraction must preserve the width"
-            in ([word], boolSyntax.mk_eq (extract high zero_int word, word))
-            end
-        | ("bv-extract-not", [word, low, high]) =>
-            let
-              val width = fcpLib.index_to_num (wordsSyntax.dim_of word)
-              val _ = Arbnum.< (natural high, width) orelse
-                raise ERR name "extraction exceeds the operand width"
-            in ([word], boolSyntax.mk_eq
-              (extract high low (wordsSyntax.mk_word_1comp word),
-               wordsSyntax.mk_word_1comp (extract high low word))) end
-        | ("bv-extract-concat-1", [word, prefix, upper, low, high]) =>
-            let
-              val _ = listSyntax.is_nil prefix orelse
-                raise ERR name "unsupported nonempty concatenation prefix"
-              val width = fcpLib.index_to_num (wordsSyntax.dim_of word)
-              val _ = Arbnum.< (natural high, width) orelse
-                raise ERR name "extraction reaches the upper concatenand"
-            in ([word, upper], boolSyntax.mk_eq
-              (extract high low (wordsSyntax.mk_word_concat (upper, word)),
-               extract high low word)) end
-        | (_, [word, amount, size, endpoint]) =>
-            let
-              val _ = name = "bv-shl-by-const-1" orelse
-                      name = "bv-lshr-by-const-1" orelse
-                raise ERR name "unsupported word rewrite"
-              val shift = natural amount
-              val width = fcpLib.index_to_num (wordsSyntax.dim_of word)
-              val left_shift = name = "bv-shl-by-const-1"
-              val _ = natural size = width andalso
-                      Arbnum.< (Arbnum.zero, shift) andalso
-                      Arbnum.< (shift, width) orelse
-                raise ERR name "invalid constant-shift width or amount"
-              val expected = if left_shift then
-                  Arbnum.- (width, Arbnum.plus1 shift)
-                else Arbnum.- (width, Arbnum.one)
-              val _ = natural endpoint = expected orelse
-                raise ERR name "incorrect constant-shift extraction endpoint"
-              val shifted =
-                (if left_shift then wordsSyntax.mk_word_lsl_bv
-                 else wordsSyntax.mk_word_lsr_bv)
-                  (word, literal shift width)
-              val zeros = literal Arbnum.zero shift
-              val sliced = if left_shift then
-                  wordsSyntax.mk_word_concat
-                    (extract endpoint zero_int word, zeros)
-                else wordsSyntax.mk_word_concat
-                    (zeros, extract endpoint amount word)
-            in ([word], boolSyntax.mk_eq (shifted, sliced)) end
-        | _ => raise ERR name "unsupported word rewrite argument shape"
-      fun prove goal =
-        Tactical.TAC_PROOF (([], goal),
-          Tactical.THEN
-            (bossLib.SIMP_TAC (bossLib.srw_ss())
-               [wordsTheory.word_lsl_bv_def,
-                wordsTheory.word_lsr_bv_def],
-             wordsLib.WORD_DECIDE_TAC))
-      (* A closed operand stays: the simplifier evaluates it, faster than
-         deciding the rewrite over a variable *)
-      val open_operands = List.filter
-        (Library.exists_shared_subterm Term.is_var) operands
-    in
-      if wordsSyntax.is_word_concat (boolSyntax.rhs target) then
-        schematic (blast_word_rewrite prove) open_operands target
-      else schematic prove open_operands target
-    end
-
-  fun zero_word_like word = wordsSyntax.mk_word
-    (Arbnum.zero, fcpLib.index_to_num (wordsSyntax.dim_of word))
-
-  fun replay_bv_xor_duplicate args =
-    case args of
-      word :: _ =>
-        law_instance xor_self_law (boolSyntax.mk_eq
-          (wordsSyntax.mk_word_xor (word, word), zero_word_like word))
-    | [] => raise ERR "bv-xor-duplicate" "expected a bit-vector argument"
-
-  fun replay_bv_not_idemp args =
-    let val word = expect_one_arg "bv-not-idemp" args in
-      law_instance not_not_law (boolSyntax.mk_eq
-        (wordsSyntax.mk_word_1comp (wordsSyntax.mk_word_1comp word), word))
-    end
-
-  (* ((_ zero_extend 0) x) = x, i.e. w2w x = x at x's own width. *)
-  fun replay_bv_zero_extend_eliminate_0 args =
-    Drule.ISPEC (expect_one_arg "bv-zero-extend-eliminate-0" args)
-      wordsTheory.w2w_id
-
-  fun replay_bv_shift_by_const_0 name shift law args =
-    case args of
-      word :: _ =>
-        law_instance law
-          (boolSyntax.mk_eq (shift (word, zero_word_like word), word))
-    | [] => raise ERR name "expected a bit-vector argument"
-
-  val replay_bv_shl_by_const_0 = replay_bv_shift_by_const_0
-    "bv-shl-by-const-0" wordsSyntax.mk_word_lsl_bv lsl_zero_law
-
-  (* The shell proof holds whenever the amount reaches the width; below it
-     the equation depends on the word itself. *)
-  fun replay_bv_shl_by_const_2 args =
-    case args of
-      word :: amount :: _ =>
-        let
-          val amount = numSyntax.dest_numeral
-            (intSyntax.dest_injected amount)
-          val width = fcpLib.index_to_num (wordsSyntax.dim_of word)
-          val amount_word = wordsSyntax.mk_word (amount, width)
-          val zero = wordsSyntax.mk_word (Arbnum.zero, width)
-          val target = boolSyntax.mk_eq
-            (wordsSyntax.mk_word_lsl_bv (word, amount_word), zero)
-          fun prove target =
-            Tactical.TAC_PROOF (([], target),
-              bossLib.SIMP_TAC (bossLib.srw_ss())
-                [wordsTheory.word_lsl_bv_def, wordsTheory.w2n_n2w,
-                 wordsTheory.LSL_LIMIT])
-        in
-          if Arbnum.<= (width,
-               Arbnum.mod (amount, Arbnum.pow (Arbnum.two, width)))
-          then schematic prove [word] target
-          else prove target
-        end
-    | _ => raise ERR "bv-shl-by-const-2"
-        "expected a bit-vector and a constant shift amount"
-
-  val replay_bv_ashr_by_const_0 = replay_bv_shift_by_const_0
-    "bv-ashr-by-const-0" wordsSyntax.mk_word_asr_bv asr_zero_law
-
-  val replay_bv_lshr_by_const_0 = replay_bv_shift_by_const_0
-    "bv-lshr-by-const-0" wordsSyntax.mk_word_lsr_bv lsr_zero_law
 
   (* Pure word producers can close their Boolean proof on graph names.
      Mixed FP field/LET/beta producers retain their separate local adapter. *)
@@ -4927,9 +3789,12 @@ local
         end
     end
 
-  (* Keep the parameters stable within a replay so that the bounded
-     theorem cache can reuse a constructor law for different input bits. *)
-  val max_constructor_inputs = 16
+  (* This cache size steers larger laws to fresh, uncached parameters. *)
+  val cached_constructor_inputs = 16
+  (* Initial allowances for the constructor and conditional proof methods. *)
+  val constructor_input_budget = 16
+  val constructor_template_budget = 256
+  val bvite_input_budget = 8
   val constructor_laws = ThreadCell.new (fn () =>
     NONE : (Term.term list * SmtSkeletonProve.sat_context) option)
 
@@ -5240,9 +4105,10 @@ local
             let val identity = structural_id bit in
               if List.exists (fn (saved, _) => saved = identity)
                    (!collected) then ()
-              else if List.length (!collected) = max_constructor_inputs then
-                raise ERR "bv_poly_norm"
-                  "word constructor schema exceeds sixteen Boolean inputs"
+              else if SmtResource.exceeds constructor_input_budget
+                          (List.length (!collected) + 1) then
+                SmtResource.refuse_limit "bv_poly_norm"
+                  "word constructor schema exceeds its Boolean input budget"
               else collected := (identity, bit) :: !collected
             end
           (* A bit is a conditional, so a leaf is neither a bit nor holds
@@ -5268,7 +4134,8 @@ local
             | _ => ()
           val _ = not (List.null bits) orelse raise ERR "bv_poly_norm"
             "word constructor schema found no Boolean constructors"
-          val laws = !(constructor_laws ())
+          val laws = if List.length bits <= cached_constructor_inputs
+            then !(constructor_laws ()) else NONE
           val variables = case laws of
               NONE => List.map (fn _ => Term.genvar Type.bool) bits
             | SOME (parameters,_) => List.take (parameters,List.length bits)
@@ -5292,7 +4159,7 @@ local
                   in template := SOME result; result end
             end
           val template = abstract target
-          val template_limit = SmtResource.scaled 256
+          val template_limit = SmtResource.scaled constructor_template_budget
           val template_nodes = SmtResource.dag_nodes_up_to template_limit
             template
           val _ =
@@ -5588,9 +4455,8 @@ local
              collect_word_bits else_word))
           val _ = null bits andalso
             raise ERR "bv_poly_norm" "missing bvite bit encodings"
-          val _ = List.length bits <= 8 orelse
-            raise ERR "bv_poly_norm"
-              "bvite schema exceeds bounded Boolean case split"
+          val _ = SmtResource.check_limit "bvite Boolean inputs"
+            bvite_input_budget (List.length bits)
           val variables = List.map (fn _ => Term.genvar Type.bool) bits
           fun replacement term pairs =
             case pairs of
@@ -5721,13 +4587,15 @@ local
          the left operand until the operand_bits rung admits the shape. *)
       fun abstract_operand_bits {index_target, operands} =
         let
-          val index = SmtResource.new_bounded_term_index
+          val maximum = SmtResource.scaled
             SmtResource.max_bv_replay_term_nodes
+          val index = SmtResource.new_bounded_term_index maximum
           fun identity term =
             case index term of
               SOME id => id
-            | NONE => raise ERR "bv_poly_norm"
-                "bitblast operand indexing exhausted its source budget"
+            | NONE => (SmtResource.growing_limit_reached maximum;
+                       raise ERR "bv_poly_norm"
+                         "bitblast operand indexing exhausted source budget")
           val _ = if index_target then ignore (identity target) else ()
           val atoms = ref (Redblackmap.mkDict Int.compare :
             (int, Term.term * Term.term) Redblackmap.dict)
@@ -6090,26 +4958,25 @@ local
     let
       val name = "quant-miniscope-or"
       val (source, result) = boolSyntax.dest_eq target
+      val align = CPC_ProofParser.align_cpc_binders
       fun peel term goal =
-        if Term.aconv term goal then Thm.REFL term
-        else
-          let
-            val (goal_head, goal_rest) = boolSyntax.dest_disj goal
-              handle Feedback.HOL_ERR _ =>
-                raise ERR name "result has fewer disjuncts than the source"
-            val split = Conv.QCONV Conv.LIST_FORALL_OR_CONV term
-            val (head, rest) =
-              boolSyntax.dest_disj (boolSyntax.rhs (Thm.concl split))
-              handle Feedback.HOL_ERR _ =>
-                raise ERR name "source binders are shared between disjuncts"
-            val _ = Term.aconv head goal_head orelse
-              raise ERR name ("disjunct does not match: " ^
-                Library.term_to_string goal_head)
-          in
-            Thm.TRANS split
-              (Thm.AP_TERM (Term.mk_comb (boolSyntax.disjunction, head))
-                 (peel rest goal_rest))
-          end
+        case Lib.total (align term) goal of
+          SOME proof => proof
+        | NONE =>
+            let
+              val (goal_head, goal_rest) = boolSyntax.dest_disj goal
+                handle Feedback.HOL_ERR _ =>
+                  raise ERR name "result has fewer disjuncts than the source"
+              val split = Conv.QCONV Conv.LIST_FORALL_OR_CONV term
+              val (head, rest) =
+                boolSyntax.dest_disj (boolSyntax.rhs (Thm.concl split))
+                handle Feedback.HOL_ERR _ =>
+                  raise ERR name "source binders are shared between disjuncts"
+            in
+              Thm.TRANS split (Thm.MK_COMB
+                (Thm.AP_TERM boolSyntax.disjunction (align head goal_head),
+                 peel rest goal_rest))
+            end
       val proved = peel source result
     in
       Thm.EQ_MP (Thm.ALPHA (Thm.concl proved) target) proved
@@ -6151,8 +5018,16 @@ local
         let val (lhs, rhs) = boolSyntax.dest_eq target
         in Thm.ALPHA lhs rhs end
       else if name = "quant-miniscope-and" then
-        Tactical.TAC_PROOF (([], target),
-          bossLib.SIMP_TAC bossLib.bool_ss [boolTheory.FORALL_AND_THM])
+        let
+          val (left, right) = boolSyntax.dest_eq target
+          val normalize = Conv.QCONV (simpLib.SIMP_CONV bossLib.bool_ss
+            [boolTheory.FORALL_AND_THM])
+          val left_eq = normalize left
+          val right_eq = normalize right
+          fun result proof = boolSyntax.rhs (Thm.concl proof)
+          val bridge = CPC_ProofParser.align_cpc_binders
+            (result left_eq) (result right_eq)
+        in Thm.TRANS left_eq (Thm.TRANS bridge (Thm.SYM right_eq)) end
       else if name = "quant-miniscope-or" then
         replay_quant_miniscope_or target
       else if name = "quant-var-elim-eq" then
@@ -6165,130 +5040,21 @@ local
         bossLib.SIMP_TAC (bossLib.srw_ss()) [boolTheory.IMP_DISJ_THM])
     end
 
-  fun replay_alpha_equiv args =
-    let
-      val source = case args of tm :: _ => tm
-        | [] => raise ERR "alpha_equiv" "expected a quantified source term"
-      fun replay mk_quant strip_quant =
+  fun replay_alpha_equiv (({term = source, ...} : located_term) :: mappings) =
         let
-          val (bound_vars, body) = strip_quant source
-          val n = List.length bound_vars
-          val mappings = List.drop (args, 1)
-          val _ = List.length mappings = 2 * n orelse
-            raise ERR "alpha_equiv" "binder mapping arity does not match source"
-          val old_vars = List.take (mappings, n)
-          val new_vars = List.drop (mappings, n)
-          val _ = ListPair.allEq (fn (bound, old) =>
-            Term.aconv bound old) (bound_vars, old_vars) orelse
-            raise ERR "alpha_equiv" "source binders do not match CPC mapping"
-          val _ = List.all Term.is_var new_vars orelse
-            raise ERR "alpha_equiv" "target CPC binders are not variables"
-          val rhs = mk_quant (new_vars,
-            Term.subst (ListPair.map (fn (old, new) =>
-              {redex = old, residue = new}) (old_vars, new_vars)) body)
-        in Thm.ALPHA source rhs end
-    in
-      (* Select the source constructor, not whichever replay attempt happens
-         to succeed.  A mapping mismatch must retain its original diagnostic
-         rather than being masked by an unrelated binder-kind retry. *)
-      if boolSyntax.is_forall source then
-        replay boolSyntax.list_mk_forall boolSyntax.strip_forall
-      else if boolSyntax.is_exists source then
-        replay boolSyntax.list_mk_exists boolSyntax.strip_exists
-      else if Term.is_abs source then
-        replay Term.list_mk_abs Term.strip_abs
-      else raise ERR "alpha_equiv" "expected a quantified source term"
-    end
-
-  (* If the branches of a Boolean conditional are complements, cvc5 rewrites
-     the conditional to equality between its condition and then-branch.  The
-     sole premise records that complement relation; propositional replay
-     checks the precise general shape. *)
-  (* (~y = x) ==> ((if c then x else y) = (c = x)) *)
-  val ite_neg_branch_law =
-    let
-      val c = Term.mk_var ("c", Type.bool)
-      val x = Term.mk_var ("x", Type.bool)
-      val y = Term.mk_var ("y", Type.bool)
-    in
-      ([c, x, y], tautLib.TAUT_PROVE (boolSyntax.mk_imp
-        (boolSyntax.mk_eq (boolSyntax.mk_neg y, x),
-         boolSyntax.mk_eq (boolSyntax.mk_cond (c, x, y),
-           boolSyntax.mk_eq (c, x)))))
-    end
-
-  (* The rule's own premise ~else = then, over the argument objects
-     themselves, is an instance of the law.  A premise of another shape,
-     or over copies of the arguments, may relate to them only through
-     their structure: the tautology checker sees that. *)
-  fun replay_ite_neg_branch (args : located_term list) prems =
-    case args of
-      [condition_arg, then_arg, else_arg] =>
-        let
-          val condition = #term condition_arg
-          val then_term = #term then_arg
-          val else_term = #term else_arg
-          val premise = expect_one_premise "ite-neg-branch" prems
-          val rule_premise =
-            case Lib.total boolSyntax.dest_eq (Thm.concl premise) of
-              SOME (negation, positive) =>
-                Portable.pointer_eq (positive, then_term) andalso
-                (case Lib.total boolSyntax.dest_neg negation of
-                   SOME negated => Portable.pointer_eq (negated, else_term)
-                 | NONE => false)
-            | NONE => false
-          val theorem =
-            if rule_premise then
-              Thm.MP (Library.law_specl ite_neg_branch_law
-                [condition, then_term, else_term]) premise
-            else
-              let
-                val target = boolSyntax.mk_eq
-                  (boolSyntax.mk_cond (condition, then_term, else_term),
-                   boolSyntax.mk_eq (condition, then_term))
-              in
-                tautological_consequence premise target
-                handle Feedback.HOL_ERR _ =>
-                  raise ERR "ite-neg-branch"
-                    "premise does not establish complementary Boolean branches"
-              end
-          val c = #provenance condition_arg
-          val x = #provenance then_arg
-          val y = #provenance else_arg
-        in
-          exact_result
-            (EqualityProvenance (ApplicationProvenance ("ite", [c, x, y]),
-               EqualityProvenance (c, x))) theorem
-        end
-    | _ => raise ERR "ite-neg-branch"
-        "expected condition, then-branch, and else-branch arguments"
-
-  (* (a = b) = (c = d) whose sides coincide as objects (a, b are c, d in
-     either order, or a is b and c is d) is an instance of a fixed
-     equality law, proved over the abstracted sides.  Any other argument
-     goes to the provers whole: its validity can depend on what is inside
-     the sides. *)
-  fun replay_bv_poly_norm_eq args =
-    let
-      val target = expect_one_arg "bv_poly_norm_eq" args
-      fun same pair = Portable.pointer_eq pair
-      val operands =
-        case Lib.total boolSyntax.dest_eq target of
-          SOME (left, right) =>
-            (case (Lib.total boolSyntax.dest_eq left,
-                   Lib.total boolSyntax.dest_eq right) of
-               (SOME (a, b), SOME (c, d)) =>
-                 if same (a, c) andalso same (b, d) orelse
-                    same (a, d) andalso same (b, c) orelse
-                    same (a, b) andalso same (c, d)
-                 then [a, b, c, d]
-                 else []
-             | _ => [])
-        | NONE => []
-    in
-      if List.null operands then tautology "bv_poly_norm_eq" target
-      else schematic (tautology "bv_poly_norm_eq") operands target
-    end
+          fun split prefix [] =
+                let val count = List.length prefix
+                    val _ = count mod 2 = 0 orelse
+                      raise ERR "alpha_equiv" "unequal flat mapping lengths"
+                in Lib.split_after (count div 2) (List.rev prefix) end
+            | split prefix (({term, provenance} : located_term) :: rest) =
+                case provenance of
+                  UnavailableProvenance "CPC alpha mapping boundary" =>
+                    (List.rev prefix, List.map #term rest)
+                | _ => split (term :: prefix) rest
+        in CPC_ProofParser.alpha_equivalence source (split [] mappings) end
+    | replay_alpha_equiv [] =
+        raise ERR "alpha_equiv" "expected a source term"
 
   fun mk_disj_terms [tm] = tm
     | mk_disj_terms (tm :: rest) = boolSyntax.mk_disj (tm, mk_disj_terms rest)
@@ -6483,7 +5249,7 @@ local
           end
       end
 
-    fun replay_equiv_elim rule contradiction conclusion prems =
+    fun replay_equiv_elim rule contradiction prems =
       let
         val name = CPC_Proof.handler_name (Plan.clausal_handler rule)
         val premise = expect_one_premise name prems
@@ -6498,13 +5264,9 @@ local
           end
       in
         derived ()
-        handle Feedback.HOL_ERR _ =>
-          (case conclusion of
-            SOME target => tautological_consequence premise target
-          | NONE => if Term.aconv (Thm.concl premise) boolSyntax.T
-              then premise
-              else raise ERR name
-                "non-equality premise requires a declared conclusion")
+        handle error as Feedback.HOL_ERR _ =>
+          if Term.aconv (Thm.concl premise) boolSyntax.T then premise
+          else raise error
       end
   end
 
@@ -6537,6 +5299,7 @@ local
       val premise_step = case premise_steps of
           [premise_step] => premise_step
         | _ => raise ERR "factoring" "expected exactly one CPC premise"
+      val source = step_located premise_step
       val premise = case #clause (#result premise_step) of
           SOME clause => clause
         | NONE =>
@@ -6544,18 +5307,30 @@ local
               val theorem = step_theorem premise_step
               val term = Thm.concl theorem
               val literals =
-                if boolSyntax.is_disj term then
-                  connective_operands
-                    {term = term,
-                     provenance = step_provenance premise_step}
+                if boolSyntax.is_disj term then connective_operands source
                 else [term]
             in SmtClause.from_literals literals theorem end
-      fun unique [] = []
-        | unique (literal :: rest) = literal ::
-            unique (List.filter (not o Term.aconv literal) rest)
+      fun unique ([] : located_term list) = []
+        | unique (literal :: rest) = literal :: unique
+            (List.filter (not o Term.aconv (#term literal) o #term) rest)
       val literals = SmtClause.literals premise
+      val survivors = unique (resolution_occurrences source literals)
+      val clause = valOf (SmtClause.align (List.map #term survivors) premise)
+      val theorem = SmtClause.theorem clause
+      val recorded_arity = case #provenance source of
+          ApplicationProvenance ("or", operands) =>
+            length operands = length literals
+        | _ => false
     in
-      valOf (SmtClause.align (unique literals) premise)
+      case survivors of
+        [only] => located_result "factoring" theorem only
+      | _ => if recorded_arity orelse null survivors then
+          {thm = theorem, clause = SOME clause,
+          located = {term = Thm.concl theorem,
+            provenance = if null survivors then AtomicProvenance
+                         else ApplicationProvenance
+                           ("or", List.map #provenance survivors)}}
+        else clause_result "factoring lacks source operand boundaries" clause
     end
 
   (* The laws are stated over p and q; replay instantiates both at once. *)
@@ -6621,6 +5396,7 @@ local
      proof refuses past the direct SAT definition count and the bit-blast
      step time, so its caller's next procedure runs; an [Unbudgeted] one is
      a last attempt. *)
+  val direct_sat_definition_budget = 1200
   fun prove_boolean_dag_tautology_within
       budget chunk_depth prover stops leaf_conversion label goal =
     let
@@ -6639,9 +5415,10 @@ local
       val template =
         if List.null definitions then root
         else boolSyntax.mk_imp (definition_term, root)
-      val _ = budget = SmtResource.Unbudgeted orelse
-        List.length definitions <= 1200 orelse
-        raise ERR "circuit" "Boolean circuit exceeds the direct SAT limit"
+      val _ = if budget = SmtResource.Budgeted then
+        SmtResource.check_limit "direct-SAT-definitions"
+          direct_sat_definition_budget (List.length definitions)
+        else ()
       val law = SmtResource.with_step_budget budget "FloatingPoint" label
         prover template
       val theorem = observed_inst substitutions law
@@ -6777,7 +5554,7 @@ local
           val applied = boolSyntax.rhs (Thm.concl head)
         in
           if Term.is_abs (Term.rator applied) then
-            Thm.TRANS head (Thm.BETA_CONV applied)
+            Thm.TRANS head (beta_boundary applied)
           else head
         end
 
@@ -6830,6 +5607,12 @@ local
     let
       fun mismatch () = raise ERR "cong"
         "premises do not rewrite the operands of the source"
+      val assignments = ListPair.foldlEq (fn (variable, premise, map) =>
+        Redblackmap.insert (map, variable, premise))
+        (Redblackmap.mkDict Term.var_compare) (variables, prems)
+      fun assigned term =
+        if Term.is_var term then Redblackmap.peek (assignments, term)
+        else NONE
       fun walk pattern part =
         if Portable.pointer_eq (pattern, part) then NONE
         else if Term.is_comb pattern then
@@ -6851,9 +5634,8 @@ local
                  (Term.mk_comb (pattern, variable))))) body)
           end
         else
-          case List.find (fn (saved, _) => Term.aconv saved pattern)
-              (ListPair.zip (variables, prems)) of
-            SOME (_, premise) =>
+          case assigned pattern of
+            SOME premise =>
               let val left = boolSyntax.lhs (Thm.concl premise) in
                 if Portable.pointer_eq (part, left) then SOME premise
                 else if Term.aconv part left then
@@ -6862,6 +5644,14 @@ local
               end
           | NONE => if Term.aconv pattern part then NONE else mismatch ()
     in walk pattern part end
+
+  fun direct_concat_source (ApplicationProvenance (head, _)) =
+        head = "str.++" orelse head = "seq.++"
+    | direct_concat_source _ = false
+
+  fun concat_source_boundary (EqualityProvenance (left, right)) =
+        direct_concat_source left orelse direct_concat_source right
+    | concat_source_boundary source = direct_concat_source source
 
   (* cvc5's [cong] and [nary_cong]: premise i rewrites operand i of the
      source.  Where the translation of the source puts that operand follows
@@ -6886,7 +5676,9 @@ local
           val theorem = retain_application_endpoints
             (SmtSkeletonProve.anchor_left term theorem)
         in
-          if needs_provenance (Thm.concl theorem) then
+          if needs_provenance (Thm.concl theorem) orelse
+             concat_source_boundary provenance orelse
+             concat_source_boundary right then
             exact_result (EqualityProvenance (provenance, right)) theorem
           else raw_unavailable_result "congruence checked by position" theorem
         end
@@ -6974,23 +5766,22 @@ local
             case (prems, endpoints, rights) of
               ([premise], [endpoint], [right]) => (premise, endpoint, right)
             | _ => raise ERR "cong" "binder congruence expects one premise"
-          fun dest current =
-            if boolSyntax.is_forall current then
-              (Drule.FORALL_EQ, boolSyntax.dest_forall current)
-            else if boolSyntax.is_exists current then
-              (Drule.EXISTS_EQ, boolSyntax.dest_exists current)
-            else (Thm.ABS, Term.dest_abs current)
-          fun lift current =
+          fun lift surrounding current =
             let
-              val (bind, (variable, rest)) = dest current
+              val {variables, body = rest, ...} =
+                CPC_ProofParser.binder_view current
+              fun matches () =
+                if Term.aconv rest body then Thm.ALPHA rest body
+                else CPC_ProofParser.align_cpc_binders rest body
               val (theorem, size) =
-                if Term.aconv rest body then
-                  (if Portable.pointer_eq
-                        (rest, boolSyntax.lhs (Thm.concl premise)) then premise
-                   else SmtSkeletonProve.anchor_left rest premise, 1)
-                else Lib.apsnd (fn size => size + 1) (lift rest)
-            in (bind variable theorem, size) end
-          val (theorem, size) = lift term
+                case Lib.total matches () of
+                  SOME bridge => (Thm.TRANS bridge premise, 0)
+                | NONE => lift (variables @ surrounding) rest
+            in
+              (CPC_ProofParser.bind_equality surrounding current theorem,
+               size + List.length variables)
+            end
+          val (theorem, size) = lift [] term
         in
           finish theorem
             (case provenance of
@@ -7173,9 +5964,6 @@ local
   fun real_div_reordering_conv strong_canon = compose_normal_form_conv
     expand_real_div_conv strong_canon
 
-  fun cnf_index index_tm = Arbnum.toInt
-    (numSyntax.dest_numeral (intSyntax.dest_injected index_tm))
-
   fun clause_from_implication implication =
     let
       val (premise, consequent) =
@@ -7203,7 +5991,9 @@ local
       val connective = if is_conjunction then "conjunction" else "disjunction"
       val (aggregate, index) = case args of
           [aggregate, index_tm : located_term] =>
-            (aggregate, cnf_index (#term index_tm))
+            (aggregate, operand_index name
+              (numSyntax.dest_numeral
+                (intSyntax.dest_injected (#term index_tm))))
         | _ => raise ERR name ("expected " ^ connective ^ " and index")
       val operands = connective_operands aggregate
       val aggregate = #term aggregate
@@ -7383,81 +6173,15 @@ local
       val left_proof = Thm.EQ_MP (Thm.SYM premise) right_proof
     in Thm.MP (Thm.NOT_ELIM not_left) left_proof end
 
-  fun replay_equiv_elim2 conclusion prems =
+  fun replay_equiv_elim2 prems =
     replay_equiv_elim ClausalPlan.EquivElim2
-      equiv_elim2_contradiction conclusion prems
+      equiv_elim2_contradiction prems
 
-  fun replay_equiv_elim1 conclusion prems =
+  fun replay_equiv_elim1 prems =
     replay_equiv_elim ClausalPlan.EquivElim1
-      equiv_elim1_contradiction conclusion prems
+      equiv_elim1_contradiction prems
 
-  fun arith_prove target =
-    profile "CPC(rung:arith/cases)" SmtArithProve.prove_with_cases target
-    handle Feedback.HOL_ERR _ =>
-      profile "CPC(rung:arith/full_simp)" Tactical.TAC_PROOF
-        (([], target), bossLib.FULL_SIMP_TAC bossLib.arith_ss [])
-    handle Feedback.HOL_ERR _ =>
-      profile "CPC(rung:arith/int_arith)" Tactical.TAC_PROOF
-        (([], target), intLib.ARITH_TAC)
-    handle error as Feedback.HOL_ERR _ =>
-      (* The rungs above treat totalized div/mod as opaque atoms, but
-         cvc5 steps can rely on their definitions, e.g. that
-         smt_emod_total a 0 = a. *)
-      let
-        val unfolding = Rewrite.PURE_REWRITE_CONV
-          [HolSmtTheory.smt_ediv_total_def,
-           HolSmtTheory.smt_emod_total_def] target
-          handle Conv.UNCHANGED => raise error
-        val unfolded = boolSyntax.rhs (Thm.concl unfolding)
-      in
-        Thm.EQ_MP (Thm.SYM unfolding)
-          (profile "CPC(rung:arith/total_div_mod)" Tactical.TAC_PROOF
-            (([], unfolded), intLib.ARITH_TAC))
-      end
-
-  val arith_prove_from_prems = prove_from_prems arith_prove
-
-  fun replay_arith_abs_eq args =
-    case args of
-      [left, right] =>
-        if Lib.equal (Term.type_of left) intSyntax.int_ty then
-          let
-            val target = boolSyntax.mk_eq
-              (boolSyntax.mk_eq
-                (intSyntax.mk_absval left, intSyntax.mk_absval right),
-               boolSyntax.mk_disj
-                 (boolSyntax.mk_eq (left, right),
-                  boolSyntax.mk_eq (left, intSyntax.mk_negated right)))
-            val instantiation =
-              Term.match_term
-                (Thm.concl integerTheory.INT_ABS_EQ_ABS) target
-          in
-            Drule.INST_TY_TERM instantiation integerTheory.INT_ABS_EQ_ABS
-          end
-        else
-          let
-            val target = boolSyntax.mk_eq
-              (boolSyntax.mk_eq
-                (realSyntax.mk_absval left, realSyntax.mk_absval right),
-               boolSyntax.mk_disj
-                 (boolSyntax.mk_eq (left, right),
-                  boolSyntax.mk_eq (left, realSyntax.mk_negated right)))
-            fun closed side =
-              not (Library.exists_shared_subterm Term.is_var side)
-          in
-            (* Equal sides, or a closed one, go whole: the prover evaluates
-               them faster than it decides the law over variables *)
-            if Term.aconv left right orelse closed left orelse closed right
-            then arith_prove target
-            else schematic arith_prove [left, right] target
-          end
-    | _ => raise ERR "arith-abs-eq" "expected two arithmetic arguments"
-
-  fun replay_arith_abs_int_gt args =
-    case args of
-      [_, _] => Library.law_specl abs_gt_law args
-    | _ => raise ERR "arith-abs-int-gt"
-        "expected two integer arguments"
+  val arith_prove_from_prems = prove_from_prems SmtArithProve.prove
 
   (* cvc5 uses the same CPC arithmetic rules over Int and Real.  The HOL
      constructors are type-specific, so select the integer form first and
@@ -7498,7 +6222,7 @@ local
     intSyntax.dest_geq tm
     handle Feedback.HOL_ERR _ => realSyntax.dest_geq tm
 
-  fun replay_arith_mult_abs_comparison prems conclusion =
+  fun replay_arith_mult_abs_comparison prems =
     let
       datatype direct_factor_relation =
           DirectAbsEq of
@@ -7553,13 +6277,6 @@ local
           else raise ERR "arith_mult_abs_comparison"
             (label ^ " equivalence does not match the pairwise result")
         end
-      fun finish result =
-        case conclusion of
-          NONE => result
-        | SOME target =>
-            if Term.aconv (Thm.concl result) target then result
-            else raise ERR "arith_mult_abs_comparison"
-              "reconstructed absolute-product relation does not match"
       fun require_same_type (left, right) =
         Lib.equal (Term.type_of left) (Term.type_of right) orelse
         raise ERR "arith_mult_abs_comparison"
@@ -7793,10 +6510,9 @@ local
                   "first premise must be |t1| = |s1| or |t1| > |s1|"
           in
             case first_relation of
-              DirectAbsEq _ => finish (List.foldl equality_fold first rest)
+              DirectAbsEq _ => List.foldl equality_fold first rest
             | DirectAbsGt {left, right, ...} =>
-                finish (#1 (List.foldl strict_fold
-                  (first, left, right) rest))
+                #1 (List.foldl strict_fold (first, left, right) rest)
           end
     end
 
@@ -7805,126 +6521,8 @@ local
     in intSyntax.zero_tm end
     handle Feedback.HOL_ERR _ => realSyntax.zero_tm
 
-  fun replay_arith_max_geq1 args =
-    case args of
-      [left, right] =>
-        let
-          val maximum = boolSyntax.mk_cond
-            (arith_geq (left, right), left, right)
-          val target = boolSyntax.mk_eq
-            (arith_geq (maximum, left), boolSyntax.T)
-        in
-          schematic arith_prove [left, right] target
-        end
-    | _ => raise ERR "arith-max-geq1" "expected two arithmetic arguments"
-
-  fun replay_arith_max_geq2 args =
-    case args of
-      [left, right] =>
-        let
-          val maximum = boolSyntax.mk_cond
-            (arith_geq (left, right), left, right)
-          val target = boolSyntax.mk_eq
-            (arith_geq (maximum, right), boolSyntax.T)
-        in
-          schematic arith_prove [left, right] target
-        end
-    | _ => raise ERR "arith-max-geq2" "expected two arithmetic arguments"
-
-  fun replay_arith_min_lt2 args =
-    case args of
-      [left, right] =>
-        let
-          val minimum = boolSyntax.mk_cond
-            (arith_less (left, right), left, right)
-          val target = boolSyntax.mk_eq
-            (arith_leq (minimum, right), boolSyntax.T)
-        in
-          schematic arith_prove [left, right] target
-        end
-    | _ => raise ERR "arith-min-lt2" "expected two arithmetic arguments"
-
-  fun replay_arith_int_geq_tighten (integer, real_bound, rounded) =
-    let
-      fun real_of_int_leq (left, right) =
-        let
-          val target = boolSyntax.mk_eq
-            (realSyntax.mk_leq (intrealSyntax.mk_real_of_int left,
-              intrealSyntax.mk_real_of_int right),
-             intSyntax.mk_leq (left, right))
-        in
-          Drule.INST_TY_TERM
-            (Term.match_term (Thm.concl intrealTheory.real_of_int_le) target)
-            intrealTheory.real_of_int_le
-        end
-      val left = realSyntax.mk_geq
-        (intrealSyntax.mk_real_of_int integer, real_bound)
-      val right = intSyntax.mk_geq (integer, rounded)
-      val not_right = boolSyntax.mk_neg right
-      val predecessor = intSyntax.mk_minus (rounded, intSyntax.one_tm)
-      val integer_at_most_predecessor = Tactical.TAC_PROOF
-        (([not_right], intSyntax.mk_leq (integer, predecessor)),
-         intLib.ARITH_TAC)
-      val real_at_most_predecessor = Thm.EQ_MP (Thm.SYM
-        (real_of_int_leq (integer, predecessor)))
-        integer_at_most_predecessor
-      val left_normalization = Conv.REWR_CONV realTheory.real_ge left
-      val bound_lt_real_predecessor = Tactical.TAC_PROOF
-        (([], realSyntax.mk_less
-          (intrealSyntax.mk_real_of_int predecessor, real_bound)),
-         Tactical.THEN
-           (bossLib.SIMP_TAC (bossLib.srw_ss()) [realTheory.real_div],
-            Tactic.CONV_TAC RealField.REAL_RAT_REDUCE_CONV))
-      val q_at_integer = Thm.EQ_MP left_normalization (Thm.ASSUME left)
-      val q_at_most_predecessor = Drule.PROVE_HYP q_at_integer
-        (Drule.PROVE_HYP real_at_most_predecessor
-          (Tactical.TAC_PROOF
-            (([Thm.concl q_at_integer, Thm.concl real_at_most_predecessor],
-              realSyntax.mk_leq (real_bound,
-                intrealSyntax.mk_real_of_int predecessor)),
-             metisLib.METIS_TAC [realTheory.REAL_LE_TRANS])))
-      val no_q_at_most_predecessor = Drule.PROVE_HYP
-        bound_lt_real_predecessor
-        (Tactical.TAC_PROOF
-          (([Thm.concl bound_lt_real_predecessor],
-            boolSyntax.mk_neg (Thm.concl q_at_most_predecessor)),
-           metisLib.METIS_TAC [realTheory.REAL_NOT_LE]))
-      val contradiction = Thm.MP (Thm.NOT_ELIM no_q_at_most_predecessor)
-        q_at_most_predecessor
-      val forward = Thm.DISCH left
-        (Thm.MP (Thm.SPEC right HolSmtTheory.NOT_NOT_ELIM)
-          (Thm.NOT_INTRO (Thm.DISCH not_right contradiction)))
-      val right_normalization = Conv.REWR_CONV integerTheory.int_ge right
-      val real_at_least_rounded = Thm.EQ_MP (Thm.SYM
-        (real_of_int_leq (rounded, integer)))
-        (Thm.EQ_MP right_normalization (Thm.ASSUME right))
-      val bound_at_most_rounded = Tactical.TAC_PROOF
-        (([], realSyntax.mk_leq
-          (real_bound, intrealSyntax.mk_real_of_int rounded)),
-         Tactical.THEN
-           (bossLib.SIMP_TAC (bossLib.srw_ss()) [realTheory.real_div],
-            Tactic.CONV_TAC RealField.REAL_RAT_REDUCE_CONV))
-      val reverse = Thm.DISCH right
-        (Thm.EQ_MP (Thm.SYM left_normalization)
-          (Drule.PROVE_HYP bound_at_most_rounded
-            (Drule.PROVE_HYP real_at_least_rounded
-              (Tactical.TAC_PROOF
-                (([Thm.concl bound_at_most_rounded,
-                   Thm.concl real_at_least_rounded],
-                  boolSyntax.rhs (Thm.concl left_normalization)),
-                 metisLib.METIS_TAC [realTheory.REAL_LE_TRANS])))))
-    in Drule.IMP_ANTISYM_RULE forward reverse end
-    handle Feedback.HOL_ERR holerr =>
-      raise ERR "arith-int-geq-tighten" (Feedback.message_of holerr)
-    | exn => raise ERR "arith-int-geq-tighten" (General.exnMessage exn)
-
   fun replay_arith_rule_schema name args =
-    if name = "arith-int-geq-tighten" then
-      (case args of
-         [integer, real_bound, rounded] =>
-           replay_arith_int_geq_tighten (integer, real_bound, rounded)
-       | _ => raise ERR name "unsupported CPC arithmetic rule argument shape")
-    else if name = "arith-elim-lt" then
+    if name = "arith-elim-lt" then
       (case args of
          [left, right] => Drule.SPECL [left, right]
            (if Lib.equal (Term.type_of left) intSyntax.int_ty then
@@ -7950,25 +6548,17 @@ local
               (boolSyntax.mk_eq (left, right),
                boolSyntax.mk_conj
                  (intSyntax.mk_geq (left, right), intSyntax.mk_leq (left, right)))
-        | ("arith-geq-norm1-int", [left, right]) =>
-            boolSyntax.mk_eq (intSyntax.mk_geq (left, right),
-              intSyntax.mk_geq
-                (intSyntax.mk_minus (left, right), intSyntax.zero_tm))
-        | ("arith-geq-norm1-real", [left, right]) =>
-            boolSyntax.mk_eq (realSyntax.mk_geq (left, right),
-              realSyntax.mk_geq
-                (realSyntax.mk_minus (left, right), realSyntax.zero_tm))
-        | ("arith-geq-tighten", [left, right]) =>
-            boolSyntax.mk_eq
-              (boolSyntax.mk_neg (intSyntax.mk_geq (left, right)),
-               intSyntax.mk_geq
-                 (right, intSyntax.mk_plus (left, intSyntax.one_tm)))
         | _ => raise ERR name "unsupported CPC arithmetic rule argument shape"
     in
       if name = "arith_poly_norm" then
-        profile "CPC(rung:arith/poly_norm_canonical)"
-          SmtReplayCanon.arith_poly_norm_prove
-            SmtArithProve.prove_with_cases target
+        (profile "CPC(rung:arith/poly_norm_projection)"
+           SmtArithProve.prove_polynomial_projection target
+         handle error as Feedback.HOL_ERR detail =>
+           (* Exact occurrence transport can need the enclosing step retry. *)
+           if SmtResource.is_limit detail then raise error
+           else profile "CPC(rung:arith/poly_norm_canonical)"
+             SmtReplayCanon.arith_poly_norm_prove
+               SmtArithProve.prove_with_cases target)
       else if name = "arith-leq-norm" then
         let
           val (left, right) = boolSyntax.dest_eq target
@@ -7977,11 +6567,11 @@ local
             (Conv.RAND_CONV (Conv.REWR_CONV integerTheory.int_ge),
              Conv.REWR_CONV integerTheory.INT_NOT_LE) right
         in Thm.TRANS le_lt (Thm.SYM not_ge) end
-      else arith_prove target
+      else SmtArithProve.prove target
     end
 
   fun replay_arith_rule name args =
-    if name = "arith-int-geq-tighten" orelse name = "arith_poly_norm" then
+    if name = "arith_poly_norm" then
       replay_arith_rule_schema name args
     else
       let
@@ -8056,7 +6646,7 @@ local
   (* Compact CPC omits the conclusion of the read-over-write rules and gives
      only the selected update term.  Reconstruct the equality specified by
      the rule before handing it to the bounded, kernel-checked array prover. *)
-  fun replay_arrays_read_over_write name prems conclusion args =
+  fun replay_arrays_read_over_write name prems args =
     let
       fun selected_update selected =
         let
@@ -8084,85 +6674,15 @@ local
               boolSyntax.mk_eq (selected, right)
             end
         | _ => raise ERR name "expected one selected update term"
-      val target =
-        case conclusion of SOME target => target | NONE => omitted_target ()
     in
-      prove_from_prems SmtArrayProve.array_steered prems target
+      prove_from_prems SmtArrayProve.array_steered prems (omitted_target ())
     end
-
-  val ite_rewrite_laws =
-    let
-      fun generalize law =
-        Thm.GENL (Term.free_vars_lr (Thm.concl law)) law
-      val cond_clauses =
-        Drule.CONJUNCTS (Drule.SPEC_ALL boolTheory.COND_CLAUSES)
-      val bool_clauses = Drule.CONJUNCTS boolTheory.COND_BOOL_CLAUSES
-      val else_true = Conv.RIGHT_CONV_RULE
-        (Conv.REWR_CONV boolTheory.IMP_DISJ_THM)
-        (Drule.SPEC_ALL (List.nth (bool_clauses, 1)))
-    in
-      List.map (fn (name, law) => (name, Library.specialised_law law))
-        [("ite-true-cond", generalize (List.nth (cond_clauses, 0))),
-         ("ite-false-cond", generalize (List.nth (cond_clauses, 1))),
-         ("ite-not-cond", generalize HolSmtTheory.COND_NEG),
-         ("ite-eq-branch", boolTheory.COND_ID),
-         ("ite-then-lookahead", HolSmtTheory.cond_then_lookahead),
-         ("ite-else-lookahead", generalize HolSmtTheory.r024),
-         ("ite-then-neg-lookahead", HolSmtTheory.cond_then_neg_lookahead),
-         ("ite-else-neg-lookahead", HolSmtTheory.cond_else_neg_lookahead),
-         ("ite-then-true", List.nth (bool_clauses, 0)),
-         ("ite-then-false", List.nth (bool_clauses, 2)),
-         ("ite-else-false", List.nth (bool_clauses, 3)),
-         ("ite-else-true", generalize else_true),
-         ("ite-then-lookahead-self", HolSmtTheory.cond_then_lookahead_self),
-         ("ite-else-lookahead-self", HolSmtTheory.cond_else_lookahead_self),
-         ("ite-then-lookahead-not-self",
-          HolSmtTheory.cond_then_lookahead_not_self),
-         ("ite-else-lookahead-not-self",
-          HolSmtTheory.cond_else_lookahead_not_self),
-         ("ite-expand", boolTheory.COND_EXPAND)]
-    end
-
-  fun replay_ite_rewrite name prems (args : located_term list) =
-    let
-      val law as (variables, schematic) = Lib.assoc name ite_rewrite_laws
-      val _ = if null prems andalso length args = length variables then ()
-        else raise ERR name
-          ("expected no premises and " ^ Int.toString (length variables) ^
-           " arguments")
-      val equality = Library.law_specl law (List.map #term args)
-      val (_, _, operand_type) = boolSyntax.dest_eq_ty (Thm.concl equality)
-      val theorem = if operand_type = reglan_ty
-        then Drule.MATCH_MP smtstringTheory.reglan_eq_imp_equiv equality
-        else equality
-      val slots = ListPair.zip (variables, List.map #provenance args)
-      (* Recover the fixed law's constructors and reuse the parsed
-         occurrences at its holes. HOL terms erase binder-block boundaries. *)
-      fun provenance term =
-        case List.find (fn (variable, _) => Term.aconv variable term) slots of
-          SOME (_, source) => source
-        | NONE =>
-            case boolSyntax.strip_comb term of
-              (_, []) => AtomicProvenance
-            | (head, operands) =>
-                case (#Name (Term.dest_thy_const head),
-                      List.map provenance operands) of
-                  ("=", [left, right]) => EqualityProvenance (left, right)
-                | ("COND", parts) => ApplicationProvenance ("ite", parts)
-                | ("~", parts) => ApplicationProvenance ("not", parts)
-                | ("\\/", parts) => ApplicationProvenance ("or", parts)
-                | ("/\\", parts) =>
-                    ConjunctionProvenance (ParsedConjunction, parts)
-                | _ => raise ERR name "unexpected conditional law constructor"
-    in exact_result (provenance (Thm.concl schematic)) theorem end
 
   (* cvc5 can emit a TRUST_THEORY_REWRITE equating its unconstrained
      division-by-zero term with HOL's total division.  That equality is not
      valid for smt_rdiv, so never assert it.  Return only a reflexive theorem
      for this exact shape; irrelevant congruence branches discard reflexive
      premises, while any proof that actually needs the rewrite still fails. *)
-  val smtfp_eq_components_law = smtfloatTheory.smtfp_eq_components
-
   val fp_canonical_fact_laws = ThreadCell.new (fn () =>
     (Redblackmap.mkDict Type.compare :
       (Type.hol_type, Term.term * Thm.thm) Redblackmap.dict))
@@ -8174,14 +6694,26 @@ local
       (Term.term, Thm.thm) Redblackmap.dict))
   val fp_atom_bridge_laws = ThreadCell.new (fn () => ([] : Thm.thm list))
 
-  val rounding_partition_law =
-    smtfloatReplayRoundingTheory.smtfp_rounding_onehot
-
   (* Eliminate Boolean enum cases without opening the actual mode source.
      Unlike the pack-based law, this shares exactly the one-hot atoms used
-     by rounding_partition_law. *)
+     by smtfp_rounding_onehot. *)
   val rounding_boolean_case_law =
     smtfloatReplayRoundingTheory.smtfp_rounding_bool_case
+
+  (* Initial admission for native FP leaf reductions and index evaluation. *)
+  val fp_leaf_dag_budget = 32
+  fun exceeds_fp_leaf_budget term =
+    let val limit = SmtResource.scaled fp_leaf_dag_budget
+    in SmtResource.exceeds_effective limit
+      (SmtResource.dag_nodes_up_to limit term) end
+
+  (* Gate count steers larger circuits to the longer bit-vector CPU clock. *)
+  val fp_circuit_time_threshold = 256
+
+  (* Size steers larger normalized residues to checked structural lowering. *)
+  val fp_circuit_frontier_threshold = SmtResource.max_skeleton_replay_dag_nodes
+
+  val fp_trust_trace_node_threshold = 256
 
   fun word_circuit_leaf_rewrites () =
     List.map Conv.REWR_CONV
@@ -8206,7 +6738,7 @@ local
     let
       val rewrites = word_circuit_leaf_rewrites ()
       fun ground term =
-        if SmtResource.dag_nodes_up_to 33 term>32 orelse
+        if exceeds_fp_leaf_budget term orelse
             not (null (Term.free_vars term)) then raise Conv.UNCHANGED
         else
           let
@@ -8252,8 +6784,9 @@ local
   (* Choice operands are data. Use the same admission bound as binder
      opening, separately from the limit on the circuit being compared. *)
   fun fp_source_limit source =
-    if boolSyntax.is_select source then SmtResource.max_bv_replay_term_nodes
-    else SmtResource.max_bitblast_term_nodes
+    SmtResource.scaled (if boolSyntax.is_select source
+      then SmtResource.max_bv_replay_term_nodes
+      else SmtResource.max_bitblast_term_nodes)
 
   (* Checking the type annotations and binder size of an opaque source
      can dominate a bridge proof. Within one candidate assignment the
@@ -8266,16 +6799,18 @@ local
         {hint = SmtReplayImport.pointer_code 4, initial = 1, plateau = 4093}
       fun live () =
         SmtSkeletonProve.cache_signature_matches signature_at_entry
+      fun checked_result admitted = admitted orelse
+        (SmtResource.step_breached (); false)
     in fn source => fn check =>
       case if live () then SmtPointerTable.lookup checked source else NONE of
-        SOME admitted => admitted
+        SOME admitted => checked_result admitted
       | NONE =>
           let
             val admitted : bool = check ()
             val _ = if live () andalso SmtPointerTable.size checked <
                          SmtResource.max_bitblast_term_nodes then
               SmtPointerTable.insert checked source admitted else ()
-          in admitted end
+          in checked_result admitted end
     end
 
   val fp_source_checks = ThreadCell.new
@@ -8414,7 +6949,7 @@ local
           end
       fun shared_aconv left right =
         let
-          val fuel = ref compare_maximum
+          val fuel = ref (SmtResource.scaled compare_maximum)
           fun compare left right =
             if Portable.pointer_eq (left,right) then true
             else
@@ -8447,7 +6982,9 @@ local
                        (left,right)::Array.sub (equal_pairs,index)))
                   else ()
               in equal end
-        in compare left right handle CircuitCompareLimit => false end
+        in compare left right
+           handle CircuitCompareLimit => (SmtResource.step_breached (); false)
+        end
       fun pointer_lookup table term =
         case List.find (fn (saved, _) =>
             Portable.pointer_eq (saved, term))
@@ -8502,7 +7039,7 @@ local
              else Conv.NO_CONV term)]) @
         word_circuit_leaf_rewrites ()
       fun ground_leaf_conversion term =
-        if SmtResource.dag_nodes_up_to 33 term > 32 orelse
+        if exceeds_fp_leaf_budget term orelse
            not (List.null (Term.free_vars term)) then NONE
         else
           SmtResource.or_else
@@ -8523,7 +7060,7 @@ local
       fun projection_index_conversion term =
         let
           val (_, index) = wordsSyntax.dest_index term
-          val _ = SmtResource.dag_nodes_up_to 33 index <= 32 andalso
+          val _ = not (exceeds_fp_leaf_budget index) andalso
                   List.null (Term.free_vars index) orelse
             raise Conv.UNCHANGED
           val sizes = Conv.DEPTH_CONV wordsLib.SIZES_CONV index
@@ -9211,7 +7748,7 @@ local
                           (circuit_monitor "FCP shift" fcp_shift_conversion) of
                         SOME theorem => SOME theorem
                       | NONE =>
-                          if SmtResource.dag_nodes_up_to 33 term <= 32 then
+                          if not (exceeds_fp_leaf_budget term) then
                             (case attempt
                                 (simpLib.SIMP_CONV
                                   (bossLib.srw_ss()) []) of
@@ -9223,17 +7760,15 @@ local
                       SOME theorem =>
                         let
                           val residue = boolSyntax.rhs (Thm.concl theorem)
-                          val maximum =
-                            SmtResource.max_skeleton_replay_dag_nodes
+                          val threshold = fp_circuit_frontier_threshold
                           val _ = circuit_trace "frontier admission begin"
-                          (* A public physical-DAG scan opens binders. Admit
-                             their native range/count work before that scan,
-                             not after it. The two original limits stay put. *)
+                          (* Admit binder opening before the public DAG scan,
+                             which would otherwise open an oversized body. *)
                           val bounded =
                             Option.isSome (#raw_size circuit_admission
-                              maximum residue) andalso
-                            SmtResource.dag_nodes_up_to (maximum + 1)
-                              residue <= maximum
+                              threshold residue) andalso
+                            SmtResource.dag_nodes_up_to threshold
+                              residue <= threshold
                           val _ = circuit_trace (if bounded then
                             "frontier bounded" else "frontier structural")
                         in
@@ -9261,7 +7796,7 @@ local
       val template =
         if List.null definitions then root
         else boolSyntax.mk_imp (cnf_body, root)
-      val large_circuit = List.length definitions > 256
+      val large_circuit = List.length definitions > fp_circuit_time_threshold
       val _ =
         if cpc_trace_on () then
           let
@@ -9705,70 +8240,27 @@ local
       val _ = collect target
     in !sources end
 
-  (* A theory lemma may express congruence as an implication, with
-     redundant equalities among the conjuncts. Prove it at its scope,
-     before any enclosing assumption is discharged. *)
-  fun implication_congruence target =
-    let
-      val (guard, conclusion) = boolSyntax.dest_imp target
-      val (left, right) = boolSyntax.dest_eq conclusion
-      val (f, xs) = boolSyntax.strip_comb left
-      val (g, ys) = boolSyntax.strip_comb right
-      val _ = List.length xs = List.length ys orelse
-        raise ERR "implication_congruence" "different arities"
-      val premises = List.filter (boolSyntax.is_eq o Thm.concl)
-        (Drule.CONJUNCTS (Thm.ASSUME guard))
-      val edges = premises @ List.map Thm.SYM premises
-      (* Follow equalities in either orientation, carrying a kernel proof
-         from the original argument to each reachable endpoint. *)
-      fun equality (x, y) =
-        let
-          fun visit [] _ = raise ERR "implication_congruence"
-                "operand equality absent"
-            | visit (proof :: pending) unused =
-                let val here = boolSyntax.rhs (Thm.concl proof) in
-                  if Term.aconv here y then proof
-                  else
-                    let
-                      val (outgoing, rest) = List.partition
-                        (Term.aconv here o boolSyntax.lhs o Thm.concl) unused
-                      val next = List.map (fn th => Thm.TRANS proof th)
-                        outgoing
-                    in visit (next @ pending) rest end
-                end
-        in visit [Thm.REFL x] edges end
-      val result = ListPair.foldlEq
-        (fn (x, y, th) => Thm.MK_COMB (th, equality (x, y)))
-        (equality (f, g)) (xs, ys)
-    in Thm.DISCH guard result end
+  val is_rounding_type = SmtFpProve.is_rounding_type
 
-  val rounding_type =
-    Type.mk_thy_type {Thy = "smtfloat", Tyop = "smt_rounding", Args = []}
-  fun is_rounding_type ty = ty = rounding_type
+  (* The first-pass limit steers large FP obligations to proof closure. *)
+  val fp_closure_dag_threshold = 2000
+  (* Initial DAG allowance for the native FP word and contextual paths. *)
+  val fp_native_dag_budget = 256
+  (* Size steers deferred FP proofs to exact, rather than quantified, hyps. *)
+  val fp_deferred_generalization_threshold = 256
 
-  (* A CPC rounding comparison may use the concrete code for either
-     constructor. Evaluate only such codes, leaving symbolic modes opaque. *)
-  fun rounding_comparison target =
-    let
-      val (m, n) = boolSyntax.dest_eq (boolSyntax.lhs target)
-      val law = Drule.SPECL [m, n]
-        smtfloatReplayWordTheory.smtfp_cvc_rounding_compare
-      fun code term =
-        if Term.is_const (Term.rand term) then bossLib.EVAL term
-        else Thm.REFL term
-      val codes = Conv.RAND_CONV (Conv.RAND_CONV
-        (Conv.THENC (Conv.LAND_CONV code, Conv.RAND_CONV code)))
-    in
-      if Term.aconv target (Thm.concl law) then law
-      else SmtSkeletonProve.exact_conclusion target (Conv.CONV_RULE codes law)
-    end
-
-  fun replay_trust_admitted_mode_using word_circuit native_bag
+  fun replay_trust_admitted_mode_using word_circuit bag_sources
       candidate_validation
-      admit allow_defer force_fp state prems args =
+      allow_defer force_fp state prems target =
     SmtSeqProve.with_admission_errors (fn () =>
     let
-      val target = expect_one_arg "trust" args
+      val _ = Term.type_of target = Type.bool orelse
+        raise ERR "trust" "expected a Boolean target"
+      val exact = SmtSkeletonProve.exact_conclusion target
+      fun checked prover () = exact (prover ())
+      fun checked_next_fp prover continuation =
+        next_fp (checked prover) continuation
+      fun checked_rung rung budget = Option.map exact (rung budget)
       fun context_terms () =
         HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
         List.map Thm.concl prems
@@ -9826,308 +8318,13 @@ local
             profile "CPC(rung:trust/rdiv_zero_irrelevant)"
               irrelevant_zero_rewrite ()
         end
-      fun replay_set_direct budget =
-        let
-          val context =
-            HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
-            List.map Thm.concl prems
-          fun card_lower_bound () =
-            let
-              val (injected_card, lower) = intSyntax.dest_geq target
-              val number = intSyntax.dest_injected injected_card
-              val set = pred_setSyntax.dest_card number
-            in
-              if Term.aconv lower intSyntax.zero_tm then
-                let
-                  val n = Term.genvar numSyntax.num
-                  val proof = Tactical.TAC_PROOF
-                    (([], intSyntax.mk_geq
-                       (Term.mk_comb (intSyntax.int_injection, n), lower)),
-                     intLib.ARITH_TAC)
-                in Thm.INST [{redex = n, residue = number}] proof end
-              else
-                let
-                  val _ = Term.aconv lower intSyntax.one_tm orelse
-                    raise ERR "trust" "expected cardinality lower bound one"
-                  fun member_of_set tm =
-                    case Lib.total pred_setSyntax.dest_in tm of
-                      SOME (_, member_set) => Term.aconv member_set set
-                    | NONE => false
-                  val membership =
-                    case List.find member_of_set context of
-                      SOME tm => tm
-                    | NONE => raise ERR "trust" "missing Set membership premise"
-                  val (element, _) = pred_setSyntax.dest_in membership
-                  val finite = Tactical.TAC_PROOF
-                    ((context, pred_setSyntax.mk_finite set),
-                     bossLib.ASM_SIMP_TAC (bossLib.srw_ss ()) [])
-                  val s = Term.genvar (Term.type_of set)
-                  val x = Term.genvar (Term.type_of element)
-                  val member = pred_setSyntax.mk_in (x, s)
-                  val nonzero = boolSyntax.mk_neg
-                    (boolSyntax.mk_eq
-                      (pred_setSyntax.mk_card s, numSyntax.zero_tm))
-                  val nonzero_proof = Tactical.TAC_PROOF
-                    (([member, pred_setSyntax.mk_finite s], nonzero),
-                     bossLib.METIS_TAC
-                       [pred_setTheory.CARD_EQ_0,
-                        pred_setTheory.MEMBER_NOT_EMPTY])
-                  val positive = Tactical.TAC_PROOF
-                    (([nonzero], intSyntax.mk_geq
-                       (Term.mk_comb (intSyntax.int_injection,
-                          pred_setSyntax.mk_card s), intSyntax.one_tm)),
-                     intLib.ARITH_TAC)
-                  val instantiated = Thm.INST [{redex = s, residue = set},
-                       {redex = x, residue = element}]
-                    (Drule.PROVE_HYP nonzero_proof positive)
-                in
-                  Drule.PROVE_HYP finite instantiated
-                end
-            end
-          fun contextual () =
-            SmtResource.or_else
-              (fn () =>
-                Tactical.TAC_PROOF ((context, target),
-                  bossLib.ASM_SIMP_TAC (bossLib.srw_ss ()) []))
-              card_lower_bound
-          val limit = SmtResource.max_bitblast_term_nodes
-          fun budgeted () =
-            if List.exists (fn term =>
-                SmtResource.term_nodes_up_to limit term > limit)
-                (target :: context) then NONE
-            else SOME (contextual ())
-          fun resumed () =
-            if List.exists (fn premise => Term.aconv premise target) context
-            then Thm.ASSUME target
-            else contextual ()
-          val proof =
-            case budget of
-              SmtResource.Unbudgeted => SOME (resumed ())
-            | SmtResource.Budgeted =>
-                Option.join (SmtResource.try_resource_step_time
-                  "Set" "contextual" budgeted ())
-        in
-          Option.map (fn thm =>
-            List.foldl (fn (premise, proved) => Drule.PROVE_HYP premise proved)
-              thm prems) proof
-        end
-      fun replay_set () =
-        SmtResource.budget_ladder replay_set_direct
-          [SmtArrayProve.array_rung target]
-      fun unsupported_set () =
-        raise ERR "trust"
-          ("unsupported CPC Set step: rule=trust; theory=set; " ^
-           "conclusion=" ^ Library.term_to_string target)
       fun replay_bag budget =
-        SmtBagProve.bag_rung admit arith_prove target budget
-      fun prove_scoped_bag budget =
-        let
-          val context =
-              HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
-              List.map Thm.concl prems
-          val rung = if native_bag then
-              SmtBagProve.bag_contextual_rung_with_source_retry arith_prove
-            else SmtBagProve.bag_contextual_rung
-          val theorem = rung admit context target budget
-        in
-          Option.map (fn thm => List.foldl
-            (fn (premise, proved) => Drule.PROVE_HYP premise proved) thm prems)
-            theorem
-        end
-        handle Feedback.HOL_ERR _ =>
-          raise ERR "trust"
-            ("unsupported CPC Bag step: rule=trust; theory=bag; " ^
-             "conclusion=" ^ Library.term_to_string target)
+        SmtBagProve.bag_rung SmtStepProve.prove_multiplicities target budget
       val fp_lowering = Portable.HOLSusp.delay SmtFpGraph.new_lowering
       fun replay_fp () =
-        SmtFpProve.fp_prove_with_atom_lowering
+        SmtStepProve.prove_fp_with_atom_lowering
           (SmtFpGraph.lower_atom_in (Portable.HOLSusp.force fp_lowering))
-          arith_prove [] target
-      fun replay_fp_word_bridge () =
-        let
-          val sources = fp_bridge_sources target
-          val variables = List.map (Term.genvar o Term.type_of) sources
-          val pairs = ListPair.zip (sources, variables)
-          val memo = ref
-            (Redblackmap.mkDict Term.compare :
-              (Term.term, Term.term) Redblackmap.dict)
-          fun abstract term =
-            case Redblackmap.peek (!memo, term) of
-              SOME result => result
-            | NONE =>
-                let
-                  val result =
-                    case List.find (fn (source, _) => Term.aconv source term)
-                        pairs of
-                      SOME (_, variable) => variable
-                    | NONE =>
-                        if Term.is_comb term then
-                          Term.mk_comb
-                            (abstract (Term.rator term),
-                             abstract (Term.rand term))
-                        else term
-                  val _ = memo := Redblackmap.insert (!memo, term, result)
-                in result end
-          val schematic_target = abstract target
-          val (left, right) = boolSyntax.dest_eq schematic_target
-          fun fp_value_equality term =
-            boolSyntax.is_eq term andalso
-            let val (first, second) = boolSyntax.dest_eq term in
-              Term.type_of first <> Type.bool andalso
-              Term.type_of first = Term.type_of second andalso
-              SmtFpGraph.lower_atom_domain term
-            end
-          val _ = Term.type_of left = Type.bool andalso
-              (fp_value_equality left orelse fp_value_equality right) orelse
-            raise ERR "trust"
-              "not a Boolean bridge for floating-point value equality"
-          val schematic_proof =
-          (fn target =>
-            let
-              val (left, right) = boolSyntax.dest_eq target
-              val left_theorem = SmtFpGraph.convert_atom left
-              val equality_head = Term.rator (Term.rator target)
-              val converted = Thm.MK_COMB
-                (Thm.MK_COMB (Thm.REFL equality_head, left_theorem),
-                 Thm.REFL right)
-              val converted_residue =
-                boolSyntax.rhs (Thm.concl converted)
-              val bit_leaf_ss = simpLib.++
-                (simpLib.empty_ss, fcpLib.FCP_ss)
-              val arithmetic_leaf_ss = simpLib.++
-                (bossLib.srw_ss(), wordsLib.WORD_BIT_EQ_ss)
-              fun bridge_node_conversion term =
-                (SmtFpGraph.convert_word_projection term
-                 handle Conv.UNCHANGED =>
-                   let
-                     val (head, _) = boolSyntax.strip_comb term
-                     val _ = Term.is_const head orelse raise Conv.UNCHANGED
-                     val {Thy, ...} = Term.dest_thy_const head
-                   in
-                     if Thy = "fcp" then
-                       let
-                         val (_, arguments) = boolSyntax.strip_comb term
-                         val indexed = List.hd arguments
-                         val (indexed_head, _) =
-                           boolSyntax.strip_comb indexed
-                         val {Thy = indexed_theory,
-                              Name = indexed_name, ...} =
-                           Term.dest_thy_const indexed_head
-                       in
-                         if indexed_theory = "words" andalso
-                            indexed_name = "word_compare" then
-                           Conv.REWR_CONV
-                             smtfloatReplayRoundingTheory.word_compare_index
-                             term
-                         else raise Conv.UNCHANGED
-                       end
-                     else if List.exists (fn name => Thy = name)
-                         ["bit", "prim_rec", "arithmetic"] then
-                       simpLib.SIMP_CONV arithmetic_leaf_ss [] term
-                     else raise Conv.UNCHANGED
-                   end)
-                handle Empty => raise Conv.UNCHANGED
-              fun normalize_words 0 current = current
-                | normalize_words remaining current =
-                    let
-                      val residue = boolSyntax.rhs (Thm.concl current)
-                      val next = SmtResource.with_bitblast_step_time
-                        "cpc-trust-fp-word-normalize"
-                        (SmtWordGraph.normalize_with_node_conversion
-                          bridge_node_conversion) residue
-                    in normalize_words (remaining - 1)
-                      (Thm.TRANS current next) end
-                    handle Conv.UNCHANGED => current
-              val word_theorem =
-                normalize_words 8 (Thm.REFL converted_residue)
-              val normalized = Thm.TRANS converted word_theorem
-              val residue = boolSyntax.rhs (Thm.concl normalized)
-              (* The compact bridge input was admitted by SmtWordGraph.
-                 Its checked conversion may generate a larger but shared
-                 Boolean output, just as ordinary skeleton atom expansion
-                 may; do not reclassify that generated graph as a fresh
-                 untrusted input. *)
-              fun leaf_theory atom =
-                let val (head, _) = boolSyntax.strip_comb atom in
-                  if Term.is_const head then
-                    SOME (#Thy (Term.dest_thy_const head))
-                  else NONE
-                end
-              fun fcp_conversion atom =
-                let
-                  val (_, arguments) = boolSyntax.strip_comb atom
-                  val indexed = List.hd arguments
-                  val (head, _) = boolSyntax.strip_comb indexed
-                  val {Thy, Name, ...} = Term.dest_thy_const head
-                in
-                  if Thy = "words" andalso Name = "word_compare" then
-                    Conv.REWR_CONV
-                      smtfloatReplayRoundingTheory.word_compare_index atom
-                  else if Thy = "words" andalso Name = "n2w" then
-                    Conv.REWR_CONV wordsTheory.word_index_n2w atom
-                  else if Thy = "bool" andalso Name = "COND" then
-                    simpLib.SIMP_CONV bit_leaf_ss
-                      [boolTheory.COND_RAND] atom
-                  else raise Conv.UNCHANGED
-                end
-                handle Empty => raise Conv.UNCHANGED
-              fun primitive_leaf_conversion atom =
-                let
-                  fun attempt () =
-                    case leaf_theory atom of
-                      SOME "fcp" => SOME (fcp_conversion atom)
-                    | SOME theory =>
-                        if List.exists (fn name => theory = name)
-                            ["bit", "prim_rec", "arithmetic"] then
-                          SOME
-                            (simpLib.SIMP_CONV arithmetic_leaf_ss [] atom)
-                        else NONE
-                    | NONE => NONE
-                in
-                  attempt ()
-                  handle Conv.UNCHANGED => NONE
-                       | Feedback.HOL_ERR _ => NONE
-                end
-              val leaf_proofs = ref (Redblackmap.mkDict Term.compare)
-              val owners = ref (Redblackmap.mkDict Term.compare)
-              val seen = ref (HOLset.empty Term.compare)
-              fun collect term =
-                if HOLset.member (!seen, term) then ()
-                else
-                  (seen := HOLset.add (!seen, term);
-                   case SmtSkeletonProve.skeleton_children term of
-                     SOME children => List.app collect children
-                   | NONE =>
-                       (case primitive_leaf_conversion term of
-                          SOME theorem =>
-                            (leaf_proofs := Redblackmap.insert
-                               (!leaf_proofs, term, theorem);
-                             owners := Redblackmap.insert
-                               (!owners, term, "leaf-normalization"))
-                        | NONE => ()))
-              val _ = collect residue
-              fun expand_leaf atom =
-                case Redblackmap.peek (!leaf_proofs, atom) of
-                  SOME theorem => SmtSkeletonProve.Expanded theorem
-                | NONE => SmtSkeletonProve.Unable
-              val measure = SmtResource.term_measure residue
-              val context = SmtSkeletonProve.new_context
-                [{name = "leaf-normalization", expand = expand_leaf}]
-              val {theorem = proof, ...} =
-                SmtResource.with_bitblast_step_time
-                  "cpc-trust-fp-word-circuit"
-                  (fn () => SmtSkeletonProve.prove_with_owners
-                    context (!owners) measure residue) ()
-            in
-              Thm.EQ_MP (Thm.SYM normalized) proof
-            end) schematic_target
-          val substitutions = ListPair.mapEq
-            (fn (source, variable) =>
-              {redex = variable, residue = source})
-            (sources, variables)
-        in observed_inst substitutions schematic_proof end
-        handle Conv.UNCHANGED =>
-          raise ERR "trust" "FP/word bridge made no progress"
+          target
       fun replay_fp_word_circuit retained () =
         let
           fun fp_source term =
@@ -10152,748 +8349,39 @@ local
                  else List.app collect (SmtResource.term_children term))
             end
           val _ = collect target
-          (* Keep the actual operands through both word and Boolean passes.
-             Abstracting the whole word circuit and INSTing it afterward
-             unfolds the shared program; normalizing an unprotected field
-             projection also descends into the source's choice body. *)
-          val pairs = List.map (fn source =>
-            (source,if Term.is_var source then source
-                    else Term.genvar (Term.type_of source))) (!sources)
-          val substitutions = List.mapPartial (fn (source,variable) =>
-            if Portable.pointer_eq (source,variable) then NONE
-            else SOME {redex=variable,residue=source}) pairs
-          fun abstract term =
-            case List.find (fn (source,_) =>
-                Portable.pointer_eq (source,term)) pairs of
-              SOME (_,variable) => variable
-            | NONE => if Term.is_comb term then
-                let
-                  val (operator,operand) = Term.dest_comb term
-                  val left = abstract operator
-                  val right = abstract operand
-                in if Portable.pointer_eq (operator,left) andalso
-                      Portable.pointer_eq (operand,right) then term
-                   else Term.mk_comb (left,right) end
-              else term
-          fun convert_node term =
-            SmtFpGraph.convert_word_projection term
-            handle Conv.UNCHANGED =>
-              if not (SmtFpGraph.lower_atom_domain term) then
-                raise Conv.UNCHANGED
-              else
-                let
-                  (* A canonical field constraint is parametric in the
-                     entire FP value, including an arithmetic result. Lower
-                     flags with that value opaque, not its add/sub circuit. *)
-                  val schema = abstract term
-                  val law = SmtFpGraph.convert_atom schema
-                  val _ = SmtResource.check_nodes "trust"
-                    SmtResource.term_nodes_up_to
-                    SmtResource.max_bv_replay_term_nodes (Thm.concl law)
-                in SmtSkeletonProve.anchor_left term
-                  (if Portable.pointer_eq (schema,term) then law
-                   else observed_inst substitutions law) end
-          val normalized = normalize_fp_word_data_using retained (!sources)
-            convert_node target
-          val residue = boolSyntax.rhs (Thm.concl normalized)
-          fun canonical_fact source =
-            let
-              val variable = Term.genvar (Term.type_of source)
-              val base = Drule.ISPECL [variable]
-                (Drule.GEN_ALL
-                  smtfloatReplayRoundingTheory.smtfp_rep_canonical_fields)
-              val formula = Thm.concl base
-              val beta = Conv.TOP_DEPTH_CONV
-                (Conv.FIRST_CONV
-                  [Conv.REWR_CONV boolTheory.LET_THM,Thm.BETA_CONV]) formula
-                handle Conv.UNCHANGED => Thm.REFL formula
-              (* Only this bounded field law, before circuit realization,
-                 receives the actual source. No beta descent visits it. *)
-            in observed_inst [{redex=variable,residue=source}]
-              (Thm.EQ_MP beta base) end
-          val facts = List.map canonical_fact (!sources)
-          val implication = List.foldr boolSyntax.mk_imp residue
-            (List.map Thm.concl facts)
-          val circuit_proof = prove_boolean_circuit_tautology_stopping
-            (!sources) implication
-          val proof = List.foldl
-            (fn (fact, theorem) => Thm.MP theorem fact)
-            circuit_proof facts
-        in SmtSkeletonProve.exact_conclusion target
-          (Thm.EQ_MP (Thm.SYM normalized) proof) end
+        in
+          SmtStepProve.prove_retained_fp_word_circuit
+            {normalize = normalize_fp_word_data_using retained,
+             instantiate = observed_inst,
+             prove_boolean = prove_boolean_circuit_tautology_stopping}
+            (!sources) target
+        end
       fun replay_fp_atom_bridge_uncached () =
-            let
-              val bridge_started = Time.now ()
-              fun stage_message stage = "CPC FP bridge: " ^ stage ^
-                " elapsed=" ^ Time.toString
-                  (Time.- (Time.now (),bridge_started))
-              fun trace_start stage =
-                if cpc_trace_on () then
-                  (Feedback.HOL_MESG (stage_message stage);
-                   TextIO.flushOut TextIO.stdOut)
-                else ()
-              val _ = trace_start "source collection begin"
-              fun source_value term =
-                SmtFpGraph.is_fp_input term orelse
-                (is_rounding_type (Term.type_of term) andalso
-                 (Term.is_var term orelse boolSyntax.is_select term orelse
-                  boolSyntax.is_cond term))
-              val source_admission =
-                SmtSkeletonProve.new_type_admission_context ()
-              val check_source = source_checks ()
-              fun native_source source = check_source source (fn () =>
-                Option.isSome (#raw_size source_admission
-                  (fp_source_limit source) source) andalso
-                (#admit_abstraction source_admission
-                  "cpc-fp-source-identity" source; true))
-              fun source_equal left right =
-                Portable.pointer_eq (left,right) orelse
-                (#type_id source_admission (Term.type_of left) =
-                 #type_id source_admission (Term.type_of right) andalso
-                 native_source left andalso native_source right andalso
-                 Term.aconv left right)
-              val source_seen = Array.array
-                (boolean_dag_bucket_count,[] : Term.term list)
-              val pointer_bucket = SmtReplayImport.pointer_bucket
-                4 boolean_dag_bucket_count
-              val sources = ref ([] : Term.term list)
-              val source_occurrences = ref ([] : Term.term list)
-              fun collect_sources term =
-                if List.exists (fn saved => Portable.pointer_eq (saved,term))
-                    (Array.sub (source_seen,pointer_bucket term)) then ()
-                else
-                  (let val index = pointer_bucket term in
-                     Array.update (source_seen,index,
-                       term::Array.sub (source_seen,index))
-                   end;
-                   if source_value term then
-                     (source_occurrences := term :: !source_occurrences;
-                      if List.exists (fn saved =>
-                          Portable.pointer_eq (saved,term)) (!sources) orelse
-                         List.exists (fn saved => source_equal saved term)
-                           (!sources) then ()
-                      else sources := term :: !sources)
-                   else List.app collect_sources
-                     (SmtResource.term_children term))
-              (* Candidate bindings can put a different FP source only in
-                 the encoded word side. It too must be an opaque parameter:
-                 otherwise native alias searches and word normalization keep
-                 revisiting its large, unrelated Skolem body. *)
-              val _ = collect_sources target
-              val _ = trace_start "source collection complete"
-              (* The bridge is parametric in FP operands.  Schematic
-                 sources keep a large Hilbert-choice/Skolem operand opaque
-                 while its checked canonical-field law is proved once for
-                 a variable and then instantiated by the kernel. *)
-              val abstract_large =
-                SmtResource.dag_nodes_up_to
-                  (max_cached_theorem_dag_nodes + 1) target >
-                  max_cached_theorem_dag_nodes orelse
-                (let val (left, _) = boolSyntax.dest_eq target
-                 in Term.type_of left <> Type.bool end
-                 handle Feedback.HOL_ERR _ => false)
-              fun trace_bridge stage =
-                if abstract_large andalso
-                   cpc_trace_on () then
-                  (Feedback.HOL_MESG (stage_message stage);
-                   TextIO.flushOut TextIO.stdOut)
-                else ()
-              val _ = trace_bridge
-                ("sources=" ^ Int.toString (List.length (!sources)))
-              (* Source variables are already opaque parameters. Renaming
-                 them back after realization would make native INST unfold
-                 the shared circuit, even for a mere variable renaming. *)
-              val source_variables = List.map
-                (fn source => if Term.is_var source orelse
-                     not abstract_large then source
-                   else Term.genvar (Term.type_of source)) (!sources)
-              val source_pairs = ListPair.zip (!sources, source_variables)
-              (* The source may be a large choice term occurring inside many
-                 circuit nodes.  A shallow, alpha-invariant fingerprint
-                 avoids repeatedly alpha-comparing it with unrelated nodes;
-                 equal fingerprints are only a prefilter, never a proof of
-                 equality. *)
-              fun source_hash _ term = pointer_bucket term
-              val source_fingerprints = List.map
-                (fn (source, variable) =>
-                  (source, variable, source_hash 5 source)) source_pairs
-              fun source_replacement term =
-                (* Even alpha-equal variable occurrences keep their actual
-                   pointers. They need no abstraction or final renaming. *)
-                if Term.is_var term then NONE
-                else if abstract_large then
-                  case List.find (fn (source,_,_) =>
-                      Portable.pointer_eq (source,term)) source_fingerprints of
-                    SOME (_,variable,_) => SOME variable
-                  | NONE =>
-                      let val fingerprint = source_hash 5 term in
-                        Option.map (fn (_,variable,_) => variable)
-                          (List.find (fn (source,_,saved) =>
-                            fingerprint = saved andalso
-                            source_equal source term) source_fingerprints)
-                      end
-                else NONE
-              val abstraction_memo = Array.array
-                (boolean_dag_bucket_count,[] : (Term.term * Term.term) list)
-              fun abstraction_peek term = Option.map #2 (List.find
-                (fn (saved,_) => Portable.pointer_eq (saved,term))
-                (Array.sub (abstraction_memo,pointer_bucket term)))
-              fun abstract_sources term =
-                case abstraction_peek term of
-                  SOME result => result
-                | NONE =>
-                    let
-                      val result =
-                        case source_replacement term of
-                          SOME variable => variable
-                        | NONE =>
-                            if Term.is_comb term then
-                              let
-                                val operator = Term.rator term
-                                val operand = Term.rand term
-                                val new_operator = abstract_sources operator
-                                val new_operand = abstract_sources operand
-                              in
-                                if Portable.pointer_eq
-                                     (operator,new_operator) andalso
-                                   Portable.pointer_eq (operand,new_operand)
-                                then term
-                                else Term.mk_comb (new_operator,new_operand)
-                              end
-                            else term
-                      val index = pointer_bucket term
-                      val _ = Array.update (abstraction_memo,index,
-                        (term,result)::Array.sub (abstraction_memo,index))
-                    in result end
-              val source_substitutions = List.mapPartial
-                (fn (source,variable) =>
-                  if Portable.pointer_eq (source,variable) then NONE
-                  else SOME {redex=variable,residue=source}) source_pairs
-              (* Specialize only bounded local conversion laws, BEFORE word
-                 and Boolean DAG realization. INST on the final theorem
-                 would unfold the whole circuit, even for a renaming. *)
-              fun specialize_local theorem =
-                if List.null source_substitutions then theorem
-                else
-                  let
-                    val maximum = SmtResource.scaled
-                      SmtResource.max_skeleton_replay_dag_nodes
-                    val _ = Option.isSome
-                        (#raw_size source_admission maximum
-                          (Thm.concl theorem)) orelse
-                      SmtResource.node_limit "trust" maximum
-                  in observed_inst source_substitutions theorem end
-              val schematic_target = target
-              val _ = trace_bridge "sources retained"
-              val schematic_sources = !sources
-              val arithmetic_leaf_ss = simpLib.++
-                (bossLib.srw_ss(), wordsLib.WORD_BIT_EQ_ss)
-              (* WordGraph realizes small producer laws at each node with
-                 the actual source opaque. Do not abstract and then INST a
-                 completed word conversion: that repeats whole-DAG work. *)
-              val common_projection =
-                if List.null source_substitutions andalso
-                   List.all Term.is_var (!source_occurrences) then
-                  fn term => SmtFpGraph.convert_word_projection_in
-                    (Portable.HOLSusp.force fp_lowering) term
-                else SmtFpGraph.convert_word_projection
-              fun convert_word_node term =
-                (common_projection term
-                 handle Conv.UNCHANGED =>
-                   let
-                     val (head, _) = boolSyntax.strip_comb term
-                     val _ = Term.is_const head orelse raise Conv.UNCHANGED
-                     val {Thy, Name, ...} = Term.dest_thy_const head
-                   in
-                     if Thy = "smtfloatReplayWord" andalso
-                        Name = "smtfp_cvc_unpacked_exponent" then
-                       Conv.REWR_CONV
-                         smtfloatReplayWordTheory.smtfp_cvc_unpacked_exponent_def
-                         term
-                     else if Thy = "smtfloatReplayWord" andalso
-                             Name = "smtfp_cvc_unpacked_significand" then
-                       Conv.REWR_CONV
-                         smtfloatReplayWordTheory.smtfp_cvc_unpacked_significand_def
-                         term
-                     else if Thy = "words" andalso
-                             Name = "word_compare" then
-                       Conv.REWR_CONV
-                         wordsTheory.word_compare_def term
-                     else if Thy = "words" andalso
-                             Name = "word_2comp" andalso
-                             Term.type_of term =
-                               wordsSyntax.mk_word_type
-                                 (fcpSyntax.mk_int_numeric_type 1)
-                          then
-                       Conv.REWR_CONV
-                         smtfloatReplayRoundingTheory.word1_neg term
-                     else if Thy = "fcp" then
-                       let
-                         val (_, arguments) = boolSyntax.strip_comb term
-                         val indexed = List.hd arguments
-                         val (indexed_head, _) =
-                           boolSyntax.strip_comb indexed
-                         val _ = Term.is_const indexed_head orelse
-                           raise Conv.UNCHANGED
-                         val {Thy = indexed_theory,
-                              Name = indexed_name, ...} =
-                           Term.dest_thy_const indexed_head
-                       in
-                         if indexed_theory = "words" andalso
-                            indexed_name = "word_compare" then
-                           Conv.REWR_CONV
-                             smtfloatReplayRoundingTheory.word_compare_index
-                             term
-                         else if indexed_theory = "words" andalso
-                                 indexed_name = "word_add" then
-                           (Conv.REWR_CONV
-                              smtfloatReplayRoundingTheory.word_add_one_twice_index0
-                              term
-                            handle Feedback.HOL_ERR _ =>
-                              Library.contain_sat blastLib.BIT_BLAST_CONV
-                                term)
-                         else if indexed_theory = "words" andalso
-                                 List.exists (fn name =>
-                                   indexed_name = name)
-                                   ["word_and", "word_or", "word_xor",
-                                    "word_1comp", "word_2comp"] then
-                           Library.contain_sat blastLib.BIT_BLAST_CONV term
-                         else raise Conv.UNCHANGED
-                       end
-                     else if List.exists (fn name => Thy = name)
-                         ["bit", "prim_rec", "arithmetic"] then
-                       simpLib.SIMP_CONV arithmetic_leaf_ss [] term
-                     else raise Conv.UNCHANGED
-                   end)
-                handle Empty => raise Conv.UNCHANGED
-              fun local_conversion conversion term =
-                let
-                  val schema = abstract_sources term
-                  val theorem = conversion schema
-                in SmtSkeletonProve.anchor_left term
-                  (if Portable.pointer_eq (schema,term) then theorem
-                   else specialize_local theorem)
-                end
-              val convert_fp_atom =
-                if List.null source_substitutions then
-                  SmtFpGraph.convert_atom_in
-                    (Portable.HOLSusp.force fp_lowering)
-                else local_conversion SmtFpGraph.convert_atom
-              (* Actual FP/rounding sources are lexical data leaves, not
-                 programs to normalize. Use the same exact stop list for
-                 every word pass, including the small/cost-1 path. *)
-              fun normalize_fp_words term =
-                normalize_fp_word_data (!source_occurrences)
-                  convert_word_node term
-                handle error as Feedback.HOL_ERR _ =>
-                  (trace_bridge ("opaque word conversion failed: " ^
-                     Feedback.exn_to_string error); raise error)
-              (* A single proof-local DAG walk determines whether a subtree
-                 changes while building its checked equality.  NONE means
-                 reflexivity suffices; only changed branches need MK_COMB.
-                 This avoids a separate occurrence scan of large word
-                 circuits before lowering their FP atoms. *)
-              val fp_memo = Array.array
-                (boolean_dag_bucket_count,
-                 [] : (Term.term * Thm.thm option) list)
-              val fp_lower_nodes = ref 0
-              fun fp_memo_index term =
-                boolean_dag_opaque_hash 4 term
-              fun fp_memo_peek term =
-                case List.find (fn (saved, _) =>
-                    Portable.pointer_eq (saved, term))
-                    (Array.sub (fp_memo, fp_memo_index term)) of
-                  SOME (_, result) => SOME result
-                | NONE => NONE
-              fun fp_memo_insert term result =
-                let val index = fp_memo_index term in
-                  Array.update (fp_memo, index,
-                    (term, result) :: Array.sub (fp_memo, index))
-                end
-              fun proof_or_refl term result =
-                case result of
-                  SOME theorem => theorem
-                | NONE => Thm.REFL term
-              (* The instantiated equality constant carries the operand
-                 type; no traversal of either potentially large operand is
-                 needed to inspect it. *)
-              fun equality_operand_type term =
-                let
-                  val equality = Term.rator (Term.rator term)
-                  val (operand_type, _) =
-                    Type.dom_rng (Term.type_of equality)
-                in operand_type end
-              fun lower_fp_atoms term =
-                case fp_memo_peek term of
-                  SOME (SOME theorem) =>
-                    SOME (SmtSkeletonProve.anchor_left term theorem)
-                | SOME NONE => NONE
-                | NONE =>
-                    let
-                      val _ = fp_lower_nodes := !fp_lower_nodes + 1
-                      val _ = if !fp_lower_nodes mod 1000 = 0 then
-                          trace_bridge ("FP lowering nodes=" ^
-                            Int.toString (!fp_lower_nodes))
-                        else ()
-                      val atom = SmtFpGraph.lower_atom_domain term
-                      val cacheable = atom andalso List.null
-                        source_substitutions
-                      val cached = if cacheable then
-                          Redblackmap.peek (!(fp_atom_lowerings ()), term)
-                        else NONE
-                      val result =
-                        case cached of
-                          SOME proof => SOME
-                            (SmtSkeletonProve.anchor_left term proof)
-                        | NONE =>
-                            if atom then
-                              let
-                                val _ = trace_bridge
-                                  "FP atom lowering begin"
-                                val proof = convert_fp_atom term
-                                val _ = trace_bridge
-                                  "FP atom lowering complete"
-                              in SOME proof end
-                            else if Term.is_comb term then
-                              let
-                                val operator = Term.rator term
-                                val operand = Term.rand term
-                                val operator_proof =
-                                  lower_fp_atoms operator
-                                val operand_proof =
-                                  lower_fp_atoms operand
-                              in
-                                case (operator_proof, operand_proof) of
-                                  (NONE, NONE) => NONE
-                                | _ => SOME (Thm.MK_COMB
-                                    (proof_or_refl operator operator_proof,
-                                     proof_or_refl operand operand_proof))
-                              end
-                            else NONE
-                      val result = Option.map
-                        (SmtSkeletonProve.anchor_left term) result
-                      val _ = fp_memo_insert term result
-                      val _ = if cacheable then
-                          (case result of
-                             SOME theorem =>
-                               fp_atom_lowerings () := Redblackmap.insert
-                                 (!(fp_atom_lowerings ()), term, theorem)
-                           | NONE => ())
-                        else ()
-                    in result end
-              (* A deferred CPC obligation may be a Boolean FP clause as
-                 well as an equality.  In the clause case the same checked
-                 atom conversion transports the proposition directly. *)
-              val equality_target = boolSyntax.is_eq schematic_target
-              val (left, right) =
-                if equality_target then
-                  boolSyntax.dest_eq schematic_target
-                else (schematic_target, boolSyntax.T)
-              val _ = trace_bridge "FP lowering setup complete"
-              val direct_fp_equality =
-                equality_target andalso
-                equality_operand_type schematic_target <> Type.bool
-              val _ = trace_bridge "FP equality type classified"
-              val left_conversion =
-                if direct_fp_equality then Thm.REFL left
-                else proof_or_refl left (lower_fp_atoms left)
-              val _ = trace_bridge "left FP atoms lowered"
-              val right_conversion =
-                if direct_fp_equality then Thm.REFL right
-                else proof_or_refl right (lower_fp_atoms right)
-              val _ = trace_bridge "right FP atoms lowered"
-              val left_residue = boolSyntax.rhs
-                (Thm.concl left_conversion)
-              val right_residue = boolSyntax.rhs
-                (Thm.concl right_conversion)
-              fun boolean_children term =
-                case SmtSkeletonProve.skeleton_children term of
-                  SOME children => SOME children
-                | NONE =>
-                    let
-                      val (head, arguments) = boolSyntax.strip_comb term
-                      val {Thy, Name, ...} = Term.dest_thy_const head
-                    in
-                      if Thy = "bool" andalso
-                         List.exists (fn saved => Name = saved)
-                           ["/\\", "\\/", "==>", "~"] then
-                        SOME arguments
-                      else NONE
-                    end
-                    handle Feedback.HOL_ERR _ => NONE
-              fun normalize_words label passes term =
-                let
-                  fun loop 0 current = current
-                    | loop remaining current =
-                        let
-                          val residue = boolSyntax.rhs (Thm.concl current)
-                          val direct = convert_word_node residue
-                            handle Conv.UNCHANGED => Thm.REFL residue
-                          val direct_residue = boolSyntax.rhs
-                            (Thm.concl direct)
-                          val generated_skeleton = Option.isSome
-                            (boolean_children direct_residue)
-                          val graph =
-                            if generated_skeleton then Thm.REFL direct_residue
-                            else SmtResource.with_bitblast_step_time label
-                              normalize_fp_words direct_residue
-                              handle Conv.UNCHANGED => Thm.REFL direct_residue
-                          val next = Thm.TRANS direct graph
-                          val next_residue = boolSyntax.rhs (Thm.concl next)
-                        in
-                          if Term.aconv residue next_residue then current
-                          else if generated_skeleton then
-                            Thm.TRANS current next
-                          else loop (remaining - 1)
-                            (Thm.TRANS current next)
-                        end
-                in loop passes (Thm.REFL term) end
-              fun normalize_boolean_atoms term =
-                let
-                  val memo = Array.array (boolean_dag_bucket_count,
-                    [] : (Term.term * Thm.thm) list)
-                  fun memo_peek term = Option.map #2 (List.find
-                    (fn (saved,_) => Portable.pointer_eq (saved,term))
-                    (Array.sub (memo,pointer_bucket term)))
-                  val word_equality_laws = ref
-                    ([] : (Type.hol_type * Term.term * Term.term *
-                            Thm.thm) list)
-                  fun word_equality_schema_direct current =
-                    let
-                      val (left, right) = boolSyntax.dest_eq current
-                      val ty = equality_operand_type current
-                      val _ = wordsSyntax.is_word_type ty orelse
-                        raise ERR "trust" "not a word equality"
-                      val width = Arbnum.toInt
-                        (fcpLib.index_to_num
-                          (wordsSyntax.dest_word_type ty))
-                      val _ = width <= 256 orelse raise ERR "trust"
-                        "word equality exceeds decomposition width"
-                      val (left_var, right_var, law) =
-                        case List.find (fn (saved_type, _, _, _) =>
-                            Type.compare (saved_type, ty) = EQUAL)
-                            (!word_equality_laws) of
-                          SOME (_, saved_left, saved_right, saved_law) =>
-                            (saved_left, saved_right, saved_law)
-                        | NONE =>
-                            let
-                              val generic_left = Term.genvar ty
-                              val generic_right = Term.genvar ty
-                              fun bit word index = wordsSyntax.mk_word_bit
-                                (numSyntax.mk_numeral
-                                   (Arbnum.fromInt index), word)
-                              val bit_equalities = List.tabulate (width,
-                                fn index => boolSyntax.mk_eq
-                                  (bit generic_left index,
-                                   bit generic_right index))
-                              fun conjunction [] = boolSyntax.T
-                                | conjunction [term] = term
-                                | conjunction (term :: rest) =
-                                    boolSyntax.mk_conj
-                                      (term, conjunction rest)
-                              val schema_goal = boolSyntax.mk_eq
-                                (boolSyntax.mk_eq
-                                   (generic_left, generic_right),
-                                 conjunction bit_equalities)
-                              val _ = trace_bridge ("word equality law " ^
-                                Int.toString width ^ " begin")
-                              val generic_law =
-                                wordsLib.WORD_DECIDE schema_goal
-                              val _ = trace_bridge "word equality law complete"
-                              val _ = word_equality_laws :=
-                                (ty, generic_left, generic_right,
-                                 generic_law) :: !word_equality_laws
-                            in
-                              (generic_left, generic_right, generic_law)
-                            end
-                    in
-                      SOME (observed_inst
-                        [{redex = left_var, residue = left},
-                         {redex = right_var, residue = right}] law)
-                    end
-                  fun word_equality_schema current =
-                    SmtResource.or_else
-                      (fn () => word_equality_schema_direct current)
-                      (fn () => NONE)
-                  exception UncacheableBinder
-                  fun native_cache_key current =
-                    (SmtResource.dag_nodes_up_to_with_inspector
-                       (fn node => if Term.is_abs node then
-                           raise UncacheableBinder else ())
-                       max_cached_theorem_dag_nodes current <=
-                         max_cached_theorem_dag_nodes andalso
-                     Option.isSome (SmtReplayImport.bounded_raw_size
-                       max_cached_theorem_dag_nodes current))
-                    handle UncacheableBinder => false
-                  fun walk current =
-                    case memo_peek current of
-                      SOME theorem =>
-                        SmtSkeletonProve.anchor_left current theorem
-                    | NONE =>
-                      let
-                        (* A structural cache key is native work too. Large
-                           realized DAGs stay in the pointer-local memo. *)
-                        val cacheable = native_cache_key current
-                        val cached = if cacheable then Redblackmap.peek
-                            (!(fp_boolean_atom_normalizations ()),current)
-                          else NONE
-                      in case cached of
-                           SOME theorem =>
-                             SmtSkeletonProve.anchor_left current theorem
-                         | NONE =>
-                        let
-                          val theorem =
-                            case boolean_children current of
-                              SOME _ =>
-                                let
-                                  val (head, arguments) =
-                                    boolSyntax.strip_comb current
-                                in List.foldl
-                                  (fn (argument, function) =>
-                                    Thm.MK_COMB (function, walk argument))
-                                  (Thm.REFL head) arguments
-                                end
-                            | NONE =>
-                                if Term.type_of current = Type.bool then
-                                  let
-                                    (* Normalize common word operands ONCE,
-                                       before splitting equality into bits.
-                                       Splitting first repeated a complete
-                                       word replay beneath each projection. *)
-                                    val base = normalize_words
-                                      "cpc-trust-fp-equality-atom" 32 current
-                                    val residue = boolSyntax.rhs
-                                      (Thm.concl base)
-                                  in
-                                    case boolean_children residue of
-                                      SOME _ => Thm.TRANS base (walk residue)
-                                    | NONE =>
-                                        (case word_equality_schema residue of
-                                           NONE => base
-                                         | SOME schema =>
-                                             let val bits = boolSyntax.rhs
-                                               (Thm.concl schema) in
-                                               Thm.TRANS base
-                                                 (Thm.TRANS schema (walk bits))
-                                             end)
-                                  end
-                                else Thm.REFL current
-                          val theorem =
-                            SmtSkeletonProve.anchor_left current theorem
-                          val index = pointer_bucket current
-                          val _ = Array.update (memo,index,
-                            (current,theorem)::Array.sub (memo,index))
-                          val _ = if cacheable then
-                            fp_boolean_atom_normalizations () :=
-                              Redblackmap.insert
-                                (!(fp_boolean_atom_normalizations ()),
-                                 current,theorem)
-                            else ()
-                        in theorem end
-                      end
-                in walk term end
-              val left_word =
-                if direct_fp_equality then Thm.REFL left_residue
-                else if abstract_large then Conv.QCONV
-                  normalize_fp_words left_residue
-                else normalize_words
-                  "cpc-trust-fp-atom-normalize-left" 1 left_residue
-              val _ = trace_bridge "left word atoms normalized"
-              val right_word =
-                if not equality_target orelse direct_fp_equality then
-                  Thm.REFL right_residue
-                else if abstract_large then Conv.QCONV
-                  normalize_fp_words right_residue
-                else normalize_words
-                  "cpc-trust-fp-atom-normalize-right" 32 right_residue
-              val _ = trace_bridge "right word atoms normalized"
-              val left_theorem = Thm.TRANS left_conversion left_word
-              val right_theorem = Thm.TRANS right_conversion right_word
-              val normalized =
-                if direct_fp_equality then
-                  let
-                    val atom = convert_fp_atom schematic_target
-                    val atom_residue = boolSyntax.rhs (Thm.concl atom)
-                    val word = normalize_boolean_atoms atom_residue
-                  in Thm.TRANS atom word end
-                else if equality_target then
-                  let
-                    val equality =
-                      Term.rator (Term.rator schematic_target)
-                  in Thm.MK_COMB
-                    (Thm.MK_COMB (Thm.REFL equality, left_theorem),
-                     right_theorem) end
-                else left_theorem
-              val normalized =
-                SmtSkeletonProve.anchor_left schematic_target normalized
-              val residue = boolSyntax.rhs (Thm.concl normalized)
-              val _ = trace_bridge "FP bridge normalized"
-              fun canonical_fact source =
-                if not (Term.is_var source) andalso abstract_large then
-                  let
-                    val variable = #2 (valOf (List.find
-                      (fn (saved,_) =>
-                        Portable.pointer_eq (saved,source)) source_pairs))
-                  in specialize_local (canonical_fact variable) end
-                else case if Term.is_var source then
-                    Redblackmap.peek
-                      (!(fp_canonical_fact_laws ()), Term.type_of source)
-                  else NONE of
-                  SOME (generic_source, theorem) =>
-                    observed_inst
-                      [{redex = generic_source, residue = source}] theorem
-                | NONE => let
-                  val base = Drule.ISPECL [source]
-                    (Drule.GEN_ALL
-                      smtfloatReplayRoundingTheory.smtfp_rep_canonical_fields)
-                  val formula = Thm.concl base
-                  val beta = Conv.TOP_DEPTH_CONV Thm.BETA_CONV formula
-                    handle Conv.UNCHANGED => Thm.REFL formula
-                  val beta_residue = boolSyntax.rhs (Thm.concl beta)
-                  val lowered = proof_or_refl beta_residue
-                    (lower_fp_atoms beta_residue)
-                  val lowered_residue = boolSyntax.rhs (Thm.concl lowered)
-                  val word = normalize_boolean_atoms lowered_residue
-                  val theorem = Thm.EQ_MP word
-                    (Thm.EQ_MP lowered (Thm.EQ_MP beta base))
-                  val _ =
-                    if Term.is_var source then
-                      fp_canonical_fact_laws () := Redblackmap.insert
-                        (!(fp_canonical_fact_laws ()), Term.type_of source,
-                         (source, theorem))
-                    else ()
-                in theorem end
-              fun rounding_fact source =
-                Drule.SPECL [source] rounding_partition_law
-              val canonical_facts = List.map
-                (fn source =>
-                  if is_rounding_type (Term.type_of source) then
-                    rounding_fact source
-                  else canonical_fact source) schematic_sources
-              val _ = trace_bridge "canonical facts proved"
-              fun prove_from assumptions proofs =
-                let
-                  val implication = List.foldr boolSyntax.mk_imp
-                    residue assumptions
-                  (* A counterexample rejects this schematic binding.
-                     Contextual replay can still prove the concrete goal. *)
-                  fun on_model _ =
-                    if candidate_validation then raise FpBindingCounterexample
-                    else raise ERR "trust"
-                      "normalized FP atom bridge is not valid"
-                  val theorem = prove_boolean_circuit_tautology_using on_model
-                    (!source_occurrences) implication
-                in List.foldl
-                  (fn (proof, result) => Thm.MP result proof)
-                  theorem proofs
-                end
-              val proof = prove_from
-                (List.map Thm.concl canonical_facts) canonical_facts
-              val _ = trace_bridge "Boolean circuit proved"
-              val schematic = Thm.EQ_MP (Thm.SYM normalized) proof
-              val _ = trace_bridge "FP bridge transported"
-              val _ = trace_bridge "FP bridge closed without final INST"
-            in schematic end
+        let
+          (* The model rejects this candidate binding. Contextual replay
+             can still prove the concrete goal in the ordinary frame. *)
+          fun on_model _ =
+            if candidate_validation then raise FpBindingCounterexample
+            else raise ERR "trust" "normalized FP atom bridge is not valid"
+        in
+          SmtStepProve.prove_fp_atom_bridge
+            {fp_canonical_fact_laws = fp_canonical_fact_laws (),
+             fp_atom_lowerings = fp_atom_lowerings (),
+             fp_boolean_atom_normalizations =
+               fp_boolean_atom_normalizations (),
+             source_checks = source_checks,
+             fp_source_limit = fp_source_limit,
+             get_lowering = fn () => Portable.HOLSusp.force fp_lowering,
+             observed_inst = observed_inst,
+             normalize_fp_word_data = normalize_fp_word_data,
+             prove_circuit = prove_boolean_circuit_tautology_using on_model,
+             trace_enabled = cpc_trace_on,
+             opaque_hash = boolean_dag_opaque_hash 4,
+             trust_error = ERR "trust",
+             boolean_dag_bucket_count = boolean_dag_bucket_count,
+             max_cached_theorem_dag_nodes = max_cached_theorem_dag_nodes}
+            target
+        end
       fun replay_fp_atom_bridge () =
         let
           (* Matching a concrete cached bridge against a large FP circuit
@@ -10992,28 +8480,10 @@ local
               in proof end
         end
       fun replay_fp_contextual () =
-        let
-          val context = SmtSkeletonDispatch.new_context arith_prove
-          fun without_hypotheses () =
-            #theorem (SmtSkeletonDispatch.prove context target)
-          fun with_hypotheses () =
-            let
-              val hypotheses = context_terms ()
-              val implication =
-                List.foldr boolSyntax.mk_imp target hypotheses
-              val {theorem, ...} =
-                SmtSkeletonDispatch.prove context implication
-            in
-              List.foldl
-                (fn (hypothesis, result) =>
-                  Thm.MP result (Thm.ASSUME hypothesis))
-                theorem hypotheses
-            end
-          val theorem = without_hypotheses ()
-            handle Feedback.HOL_ERR _ => with_hypotheses ()
-        in
-          discharge_prems theorem
-        end
+        SmtStepProve.prove_scoped_skeleton prems
+          (fn () => List.map Thm.ASSUME
+            (HOLset.listItems (#asserted_hyps state) @ #scope_hyps state))
+          target
       (* A CPC TRUST step is never accepted as a theorem.  Retain its exact
          proposition only as a deferred hypothesis; [check_proof_impl]
          removes it solely when another checked certificate step proves the
@@ -11040,13 +8510,14 @@ local
                      (!variables) then ()
                  else variables := term :: !variables
                else List.app visit (SmtResource.term_children term))
-          val target_dag = SmtResource.dag_nodes_up_to 257 target
-          val _ = if target_dag <= 256 then visit target else ()
+          val limit = fp_deferred_generalization_threshold
+          val large = SmtResource.dag_nodes_up_to limit target > limit
+          val _ = if large then () else visit target
           val variables = List.rev (!variables)
           fun private_marker variable =
             CPC_ProofParser.is_cpc_fp_private_marker variable
         in
-          if target_dag > 256 orelse List.null variables orelse
+          if large orelse List.null variables orelse
              List.exists private_marker variables then
             Thm.ASSUME target
           else
@@ -11054,40 +8525,6 @@ local
               boolSyntax.list_mk_forall (variables, target)
             in Drule.SPECL variables (Thm.ASSUME closed) end
         end
-      fun replay_seq () =
-        let
-          val context =
-            HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
-            List.map Thm.concl prems
-          val thm =
-            SmtResource.budget_ladder
-              (fn budget => SmtSeqProve.seq_rung admit budget target)
-              [fn budget =>
-                SmtSeqProve.contextual_rung admit budget context target]
-        in
-          List.foldl (fn (premise, proved) => Drule.PROVE_HYP premise proved)
-            thm prems
-        end
-      fun string_context () =
-        List.exists SmtStringProve.has_string_theory_term
-          (target :: context_terms ())
-      fun replay_string () =
-        let
-          val context =
-            HOLset.listItems (#asserted_hyps state) @ #scope_hyps state @
-            List.map Thm.concl prems
-          val thm =
-            SmtStringProve.string_rewrite_prove target
-            handle Feedback.HOL_ERR _ =>
-              SmtStringProve.string_prove arith_prove target
-            handle Feedback.HOL_ERR _ =>
-              SmtStringProve.string_contextual_prove context target
-        in
-          List.foldl (fn (premise, proved) => Drule.PROVE_HYP premise proved)
-            thm prems
-        end
-      fun set_context () =
-        List.exists SmtArrayProve.has_set_term (target :: context_terms ())
       fun bag_context () =
         List.exists SmtBagProve.has_native_bag_encoding
           (target :: context_terms ())
@@ -11133,7 +8570,9 @@ local
                   "Boolean equality is not a direct conditional encoding"
               val trace =
                 cpc_trace_on ()
-                andalso SmtResource.dag_nodes_up_to 257 target > 256
+                andalso SmtResource.dag_nodes_up_to
+                  fp_trust_trace_node_threshold target >
+                  fp_trust_trace_node_threshold
               fun report stage =
                 if trace then
                   (Feedback.HOL_MESG
@@ -11165,24 +8604,6 @@ local
             end
         in
           prove left right handle Feedback.HOL_ERR _ => prove right left
-        end
-      fun replay_fp_eq_components () =
-        let
-          val (variables, body) =
-            if boolSyntax.is_forall target then
-              boolSyntax.strip_forall target
-            else ([], target)
-          val (left, _) = boolSyntax.dest_eq body
-          val (head, arguments) = boolSyntax.strip_comb left
-          val {Thy, Name, ...} = Term.dest_thy_const head
-          val _ = Thy = "smtfloat" andalso Name = "smtfp_eq" orelse
-            raise ERR "trust" "not an smtfp_eq component rewrite"
-          val theorem = Drule.ISPECL arguments smtfp_eq_components_law
-          val _ = Term.aconv (Thm.concl theorem) body orelse
-            raise ERR "trust" "smtfp_eq component endpoint mismatch"
-        in List.foldr
-          (fn (variable, result) => Thm.GEN variable result)
-          theorem variables
         end
       fun fp_atom_rewrite_target () =
         let
@@ -11235,14 +8656,11 @@ local
         in Term.type_of left = Type.bool andalso fp_value_equality left end
         handle Feedback.HOL_ERR _ => false
       fun direct_fp_lemma () =
-        (if boolSyntax.is_imp target then SOME (implication_congruence target)
-         else if boolSyntax.is_eq target andalso
-                 boolSyntax.is_eq (boolSyntax.lhs target) andalso
-                 is_rounding_type (Term.type_of
-                   (boolSyntax.lhs (boolSyntax.lhs target))) then
-           SOME (rounding_comparison target)
-         else NONE)
-        handle Feedback.HOL_ERR _ => NONE
+        if boolSyntax.is_imp target then
+          profile "CPC(rung:trust/guarded-congruence)"
+            SmtStepProve.prove_guarded_congruence target
+        else
+            SmtStepProve.prove_rounding_comparison target
       fun word_equality_target () =
         let val (left, right) = boolSyntax.dest_eq target
         in
@@ -11252,10 +8670,67 @@ local
         handle Feedback.HOL_ERR _ => false
       val force_fp = force_fp orelse
         (not allow_defer andalso fp_term_dag target)
-    in
-      (* Native Seq, Set, and Bag trusts have no unchecked fallback.  Bag's
-         second rung is the checked contextual simplifier used by its shared
-         D2 prover; failure records a theory-specific CPC obligation. *)
+      datatype scoped_root_admission = IndexedRoot | Ordinary | ScanDeclined
+      val scoped_root = Susp.delay (fn () =>
+        if Term.aconv target boolSyntax.F andalso
+           not (null (#scope_hyps state)) then
+          let
+            val root =
+              Term.prim_mk_const {Thy = "HolSmt", Name = "smt_real_root"}
+          in
+            (if List.exists (SmtResource.exists_dag (Term.same_const root))
+                  (#scope_hyps state @ List.map Thm.concl prems)
+             then IndexedRoot else Ordinary)
+            handle Feedback.HOL_ERR _ => ScanDeclined
+          end
+        else Ordinary)
+      (* An inconsistent interval suffices independently of any
+         additional bounds stated using indexed algebraic roots. *)
+      fun scoped_bounds () = SmtNonlinearProve.refute_bounded
+        (List.map Thm.ASSUME (#scope_hyps state) @ prems)
+      fun general () =
+        exact (profile "CPC(rung:trust/step)" (SmtStepProve.prove prems) target)
+      fun additional_context () =
+        let
+          val known = HOLset.fromList Term.compare (List.map Thm.concl prems)
+          fun collect (tm, (seen, assumed)) =
+            if HOLset.member (seen, tm) then (seen, assumed)
+            else (HOLset.add (seen, tm), Thm.ASSUME tm :: assumed)
+          val context =
+            HOLset.listItems (#asserted_hyps state) @ #scope_hyps state
+          val (_, assumed) = List.foldl collect (known, []) context
+        in List.rev assumed end
+      fun general_in_context () =
+        exact (profile "CPC(rung:trust/step)"
+          (SmtStepProve.prove_with_context prems additional_context) target)
+      fun arithmetic () =
+        SmtResource.or_else
+          (checked (profile "CPC(rung:trust/scoped_arithmetic)"
+             prove_scoped_arithmetic))
+          (checked (profile "CPC(rung:trust/rdiv)" replay_rdiv))
+      fun has_typed_scope () =
+        List.exists (fn term =>
+          SmtStringProve.has_string_theory_term term orelse
+          SmtSeqProve.has_seq_type term orelse
+          SmtBagProve.has_native_bag_encoding term orelse
+          SmtArrayProve.has_set_term term)
+          (HOLset.listItems (#asserted_hyps state) @ #scope_hyps state)
+      exception OrdinaryTrustTail
+      fun typed_trust specialist () =
+        if allow_defer andalso Susp.force scoped_root = Ordinary
+        then raise OrdinaryTrustTail
+        else specialist ()
+      fun typed_step sources () =
+        exact (discharge_prems (SmtStepProve.prove
+          (List.map Thm.ASSUME sources) target))
+      fun bag_step budget =
+        Option.map discharge_prems (case bag_sources of
+          SOME (allowed, use_combination) =>
+            SmtStepProve.bag_contextual_rung use_combination
+              (HOLset.listItems allowed) target budget
+        | NONE => SmtStepProve.bag_contextual_rung
+            (fn combine => combine ()) (context_terms ()) target budget)
+      fun specialized () =
       if allow_defer andalso Option.isSome (#private_const_hyps state)
           andalso has_private_const target then
         (Option.app (fn obligations =>
@@ -11265,7 +8740,7 @@ local
       else if allow_defer andalso has_private_fp_marker target then
         profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
       else if force_fp andalso word_equality_target () then
-        next_fp
+        checked_next_fp
           (fn () => profile "CPC(rung:trust/fp-word-circuit)"
             word_circuit replay_fp_word_circuit)
           (fn () => profile "CPC(rung:trust/fp_deferred)"
@@ -11275,16 +8750,16 @@ local
            SOME proof => proof
          | NONE =>
         if direct_fp_equality_target () then
-          next_fp
+          checked_next_fp
             (fn () => profile "CPC(rung:trust/fp)" replay_fp ())
-            (fn () => next_fp
+            (fn () => checked_next_fp
               (fn () => profile "CPC(rung:trust/fp-atom-bridge)"
                 replay_fp_atom_bridge ())
               (fn () => profile "CPC(rung:trust/fp_deferred)"
                 deferred_fp_trust ()))
         else if fp_word_bridge_target () then
           if not allow_defer then
-            next_fp
+            checked_next_fp
               (fn () => profile "CPC(rung:trust/fp-atom-bridge)"
                 replay_fp_atom_bridge ())
               (fn () => profile "CPC(rung:trust/fp_deferred)"
@@ -11293,103 +8768,94 @@ local
         else if fp_atom_rewrite_target () then
           if allow_defer andalso
              (has_private_fp_marker target orelse
-              SmtResource.dag_nodes_up_to 2001 target > 2000) then
+              SmtResource.dag_nodes_up_to fp_closure_dag_threshold target >
+                fp_closure_dag_threshold) then
             profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
           else
-            next_fp
-              (fn () => profile "CPC(rung:trust/boolean-case-rewrite)"
-                replay_boolean_case_rewrite ())
-              (fn () => next_fp
-                (fn () => profile "CPC(rung:trust/fp-eq-components)"
-                  replay_fp_eq_components ())
-                (fn () =>
-                  let
-                    fun native () = profile "CPC(rung:trust/fp)"
-                      replay_fp ()
-                    fun bridge () =
-                      profile "CPC(rung:trust/fp-atom-bridge)"
-                        replay_fp_atom_bridge ()
-                    fun defer () =
-                      profile "CPC(rung:trust/fp_deferred)"
-                        deferred_fp_trust ()
-                    val large = SmtResource.dag_nodes_up_to
-                      (max_cached_theorem_dag_nodes + 1) target >
-                      max_cached_theorem_dag_nodes
-                  in
-                    (* A large FP operand is schematic in the checked atom
-                       bridge.  Try that bounded route before asking the
-                       native prover to expand its full bit circuit. *)
-                    if large then next_fp bridge
-                      (fn () => next_fp native defer)
-                    else next_fp native
-                      (fn () => next_fp bridge defer)
-                  end))
-        else if SmtResource.dag_nodes_up_to 257 target > 256 then
+            let
+              fun remaining () =
+                let
+                  fun native () = profile "CPC(rung:trust/fp)"
+                    replay_fp ()
+                  fun bridge () =
+                    profile "CPC(rung:trust/fp-atom-bridge)"
+                      replay_fp_atom_bridge ()
+                  fun defer () =
+                    profile "CPC(rung:trust/fp_deferred)"
+                      deferred_fp_trust ()
+                  val large = SmtResource.dag_nodes_up_to
+                    (max_cached_theorem_dag_nodes + 1) target >
+                    max_cached_theorem_dag_nodes
+                in
+                  (* A large FP operand is schematic in the checked atom
+                     bridge.  Try that bounded route before asking the
+                     native prover to expand its full bit circuit. *)
+                  if large then checked_next_fp bridge
+                    (fn () => checked_next_fp native defer)
+                  else checked_next_fp native
+                    (fn () => checked_next_fp bridge defer)
+                end
+            in
+              (* Boolean cases speed forced replay of FP conditionals. *)
+              checked_next_fp
+                (fn () => profile "CPC(rung:trust/boolean-case-rewrite)"
+                  replay_boolean_case_rewrite ()) remaining
+            end
+        else if (let val maximum = SmtResource.scaled fp_native_dag_budget
+                 in SmtResource.exceeds fp_native_dag_budget
+                   (SmtResource.dag_nodes_up_to maximum target) end) then
           if not allow_defer then
-            next_fp
+            checked_next_fp
               (fn () => profile "CPC(rung:trust/fp-atom-bridge)"
                 replay_fp_atom_bridge ())
               (fn () => profile "CPC(rung:trust/fp_deferred)"
                 deferred_fp_trust ())
           else profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
         else
-          next_fp
-            (fn () => profile "CPC(rung:trust/fp-word-bridge)"
-              (SmtResource.with_resource_step_time "Skeleton"
-                "cpc-fp-word-bridge" replay_fp_word_bridge) ())
-            (fn () => next_fp
-              (fn () => profile "CPC(rung:trust/fp_contextual)"
-                replay_fp_contextual ())
-              (fn () => next_fp
-                (fn () => profile "CPC(rung:trust/fp)" replay_fp ())
-                (fn () => profile "CPC(rung:trust/fp_deferred)"
-                  deferred_fp_trust ()))))
-      else if (case Lib.total boolSyntax.dest_eq target of
-                 SOME (left, _) =>
-                   ((let
-                       val (variable, body) = boolSyntax.dest_forall left
-                       val condition = boolSyntax.dest_neg
-                         (Lib.fst (boolSyntax.dest_disj body))
-                       val (operand, value) = boolSyntax.dest_eq condition
-                     in wordsSyntax.is_word_type (Term.type_of variable)
-                       andalso Term.aconv operand
-                         (wordsSyntax.mk_word_1comp variable)
-                       andalso not (Term.free_in variable value)
-                     end) handle Feedback.HOL_ERR _ => false)
-               | NONE => false) then
-        profile "CPC(rung:trust/word-involution)"
-          (fn () => Tactical.TAC_PROOF (([], target),
-             metisLib.METIS_TAC [wordsTheory.WORD_NOT_NOT])) ()
-      else if SmtSeqProve.has_seq_type target then
-        profile "CPC(rung:trust/seq)" replay_seq ()
-      else if string_context () then
-        profile "CPC(rung:trust/string)" replay_string ()
+          checked_next_fp
+            (fn () => profile "CPC(rung:trust/fp_contextual)"
+              replay_fp_contextual ())
+            (fn () => checked_next_fp
+              (fn () => profile "CPC(rung:trust/fp)" replay_fp ())
+              (fn () => profile "CPC(rung:trust/fp_deferred)"
+                deferred_fp_trust ())))
       else if bag_context () then
-        SmtResource.budget_ladder
-          (profile "CPC(rung:trust/bag)" replay_bag)
-          [profile "CPC(rung:trust/bag_context)" prove_scoped_bag]
-      else if set_context () then
-        SmtResource.or_else
-          (fn () => profile "CPC(rung:trust/set)" replay_set ())
-          unsupported_set
+        (* Direct Bag count TRUST speeds conditional membership steps. *)
+        typed_trust (fn () => SmtResource.budget_ladder
+          (profile "CPC(rung:trust/bag)" (checked_rung replay_bag))
+          [profile "CPC(rung:trust/bag_context-shared)"
+            (checked_rung bag_step)]) ()
       else if fp_context () then
         profile "CPC(rung:trust/fp_deferred)" deferred_fp_trust ()
-      else
-        SmtResource.or_else
-          (fn () => profile "CPC(rung:trust/scoped_arithmetic)"
-            prove_scoped_arithmetic ())
-          (fn () => SmtResource.or_else
-             (fn () => profile "CPC(rung:trust/rdiv)" replay_rdiv ())
-             (fn () => profile "CPC(rung:trust/step)"
-                (SmtStepProve.prove prems) target))
+      else if allow_defer then
+        (* Scoped arithmetic speeds refusal of feasible indexed-root bounds. *)
+        (case Susp.force scoped_root of
+           Ordinary => raise OrdinaryTrustTail
+         | _ => SmtResource.or_else arithmetic (fn () =>
+             if has_typed_scope () then typed_step (context_terms ()) ()
+             else raise ERR "trust" "no typed scoped facts"))
+      else SmtResource.or_else arithmetic
+        (fn () => typed_step (context_terms ()) ())
+      fun attempt () =
+        (if Susp.force scoped_root = IndexedRoot then
+           SmtResource.or_else (checked scoped_bounds) (checked specialized)
+         else checked specialized ())
+        handle Conv.UNCHANGED => raise ERR "trust" "conversion did not apply"
+    in
+      (* Closure of a previously deferred step retains its own checked
+         ladder and may leave an assumption for the source-context proof. *)
+      if allow_defer then
+        (attempt () handle OrdinaryTrustTail => general_in_context ()
+                         | Feedback.HOL_ERR _ => general ())
+      else checked specialized ()
     end)
 
   val replay_trust_admitted_mode =
-    replay_trust_admitted_mode_using bounded_fp_word_circuit false
+    replay_trust_admitted_mode_using bounded_fp_word_circuit NONE
 
-  fun replay_trust_admitted native_bag admit force_fp state prems args =
-    replay_trust_admitted_mode_using bounded_fp_word_circuit native_bag
-      false admit (not force_fp) force_fp state prems args
+  fun replay_trust_admitted state prems target =
+    replay_trust_admitted_mode_using bounded_fp_word_circuit NONE
+      false true false state prems target
 
   fun replay_ite_eq args =
     let
@@ -11417,20 +8883,8 @@ local
   fun replay_not_ite_elim2 prems = replay_clausal_elimination
     ClausalPlan.NotIteElim2 prems
 
-  fun replay_scope state prems =
+  fun check_scope_hypotheses hyp (state : state) thm =
     let
-      val premise = expect_one_premise "scope" prems
-      (* Canonical replay can retain [T] as support when a syntactically
-         nontrivial equality reduces to truth inside a TRANS or resolution
-         chain.  It is not a CPC scope assumption: discharge it with the
-         kernel theorem [|- T] before auditing the hypotheses that survive
-         the pop. *)
-      val premise =
-        if HOLset.member (Thm.hypset premise, boolSyntax.T) then
-          Drule.PROVE_HYP boolTheory.TRUTH premise
-        else premise
-      val (hyp, state) = pop_scope_hyp state
-      val thm = Thm.DISCH hyp premise
       val allowed = HOLset.addList (#asserted_hyps state, #scope_hyps state)
       val obligations = case #private_const_hyps state of
           NONE => Term.empty_tmset
@@ -11443,9 +8897,15 @@ local
            "popped=" ^ Library.term_to_string hyp ^ "; residual=" ^
            String.concatWith ", " (List.map Library.term_to_string
              (HOLset.listItems (HOLset.difference (Thm.hypset thm, allowed)))))
-    in
-      (state, thm)
-    end
+    in () end
+
+  (* Canonical replay can leave truth as support. Remove it before auditing
+     the hypotheses that survive a scope pop. *)
+  fun discharge_scope hyp premise =
+    Thm.DISCH hyp
+      (if HOLset.member (Thm.hypset premise, boolSyntax.T) then
+         Drule.PROVE_HYP boolTheory.TRUTH premise
+       else premise)
 
   (* One scope decomposition and theorem assembly for both entries.
      `record` is the entries' provenance hook.  It runs once the scope has
@@ -11527,7 +8987,7 @@ local
                   val normalized_tm = boolSyntax.rhs (Thm.concl tm_norm)
                   val normalized_result =
                     boolSyntax.rhs (Thm.concl result_norm)
-                  val middle = arith_prove
+                  val middle = SmtArithProve.prove
                     (boolSyntax.mk_eq (normalized_tm, normalized_result))
                 in
                   Thm.TRANS tm_norm
@@ -11643,7 +9103,7 @@ local
         | _ => raise ERR "not_or_elim" "expected exactly one CPC premise"
       val premise = step_theorem premise_step
       val index_term = expect_one_arg "not_or_elim" args
-      val index = Arbnum.toInt
+      val index = operand_index "not_or_elim"
         (numSyntax.dest_numeral index_term
          handle Feedback.HOL_ERR _ =>
            numSyntax.dest_numeral (intSyntax.dest_injected index_term))
@@ -11696,72 +9156,96 @@ local
             List.map step_provenance premise_steps))
     end
 
-  (* Unlike ordinary replay handlers, SKOLEMIZE has a source-syntax
-     contract which a theorem with the same declared conclusion cannot
-     establish.  This complete check is therefore run before the generic
-     theorem-cache probe. *)
-  fun skolemize_preflight conclusion located_args premise_steps =
+  fun replay_skolemize target (premise_steps : replayed_step list) =
     let
-      val _ = if List.null located_args then ()
-        else raise ERR "skolemize"
-          "skolemize expects no explicit CPC :args terms"
-      val premise_step =
-        case premise_steps of
-          [premise_step] => premise_step
-        | _ => raise ERR "skolemize" "expected exactly one CPC premise"
-      val (immediate_count, body_provenance) =
+      val premise_step = expect_one_premise "skolemize" premise_steps
+      val premise = step_theorem premise_step
+      val quantified =
+        case Lib.total boolSyntax.dest_neg (Thm.concl premise) of
+          SOME term =>
+            if boolSyntax.is_forall term then term
+            else raise ERR "skolemize" "expected a negated universal premise"
+        | NONE => raise ERR "skolemize" "expected a negated universal premise"
+      val exact =
         case step_provenance premise_step of
           ApplicationProvenance
-              ("not", [BinderBlockProvenance
-                ("forall", size, body)]) => (size, body)
-        | AmbiguousProvenance reason => raise ERR "skolemize"
-            ("premise binder-block provenance is ambiguous: " ^ reason)
-        | UnavailableProvenance reason => raise ERR "skolemize"
-            ("premise binder-block provenance is unavailable: " ^ reason)
-        | provenance => raise ERR "skolemize"
-            ("premise lacks exact negated FORALL binder-block provenance: " ^
-             provenance_shape provenance)
-      val _ = if immediate_count > 0 then ()
-        else raise ERR "skolemize"
-          "expected an unambiguous positive immediate FORALL binder count"
-      (* The shared builder checks that the recorded immediate boundary fits
-         the semantic ~FORALL theorem and consumes exactly that boundary. *)
-      val {theorem, witnesses} = CPC_Proof.cpc_skolem_witnesses
-        immediate_count (step_theorem premise_step)
-      val _ = if List.length witnesses = immediate_count then ()
-        else raise ERR "skolemize"
-          "shared witness builder crossed the immediate FORALL boundary"
-      val _ =
-        case conclusion of
-          NONE => ()
-        | SOME target => if Term.aconv (Thm.concl theorem) target then ()
-            else raise ERR "skolemize"
-              ("declared conclusion differs from the shared witness " ^
-               "builder boundary result")
+              ("not", [BinderBlockProvenance ("forall", size, body)]) =>
+            SOME (size, body)
+        | _ => NONE
+      val sizes = CPC_ProofParser.cpc_skolem_block_sizes
+        (Option.map #1 exact) quantified
+      fun derive size = #prove
+        (CPC_ProofParser.cpc_skolemization size quantified) premise
+      val theorem =
+        case sizes of
+          [size] => derive size
+        | first :: rest =>
+            (case target () of
+               NONE => derive first
+             | SOME ({term, ...} : located_term) =>
+                 let
+                   val largest = Susp.delay (fn () => derive first)
+                   fun candidate size =
+                     if size = first then Susp.force largest else derive size
+                   (* Use the remaining spine to prioritize the candidate.
+                      Its checked conclusion still has to match. *)
+                   val preferred =
+                     case Lib.total boolSyntax.dest_neg term of
+                       SOME body =>
+                         CPC_ProofParser.cpc_forall_depth quantified -
+                         CPC_ProofParser.cpc_forall_depth body
+                     | NONE => first
+                   val ordered = if preferred = first orelse
+                       not (List.exists (fn size => size = preferred) rest)
+                     then sizes
+                     else preferred ::
+                       List.filter (fn size => size <> preferred) sizes
+                   fun select [] = Susp.force largest
+                     | select (size :: remaining) =
+                         let val result = candidate size
+                         in
+                           if CPC_ProofParser.same_cpc_term term
+                             (Thm.concl result) then result
+                           else select remaining
+                         end
+                 in select ordered end)
+        | [] => raise ERR "skolemize" "expected a universal binder block"
       (* SELECT substitutes choice terms for the consumed source variables.
          Preserve every unaffected source constructor and binder boundary,
          but mark atomic leaves unavailable because provenance does not label
          which atoms were substituted.  In particular, a nested source
          forall remains available as the immediate block of a later premise. *)
-      fun substituted provenance =
-        case provenance of
-          AtomicProvenance => UnavailableProvenance
-            "atomic occurrence may contain a skolem choice substitution"
-        | ParameterProvenance _ => provenance
-        | ApplicationProvenance (head, operands) =>
-            ApplicationProvenance (head, List.map substituted operands)
-        | BinderProvenance (head, body) =>
-            BinderProvenance (head, substituted body)
-        | BinderBlockProvenance (head, size, body) =>
-            BinderBlockProvenance (head, size, substituted body)
-        | EqualityProvenance (left, right) =>
-            EqualityProvenance (substituted left, substituted right)
-        | ConjunctionProvenance (source, operands) =>
-            ConjunctionProvenance (source, List.map substituted operands)
-        | UnavailableProvenance reason => UnavailableProvenance reason
-        | AmbiguousProvenance reason => AmbiguousProvenance reason
-      val provenance = ApplicationProvenance
-        ("not", [substituted body_provenance])
+      fun substituted_body root =
+        let
+          val memo = SmtPointerTable.new
+            {hint = Word.fromInt o provenance_bucket, initial = 7,
+             plateau = 4093}
+          fun substituted provenance = SmtPointerTable.memo memo provenance
+            (fn () => case provenance of
+                AtomicProvenance => UnavailableProvenance
+                  "atomic occurrence may contain a skolem substitution"
+              | ParameterProvenance _ => provenance
+              | ArithmeticReductionProvenance _ => provenance
+              | StringReductionValueOperand => provenance
+              | ApplicationProvenance (head, operands) =>
+                  ApplicationProvenance (head, List.map substituted operands)
+              | BinderProvenance (head, body) =>
+                  BinderProvenance (head, substituted body)
+              | BinderBlockProvenance (head, size, body) =>
+                  BinderBlockProvenance (head, size, substituted body)
+              | EqualityProvenance (left, right) =>
+                  EqualityProvenance (substituted left, substituted right)
+              | ConjunctionProvenance (source, operands) =>
+                  ConjunctionProvenance (source, List.map substituted operands)
+              | UnavailableProvenance reason => UnavailableProvenance reason
+              | AmbiguousProvenance reason => AmbiguousProvenance reason)
+        in substituted root end
+      val provenance =
+        case exact of
+          SOME (_, body) =>
+            ApplicationProvenance ("not", [substituted_body body])
+        | NONE => UnavailableProvenance
+            "skolemize premise lacks source binder-block provenance"
     in
       exact_result provenance theorem
     end
@@ -11904,7 +9388,7 @@ local
              result)
         in
           derive_arith_mult_monotone true target
-          handle Feedback.HOL_ERR _ => arith_prove target
+          handle Feedback.HOL_ERR _ => SmtArithProve.prove target
         end
     | _ => raise ERR "arith_mult_neg"
       "expected a coefficient and an arithmetic relation"
@@ -11944,7 +9428,7 @@ local
              result)
         in
           derive_arith_mult_monotone false target
-          handle Feedback.HOL_ERR _ => arith_prove target
+          handle Feedback.HOL_ERR _ => SmtArithProve.prove target
         end
     | _ => raise ERR "arith_mult_pos"
       "expected a coefficient and a non-negative arithmetic literal"
@@ -12130,7 +9614,7 @@ local
     | _ => raise ERR "arith_mult_sign"
       "expected a conjunction of positive factors and their product"
 
-  fun replay_arith_trichotomy declared prems =
+  fun replay_arith_trichotomy prems =
     let
       datatype relation = Eq | Lt | Le | Gt | Ge
       fun dest_relation tm =
@@ -12207,10 +9691,6 @@ local
           Thm.MP (Drule.SPECL [left, right] rule)
             (Thm.CONJ left_le_right right_le_left)
         end
-      fun prove_declared fallback =
-        case declared of
-          SOME target => arith_prove_from_prems prems target
-        | NONE => arith_prove_from_prems prems fallback
     in
       case prems of
         [premise1, premise2] =>
@@ -12218,36 +9698,50 @@ local
             val (relation1, left, right) = normalize_not (Thm.concl premise1)
             val (relation2_raw, a, b) =
               normalize_not (Thm.concl premise2)
-            val normalized_left = normalize_operand left
-            val normalized_right = normalize_operand right
-            val normalized_a = normalize_operand a
-            val normalized_b = normalize_operand b
-            val same_operands =
-              Term.aconv normalized_left normalized_a andalso
-              Term.aconv normalized_right normalized_b
-            val reversed_operands =
-              Term.aconv normalized_left normalized_b andalso
-              Term.aconv normalized_right normalized_a
-            val relation2 =
-              if reversed_operands then reverse_relation relation2_raw
-              else relation2_raw
-            val premise1' = Rewrite.PURE_REWRITE_RULE alias_rewrites premise1
-            val premise2' = Rewrite.PURE_REWRITE_RULE alias_rewrites premise2
-          in
-          if same_operands orelse reversed_operands then
-            ((case (relation1, relation2) of
-               (Ge, Le) => antisym (normalize_aliases left)
-                 (normalize_aliases right) premise2' premise1'
-             | (Le, Ge) => antisym (normalize_aliases left)
-                 (normalize_aliases right) premise1' premise2'
-             | _ => arith_prove_from_prems prems
-                 (conclusion (relation1, relation2, left, right)))
-             handle Feedback.HOL_ERR _ =>
-               prove_declared
-                 (conclusion (relation1, relation2, left, right)))
-          else prove_declared
-            (conclusion (relation1, relation2, left, right))
-          end
+            val order = SmtSkeletonProve.new_semantic_order ()
+            fun same x y = order (x, a) = EQUAL andalso order (y, b) = EQUAL
+            fun projected relation2 =
+              prove_from_prems SmtArithProve.prove_projected_linear prems
+                (conclusion (relation1, relation2, left, right))
+            fun direct () =
+              if same left right then projected relation2_raw
+              else if same right left then
+                projected (reverse_relation relation2_raw)
+              else raise ERR "arith_trichotomy" "different source operands"
+            fun normalized () =
+              let
+                val normalized_left = normalize_operand left
+                val normalized_right = normalize_operand right
+                val normalized_a = normalize_operand a
+                val normalized_b = normalize_operand b
+                val same_operands =
+                  Term.aconv normalized_left normalized_a andalso
+                  Term.aconv normalized_right normalized_b
+                val reversed_operands =
+                  Term.aconv normalized_left normalized_b andalso
+                  Term.aconv normalized_right normalized_a
+                val relation2 =
+                  if reversed_operands then reverse_relation relation2_raw
+                  else relation2_raw
+                val premise1' =
+                  Rewrite.PURE_REWRITE_RULE alias_rewrites premise1
+                val premise2' =
+                  Rewrite.PURE_REWRITE_RULE alias_rewrites premise2
+                fun prove () = arith_prove_from_prems prems
+                  (conclusion (relation1, relation2, left, right))
+                fun ordered lower upper =
+                  antisym (normalize_aliases left) (normalize_aliases right)
+                    lower upper
+                  handle Feedback.HOL_ERR _ => prove ()
+              in
+                if same_operands orelse reversed_operands then
+                  (case (relation1, relation2) of
+                     (Ge, Le) => ordered premise2' premise1'
+                   | (Le, Ge) => ordered premise1' premise2'
+                   | _ => prove ())
+                else prove ()
+              end
+          in SmtResource.or_else direct normalized end
       | _ => raise ERR "arith_trichotomy" "expected two CPC premises"
     end
 
@@ -12299,143 +9793,142 @@ local
     (realSyntax.dest_greater, HolSmtTheory.smt_real_int_tight_lb)
     (fn (n, d) => Arbint.+ (Arbint.div (n, d), Arbint.one))
 
-  fun replay_arith_reduction args =
-    let
-      val reduction = expect_one_arg "arith_reduction" args
-      val (head, operands) = boolSyntax.strip_comb reduction
-      val int_ediv_tm = Term.prim_mk_const
-        {Thy = "integer", Name = "ediv"}
-      val int_emod_tm = Term.prim_mk_const
-        {Thy = "integer", Name = "emod"}
-      val smt_ediv_total_tm = Term.prim_mk_const
-        {Thy = "HolSmt", Name = "smt_ediv_total"}
-      val smt_emod_total_tm = Term.prim_mk_const
-        {Thy = "HolSmt", Name = "smt_emod_total"}
-      val smt_rdiv_tm = Term.prim_mk_const
-        {Thy = "HolSmt", Name = "smt_rdiv"}
-      fun exact_nonconjunction detail term =
-        conjunction_free_semantic_provenance
-          ("arith_reduction " ^ detail ^ " unexpectedly contains a conjunction")
-          term
-      fun exact_theorem detail theorem =
-        exact_nonconjunction detail (Thm.concl theorem)
-      fun exact_binary_conjunction detail theorem =
-        let
-          val (left, right) = boolSyntax.dest_conj (Thm.concl theorem)
-        in
-          ConjunctionProvenance (ArithReductionConjunction,
-            [exact_nonconjunction (detail ^ " left conjunct") left,
-             exact_nonconjunction (detail ^ " right conjunct") right])
-        end
-      fun nonconjunction theorem =
-        (theorem, conjunction_free_semantic_provenance
-          "arith_reduction unexpectedly produced a conjunction"
-          (Thm.concl theorem))
-      fun div_reduction () =
-        (case operands of
-           [a, b] => nonconjunction
-             (Library.law_specl ediv_reduction_law [a, b])
-         | _ => raise ERR "arith_reduction"
-             "ediv reduction expects two operands")
-      fun mod_reduction () =
-        (case operands of
-           [a, b] => nonconjunction
-             (Library.law_specl emod_reduction_law [a, b])
-         | _ => raise ERR "arith_reduction"
-             "emod reduction expects two operands")
-      fun real_div_reduction () =
-        (case operands of
-           [a, b] => nonconjunction
-             (Library.law_specl rdiv_reduction_law [a, b])
-         | _ => raise ERR "arith_reduction"
-             "real division reduction expects two operands")
-      (* cvc5 states only the case that holds for a literal divisor. *)
-      fun total_bounds (a, b) =
-        if intSyntax.is_int_literal b then
+  local
+    datatype reduction_shape = ReductionLeaf
+      | ReductionPair of reduction_shape * reduction_shape
+
+    fun reduction_provenance ReductionLeaf term =
+          conjunction_free_semantic_provenance
+            "arith_reduction operand contains a conjunction" term
+      | reduction_provenance (ReductionPair (left_shape, right_shape)) term =
+          let val (left, right) = boolSyntax.dest_conj term
+          in ConjunctionProvenance (ArithReductionConjunction,
+               [reduction_provenance left_shape left,
+                reduction_provenance right_shape right]) end
+
+    fun specialise theorem =
+      let val law as (variables, _) = Library.specialised_law theorem
+      in fn (_, operands, _, _) =>
+        if List.length operands = List.length variables then
+          Library.law_specl law operands
+        else raise ERR "arith_reduction" "wrong number of operands"
+      end
+
+    fun reflexive (term, _, _, _) = Thm.REFL term
+    fun pair left right input = Thm.CONJ (left input) (right input)
+
+    (* Literal divisors use the unconditional bounds for their sign. *)
+    val divisor_bounds =
+      [(SOME GREATER, specialise HolSmtTheory.smt_ediv_total_bounds_pos),
+       (SOME LESS, specialise HolSmtTheory.smt_ediv_total_bounds_neg),
+       (NONE, specialise HolSmtTheory.smt_ediv_total_bounds)]
+
+    (* The source occurrence distinguishes a numeral from a unary minus
+       application with the same HOL image. A stated reduction can supply
+       the missing shape when the argument has no occurrence metadata. *)
+    fun literal_divisor provenance target =
+      let
+        fun stated_literal () =
+          case target () of
+            SOME ({term, ...} : located_term) =>
+              (case Lib.total boolSyntax.dest_conj term of
+                 SOME (_, bounds) =>
+                   (case Lib.total boolSyntax.dest_conj bounds of
+                      SOME (lower, _) => not (boolSyntax.is_imp lower)
+                    | NONE => false)
+               | NONE => false)
+          | NONE => false
+      in
+        case provenance of
+          ArithmeticReductionProvenance IntegerNumeralDivisor => true
+        | ArithmeticReductionProvenance IntegerExpressionDivisor => false
+        | _ => stated_literal ()
+      end
+
+    fun integer_bounds (input as (_, operands, provenance, target)) =
+      case operands of
+        [_, divisor] =>
           let
-            val (law, relation) =
-              if Arbint.< (intSyntax.int_of_term b, Arbint.zero) then
-                (ediv_total_bounds_neg_law, intSyntax.mk_less)
-              else (ediv_total_bounds_pos_law, intSyntax.mk_greater)
-          in
-            Thm.MP (Library.law_specl law [a, b])
-              (Drule.EQT_ELIM (SmtReplayCanon.ground_evaluate_conv
-                 (relation (b, intSyntax.zero_tm))))
+            val sign = if intSyntax.is_int_literal divisor andalso
+                            literal_divisor provenance target then
+                SOME (Arbint.compare
+                  (intSyntax.int_of_term divisor, Arbint.zero))
+              else NONE
+            val bounds = case List.find (fn (kind, _) => kind = sign)
+                           divisor_bounds of
+                SOME (_, prove) => prove input
+              | NONE => raise ERR "arith_reduction"
+                  "total integer reduction has a literal zero divisor"
+          in case sign of
+               NONE => bounds
+             | SOME _ =>
+                 let val guard = #1 (boolSyntax.dest_imp (Thm.concl bounds))
+                 in Thm.MP bounds (Drule.EQT_ELIM
+                      (SmtReplayCanon.ground_evaluate_conv guard)) end
           end
-        else Library.law_specl ediv_total_bounds_law [a, b]
-      fun total_div_reduction () =
-        (case operands of
-           [a, b] => let
-             val equality = Thm.REFL reduction
-             val bounds = total_bounds (a, b)
-           in
-             (Thm.CONJ equality bounds,
-              ConjunctionProvenance (ArithReductionConjunction,
-                [exact_theorem "equality conjunct" equality,
-                 exact_binary_conjunction "bounds" bounds]))
-           end
-         | _ => raise ERR "arith_reduction"
-             "div_total reduction expects two operands")
-      fun total_mod_reduction () =
-        (case operands of
-           [a, b] =>
-             let
-               val equality = Library.law_specl emod_total_ediv_law [a, b]
-               val bounds = total_bounds (a, b)
-             in
-               (Thm.CONJ equality bounds,
-                ConjunctionProvenance (ArithReductionConjunction,
-                  [exact_theorem "equality conjunct" equality,
-                   exact_binary_conjunction "bounds" bounds]))
-             end
-         | _ => raise ERR "arith_reduction"
-             "mod_total reduction expects two operands")
-      fun total_real_div_reduction () =
-        (case operands of
-           [a, b] =>
-             let
-               val side = boolSyntax.mk_imp
-                 (boolSyntax.mk_neg
-                   (boolSyntax.mk_eq (b, realSyntax.zero_tm)),
-                  boolSyntax.mk_eq
-                    (realSyntax.mk_mult
-                       (b, realSyntax.mk_div (a, b)), a))
-               val side_thm = law_instance real_div_lmul_law side
-             in
-               (Thm.CONJ (Thm.REFL reduction) side_thm,
-                ConjunctionProvenance (ArithReductionConjunction,
-                  [exact_theorem "equality conjunct"
-                     (Thm.REFL reduction),
-                   exact_theorem "nonzero-side conjunct" side_thm]))
-             end
-         | _ => raise ERR "arith_reduction"
-             "/_total reduction expects two operands")
-      fun floor_reduction () =
-        let
-          val real = intrealSyntax.dest_INT_FLOOR reduction
-          val bounds = Thm.SPEC real HolSmtTheory.int_floor_remainder_bounds
-        in
-          (Thm.CONJ (Thm.REFL reduction) bounds,
-           ConjunctionProvenance (ArithReductionConjunction,
-             [exact_theorem "equality conjunct" (Thm.REFL reduction),
-              exact_binary_conjunction "bounds" bounds]))
-        end
-      fun abs_reduction () =
-        nonconjunction (Thm.SPEC (intSyntax.dest_absval reduction)
-          integerTheory.INT_ABS)
-    in
-      if Term.aconv head intrealSyntax.INT_FLOOR_tm then floor_reduction ()
-      else if Term.aconv head intSyntax.absval_tm then abs_reduction ()
-      else if Term.aconv head int_ediv_tm then div_reduction ()
-      else if Term.aconv head int_emod_tm then mod_reduction ()
-      else if Term.aconv head smt_rdiv_tm then real_div_reduction ()
-      else if Term.aconv head smt_ediv_total_tm then total_div_reduction ()
-      else if Term.aconv head smt_emod_total_tm then total_mod_reduction ()
-      else if Term.aconv head realSyntax.div_tm then total_real_div_reduction ()
-      else raise ERR "arith_reduction"
-        ("unsupported arithmetic reduction head " ^
-         Library.term_to_string head)
-    end
+      | _ => raise ERR "arith_reduction" "expected two integer operands"
+
+    val real_division = specialise HolSmtTheory.smt_rdiv_reduction
+    val integer_divisor = specialise
+      HolSmtTheory.smt_rdiv_integer_divisor_reduction
+
+    (* The by-zero witness always takes the elaborated real numerator.
+       The denominator's zero test uses its original sort. *)
+    fun real_division_reduction
+        (input as (term, operands, provenance, target)) =
+      case (operands, provenance) of
+        ([numerator, denominator],
+         ArithmeticReductionProvenance
+           (RealDivisionOperands (_, ReductionInt))) =>
+          integer_divisor (term,
+            [numerator, intrealSyntax.dest_real_of_int denominator],
+            provenance, target)
+      | _ => real_division input
+
+    val log2_bounds = specialise (Conv.CONV_RULE
+      (Conv.TOP_DEPTH_CONV PairedLambda.GEN_LET_CONV)
+      HolSmtTheory.smt_int_log2_bounds)
+
+    fun constant theory name = Term.prim_mk_const {Thy = theory, Name = name}
+    val leaf = ReductionLeaf
+    val leaves = ReductionPair (leaf, leaf)
+    val bounded = ReductionPair (leaf, leaves)
+    val table =
+      [(intrealSyntax.INT_FLOOR_tm, bounded,
+        pair reflexive (specialise HolSmtTheory.int_floor_remainder_bounds)),
+       (intrealSyntax.is_int_tm, bounded,
+        specialise HolSmtTheory.smt_is_int_reduction),
+       (intSyntax.absval_tm, leaf, specialise integerTheory.INT_ABS),
+       (realSyntax.absval_tm, leaf,
+        specialise HolSmtTheory.smt_real_abs_reduction),
+       (constant "HolSmt" "smt_int_log2", bounded, pair reflexive log2_bounds),
+       (constant "integer" "ediv", leaf,
+        specialise HolSmtTheory.smt_ediv_reduction),
+       (constant "integer" "emod", leaf,
+        specialise HolSmtTheory.smt_emod_reduction),
+       (constant "HolSmt" "smt_rdiv", leaf, real_division_reduction),
+       (constant "HolSmt" "smt_ediv_total", bounded,
+        pair reflexive integer_bounds),
+       (constant "HolSmt" "smt_emod_total", bounded,
+        pair (specialise HolSmtTheory.smt_emod_total_ediv) integer_bounds),
+       (realSyntax.div_tm, leaves,
+        pair reflexive (specialise realTheory.REAL_DIV_LMUL))]
+  in
+    fun replay_arith_reduction target located_args =
+      let
+        val {term, provenance} = expect_one_arg "arith_reduction" located_args
+        val (head, operands) = boolSyntax.strip_comb term
+      in
+        case List.find (fn (operator, _, _) => Term.same_const head operator)
+               table of
+          SOME (_, shape, prove) =>
+            let val theorem = prove (term, operands, provenance, target)
+            in (theorem, reduction_provenance shape (Thm.concl theorem)) end
+        | NONE => raise ERR "arith_reduction"
+            ("unsupported arithmetic reduction head " ^
+             Library.term_to_string head)
+      end
+  end
 
   (* cvc5's modus_ponens: the premises F1 and F1 ==> F2, in this order *)
   fun replay_modus_ponens prems =
@@ -12512,6 +10005,75 @@ local
         | [] => raise ERR "arith_sum_ub" "expected CPC premises"
     in result end
 
+  val int_le_as_negated_less = Conv.REWR_CONV (Thm.SYM
+    (Drule.SPEC_ALL integerTheory.INT_NOT_LT))
+  val int_relation_alias_conv = Conv.BINOP_CONV (fn term =>
+    if intSyntax.is_greater term then Conv.REWR_CONV integerTheory.INT_GT term
+    else if intSyntax.is_geq term then
+      Conv.THENC (Conv.REWR_CONV integerTheory.INT_GE,
+        int_le_as_negated_less) term
+    else if intSyntax.is_leq term then int_le_as_negated_less term
+    else Thm.REFL term)
+
+  val eliminate_scale_guard = Conv.THENC
+    (Conv.LAND_CONV SmtReplayCanon.ground_evaluate_conv,
+     Rewrite.PURE_ONCE_REWRITE_CONV
+       [boolTheory.AND_CLAUSES, boolTheory.OR_CLAUSES])
+  val int_scaled_equality_conv = Conv.EVERY_CONV
+    [Conv.REWR_CONV integerTheory.INT_ENTIRE, eliminate_scale_guard,
+     Conv.REWR_CONV integerTheory.INT_SUB_0]
+  val (int_product_pos, int_product_neg) =
+    Drule.CONJ_PAIR (Drule.SPEC_ALL integerTheory.INT_MUL_SIGN_CASES)
+  val int_difference_lt_zero = Conv.THENC
+    (Conv.REWR_CONV integerTheory.INT_LT_SUB_RADD,
+     Conv.RAND_CONV (Conv.REWR_CONV integerTheory.INT_ADD_LID))
+  val int_scaled_less_conv = Conv.EVERY_CONV
+    [Conv.FIRST_CONV (List.map Conv.REWR_CONV
+       [int_product_pos, int_product_neg]),
+     Conv.BINOP_CONV eliminate_scale_guard,
+     Rewrite.PURE_ONCE_REWRITE_CONV [boolTheory.OR_CLAUSES],
+     Conv.FIRST_CONV
+       [Conv.REWR_CONV integerTheory.INT_SUB_LT, int_difference_lt_zero]]
+
+  (* The premise already proves the arithmetic identity. Transfer the
+     comparison through it without normalizing the operands again. *)
+  fun prove_int_scaled_relation premise target =
+    let
+      fun dest_scaled_difference term =
+        let
+          val (scale, difference) = intSyntax.dest_mult term
+          val () = if intSyntax.is_int_literal scale then ()
+                   else raise ERR "arith_poly_norm_rel" "nonliteral scale"
+        in (scale, intSyntax.dest_minus difference) end
+      val (left, right) = boolSyntax.dest_eq (Thm.concl premise)
+      val (scale, (_, subtrahend)) = dest_scaled_difference left
+      val _ = dest_scaled_difference right
+      val aliases = int_relation_alias_conv target
+      val atom = boolSyntax.lhs (boolSyntax.rhs (Thm.concl aliases))
+      val zero = intSyntax.zero_tm
+      fun test_right oper = Thm.AP_THM (Thm.AP_TERM oper premise) zero
+      val proof =
+        if boolSyntax.is_eq atom then
+          Conv.CONV_RULE (Conv.BINOP_CONV int_scaled_equality_conv)
+            (test_right (Term.rator (Term.rator (Thm.concl premise))))
+        else
+          let
+            val negated = boolSyntax.is_neg atom
+            val less = if negated then boolSyntax.dest_neg atom else atom
+            val (first, _) = intSyntax.dest_less less
+            val negative =
+              Arbint.compare (intSyntax.int_of_term scale, Arbint.zero) = LESS
+            val test = if Term.aconv first subtrahend <> negative then
+              Thm.AP_TERM (Term.mk_comb (intSyntax.less_tm, zero)) premise
+              else test_right intSyntax.less_tm
+            val relation =
+              Conv.CONV_RULE (Conv.BINOP_CONV int_scaled_less_conv) test
+          in
+            if negated then Thm.AP_TERM boolSyntax.negation relation
+            else relation
+          end
+    in Thm.EQ_MP (Thm.SYM aliases) proof end
+
   fun replay_arith_rel prems args =
     let
       val target = expect_one_arg "arith_poly_norm_rel" args
@@ -12532,24 +10094,54 @@ local
              String.concatWith ", "
                (List.map (Library.term_to_string o Thm.concl) prems) ^
              "; underlying error=" ^ Feedback.message_of general_error)
+      val quantified = matches Library.has_quantifier
       (* The enclosing replay step already reports a quantified decline.
          Its diagnostic need not open the original binders to render them. *)
       fun general () =
-        if matches Library.has_quantifier then
+        if quantified then
           profile "CPC(arith_rel:fragment/quantified)"
             (prove_from_prems SmtArithProve.prove_quantified_linear prems)
             target
         else ordinary ()
       val () = profile_event
         ("CPC(arith_rel:premises=" ^ Int.toString (List.length prems) ^ ")")
-    in profile "CPC(rung:arith_rel/general)" general () end
+      fun fallback () = profile "CPC(rung:arith_rel/general)" general ()
+    in
+      case prems of
+        [premise] =>
+          if not quantified andalso Library.is_nonlinear target then
+            (profile "CPC(rung:arith_rel/scaled_int)"
+               (prove_int_scaled_relation premise) target
+             handle Conv.UNCHANGED => fallback ()
+                  | error as Feedback.HOL_ERR direct_error =>
+                      if SmtResource.is_limit direct_error then raise error
+                      else fallback ())
+          else fallback ()
+      | _ => fallback ()
+    end
+
+  fun prove_distinct_value admit =
+    profile "CPC(rung:datatype/prove)"
+      (SmtDatatypeProve.datatype_prove_with_admission admit)
 
   fun replay_datatype admit args =
     case args of
       [left, right] =>
-        profile "CPC(rung:datatype/prove)"
-          (SmtDatatypeProve.datatype_prove_with_admission admit)
-          (boolSyntax.mk_neg (boolSyntax.mk_eq (left, right)))
+        let
+          val target = boolSyntax.mk_neg (boolSyntax.mk_eq (left, right))
+          fun ground () = Drule.EQT_ELIM
+            (SmtReplayCanon.ground_reduce_conv target)
+        in
+          prove_distinct_value admit target
+          handle Feedback.HOL_ERR error =>
+            if SmtResource.is_limit error then raise Feedback.HOL_ERR error
+            else (profile "CPC(rung:datatype/ground)" ground ()
+                  handle Feedback.HOL_ERR ground_error =>
+                    raise Feedback.HOL_ERR
+                      (if SmtResource.is_limit ground_error then ground_error
+                       else error)
+                       | Conv.UNCHANGED => raise Feedback.HOL_ERR error)
+        end
     | _ => raise ERR "datatype" "expected two constructor values"
 
   fun replay_dt_split_with_admission admit args =
@@ -12667,17 +10259,151 @@ local
             (Thm.hypset result, allowed ())))))
     end
 
-  fun replay_bool prems conclusion =
-    case conclusion of
-      SOME target => metis_prove prems target
-    | NONE => raise ERR "bool" "CPC boolean step omitted its conclusion"
+  (* Sequence values may contain symbolic elements, so simplify their
+     lengths structurally. A string literal guard is ground and uses the
+     replay engine's checked representation reduction. *)
+  val string_value_length_conv = simpLib.SIMP_CONV
+    (simpLib.++
+       (simpLib.++ (boolSimps.bool_ss, numSimps.REDUCE_ss),
+        intSimps.INT_REDUCE_ss))
+    [listTheory.LENGTH, listTheory.LENGTH_APPEND]
 
-  fun replay_arith prems conclusion =
-    case conclusion of
-      SOME target => arith_prove_from_prems prems target
-    | NONE => raise ERR "arith" "CPC arithmetic step omitted its conclusion"
+  fun prove_string_value_length condition =
+    Drule.EQT_ELIM (Conv.QCONV string_value_length_conv condition)
+    handle Feedback.HOL_ERR _ =>
+      Drule.EQT_ELIM (SmtReplayCanon.ground_reduce_conv condition)
 
-  fun replay_string admit state name prems conclusion args =
+  fun string_schema_entry theory operator arity apply =
+    (Term.prim_mk_const {Thy = theory, Name = operator}, arity, apply)
+
+  fun string_theorem_schema theory operator theorem apply =
+    let val law as (variables, _) = Library.specialised_law theorem
+    in
+      string_schema_entry theory operator (length variables)
+        (fn operands => apply (Library.law_specl law operands))
+    end
+
+  fun string_schema theory operator theorem =
+    string_theorem_schema theory operator theorem (fn predicate => fn _ => predicate)
+
+  fun discharge_string_schema prove theorem =
+    let val (condition, _) = boolSyntax.dest_imp (Thm.concl theorem)
+    in Thm.MP theorem (prove condition) end
+
+  fun prove_string_side_condition condition =
+    let
+      fun prove term =
+        Drule.EQT_ELIM (SmtReplayCanon.ground_reduce_conv term)
+        handle Feedback.HOL_ERR _ => SmtStepProve.prove [] term
+             | Conv.UNCHANGED => SmtStepProve.prove [] term
+    in
+      case Lib.total boolSyntax.dest_disj condition of
+        NONE => prove condition
+      | SOME (left, right) =>
+          (Thm.DISJ1 (prove left) right
+           handle Feedback.HOL_ERR _ => Thm.DISJ2 left (prove right))
+    end
+
+  fun string_schema_with_guard theory operator theorem guarded =
+    let
+      val ordinary = Library.specialised_law theorem
+      val conditional = Library.specialised_law guarded
+    in
+      string_schema_entry theory operator (length (#1 ordinary))
+        (fn operands => fn value_operand =>
+          if value_operand then
+            (discharge_string_schema prove_string_value_length
+               (Library.law_specl conditional operands)
+             handle Feedback.HOL_ERR _ => Library.law_specl ordinary operands
+                  | Conv.UNCHANGED => Library.law_specl ordinary operands)
+          else Library.law_specl ordinary operands)
+    end
+
+  fun fixed_regex_membership [string, regex] _ =
+        CPC_RegexLaw.fixed_membership string regex
+    | fixed_regex_membership _ _ =
+        raise ERR "string_eager_reduction" "expected string and regular expression"
+
+  val string_reduction_schemas =
+    [string_schema "smtstring" "smtstr_from_int"
+       cpcStringTheory.string_reduction_from_int,
+     string_schema "smtstring" "smtstr_to_int"
+       cpcStringTheory.string_reduction_to_int,
+     string_schema "smtstring" "smtstr_substr"
+       cpcStringTheory.string_reduction_substr,
+     string_schema "HolSmt" "smt_seq_extract"
+       cpcStringTheory.seq_reduction_substr,
+     string_schema "smtstring" "smtstr_contains"
+       cpcStringTheory.string_reduction_contains,
+     string_schema "rich_list" "IS_SUBLIST"
+       cpcStringTheory.seq_reduction_contains,
+     string_schema "smtstring" "smtstr_indexof"
+       cpcStringTheory.string_reduction_indexof,
+     string_schema "HolSmt" "smt_seq_indexof"
+       cpcStringTheory.seq_reduction_indexof,
+     string_schema "smtstring" "smtstr_replace"
+       cpcStringTheory.string_reduction_replace,
+     string_schema "HolSmt" "smt_seq_replace"
+       cpcStringTheory.seq_reduction_replace,
+     string_schema "smtstring" "smtstr_replace_all"
+       cpcStringTheory.string_reduction_replace_all,
+     string_schema "HolSmt" "smt_seq_replace_all"
+       cpcStringTheory.seq_reduction_replace_all,
+     string_theorem_schema "smtstring" "smtstr_replace_re"
+       cpcStringTheory.string_reduction_replace_re
+       (fn theorem => fn _ => discharge_string_schema
+          prove_string_side_condition theorem),
+     string_schema "smtstring" "smtstr_replace_re_all"
+       cpcStringTheory.string_reduction_replace_re_all,
+     string_schema "smtstring" "smtstr_indexof_re"
+       cpcStringTheory.string_reduction_indexof_re,
+     string_schema "HolSmt" "smt_seq_nth" cpcStringTheory.string_reduction_nth,
+     string_schema_with_guard "smtstring" "smtstr_update"
+       cpcStringTheory.string_reduction_update
+       cpcStringTheory.string_reduction_update_unit,
+     string_schema_with_guard "HolSmt" "smt_seq_update"
+       cpcStringTheory.seq_reduction_update
+       cpcStringTheory.seq_reduction_update_unit,
+     string_schema "smtstring" "smtstr_le" cpcStringTheory.string_reduction_le,
+     string_schema "smtstring" "smtstr_to_lower"
+       cpcStringTheory.string_reduction_to_lower,
+     string_schema "smtstring" "smtstr_to_upper"
+       cpcStringTheory.string_reduction_to_upper,
+     string_schema "smtstring" "smtstr_rev"
+       cpcStringTheory.string_reduction_rev,
+     string_schema "list" "REVERSE" cpcStringTheory.seq_reduction_rev]
+
+  val string_eager_schemas =
+    [string_schema "smtstring" "smtstr_to_code"
+       cpcStringTheory.string_eager_to_code,
+     string_schema "smtstring" "smtstr_from_code"
+       cpcStringTheory.string_eager_from_code,
+     string_schema "smtstring" "smtstr_to_int"
+       cpcStringTheory.string_eager_to_int,
+     string_schema "smtstring" "smtstr_contains"
+       cpcStringTheory.string_eager_contains,
+     string_schema "rich_list" "IS_SUBLIST" cpcStringTheory.seq_eager_contains,
+     string_schema "smtstring" "smtstr_indexof"
+       cpcStringTheory.string_eager_indexof,
+     string_schema "HolSmt" "smt_seq_indexof"
+       cpcStringTheory.seq_eager_indexof,
+     string_schema "smtstring" "smtstr_indexof_re"
+       cpcStringTheory.string_eager_indexof_re,
+     string_schema_entry "smtstring" "smt_in_re" 2 fixed_regex_membership]
+
+  fun lookup_string_schema schemas value_operand (head, operands) =
+    let
+      val arity = length operands
+      fun accepts (operator, expected, _) =
+        Term.same_const head operator andalso arity = expected
+    in
+      if Term.is_const head then
+        Option.map (fn (_, _, apply) => apply operands value_operand)
+          (List.find accepts schemas)
+      else NONE
+    end
+
+  fun replay_string admit state value_operand name prems args =
     let
       fun same_const thy name tm =
         case Lib.total Term.dest_thy_const tm of
@@ -12699,74 +10425,6 @@ local
         | concat_regexps (first :: rest) =
             binary_app "smtstring" "reglan_concat" first
               (concat_regexps rest)
-      fun binary_congruence operator left right =
-        Thm.MK_COMB (Thm.MK_COMB (Thm.REFL operator, left), right)
-      (* Expose only the selected edge of an outer associative spine.  The
-         selected term is an explicit stopping point, even when it is itself
-         headed by the same operator, so opaque nested operands are never
-         rewritten. *)
-      fun outer_edge_decomposition operator dest mk assoc empty
-          nil_left nil_right from_end whole selected =
-        let
-          fun root_rewrite label theorem term =
-            Conv.REWR_CONV theorem term
-            handle Feedback.HOL_ERR holerr => raise ERR "string"
-              ("outer concat " ^ label ^ " failed on " ^
-               Library.term_to_string term ^ ": " ^
-               Feedback.message_of holerr)
-          fun descend term =
-            if Term.aconv term selected then
-              if from_end then
-                let
-                  val theorem = root_rewrite "left identity" nil_left
-                    (mk (empty, selected))
-                in
-                  {theorem = Thm.SYM theorem, other = empty}
-                end
-              else
-                let
-                  val theorem = root_rewrite "right identity" nil_right
-                    (mk (selected, empty))
-                in
-                  {theorem = Thm.SYM theorem, other = empty}
-                end
-            else
-              case Lib.total dest term of
-                NONE => raise ERR "string"
-                  "concat_unify selected term is not on the outer edge"
-              | SOME (left, right) =>
-                  if from_end andalso Term.aconv right selected then
-                    {theorem = Thm.REFL term, other = left}
-                  else if not from_end andalso
-                          Term.aconv left selected then
-                    {theorem = Thm.REFL term, other = right}
-                  else if from_end then
-                    let
-                      val {theorem, other} = descend right
-                      val congruence = binary_congruence operator
-                        (Thm.REFL left) theorem
-                      val reassociate = Thm.SYM
-                        (root_rewrite "reverse associativity" assoc
-                          (mk (mk (left, other), selected)))
-                    in
-                      {theorem = Thm.TRANS congruence reassociate,
-                       other = mk (left, other)}
-                    end
-                  else
-                    let
-                      val {theorem, other} = descend left
-                      val congruence = binary_congruence operator theorem
-                        (Thm.REFL right)
-                      val reassociate = root_rewrite "front associativity"
-                        assoc
-                        (mk (mk (selected, other), right))
-                    in
-                      {theorem = Thm.TRANS congruence reassociate,
-                       other = mk (other, right)}
-                    end
-        in
-          descend whole
-        end
       (* Prove semantic right-canonicalization against the parser's exact
          desired component list.  A singleton alpha-match is an opaque stop,
          even when that component is concat-headed.  Otherwise, backtrack
@@ -12990,132 +10648,17 @@ local
                  listSyntax.is_nil chars
              | NONE => false)
         | _ => false
-      (* [str.substr], or [seq.extract] on another sequence. *)
-      fun substring_reduction_theorem substring =
-        let
-          fun unsupported () = raise ERR "string_reduction"
-            "expected a substring argument"
-          val (head, operands) = boolSyntax.strip_comb substring
-        in
-          case operands of
-            [sequence, start, count] =>
-              let
-                val sequence_ty = Term.type_of sequence
-                val theorem =
-                  if same_const "smtstring" "smtstr_substr" head then
-                    smtstringTheory.smtstr_substr_reduction
-                  else if same_const "HolSmt" "smt_seq_extract" head then
-                    Thm.INST_TYPE
-                      [{redex = Type.alpha,
-                        residue = listSyntax.dest_list_type sequence_ty}]
-                      HolSmtTheory.smt_seq_extract_reduction
-                  else unsupported ()
-              in
-                observed_inst
-                  [{redex = Term.mk_var ("s", sequence_ty),
-                    residue = sequence},
-                   {redex = Term.mk_var ("i", intSyntax.int_ty),
-                    residue = start},
-                   {redex = Term.mk_var ("n", intSyntax.int_ty),
-                    residue = count}]
-                  theorem
-              end
-          | _ => unsupported ()
-        end
-      fun instantiate_exact theorem target =
-        let val generic = Drule.SPEC_ALL theorem in
-          Drule.INST_TY_TERM
-            (Term.match_term (Thm.concl generic) target) generic
-        end
-      fun fixed_regex_length_theorem string regex =
-        let
-          fun membership string regex = smt_in_re string regex
-          fun implication length = boolSyntax.mk_imp
-            (membership string regex,
-             boolSyntax.mk_eq
-               (Term.mk_comb
-                  (Term.prim_mk_const
-                    {Thy = "smtstring", Name = "smtstr_len"}, string),
-                length))
-          val (head, operands) = boolSyntax.strip_comb regex
-        in
-          if same_const "smtstring" "reglan_range" head then
-            instantiate_exact smtstringTheory.smt_in_re_range_length
-              (implication (intSyntax.mk_injected
-                (numSyntax.mk_numeral Arbnum.one)))
-          else if same_const "smtstring" "reglan_allchar" head andalso
-                  List.null operands then
-            instantiate_exact
-              (Drule.iffLR smtstringTheory.smt_in_re_allchar_len)
-              (implication (intSyntax.mk_injected
-                (numSyntax.mk_numeral Arbnum.one)))
-          else if same_const "smtstring" "reglan_to_re" head then
-            (case operands of
-               [literal] => instantiate_exact
-                 smtstringTheory.smt_in_re_to_re_length
-                 (implication (Term.mk_comb
-                   (Term.prim_mk_const
-                     {Thy = "smtstring", Name = "smtstr_len"}, literal)))
-             | _ => raise ERR "string_eager_reduction"
-                 "str.to_re has wrong arity")
-          else if same_const "smtstring" "reglan_concat" head then
-            (case operands of
-               [left, right] =>
-                 let
-                   val smtstr_type = Type.mk_thy_type
-                     {Thy = "smtstring", Tyop = "smtstr", Args = []}
-                   val left_string = Term.variant
-                     (Term.free_vars regex @ Term.free_vars string)
-                     (Term.mk_var ("fixed_left", smtstr_type))
-                   val right_string = Term.variant
-                     (left_string :: Term.free_vars regex @
-                      Term.free_vars string)
-                     (Term.mk_var ("fixed_right", smtstr_type))
-                   val left_theorem = Thm.GEN left_string
-                     (fixed_regex_length_theorem left_string left)
-                   val right_theorem = Thm.GEN right_string
-                     (fixed_regex_length_theorem right_string right)
-                   val (_, left_result) = boolSyntax.dest_imp
-                     (Thm.concl (Thm.SPEC left_string left_theorem))
-                   val (_, left_length) = boolSyntax.dest_eq left_result
-                   val (_, right_result) = boolSyntax.dest_imp
-                     (Thm.concl (Thm.SPEC right_string right_theorem))
-                   val (_, right_length) = boolSyntax.dest_eq right_result
-                   val target = implication
-                     (intSyntax.mk_plus (left_length, right_length))
-                   val premise = Thm.CONJ left_theorem right_theorem
-                   val generic = Drule.SPEC_ALL
-                     smtstringTheory.smt_in_re_concat_fixed_length
-                   val specialized = Drule.INST_TY_TERM
-                     (Term.match_term (Thm.concl generic)
-                       (boolSyntax.mk_imp (Thm.concl premise, target)))
-                     generic
-                 in Thm.MP specialized premise end
-             | _ => raise ERR "string_eager_reduction"
-                 "re.++ has wrong arity")
-          else raise ERR "string_eager_reduction"
-            "regular expression has no checked fixed-length schema"
-        end
+      fun string_reduction_theorem argument =
+        case lookup_string_schema string_reduction_schemas value_operand
+               (boolSyntax.strip_comb argument) of
+          SOME predicate => Thm.CONJ predicate (Thm.REFL argument)
+        | NONE => raise ERR "string_reduction"
+            "argument has no checked reduction schema"
       fun string_eager_reduction_theorem argument =
-        case boolSyntax.strip_comb argument of
-          (head, [string, regex]) =>
-            if same_const "smtstring" "smt_in_re" head then
-              fixed_regex_length_theorem string regex
-            else raise ERR "string_eager_reduction"
-              "argument is not regular-expression membership"
-        | (head, [string]) =>
-            if same_const "smtstring" "smtstr_to_code" head then
-              let
-                val generic = Drule.SPEC_ALL
-                  smtstringTheory.smtstr_to_code_eager_reduction
-                val variable = Lib.singleton_of_list
-                  (Term.free_vars (Thm.concl generic))
-              in
-                observed_inst [{redex = variable, residue = string}] generic
-              end
-            else raise ERR "string_eager_reduction"
-              "unary argument has no checked eager-reduction schema"
-        | _ => raise ERR "string_eager_reduction"
+        case lookup_string_schema string_eager_schemas false
+               (boolSyntax.strip_comb argument) of
+          SOME predicate => predicate
+        | NONE => raise ERR "string_eager_reduction"
             "argument has no checked eager-reduction schema"
       fun string_length_pos_theorem string =
         let
@@ -13132,31 +10675,22 @@ local
         in
           observed_inst [{redex = variable, residue = string}] generic
         end
+      val direct_theorem =
+        case (name, args) of
+          ("string_reduction", [argument]) =>
+            SOME (profile "CPC(rung:string/string_reduction)"
+              string_reduction_theorem argument)
+        | ("string_eager_reduction", [argument]) =>
+            SOME (profile "CPC(rung:string/string_eager_reduction)"
+              string_eager_reduction_theorem argument)
+        | ("string_length_pos", [argument]) =>
+            SOME (profile "CPC(rung:string/string_length_pos)"
+              string_length_pos_theorem argument)
+        | _ => NONE
       fun inferred_target () =
         case (name, args) of
           ("concat_unify", [_]) => concat_unify_target ()
         | ("re_unfold_pos", []) => re_unfold_pos_target ()
-        | ("string_reduction", [substring]) =>
-            Thm.concl (substring_reduction_theorem substring)
-        | ("string_eager_reduction", [argument]) =>
-            Thm.concl (string_eager_reduction_theorem argument)
-        | ("string_length_pos", [string]) =>
-            Thm.concl (string_length_pos_theorem string)
-        | ("str-len-concat-rec", [left, right, empty]) =>
-            if listSyntax.is_nil empty orelse is_empty_string empty then
-              if is_smtstr_type (Term.type_of left) then
-                Thm.concl (Drule.SPECL [left, right]
-                  smtstringTheory.smtstr_len_concat)
-              else
-                let
-                  fun length sequence = Term.mk_comb
-                    (intSyntax.int_injection, listSyntax.mk_length sequence)
-                in
-                  boolSyntax.mk_eq
-                    (length (listSyntax.mk_append (left, right)),
-                     intSyntax.mk_plus (length left, length right))
-                end
-            else raise ERR "string" "expected an empty sequence argument"
         | (_, [target]) =>
             if Type.compare (Term.type_of target, Type.bool) = EQUAL then
               target
@@ -13174,9 +10708,9 @@ local
                 "re_unfold_pos expects no explicit arguments"
             else ()
         in
-        case conclusion of
-          SOME target => target
-        | NONE => inferred_target ()
+          case direct_theorem of
+            SOME theorem => Thm.concl theorem
+          | NONE => inferred_target ()
         end
       (* Only this rung needs the assertion set, and it is reached only after
          the cheaper string rungs have failed, so the flattening stays behind
@@ -13236,53 +10770,16 @@ local
                 SOME theorem => theorem
               | NONE =>
                   let
-                    val (operator, dest, mk, assoc, empty,
-                         nil_left, nil_right) =
-                      if string_carrier then
-                        let
-                          val operator = Term.prim_mk_const
-                            {Thy = "smtstring", Name = "smtstr_concat"}
-                          fun dest term =
-                            case boolSyntax.strip_comb term of
-                              (head, [left, right]) =>
-                                if Term.aconv head operator then (left, right)
-                                else raise ERR "string" "not a String concat"
-                            | _ => raise ERR "string" "not a String concat"
-                        in
-                          (operator, dest,
-                           fn (left, right) =>
-                             Term.list_mk_comb (operator, [left, right]),
-                           smtstringTheory.smtstr_concat_assoc,
-                           empty_string (),
-                           smtstringTheory.smtstr_concat_nil_left,
-                           smtstringTheory.smtstr_concat_nil_right)
-                        end
-                      else
-                        let
-                          val element = listSyntax.dest_list_type
-                            (Term.type_of left_string)
-                          val empty = listSyntax.mk_nil element
-                          val operator = Lib.fst (boolSyntax.strip_comb
-                            (listSyntax.mk_append (empty, empty)))
-                        in
-                          (operator, listSyntax.dest_append,
-                           listSyntax.mk_append,
-                           Thm.SYM
-                             (Drule.SPEC_ALL listTheory.APPEND_ASSOC),
-                           empty,
-                           Thm.CONJUNCT1 listTheory.APPEND,
-                           listTheory.APPEND_NIL)
-                        end
+                    val carrier =
+                      CPC_Concat.carrier (Term.type_of left_string)
                     val left_decomposition = stage
                       "left outer-spine decomposition" (fn () =>
-                        outer_edge_decomposition operator dest mk assoc
-                          empty nil_left nil_right from_end left_string
-                          left_selected)
+                        CPC_Concat.outer_edge_decomposition carrier
+                          from_end left_string left_selected)
                     val right_decomposition = stage
                       "right outer-spine decomposition" (fn () =>
-                        outer_edge_decomposition operator dest mk assoc
-                          empty nil_left nil_right from_end right_string
-                          right_selected)
+                        CPC_Concat.outer_edge_decomposition carrier
+                          from_end right_string right_selected)
                     val canonical_equality = Thm.TRANS
                       (Thm.SYM (#theorem left_decomposition))
                       (Thm.TRANS concat_equality
@@ -13651,125 +11148,9 @@ local
                   "re_unfold_pos expects star or concatenation membership"
             end
         | _ => raise ERR "string" "re_unfold_pos expects one premise"
-      fun string_reduction_prove () =
-        case args of
-          [substring] =>
-            let
-              val theorem = substring_reduction_theorem substring
-              val normalized_theorem = Rewrite.PURE_REWRITE_RULE
-                [integerTheory.int_ge, integerTheory.int_gt] theorem
-              val normalization = Rewrite.PURE_REWRITE_CONV
-                [integerTheory.int_ge, integerTheory.int_gt] target
-              val normalized = boolSyntax.rhs (Thm.concl normalization)
-            in
-              if Term.aconv (Thm.concl normalized_theorem) normalized then
-                Thm.EQ_MP (Thm.SYM normalization) normalized_theorem
-              else raise ERR "string_reduction"
-                ("certificate conclusion differs from the checked schema: " ^
-                 Library.term_to_string target ^ "; normalized to: " ^
-                 Library.term_to_string normalized ^ "; expected: " ^
-                 Library.term_to_string (Thm.concl normalized_theorem))
-            end
-        | _ => raise ERR "string_reduction"
-            "expected exactly one substring argument"
       fun re_loop_elim_prove () =
-        let
-          val _ = List.null prems orelse raise ERR "re-loop-elim"
-            "expected no premises"
-          val (source, destination) = dest_reglan_equiv target
-          val (loop_head, loop_args) = boolSyntax.strip_comb source
-          val (regex, lower, upper) =
-            if same_const "smtstring" "reglan_loop" loop_head then
-              case loop_args of
-                [regex, lower, upper] => (regex, lower, upper)
-              | _ => raise ERR "re-loop-elim" "re.loop has wrong arity"
-            else raise ERR "re-loop-elim"
-              "source is not a regular-expression loop"
-          val _ = Term.aconv lower upper orelse raise ERR "re-loop-elim"
-            "only exact finite loops have a concatenation expansion"
-          val count = numSyntax.dest_numeral upper
-            handle Feedback.HOL_ERR _ => raise ERR "re-loop-elim"
-              "loop bound is not a numeral"
-          val count_int = Arbnum.toInt count
-            handle Overflow => raise ERR "re-loop-elim"
-              "loop bound is too large to replay"
-          fun exact theorem expected =
-            if Term.aconv (Thm.concl theorem) expected then theorem
-            else raise ERR "re-loop-elim"
-              ("derived theorem does not match the certificate target: " ^
-               Library.term_to_string (Thm.concl theorem) ^ "; expected " ^
-               Library.term_to_string expected)
-          fun instantiate theorem expected =
-            let
-              val generic = Drule.SPEC_ALL theorem
-            in
-              Drule.INST_TY_TERM
-                (Term.match_term (Thm.concl generic) expected) generic
-            end
-          fun equivalent left right =
-            Term.list_mk_comb (reglan_equiv_tm, [left, right])
-          fun power n = Term.list_mk_comb
-            (``reglan_power``, [regex, numSyntax.mk_numeral
-              (Arbnum.fromInt n)])
-          fun concat left right =
-            binary_app "smtstring" "reglan_concat" left right
-          fun power_expansion 0 result =
-                let
-                  val theorem = instantiate
-                    smtstringTheory.reglan_equiv_power_zero
-                    (equivalent (power 0) result)
-                in exact theorem (equivalent (power 0) result) end
-            | power_expansion 1 result =
-                let
-                  val theorem = instantiate
-                    smtstringTheory.reglan_equiv_power_one
-                    (equivalent (power 1) result)
-                in exact theorem (equivalent (power 1) result) end
-            | power_expansion n result =
-                let
-                  val (head, operands) = boolSyntax.strip_comb result
-                  val (first, rest) =
-                    if same_const "smtstring" "reglan_concat" head then
-                      case operands of
-                        [first, rest] => (first, rest)
-                      | _ => raise ERR "re-loop-elim"
-                          "expanded concatenation has wrong arity"
-                    else raise ERR "re-loop-elim"
-                      "expanded loop is not a concatenation"
-                  val _ = Term.aconv first regex orelse
-                    raise ERR "re-loop-elim"
-                      "expanded loop changes its repeated expression"
-                  val tail = power_expansion (n - 1) rest
-                  val lifted = Drule.MATCH_MP
-                    smtstringTheory.reglan_concat_equiv
-                    (Thm.CONJ (replay_reglan_refl regex) tail)
-                  val predecessor = numSyntax.mk_numeral
-                    (Arbnum.fromInt (n - 1))
-                  val raw_step_target = equivalent
-                    (Term.list_mk_comb
-                      (``reglan_power``,
-                       [regex, numSyntax.mk_suc predecessor]))
-                    (concat regex (power (n - 1)))
-                  val step = reduceLib.REDUCE_RULE (instantiate
-                    smtstringTheory.reglan_equiv_power_suc raw_step_target)
-                  val theorem = replay_reglan_trans step lifted
-                in exact theorem (equivalent (power n) result) end
-          val loop_to_power = replay_reglan_sym (instantiate
-            smtstringTheory.reglan_equiv_power_loop
-            (equivalent (power count_int) source))
-          val theorem = replay_reglan_trans loop_to_power
-            (power_expansion count_int destination)
-        in exact theorem target end
-      val is_substring_reduction =
-        name = "string_reduction" andalso
-        (case args of
-           [substring] => Lib.can substring_reduction_theorem substring
-         | _ => false)
-      val is_string_eager_reduction =
-        name = "string_eager_reduction" andalso
-        (case args of
-           [argument] => Lib.can string_eager_reduction_theorem argument
-         | _ => false)
+        if List.null prems then SmtRegLanProve.loop_expansion target
+        else raise ERR "re-loop-elim" "expected no premises"
     in
       (* `str` is cvc5's macro name for both String and Seq theory steps.
          Dispatch on HOL's carrier, rather than the macro spelling, so the
@@ -13782,16 +11163,7 @@ local
       else if name = "re_unfold_pos" then
         profile "CPC(rung:string/re_unfold_pos)"
           re_unfold_pos_prove ()
-      else if is_substring_reduction then
-        profile "CPC(rung:string/string_reduction)"
-          string_reduction_prove ()
-      else if is_string_eager_reduction then
-        profile "CPC(rung:string/string_eager_reduction)"
-          string_eager_reduction_theorem (List.hd args)
-      else if name = "string_length_pos" then
-        profile "CPC(rung:string/string_length_pos)"
-          (fn string => string_length_pos_theorem string)
-          (expect_one_arg "string_length_pos" args)
+      else if Option.isSome direct_theorem then Option.valOf direct_theorem
       else if name = "re-loop-elim" then
         profile "CPC(rung:string/re-loop-elim)"
           re_loop_elim_prove ()
@@ -13816,1968 +11188,27 @@ local
           SmtStringProve.string_rewrite_prove target
         handle Feedback.HOL_ERR _ =>
         profile "CPC(rung:string/theory)"
-          (SmtStringProve.string_prove arith_prove) target
+          (SmtStringProve.string_prove SmtArithProve.prove) target
         handle Feedback.HOL_ERR _ =>
         profile "CPC(rung:string/contextual)" contextual_prove ()
         handle Feedback.HOL_ERR _ =>
         profile "CPC(rung:string/unsupported)" fail ()
     end
 
-  fun rare_string_app thy constant arguments =
-    SmtLib_Theories.apply_native_const
-      (Term.prim_mk_const {Thy = thy, Name = constant}) arguments
+  fun unsupported_step ({id, rule, ...} : step) =
+    raise ERR "replay_step"
+      ("unsupported CPC step: rule=" ^ #name rule ^ "; namespace=" ^
+       namespace_name (#namespace rule) ^ "; step=" ^ id)
 
-  fun rare_string_expected_target name args =
-    let
-      val app = rare_string_app
-      fun is_empty_string tm =
-        case boolSyntax.strip_comb tm of
-          (head, [chars]) =>
-            (case Lib.total Term.dest_thy_const head of
-               SOME {Thy = "smtstring", Name = "SmtStr", ...} =>
-                 listSyntax.is_nil chars
-             | _ => false)
-        | _ => false
-      fun is_string tm = is_smtstr_type (Term.type_of tm)
-      fun concat_two (left, right) =
-        if is_string left then app "smtstring" "smtstr_concat" [left, right]
-        else listSyntax.mk_append (left, right)
-      fun concat [] = raise ERR name "expected a nonempty concat operand list"
-        | concat (first :: rest) = List.foldl
-            (fn (right, left) => concat_two (left, right)) first rest
-      fun list_arg tm =
-        case Lib.total listSyntax.dest_list tm of
-          SOME (terms, _) => terms
-        | NONE => if is_empty_string tm then [] else [tm]
-      fun length sequence =
-        if is_string sequence then app "smtstring" "smtstr_len" [sequence]
-        else Term.mk_comb
-          (intSyntax.int_injection, listSyntax.mk_length sequence)
-      fun contains (sequence, sub) =
-        if is_string sequence then
-          app "smtstring" "smtstr_contains" [sequence, sub]
-        else app "rich_list" "IS_SUBLIST" [sequence, sub]
-      fun prefixof (prefix, sequence) =
-        if is_string prefix then
-          app "smtstring" "smtstr_prefixof" [prefix, sequence]
-        else listSyntax.mk_isprefix (prefix, sequence)
-      fun substr (sequence, start, count) =
-        if is_string sequence then
-          app "smtstring" "smtstr_substr" [sequence, start, count]
-        else app "HolSmt" "smt_seq_extract" [sequence, start, count]
-      fun replace (sequence, pattern, replacement) =
-        if is_string sequence then app "smtstring" "smtstr_replace"
-          [sequence, pattern, replacement]
-        else app "HolSmt" "smt_seq_replace"
-          [sequence, pattern, replacement]
-      fun replace_all (sequence, pattern, replacement) =
-        if is_string sequence then app "smtstring" "smtstr_replace_all"
-          [sequence, pattern, replacement]
-        else app "HolSmt" "smt_seq_replace_all"
-          [sequence, pattern, replacement]
-      fun update (sequence, index, replacement) =
-        if is_string sequence then app "smtstring" "smtstr_update"
-          [sequence, index, replacement]
-        else app "HolSmt" "smt_seq_update" [sequence, index, replacement]
-      fun empty sequence =
-        if is_string sequence then app "smtstring" "SmtStr"
-          [listSyntax.mk_nil numSyntax.num]
-        else listSyntax.mk_nil (listSyntax.eltype sequence)
-      fun eq (left, right) = boolSyntax.mk_eq (left, right)
-      fun checked label action = action ()
-        handle Feedback.HOL_ERR holerr =>
-          raise ERR name (label ^ ": " ^ Feedback.message_of holerr)
-      fun concat_context xs z zs = concat (list_arg xs @ z :: list_arg zs)
-      fun bad_shape () = raise ERR name
-        ("cvc5-1.3.4 RARE rule " ^ name ^
-         " received the wrong argument shape")
-    in
-      case (name, args) of
-        ("str-contains-split-char", [x, y, zs, w]) =>
-          let
-            val tail = y :: list_arg zs
-            val suffix = checked "split suffix" (fn () => concat tail)
-            val whole = checked "split whole" (fn () => concat (x :: tail))
-            val whole_contains = checked "split whole contains"
-              (fn () => contains (whole, w))
-            val left_contains = checked "split left contains"
-              (fn () => contains (x, w))
-            val right_contains = checked "split right contains"
-              (fn () => contains (suffix, w))
-          in
-            checked "split equality" (fn () => eq (whole_contains,
-              boolSyntax.mk_disj (left_contains, right_contains)))
-          end
-      | ("str-contains-concat-find", [xs, z, y, zs]) =>
-          eq (contains (concat_context xs z zs, y), boolSyntax.T)
-      | ("str-contains-concat-find-contra", [xs, z, y, zs]) =>
-          eq (contains (y, concat_context xs z zs), boolSyntax.F)
-      | ("str-contains-leq-len-eq", [x, y]) =>
-          eq (contains (x, y), eq (x, y))
-      | ("str-contains-emp", [x, y]) =>
-          eq (contains (x, y), boolSyntax.T)
-      | ("str-contains-char", [x, y]) =>
-          eq (contains (x, y),
-            boolSyntax.mk_disj (eq (empty x, y), eq (x, y)))
-      | ("str-contains-char", [x, y, _]) =>
-          rare_string_expected_target name [x, y]
-      | ("str-len-replace-inv", [t, s, r]) =>
-          eq (length (replace (t, s, r)), length t)
-      | ("str-len-replace-all-inv", [t, s, r]) =>
-          eq (length (replace_all (t, s, r)), length t)
-      | ("str-len-update-inv", [t, n, r]) =>
-          eq (length (update (t, n, r)), length t)
-      | ("str-len-substr-in-range", [s, n, m]) =>
-          eq (length (substr (s, n, m)), m)
-      | ("str-len-concat-rec", [s1, s2, s3]) =>
-          let val tail = s2 :: list_arg s3 in
-            eq (length (concat (s1 :: tail)),
-              intSyntax.mk_plus (length s1, length (concat tail)))
-          end
-      | ("str-len-eq-zero-concat-rec", [s1, s2, s3]) =>
-          let val tail = s2 :: list_arg s3 in
-            eq (eq (length (concat (s1 :: tail)), intSyntax.zero_tm),
-              boolSyntax.mk_conj (eq (s1, empty s1),
-                eq (length (concat tail), intSyntax.zero_tm)))
-          end
-      | ("str-len-eq-zero-concat-rec", [s1, s2, s3, _]) =>
-          rare_string_expected_target name [s1, s2, s3]
-      | ("str-len-eq-zero-base", [s]) =>
-          eq (eq (length s, intSyntax.zero_tm), eq (s, empty s))
-      | ("str-len-eq-zero-base", [s, _]) =>
-          rare_string_expected_target name [s]
-      | ("str-prefixof-elim", [s, t]) =>
-          eq (prefixof (s, t),
-            eq (s, substr (t, intSyntax.zero_tm, length s)))
-      | ("str-prefixof-eq", [s, t]) =>
-          eq (prefixof (s, t), eq (s, t))
-      | ("str-prefixof-one", [s, t]) =>
-          eq (prefixof (s, t), contains (t, s))
-      | _ => bad_shape ()
-    end
-
-  fun replay_contains_split_char prems conclusion args =
-    case prems of
-      [length_one] =>
-        let
-          fun phase label action = action ()
-            handle Feedback.HOL_ERR holerr =>
-              raise ERR "str-contains-split-char"
-                (label ^ ": " ^ Feedback.message_of holerr)
-          fun typed tm = Library.term_to_string tm ^ " : " ^
-            Parse.type_to_string (Term.type_of tm)
-          val expected = phase "could not derive the exact conclusion"
-            (fn () => rare_string_expected_target
-              "str-contains-split-char" args)
-            handle Feedback.HOL_ERR holerr =>
-              raise ERR "str-contains-split-char"
-                (Feedback.message_of holerr ^ "; args=[" ^
-                 String.concatWith ", " (List.map typed args) ^ "]")
-          fun length sequence =
-            if is_smtstr_type (Term.type_of sequence) then
-              Term.mk_comb
-                (Term.prim_mk_const
-                  {Thy = "smtstring", Name = "smtstr_len"}, sequence)
-            else Term.mk_comb
-              (intSyntax.int_injection, listSyntax.mk_length sequence)
-          val expected_premise = phase "could not derive the length premise"
-            (fn () =>
-            case args of
-              [_, _, _, needle] => boolSyntax.mk_eq
-                (length needle, intSyntax.one_tm)
-            | _ => raise ERR "str-contains-split-char"
-                "received the wrong argument shape")
-          val _ = Term.aconv (Thm.concl length_one) expected_premise orelse
-            raise ERR "str-contains-split-char"
-              "length premise does not match the needle argument"
-          val target = case conclusion of
-              NONE => expected
-            | SOME target =>
-                if Term.aconv target expected then target
-                else raise ERR "str-contains-split-char"
-                  "conclusion does not match its exact argument recipe"
-          val theorem = phase "could not prove the exact conclusion" (fn () =>
-            if SmtSeqProve.has_seq_type target then
-              Tactical.TAC_PROOF
-                (([Thm.concl length_one], target),
-                 bossLib.ASM_SIMP_TAC (bossLib.srw_ss ())
-                   [smtstringTheory.IS_SUBLIST_APPEND_len_one,
-                    listTheory.APPEND_ASSOC])
-            else Tactical.TAC_PROOF
-              (([Thm.concl length_one], target),
-               bossLib.ASM_SIMP_TAC (bossLib.srw_ss ())
-                 [smtstringTheory.smtstr_contains_concat_len_one,
-                  smtstringTheory.smtstr_concat_assoc]))
-        in
-          Drule.PROVE_HYP length_one theorem
-        end
-    | _ => raise ERR "str-contains-split-char"
-        "expected exactly one length-one premise"
-
-  fun rare_string_expected_premises name args =
-    let
-      val app = rare_string_app
-      fun is_string tm = is_smtstr_type (Term.type_of tm)
-      fun length sequence =
-        if is_string sequence then app "smtstring" "smtstr_len" [sequence]
-        else Term.mk_comb
-          (intSyntax.int_injection, listSyntax.mk_length sequence)
-      fun contains (sequence, sub) =
-        if is_string sequence then
-          app "smtstring" "smtstr_contains" [sequence, sub]
-        else app "rich_list" "IS_SUBLIST" [sequence, sub]
-      fun eq (left, right) = boolSyntax.mk_eq (left, right)
-      fun true_eq proposition = eq (proposition, boolSyntax.T)
-      fun geq (left, right) = intSyntax.mk_geq (left, right)
-      fun bad_shape () = raise ERR name
-        ("cvc5-1.3.4 RARE rule " ^ name ^
-         " received the wrong argument shape")
-    in
-      case (name, args) of
-        ("str-contains-concat-find", [_, z, y, _]) =>
-          [true_eq (contains (z, y))]
-      | ("str-contains-concat-find-contra", [_, z, y, _]) =>
-          [eq (contains (y, z), boolSyntax.F)]
-      | ("str-contains-leq-len-eq", [x, y]) =>
-          [true_eq (geq (length y, length x))]
-      | ("str-contains-emp", [_, y]) =>
-          [eq (length y, intSyntax.zero_tm)]
-      | ("str-contains-char", [x, _]) =>
-          [eq (length x, intSyntax.one_tm)]
-      | ("str-contains-char", [x, y, _]) =>
-          rare_string_expected_premises name [x, y]
-      | ("str-len-replace-inv", [_, s, r]) =>
-          [eq (length s, length r)]
-      | ("str-len-replace-all-inv", [_, s, r]) =>
-          [eq (length s, length r)]
-      | ("str-len-substr-in-range", [s, n, m]) =>
-          [true_eq (geq (n, intSyntax.zero_tm)),
-           true_eq (geq (m, intSyntax.zero_tm)),
-           true_eq (geq (length s, intSyntax.mk_plus (n, m)))]
-      | ("str-prefixof-eq", [s, t]) =>
-          [true_eq (geq (length s, length t))]
-      | ("str-prefixof-one", [_, t]) =>
-          [eq (length t, intSyntax.one_tm)]
-      | ("str-len-update-inv", [_, _, _]) => []
-      | ("str-len-concat-rec", [_, _, _]) => []
-      | ("str-len-eq-zero-concat-rec", [_, _, _]) => []
-      | ("str-len-eq-zero-concat-rec", [_, _, _, _]) => []
-      | ("str-len-eq-zero-base", [_]) => []
-      | ("str-len-eq-zero-base", [_, _]) => []
-      | ("str-prefixof-elim", [_, _]) => []
-      | _ => bad_shape ()
-    end
-
-  fun replay_inventory_string_rule admit name prems conclusion args =
-    let
-      val expected = rare_string_expected_target name args
-        handle Feedback.HOL_ERR holerr =>
-          let val message = Feedback.message_of holerr in
-            if String.isSubstring "received the wrong argument shape" message
-            then raise Feedback.HOL_ERR holerr
-            else raise ERR name
-              ("cvc5-1.3.4 RARE rule " ^ name ^
-               " received type-incompatible arguments")
-          end
-      val target = case conclusion of
-          SOME target =>
-            if Term.aconv target expected then target
-            else raise ERR name
-              ("cvc5-1.3.4 RARE rule " ^ name ^
-               " conclusion does not match its exact argument recipe")
-        | NONE => expected
-      val expected_premises = rare_string_expected_premises name args
-      val actual_premises = List.map Thm.concl prems
-      val _ = ListPair.allEq (fn (actual, expected) =>
-          Term.aconv actual expected)
-        (actual_premises, expected_premises) orelse raise ERR name
-          ("cvc5-1.3.4 RARE rule " ^ name ^
-           " premises do not match its exact argument recipe")
-      val context = List.map Thm.concl prems
-      val theorem =
-        if name = "str-prefixof-elim" then
-          Drule.PART_MATCH Lib.I
-            (if SmtSeqProve.has_seq_type target
-             then HolSmtTheory.smt_seq_prefix_extract
-             else smtstringTheory.smtstr_prefixof_substr) target
-        else if SmtSeqProve.has_seq_type target then
-          (SmtResource.or_else
-             (fn () => SmtSeqProve.seq_prove_with_admission admit target)
-             (fn () =>
-               SmtSeqProve.seq_contextual_prove_with_admission
-                 admit context target))
-        else
-          SmtResource.budget_ladder
-            (SmtStringProve.string_rewrite_rung target)
-            [SmtStringProve.string_contextual_rung context target]
-    in
-      List.foldl
-        (fn (premise, proved) => Drule.PROVE_HYP premise proved)
-        theorem prems
-    end
-
-  (* A theorem's hypotheses are a set, so HOL does not retain their source
-     order.  Compare them as an exact alpha-equivalence multiset: counts are
-     preserved, and removal follows HOL's deterministic hypothesis order. *)
-  fun same_alpha_hypotheses expected actual =
-    let
-      fun remove _ [] = NONE
-        | remove target (candidate :: rest) =
-            if Term.aconv target candidate then SOME rest
-            else Option.map (fn remaining => candidate :: remaining)
-              (remove target rest)
-      fun consume [] remaining = List.null remaining
-        | consume (target :: rest) remaining =
-            (case remove target remaining of
-               SOME remaining => consume rest remaining
-             | NONE => false)
-    in
-      List.length expected = List.length actual andalso
-      consume expected actual
-    end
-
-  fun alpha_union terms =
-    List.foldl (fn (term, accumulated) =>
-      if List.exists (Term.aconv term) accumulated then accumulated
-      else term :: accumulated) [] terms
-
-  fun discharge_rare_inventory_contract name prems synthesized =
-    let
-      val expected_premises = Thm.hyp synthesized
-      val supplied_premises = List.map Thm.concl prems
-      val _ = same_alpha_hypotheses expected_premises supplied_premises
-        orelse raise ERR name
-          ("cvc5-1.3.4 RARE rule " ^ name ^
-           " premises do not match its synthesized theorem hypotheses")
-      val discharged = List.foldl
-        (fn (premise, theorem) => Drule.PROVE_HYP premise theorem)
-        synthesized prems
-      val expected_final_hypotheses = alpha_union
-        (List.concat (List.map Thm.hyp prems))
-      val _ = same_alpha_hypotheses expected_final_hypotheses
-          (Thm.hyp discharged) orelse
-        raise ERR name
-          ("cvc5-1.3.4 RARE rule " ^ name ^
-           " violated its final hypothesis contract")
-    in
-      discharged
-    end
-
-  datatype rare_source_sexp =
-      RareAtom of string
-    | RareList of rare_source_sexp list
-
-  fun parse_rare_source_sexp source =
-    let
-      fun space #"(" = " ( "
-        | space #")" = " ) "
-        | space character = String.str character
-      val tokens = String.tokens Char.isSpace (String.translate space source)
-      fun parse ("(" :: rest) =
-            let
-              fun items accumulated (")" :: rest) =
-                    (RareList (List.rev accumulated), rest)
-                | items _ [] = raise ERR "parse_rare_source_sexp"
-                    "unterminated declarative RARE expression"
-                | items accumulated tokens =
-                    let val (item, rest) = parse tokens in
-                      items (item :: accumulated) rest
-                    end
-              val (items, rest) = items [] rest
-            in
-              (items, rest)
-            end
-        | parse (")" :: _) = raise ERR "parse_rare_source_sexp"
-            "unexpected ')' in declarative RARE expression"
-        | parse (token :: rest) = (RareAtom token, rest)
-        | parse [] = raise ERR "parse_rare_source_sexp"
-            "empty declarative RARE expression"
-      val (result, rest) = parse tokens
-    in
-      if List.null rest then result
-      else raise ERR "parse_rare_source_sexp"
-        "trailing tokens in declarative RARE expression"
-    end
-
-  fun rare_source_empty carrier =
-    if is_smtstr_type (Term.type_of carrier) then
-      Term.mk_comb
-        (Term.prim_mk_const {Thy = "smtstring", Name = "SmtStr"},
-         listSyntax.mk_nil numSyntax.num)
-    else if listSyntax.is_list_type (Term.type_of carrier) then
-      listSyntax.mk_nil (listSyntax.eltype carrier)
-    else raise ERR "rare_source_empty"
-      "expected a String or Seq carrier"
-
-  fun rare_source_is_empty carrier =
-    if is_smtstr_type (Term.type_of carrier) then
-      (case boolSyntax.strip_comb carrier of
-         (head, [characters]) =>
-           (case Lib.total Term.dest_thy_const head of
-              SOME {Thy = "smtstring", Name = "SmtStr", ...} =>
-                listSyntax.is_nil characters
-            | _ => false)
-       | _ => false)
-    else listSyntax.is_list_type (Term.type_of carrier) andalso
-      listSyntax.is_nil carrier
-
-  fun rare_source_structured_wrapper
-      ({provenance, ...} : located_term) =
-    case provenance of
-      UnavailableProvenance "CPC structured-list metadata" => true
-    | UnavailableProvenance "CPC structured-list alias" => true
-    | _ => false
-
-  fun rare_source_fixed_type source =
-    case source of
-      RareSourceString => SOME (Term.type_of ``SmtStr []``)
-    | RareSourceRegex => SOME (reglan_ty)
-    | RareSourceInt => SOME intSyntax.int_ty
-    | RareSourceSeq => NONE
-    | RareSourceElement => NONE
-
-  fun rare_source_aggregate_name aggregate carrier_ty =
-    case aggregate of
-      RareSourceSeqConcat =>
-        if is_smtstr_type carrier_ty then "str.++"
-        else if listSyntax.is_list_type carrier_ty then "seq.++"
-        else raise ERR "rare_source_aggregate_name"
-          "sequence concatenation has a non-String/non-Seq carrier"
-    | RareSourceRegexConcat => "re.++"
-    | RareSourceRegexUnion => "re.union"
-    | RareSourceRegexInter => "re.inter"
-
-  fun rare_source_aggregate_head provenance =
-    case provenance of
-      ApplicationProvenance (head, operands) =>
-        if List.exists (Lib.equal head)
-             ["str.++", "seq.++", "re.++", "re.union", "re.inter"]
-        then SOME (head, List.length operands)
-        else NONE
-    | _ => NONE
-
-  fun rare_source_identity aggregate carrier =
-    let
-      fun constant symbol =
-        SmtLib_Parser.apply_term theory_tmdict symbol [] []
-      fun empty_string () =
-        Term.mk_comb
-          (Term.prim_mk_const {Thy = "smtstring", Name = "SmtStr"},
-           listSyntax.mk_nil numSyntax.num)
-    in
-      case aggregate of
-        RareSourceSeqConcat => rare_source_is_empty carrier
-      | RareSourceRegexConcat => Term.aconv carrier
-          (SmtLib_Parser.apply_term theory_tmdict "str.to_re" []
-            [empty_string ()])
-      | RareSourceRegexUnion => Term.aconv carrier (constant "re.none")
-      | RareSourceRegexInter => Term.aconv carrier (constant "re.all")
-    end
-
-  fun rare_source_binary_head aggregate carrier_ty term =
-    let
-      val (head, operands) = boolSyntax.strip_comb term
-      val expected =
-        case aggregate of
-          RareSourceSeqConcat =>
-            if is_smtstr_type carrier_ty then
-              {Thy = "smtstring", Name = "smtstr_concat"}
-            else {Thy = "list", Name = "APPEND"}
-        | RareSourceRegexConcat =>
-            {Thy = "smtstring", Name = "reglan_concat"}
-        | RareSourceRegexUnion =>
-            {Thy = "smtstring", Name = "reglan_union"}
-        | RareSourceRegexInter =>
-            {Thy = "smtstring", Name = "reglan_inter"}
-    in
-      case (Lib.total Term.dest_thy_const head, operands) of
-        (SOME {Thy, Name, ...}, [left, right]) =>
-          if Thy = #Thy expected andalso Name = #Name expected
-          then SOME (left, right)
-          else NONE
-      | _ => NONE
-    end
-
-  (* cvc5 serializes a :list substitution as its aggregate term, not as a
-     synthetic @list.  The source metadata names that aggregate explicitly.
-     Its outer variadic application denotes the exact lexical operands, a
-     bare identity denotes [], and every other carrier term is a singleton.
-     Application provenance is authoritative for the outer boundary because
-     HOL elaboration left-folds variadic operators and erases unary
-     wrappers. *)
-  fun rare_source_native_list name formal aggregate
-      ({term, provenance} : located_term) =
-    let
-      val carrier_ty = Term.type_of term
-      val expected_head = rare_source_aggregate_name aggregate carrier_ty
-      fun wrong message = raise ERR name
-        ("cvc5-1.3.4 RARE rule " ^ name ^ " formal " ^ formal ^ " " ^
-         message)
-      fun split width aggregate_term tail =
-        if width = 1 then aggregate_term :: tail
-        else if width > 1 then
-          (case rare_source_binary_head aggregate carrier_ty aggregate_term of
-             SOME (left, right) => split (width - 1) left (right :: tail)
-           | NONE => wrong
-               "has aggregate syntax inconsistent with its operands")
-        else wrong "has an empty aggregate application"
-    in
-      case rare_source_aggregate_head provenance of
-        SOME (actual_head, width) =>
-          if actual_head <> expected_head then
-            wrong ("uses mismatched aggregate " ^ actual_head ^
-              " instead of " ^ expected_head)
-          else split width term []
-      | NONE => if rare_source_identity aggregate term then [] else [term]
-    end
-
-  fun normalize_rare_source_arguments name formals located_args =
-    let
-      fun is_sequence_sort_argument ({term, ...} : located_term) =
-        case Lib.total Term.dest_var term of
-          SOME (marker, ty) => marker = "@cpc.sort" andalso
-            (is_smtstr_type ty orelse listSyntax.is_list_type ty)
-        | NONE => false
-      val has_sequence_formal = List.exists
-        (fn (_, _, source) => source = RareSourceSeq) formals
-      val located_args =
-        if has_sequence_formal andalso
-           List.length located_args = List.length formals + 1 andalso
-           is_sequence_sort_argument (List.last located_args)
-        then List.take (located_args, List.length formals)
-        else located_args
-      val _ = List.length formals = List.length located_args orelse
-        raise ERR name
-          ("cvc5-1.3.4 RARE rule " ^ name ^
-           " received the wrong argument count")
-      fun wrong formal message = raise ERR name
-        ("cvc5-1.3.4 RARE rule " ^ name ^ " formal " ^ formal ^ " " ^
-         message)
-      fun list_parts formal aggregate (located : located_term) =
-        if rare_source_structured_wrapper located then
-          (case Lib.total listSyntax.dest_list (#term located) of
-             SOME parts => parts
-           | NONE => wrong formal "has malformed CPC list metadata")
-        else
-          (rare_source_native_list name formal aggregate located,
-           Term.type_of (#term located))
-      fun prepare_seq_argument ((formal, kind, source), located : located_term) =
-        if source <> RareSourceSeq then (NONE, NONE)
-        else case kind of
-          RareSourceTerm =>
-            (if rare_source_structured_wrapper located then NONE
-             else SOME (Term.type_of (#term located)), NONE)
-        | RareSourceList aggregate =>
-            let
-              val parts as (elements, element_ty) =
-                list_parts formal aggregate located
-              val candidate = case elements of
-                  [] => if Type.is_vartype element_ty then NONE
-                        else SOME element_ty
-                | first :: _ => SOME (Term.type_of first)
-            in (candidate, SOME parts) end
-        | RareSourceIndex => (NONE, NONE)
-      val arguments = ListPair.zip (formals, located_args)
-      val seq_arguments = List.map prepare_seq_argument arguments
-      val seq_candidates = List.mapPartial #1 seq_arguments
-      val seq_type = case seq_candidates of
-          [] => NONE
-        | first :: rest =>
-            if List.all (fn candidate =>
-                 Type.compare (first, candidate) = EQUAL) rest
-            then SOME first
-            else raise ERR name
-              ("cvc5-1.3.4 RARE rule " ^ name ^
-               " has inconsistent Seq carriers")
-      fun expected_type source =
-        case rare_source_fixed_type source of
-          SOME ty => SOME ty
-        | NONE => if source = RareSourceSeq then seq_type else NONE
-      fun check_type formal source term =
-        case expected_type source of
-          NONE => ()
-        | SOME expected =>
-            if Type.compare (Term.type_of term, expected) = EQUAL then ()
-            else wrong formal "has the wrong declared carrier"
-      fun normalize
-          (((formal, kind, source), located : located_term), (_, seq_parts)) =
-        let
-          val term = #term located
-          val wrapper = rare_source_structured_wrapper located
-        in
-          case kind of
-            RareSourceList aggregate =>
-              let
-                val (elements, element_ty) = case seq_parts of
-                    SOME parts => parts
-                  | NONE => list_parts formal aggregate located
-                val carrier_ty = case expected_type source of
-                    SOME ty => ty
-                  | NONE =>
-                      if Type.is_vartype element_ty then
-                        wrong formal "has an untyped empty CPC list wrapper"
-                      else element_ty
-                val _ = List.all (fn element =>
-                    Type.compare (Term.type_of element, carrier_ty) = EQUAL)
-                    elements orelse
-                  wrong formal "has mixed or wrong-carrier list elements"
-                val _ = if Type.is_vartype element_ty orelse
-                    Type.compare (element_ty, carrier_ty) = EQUAL then ()
-                  else wrong formal
-                    "has mixed or wrong-carrier list elements"
-              in
-                listSyntax.mk_list (elements, carrier_ty)
-              end
-          | RareSourceTerm =>
-              if wrapper then
-                wrong formal "must not be a CPC list wrapper"
-              else (check_type formal source term; term)
-          | RareSourceIndex =>
-              if wrapper then
-                wrong formal "must not be a CPC list wrapper"
-              else (check_type formal source term; term)
-        end
-    in
-      ListPair.map normalize (arguments, seq_arguments)
-    end
-
-  fun eval_rare_source_recipe name formals args expression =
-    let
-      val _ = List.length formals = List.length args orelse
-        raise ERR name
-          ("cvc5-1.3.4 RARE rule " ^ name ^
-           " received the wrong argument count")
-      val environment = ListPair.map
-        (fn ((formal, kind, _), argument) => (formal, kind, argument))
-        (formals, args)
-      fun lookup formal =
-        case List.find (fn (name, _, _) => name = formal) environment of
-          SOME binding => binding
-        | NONE => raise ERR name
-            ("unknown formal " ^ formal ^ " in its declarative recipe")
-      fun numeral token = intSyntax.mk_injected
-        (numSyntax.mk_numeral (Library.parse_arbnum token))
-      fun is_digits token =
-        String.size token > 0 andalso
-        List.all Char.isDigit (String.explode token)
-      fun is_simple_string_literal token =
-        String.size token >= 2 andalso String.sub (token, 0) = #"\"" andalso
-        String.sub (token, String.size token - 1) = #"\""
-      fun simple_string_literal token =
-        SmtLib_String_Literal.mk_string_term
-          (String.substring (token, 1, String.size token - 2))
-      fun source_name operator operands =
-        let
-          val seq = List.exists
-            (listSyntax.is_list_type o Term.type_of) operands
-        in
-          if not seq then operator
-          else
-            case Lib.assoc1 operator
-                   SmtLib_Theories.Seq_Extensions.string_sequence_names of
-              SOME (_, sequence_operator) => sequence_operator
-            | NONE => operator
-        end
-      fun list_parts formal =
-        let val (_, _, argument) = lookup formal in
-          #1 (listSyntax.dest_list argument)
-          handle Feedback.HOL_ERR _ => raise ERR name
-            ("cvc5-1.3.4 RARE rule " ^ name ^ " list formal " ^ formal ^
-             " lost its explicit CPC list wrapper")
-        end
-      fun identity operator expressions operands =
-        let
-          fun constant symbol =
-            SmtLib_Parser.apply_term theory_tmdict symbol [] []
-          fun binary_fold symbol first rest =
-            List.foldl
-              (fn (operand, accumulated) =>
-                SmtLib_Parser.apply_term theory_tmdict symbol []
-                  [accumulated, operand])
-              first rest
-          fun indexed_natural tm =
-            numSyntax.dest_numeral (intSyntax.dest_injected tm)
-            handle Feedback.HOL_ERR _ => raise ERR name
-              ("cvc5-1.3.4 RARE rule " ^ name ^
-               " requires literal natural re.loop indices")
-          fun adjacent _ [_] = []
-            | adjacent relation (left :: (rest as right :: _)) =
-                relation left right :: adjacent relation rest
-            | adjacent _ [] = []
-          fun equality operands =
-            if List.length operands < 2 then raise ERR name
-              "declarative equality requires at least two operands"
-            else if Type.compare
-                (Term.type_of (List.hd operands), reglan_ty) =
-                EQUAL then
-              boolSyntax.list_mk_conj
-                (adjacent (fn left => fn right =>
-                   Term.list_mk_comb (reglan_equiv_tm, [left, right]))
-                 operands)
-            else SmtLib_Parser.apply_term theory_tmdict "=" [] operands
-        in
-        case (operator, operands) of
-          ("=", operands) => equality operands
-        | ("str.++", []) =>
-            let
-              fun carrier (RareAtom formal :: _) = #3 (lookup formal)
-                | carrier (_ :: rest) = carrier rest
-                | carrier [] = raise ERR name
-                    "empty concat recipe has no carrier witness"
-            in
-              rare_source_empty (carrier expressions)
-            end
-        | ("seq.++", []) => raise ERR name
-            "internal unnormalized Seq concat recipe"
-        | ("and", []) => boolSyntax.T
-        | ("or", []) => boolSyntax.F
-        | ("str.++", [operand]) => operand
-        | ("seq.++", [operand]) => operand
-        | ("re.++", [operand]) => operand
-        | ("re.union", [operand]) => operand
-        | ("re.inter", [operand]) => operand
-        | ("re.++", []) =>
-            SmtLib_Parser.apply_term theory_tmdict "str.to_re" []
-              [rare_source_empty
-                (Term.mk_comb
-                  (Term.prim_mk_const
-                    {Thy = "smtstring", Name = "SmtStr"},
-                   listSyntax.mk_nil numSyntax.num))]
-        | ("re.union", []) => constant "re.none"
-        | ("re.inter", []) => constant "re.all"
-        | ("re.++", first :: rest) => binary_fold "re.++" first rest
-        | ("re.union", first :: rest) =>
-            binary_fold "re.union" first rest
-        | ("re.inter", first :: rest) =>
-            binary_fold "re.inter" first rest
-        | ("re.loop", [lo, hi, re]) =>
-            SmtLib_Parser.apply_term theory_tmdict "re.loop"
-              [numSyntax.mk_numeral (indexed_natural lo),
-               numSyntax.mk_numeral (indexed_natural hi)] [re]
-        | ("re.^", [power, re]) =>
-            SmtLib_Parser.apply_term theory_tmdict "re.^"
-              [numSyntax.mk_numeral (indexed_natural power)] [re]
-        | ("and", [operand]) => operand
-        | ("or", [operand]) => operand
-        | _ => SmtLib_Parser.apply_term theory_tmdict
-            (source_name operator operands) [] operands
-        end
-      fun eval (RareAtom formal) =
-            (case List.find (fn (candidate, _, _) => candidate = formal)
-                 environment of
-               SOME (_, RareSourceTerm, argument) => argument
-             | SOME (_, RareSourceList _, _) => raise ERR name
-                 ("list formal " ^ formal ^ " used outside a variadic head")
-             | SOME (_, RareSourceIndex, argument) => argument
-             | NONE =>
-                 if formal = "true" then boolSyntax.T
-                 else if formal = "false" then boolSyntax.F
-                 else if is_simple_string_literal formal then
-                   simple_string_literal formal
-                 else if is_digits formal then numeral formal
-                 else SmtLib_Parser.apply_term theory_tmdict
-                   formal [] [])
-        | eval (RareList
-            [RareAtom "@seq.empty_of_type",
-             RareList [RareAtom "@type_of", RareAtom formal]]) =
-            rare_source_empty (#3 (lookup formal))
-        | eval (RareList (RareAtom operator :: expressions)) =
-            let
-              fun operands [] = []
-                | operands (RareAtom formal :: rest) =
-                    (case List.find
-                       (fn (candidate, _, _) => candidate = formal)
-                       environment of
-                       SOME (_, RareSourceList _, _) =>
-                         list_parts formal @ operands rest
-                     | _ => eval (RareAtom formal) :: operands rest)
-                | operands (expression :: rest) =
-                    eval expression :: operands rest
-              val arguments = operands expressions
-            in
-              identity operator expressions arguments
-            end
-        | eval (RareList []) = raise ERR name
-            "empty application in its declarative recipe"
-        | eval _ = raise ERR name
-            "non-atomic application head in its declarative recipe"
-    in
-      eval (parse_rare_source_sexp expression)
-    end
-
-  fun validate_rare_source_premises name
-      ({formals, premises, ...} : rare_source_recipe) prems args =
-    let
-      val expected_premises = List.map
-        (eval_rare_source_recipe name formals args) premises
-      val supplied_premises = List.map Thm.concl prems
-      val _ = ListPair.allEq (fn (expected, supplied) =>
-          Term.aconv expected supplied)
-          (expected_premises, supplied_premises) orelse
-        raise ERR name
-          ("cvc5-1.3.4 RARE rule " ^ name ^
-           " premises do not match its declarative source recipe")
-    in
-      expected_premises
-    end
-
-  fun validate_rare_source_contract name
-      (recipe as {formals, target, ...} : rare_source_recipe)
-      prems conclusion args =
-    let
-      val expected_premises =
-        validate_rare_source_premises name recipe prems args
-      val expected = eval_rare_source_recipe name formals args target
-      val _ = case conclusion of
-          NONE => ()
-        | SOME declared =>
-            if Term.aconv expected declared then ()
-            else raise ERR name
-              ("cvc5-1.3.4 RARE rule " ^ name ^
-               " conclusion does not match its declarative source recipe")
-    in
-      {expected_premises = expected_premises, expected = expected}
-    end
-
-  fun replay_rare_source_recipe admit family name
-      (recipe : rare_source_recipe) prems conclusion args =
-    let
-      val {expected_premises, expected} =
-        validate_rare_source_contract name recipe prems conclusion args
-      fun implication_target () =
-        List.foldr boolSyntax.mk_imp expected expected_premises
-      fun apply_implication theorem =
-        List.foldl
-          (fn (premise, theorem) =>
-            Thm.MP theorem (Thm.ASSUME premise))
-          theorem expected_premises
-      fun prove_implication tactic =
-        let
-          val implication = implication_target ()
-          val theorem = Tactical.TAC_PROOF (([], implication), tactic)
-        in
-          apply_implication theorem
-        end
-      fun owning_procedure () =
-        let val implication = implication_target () in
-          apply_implication
-            (if SmtSeqProve.has_seq_type implication then
-               SmtSeqProve.seq_prove_with_admission admit implication
-            else SmtStringProve.string_prove intLib.ARITH_PROVE implication)
-        end
-      fun missing_recipe () = raise ERR name
-        ("cvc5-1.3.4 RARE rule " ^ name ^
-         " has no fixed typed family proof recipe")
-      val regex_context_theorems =
-        [smtstringTheory.reglan_equiv_refl,
-         smtstringTheory.reglan_equiv_sym,
-         smtstringTheory.reglan_equiv_trans,
-         smtstringTheory.reglan_concat_equiv,
-         smtstringTheory.reglan_union_equiv,
-         smtstringTheory.reglan_inter_equiv,
-         smtstringTheory.reglan_star_equiv]
-      fun regex_metis theorems =
-        prove_implication (Tactical.THEN
-          (bossLib.SIMP_TAC (bossLib.srw_ss())
-             [boolTheory.EQ_CLAUSES, integerTheory.int_gt,
-              integerTheory.int_ge],
-           metisLib.METIS_TAC (regex_context_theorems @ theorems)))
-      fun instantiate_exact theorem target =
-        let val generic = Drule.SPEC_ALL theorem in
-          Drule.INST_TY_TERM
-            (Term.match_term (Thm.concl generic) target) generic
-        end
-      fun regex_concat_context base_theorems target =
-        let
-          fun base target =
-            Lib.tryfind (fn theorem =>
-              instantiate_exact theorem target
-              handle Feedback.HOL_ERR _ =>
-                instantiate_exact (Thm.SYM theorem) target)
-              base_theorems
-          fun prove left right =
-            if Term.aconv left right then replay_reglan_refl left
-            else
-              let val target = Term.list_mk_comb
-                (reglan_equiv_tm, [left, right])
-              in
-                base target
-                handle Feedback.HOL_ERR _ =>
-                  let
-                    val (left_head, left_args) = boolSyntax.strip_comb left
-                    val (right_head, right_args) = boolSyntax.strip_comb right
-                    val _ = Term.same_const left_head right_head andalso
-                      Term.same_const left_head ``reglan_concat`` orelse
-                      raise ERR name
-                        "semantic regex context is not respectful"
-                    val (left_first, left_rest, right_first, right_rest) =
-                      case (left_args, right_args) of
-                        ([a, b], [c, d]) => (a, b, c, d)
-                      | _ => raise ERR name
-                          "semantic regex concat context has wrong arity"
-                  in
-                    Drule.MATCH_MP smtstringTheory.reglan_concat_equiv
-                      (Thm.CONJ
-                        (prove left_first right_first)
-                        (prove left_rest right_rest))
-                  end
-              end
-          val (left, right) = dest_reglan_equiv target
-        in prove left right end
-      fun regex_union_all target =
-        let
-          val (source, universal) = dest_reglan_equiv target
-          fun prove tm =
-            if Term.aconv tm universal then replay_reglan_refl universal
-            else
-              let
-                val (head, operands) = boolSyntax.strip_comb tm
-                val (left, right) =
-                  if Term.same_const head ``reglan_union`` then
-                    case operands of
-                      [left, right] => (left, right)
-                    | _ => raise ERR name
-                        "semantic regex union context has wrong arity"
-                  else raise ERR name
-                    "semantic regex union context does not contain re.all"
-                fun through_left () =
-                  let
-                    val lifted = Drule.MATCH_MP
-                      smtstringTheory.reglan_union_equiv
-                      (Thm.CONJ (prove left) (replay_reglan_refl right))
-                    val middle = Term.list_mk_comb
-                      (``reglan_union``, [universal, right])
-                    val collapse_target = Term.list_mk_comb
-                      (reglan_equiv_tm, [middle, universal])
-                    val collapse = instantiate_exact
-                      smtstringTheory.reglan_equiv_union_star_all_left
-                      collapse_target
-                  in replay_reglan_trans lifted collapse end
-                fun through_right () =
-                  let
-                    val lifted = Drule.MATCH_MP
-                      smtstringTheory.reglan_union_equiv
-                      (Thm.CONJ (replay_reglan_refl left) (prove right))
-                    val middle = Term.list_mk_comb
-                      (``reglan_union``, [left, universal])
-                    val collapse_target = Term.list_mk_comb
-                      (reglan_equiv_tm, [middle, universal])
-                    val collapse = instantiate_exact
-                      smtstringTheory.reglan_equiv_union_star_all
-                      collapse_target
-                  in replay_reglan_trans lifted collapse end
-              in
-                through_left () handle Feedback.HOL_ERR _ => through_right ()
-              end
-        in prove source end
-      fun regex_remove_identity operator identity congruence left_identity
-          right_identity target =
-        let
-          fun normalize tm =
-            if Term.aconv tm identity then (identity,
-              replay_reglan_refl identity)
-            else
-              let
-                val (head, operands) = boolSyntax.strip_comb tm
-              in
-                if Term.same_const head operator then
-                  let
-                    val (left, right) =
-                      case operands of
-                        [left, right] => (left, right)
-                      | _ => raise ERR name
-                          "semantic regex identity context has wrong arity"
-                    val (left', left_thm) = normalize left
-                    val (right', right_thm) = normalize right
-                    val combined = Term.list_mk_comb
-                      (operator, [left', right'])
-                    val lifted = Drule.MATCH_MP congruence
-                      (Thm.CONJ left_thm right_thm)
-                    fun collapse theorem result =
-                      let
-                        val collapse_target = Term.list_mk_comb
-                          (reglan_equiv_tm, [combined, result])
-                        val collapse = instantiate_exact theorem
-                          collapse_target
-                      in (result, replay_reglan_trans lifted collapse) end
-                  in
-                    if Term.aconv left' identity then
-                      collapse left_identity right'
-                    else if Term.aconv right' identity then
-                      collapse right_identity left'
-                    else (combined, lifted)
-                  end
-                else (tm, replay_reglan_refl tm)
-              end
-          val (source, destination) = dest_reglan_equiv target
-          val (source', source_thm) = normalize source
-          val (destination', destination_thm) = normalize destination
-          val _ = Term.aconv source' destination' orelse raise ERR name
-            ("semantic regex identity normalization changed the target: " ^
-             "source=" ^ Library.term_to_string source' ^
-             "; destination=" ^ Library.term_to_string destination')
-        in
-          replay_reglan_trans source_thm
-            (replay_reglan_sym destination_thm)
-        end
-      fun regex_inter_cstring () =
-        let
-          val premise = expose_true_equality
-            (expect_one_premise name prems)
-          val (string, source) =
-            case boolSyntax.strip_comb (Thm.concl premise) of
-              (head, [string, regex]) =>
-                if Term.same_const head ``smt_in_re`` then (string, regex)
-                else raise ERR name
-                  "expected a regex-membership premise"
-            | _ => raise ERR name "expected a regex-membership premise"
-          val (target_source, singleton) = dest_reglan_equiv expected
-          val _ = Term.aconv source target_source orelse raise ERR name
-            "membership premise and regex equality use different languages"
-          val expected_singleton = Term.mk_comb (``reglan_to_re``, string)
-          val _ = Term.aconv singleton expected_singleton orelse raise ERR name
-            "regex intersection target is not its singleton member"
-          fun prove regex membership =
-            if Term.aconv regex singleton then replay_reglan_refl singleton
-            else
-              let
-                val (head, operands) = boolSyntax.strip_comb regex
-                val (left, _) =
-                  if Term.same_const head ``reglan_inter`` then
-                    case operands of
-                      [left, right] => (left, right)
-                    | _ => raise ERR name
-                        "regex intersection has wrong arity"
-                  else raise ERR name
-                    "regex intersection does not start with its singleton"
-                val left_membership = Drule.MATCH_MP
-                  smtstringTheory.smt_in_re_inter_left membership
-                val left_equiv = prove left left_membership
-              in
-                Drule.MATCH_MP
-                  smtstringTheory.reglan_equiv_inter_cstring_step
-                  (Thm.CONJ membership left_equiv)
-              end
-        in prove source premise end
-      fun regex_semantic_simp theorems =
-        prove_implication (Tactical.THEN
-          (bossLib.SIMP_TAC (bossLib.srw_ss())
-             [boolTheory.EQ_CLAUSES, integerTheory.int_gt,
-              integerTheory.int_ge, smtstringTheory.reglan_equiv_def,
-              smtstringTheory.re_lang_def,
-              smtstringTheory.smtstr_rep_def],
-           Tactical.THEN
-             (Tactic.CONV_TAC (Conv.DEPTH_CONV Drule.ETA_CONV),
-              bossLib.SIMP_TAC (bossLib.srw_ss())
-          ([smtstringTheory.reglan_dot_assoc,
-            smtstringTheory.reglan_kstar_dot_comm,
-            smtstringTheory.reglan_kstar_dot_subsume,
-            smtstringTheory.reglan_kstar_idem,
-            smtstringTheory.reglan_kstar_epsilon,
-            smtstringTheory.reglan_kstar_none,
-            smtstringTheory.reglan_kstar_drop_epsilon,
-            smtstringTheory.reglan_kstar_allchar,
-            smtstringTheory.reglan_kstar_allchar_sandwich,
-            smtstringTheory.reglan_star_swap_suffix,
-            smtstringTheory.reglan_star_swap_suffix_fun,
-            smtstringTheory.reglan_star_repeat_suffix,
-            smtstringTheory.reglan_star_repeat_suffix_fun,
-            smtstringTheory.reglan_star_subsume_right_lang,
-            smtstringTheory.reglan_star_subsume_left_lang,
-            smtstringTheory.reglan_star_subsume_right_suffix,
-            smtstringTheory.reglan_star_subsume_right_suffix_fun,
-            Rewrite.REWRITE_RULE [smtstringTheory.re_lang_def]
-              smtstringTheory.reglan_star_subsume_right_suffix_fun,
-            smtstringTheory.reglan_star_subsume_left_suffix,
-            smtstringTheory.reglan_star_subsume_left_suffix_fun,
-            Rewrite.REWRITE_RULE [smtstringTheory.re_lang_def]
-              smtstringTheory.reglan_star_subsume_left_suffix_fun,
-            smtstringTheory.reglan_star_union_allchar_lang,
-            Rewrite.REWRITE_RULE [smtstringTheory.re_lang_def]
-              smtstringTheory.reglan_star_union_allchar_lang,
-            smtstringTheory.reglan_concat_literals_suffix_fun,
-            smtstringTheory.reglan_concat_literals_suffix_rep_fun,
-            smtstringTheory.re_lang_wf] @ theorems))))
-      fun regex_semantic_metis theorems =
-        prove_implication (Tactical.THEN
-          (bossLib.SIMP_TAC (bossLib.srw_ss())
-             [boolTheory.EQ_CLAUSES, integerTheory.int_gt,
-              integerTheory.int_ge, smtstringTheory.reglan_equiv_def,
-              smtstringTheory.re_lang_def,
-              smtstringTheory.smtstr_rep_def,
-              smtstringTheory.smt_in_re_rep,
-              smtstringTheory.reglan_kstar_allchar],
-           Tactical.THEN
-             (Tactic.CONV_TAC (Conv.DEPTH_CONV Drule.ETA_CONV),
-              metisLib.METIS_TAC
-                (smtstringTheory.re_lang_wf :: theorems))))
-      fun regex_star_union_char () =
-        prove_implication (Tactical.THEN
-          (bossLib.SIMP_TAC (bossLib.srw_ss())
-             [smtstringTheory.reglan_equiv_def,
-              smtstringTheory.re_lang_def,
-              smtstringTheory.reglan_kstar_allchar],
-           Tactical.THEN
-             (Tactic.CONV_TAC (Conv.DEPTH_CONV Drule.ETA_CONV),
-              Tactical.THEN
-                (Tactical.REPEAT Tactic.STRIP_TAC,
-                 Tactical.THEN
-                   (Tactic.MATCH_MP_TAC
-                      smtstringTheory.reglan_kstar_allchar_sandwich,
-                    Tactical.THENL
-                      (Tactic.CONJ_TAC,
-                       [Tactical.THEN
-                          (Tactical.REPEAT Tactic.STRIP_TAC,
-                           Tactical.THEN
-                             (bossLib.FULL_SIMP_TAC
-                                (bossLib.srw_ss()) [],
-                              metisLib.METIS_TAC
-                                [smtstringTheory.re_lang_wf])),
-                        bossLib.SIMP_TAC (bossLib.srw_ss()) []]))))))
-      fun regex_star_union_drop_epsilon () =
-        prove_implication (Tactical.THEN
-          (bossLib.SIMP_TAC (bossLib.srw_ss())
-             [smtstringTheory.reglan_equiv_def,
-              smtstringTheory.re_lang_def,
-              smtstringTheory.smtstr_rep_def],
-           Tactical.THEN
-             (Tactic.CONV_TAC (Conv.DEPTH_CONV Drule.ETA_CONV),
-              Tactical.THEN
-                (Tactical.REPEAT Tactic.STRIP_TAC,
-                 Tactical.THEN
-                   (Tactic.MATCH_MP_TAC
-                      smtstringTheory.reglan_kstar_epsilon_invariant,
-                    metisLib.METIS_TAC [])))))
-      fun regex_family_prove () =
-        if name = "re-concat-star-subsume1" then
-          regex_concat_context
-            [smtstringTheory.reglan_equiv_star_subsume_right_context,
-             smtstringTheory.reglan_equiv_star_subsume_right_suffix]
-            expected
-        else if name = "re-concat-star-subsume2" then
-          regex_concat_context
-            [smtstringTheory.reglan_equiv_star_subsume_left_context,
-             smtstringTheory.reglan_equiv_star_subsume_left_suffix]
-            expected
-        else if name = "re-concat-star-swap" orelse
-           name = "re-concat-star-repeat" orelse
-           name = "re-concat-merge" then
-          regex_semantic_simp []
-        else if name = "re-star-union-char" then
-          regex_star_union_char ()
-        else if name = "re-star-union-drop-emp" then
-          regex_star_union_drop_epsilon ()
-        else if name = "re-union-all" then regex_union_all expected
-        else if name = "re-inter-all" then
-          regex_remove_identity ``reglan_inter``
-            ``reglan_star reglan_allchar``
-            smtstringTheory.reglan_inter_equiv
-            smtstringTheory.reglan_equiv_inter_star_all_left
-            smtstringTheory.reglan_equiv_inter_star_all expected
-        else if name = "re-inter-cstring" then regex_inter_cstring ()
-        else if name = "re-inter-cstring-neg" then
-          regex_semantic_metis []
-        else if name = "re-union-const-elim" then regex_metis
-          [smtstringTheory.reglan_equiv_union_const]
-        else if name = "re-star-none" then regex_metis
-          [smtstringTheory.reglan_equiv_star_none]
-        else if name = "re-star-emp" then regex_metis
-          [smtstringTheory.reglan_equiv_star_epsilon]
-        else if name = "re-star-star" then regex_metis
-          [smtstringTheory.reglan_equiv_star_star]
-        else if name = "re-range-refl" then regex_metis
-          [smtstringTheory.reglan_equiv_range_refl]
-        else if name = "re-range-emp" then regex_metis
-          [smtstringTheory.reglan_equiv_range_empty]
-        else if name = "re-range-non-singleton-1" then regex_metis
-          [smtstringTheory.reglan_equiv_range_non_singleton_left]
-        else if name = "re-range-non-singleton-2" then regex_metis
-          [smtstringTheory.reglan_equiv_range_non_singleton_right]
-        else if name = "re-loop-neg" then regex_metis
-          [smtstringTheory.reglan_equiv_loop_empty]
-        else if name = "re-all-elim" then regex_metis
-          [smtstringTheory.reglan_equiv_all]
-        else if name = "re-diff-elim" then regex_metis
-          [smtstringTheory.reglan_equiv_diff]
-        else if name = "re-opt-elim" then regex_metis
-          [smtstringTheory.reglan_equiv_opt]
-        else if name = "re-plus-elim" then regex_metis
-          [smtstringTheory.reglan_equiv_plus]
-        else if name = "re-repeat-elim" then regex_metis
-          [smtstringTheory.reglan_equiv_power_loop]
-        else missing_recipe ()
-      fun seq_family_prove () =
-        let
-          open HolSmtTheory
-          (* Recipes state Seq semantics independently of the parser's
-             choice of named operators or their defining HOL expressions.
-             Normalize that representation with checked definitions before
-             running the fixed family proof. *)
-          val prove_implication = fn tactic =>
-            prove_implication (Tactical.THEN
-              (Rewrite.PURE_REWRITE_TAC
-                 [smt_seq_extract_def, smt_seq_at_def], tactic))
-          fun simplify laws =
-            prove_implication (bossLib.SIMP_TAC (bossLib.srw_ss ()) laws)
-          fun simplify_eq laws = simplify (boolTheory.EQ_CLAUSES :: laws)
-          fun metis laws = prove_implication (metisLib.METIS_TAC laws)
-          fun full_false () =
-            metis [rare_seq_contains_refl]
-          fun extract_assumptions () =
-            Tactic.RULE_ASSUM_TAC
-              (Rewrite.REWRITE_RULE [Conv.GSYM smt_seq_extract_def])
-          fun apply_extract_with extra law =
-            prove_implication (Tactical.EVERY
-              (Tactical.REPEAT Tactic.STRIP_TAC :: extra @
-               [Rewrite.PURE_REWRITE_TAC [Conv.GSYM smt_seq_extract_def],
-                Tactic.MATCH_MP_TAC law,
-                bossLib.FULL_SIMP_TAC (bossLib.srw_ss ())
-                  [integerTheory.int_ge]]))
-          val apply_extract = apply_extract_with []
-          fun replace_find finish =
-            prove_implication (Tactical.EVERY
-              [Tactical.REPEAT Tactic.STRIP_TAC,
-               extract_assumptions (),
-               Q.PAT_X_ASSUM
-                 `rare_tpre = smt_seq_extract rare_t 0
-                    (smt_seq_indexof rare_t rare_s 0)`
-                 Tactic.SUBST_ALL_TAC,
-               Q.PAT_X_ASSUM
-                 `rare_tpost = smt_seq_extract rare_t
-                    (smt_seq_indexof rare_t rare_s 0 + &(LENGTH rare_s))
-                    (&(LENGTH rare_t))`
-                 Tactic.SUBST_ALL_TAC,
-               finish])
-          fun empty_start () =
-            simplify
-              [integerTheory.int_ge, smt_seq_extract_body_empty_start,
-               smt_seq_extract_body_empty_start_neg]
-          fun unify_base () =
-            simplify [listTheory.APPEND_ASSOC, listTheory.APPEND_EQ_SELF]
-        in
-          case name of
-            "str-eq-ctn-false" =>
-            metis
-              [boolTheory.EQ_CLAUSES, listTheory.APPEND_ASSOC,
-               rich_listTheory.IS_SUBLIST_APPEND]
-          | "str-eq-ctn-full-false1" => full_false ()
-          | "str-eq-ctn-full-false2" => full_false ()
-          | "seq-rev-rev" => simplify [listTheory.REVERSE_REVERSE]
-          | "str-substr-concat1" =>
-            metis
-              [boolTheory.EQ_CLAUSES, integerTheory.int_ge,
-               smt_seq_extract_body_concat_left_bound2]
-          | "str-substr-empty-range" =>
-            simplify_eq [integerTheory.int_ge, smt_seq_extract_def]
-          | "str-substr-empty-str" =>
-            simplify [listTheory.LENGTH_EQ_0, smt_seq_extract_def]
-          | "str-substr-eq-empty" =>
-            prove_implication (Tactical.EVERY
-              [Tactical.REPEAT Tactic.STRIP_TAC,
-               bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-                 [boolTheory.EQ_CLAUSES, integerTheory.int_gt,
-                  Conv.GSYM smt_seq_extract_def],
-               Tactic.MATCH_MP_TAC smt_seq_extract_zero_empty_iff,
-               bossLib.ASM_SIMP_TAC (bossLib.srw_ss())
-                 [integerTheory.INT_NOT_LE],
-               intLib.ARITH_TAC])
-          | "str-substr-full-eq" => simplify [smt_seq_extract_body_full_eq]
-          | "str-at-elim" =>
-            let
-              val generic = smt_seq_at_extract
-            in
-              (Drule.INST_TY_TERM
-                 (Term.match_term (Thm.concl generic) expected) generic
-               handle Feedback.HOL_ERR _ =>
-                 let val symmetric = Thm.SYM generic in
-                   Drule.INST_TY_TERM
-                     (Term.match_term (Thm.concl symmetric) expected)
-                     symmetric
-                 end)
-            end
-          | "str-substr-empty-start" => empty_start ()
-          | "str-substr-empty-start-neg" => empty_start ()
-          | "str-substr-substr-start-geq-len" =>
-            simplify
-              [integerTheory.int_ge, smt_seq_extract_body_nested_empty_start]
-          | "str-substr-z-eq-empty-leq" =>
-            simplify [integerTheory.int_le, smt_seq_extract_body_zero_eq_empty]
-          | "str-substr-eq-empty-leq-len" =>
-            simplify
-              [integerTheory.int_ge, integerTheory.int_gt,
-               integerTheory.int_le, smt_seq_extract_body_eq_empty_length]
-          | "str-update-in-first-concat" =>
-            metis
-              [integerTheory.int_ge, integerTheory.int_lt,
-               listTheory.APPEND_ASSOC, smt_seq_extract_def,
-               smt_seq_update_concat_first]
-          | "str-concat-clash-rev" =>
-            simplify_eq
-              [integerTheory.INT_INJ,
-               Thm.CONJUNCT2 listTheory.APPEND_11_LENGTH]
-          | "str-concat-unify-rev" => simplify [listTheory.APPEND_ASSOC]
-          | "str-concat-clash" =>
-            metis
-              [boolTheory.EQ_CLAUSES, integerTheory.INT_INJ,
-               listTheory.APPEND_ASSOC, list_append_neq_same_length]
-          | "str-concat-clash2" =>
-            prove_implication (Tactic.MATCH_ACCEPT_TAC
-              list_neq_append2_same_int_length)
-          | "str-concat-clash2-rev" =>
-            prove_implication (Tactic.MATCH_ACCEPT_TAC
-              list_neq_prepend2_same_int_length)
-          | "str-concat-unify" => simplify [listTheory.APPEND_ASSOC]
-          | "str-concat-unify-base" => unify_base ()
-          | "str-concat-unify-base-rev" => unify_base ()
-          | "str-suffixof-elim" =>
-            simplify
-              [integerTheory.INT_SUB, smt_seq_extract_def,
-               smt_seq_suffix_extract]
-          | "str-suffixof-eq" =>
-            simplify [integerTheory.int_ge, list_suffix_equal_length]
-          | "str-suffixof-one" => simplify [list_suffix_length_one]
-          | "str-substr-combine1" =>
-            apply_extract smt_seq_extract_combine_right
-          | "str-substr-combine2" =>
-            apply_extract smt_seq_extract_combine_left
-          | "str-substr-combine3" =>
-            apply_extract_with [extract_assumptions ()]
-              smt_seq_extract_combine_inner_bound
-          | "str-substr-combine4" =>
-            apply_extract_with [extract_assumptions ()]
-              smt_seq_extract_combine_actual_bound
-          | "str-substr-concat2" =>
-            metis
-              [boolTheory.EQ_CLAUSES, integerTheory.int_ge,
-               listTheory.APPEND_ASSOC, smt_seq_extract_def,
-               smt_seq_extract_drop_prefix]
-          | "str-substr-replace" =>
-            prove_implication (Tactical.EVERY
-              [Tactical.REPEAT Tactic.STRIP_TAC,
-               Rewrite.PURE_REWRITE_TAC [Conv.GSYM smt_seq_extract_def],
-               Tactic.MATCH_MP_TAC smt_seq_extract_replace_len_one,
-               bossLib.FULL_SIMP_TAC (bossLib.srw_ss()) []])
-          | "str-substr-full" =>
-            apply_extract smt_seq_extract_full
-          | "str-substr-ctn-contra" =>
-            prove_implication (Tactical.EVERY
-              [Tactical.REPEAT Tactic.STRIP_TAC,
-               Rewrite.PURE_REWRITE_TAC [Conv.GSYM smt_seq_extract_def],
-               bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-                 [boolTheory.EQ_CLAUSES, smt_seq_extract_contains_contra]])
-          | "str-substr-ctn" =>
-            prove_implication (Tactical.THEN
-              (Rewrite.PURE_REWRITE_TAC
-                 [Conv.GSYM smt_seq_extract_def],
-               bossLib.SIMP_TAC (bossLib.srw_ss())
-                 [smt_seq_extract_sublist]))
-          | "str-substr-char-start-eq-len" =>
-            prove_implication (Tactical.THEN
-              (Rewrite.PURE_REWRITE_TAC
-                 [Conv.GSYM smt_seq_extract_def],
-               bossLib.SIMP_TAC (bossLib.srw_ss())
-                 [boolTheory.EQ_CLAUSES, integerTheory.int_ge,
-                  smt_seq_extract_short_self_count]))
-          | "str-substr-len-include" =>
-            apply_extract smt_seq_extract_concat_left_bound2
-          | "str-substr-len-include-pre" =>
-            prove_implication (Tactical.EVERY
-              [Tactical.REPEAT Tactic.STRIP_TAC,
-               Rewrite.PURE_REWRITE_TAC
-                 [Conv.GSYM listTheory.APPEND_ASSOC,
-                  Conv.GSYM smt_seq_extract_def],
-               Tactic.MATCH_MP_TAC smt_seq_extract_concat_prefix_bound,
-               bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-                 [integerTheory.int_ge]])
-          | "str-substr-len-norm" =>
-            apply_extract smt_seq_extract_count_normalize
-          | "str-replace-dual-ctn" =>
-            simplify_eq [smt_seq_replace_preserves_contains]
-          | "str-replace-dual-ctn-false" =>
-            simplify_eq [smt_seq_replace_avoids_outer]
-          | "str-replace-self-ctn-simp" =>
-            simplify [smt_seq_replace_pattern_self_contains]
-          | "str-replace-emp-ctn-src" =>
-            simplify [smt_seq_replace_empty_source_contains]
-          | "str-contains-repl-char" =>
-            simplify_eq [smt_seq_replace_contains_len_one]
-          | "str-contains-repl-self-tgt-char" =>
-            simplify [smt_seq_replace_self_contains_len_one]
-          | "str-contains-repl-self" =>
-            simplify [smt_seq_replace_self_contains]
-          | "str-contains-repl-tgt" =>
-            simplify [smt_seq_replace_contains_replacement]
-          | "str-repl-repl-len-id" =>
-            simplify_eq [integerTheory.int_ge, smt_seq_replace_self_target]
-          | "str-repl-repl-src-tgt-no-ctn" =>
-            simplify_eq [smt_seq_replace_nested_source_target_absent]
-          | "str-repl-repl-tgt-self" =>
-            simplify [smt_seq_replace_nested_target_self]
-          | "str-repl-repl-tgt-no-ctn" =>
-            simplify_eq [smt_seq_replace_nested_target_absent]
-          | "str-repl-repl-src-self" =>
-            simplify [smt_seq_replace_nested_source_self]
-          | "str-repl-repl-src-inv-no-ctn1" =>
-            simplify_eq [smt_seq_replace_nested_source_inverse_absent1]
-          | "str-repl-repl-src-inv-no-ctn2" =>
-            simplify_eq [smt_seq_replace_nested_source_inverse_absent2]
-          | "str-repl-repl-src-inv-no-ctn3" =>
-            simplify_eq [smt_seq_replace_nested_source_inverse_absent3]
-          | "str-repl-repl-dual-self" =>
-            simplify [smt_seq_replace_nested_dual_self]
-          | "str-repl-repl-dual-ite1" =>
-            simplify_eq [smt_seq_replace_nested_dual_ite1]
-          | "str-repl-repl-dual-ite2" =>
-            simplify_eq [smt_seq_replace_nested_dual_ite2]
-          | "str-repl-repl-lookahead-id-simp" =>
-            prove_implication (Tactical.EVERY
-              [Tactical.REPEAT Tactic.STRIP_TAC,
-               Tactic.MATCH_MP_TAC smt_seq_replace_nested_lookahead_id_simp,
-               bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-                 [boolTheory.EQ_CLAUSES, integerTheory.int_ge]])
-          | "str-replace-self" => simplify [smt_seq_replace_self]
-          | "str-replace-id" => simplify [smt_seq_replace_id]
-          | "str-replace-prefix" =>
-            metis [smt_seq_replace_prefix, listTheory.APPEND_ASSOC]
-          | "str-replace-no-contains" => simplify_eq [smt_seq_replace_absent]
-          | "str-replace-find-base" =>
-            replace_find (Tactical.THEN
-              (Tactic.MATCH_MP_TAC smt_seq_replace_find,
-               bossLib.FULL_SIMP_TAC boolSimps.bool_ss
-                 [boolTheory.EQ_CLAUSES, integerTheory.int_ge]))
-          | "str-replace-find-first-concat" =>
-            replace_find (metisLib.METIS_TAC
-              [boolTheory.EQ_CLAUSES, integerTheory.int_ge,
-               smt_seq_replace_find_append, listTheory.APPEND_ASSOC])
-          | "str-replace-empty" => simplify [smt_seq_replace_empty]
-          | "str-replace-one-pre" =>
-            metis
-              [integerTheory.INT_INJ, smt_seq_replace_repeated_segment_suffix,
-               listTheory.APPEND_ASSOC]
-          | "str-replace-find-pre" =>
-            metis [smt_seq_replace_known_match_suffix, listTheory.APPEND_ASSOC]
-          | "str-replace-all-no-contains" =>
-            simplify_eq [smt_seq_replace_all_absent]
-          | "str-replace-all-empty" => simplify [smt_seq_replace_all_empty]
-          | "str-replace-all-id" => simplify [smt_seq_replace_all_id]
-          | "str-replace-all-self" => simplify_eq [smt_seq_replace_all_self]
-          | "str-eq-repl-self-emp" => simplify [smt_seq_replace_self_empty_eq]
-          | "str-eq-repl-self-src" => simplify [smt_seq_replace_self_source_eq]
-          | "str-eq-repl-no-change" =>
-            simplify_eq [smt_seq_replace_no_change_eq]
-          | "str-eq-repl-tgt-eq-len" =>
-            simplify [smt_seq_replace_target_equal_length_eq]
-          | "str-eq-repl-len-one-emp-prefix" =>
-            simplify [smt_seq_replace_empty_result_len_one]
-          | "str-eq-repl-emp-tgt-nemp" =>
-            simplify_eq [smt_seq_replace_empty_result_nonempty]
-          | "str-eq-repl-nemp-src-emp" =>
-            simplify_eq [smt_seq_replace_empty_source_nonempty]
-          | "str-indexof-self" => simplify [smt_seq_indexof_self]
-          | "str-indexof-no-contains" =>
-            prove_implication (Tactical.EVERY
-              [Tactical.REPEAT Tactic.STRIP_TAC,
-               extract_assumptions (),
-               bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-                 [boolTheory.EQ_CLAUSES, smt_seq_indexof_no_contains]])
-          | "str-indexof-contains-pre" =>
-            prove_implication (Tactical.EVERY
-              [Tactical.REPEAT Tactic.STRIP_TAC,
-               extract_assumptions (),
-               Tactic.MATCH_MP_TAC smt_seq_indexof_concat_contains2,
-               bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-                 [boolTheory.EQ_CLAUSES, integerTheory.int_gt]])
-          | "str-indexof-contains-concat-pre" =>
-            metis
-              [smt_seq_indexof_known_occurrence_suffix,
-               listTheory.APPEND_ASSOC]
-          | "str-indexof-find-emp" =>
-            simplify_eq [integerTheory.int_ge, smt_seq_indexof_empty]
-          | "str-indexof-eq-irr" =>
-            prove_implication (Tactical.EVERY
-              [Tactical.REPEAT Tactic.STRIP_TAC,
-               extract_assumptions (),
-               bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-                 [boolTheory.EQ_CLAUSES, integerTheory.int_le,
-                  smt_seq_indexof_suffix_equal]])
-          | "str-indexof-oob" => owning_procedure ()
-          | "str-indexof-oob2" => owning_procedure ()
-          | "seq-len-rev" => owning_procedure ()
-          | "seq-rev-concat" => owning_procedure ()
-          | "seq-len-unit" => owning_procedure ()
-          | "seq-nth-unit" => owning_procedure ()
-          | "seq-rev-unit" => owning_procedure ()
-          | _ => missing_recipe ()
-        end
-      fun source_uses_hol_sequence () =
-        List.exists
-          (fn (((_, kind, source), argument)) =>
-            if source <> RareSourceSeq then false
-            else case kind of
-              RareSourceTerm =>
-                listSyntax.is_list_type (Term.type_of argument)
-            | RareSourceList _ =>
-                listSyntax.is_list_type (Term.type_of argument) andalso
-                listSyntax.is_list_type
-                  (listSyntax.dest_list_type (Term.type_of argument))
-            | RareSourceIndex => false)
-          (ListPair.zip (#formals recipe, args))
-      fun family_prove () =
-        let
-          open smtstringTheory
-          fun simplify laws =
-            prove_implication (bossLib.SIMP_TAC (bossLib.srw_ss ()) laws)
-          fun simplify_eq laws = simplify (boolTheory.EQ_CLAUSES :: laws)
-          fun metis laws = prove_implication (metisLib.METIS_TAC laws)
-          fun full_false () =
-            metis [smtstr_contains_refl]
-          fun substring_arith law =
-            prove_implication (Tactical.EVERY
-              [bossLib.SIMP_TAC (bossLib.srw_ss ()) [boolTheory.EQ_CLAUSES],
-               Tactical.REPEAT Tactic.STRIP_TAC,
-               Tactic.MATCH_MP_TAC law, intLib.ARITH_TAC])
-          fun leq_concat () =
-            metis
-              [boolTheory.EQ_CLAUSES, smtstr_le_refl, smtstr_le_common_prefix,
-               smtstr_le_equal_length_tail, smtstr_concat_assoc]
-          fun empty_or_inter () =
-            simplify [smt_in_re_def, boolTheory.CONJ_ASSOC]
-        in
-          if source_uses_hol_sequence () then
-            seq_family_prove ()
-          else case family of
-            RareConcatEquality =>
-              (case name of
-                  "str-eq-ctn-false" =>
-                  prove_implication (Tactical.THEN
-                    (bossLib.SIMP_TAC (bossLib.srw_ss())
-                       [boolTheory.EQ_CLAUSES,
-                        smtstr_contains_refl],
-                     metisLib.METIS_TAC
-                       [smtstr_contains_decompose,
-                        smtstr_concat_assoc]))
-                | "str-eq-ctn-full-false1" => full_false ()
-                | "str-eq-ctn-full-false2" => full_false ()
-                | "str-eq-len-false" => metis []
-                | "str-update-in-first-concat" =>
-                  prove_implication (bossLib.FULL_SIMP_TAC
-                    (bossLib.srw_ss())
-                    [boolTheory.EQ_CLAUSES, integerTheory.int_ge,
-                     integerTheory.int_lt,
-                     smtstr_concat_assoc,
-                     smtstr_update_concat_first])
-                | "str-concat-clash-rev" =>
-                  simplify_eq
-                    [smtstr_concat_assoc, smtstr_concat_equal_suffix_lengths]
-                | "str-concat-unify-rev" =>
-                  simplify [smtstr_concat_assoc, smtstr_concat_right_cancel]
-                | "str-concat-clash" =>
-                  simplify_eq
-                    [smtstr_concat_assoc, smtstr_concat_equal_prefix_lengths]
-                | "str-concat-clash2" =>
-                  simplify_eq
-                    [smtstr_concat_assoc,
-                     smtstr_equal_concat_same_prefix_length]
-                | "str-concat-clash2-rev" =>
-                  simplify_eq
-                    [smtstr_concat_assoc,
-                     smtstr_equal_concat_same_suffix_length]
-                | "str-concat-unify" =>
-                  simplify [smtstr_concat_assoc, smtstr_concat_left_cancel]
-                | "str-concat-unify-base" =>
-                  metis [smtstr_concat_assoc, smtstr_concat_self_prefix]
-                | "str-concat-unify-base-rev" =>
-                  metis [smtstr_concat_assoc, smtstr_concat_self_suffix]
-                | "str-leq-concat-false" => leq_concat ()
-                | "str-leq-concat-true" => leq_concat ()
-                | "str-leq-concat-base-1" =>
-                  metis
-                    [boolTheory.EQ_CLAUSES, smtstr_le_equal_length_left_tail,
-                     smtstr_concat_assoc]
-                | "str-leq-concat-base-2" =>
-                  metis
-                    [boolTheory.EQ_CLAUSES, smtstr_le_equal_length_right_tail,
-                     smtstr_concat_assoc]
-                | "str-to-int-concat-neg-one" =>
-                  metis
-                    [boolTheory.EQ_CLAUSES, smtstr_len_eq_zero,
-                     smtstr_to_int_concat_nondigit, smtstr_concat_assoc]
-                | _ => missing_recipe ())
-          | RareSubstringSuffix =>
-              (case name of
-                  "str-at-elim" =>
-                  (case args of
-                     [sequence, index] =>
-                       if is_smtstr_type (Term.type_of sequence) then
-                         owning_procedure ()
-                       else
-                         let
-                           val theorem = Drule.SPECL [sequence, index]
-                             HolSmtTheory.smt_seq_at_extract
-                         in
-                           if Term.aconv (Thm.concl theorem) expected
-                           then theorem
-                           else if Term.aconv (Thm.concl (Thm.SYM theorem))
-                               expected then Thm.SYM theorem
-                           else raise ERR name
-                             "generic Seq at/extract theorem did not match"
-                         end
-                   | _ => raise ERR name
-                       "expected sequence and index source arguments")
-                | "str-substr-concat1" =>
-                  simplify_eq
-                    [integerTheory.int_ge, smtstr_substr_concat_left_bound,
-                     smtstr_concat_assoc]
-                | "str-substr-empty-range" =>
-                  simplify_eq [integerTheory.int_ge, smtstr_substr_def]
-                | "str-substr-empty-str" =>
-                  simplify [smtstr_len_eq_zero, smtstr_substr_def]
-                | "str-substr-eq-empty" =>
-                  simplify_eq
-                    [integerTheory.int_gt, smtstr_substr_zero_empty_iff]
-                | "str-substr-full-eq" => metis [smtstr_substr_full]
-                | "str-suffixof-elim" => simplify_eq [smtstr_suffixof_substr]
-                | "str-suffixof-eq" =>
-                  prove_implication (Tactical.EVERY
-                    [Tactical.REPEAT Tactic.STRIP_TAC,
-                     bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-                       [boolTheory.EQ_CLAUSES, integerTheory.int_ge],
-                     metisLib.METIS_TAC [smtstr_suffixof_length_bound]])
-                | "str-suffixof-one" =>
-                  metis [boolTheory.EQ_CLAUSES, smtstr_suffixof_length_one]
-                | "str-substr-empty-start" =>
-                  substring_arith smtstr_substr_empty_start
-                | "str-substr-empty-start-neg" =>
-                  prove_implication (Tactical.EVERY
-                    [bossLib.SIMP_TAC (bossLib.srw_ss())
-                      [boolTheory.EQ_CLAUSES],
-                     Tactical.REPEAT Tactic.STRIP_TAC,
-                     Tactic.MATCH_MP_TAC smtstr_substr_empty_start_neg,
-                     bossLib.ASM_SIMP_TAC (bossLib.srw_ss()) []])
-                | "str-substr-substr-start-geq-len" =>
-                  substring_arith smtstr_substr_nested_empty
-                | "str-substr-z-eq-empty-leq" =>
-                  metis [smtstr_substr_zero_eq_empty]
-                | "str-substr-eq-empty-leq-len" =>
-                  prove_implication (Tactical.EVERY
-                    [Tactical.REPEAT Tactic.STRIP_TAC,
-                     bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-                       [boolTheory.EQ_CLAUSES],
-                     Tactic.irule smtstr_substr_eq_empty,
-                     bossLib.FULL_SIMP_TAC (bossLib.srw_ss()) [],
-                     intLib.ARITH_TAC])
-                | "str-substr-combine1" =>
-                  prove_implication (Tactical.EVERY
-                    [bossLib.SIMP_TAC (bossLib.srw_ss())
-                      [boolTheory.EQ_CLAUSES, smtstr_concat_assoc],
-                     Tactical.REPEAT Tactic.STRIP_TAC,
-                     Tactic.MATCH_MP_TAC smtstr_substr_combine_right,
-                     intLib.ARITH_TAC])
-                | "str-substr-combine2" =>
-                  substring_arith smtstr_substr_combine_left
-                | "str-substr-combine3" =>
-                  substring_arith smtstr_substr_combine_inner_bound
-                | "str-substr-combine4" =>
-                  substring_arith smtstr_substr_combine_actual_bound
-                | "str-substr-concat2" =>
-                  metis
-                    [boolTheory.EQ_CLAUSES, integerTheory.int_ge,
-                     smtstr_concat_assoc, smtstr_substr_drop_prefix]
-                | "str-substr-full" =>
-                  simplify_eq [integerTheory.int_ge, smtstr_substr_full_bound]
-                | "str-substr-ctn" => simplify [smtstr_contains_substr]
-                | "str-substr-ctn-contra" =>
-                  simplify_eq [smtstr_substr_contains_contra]
-                | "str-substr-char-start-eq-len" =>
-                  simplify_eq
-                    [integerTheory.int_ge, smtstr_len_eq_zero,
-                     smtstr_substr_short_self_count]
-                | "str-substr-len-include" =>
-                  simplify_eq
-                    [integerTheory.int_ge, smtstr_substr_concat_left_bound,
-                     smtstr_concat_assoc]
-                | "str-substr-len-include-pre" =>
-                  simplify_eq
-                    [integerTheory.int_ge, smtstr_substr_concat_prefix_bound,
-                     smtstr_concat_assoc]
-                | "str-substr-len-norm" =>
-                  simplify_eq
-                    [integerTheory.int_ge, smtstr_substr_count_normalize]
-                | _ => missing_recipe ())
-          | RareReplace =>
-              (case name of
-                  "str-replace-self" => simplify [smtstr_replace_self]
-                | "str-replace-id" => simplify [smtstr_replace_id]
-                | "str-replace-no-contains" =>
-                  simplify_eq [smtstr_replace_absent]
-                | "str-replace-prefix" =>
-                  simplify [smtstr_replace_prefix, smtstr_concat_assoc]
-                | "str-replace-empty" =>
-                  simplify [smtstr_len_eq_zero, smtstr_replace_empty]
-                | "str-replace-all-no-contains" =>
-                  simplify_eq [smtstr_replace_all_absent]
-                | "str-replace-all-empty" =>
-                  simplify [smtstr_replace_all_empty]
-                | "str-replace-all-id" => simplify [smtstr_replace_all_id]
-                | "str-replace-all-self" =>
-                  simplify_eq [smtstr_replace_all_self]
-                | "str-replace-re-none" => simplify [smtstr_replace_re_none]
-                | "str-replace-re-all-none" =>
-                  simplify [smtstr_replace_re_all_none]
-                | "str-replace-dual-ctn" =>
-                  simplify [smtstr_replace_preserves_contains]
-                | "str-replace-dual-ctn-false" =>
-                  simplify [smtstr_replace_avoids_outer]
-                | "str-replace-self-ctn-simp" =>
-                  simplify [smtstr_replace_pattern_self_contains]
-                | "str-replace-emp-ctn-src" =>
-                  simplify [smtstr_replace_empty_source_contains]
-                | "str-contains-repl-char" =>
-                  simplify [smtstr_replace_contains_len_one]
-                | "str-contains-repl-self-tgt-char" =>
-                  simplify [smtstr_replace_self_contains_len_one]
-                | "str-contains-repl-self" =>
-                  simplify [smtstr_replace_self_contains]
-                | "str-contains-repl-tgt" =>
-                  simplify [smtstr_replace_contains_replacement]
-                | "str-repl-repl-len-id" =>
-                  simplify_eq [integerTheory.int_ge,
-                   smtstr_replace_self_target]
-                | "str-repl-repl-src-tgt-no-ctn" =>
-                  simplify_eq [smtstr_replace_nested_source_target_absent]
-                | "str-repl-repl-tgt-self" =>
-                  simplify [smtstr_replace_nested_target_self]
-                | "str-repl-repl-tgt-no-ctn" =>
-                  simplify_eq [smtstr_replace_nested_target_absent]
-                | "str-repl-repl-src-self" =>
-                  simplify [smtstr_replace_nested_source_self]
-                | "str-repl-repl-src-inv-no-ctn1" =>
-                  simplify_eq [smtstr_replace_nested_source_inverse_absent1]
-                | "str-repl-repl-src-inv-no-ctn2" =>
-                  simplify_eq [smtstr_replace_nested_source_inverse_absent2]
-                | "str-repl-repl-src-inv-no-ctn3" =>
-                  simplify_eq [smtstr_replace_nested_source_inverse_absent3]
-                | "str-repl-repl-dual-self" =>
-                  simplify [smtstr_replace_nested_dual_self]
-                | "str-repl-repl-dual-ite1" =>
-                  simplify_eq [smtstr_replace_nested_dual_ite1]
-                | "str-repl-repl-dual-ite2" =>
-                  simplify_eq [smtstr_replace_nested_dual_ite2]
-                | "str-repl-repl-lookahead-id-simp" =>
-                  prove_implication
-                    (Tactical.THEN
-                      (bossLib.SIMP_TAC (bossLib.srw_ss())
-                         [boolTheory.EQ_CLAUSES, integerTheory.int_ge],
-                       Tactical.THEN
-                        (Tactical.REPEAT Tactic.strip_tac,
-                         Tactical.THEN
-                          (Tactic.irule
-                           smtstr_replace_nested_lookahead_id_simp,
-                           bossLib.simp []))))
-                | "str-substr-replace" =>
-                  simplify [smtstr_substr_replace_len_one]
-                | "str-replace-find-base" =>
-                  simplify_eq
-                    [integerTheory.int_ge, smtstr_replace_find,
-                     smtstr_concat_assoc]
-                | "str-replace-find-first-concat" =>
-                  simplify_eq
-                    [integerTheory.int_ge, smtstr_indexof_zero_nonnegative,
-                     smtstr_replace_concat_after_match, smtstr_replace_find,
-                     smtstr_concat_assoc]
-                | "str-replace-find-pre" =>
-                  simplify
-                    [smtstr_replace_concat_after_match, smtstr_contains_concat,
-                     smtstr_contains_refl, smtstr_concat_assoc]
-                | "str-replace-one-pre" =>
-                  simplify
-                    [smtstr_replace_concat_contained_suffix,
-                     smtstr_contains_concat, smtstr_contains_refl,
-                     smtstr_concat_assoc]
-                | "str-eq-repl-self-emp" =>
-                  simplify [smtstr_replace_self_empty_eq]
-                | "str-eq-repl-self-src" =>
-                  simplify [smtstr_replace_self_source_eq]
-                | "str-eq-repl-no-change" =>
-                  simplify_eq [smtstr_replace_no_change_eq]
-                | "str-eq-repl-tgt-eq-len" =>
-                  simplify_eq [smtstr_replace_target_equal_length_eq]
-                | "str-eq-repl-len-one-emp-prefix" =>
-                  simplify [smtstr_replace_empty_result_len_one]
-                | "str-eq-repl-emp-tgt-nemp" =>
-                  simplify_eq [smtstr_replace_empty_result_nonempty]
-                | "str-eq-repl-nemp-src-emp" =>
-                  simplify_eq [smtstr_replace_empty_source_nonempty]
-                | _ => missing_recipe ())
-          | RareIndexof =>
-              (case name of
-                  "str-indexof-self" => simplify [smtstr_indexof_self]
-                | "str-indexof-no-contains" =>
-                  simplify_eq [smtstr_indexof_no_contains]
-                | "str-indexof-oob" =>
-                  simplify_eq [integerTheory.int_gt, smtstr_indexof_oob]
-                | "str-indexof-oob2" =>
-                  simplify_eq
-                    [integerTheory.int_gt, smtstr_indexof_negative_start]
-                | "str-indexof-find-emp" =>
-                  simplify_eq [integerTheory.int_ge, smtstr_indexof_empty]
-                | "str-indexof-contains-pre" =>
-                  simplify_eq
-                    [integerTheory.int_gt, smtstr_indexof_concat_contains,
-                     smtstr_concat_assoc]
-                | "str-indexof-contains-concat-pre" =>
-                  metis
-                    [smtstr_indexof_concat_occurrence_right,
-                     smtstr_concat_assoc]
-                | "str-indexof-eq-irr" =>
-                  simplify_eq [integerTheory.int_le,
-                   smtstr_indexof_suffix_equal]
-                | _ => missing_recipe ())
-          | RareRegexStar => regex_family_prove ()
-          | RareConversionOrder =>
-              (case name of
-                  "str-is-digit-elim" =>
-                  apply_implication (law_instance
-                    smtstr_is_digit_elim (implication_target ()))
-                | "str-lt-elim" =>
-                  apply_implication (law_instance
-                    smtstr_lt_elim (implication_target ()))
-                | "str-leq-empty" => simplify [smtstr_le_empty_left]
-                | "str-leq-empty-eq" => simplify [smtstr_le_empty_right]
-                | "str-from-int-no-ctn-nondigit" =>
-                  simplify_eq [smtstr_from_int_no_nondigit_substring]
-                | _ => missing_recipe ())
-          | RareRegexOther => regex_family_prove ()
-          | RareRegexMembership =>
-              (case name of
-                  "str-in-re-range-elim" => simplify [smt_in_re_range_elim]
-                | "re-in-empty" => empty_or_inter ()
-                | "str-in-re-inter-elim" => empty_or_inter ()
-                | "re-in-sigma" => simplify [smt_in_re_allchar_len]
-                | "re-in-sigma-star" => simplify [smt_in_re_star_allchar]
-                | "str-in-re-contains" => simplify [smt_in_re_allchar_contains]
-                | "str-in-re-from-int-nemp-dig-range" =>
-                  simplify_eq
-                    [integerTheory.int_ge, smt_in_re_plus_digit,
-                     smtstr_from_int_nonempty, smtstr_from_int_digits]
-                | "str-in-re-from-int-dig-range" =>
-                  simplify [smt_in_re_star_digit, smtstr_from_int_digits]
-                | "re-in-cstring" => owning_procedure ()
-                | "re-in-comp" => owning_procedure ()
-                | "str-in-re-union-elim" => owning_procedure ()
-                | _ => missing_recipe ())
-          | RareSequence =>
-              (case name of
-                  "seq-rev-rev" => simplify [smtstr_rev_rev]
-                | "seq-len-rev" => simplify [smtstr_len_rev]
-                | "seq-rev-concat" => simplify [smtstr_rev_concat]
-                | "seq-len-unit" => owning_procedure ()
-                | "seq-nth-unit" => owning_procedure ()
-                | "seq-rev-unit" => owning_procedure ()
-                | _ => missing_recipe ())
-          | _ => missing_recipe ()
-        end
-      val theorem = family_prove ()
-        handle Feedback.HOL_ERR holerr =>
-          raise ERR name
-            ("cvc5-1.3.4 RARE rule " ^ name ^
-             " did not prove its exact declarative source recipe: " ^
-             Feedback.message_of holerr)
-    in
-      discharge_rare_inventory_contract name prems theorem
-    end
-
-  fun validate_rare_inventory_contract name prems conclusion synthesized =
-    let
-      val declared = case conclusion of
-          SOME declared => declared
-        | NONE => raise ERR name
-            ("cvc5-1.3.4 RARE rule " ^ name ^
-             " requires an explicit declared conclusion")
-      val _ = Term.aconv (Thm.concl synthesized) declared orelse
-        raise ERR name
-          ("cvc5-1.3.4 RARE rule " ^ name ^
-           " conclusion does not match its synthesized theorem")
-    in
-      discharge_rare_inventory_contract name prems synthesized
-    end
-
-  fun validate_recursive_rare_inventory_contract name prems conclusion
-      synthesized =
-    case conclusion of
-      NONE => discharge_rare_inventory_contract name prems synthesized
-    | SOME _ => raise ERR name
-        ("cvc5-1.3.4 recursive RARE rule " ^ name ^
-         " requires its authoritative omitted conclusion")
-
-  fun replay_rare_inventory admit state name prems conclusion located_args =
-    case rare_inventory_lookup name of
-      NONE => raise ERR "rare_inventory"
-        ("internal cvc5-1.3.4 RARE inventory drift: " ^ name)
-    | SOME entry =>
-        let
-          val args = List.map (fn (located : located_term) => #term located)
-            located_args
-          fun source_args recipe =
-            normalize_rare_source_arguments name (#formals recipe)
-              located_args
-          fun source_unsupported reason =
-            raise ERR name
-              ("unsupported cvc5-1.3.4 RARE rule " ^ name ^ ": " ^ reason)
-        in
-        case #replay_kind entry of
-           RareArgumentRewrite =>
-             validate_rare_inventory_contract name prems conclusion
-               (replay_rare_rewrite name args)
-         | RareRecursiveArgumentRewrite =>
-             validate_recursive_rare_inventory_contract name prems conclusion
-               (replay_rare_rewrite name args)
-         | RareSourceRecipe recipe =>
-             replay_rare_source_recipe admit (#family entry) name recipe
-               prems conclusion (source_args recipe)
-         | RareSourceUnsupported (_, reason) =>
-             source_unsupported reason
-         | RareStringRecipe _ =>
-             replay_inventory_string_rule admit name prems conclusion args
-         | RareContainsRefl =>
-             (* cvc5 may omit this conclusion. Its sole argument determines
-                the theorem, and neither form permits premises. *)
-             let val theorem = replay_str_contains_refl admit args in
-               case conclusion of
-                 NONE => discharge_rare_inventory_contract name prems theorem
-               | SOME _ =>
-                   validate_rare_inventory_contract name prems conclusion
-                     theorem
-             end
-         | RareContainsSplitChar =>
-             replay_contains_split_char prems conclusion args
-         | RareUnsupported diagnostic => raise ERR name diagnostic
-        end
-
-  fun unsupported_step (step as {id, rule, ...} : step) =
-    let
-      val conclusion_text =
-        case stated_conclusion step of
-          SOME located => Library.term_to_string (#term located)
-        | NONE => "<omitted>"
-    in
-      raise ERR "replay_step"
-        ("unsupported CPC step: rule=" ^ #name rule ^ "; namespace=" ^
-         namespace_name (#namespace rule) ^ "; step=" ^ id ^
-         "; conclusion=" ^ conclusion_text)
-    end
-
-  fun replay_step_admitted native_bag datatype_admit record_scope
+  fun replay_step_admitted datatype_admit record_scope
       strong_canon state (step : step) =
     SmtResource.replay_step (#name (#rule step)) (fn state =>
     (* Keep Seq admission failures opaque to every enclosing HOL_ERR rung.
        A graph invocation owns the outer scope when this worker is nested. *)
     SmtSeqProve.with_admission_errors (fn () =>
     let
-      val {id, conclusion = located_conclusion, instance = _, rule, premises,
+      val {id, pop_scope, conclusion = printed, instance = _, rule, premises,
         args = located_args, args_error} = step
-      val conclusion = Option.map
-        (fn (located : located_term) => #term located) located_conclusion
       val args = List.map (fn (located : located_term) => #term located)
         located_args
       val premise_steps = List.map
@@ -15812,34 +11243,21 @@ local
               (Thm.concl theorem)) theorem
         end
         handle Feedback.HOL_ERR _ => unavailable_result reason theorem
-      fun require_declared name theorem =
-        case conclusion of
-          NONE => theorem
-        | SOME target =>
-            if Term.aconv (Thm.concl theorem) target then theorem
-            else raise ERR name
-              "direct result differs from the declared conclusion"
       fun attempt work fallback =
         work () handle Feedback.HOL_ERR _ => fallback ()
       fun trans_phase name work =
         if cpc_trace_full () then
           profile ("CPC(trans:" ^ name ^ ")") work ()
         else work ()
-      fun canonical_handler name replay =
+      fun canonical_handler replay =
         let val exposed = List.map expose_true_equality prems in
-          require_declared name (replay exposed)
+          replay exposed
         handle Feedback.HOL_ERR _ =>
-          (restore_canonical_conclusion name conclusion
-             (replay
-               (List.map expose_true_equality
-                 (canonical_premises exposed)))
+          (replay (List.map expose_true_equality (canonical_premises exposed))
            handle Feedback.HOL_ERR _ =>
-             restore_strong_canonical_conclusion strong_canon
-               name conclusion
-               (replay
-                 (List.map expose_true_equality
-                   (List.map
-                     (Conv.CONV_RULE strong_canon) exposed))))
+             Conv.CONV_RULE strong_canon
+               (replay (List.map expose_true_equality
+                 (List.map (Conv.CONV_RULE strong_canon) exposed))))
         end
       fun checked_resolution () =
         let
@@ -15967,26 +11385,9 @@ local
             | [literal] => {term = term, provenance = #provenance literal}
             | _ => {term = term, provenance = ApplicationProvenance
                 ("or", List.map #provenance occurrences)}
-          fun same_declared_view result stated =
-            case (source_clause_literals result,
-                  source_clause_literals stated) of
-              (SOME left, SOME right) =>
-                ListPair.allEq (fn (l, r) => same_occurrence l r)
-                  (resolution_occurrences result left,
-                   resolution_occurrences stated right)
-            | _ => same_occurrence result stated
-          fun check_declared (result : located_term) =
-            case located_conclusion of
-              SOME stated =>
-                if not (same (#term result) (#term stated)) then
-                  bad "direct result differs from the declared conclusion"
-                else if not (same_declared_view result stated) then
-                  bad "declared clause changes source occurrences"
-                else stated
-            | NONE => result
           fun finish theorem occurrences =
             located_result name theorem
-              (check_declared (project (Thm.concl theorem) occurrences))
+              (project (Thm.concl theorem) occurrences)
           fun binary () =
             case (located_args, premise_steps) of
               ([polarity, term], [first, second]) =>
@@ -16105,7 +11506,6 @@ local
                   | SOME target =>
                       let
                         val target_term = #term target
-                        val checked = check_declared target
                         val target_view = case source_clause_literals target of
                             SOME terms => resolution_occurrences target terms
                           | NONE => semantic (Lib.K false) target_term
@@ -16136,7 +11536,7 @@ local
                                   "recorded clause omits a surviving literal"
                             | [] => List.map #term target_view
                       in located_result name
-                        (prove target_term proof_view) checked
+                        (prove target_term proof_view) target
                       end
                 end
             | [] => bad "expected a resolution premise"
@@ -16149,9 +11549,8 @@ local
               | _ => bad "macro resolution lacks its target clause")
           | _ => bad "unknown resolution rule"
         end
-      fun canonical_reordering () =
+      fun canonical_reordering target =
         let
-          val target = expect_one_arg "reordering" args
           fun contains_real_div term =
             Library.contains_const SmtReplayCanon.smt_rdiv_tm term orelse
             not (List.null
@@ -16175,102 +11574,104 @@ local
           handle Feedback.HOL_ERR _ =>
             replay_normalized_reordering strong_canon prems target
         end
-      (* This rule-specific result validates every SKOLEMIZE premise,
-         source boundary, and declared conclusion before a generic theorem
-         with the same conclusion can be reused.  On a cache miss dispatch
-         consumes it; NONE is retained only so an ablation can demonstrate
-         that dispatch itself also fails closed. *)
+      fun align_reordering target =
+        case premise_steps of
+          [premise] =>
+            (case (#clause (#result premise), source_clause_literals target) of
+               (SOME clause, SOME literals) => SmtClause.align literals clause
+             | _ => NONE)
+        | _ => NONE
+      fun reorder target = SmtResource.or_else
+        (fn () => replay_reordering prems [target])
+        (fn () => canonical_reordering target)
       val handler = #replay_handler rule
-      val rule_preflight =
-        ((case handler of
-            HSkolemize => SOME
-              (skolemize_preflight conclusion located_args premise_steps)
-          | _ => NONE)
-         handle Feedback.HOL_ERR holerr =>
-           raise ERR "replay_step"
-             ("CPC step " ^ id ^ " (rule " ^ #name rule ^
-              ") failed preflight: " ^ Feedback.message_of holerr))
-      (* Cache/proforma probe follows every rule-specific preflight.  We can
-         only probe a declared conclusion; omitted CPC conclusions are
-         rule-derived. *)
-      fun omitted_conclusion () =
-            (#omitted_bypasses (#cache_stats state) :=
-               !(#omitted_bypasses (#cache_stats state)) + 1;
-             profile_event "CPC(cache:omitted_conclusion)";
-             NONE)
-      val cached =
-        case conclusion of
-          NONE => omitted_conclusion ()
-        | SOME target =>
-            (case handler of
-               HScope => (profile_event "CPC(cache:scope_bypass)"; NONE)
-             | HSplit => (profile_event "CPC(cache:split_bypass)"; NONE)
-             | HIteRewrite => NONE
-             | HResolution => NONE
-             | HEqResolve => NONE
-             | HTrans => NONE
-             | HSymm => NONE
-             | HModusPonens => NONE
-             | HEvaluate => NONE
-             | _ => (SOME (cached_thm state target)
-                 handle Feedback.HOL_ERR _ => NONE))
-      fun check_conclusion result =
-        (profile "CPC(check:step_conclusion)" (fn () =>
-           case conclusion of
-             NONE => ()
-           | SOME target =>
-               if shared_aconv (Thm.concl (result_theorem result)) target
-               then ()
-               else raise ERR "replay_step" ("CPC rule " ^ #name rule ^
-                 " produced a conclusion different from its certificate")) ();
+      val (state_after, popped_hyp) =
+        if pop_scope then
+          let val (hyp, outer) = pop_scope_hyp state
+          in (outer, SOME hyp) end
+        else (state, NONE)
+      exception TargetError of Feedback.hol_error
+      fun read_target read input =
+        read input handle Feedback.HOL_ERR error => raise TargetError error
+      fun from_printed prove =
+        case read_target (Option.map Susp.force) printed of
+          NONE => opaque (prove NONE)
+        | SOME located =>
+            located_result (#name rule) (prove (SOME (#term located))) located
+      fun audit result =
+        (Option.app (fn hyp =>
+           check_scope_hypotheses hyp state_after (result_theorem result))
+           popped_hyp;
          result)
-      fun general_step target =
-        case target of
-          SOME located =>
-            located_result "general CPC step"
-              (SmtStepProve.prove prems (#term located)) located
+      fun general_step located =
+        let
+          val premises = case popped_hyp of
+              SOME hyp => List.map (discharge_scope hyp) prems
+            | NONE => prems
+        in
+          audit (located_result "general CPC step"
+            (profile "CPC(step:general)" (SmtStepProve.prove premises)
+              (#term located)) located)
+        end
+      fun target () = read_target stated_conclusion step
+      fun prove_stated () =
+        case target () of
+          SOME located => general_step located
         | NONE => unsupported_step step
-      fun fallback_target () =
-        if handler = HAciNorm andalso not (Option.isSome located_conclusion)
-        then case located_args of [target] => SOME target | _ => NONE
-        else stated_conclusion step
+      fun prove_rare_stated () =
+        case (Lib.total (Lib.assoc (#name rule)) rare_laws, popped_hyp) of
+          (SOME law, NONE) =>
+            (case target () of
+               NONE => unsupported_step step
+             | SOME located =>
+                 (profile "CPC(step:rare-law)" (fn () =>
+                    let
+                      fun premise tm =
+                        List.find (fn th =>
+                          let val conclusion = Thm.concl th in
+                            Portable.pointer_eq (conclusion, tm) orelse
+                            (SmtSkeletonProve.small_comparison conclusion tm
+                             andalso Term.aconv conclusion tm)
+                          end) prems
+                      val endpoint = #term located
+                      val theorem = SmtWordRewrite.match_law premise law endpoint
+                      val _ =
+                        if SmtSkeletonProve.small_comparison
+                             (Thm.concl theorem) endpoint then ()
+                        else raise Conv.UNCHANGED
+                    in located_result "CPC rare law" theorem located end) ()
+                  handle Conv.UNCHANGED => general_step located
+                       | Feedback.HOL_ERR error =>
+                           if SmtResource.is_limit error
+                           then raise Feedback.HOL_ERR error
+                           else general_step located))
+        | _ => prove_stated ()
       fun recover fast_error =
-        if handler = HAciNorm orelse CPC_RareInstance.is_rule (#name rule) then
-          (general_step (fallback_target ())
-          handle Feedback.HOL_ERR general_error =>
-            raise ERR "replay_step"
-              (Feedback.message_of fast_error ^
-               "; general step prover: " ^ Feedback.message_of general_error))
-        else raise Feedback.HOL_ERR fast_error
-      val (state, result) =
-        if handler = HScope then
-          let
-            val (state, theorem) =
-              profile ("CPC(handler:" ^ namespace_name (#namespace rule) ^
-                "/" ^ #name rule ^ ")")
-                (fn () => replay_scope state prems) ()
-          in
-            (state, check_conclusion (opaque theorem))
-          end
+        if handler = HFactoring andalso length premise_steps <> 1 then
+          raise Feedback.HOL_ERR fast_error
         else
-          let
-            val result = case cached of
-              SOME theorem =>
-                (case located_conclusion of
-                   SOME located =>
-                     check_conclusion
-                       (located_result "cached CPC step" theorem located)
-                 | NONE => raise ERR "replay_step"
-                     "omitted CPC conclusion unexpectedly used theorem cache")
+        let
+          val fallback = case target () of
+              SOME located => SOME located
             | NONE =>
-              (let
-                fun fast () =
-                  profile ("CPC(handler:" ^ namespace_name (#namespace rule) ^
-                    "/" ^ #name rule ^ ")") (fn () =>
-                    (case handler of
+                (case (handler, located_args) of
+                   (HAciNorm, [located]) => SOME located
+                 | _ => NONE)
+        in
+          case fallback of
+            NONE => raise Feedback.HOL_ERR fast_error
+          | SOME located =>
+              (general_step located
+               handle Feedback.HOL_ERR general_error =>
+                 raise ERR "replay_step" (Feedback.message_of fast_error ^
+                   "; general step prover: " ^
+                   Feedback.message_of general_error))
+        end
+      fun fast () =
+        case handler of
            HRefl =>
                let
-                 val theorem = replay_refl conclusion args
+                 val theorem = replay_refl args
                  val provenance =
                    case located_args of
                      [located] => EqualityProvenance
@@ -16292,55 +11693,39 @@ local
                in exact_result provenance theorem end
            | HSymm => replay_symm_result premise_steps
            | HTrans =>
-               (if List.exists (is_reglan_equiv o Thm.concl) prems then
-                  unavailable_result
-                    "RegLan transitivity uses semantic language equivalence"
-                    (require_declared "trans" (replay_trans prems))
-                else case conclusion of
-                  SOME _ =>
-                    opaque (require_declared "trans" (replay_trans prems))
-                | NONE => trans_phase "shared" (fn () =>
-                    replay_shared_trans_result premise_steps))
+               if List.exists (is_reglan_equiv o Thm.concl) prems then
+                 unavailable_result
+                   "RegLan transitivity uses semantic language equivalence"
+                   (replay_trans prems)
+               else trans_phase "shared" (fn () =>
+                 replay_shared_trans_result premise_steps)
            | HCong =>
-               (if Option.getOpt
-                     (Option.map is_reglan_equiv conclusion, false) orelse
-                   List.exists (is_reglan_equiv o Thm.concl) prems then
-                  (case conclusion of
-                     SOME target => unavailable_result
-                       "RegLan congruence uses semantic language equivalence"
-                       (replay_reglan_cong target prems)
-                   | NONE =>
-                       let val source = expect_one_arg "cong" args in
-                         unavailable_result
-                           "RegLan congruence uses semantic language equivalence"
-                           (if is_reglan_equiv source then
-                              replay_reglan_cong_from_source source prems
-                            else if Type.compare
-                              (Term.type_of source,
-                               reglan_ty) = EQUAL then
-                              replay_reglan_producer_cong_from_source
-                                source prems
-                            else
-                              replay_reglan_consumer_cong_from_source
-                                source prems)
-                       end)
-                else
-                  case located_args of
+               if List.exists (is_reglan_equiv o Thm.concl) prems then
+                 (case args of
+                    [source] => unavailable_result
+                      "RegLan congruence uses semantic language equivalence"
+                      (if is_reglan_equiv source then
+                         replay_reglan_cong_from_source source prems
+                       else if Type.compare
+                         (Term.type_of source, reglan_ty) = EQUAL then
+                         replay_reglan_producer_cong_from_source source prems
+                       else replay_reglan_consumer_cong_from_source source prems)
+                  | _ => from_printed
+                      (fn SOME target => replay_reglan_cong target prems
+                        | NONE => raise ERR "cong" "expected one CPC argument"))
+               else
+                 (case located_args of
                     [source] => replay_positional_cong source premise_steps
                   | _ => raise ERR "cong" "expected exactly one CPC :args term")
            | HHoCong => opaque ( replay_ho_cong prems)
            | HBetaReduce => opaque ( replay_beta_reduce args)
            | HLambdaElim => opaque ( replay_lambda_elim args)
            | HEqResolve =>
-               (case conclusion of
-                  SOME _ => opaque
-                    (require_declared "eq_resolve" (replay_eq_resolve prems))
-                | NONE =>
-                    let
-                      val (theorem, provenance) =
-                        replay_eq_resolve_with_provenance premise_steps
-                    in exact_result provenance theorem end)
-           | HContra => opaque ( canonical_handler "contra" replay_contra)
+               let
+                 val (theorem, provenance) =
+                   replay_eq_resolve_with_provenance premise_steps
+               in exact_result provenance theorem end
+           | HContra => opaque (canonical_handler replay_contra)
            | HFalseIntro => opaque ( replay_false_intro prems)
            | HFalseElim => opaque ( replay_false_elim prems)
            | HTrueElim => replay_true_elim_result premise_steps
@@ -16348,13 +11733,13 @@ local
            | HEvaluate =>
                conjunction_free_equality_result
                  "evaluation result contains an exact conjunction"
-                 (replay_evaluate conclusion args)
+                 (replay_evaluate args)
            | HAndElim =>
                (case premise_steps of
                   [premise_step] =>
                     let
                       val (theorem, provenance) =
-                        replay_and_elim conclusion args premise_step
+                        replay_and_elim args premise_step
                     in exact_result provenance theorem end
                 | _ => raise ERR "and_elim"
                     "expected exactly one CPC premise")
@@ -16402,26 +11787,26 @@ local
                in exact_result provenance theorem end
            | HImpliesElim => opaque ( replay_implies_elim prems)
            | HFactoring =>
-               clause_result "factoring has explicit occurrences"
-                 (replay_factoring premise_steps)
+               (case read_target (Option.map Susp.force) printed of
+                  NONE => replay_factoring premise_steps
+                | SOME target =>
+                    let
+                      val _ = expect_one_premise "factoring" prems
+                      val theorem = case align_reordering target of
+                          SOME clause => SmtClause.theorem clause
+                        | NONE => reorder (#term target)
+                    in located_result "factoring" theorem target end)
            | HReordering =>
                let
-                 val direct = case (premise_steps, located_args) of
-                     ([premise], [target]) =>
-                       (case (#clause (#result premise),
-                              source_clause_literals target) of
-                          (SOME clause, SOME literals) =>
-                            SmtClause.align literals clause
-                        | _ => NONE)
+                 val direct = case located_args of
+                     [target] => align_reordering target
                    | _ => NONE
                in case direct of
                    SOME clause => located_result "reordering"
                      (SmtClause.theorem clause) (List.hd located_args)
                  | NONE =>
                      let
-                       val theorem = SmtResource.or_else
-                         (fn () => replay_reordering prems args)
-                         canonical_reordering
+                       val theorem = reorder (expect_one_arg "reordering" args)
                      in case located_args of
                          [target] =>
                            if Term.aconv (Thm.concl theorem) (#term target) then
@@ -16434,7 +11819,7 @@ local
                        | _ => raw_unavailable_result
                            "reordering lacks one recorded target" theorem end
                end
-           | HExistsElim => opaque ( replay_rare_rewrite "exists-elim" args)
+           | HExistsElim => opaque (replay_exists_elim (expect_one_arg "exists-elim" args))
            | HSplit =>
                (case (prems, args) of
                   ([], [p]) =>
@@ -16457,28 +11842,24 @@ local
                opaque (replay_not_equiv_elim1 prems)
            | HNotEquivElim2 =>
                opaque (replay_not_equiv_elim2 prems)
-           | HEquivElim2 => opaque ( replay_equiv_elim2 conclusion prems)
-           | HEquivElim1 => opaque ( replay_equiv_elim1 conclusion prems)
+           | HEquivElim2 => opaque (replay_equiv_elim2 prems)
+           | HEquivElim1 => opaque (replay_equiv_elim1 prems)
            | HArithRule =>
                replay_arith_rule_result (#name rule) located_args
-           | HArithRel =>
-               let
-                 val () = profile_event
-                   (case conclusion of
-                      SOME _ => "CPC(arith_rel:dispatch/declared)"
-                    | NONE => "CPC(arith_rel:dispatch/omitted)")
-               in opaque (replay_arith_rel prems args) end
-           | HArithAbsEq => opaque ( replay_arith_abs_eq args)
-           | HArithAbsIntGt => opaque ( replay_arith_abs_int_gt args)
+           | HArithRel => opaque (replay_arith_rel prems args)
            | HArraysSelectConst => opaque ( replay_arrays_select_const args)
            | HArraysReadOverWrite => opaque (
-               replay_arrays_read_over_write (#name rule) prems conclusion args)
-           | HIteNegBranch => replay_ite_neg_branch located_args prems
-           | HIteRewrite =>
-               replay_ite_rewrite (#name rule) prems located_args
-           | HTrust => opaque
-               (replay_trust_admitted native_bag datatype_admit
-                  false state prems args)
+               replay_arrays_read_over_write (#name rule) prems args)
+           | HTrust =>
+               let
+                 val prove = replay_trust_admitted state prems
+               in
+                 case target () of
+                   SOME located =>
+                     located_result (#name rule) (prove (#term located))
+                       located
+                 | NONE => opaque (prove (expect_one_arg "trust" args))
+               end
            | HIteEq => opaque ( replay_ite_eq args)
            | HIteElim1 => opaque ( replay_ite_elim1 prems)
            | HIteElim2 => opaque ( replay_ite_elim2 prems)
@@ -16507,7 +11888,7 @@ local
                      "quantifier rewrite lacks one exact equality argument"
                      theorem
                end
-           | HAlphaEquiv => opaque ( replay_alpha_equiv args)
+           | HAlphaEquiv => opaque (replay_alpha_equiv located_args)
            | HProcessScope =>
                (case record_scope of NONE =>
                   opaque (replay_process_scope strong_canon args prems)
@@ -16554,63 +11935,52 @@ local
                    replay_and_intro premise_steps
                in exact_result provenance theorem end
            | HSkolemize =>
-               (case rule_preflight of
-                  SOME result => result
-                | NONE =>
-                    skolemize_preflight conclusion located_args premise_steps)
+               replay_skolemize target premise_steps
            | HArithMultNeg => opaque ( replay_arith_mult_neg args)
            | HArithMultPos => opaque ( replay_arith_mult_pos args)
            | HArithMultSign => opaque ( replay_arith_mult_sign args)
            | HArithTrichotomy =>
-               opaque (replay_arith_trichotomy conclusion prems)
+               opaque (replay_arith_trichotomy prems)
            | HArithReduction =>
                let
-                 val (theorem, provenance) = replay_arith_reduction args
+                 val (theorem, provenance) =
+                   replay_arith_reduction target located_args
                in exact_result provenance theorem end
-           | HArithMaxGeq1 => opaque ( replay_arith_max_geq1 args)
-           | HArithMaxGeq2 => opaque ( replay_arith_max_geq2 args)
-           | HArithMinLt2 => opaque ( replay_arith_min_lt2 args)
            | HIntTightLb => opaque ( replay_int_tight_lb prems)
            | HIntTightUb => opaque ( replay_int_tight_ub prems)
-           | HModusPonens => opaque
-               (require_declared "modus_ponens" (replay_modus_ponens prems))
+           | HModusPonens => opaque (replay_modus_ponens prems)
            | HArithSumUb => opaque ( replay_arith_sum_ub prems)
            | HArithMultAbsComparison => opaque (
-               replay_arith_mult_abs_comparison prems conclusion)
+               replay_arith_mult_abs_comparison prems)
            | HAciNorm =>
                (case located_args of
                   [target] =>
                     let
                       val theorem =
                         replay_aci_norm_admitted datatype_admit args
-                      val (target_left, target_right) =
-                        boolSyntax.dest_eq (#term target)
                       val theorem =
-                        if Portable.pointer_eq
-                             (boolSyntax.lhs (Thm.concl theorem),
-                              target_left) then theorem
-                        else Thm.TRANS (Thm.REFL target_left) theorem
-                      val theorem =
-                        if Portable.pointer_eq
-                             (boolSyntax.rhs (Thm.concl theorem),
-                              target_right) then theorem
-                        else Thm.TRANS theorem (Thm.REFL target_right)
+                        if is_reglan_equiv (#term target) then theorem
+                        else
+                          let
+                            val (target_left, target_right) =
+                              boolSyntax.dest_eq (#term target)
+                            val theorem =
+                              if Portable.pointer_eq
+                                   (boolSyntax.lhs (Thm.concl theorem),
+                                    target_left) then theorem
+                              else Thm.TRANS (Thm.REFL target_left) theorem
+                          in
+                            if Portable.pointer_eq
+                                 (boolSyntax.rhs (Thm.concl theorem),
+                                  target_right) then theorem
+                            else Thm.TRANS theorem (Thm.REFL target_right)
+                          end
                     in
                       located_result "aci_norm result" theorem target
                     end
                 | _ => unavailable_result
                     "aci_norm lacks one exact target occurrence"
                     (replay_aci_norm_admitted datatype_admit args))
-           | HBvWordRewrite => opaque
-               (replay_bv_word_rewrite (#name rule) args)
-           | HBvXorDuplicate => opaque ( replay_bv_xor_duplicate args)
-           | HBvNotIdemp => opaque ( replay_bv_not_idemp args)
-           | HBvZeroExtendEliminate0 =>
-               opaque (replay_bv_zero_extend_eliminate_0 args)
-           | HBvShlByConst0 => opaque ( replay_bv_shl_by_const_0 args)
-           | HBvShlByConst2 => opaque ( replay_bv_shl_by_const_2 args)
-           | HBvLshrByConst0 => opaque ( replay_bv_lshr_by_const_0 args)
-           | HBvAshrByConst0 => opaque ( replay_bv_ashr_by_const_0 args)
            | HBvBitwiseSlicing =>
                let val theorem = replay_bv_bitwise_slicing args in
                  case located_args of
@@ -16629,97 +11999,144 @@ local
                      "bv_poly_norm exact target" theorem target
                  | _ => opaque theorem
                end
-           | HBvPolyNormEq =>
-               let val theorem = replay_bv_poly_norm_eq args in
-                 case located_args of
-                   [target] => located_result
-                     "bv_poly_norm_eq exact target" theorem target
-                 | _ => opaque theorem
-               end
            | HSeqRewrite => opaque (
-               replay_seq_rewrite datatype_admit (#name rule)
-                 prems conclusion args)
-           | HRareInventory => opaque (
-               replay_rare_inventory datatype_admit state (#name rule)
-                 prems conclusion located_args)
-           | HSets =>
-               opaque (replay_sets state (#name rule) prems conclusion args)
+               replay_seq_rewrite datatype_admit (#name rule) args)
            | HArraysExt =>
                if List.null args then
-                 opaque (require_declared "arrays_ext"
-                   (replay_ext "arrays_ext" prems))
+                 opaque (replay_ext "arrays_ext" prems)
                else raise ERR "arrays_ext" "expected no arguments"
-           | HSetsExt => opaque ( replay_ext "sets_ext" prems)
+           | HSetsExt => opaque (replay_ext "sets_ext" prems)
            | HSetsRewrite => opaque (
-               replay_sets state (#name rule) prems conclusion args)
+               replay_sets state (#name rule) prems args)
            | HRewrite =>
-               let
-                 val theorem = replay_rare_rewrite (#name rule) args
-               in
-                 exact_result
-                   (rare_rewrite_provenance (#name rule) located_args
-                      theorem) theorem
-               end
+               (case located_args of
+                  [located] =>
+                    let
+                      val proof =
+                        case #name rule of
+                          "absorb" => replay_absorb
+                        | "distinct-elim" => distinct_lemma
+                        | "distinct-false" => distinct_lemma
+                        | _ => raise ERR (#name rule)
+                            "unsupported CPC rewrite"
+                      val theorem = proof (#term located)
+                    in
+                      if Term.aconv (#term located) (Thm.concl theorem) then
+                        exact_result (#provenance located) theorem
+                      else exact_result (conjunction_free_semantic_provenance
+                        ("CPC rewrite " ^ #name rule) (Thm.concl theorem))
+                        theorem
+                    end
+                | _ => raise ERR (#name rule) "expected one CPC argument")
            | HDatatype => opaque ( replay_datatype datatype_admit args)
            | HDtSplit => opaque
                (replay_dt_split_with_admission datatype_admit args)
            | HDtCycle => datatype_result replay_dt_cycle
            | HDatatypeEq => datatype_result replay_datatype_eq
            | HResolution => checked_resolution ()
-           | HBool => opaque ( replay_bool prems conclusion)
-           | HArith => opaque ( replay_arith prems conclusion)
-           | HString => opaque (
-               replay_string datatype_admit state (#name rule)
-                 prems conclusion args)
-           | HArray => unsupported_step step
-           | HStepProve => general_step (stated_conclusion step)
-           (* Unreachable: scope is replayed above, before the cache
-              (the [handler = HScope] branch). *)
-           | HScope => unsupported_step step)) ()
-              in
-                if handler = HStepProve then fast ()
-                else (check_conclusion (fast ())
-                  handle Feedback.HOL_ERR fast_error => recover fast_error)
-              end
-           handle Conv.UNCHANGED =>
-             raise ERR "replay_step"
-               ("CPC step " ^ id ^ " (rule " ^ #name rule ^
-                ") failed: proof-producing conversion reported unchanged")
-                | Feedback.HOL_ERR holerr =>
-             raise ERR "replay_step"
-               ("CPC step " ^ id ^ " (rule " ^ #name rule ^
-                ") failed: " ^ Feedback.message_of holerr ^
-                (case args_error of
-                   NONE => ""
-                 | SOME reason => "; " ^ reason)))
-          in (state, result) end
-      val theorem = result_theorem result
-      val result =
-        if handler = HSplit orelse handler = HResolution then result
-        else case located_conclusion of
-          SOME located =>
-            let
-              val clause = case clause_from_located theorem located of
-                  SOME exact => SOME exact
-                | NONE => #clause result
-              val located = case result_provenance result of
-                  UnavailableProvenance _ => result_located result
-                | _ => located
-            in {thm = theorem, located = located, clause = clause} end
-        | NONE => result
-      val state = cache_step state id (#name rule) result
-      val state =
-        if Option.isSome cached orelse not (Option.isSome located_conclusion) then
-          state
-        else cache_thm state theorem
+           | HString =>
+               let
+                 val value_operand =
+                   case located_args of
+                     [{provenance = StringReductionValueOperand, ...}] => true
+                   | _ => false
+               in opaque
+                 (replay_string datatype_admit state value_operand
+                   (#name rule) prems args)
+               end
+           | HCoreLaw law =>
+               let
+                 val located_target = ref NONE
+                 val positional_result = ref NONE
+                 fun congruence () =
+                   case located_args of
+                     [source] =>
+                       let val result =
+                         replay_positional_cong source premise_steps
+                       in
+                         positional_result := SOME result;
+                         result_theorem result
+                       end
+                   | _ => raise ERR "cong" "expected one application argument"
+                 fun stated () =
+                   let val located = target () in
+                     located_target := located;
+                     Option.map (fn (tm : located_term) => #term tm) located
+                   end
+                 val string_result = ref NONE
+                 val theorem = CPC_CoreLaw.prove_lazy law
+                   {premises = prems, args = args, stated = stated,
+                    congruence = congruence,
+                    premise_sources = fn () => List.map step_provenance
+                      premise_steps,
+                    record_result = fn source => string_result := SOME source,
+                    distinct_value = prove_distinct_value datatype_admit}
+               in
+                 case (!positional_result, !located_target, !string_result) of
+                   (SOME result, _, _) => result
+                 | (_, SOME located, _) =>
+                     located_result (#name rule) theorem located
+                 | (_, _, SOME located) =>
+                     located_result (#name rule) theorem located
+                 | _ =>
+                     (case located_args of
+                        [located] =>
+                          if Library.same_term (#term located)
+                              (Thm.concl theorem)
+                          then located_result (#name rule) theorem located
+                          else opaque theorem
+                      | _ => opaque theorem)
+               end
+           | HStepProve => prove_rare_stated ()
+           | HScope => unsupported_step step
+      fun direct () =
+        profile ("CPC(handler:" ^ namespace_name (#namespace rule) ^
+          "/" ^ #name rule ^ ")") (fn () =>
+          case popped_hyp of
+            SOME hyp =>
+              if handler = HScope then
+                audit (opaque
+                  (discharge_scope hyp (expect_one_premise "scope" prems)))
+              else prove_stated ()
+          | NONE => fast ()) ()
+      fun dispatch () =
+        case handler of
+          HCoreLaw _ => direct ()
+        | HStepProve => direct ()
+        | HTrust => direct ()
+        | _ =>
+            if pop_scope andalso handler <> HScope then direct ()
+            else (direct () handle Feedback.HOL_ERR err =>
+              if handler = HArithRule andalso #name rule = "arith_poly_norm"
+                 andalso SmtResource.is_limit err
+              then raise Feedback.HOL_ERR err
+              else recover err)
+      fun report holerr =
+        raise ERR "replay_step"
+          ("CPC step " ^ id ^ " (rule " ^ #name rule ^
+           ") failed: " ^ Feedback.message_of holerr ^
+           (case args_error of
+              NONE => ""
+            | SOME reason => "; " ^ reason))
+      val (result, theorem) =
+        (let
+           val result = dispatch ()
+         in (result, result_theorem result) end)
+        handle Conv.UNCHANGED =>
+          raise ERR "replay_step"
+            ("CPC step " ^ id ^ " (rule " ^ #name rule ^
+             ") failed: proof-producing conversion reported unchanged")
+        | TargetError holerr => report holerr
+        | Feedback.HOL_ERR holerr => report holerr
+      val state = cache_step state_after id (#name rule) result
     in
-      (state,
+      (if theorem_cache_enabled state then cache_thm state theorem else state,
        theorem)
     end)) state
 
   (* All legacy/default entries retain the original opaque scope result. *)
   fun replay_step_with_scope_boundary record_scope strong_canon state step =
-    replay_step_admitted true (SmtDatatypeProve.default_admission ())
+    replay_step_admitted (SmtDatatypeProve.default_admission ())
       record_scope strong_canon state step
 
   fun replay_step strong_canon state step =
@@ -16760,9 +12177,7 @@ local
              "CPC(handler:ProofRule/cnf_or_neg)",
              "CPC(chain:refute)",
              "CPC(trans:shared/compare)",
-             "CPC(trans:shared/nodewise)",
-             "CPC(xor_tautology:simp)_OK",
-             "CPC(xor_tautology:taut)_OK"]
+             "CPC(trans:shared/nodewise)"]
           val ranked = Listsort.sort
             (fn ((_, left), (_, right)) =>
               Time.compare (#usr right, #usr left)) results
@@ -16842,7 +12257,7 @@ local
       datatype use_count_bucket =
           Entries of (string * int ref) list
         | Tree of (string,int ref) Redblackmap.dict
-      (* A prime cap reduces collisions among sequential solver IDs. *)
+      (* The prime plateau steers larger proofs to fixed-size buckets. *)
       val max_buckets = 262147
       val bucket_count = 2 * Int.min (command_count,max_buckets div 2) + 1
       val use_counts = Array.array (bucket_count,Entries [])
@@ -16943,26 +12358,26 @@ local
               val thm = Thm.ASSUME term
               val state = cache_step (assert_hyp state term) id "assume"
                 (exact_result provenance thm)
-            in (cache_thm state thm, thm) end
+            in (state, thm) end
         | ASSUME (id, {term, provenance}) :: rest =>
             let
               val thm = Thm.ASSUME term
               val state = cache_step (assert_hyp state term) id "assume"
                 (exact_result provenance thm)
-              val state = discard_unreferenced (cache_thm state thm) id
+              val state = discard_unreferenced state id
             in loop state rest end
         | [ASSUME_PUSH (id, {term, provenance})] =>
             let
               val thm = Thm.ASSUME term
               val state = cache_step (push_scope_hyp state term) id
                 "assume-push" (exact_result provenance thm)
-            in (cache_thm state thm, thm) end
+            in (state, thm) end
         | ASSUME_PUSH (id, {term, provenance}) :: rest =>
             let
               val thm = Thm.ASSUME term
               val state = cache_step (push_scope_hyp state term) id
                 "assume-push" (exact_result provenance thm)
-              val state = discard_unreferenced (cache_thm state thm) id
+              val state = discard_unreferenced state id
             in loop state rest end
         | [STEP step] =>
             let
@@ -16982,176 +12397,6 @@ local
               val state = finish state (#id step) (#premises step)
             in loop state rest end
     in loop initial commands end
-
-  (* Replay heaps load without a current theory; derive these rules on use. *)
-  val array_set_echo_conv = Susp.delay (fn () =>
-    let
-      val element = Type.alpha
-      val x = Term.mk_var ("x", element)
-      val s = Term.mk_var ("s", Type.--> (element, Type.bool))
-      val applied = List.map
-        (Rewrite.PURE_REWRITE_RULE [pred_setTheory.SPECIFICATION])
-        [pred_setTheory.IN_INSERT, pred_setTheory.IN_DELETE]
-      fun prove (left, right) = Drule.GEN_ALL
-        (Tactical.TAC_PROOF (([], boolSyntax.mk_eq (left, right)),
-          Tactical.THEN
-            (Tactic.CONV_TAC (Conv.REWR_CONV boolTheory.FUN_EQ_THM),
-             Tactical.THEN (Tactic.GEN_TAC,
-               Tactical.THEN
-                 (Rewrite.PURE_REWRITE_TAC
-                    (applied @ [combinTheory.APPLY_UPDATE_THM,
-                      pred_setTheory.EMPTY_DEF, pred_setTheory.UNIV_DEF,
-                      combinTheory.K_THM]),
-                  Tactical.THEN
-                    (Tactic.CONV_TAC (Conv.DEPTH_CONV Thm.BETA_CONV),
-                     Tactical.THEN
-                       (Tactical.REPEAT boolLib.COND_CASES_TAC,
-                        bossLib.ASM_SIMP_TAC boolSimps.bool_ss
-                          [boolTheory.EQ_SYM_EQ])))))))
-      fun update value = Term.mk_comb (combinSyntax.mk_update (x, value), s)
-      val equations = List.map prove
-        [(pred_setSyntax.mk_insert (x, s), update boolSyntax.T),
-         (pred_setSyntax.mk_delete (s, x), update boolSyntax.F),
-         (pred_setSyntax.mk_empty element,
-          combinSyntax.mk_K_1 (boolSyntax.F, element)),
-         (pred_setSyntax.mk_univ element,
-          combinSyntax.mk_K_1 (boolSyntax.T, element))]
-      val diff_applied = Rewrite.PURE_REWRITE_RULE
-        [pred_setTheory.SPECIFICATION] pred_setTheory.IN_DIFF
-    in
-      Conv.QCONV (Conv.THENC
-        (Rewrite.PURE_REWRITE_CONV
-           (pred_setTheory.SPECIFICATION :: pred_setTheory.SUBSET_applied ::
-            diff_applied :: equations),
-         Conv.DEPTH_CONV Thm.BETA_CONV))
-    end)
-
-  fun contains_array_set_echo term =
-    Lib.can (HolKernel.find_term (fn tm =>
-      combinSyntax.is_update_comb tm orelse combinSyntax.is_K_1 tm orelse
-      pred_setSyntax.is_in tm orelse pred_setSyntax.is_insert tm orelse
-      pred_setSyntax.is_delete tm orelse pred_setSyntax.is_empty tm orelse
-      pred_setSyntax.is_univ tm orelse pred_setSyntax.is_subset tm orelse
-      pred_setSyntax.is_diff tm)) term
-
-  val finite_bag_tm = Term.prim_mk_const {Thy = "bag", Name = "FINITE_BAG"}
-  val fp_intro_tm = Term.prim_mk_const {Thy = "smtfloat", Name = "smtfp_intro"}
-  val str_inj_tm = Term.prim_mk_const {Thy = "smtstring", Name = "str_inj"}
-
-  fun is_finite_bag tm =
-    Term.is_comb tm andalso
-    Library.same_const finite_bag_tm (Term.rator tm)
-
-  fun is_finiteness tm = pred_setSyntax.is_finite tm orelse is_finite_bag tm
-
-  fun has_finite_image tm =
-    SmtResource.exists_dag (fn image =>
-      Term.is_comb image andalso
-      (Library.same_const fp_intro_tm (Term.rator image) orelse
-       Library.same_const str_inj_tm (Term.rator image)) andalso
-      SmtResource.exists_dag is_finiteness (Term.rand image)) tm
-
-  (* On finite element types every set is finite. A parsed bag literal's
-     support is contained in the singleton of its key. *)
-  fun finite_collection_leaf tm =
-    let
-      fun finite_subset bound subset included =
-        Thm.MP (Drule.ISPECL [pred_setSyntax.dest_finite (Thm.concl bound),
-          subset] pred_setTheory.SUBSET_FINITE_I) (Thm.CONJ bound included)
-      fun finite_univ set =
-        let val ty = pred_setSyntax.dest_set_type (Term.type_of set)
-        in
-          if Type.compare (ty, Type.bool) = EQUAL then
-            finite_subset cardinalityCoreTheory.FINITE_BOOL set
-              (Drule.ISPEC set pred_setTheory.SUBSET_UNIV)
-          else if Library.finite_element_type ty then
-            Drule.ISPEC set wordsTheory.WORD_FINITE
-          else raise Conv.UNCHANGED
-        end
-      fun bag_support bag set =
-        if Library.finite_element_type (bagSyntax.base_type bag) then
-          finite_univ set
-        else
-          let
-            val (variable, body) = Term.dest_abs bag
-            val (test, _, _) = boolSyntax.dest_cond body
-            val (left, key) = boolSyntax.dest_eq test
-            val _ = Term.aconv variable left andalso
-              not (Term.free_in variable key) orelse raise Conv.UNCHANGED
-            val singleton = pred_setSyntax.mk_set [key]
-            val rule = finite_subset
-              (Drule.ISPEC key pred_setTheory.FINITE_SING) set
-            val subset = pred_setSyntax.mk_subset (set, singleton)
-            val checked = simpLib.SIMP_PROVE
-              (simpLib.++ (boolSimps.bool_ss, numSimps.ARITH_ss))
-              [pred_setTheory.SUBSET_DEF, pred_setTheory.IN_SING,
-               bagTheory.IN_SET_OF_BAG, bagTheory.BAG_IN, bagTheory.BAG_INN,
-               boolTheory.COND_RAND, boolTheory.COND_RATOR,
-               boolTheory.COND_EXPAND] subset
-          in rule checked end
-    in
-      if is_finite_bag tm then
-        let
-          val conversion = Conv.REWR_CONV
-            (Conv.GSYM bagTheory.FINITE_SET_OF_BAG) tm
-          val set = pred_setSyntax.dest_finite
-            (boolSyntax.rhs (Thm.concl conversion))
-        in
-          Thm.EQ_MP (Thm.SYM conversion) (bag_support (Term.rand tm) set)
-        end
-      else finite_univ (pred_setSyntax.dest_finite tm)
-    end
-
-  (* Each rule asks only about immediate collection operands. Instantiating
-     the rule directly avoids the simplifier's conditional rewrite depth. *)
-  val finite_collection_rules = Susp.delay (fn () =>
-    let
-      val facts = [pred_setTheory.FINITE_EMPTY, bagTheory.FINITE_EMPTY_BAG]
-      val implications =
-        [pred_setTheory.FINITE_INTER, pred_setTheory.FINITE_DIFF,
-         bagTheory.FINITE_BAG_INSERT, bagTheory.FINITE_BAG_DIFF,
-         bagTheory.BAG_INTER_FINITE]
-      val equivalences =
-        [pred_setTheory.FINITE_INSERT, pred_setTheory.FINITE_DELETE,
-         pred_setTheory.FINITE_UNION, bagTheory.FINITE_BAG_UNION,
-         bagTheory.FINITE_BAG_MERGE]
-      val from_operands = #2 o Thm.EQ_IMP_RULE o Drule.SPEC_ALL
-    in
-      List.map (Drule.PART_MATCH (Lib.snd o boolSyntax.strip_imp))
-        (List.concat (List.map Drule.IMP_CANON
-          (facts @ implications @ List.map from_operands equivalences)))
-    end)
-
-  fun finite_image_canon asms =
-    let
-      val facts = HOLset.addList (Term.empty_tmset,
-        List.filter is_finiteness asms)
-      val rules = Susp.force finite_collection_rules
-      fun prove_finite tm =
-        if HOLset.member (facts, tm) then Thm.ASSUME tm
-        else
-          case Lib.total finite_collection_leaf tm of
-            SOME theorem => theorem
-          | NONE => Lib.tryfind (apply_rule tm) rules
-      and apply_rule tm select =
-        let
-          val instance = select tm
-          val (premises, _) = boolSyntax.strip_imp (Thm.concl instance)
-        in Drule.LIST_MP (List.map prove_finite premises) instance end
-      fun proved_atom accepts tm =
-        if accepts tm then
-          Drule.EQT_INTRO (prove_finite tm)
-          handle Feedback.HOL_ERR _ => raise Conv.UNCHANGED
-        else raise Conv.UNCHANGED
-      (* Try the original atom first, as the emitter does. Rewriting an
-         operand first can hide the exact context fact that proves it. *)
-    in
-      fn accepts => fn after_atoms => fn tm =>
-        (SmtResource.check_nodes "finite_image_canon"
-           SmtResource.term_nodes_up_to SmtResource.max_bv_replay_term_nodes tm;
-         Conv.EVERY_CONV [Conv.TOP_SWEEP_CONV (proved_atom accepts),
-           after_atoms, SmtReplayCanon.cpc_canon_conv] tm)
-    end
 
   fun index_hypotheses reuse_context context prove =
     let
@@ -17208,18 +12453,112 @@ local
         end
     end
 
-  (* cvc5's preprocessing can expose canonical arithmetic spellings, record
-     and datatype eliminators, and FP bit representations in a proof
-     assumption while the HOL goal retains its surface form.  Discharge only
-     hypotheses that follow from the original replay context; this is a
-     checked normalization bridge, never an assumption drop. *)
-  fun remove_extra_hyps bag_arrays retry (asl, g, thm) =
+  (* Recognize the definition spine before opening any native binders.
+     The count-only bodies are used solely for testing the syntax. *)
+  fun instantiate_isolated_definition free_vars context_vars (hyp, result) =
     let
-      val context = boolSyntax.mk_neg g :: asl
-      val expected = HOLset.addList (Term.empty_tmset, context)
-      val bad_hyps = HOLset.difference (Thm.hypset thm, expected)
-      val reuse_context = HOLset.numItems bad_hyps > 1
-      val index_context = index_hypotheses reuse_context context
+      val operation = "instantiate_isolated_definition"
+      fun decline () = raise ERR operation "no isolated definition"
+      fun forall_body term =
+        if Term.is_comb term andalso
+           Term.same_const boolSyntax.universal (Term.rator term) andalso
+           Term.is_abs (Term.rand term) then SOME (Term.rand term)
+        else NONE
+      fun candidate arity term =
+        case forall_body term of
+          SOME binder => candidate (arity + 1)
+            (SmtReplayTermBridge.count_body binder)
+        | NONE =>
+            case Lib.total boolSyntax.dest_eq term of
+              SOME (left, _) =>
+                let val (head, args) = boolSyntax.strip_comb left in
+                  if Term.is_var head andalso List.length args = arity andalso
+                     List.all Term.is_var args then head
+                  else decline ()
+                end
+            | NONE => decline ()
+      val variable = candidate 0 hyp
+      fun has_variable vars = HOLset.member (vars, variable)
+      val others = HOLset.delete (Thm.hypset result, hyp)
+      val _ = if has_variable (Susp.force context_vars) orelse
+        Option.isSome (HOLset.find (has_variable o free_vars) others)
+        then decline () else ()
+      (* Kernel INST visits the whole sequent even when its substitution
+         changes only the definition. Charge the unfolded occurrences. *)
+      val maximum = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
+      fun admit (term, remaining) =
+        if SOME maximum = Int.maxInt then remaining
+        else
+          let val size = SmtResource.term_nodes_up_to remaining term in
+            if size > remaining then SmtResource.node_limit operation maximum
+            else remaining - size
+          end
+      val remaining = admit (hyp, maximum)
+      val original_vars = free_vars hyp
+      fun open_parameters parameters theorem =
+        case forall_body (Thm.concl theorem) of
+          NONE => (List.rev parameters, Thm.concl theorem)
+        | SOME binder =>
+            let
+              val (domain, _) = Type.dom_rng (Term.type_of binder)
+              fun fresh_variable () =
+                let val fresh = Term.genvar domain in
+                  if HOLset.member (original_vars, fresh)
+                  then fresh_variable () else fresh
+                end
+              val fresh = fresh_variable ()
+            in
+              open_parameters (fresh :: parameters) (Thm.SPEC fresh theorem)
+            end
+      val (parameters, equation) = open_parameters [] (Thm.ASSUME hyp)
+      val (left, right) = boolSyntax.dest_eq equation
+      val (head, arguments) = boolSyntax.strip_comb left
+      val _ = if Term.aconv variable head andalso
+        ListPair.allEq (fn (x, y) => Term.aconv x y) (parameters, arguments)
+        andalso not (has_variable (free_vars right)) then () else decline ()
+      val _ = HOLset.foldl admit
+        (admit (Thm.concl result, remaining)) others
+      val value = boolSyntax.list_mk_abs (parameters, right)
+      fun apply (parameter, theorem) =
+        let val equation = Thm.AP_THM theorem parameter in
+          Thm.TRANS equation
+            (Thm.BETA_CONV (boolSyntax.rhs (Thm.concl equation)))
+        end
+      val instance = List.foldl apply (Thm.REFL value) parameters
+      val definition = Thm.GENL parameters instance
+    in
+      Drule.PROVE_HYP definition
+        (Thm.INST [{redex = variable, residue = value}] result)
+    end
+
+  (* Match a deferred array bag echo to a source hypothesis with the same
+     pointwise count meaning. Cache the checked result for closure. *)
+  fun array_bag_echoes reuse context =
+    let
+      val conv = SmtBagProve.count_echo_conv
+      val lookup = index_hypotheses reuse context
+        (Conv.CONV_RULE conv o Thm.ASSUME)
+      val cache = SmtReplayCanon.new_pointer_table ()
+      fun prove hyp =
+        let val equation = conv hyp in
+          Drule.EQT_ELIM equation handle Feedback.HOL_ERR _ => lookup equation
+        end
+      fun checked hyp = Exn.Res
+        (profile "CPC(closure:array_bag_echo)"
+          (SmtResource.with_cpu_time SmtResource.max_hypothesis_entailment_time
+            (fn _ => SmtResource.raise_limit "array_bag_echoes"
+              "bag echo timeout") prove) hyp)
+        handle failure as Feedback.HOL_ERR detail =>
+          if SmtResource.is_limit detail then raise failure
+          else Exn.Exn failure
+    in
+      fn hyp => Exn.release
+        (SmtPointerTable.memo cache hyp (fn () => checked hyp))
+    end
+
+  fun canonical_source_match context =
+    let
+      val index_context = index_hypotheses true context
       (* Match assumptions only after both sides pass through the same proved
          canonical conversion.  In particular, this absorbs cvc5's SMT-LIB
          ceiling-as-negated-floor spelling without a dedicated bridge rung. *)
@@ -17244,170 +12583,116 @@ local
           profile_event "CPC(canon:assumption-interface)";
           theorem
         end
-      (* cvc5 chooses native set and bag encodings independently. Try each
-         possible choice that can replace a finiteness atom. *)
-      val finite_image_matches = Susp.delay (fn () =>
+    in profile "CPC(remove_extra_hyps:canonical_assumption)"
+         prove_canonical_hyp end
+
+  (* cvc5's preprocessing can expose canonical arithmetic spellings, record
+     and datatype eliminators, and FP bit representations in a proof
+     assumption while the HOL goal retains its surface form.  Discharge only
+     hypotheses that follow from the original replay context; this is a
+     checked normalization bridge, never an assumption drop. *)
+  fun remove_extra_hyps prefer_retry retry prove_canonical_hyp (asl, g, thm) =
+    let
+      val denied = boolSyntax.mk_neg g
+      val context = denied :: asl
+      val expected = HOLset.addList (Term.empty_tmset, context)
+      val bad_hyps = HOLset.difference (Thm.hypset thm, expected)
+      val denied_set = HOLset.singleton Term.compare denied
+      fun improves_sources direct replay =
         let
-          val canon = finite_image_canon asl
-          fun array_sets tm = (Susp.force array_set_echo_conv) tm
-          fun match accepts after_atoms =
-            let
-              val conv = canon accepts after_atoms
-              val lookup = index_context (fn assumption =>
-                if has_finite_image assumption then
-                  Conv.CONV_RULE conv (Thm.ASSUME assumption)
-                else raise ERR "remove_extra_hyps"
-                  "no finiteness in an opaque image")
-            in fn hyp => lookup (conv hyp) end
-        in
-          (match is_finiteness Conv.ALL_CONV,
-           match pred_setSyntax.is_finite Conv.ALL_CONV,
-           match is_finite_bag array_sets)
-        end)
-      val context_has_finite_image = Susp.delay (fn () =>
-        List.exists has_finite_image context)
-      fun prove_finite_image hyp =
-        SmtResource.with_cpu_time SmtResource.max_hypothesis_entailment_time
-          (fn _ => SmtResource.raise_limit "prove_finite_image"
-            "opaque image hypothesis entailment timeout")
-          (fn () =>
-            if Susp.force context_has_finite_image then
-              let val (both, sets, bags) = Susp.force finite_image_matches
+          val direct_sources =
+            HOLset.difference (Thm.hypset direct, denied_set)
+          val replay_sources = HOLset.difference
+            (HOLset.intersection (Thm.hypset replay, expected), denied_set)
+        in HOLset.isSubset (direct_sources, replay_sources) andalso
+           HOLset.numItems direct_sources < HOLset.numItems replay_sources
+        end
+      (* Resolve an exact public premise and implication before searching
+         for a deferred hypothesis. This uses only the allowed sources. *)
+      fun source_implication [] = NONE
+        | source_implication (implication :: rest) =
+            if boolSyntax.is_imp implication then
+              let val (premise, conclusion) =
+                    boolSyntax.dest_imp implication
               in
-                SmtResource.or_else (fn () => both hyp)
-                  (fn () => SmtResource.or_else
-                    (fn () => sets hyp) (fn () => bags hyp))
+                if Term.aconv conclusion g then
+                  case List.find (Term.aconv premise) asl of
+                    SOME source =>
+                      SOME (Thm.MP
+                        (Thm.NOT_ELIM (Thm.ASSUME denied))
+                        (Thm.MP (Thm.ASSUME implication)
+                          (Thm.ASSUME source)))
+                  | NONE => source_implication rest
+                else source_implication rest
               end
-            else raise ERR "remove_extra_hyps" "no finiteness in an opaque image")
-          ()
-      val array_set_context = index_context (fn assumption =>
-        Thm.EQ_MP ((Susp.force array_set_echo_conv) assumption)
-          (Thm.ASSUME assumption))
-      val context_contains_array_set_echo = Susp.delay (fn () =>
-        List.exists contains_array_set_echo context)
-      fun prove_array_set_hyp hyp =
-        let
-          val _ = contains_array_set_echo hyp orelse
-            Susp.force context_contains_array_set_echo orelse
-            raise ERR "remove_extra_hyps" "no array-set echo form"
-          val conv = Susp.force array_set_echo_conv
-          val hyp_eq = conv hyp
-          (* The translation's definition of a fresh set constant, mapped
-             back to the set it names, is an identity once both sides are
-             in array form. *)
-          fun identity () =
-            Drule.EQT_ELIM (Conv.QCONV (Conv.EVERY_CONV
-              [Conv.DEPTH_CONV Thm.BETA_CONV, conv,
-               Rewrite.REWRITE_CONV []]) hyp)
-        in
-          identity () handle Feedback.HOL_ERR _ =>
-            array_set_context hyp_eq
-        end
-      val array_bag_context = index_context (fn assumption =>
-        Thm.EQ_MP (SmtBagProve.count_echo_conv assumption) (Thm.ASSUME assumption))
-      fun prove_array_bag_hyp hyp =
-        let val equation = SmtBagProve.count_echo_conv hyp in
-          Drule.EQT_ELIM equation handle Feedback.HOL_ERR _ =>
-            array_bag_context equation
-        end
-      fun prove_array_hyp hyp =
-        let
-          fun prove_set () =
-            profile "CPC(remove_extra_hyps:array_set)" prove_array_set_hyp hyp
-          fun prove_bag () =
-            profile "CPC(remove_extra_hyps:array_bag)"
-              (SmtResource.step_clock Timeout.apply
-                (SmtResource.scaled_time
-                  SmtResource.max_hypothesis_entailment_time)
-                (fn _ => SmtResource.raise_limit "prove_array_bag_hyp"
-                  "bag echo timeout") prove_array_bag_hyp) hyp
-        in
-          if bag_arrays then SmtResource.or_else prove_bag prove_set
-          else prove_set ()
-        end
-      fun prove_from_context hyp =
-        Tactical.TAC_PROOF ((context, hyp),
-          Tactical.THEN
-            (Tactical.REPEAT Tactic.COND_CASES_TAC,
-             Tactical.THEN
-               (bossLib.FULL_SIMP_TAC (bossLib.srw_ss()) [],
-                intLib.ARITH_TAC)))
-      fun prove_hyp remember hyp =
-        SmtResource.or_else
-          (fn () =>
-            profile "CPC(remove_extra_hyps:canonical_assumption)"
-              prove_canonical_hyp hyp)
-          (fn () =>
-        SmtResource.or_else
-          (fn () =>
-            profile "CPC(remove_extra_hyps:finite_image)" prove_finite_image hyp)
-          (fn () =>
-        SmtResource.or_else
-          (fn () => prove_array_hyp hyp)
-          (fn () =>
-        SmtResource.or_else
-          (fn () =>
-            profile "CPC(remove_extra_hyps:fp_special_values)"
-            Tactical.TAC_PROOF
-            ((boolSyntax.mk_neg g :: asl, hyp),
-             bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-               [(* The encoded bit triple determines the special value. *)
-                smtfloatTheory.smtfp_bits_nan,
-                smtfloatTheory.smtfp_bits_pzero,
-                smtfloatTheory.smtfp_bits_nzero,
-                smtfloatTheory.smtfp_bits_pinf,
-                smtfloatTheory.smtfp_bits_ninf,
-                smtfloatTheory.smtfp_is_finite_expansion]))
-          (fn () =>
-        SmtResource.or_else
-          (fn () =>
-            profile "CPC(remove_extra_hyps:floor_ceiling_neg)"
-            Tactical.TAC_PROOF
-            ((boolSyntax.mk_neg g :: asl, hyp),
-             bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
-               [(* cvc5 pushes real negation through to_int floor and
-                   exposes the equivalent negated ceiling. *)
-                intrealTheory.INT_FLOOR_NEG,
-                (* cvc5 pushes real negation through encoded ceiling and
-                   exposes the equivalent negated floor. *)
-                intrealTheory.INT_CEILING_NEG]))
-          (fn () =>
-        SmtResource.or_else
-          (fn () =>
-            profile "CPC(remove_extra_hyps:datatype)"
-            (SmtDatatypeProve.datatype_consequence_with_retry remember)
-            (boolSyntax.mk_neg g :: asl, hyp))
-          (fn () =>
-            if Library.contains_conditional hyp then
-              profile "CPC(remove_extra_hyps:conditional_arith)"
-                prove_from_context hyp
-            else raise ERR "remove_extra_hyps"
-              ("extra hypothesis is not a conditional " ^
-               "arithmetic consequence")))))))
+            else source_implication rest
+      val fp_context = Susp.delay (fn () =>
+        List.exists SmtFpProve.has_fp_theory_term context)
+      fun prove_fp_hyp hyp =
+        profile "CPC(remove_extra_hyps:fp_special_values)"
+          Tactical.TAC_PROOF
+          ((context, hyp),
+           bossLib.FULL_SIMP_TAC (bossLib.srw_ss())
+             [smtfloatTheory.smtfp_bits_nan,
+              smtfloatTheory.smtfp_bits_pzero,
+              smtfloatTheory.smtfp_bits_nzero,
+              smtfloatTheory.smtfp_bits_pinf,
+              smtfloatTheory.smtfp_bits_ninf,
+              smtfloatTheory.smtfp_is_finite_expansion])
+      val vars = SmtReplayCanon.new_pointer_table ()
+      fun free_vars term = SmtPointerTable.memo vars term (fn () =>
+        SmtReplayImport.free_variables_dag_using
+          SmtResource.admit_binder_opening term)
+      val context_vars = Susp.delay (fn () => List.foldl
+        (fn (term, names) => HOLset.union (names, free_vars term))
+        Term.empty_tmset context)
+      val premises = Susp.delay (fn () => List.map Thm.ASSUME context)
       fun remove_hyp (hyp, result) =
         let
-          fun discharge remember =
-            let fun defer retry = remember (fn () => Option.map
-                  (fn th => Drule.PROVE_HYP th result) (retry ()))
-            in Drule.PROVE_HYP (prove_hyp defer hyp) result end
-          fun fallback _ =
-            case retry hyp result of
-              SOME theorem => SOME theorem
-            | NONE => raise ERR "remove_extra_hyps" "no additional bridge"
+          val preferred = prefer_retry hyp
+          fun general () = SmtStepProve.prove (Susp.force premises) hyp
+          fun prove () =
+            if SmtFpProve.has_fp_theory_term hyp orelse Susp.force fp_context
+            then SmtResource.or_else (fn () => prove_fp_hyp hyp) general
+            else general ()
+          fun generic () = Drule.PROVE_HYP (prove ()) result
+          fun contextual_or_generic () =
+            if preferred then
+              (case Option.join (Lib.total (retry hyp) result) of
+                 SOME theorem => theorem
+               | NONE => generic ())
+            else generic ()
+          fun ordinary () =
+            SmtResource.or_else
+              (fn () => Drule.PROVE_HYP (prove_canonical_hyp hyp) result)
+              (fn () => SmtResource.or_else
+                (fn () => instantiate_isolated_definition
+                  free_vars context_vars (hyp, result))
+                contextual_or_generic)
+            handle Feedback.HOL_ERR holerr =>
+              case (if not preferred then
+                      Option.join (Lib.total (retry hyp) result)
+                    else NONE) of
+                SOME theorem => theorem
+              | NONE => raise ERR "remove_extra_hyps"
+                  ("cannot discharge extra hypothesis " ^
+                   Library.term_to_string hyp ^ ": " ^
+                   Feedback.message_of holerr)
         in
-          SmtDatatypeProve.with_metis_retry discharge fallback
-          handle Feedback.HOL_ERR holerr =>
-            raise ERR "remove_extra_hyps"
-              ("extra hypothesis is not one of the enumerated cvc5 semantic " ^
-               "bridges; hypothesis=" ^ Library.term_to_string hyp ^
-               "; attempted=[canonical assumption, opaque image finiteness, " ^
-               "array echo, " ^
-               "FP special values, " ^
-               "floor/ceiling negation, datatype normalization, conditional " ^
-               "arithmetic]; underlying=" ^ Feedback.message_of holerr)
+          (* Source bridges keep their original choice; a registered scalar
+             combination precedes only the generic full-goal search. *)
+          ordinary ()
         end
     in
-      HOLset.foldl remove_hyp thm bad_hyps
+      case source_implication asl of
+        SOME proof =>
+          (* Replace a nonallowed hypothesis; otherwise reduce support. *)
+          if not (HOLset.isEmpty bad_hyps) orelse
+             improves_sources proof thm then proof
+          else
+            let val replay = HOLset.foldl remove_hyp thm bad_hyps
+            in if improves_sources proof replay then proof else replay end
+      | NONE => HOLset.foldl remove_hyp thm bad_hyps
     end
 
   (* A hypothesis entailment past its CPU-time budget fails that attempt. *)
@@ -17455,7 +12740,7 @@ local
      graph_node_normalizer () := (if Library.no_fastpath () then NONE
        else SOME (Susp.delay new_graph_node_normalizer));
      constructor_laws () := (if Library.no_fastpath () then NONE else
-       SOME (List.tabulate (max_constructor_inputs,
+       SOME (List.tabulate (cached_constructor_inputs,
                             fn _ => Term.genvar Type.bool),
              SmtSkeletonProve.new_sat_context ()));
      SmtWordGraph.clear_shared_schemas ())
@@ -17466,7 +12751,6 @@ in
 
   val prove_boolean_circuit =
     prove_boolean_circuit_tautology
-  val sharing_aware_aconv = shared_aconv
   val compact_word_target = compact_word_target
   val word_circuit_node_conversion = word_circuit_node_conversion
 
@@ -17555,7 +12839,7 @@ in
             (fn ({marker,...} : CPC_ProofParser.cpc_fp_private_binding) =>
               (marker,G.variable graph root G.SolverFlexible marker)) bindings
           val scope = G.new_scope graph root declarations
-          val limit = SmtResource.max_bv_replay_term_nodes
+          val limit = SmtResource.scaled SmtResource.max_bv_replay_term_nodes
           val opened = ref (Redblackmap.mkDict Int.compare)
           fun admit node = case Redblackmap.peek (!opened,G.node_id node) of
               SOME result => result
@@ -17962,9 +13246,8 @@ in
                     "instantiate_cpc_fp_unbound_markers"
                     (fn () => SmtResource.scoped_rung (fn error => raise error)
                       (fn () => SmtSkeletonProve.exact_conclusion instance
-                        (replay_trust_admitted_mode true
-                          (SmtDatatypeProve.default_admission ())
-                          false true state [] [instance]))
+                        (replay_trust_admitted_mode true false true
+                          state [] instance))
                       SmtResource.Budgeted) ()
                   val _ = trace_private (fn () =>
                     "bridge proved at exact source endpoint")
@@ -18285,7 +13568,7 @@ in
           (boolSyntax.rhs (Thm.concl normalize)))
     end
 
-  fun discharge_later_checked_steps state allowed theorem =
+  fun discharge_later_checked_steps state allowed bag_echo theorem =
     let
       val extra = HOLset.difference (Thm.hypset theorem, allowed)
       val trace = cpc_trace_on ()
@@ -18331,8 +13614,21 @@ in
         index_hypotheses (HOLset.numItems extra > 1)
           (List.filter is_sequence_equation (HOLset.listItems allowed))
           (Conv.CONV_RULE sequence_hyp_canon o Thm.ASSUME))
-      val dependency_memo = ref (Redblackmap.mkDict Term.compare)
+      fun opaque_function_echo hypothesis =
+        let
+          val atom = if boolSyntax.is_neg hypothesis
+            then boolSyntax.dest_neg hypothesis else hypothesis
+        in
+          SmtStepProve.is_opaque_application atom andalso
+          List.exists (Lib.can Type.dom_rng o Term.type_of)
+            (#2 (boolSyntax.strip_comb atom))
+        end
       val limited = ref Term.empty_tmset
+      val contextual = ref (Redblackmap.mkDict Term.compare)
+      fun defer_combination hypothesis combine =
+        (contextual := Redblackmap.insert (!contextual, hypothesis, combine);
+         raise ERR "discharge_later_checked_steps"
+           "contextual arithmetic can follow source hypothesis matching")
       fun prove_exact_hyp proof result =
         let
           val conclusion = Thm.concl proof
@@ -18354,53 +13650,15 @@ in
                   (Thm.concl proof) hypothesis)
                 proof
         in Thm.MP (Thm.DISCH hypothesis result) proof end
-      fun dependency_proof ancestors target =
-        case Redblackmap.peek (!dependency_memo, target) of
-          SOME proof => proof
-        | NONE =>
-            let
-              val _ = HOLset.member (ancestors, target) andalso
-                raise ERR "discharge_later_checked_steps"
-                  "cyclic deferred proof dependency"
-              fun conclusion_matches cached =
-                Term.aconv (Thm.concl (#thm cached)) target
-              fun raw_self theorem =
-                HOLset.member (Thm.hypset theorem, target)
-              val candidates = List.filter
-                (fn cached => conclusion_matches cached andalso
-                  not (raw_self (#thm cached)))
-                (Net.match target (#thm_cache state))
-              val ancestors = HOLset.add (ancestors, target)
-              fun close theorem =
-                let
-                  val dependencies = HOLset.listItems
-                    (HOLset.difference (Thm.hypset theorem, allowed))
-                in
-                  List.foldl
-                    (fn (dependency, current) =>
-                      prove_exact_hyp
-                        (dependency_proof ancestors dependency)
-                        current)
-                    theorem dependencies
-                end
-              fun attempt [] = raise ERR "discharge_later_checked_steps"
-                    "no independent cached deferred proof"
-                | attempt (cached :: rest) = SmtResource.or_else
-                  (fn () => close (#thm cached))
-                  (fn () => attempt rest)
-              val proof = attempt candidates
-              val _ = dependency_memo :=
-                Redblackmap.insert (!dependency_memo, target, proof)
-            in proof end
       (* A hypothesis that this pass cannot prove is left to the extra
          hypothesis removal, so nothing here runs without its budget. *)
       fun replay_checked word_circuit hypothesis =
         let
           val proof = SmtResource.scoped_rung (fn error => raise error)
             (fn () =>
-              replay_trust_admitted_mode_using word_circuit false false
-                (SmtDatatypeProve.default_admission ())
-                false false state [] [hypothesis])
+              replay_trust_admitted_mode_using word_circuit
+                (SOME (allowed, defer_combination hypothesis)) false
+                false false state [] hypothesis)
             SmtResource.Budgeted
           val _ = HOLset.member (Thm.hypset proof, hypothesis) andalso
             raise ERR "discharge_later_checked_steps"
@@ -18426,27 +13684,35 @@ in
           fun replay () =
             replay_checked (record_import_limit hypothesis) hypothesis
           fun from_context_or_replay () =
-            if is_sequence_equation hypothesis then
-              SmtResource.or_else
-                (fn () => Susp.force sequence_context
-                            (sequence_hyp_canon hypothesis))
-                replay
-            else replay ()
+            let
+              fun remaining () =
+                if is_sequence_equation hypothesis then
+                  SmtResource.or_else
+                    (fn () => Susp.force sequence_context
+                                (sequence_hyp_canon hypothesis))
+                    replay
+                else replay ()
+            in
+              (* Match count echoes before searching contextual consequences
+                 of opaque higher-order applications. *)
+              case bag_echo of
+                SOME prove =>
+                  if opaque_function_echo hypothesis then
+                    SmtResource.or_else (fn () => prove hypothesis) remaining
+                  else remaining ()
+              | NONE => remaining ()
+            end
           fun checked_proof () =
             let
               val large =
-                SmtResource.dag_nodes_up_to 257 hypothesis > 256 orelse
-                not (Option.isSome
-                  (SmtReplayImport.bounded_raw_size 256 hypothesis))
+                not (cacheable_conclusion hypothesis) orelse
+                not (Option.isSome (SmtReplayImport.bounded_raw_size
+                  max_cached_theorem_dag_nodes hypothesis))
             in if large then
               from_context_or_replay ()
             else
-              (SmtResource.or_else
-                 (fn () => cached_thm state hypothesis)
-                 (fn () =>
-                   SmtResource.or_else
-                     (fn () => dependency_proof Term.empty_tmset hypothesis)
-                     from_context_or_replay))
+              SmtResource.or_else (fn () => cached_thm state hypothesis)
+                from_context_or_replay
             end
           fun checked_generalization () =
             let
@@ -18481,7 +13747,7 @@ in
                   result)
       (* Give the ordinary context bridges their original chance to prove
          this obligation before enlarging the retained word import. *)
-      fun retry hypothesis result =
+      fun retry_word hypothesis result =
         if HOLset.member (!limited,hypothesis) then
           (SmtResource.try_within_cpu_time
             SmtResource.max_hypothesis_entailment_time (fn () =>
@@ -18494,10 +13760,24 @@ in
               in prove_exact_hyp proof result end) ()
            handle Feedback.HOL_ERR _ => NONE)
         else NONE
+      fun retry hypothesis result =
+        case Redblackmap.peek (!contextual, hypothesis) of
+          NONE => retry_word hypothesis result
+        | SOME combine =>
+            (case SmtResource.try_within_cpu_time
+                    SmtResource.max_hypothesis_entailment_time
+                    (fn () => prove_exact_hyp (combine ()) result) () of
+               SOME proof => SOME proof
+             | NONE => retry_word hypothesis result)
+            handle Feedback.HOL_ERR _ => retry_word hypothesis result
       val discharged = HOLset.foldl discharge theorem extra
     in
       (discharged,
-       if HOLset.isEmpty (!limited) then no_fp_word_import_retry else retry)
+       fn hypothesis =>
+         Option.isSome (Redblackmap.peek (!contextual, hypothesis)),
+       if HOLset.isEmpty (!limited) andalso
+          Redblackmap.numItems (!contextual) = 0 then no_fp_word_import_retry
+       else retry)
     end
 
   (* The legacy receiver needs the same dynamic isolation as graph workers.
@@ -18535,7 +13815,8 @@ in
          TextIO.flushOut TextIO.stdOut)
       else ()
 
-    fun finish_checked_proof bag_arrays trace (asl, g, allowed, state : state, thm) =
+    fun finish_checked_proof bag_arrays trace
+        (asl, g, allowed, state : state, thm) =
     let
       fun trace_check message = trace_proof_closure trace message
       (* Command replay has finished. Its optional normalization hints must
@@ -18560,16 +13841,66 @@ in
       val thm = SmtResource.replay_step "CPC private constants"
         (profile "CPC(check:private_constants)"
           (instantiate_cpc_private_constants state allowed)) thm
-      (* The checked pass may defer to one of the source-context bridges.
-         Retry their complete obligation only when none can discharge it. *)
+      (* Parsed compact assumptions may be stated in ordinary syntax by the
+         caller. Transport each matched hypothesis before general discharge. *)
+      val thm =
+        let
+          val context = boolSyntax.mk_neg g :: asl
+          val extra = HOLset.listItems (HOLset.difference
+            (Thm.hypset thm, allowed))
+          fun discharge (hypothesis, result) =
+            if CPC_ProofParser.contains_compact hypothesis then
+              let
+                fun prove source = Thm.EQ_MP
+                  (CPC_ProofParser.align_cpc_binders source hypothesis)
+                  (Thm.ASSUME source)
+              in
+                case Lib.total (Lib.tryfind prove) context of
+                  SOME theorem => Drule.PROVE_HYP theorem result
+                | NONE => result
+              end
+            else result
+        in List.foldl discharge thm extra end
+      (* Give both discharge passes their first budgets before replaying a
+         failed closure with larger budgets. *)
       fun discharge thm =
         let
-          val (thm, retry) = profile "CPC(check:discharge_later_checked_steps)"
-            (discharge_later_checked_steps state allowed) thm
+          val context = boolSyntax.mk_neg g :: asl
+          val extra = HOLset.difference (Thm.hypset thm, allowed)
+          val bag_echo =
+            if bag_arrays then
+              SOME (array_bag_echoes (HOLset.numItems extra > 1) context)
+            else NONE
+          val canonical_source = Susp.delay (fn () =>
+            canonical_source_match context)
+          fun prove_source hyp = Susp.force canonical_source hyp
+          val echoed = HOLset.intersection (extra, #asserted_hyps state)
+          (* Reuse a proved source equality before searching for an
+             entailment, even if the solver inlined a lexical LET. *)
+          fun discharge_echo (hyp, (result, misses)) =
+            case SmtResource.track_local_limits (Lib.total prove_source) hyp of
+              (SOME proof, _) =>
+                let val result = Drule.PROVE_HYP proof result
+                in
+                  trace_check "canonical solver assumption discharged";
+                  (result, misses)
+                end
+            | (NONE, true) => (result, misses)
+            | (NONE, false) => (result, HOLset.add (misses, hyp))
+          val (thm, misses) =
+            HOLset.foldl discharge_echo (thm, Term.empty_tmset) echoed
+          fun prove_remaining_source hyp =
+            if HOLset.member (misses, hyp) then
+              raise ERR "remove_extra_hyps" "no canonical source assumption"
+            else prove_source hyp
+          val (thm, prefer_retry, retry) =
+            profile "CPC(check:discharge_later_checked_steps)"
+            (discharge_later_checked_steps state allowed bag_echo) thm
           val _ = trace_check "checked hypotheses discharged"
         in
           profile "CPC(check:remove_extra_hyps)"
-            (remove_extra_hyps bag_arrays retry) (asl, g, thm)
+            (remove_extra_hyps prefer_retry retry prove_remaining_source)
+              (asl, g, thm)
         end
       val thm = SmtResource.replay_step "CPC remove_extra_hyps" discharge thm
       val _ = trace_check "extra hypotheses removed"
@@ -18634,9 +13965,9 @@ in
       (args as (_, _, proof)) =
     (term_dictionary := dictionary;
      Portable.finally clear_proof_memos
-       (CPC_ProofParser.with_cpc_fp_private_proof proof
-         (profile "CPC(check_proof:total)"
-           (check_proof_impl definitions bag_arrays))) args)
+       (fn () => #with_context proof (fn () =>
+         profile "CPC(check_proof:total)"
+           (check_proof_impl definitions bag_arrays) args)) ())
 
   fun check_proof_with_definitions definitions =
     check_proof theory_dictionary definitions false

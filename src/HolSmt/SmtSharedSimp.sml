@@ -21,12 +21,17 @@ struct
   fun new_table () =
     SmtPointerTable.new
       {hint = SmtReplayImport.pointer_code 16, initial = 31, plateau = 4093}
+  val smtstr_tm = Term.rator (boolSyntax.lhs (Thm.concl
+    (Drule.SPEC_ALL smtstringTheory.SmtStr_smtstr_rep)))
+
   fun value_term values =
     let
       fun is_value term =
         is_true term orelse is_false term orelse
         numSyntax.is_numeral term orelse intSyntax.is_int_literal term orelse
         stringSyntax.is_char_literal term orelse
+        (Term.is_comb term andalso Term.same_const (Term.rator term) smtstr_tm
+         andalso is_value (Term.rand term)) orelse
         (case Lib.total listSyntax.dest_cons term of
            SOME cons =>
              SmtPointerTable.memo values term (fn () => cons_value cons)
@@ -151,7 +156,7 @@ struct
       in [operator, operand] end
     else []
 
-  fun normal_form rules context target =
+  fun normal_form_where allows rules context target =
     let
       val rules = built rules
       val simpset = #simpset rules
@@ -580,7 +585,8 @@ struct
          through its representative when an equal node was rebuilt
          before *)
       and revisited theorem =
-        case memo (right theorem) (rewrite true) of
+        case if allows (right theorem)
+             then memo (right theorem) (rewrite true) else NONE of
           NONE => theorem
         | SOME rest => Thm.TRANS theorem rest
       and engine term =
@@ -598,13 +604,17 @@ struct
          values. If its result would put a hole under a binder, compute
          the operands' normal forms before applying it. *)
       and outermost_first term compute =
-        memo term (fn term =>
-          case rewrite false term of
-            NONE => compute term
-          | result => result)
+        if allows term then
+          memo term (fn term =>
+            case rewrite false term of
+              NONE => compute term
+            | result => result)
+        else NONE
     in
       engine target
     end
+
+  val normal_form = normal_form_where (Lib.K true)
 
   fun shared terms =
     SmtPointerTable.shared_enough 8 children

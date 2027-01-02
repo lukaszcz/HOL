@@ -124,7 +124,7 @@ struct
         expand = arithmetic_attempt arith_prove}]
 
   local
-    (* The target's DAG exceeds max_skeleton_replay_dag_nodes. *)
+    (* The ownership scan reached its initial or scaled DAG budget. *)
     exception TooLarge
   in
   fun analyze target =
@@ -133,15 +133,16 @@ struct
         SmtResource.max_bv_replay_term_nodes
       val feature_cache = ref (Redblackmap.mkDict term_order)
       val observed = ref 0
+      val maximum = SmtResource.scaled
+        SmtResource.max_skeleton_replay_dag_nodes
       fun summary term =
         case Redblackmap.peek (!feature_cache, term) of
           SOME result => result
         | NONE =>
             let
               val _ = observed := !observed + 1
-              val _ = if !observed <=
-                  SmtResource.max_skeleton_replay_dag_nodes then ()
-                else raise TooLarge
+              val _ = if !observed <= maximum then ()
+                else (SmtResource.step_breached (); raise TooLarge)
               val children = List.map summary
                 (SmtSkeletonProve.term_children term)
               val result_features = List.foldl

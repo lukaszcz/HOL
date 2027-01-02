@@ -909,6 +909,33 @@ struct
     end
   end
 
+  (* Share one supply across the input sequent. Binder support is read
+     only when needed and after the existing binder admission. Reserve
+     generated names across all Types. *)
+  fun new_fresh_variable terms =
+    let
+      fun name term = #1 (Term.dest_var term)
+      val inputs = Susp.delay (fn () =>
+        let
+          val admission = new_type_admission_context ()
+          val support = SmtReplayImport.free_variables_dag_ordered
+            (#admit_abstraction admission "fresh-variable-abstraction")
+            (new_semantic_order ())
+          fun reserve (term, used) = HOLset.foldl
+            (fn (variable, names) => HOLset.add (names, name variable))
+            used (support term)
+        in ref (List.foldl reserve (HOLset.empty String.compare) terms) end)
+      fun fresh ty =
+        let
+          val used = Susp.force inputs
+          fun choose () =
+            let val variable = Term.genvar ty in
+              if HOLset.member (!used, name variable) then choose ()
+              else (used := HOLset.add (!used, name variable); variable)
+            end
+        in choose () end
+    in fresh end
+
   fun new_cache_index maximum =
     let
       val admission = new_type_admission_context ()
@@ -1357,7 +1384,7 @@ struct
      by a checked equality with the current occurrence as its exact left
      endpoint.  Whole abstractions form the public-kernel boundary and are
      compared only after bounded raw and type-work admission. *)
-  fun build_cnf_graph_mode reduce_gates skeleton =
+  fun new_cnf_graph_builder reduce_gates =
     let
       val maximum = SmtResource.max_bv_replay_term_nodes
       val type_admission = new_type_admission_context ()
@@ -1745,34 +1772,52 @@ struct
             in
               saved
             end
-      val root = visit skeleton
-      val normalized = graph_representative root
-      val normalized_raw = intern_raw normalized
-      val normalized_tree_nodes = raw_tree_nodes normalized_raw
-      val normalized_dag_nodes = !raw_nodes
+      fun entries () = List.rev (!graph_entries)
+      fun propositional skeleton = (visit skeleton, entries)
+      fun measure skeleton =
+        let
+          val root = visit skeleton
+          val normalized = graph_representative root
+          val normalized_raw = intern_raw normalized
+          val normalized_tree_nodes = raw_tree_nodes normalized_raw
+          val normalized_dag_nodes = !raw_nodes
+        in
+          {root = root, entries = List.rev (!graph_entries),
+           graph_nodes = !next_graph_id,
+           graph_observations = !graph_observations,
+           graph_edges = !graph_edges,
+           raw_nodes = !raw_nodes, raw_edges = !raw_edges,
+           normalized_tree_nodes = normalized_tree_nodes,
+           normalized_dag_nodes = normalized_dag_nodes,
+           type_nodes = !type_nodes,
+           type_observations = !type_observations,
+           type_edges = !type_edges,
+           transport_nodes = !transport_nodes,
+           transport_seconds = !transport_time,
+           residual_atoms = List.length
+             (List.filter
+               (fn GraphNode {kind = GraphAtom _, ...} => true | _ => false)
+               (!graph_entries))}
+        end
+      fun retained_nodes () =
+        SmtPointerTable.size graph_physical + SmtPointerTable.size raw_physical
     in
-      {root = root, entries = List.rev (!graph_entries),
-       graph_nodes = !next_graph_id,
-       graph_observations = !graph_observations,
-       graph_edges = !graph_edges,
-       raw_nodes = !raw_nodes, raw_edges = !raw_edges,
-       normalized_tree_nodes = normalized_tree_nodes,
-       normalized_dag_nodes = normalized_dag_nodes,
-       type_nodes = !type_nodes,
-       type_observations = !type_observations,
-       type_edges = !type_edges,
-       transport_nodes = !transport_nodes,
-       transport_seconds = !transport_time,
-       residual_atoms = List.length
-         (List.filter
-           (fn GraphNode {kind = GraphAtom _, ...} => true | _ => false)
-           (!graph_entries))}
+      {measure=measure, propositional=propositional,
+       retained_nodes=retained_nodes}
     end
+
+  fun build_cnf_graph_mode reduce_gates skeleton =
+    #measure (new_cnf_graph_builder reduce_gates) skeleton
 
   val build_cnf_graph = build_cnf_graph_mode false
 
+  type propositional_builder =
+    {build : term -> graph_node * (unit -> graph_node list),
+     retained_nodes : unit -> int}
+
   type sat_context =
     {proofs : (term * thm * int) list ref, nodes : int ref,
+     circuits : propositional_builder option ref,
      refresh_caches : unit -> unit}
 
   fun new_sat_context () : sat_context =
@@ -1780,11 +1825,12 @@ struct
       val signature_witness = ref (cache_signature ())
       val proofs = ref []
       val nodes = ref 0
+      val circuits = ref NONE
       fun refresh_caches () =
         if cache_signature_matches (!signature_witness) then () else
-          (proofs := []; nodes := 0;
+          (proofs := []; nodes := 0; circuits := NONE;
            signature_witness := cache_signature ())
-    in {proofs = proofs, nodes = nodes,
+    in {proofs = proofs, nodes = nodes, circuits = circuits,
         refresh_caches = refresh_caches} end
 
   local
@@ -2013,7 +2059,7 @@ struct
       fun tick () =
         (work := !work + 1;
          if !work <= limit then ()
-         else raise ERR "clause_frontier_prove" "Boolean frontier too large")
+         else SmtResource.node_limit "clause_frontier_prove" limit)
       fun clauses [] reversed = List.rev reversed
         | clauses (term :: pending) reversed =
             (tick ();
@@ -2093,12 +2139,13 @@ struct
             else literal term)
           val schematic = clause target
           val variables = List.map #2 (Redblackmap.listItems (!atoms))
-          val valuations = List.foldl
-            (fn (_, count) => if count > limit div 2 then limit + 1
-                             else count * 2) 1 variables
-          val _ = if valuations <= limit then ()
-            else raise ERR "clause_frontier_prove"
-              "Boolean truth table too large"
+          fun check_valuations [] _ = ()
+            | check_valuations (_ :: rest) remaining =
+                if remaining < 2 then
+                  SmtResource.raise_limit "clause_frontier_prove"
+                    "Boolean truth table exceeds its budget"
+                else check_valuations rest (remaining div 2)
+          val _ = check_valuations variables limit
           fun prove () =
             let
               val valuation = Array.array (List.length variables, false)
@@ -2222,13 +2269,14 @@ struct
   end
   end
 
-  fun propositional_prove_using on_model (context : sat_context) target =
+  fun propositional_prove_using_graph build on_model
+      (context : sat_context) target =
     let
       val _ = #refresh_caches context ()
       val _ = Term.type_of target = Type.bool orelse
         raise ERR "propositional_prove" "target is not Boolean"
-      val graph = build_cnf_graph_mode true target
-      val GraphNode {kind, ...} = #root graph
+      val (root, entries) = build target
+      val GraphNode {kind, equality, ...} = root
       (* Every live name occurs in the CNF or its output. The cache
          cannot retain a target with more distinct names than its node
          allowance. This client only needs the checked theorem. *)
@@ -2238,15 +2286,48 @@ struct
       val actual = case kind of
           GraphTrue => boolTheory.TRUTH
         | _ => #1 (checked_graph_sat_prove_using on_model measure context
-            (#entries graph) (#root graph))
+            (entries ()) root)
       val _ = List.null (Thm.hyp actual) orelse
         raise ERR "propositional_prove" "SAT theorem has hypotheses"
-      val GraphNode {equality, ...} = #root graph
       val theorem = Thm.EQ_MP (Thm.SYM equality) actual
       val theorem = exact_conclusion target theorem
       val _ = Library.check_oracle_tags
         "SmtSkeletonProve" "propositional-replay" theorem
     in theorem end
+
+  fun propositional_prove_using on_model context target =
+    propositional_prove_using_graph
+      (#propositional (new_cnf_graph_builder true)) on_model context target
+
+  (* Large related rewrites share checked normalization at exact source
+     occurrences. Keep their builder within the existing bit-blast cache
+     envelope and leave ordinary isolated small queries on a fresh graph. *)
+  fun propositional_prove_reusing_in nodes (context : sat_context) target =
+    let
+      val _ = #refresh_caches context ()
+      val cache = #circuits context
+      val limit = SmtResource.max_bitblast_term_nodes
+      fun new () =
+        let val {propositional,retained_nodes,...} = new_cnf_graph_builder true
+        in {build=propositional,retained_nodes=retained_nodes} end
+      fun build retain (builder : propositional_builder) source =
+        let
+          val _ = cache := NONE
+          val result = #build builder source
+          val _ = if retain andalso #retained_nodes builder () <= limit
+                  then cache := SOME builder else ()
+        in result end
+      val run = case !cache of
+          SOME builder =>
+            if #retained_nodes builder () <= limit - nodes then
+              build true builder
+            else build true (new ())
+        | NONE => build (nodes > SmtResource.max_skeleton_replay_dag_nodes)
+            (new ())
+    in
+      propositional_prove_using_graph run Library.sat_counterexample
+        context target
+    end
 
   val propositional_prove_in =
     propositional_prove_using Library.sat_counterexample
@@ -2273,6 +2354,8 @@ struct
       val admission = new_type_admission_context ()
       val cache = ref (Redblackmap.mkDict term_order)
       val visited = ref 0
+      val maximum = SmtResource.scaled
+        SmtResource.max_skeleton_replay_dag_nodes
       (* Match the distribution law against a constant-size schematic
          frontier, never against its opaque value DAGs or binder bodies.
          Native Type matching is admitted before constructing that frontier.
@@ -2303,10 +2386,8 @@ struct
         | NONE =>
             let
               val _ = visited := !visited + 1
-              val _ = !visited <=
-                  SmtResource.max_skeleton_replay_dag_nodes orelse
-                raise ERR "conditional_equality_conv"
-                  "conditional equality frontier too large"
+              val _ = SmtResource.check_effective_limit
+                "conditional_equality_conv" maximum (!visited)
               fun equality () =
                 let
                   val (left, right) = boolSyntax.dest_eq term
@@ -2353,6 +2434,8 @@ struct
       val cache = ref (Redblackmap.mkDict
         (pair_compare (term_order, term_order)))
       val visited = ref 0
+      val maximum = SmtResource.scaled
+        SmtResource.max_skeleton_replay_dag_nodes
       fun boolean_island left right =
         Term.type_of left = Type.bool andalso
         (Option.isSome (skeleton_children left) orelse
@@ -2366,9 +2449,8 @@ struct
           | NONE =>
               let
                 val _ = visited := !visited + 1
-                val _ = !visited <=
-                    SmtResource.max_skeleton_replay_dag_nodes orelse
-                  raise ERR "congruence_prove" "congruence frontier too large"
+                val _ = SmtResource.check_effective_limit
+                  "congruence_prove" maximum (!visited)
                 fun structural () =
                   if Term.is_comb left andalso Term.is_comb right then
                     let

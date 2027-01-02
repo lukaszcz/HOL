@@ -36,6 +36,9 @@ sig
      are then named.  It grows linearly in independent conditionals. *)
   val expose_conditionals : (Term.term -> Thm.thm) -> Term.term -> Thm.thm
 
+  (* Admit and bound the actual work of a native tree conversion. *)
+  val with_native_tree : string -> (Term.term -> 'a) -> Term.term -> 'a
+
   (* Share repeated word and Boolean subterms in tree-based
      decision methods. *)
   val prove_with_shared_names :
@@ -44,8 +47,33 @@ sig
   (* Normalize a word ring equation over its non-ring operands. *)
   val ring_prove : Term.term -> Thm.thm
 
+  (* Share division decisions with the certificate's contextual prover. *)
+  val with_divider_context : SmtWordDivider.cache -> SmtWordGraph.context ->
+                             ('a -> 'b) -> 'a -> 'b
+
+  (* An unsigned conversion of a word to Int and its checked expansion. *)
+  val dest_unsigned_int : Term.term -> Term.term
+  val unsigned_bit_sum_conv : Conv.conv
+
+  (* Normalize word and integer operators across a conversion boundary. *)
+  val prove_conversion_rewrite : Term.term -> Thm.thm
+
   (* Word rewrite laws and arithmetic normalization, followed by checked
      bit-blasting with the shared word abstractions. *)
   val prove : Term.term -> Thm.thm
+
+  (* The full prover after rewriting has already been tried on this target. *)
+  val prove_after_rewrite : Term.term -> Thm.thm
+  val concat_compact_conv : Conv.conv
+  val concat_normalization : Conv.conv
+  (* Raw graph proof. The caller owns the BitVector step envelope. *)
+  val graph_proof_body : Term.term -> Thm.thm
+  val prove_with_graph_normalization :
+    Conv.conv -> (Term.term -> Thm.thm) -> Term.term -> Thm.thm
+  val prove_congruence_graph : Term.term -> Thm.thm
+  val schedule_rewrite_graph :
+    bool -> (Term.term -> Thm.thm) -> (Term.term -> Thm.thm) ->
+    (Term.term -> Thm.thm) option -> (Term.term -> Thm.thm) ->
+    Term.term -> Thm.thm
 
 end

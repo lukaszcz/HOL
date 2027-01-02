@@ -66,6 +66,9 @@ sig
   val plan_import : graph -> scope -> int -> Term.term -> import_plan
   val execute_import : import_plan -> source
   val import : graph -> scope -> int -> Term.term -> source
+  (* Optional import admission reports only actual DAG-budget exhaustion. *)
+  val import_fits : graph -> scope -> int -> Term.term -> bool
+  val try_import : graph -> scope -> int -> Term.term -> source option
   val import_uncapped : graph -> scope -> Term.term -> source
   (* Retain an actual uninterpreted operand without opening its syntax.
      New leaves intern only the public result Type, with UNKNOWN size/FV.
@@ -90,7 +93,7 @@ sig
   val reachable : graph -> node list -> node list
   (* Enclosing proof blocks treat completed admitted binders as atoms. *)
   val block_reachable : graph -> node list -> node list
-  (* Saturates at limit + 1; NONE means an opaque node has unknown size. *)
+  (* Saturates at limit + 1 or the machine maximum. NONE is unknown size. *)
   val unfolded_nodes : graph -> metric -> int -> node -> int option
   (* Identity/ownership-preserving version; NONE is an unknown opaque view. *)
   val free_variable_nodes : graph -> node -> node list option
