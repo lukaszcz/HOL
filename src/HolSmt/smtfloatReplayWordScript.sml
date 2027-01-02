@@ -79,7 +79,7 @@ Proof
   simp [LESS_MOD]
 QED
 
-Theorem smtfp_word_shift_reconstruct[local]:
+Theorem smtfp_word_shift_reconstruct:
   (((w : 'a word) >>> d) << d = w <=> w2n w MOD 2 ** d = 0)
 Proof
   `0 < 2 ** d` by simp [] >>
@@ -108,7 +108,7 @@ Proof
       asm_rewrite_tac [n2w_w2n])
 QED
 
-Theorem smtfp_word_lsb_w2n[local]:
+Theorem smtfp_word_lsb_w2n:
   word_lsb (w : 'a word) = ODD (w2n w)
 Proof
   `(n2w (w2n w) : 'a word) = w` by
