@@ -596,13 +596,13 @@ struct
       if SmtResource.is_limit holerr then false
       else raise Feedback.HOL_ERR holerr
 
-  (* Whether [trigger] holds at some subterm of [root], binder bodies
-     included: one walk, memoized on physical identity. Past the term
-     budget it answers true, so no pass is skipped that was not scanned.
+  (* Whether [trigger] holds at some subterm of [root], including binder
+     bodies when [descend] is true. The walk memoizes physical identity.
+     Past the term budget it answers true, retaining the conversion.
      A binder the pass's own opening would refuse answers true before
      [trigger] or the walk opens it.  Only the outermost binder is checked
      ([admitted] below it): its check covers every binder inside. *)
-  fun may_trigger trigger root =
+  fun may_trigger_with_binders descend trigger root =
     let
       exception Found
       val seen = new_pointer_table ()
@@ -611,17 +611,19 @@ struct
           if SmtPointerTable.mark seen term then
             (visited := !visited + 1;
              if !visited > SmtResource.max_bv_replay_term_nodes orelse
-                (not admitted andalso Term.is_abs term andalso
+                (descend andalso not admitted andalso Term.is_abs term andalso
                  not (scan_may_open SmtResource.max_bv_replay_term_nodes term))
                 orelse trigger term then raise Found
              else if Term.is_comb term then
                (visit admitted (Term.rator term);
                 visit admitted (Term.rand term))
-             else if Term.is_abs term then
+             else if descend andalso Term.is_abs term then
                visit true (#2 (SmtReplayImport.dest_abs_preserving_names term))
              else ())
           else ()
     in (visit false root; false) handle Found => true end
+
+  val may_trigger = may_trigger_with_binders true
 
   (* Where ETA_CONV may rewrite: an abstraction whose body applies
      something to the bound variable. Builds no theorem. *)
@@ -1482,28 +1484,93 @@ struct
         in not complete end
     in scan () handle Relevant => true end
 
-  (* Reuse the primary import's checked bridges when inspecting the
-     original application spine. The secondary conversion has its own IDs. *)
-  fun z3_rewrite_canon_with_source tm =
-    let
-      val (primary,_,lookup) = z3_primary_rewrite_canon_status tm
-      val primary_target = boolSyntax.rhs (Thm.concl primary)
-    in
-      (if not (boolSyntax.is_eq primary_target) orelse
-         equality_operands_alpha_equal primary_target orelse
-         not (secondary_rewrite_needed primary_target) then
-        primary
-      else
+  local
+    val swap = Conv.REWR_CONV boolTheory.EQ_SYM_EQ
+    val expand_product = Conv.REWR_CONV integerTheory.INT_ENTIRE
+    val simplify_disjunction = Rewrite.PURE_ONCE_REWRITE_CONV
+      [boolTheory.OR_CLAUSES]
+
+    fun nonzero_literal term =
+      intSyntax.is_int_literal term andalso
+      intSyntax.int_of_term term <> Arbint.zero
+
+    fun product_conv orient term =
+      if intSyntax.is_mult term then
         let
-          val secondary = z3_difference_rewrite_canon_conv primary_target
-          val secondary_target = boolSyntax.rhs (Thm.concl secondary)
+          val (left,right) = intSyntax.dest_mult term
+          fun cancel literal = SOME (Conv.EVERY_CONV
+            [orient, expand_product, literal intReduce.REDUCE_CONV,
+             simplify_disjunction])
         in
-          if equality_operands_alpha_equal secondary_target then
-            Thm.TRANS primary secondary
+          if nonzero_literal left then cancel Conv.LAND_CONV
+          else if nonzero_literal right then cancel Conv.RAND_CONV
+          else NONE
+        end
+      else NONE
+
+    fun literal_zero_product_conv term =
+      if boolSyntax.is_eq term then
+        let val (left,right) = boolSyntax.dest_eq term in
+          if Term.aconv right intSyntax.zero_tm then
+            product_conv Conv.ALL_CONV left
+          else if Term.aconv left intSyntax.zero_tm then
+            product_conv swap right
+          else NONE
+        end
+      else NONE
+
+    fun cancel_literal_zero_products root =
+      let
+        val trigger = Option.isSome o literal_zero_product_conv
+        fun whole term =
+          if Term.is_abs term then SOME NONE else NONE
+        fun cancel term =
+          case literal_zero_product_conv term of
+            NONE => NONE
+          | SOME conversion =>
+              let val theorem = conversion term in
+                case cancel (boolSyntax.rhs (Thm.concl theorem)) of
+                  NONE => SOME theorem
+                | SOME next => SOME (Thm.TRANS theorem next)
+              end
+      in
+        if may_trigger_with_binders false trigger root then
+          new_shared_rewriter exact_left {whole = whole, node = cancel} root
+        else NONE
+      end
+  in
+    (* Keep the difference normal form when it already closes the equality.
+       Literal cancellation can otherwise help expose identical guards. *)
+    fun z3_rewrite_canon_with_source tm =
+      let
+        val (primary,_,lookup) = z3_primary_rewrite_canon_status tm
+        val primary_target = boolSyntax.rhs (Thm.concl primary)
+        fun normalize bridge =
+          let
+            val source = boolSyntax.rhs (Thm.concl bridge)
+            val secondary = z3_difference_rewrite_canon_conv source
+            val target = boolSyntax.rhs (Thm.concl secondary)
+          in
+            if equality_operands_alpha_equal target then
+              SOME (Thm.TRANS bridge secondary)
+            else NONE
+          end
+        val theorem =
+          if not (boolSyntax.is_eq primary_target) orelse
+             equality_operands_alpha_equal primary_target orelse
+             not (secondary_rewrite_needed primary_target) then primary
           else
-            primary
-        end, lookup)
-    end
+            case normalize primary of
+              SOME original => original
+            | NONE =>
+                case cancel_literal_zero_products primary_target of
+                  NONE => primary
+                | SOME cancelled => Option.getOpt
+                    (normalize (Thm.TRANS primary cancelled), primary)
+      in
+        (theorem,lookup)
+      end
+  end
 
   fun z3_rewrite_canon_conv tm = #1 (z3_rewrite_canon_with_source tm)
 

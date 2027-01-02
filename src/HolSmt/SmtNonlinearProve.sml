@@ -2331,14 +2331,14 @@ struct
             in
               first_of [fn () => Option.mapPartial
                 (Library.arith_profile "univariate" (univariate_prove atoms))
-                (Susp.force univariate), by_cofactor, fn () =>
+                (Susp.force univariate), fn () =>
                 if depth > 0 then NONE
                 else
                   let val (related, deferred) = Susp.force pairs in
                     case Susp.force deferred of
                       [] => NONE
                     | other => linear_with (related @ other)
-                  end]
+                  end, by_cofactor]
             end
         in
           case factor_prove atoms current of
