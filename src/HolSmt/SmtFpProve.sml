@@ -1775,6 +1775,151 @@ struct
         "FloatingPoint" "concrete-fp-context" test (),false) end
       handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
 
+    (* A single concrete environment must satisfy the context and falsify
+       the proposed rewrite.  Candidate values guide the search only: every
+       result is checked again after all variables have been replaced. *)
+    fun has_checked_joint_rewrite_model assertions definitions target =
+      let
+        val formulas = target :: assertions @ definitions
+        val _ = length (assertions @ definitions) <=
+          SmtResource.max_fp_counterexample_assertions orelse
+          raise Conv.UNCHANGED
+        val _ = List.app (SmtResource.check_nodes
+          "concrete-fp-joint" SmtResource.dag_nodes_up_to
+          SmtResource.max_bv_replay_term_nodes) formulas
+        fun binding equation =
+          case Lib.total boolSyntax.dest_eq equation of
+            SOME (variable,source) =>
+              if Term.is_var variable andalso
+                 not (HOLset.member
+                   (SmtReplayImport.free_variables_dag source,variable))
+              then SOME (Thm.ASSUME equation) else NONE
+          | NONE => NONE
+        val bindings = List.mapPartial binding (assertions @ definitions)
+        val defined = List.map (boolSyntax.lhs o Thm.concl) bindings
+        val free = List.foldl (fn (formula,variables) =>
+          HOLset.union
+            (SmtReplayImport.free_variables_dag formula,variables))
+          Term.empty_tmset formulas
+        val inputs = List.filter (fn variable =>
+          not (List.exists (Term.aconv variable) defined))
+          (HOLset.listItems free)
+        fun supported variable =
+          let val ty = Term.type_of variable in
+            ty = Type.bool orelse fp_value variable orelse
+            wordsSyntax.is_word_type ty
+          end
+        val _ = List.all supported inputs orelse raise Conv.UNCHANGED
+        val evaluate = new_factor_evaluation ()
+        fun literal index variable =
+          let val ty = Term.type_of variable in
+            if ty = Type.bool then
+              if index = 0 then boolSyntax.F else boolSyntax.T
+            else if wordsSyntax.is_word_type ty then
+              let val width = wordsSyntax.dest_word_type ty in
+                if index = 2 then wordsSyntax.mk_word_T width
+                else wordsSyntax.mk_n2w
+                  (numSyntax.term_of_int (if index = 1 then 1 else 0),width)
+              end
+            else if fp_value variable then
+              let val name = if index = 0 then "smtfp_pzero"
+                             else "smtfp_pinf"
+                  val value = Term.prim_mk_const
+                    {Thy="smtfloat",Name=name}
+              in Term.inst (Type.match_type
+                   (Term.type_of value) ty) value end
+            else raise Conv.UNCHANGED
+          end
+        fun packed_source word_type source =
+          if not (fp_value source) orelse
+             SmtReplayImport.has_free_variables_dag source then NONE
+          else
+            let
+              val function_type = Type.mk_type
+                ("fun",[Term.type_of source,word_type])
+              val pack = Term.inst
+                (Type.match_type (Term.type_of pack_bv) function_type)
+                pack_bv
+              val result = boolSyntax.rhs (Thm.concl
+                (evaluate (Term.mk_comb (pack,source))))
+            in if wordsSyntax.is_word_literal result then SOME result
+               else NONE end
+            handle Feedback.HOL_ERR _ => NONE | Conv.UNCHANGED => NONE
+        fun candidates variable =
+          let
+            val ty = Term.type_of variable
+            val basic = List.map (fn i => literal i variable) [0,1,2]
+            val sourced = if wordsSyntax.is_word_type ty then
+              List.mapPartial (fn theorem =>
+                let val source = boolSyntax.rhs (Thm.concl theorem) in
+                  if Term.type_of source = ty andalso
+                     wordsSyntax.is_word_literal source then SOME source
+                  else packed_source ty source
+                end) bindings
+              else []
+            fun add (value,values) =
+              if List.exists (Term.aconv value) values then values
+              else values @ [value]
+            val values = List.foldl add [] (sourced @ basic)
+          in List.take (values,Int.min (4,length values)) end
+        val choices = List.map (fn variable =>
+          (variable,candidates variable)) inputs
+        val count = Int.min (SmtResource.max_fp_counterexample_samples,
+          List.foldl (fn ((_,values),product) =>
+            Int.min (SmtResource.max_fp_counterexample_samples,
+              product * length values)) 1 choices)
+        (* The assumed equations select one environment.  The closed result
+           is then evaluated afresh, with no evaluator hypotheses accepted.
+           Every constraint and the exact target use these assignments. *)
+        fun closed assignments term =
+          let val result = boolSyntax.rhs (Thm.concl
+                (Library.checked_definition_rewrite_conv
+                  assignments term))
+          in if SmtReplayImport.has_free_variables_dag result then
+               raise Conv.UNCHANGED else result end
+        val compare_fields = Conv.EVERY_CONV
+          [Conv.REWR_CONV (Thm.SYM smtfloatTheory.smtfp_rep_11),
+           Conv.REWR_CONV binary_ieeeTheory.float_component_equality]
+        fun expose term =
+          if boolSyntax.is_eq term andalso
+             fp_value (boolSyntax.lhs term)
+          then Lib.total compare_fields term else NONE
+        fun check index =
+          let
+            val remaining = ref index
+            val primitive = List.map (fn (variable,values) =>
+              let
+                val digit = !remaining mod length values
+                val () = remaining := !remaining div length values
+              in Thm.ASSUME (boolSyntax.mk_eq
+                   (variable,List.nth (values,digit))) end) choices
+            val assignments = bindings @ primitive
+            val fields = SmtReplayCanon.new_shared_rewriter
+              SmtSkeletonProve.anchor_left
+                {whole=Lib.K NONE,node=expose}
+            fun value formula expected =
+              let
+                val instance = closed assignments formula
+                val exposed = case fields instance of
+                    SOME theorem => theorem
+                  | NONE => Thm.REFL instance
+                val proof = Thm.TRANS exposed
+                  (evaluate (boolSyntax.rhs (Thm.concl exposed)))
+              in
+                Library.check_oracle_tags "SmtFpProve"
+                  "concrete joint rewrite" proof;
+                null (Thm.hyp proof) andalso
+                Term.aconv expected (boolSyntax.rhs (Thm.concl proof))
+              end
+          in List.all (fn formula => value formula boolSyntax.T)
+               (assertions @ definitions) andalso
+             value target boolSyntax.F end
+          handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
+        fun search index =
+          index < count andalso (check index orelse search (index + 1))
+      in search 0 end
+      handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
+
   end
 
   (* Children settle before their producer can inspect its local rule.

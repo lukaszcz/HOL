@@ -422,6 +422,25 @@ in
 (* test cases                                                                *)
 (*****************************************************************************)
 
+  fun fma_schema_premise_test _ =
+    let
+      val _ = testutils.tprint "FMA producer width premise"
+      val dimensions =
+        [("'t", 4), ("'w", 3), ("'m", 5), ("'p", 10),
+         ("'a", 15), ("'s", 9), ("'d", 18), ("'c", 6)]
+      val instance = Thm.INST_TYPE (List.map
+        (fn (name, width) =>
+          Type.mk_vartype name |->
+            fcpLib.index_type (Arbnum.fromInt width)) dimensions)
+        smtfloatWordFmaTheory.smtfp_word_fma_exact
+      val (premise, _) = boolSyntax.dest_imp (Thm.concl instance)
+      val proved = Drule.EQT_ELIM (bossLib.EVAL premise)
+    in
+      if Term.aconv (Thm.concl proved) premise then
+        (check_oracle_tags "FMA producer premise" proved; testutils.OK ())
+      else die "FMA producer width premise did not close"
+    end
+
   val tests = [
     (* Arithmetic in an opaque constant's argument retains its meaning. *)
     (``!n m. m <= n ==> residual_nat_uf (n - m + m) = residual_nat_uf n``,
@@ -2634,6 +2653,9 @@ in
       [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_fma RNE (smtfp_pinf : (4,3) smtfp) smtfp_pzero z =
        smtfp_nan``, [thm_Z3p_v4, thm_CVCp]),
+
+    (``smtfp_fma RNE (x : (4,3) smtfp) y z``,
+      [fma_schema_premise_test]),
 
     (``smtfp_div RNE smtfp_nan (x : (4,3) smtfp) = smtfp_nan``,
       [thm_Z3p_v4, thm_CVCp]),

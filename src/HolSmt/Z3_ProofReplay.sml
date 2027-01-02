@@ -6968,7 +6968,7 @@ local
 
     fun z3_rewrite_in_step prove_closed prove_word prove_normalized_word
         defer_recovery under_binder
-        source_match (refuted, remember_refutation, nonentailing)
+        source_match (refuted, remember_refutation, nonentailing, joint)
         (state, t) =
   let
     val retry_required_rungs = not (isSome defer_recovery)
@@ -6981,7 +6981,7 @@ local
       z3_rewrite_in_step prove_closed prove_word prove_normalized_word
         (SOME (fn resume => pending := SOME resume))
         under_binder NONE
-        (Lib.K false, Lib.K (), Lib.K false) input
+        (Lib.K false, Lib.K (), Lib.K false, Lib.K false) input
     fun required_child under_binder input =
       let val pending = ref NONE in
         recorded_child pending under_binder input
@@ -7514,8 +7514,9 @@ local
     handle Feedback.HOL_ERR _ =>
 
     (if SmtFpProve.has_fp_theory_term t then
-      (rewrite_profile "floating-point" "rewrite(4)(fp)"
-        (fp_rewrite refuted state) t
+      (if joint t then raise CheckedNonentailment
+       else rewrite_profile "floating-point" "rewrite(4)(fp)"
+         (fp_rewrite refuted state) t
        handle failure as Feedback.HOL_ERR _ => remember_failure failure)
     else raise ERR "z3_rewrite" "no floating-point theory term")
     handle Feedback.HOL_ERR _ =>
@@ -9896,9 +9897,94 @@ local
         in result end
         handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false)
       fun certified_nonentailment () = Susp.force certificate
+      fun joint_eligibility () =
+        let
+          fun concrete_source assertion =
+            case Lib.total boolSyntax.dest_eq assertion of
+              SOME (_,source) =>
+                not (SmtReplayImport.has_free_variables_dag source) andalso
+                (SmtFpProve.has_fp_theory_term source orelse
+                 wordsSyntax.is_word_type (Term.type_of source))
+            | NONE => false
+          fun has_source () =
+            let val assertions = HOLset.union
+                  (#asserted_hyps state,#allowed_asserted_hyps state)
+            in HOLset.numItems assertions <=
+                 SmtResource.max_fp_counterexample_assertions andalso
+               List.exists concrete_source (HOLset.listItems assertions)
+            end
+        in
+          HOLset.numItems (replay_free_variables target) <= 4 andalso
+          has_source ()
+        end
+        handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
+      fun joint_certificate canonical =
+        if not (boolSyntax.is_eq target) orelse
+           not (HOLset.isEmpty (#definition_hyps state)) orelse
+           not (null (#translation_definitions state)) orelse
+           Int.max (HOLset.numItems (#asserted_hyps state),
+             HOLset.numItems (#allowed_asserted_hyps state)) >
+               SmtResource.max_fp_counterexample_assertions then false
+        else Option.getOpt (SmtResource.optional_step_metadata
+          (fn () => Option.getOpt (SmtResource.try_cpu_slice
+          (Time.fromSeconds 5) (fn () =>
+            let
+              val _ = joint_eligibility () orelse
+                raise Conv.UNCHANGED
+              val vars = replay_free_variables target
+              val (left,right) = boolSyntax.dest_eq canonical
+              (* This is a read-only veto.  A unifier result belongs to the
+                 original definition rung, which retains its priority and
+                 installs any accepted proof-local definition itself. *)
+              fun turned (left,right,flexible) =
+                let
+                  fun check theorem =
+                    SOME (Thm.TRANS
+                      (gen_instantiation_with_expected_fallback
+                        (fn _ =>
+                          raise ORDINARY_DEFINITION_UNIFICATION_DECLINE)
+                        (left,boolSyntax.rhs (Thm.concl theorem),flexible))
+                      (Thm.SYM theorem))
+                    handle ORDINARY_DEFINITION_UNIFICATION_DECLINE => NONE
+                in case Z3_FreshDefinitions.turn_equations flexible check
+                       (left,right) of
+                     SOME theorem => theorem
+                   | NONE => raise ORDINARY_DEFINITION_UNIFICATION_DECLINE
+                end
+              fun unifies () =
+                let
+                  val _ = gen_instantiation_with_expected_fallback
+                    (fn input =>
+                      boolean_normalized_unification
+                        Library.gen_instantiation input
+                      handle ORDINARY_DEFINITION_UNIFICATION_DECLINE =>
+                        boolean_normalized_unification turned input)
+                    (left,right,#flexible_vars state)
+                in true end
+                handle ORDINARY_DEFINITION_UNIFICATION_DECLINE => false
+              val relevant_flexible = HOLset.intersection
+                (replay_free_variables canonical,#flexible_vars state)
+              val no_pending = not (has_fresh_bit state vars) andalso
+                List.all (wordsSyntax.is_word_type o Term.type_of)
+                  (HOLset.listItems vars) andalso
+                not (List.exists (fn (word,_) => HOLset.member (vars,word))
+                  (Redblackmap.listItems (#packed_words state)))
+              val _ = no_pending andalso
+                (HOLset.isEmpty relevant_flexible orelse not (unifies ()))
+                orelse
+                raise Conv.UNCHANGED
+            in
+              let
+                val assertions = HOLset.listItems (HOLset.union
+                  (#asserted_hyps state,#allowed_asserted_hyps state))
+              in SmtFpProve.has_checked_joint_rewrite_model
+                   assertions [] target end
+            end) (),false)) (),false)
+        handle Feedback.HOL_ERR _ => false | Conv.UNCHANGED => false
     in
       z3_rewrite_entry prove_closed prove_word prove_normalized_word
-        (refuted, remember_refutation, certified_nonentailment)
+        (refuted, remember_refutation, certified_nonentailment,
+         joint_certificate)
         (state, target)
       handle failure as Feedback.HOL_ERR _ =>
         if certified_nonentailment () then

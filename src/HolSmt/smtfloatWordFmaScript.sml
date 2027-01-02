@@ -6102,7 +6102,7 @@ Proof
   asm_rewrite_tac []
 QED
 
-Theorem smtfp_word_fma_exact:
+Theorem smtfp_word_fma_exact_with_bound[local]:
   2 <= dimindex (:'w) /\
   dimindex (:'m) = dimindex (:'t) + 1 /\
   dimindex (:'p) = 2 * dimindex (:'m) /\
@@ -6190,6 +6190,30 @@ Proof
        ASM_CASES_TAC product_zero >>
        ASM_CASES_TAC zzero >> finish) (asl, gl)
     end)
+QED
+
+Theorem smtfp_word_fma_exact:
+  2 <= dimindex (:'w) /\
+  dimindex (:'m) = dimindex (:'t) + 1 /\
+  dimindex (:'p) = 2 * dimindex (:'m) /\
+  dimindex (:'a) = 2 * dimindex (:'t) + 7 /\
+  dimindex (:'s) = dimindex (:'t) + 5 /\
+  dimindex (:'d) = 2 * dimindex (:'s) /\
+  2 * words$INT_MAX (:'w) + 2 * dimindex (:'t) + 1 <=
+    words$INT_MIN (:'c) /\
+  words$INT_MAX (:'w) + 3 * dimindex (:'t) + 4 <=
+    words$INT_MIN (:'c) ==>
+  smtfp_word_fma mode sx (ex : 'w word)
+    (fx : 't word) sy ey fy sz ez fz
+    (widths : ('m # 'p # 'a # 's # 'd # 'c) itself) =
+  smtfp_fma mode (smtfp_bits sx ex fx)
+    (smtfp_bits sy ey fy) (smtfp_bits sz ez fz)
+Proof
+  strip_tac >>
+  MATCH_MP_TAC (Q.INST
+    [`B` |-> `words$INT_MAX (:'w)`]
+    smtfp_word_fma_exact_with_bound) >>
+  asm_rewrite_tac []
 QED
 
 val _ = export_theory ();
