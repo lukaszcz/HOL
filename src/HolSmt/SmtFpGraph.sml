@@ -326,14 +326,6 @@ struct
           Type.mk_vartype name |-> wordsSyntax.dest_word_type ty
         end) widths) theorem
 
-  fun addsub_widths formats =
-    let
-      val (e, f) = float_result formats
-      val d = Arbnum.+ (f, Arbnum.fromInt 5)
-      val maximum = Arbnum.-
-        (Arbnum.pow (Arbnum.two, e), Arbnum.fromInt 2)
-    in [("'c", bits_for (Arbnum.+ (maximum, d))), ("'d", d)] end
-
   fun max_width (a, b) = if Arbnum.< (a, b) then b else a
 
   fun exponent_max e = Arbnum.less1 (Arbnum.pow (Arbnum.two, Arbnum.less1 e))
@@ -347,6 +339,20 @@ struct
       val count = bits_for (Arbnum.+ (f, Arbnum.fromInt 4))
       val c = max_width (minimum, max_width (signed, count))
     in [("'s", s), ("'d", Arbnum.* (Arbnum.two, s)), ("'c", c)] end
+
+  fun addsub_widths formats =
+    let
+      val (e, f) = float_result formats
+      val bias = exponent_max e
+      val bound = Arbnum.+
+        (Arbnum.* (Arbnum.two, bias),
+         Arbnum.+ (f, Arbnum.fromInt 10))
+    in
+      ("'a", Arbnum.+ (f, Arbnum.fromInt 6)) ::
+      rounder_widths
+        {fraction = f, minimum = Arbnum.+ (e, Arbnum.two),
+         bound = bound}
+    end
 
   (* Operations on normalised significands use the same exponent range.
      Their intermediate words depend on the operation. *)
@@ -704,21 +710,10 @@ struct
         in Thm.TRANS (Thm.REFL term) specialized end
     end
 
-  val addsub_definitions =
-    [smtfloatReplayAddSubWordTheory.smtfp_word_addsub_def,
-     smtfloatReplayAddSubWordTheory.smtfp_word_addsub_fields_def,
-     smtfloatReplayAddSubWordTheory.smtfp_word_addsub_trace_def,
-     smtfloatReplayAddSubWordTheory.smtfp_word_addsub_exp_def,
-     smtfloatReplayAddSubWordTheory.smtfp_word_addsub_sig_def,
-     smtfloatReplayAddSubWordTheory.smtfp_word_retained_scale_def,
-     smtfloatReplayAddSubWordTheory.smtfp_word_bounded_align_def,
-     smtfloatReplayAddSubWordTheory.smtfp_word_pair_trace_def,
-     smtfloatReplayAddSubWordTheory.smtfp_word_addsub_zero_sign_def]
-
   fun addsub subtract = rounded_representation
     {law = addsub_law subtract
-       smtfloatReplayAddSubWordTheory.smtfp_word_addsub_exact,
-     circuit = smtfloatReplayAddSubWordTheory.smtfp_word_addsub_def,
+       smtfloatWordAddTheory.smtfp_word_add_exact,
+     circuit = smtfloatWordAddTheory.smtfp_word_add_def,
      widths = addsub_widths}
 
   (* The helpers of the operations that are rounded by
@@ -738,6 +733,15 @@ struct
      smtfloatWordRoundTheory.smtfp_word_round_sum_def,
      smtfloatWordRoundTheory.smtfp_word_round_carry_def,
      smtfloatWordRoundTheory.smtfp_word_round_result_def]
+
+  val addsub_definitions =
+    [smtfloatWordAddTheory.smtfp_word_add_fields_def,
+     smtfloatWordAddTheory.smtfp_word_add_magnitude_def,
+     smtfloatWordAddTheory.smtfp_word_add_exponent_def,
+     smtfloatWordAddTheory.smtfp_word_add_significand_def,
+     smtfloatWordFmaTheory.smtfp_word_align_sticky_def,
+     smtfloatWordFmaTheory.smtfp_word_odd_addsub_def] @
+    rounder_definitions
 
   (* Keep replay evaluation isolated from clients that extend the global
      compset. The conversions installed here all return kernel proofs. *)
@@ -1842,9 +1846,9 @@ struct
       val (right_bits, _) = placeholder right_descriptor
       val law =
         if observation = "smtfp_is_zero" then
-          smtfloatReplayAddSubWordTheory.smtfp_addsub_is_zero_word_trace
+          smtfloatWordAddTheory.smtfp_addsub_is_zero_word_add
         else
-          smtfloatReplayAddSubWordTheory.smtfp_addsub_is_nan_word_fields
+          smtfloatWordAddTheory.smtfp_addsub_is_nan_word_add
       val law2 = addsub_law subtract (instantiate_widths word_admission
         (addsub_widths
           {operands = List.map
