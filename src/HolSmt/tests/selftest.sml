@@ -1384,6 +1384,9 @@ in
     (* NIA: bounded product *)
     (``(x:int) >= 5 /\ (y:int) >= 5 ==> x * y >= 25``,
       [thm_Z3, thm_Z3p, thm_CVCp]),
+    (* The multiplied inequalities cancel an intermediate product. *)
+    (``(0:int) <= d /\ 0 <= k /\ d * q <= a * b /\ u <= k * q ==>
+       d * u <= a * b * k``, [thm_Z3p_v4]),
     (* NRA: product of nonneg *)
     (``(x:real) >= 0 /\ (y:real) >= 0 ==> x * y >= 0``,
       [thm_Z3, thm_Z3p_v4, thm_CVCp]),
@@ -4865,7 +4868,9 @@ val _ = block (fn () =>
     val _ = List.app (check REWRITE)
       [``emod a (if b < 0 then -b else b) = emod a b``,
        ``emod a (if b < 0 then -b else b) =
-         emod a (if 0 <= b then b else -1 * b)``]
+         emod a (if 0 <= b then b else -1 * b)``,
+       ``(if 0 = -3 * ((x:int) * 2) then 1 else ediv y (-3 * (x * 2))) + z =
+         z + (if x = 0 then 1 else ediv y (-3 * (x * 2)))``]
     val _ = (ignore (replay arith ``(x:int) < x``);
              die "accepted false arithmetic lemma")
       handle Feedback.HOL_ERR _ => ()
