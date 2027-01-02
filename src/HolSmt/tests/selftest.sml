@@ -2629,6 +2629,12 @@ in
     (``smtfp_mul RNE x y = smtfp_mul RNE y (x : (4,3) smtfp)``,
       [thm_Z3p_v4, thm_CVCp]),
 
+    (* Symbolic FMA exceptional paths through the checked word circuit. *)
+    (``smtfp_fma RNE (x : (4,3) smtfp) y smtfp_nan = smtfp_nan``,
+      [thm_Z3p_v4, thm_CVCp]),
+    (``smtfp_fma RNE (smtfp_pinf : (4,3) smtfp) smtfp_pzero z =
+       smtfp_nan``, [thm_Z3p_v4, thm_CVCp]),
+
     (``smtfp_div RNE smtfp_nan (x : (4,3) smtfp) = smtfp_nan``,
       [thm_Z3p_v4, thm_CVCp]),
     (``smtfp_is_nan

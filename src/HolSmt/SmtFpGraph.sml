@@ -360,6 +360,27 @@ struct
         bound = Arbnum.* (Arbnum.two, Arbnum.+ (exponent_max e, f))}
     end
 
+  (* The product, common alignment word, and normalised rounder input.
+     The exponent sign bit covers the product's low range and cancellation. *)
+  fun fma_widths formats =
+    let
+      val (e, f) = float_result formats
+      val m = Arbnum.plus1 f
+      val b = exponent_max e
+      val product_bound = Arbnum.plus1
+        (Arbnum.* (Arbnum.two, Arbnum.+ (b, f)))
+      val cancellation_bound = Arbnum.+
+        (b, Arbnum.+ (Arbnum.* (Arbnum.fromInt 3, f),
+          Arbnum.fromInt 4))
+      val bound = max_width (product_bound, cancellation_bound)
+    in
+      [("'m", m), ("'p", Arbnum.* (Arbnum.two, m)),
+       ("'a", Arbnum.+ (Arbnum.* (Arbnum.two, f),
+         Arbnum.fromInt 7))] @
+      rounder_widths {fraction = f, minimum = Arbnum.+ (e, Arbnum.two),
+        bound = bound}
+    end
+
   fun conversion_widths (formats : formats) =
     let
       val (e, f) = float_result formats
@@ -1226,6 +1247,17 @@ struct
         {law = smtfloatWordMulTheory.smtfp_word_mul_exact,
          circuit = smtfloatWordMulTheory.smtfp_word_mul_def,
          widths = mul_widths}},
+     {name = "smtfp_fma",
+      definitions =
+        [smtfloatWordFmaTheory.smtfp_word_fma_fields_def,
+         smtfloatWordFmaTheory.smtfp_word_align_sticky_def,
+         smtfloatWordFmaTheory.smtfp_word_odd_addsub_def,
+         smtfloatWordMulTheory.smtfp_word_multiply_shift_add] @
+        rounder_definitions,
+      represent = rounded_representation
+        {law = smtfloatWordFmaTheory.smtfp_word_fma_exact,
+         circuit = smtfloatWordFmaTheory.smtfp_word_fma_def,
+         widths = fma_widths}},
      {name = "smtfp_div",
       definitions =
         smtfloatWordDivTheory.smtfp_word_div_fields_def ::
