@@ -5482,6 +5482,68 @@ Proof
         smt_float_round_def, smt_round_def]
 QED
 
+Theorem float_sub_finite_equal_zero:
+  float_is_finite (x : ('t,'w) float) /\
+  float_is_finite y /\ float_equal x y ==>
+  SND (float_sub mode x y) =
+    if (if float_to_real x = 0 /\ float_to_real y = 0 /\
+           x.Sign <> y.Sign then x.Sign = 1w
+        else smtfp_rounding_of_binary mode = RTN) then
+      float_minus_zero (:'t # 'w)
+    else float_plus_zero (:'t # 'w)
+Proof
+  strip_tac >>
+  `x.Exponent <> UINT_MAXw /\ y.Exponent <> UINT_MAXw` by
+    fs [binary_ieeeTheory.float_is_finite_Exponent] >>
+  `float_to_real x = float_to_real y` by
+    fs [float_equal_components,
+        binary_ieeeTheory.float_is_zero_to_real] >>
+  `smt_float_sub (smtfp_rounding_of_binary mode) x y =
+   SND (float_sub mode x y)` by
+    simp [smt_float_sub_def] >>
+  qpat_x_assum
+    `smt_float_sub (smtfp_rounding_of_binary mode) x y =
+       SND (float_sub mode x y)`
+    (fn th => once_rewrite_tac [GSYM th]) >>
+  asm_simp_tac std_ss [smt_float_sub_finite_round,
+    smt_float_round_zero, realTheory.REAL_SUB_REFL]
+QED
+
+Theorem float_equal_zero_choices[local]:
+  float_equal
+    (if left then float_minus_zero (:'t # 'w)
+     else float_plus_zero (:'t # 'w))
+    (if right then float_minus_zero (:'t # 'w)
+     else float_plus_zero (:'t # 'w))
+Proof
+  Cases_on `left` >> Cases_on `right` >>
+  simp [float_equal_components]
+QED
+
+Theorem float_sub_finite_equal_modes:
+  float_is_finite (x : ('t,'w) float) /\
+  float_is_finite y /\ float_equal x y ==>
+  float_equal (SND (float_sub mode x y))
+    (SND (float_sub other_mode x y))
+Proof
+  strip_tac >>
+  `SND (float_sub mode x y) =
+   (if (if float_to_real x = 0 /\ float_to_real y = 0 /\
+          x.Sign <> y.Sign then x.Sign = 1w
+        else smtfp_rounding_of_binary mode = RTN) then
+      float_minus_zero (:'t # 'w)
+    else float_plus_zero (:'t # 'w))` by
+    (irule float_sub_finite_equal_zero >> asm_rewrite_tac []) >>
+  `SND (float_sub other_mode x y) =
+   (if (if float_to_real x = 0 /\ float_to_real y = 0 /\
+          x.Sign <> y.Sign then x.Sign = 1w
+        else smtfp_rounding_of_binary other_mode = RTN) then
+      float_minus_zero (:'t # 'w)
+    else float_plus_zero (:'t # 'w))` by
+    (irule float_sub_finite_equal_zero >> asm_rewrite_tac []) >>
+  asm_simp_tac std_ss [float_equal_zero_choices]
+QED
+
 Theorem smtfp_addsub_circuit_finite_right_zero_nonzero_correspondence:
   2 <= dimindex (:'w) /\
   (smtfp_rep x).Exponent <> UINT_MAXw /\

@@ -8161,8 +8161,19 @@ local
     let
       fun apply_or_refl conversion input = conversion input
         handle Conv.UNCHANGED => Thm.REFL input
+      (* A single checked implication rewrite on shared native nodes avoids
+         expanding two mode-dependent subtraction circuits. *)
+      val cancellation = Drule.EQT_INTRO
+        smtfloatTheory.float_sub_finite_equal_modes
+      fun semantic_node _ current =
+        if boolSyntax.is_imp_only current then
+          Lib.total (Conv.REWR_CONV cancellation) current
+        else NONE
+      val semantic = Option.getOpt
+        (new_shared_preprocessor semantic_node tm, Thm.REFL tm)
+      val semantic_rhs = Lib.snd (boolSyntax.dest_eq (Thm.concl semantic))
       val guarded = native_float_guarded_postorder_conv
-        native_float_guarded_context_match_conv tm
+        native_float_guarded_context_match_conv semantic_rhs
       val guarded_rhs = Lib.snd (boolSyntax.dest_eq (Thm.concl guarded))
       val lowered_guards = apply_or_refl
         (simpLib.SIMP_CONV native_float_guarded_transfer_ss
@@ -8173,7 +8184,8 @@ local
         (simpLib.SIMP_CONV native_float_transfer_ss
           native_float_transfer_rewrites) lowered_guards_rhs
     in
-      Thm.TRANS guarded (Thm.TRANS lowered_guards lowered)
+      Thm.TRANS semantic
+        (Thm.TRANS guarded (Thm.TRANS lowered_guards lowered))
     end
 
   val hol_string_content_rewrites = [
