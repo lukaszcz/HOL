@@ -2694,11 +2694,18 @@ in
     (``float_less_than (x : (4,3) binary_ieee$float) y ==>
        ~float_less_than y x``, [thm_Z3p_v4, thm_CVCp]),
 
-    (* Native symbolic rounding modes are translated to conditionals.
-       Subtracting equal finite values may change the sign of zero. *)
+    (* Equal finite operands cancel in every rounding mode; the two
+       results may have different signs of zero. *)
     (``!m n x y : (3,3) binary_ieee$float.
          float_is_finite x /\ float_is_finite y /\ float_equal x y ==>
          float_equal (SND (float_sub m x y)) (SND (float_sub n x y))``,
+      [thm_Z3p_v4, thm_CVCp]),
+
+    (* Native subtraction with a symbolic rounding mode reaches the
+       conditional mode transfer before floating-point replay. *)
+    (``!m x y : (3,3) binary_ieee$float.
+         float_is_finite x /\ float_is_finite y ==>
+         ~float_is_nan (SND (float_sub m x y))``,
       [thm_Z3p_v4, thm_CVCp]),
 
     (* Each proved expansion/transfer family reaches a checked
