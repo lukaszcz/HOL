@@ -596,13 +596,13 @@ struct
       if SmtResource.is_limit holerr then false
       else raise Feedback.HOL_ERR holerr
 
-  (* Whether [trigger] holds at some subterm of [root], binder bodies
-     included: one walk, memoized on physical identity. Past the term
-     budget it answers true, so no pass is skipped that was not scanned.
+  (* Whether [trigger] holds at some subterm of [root], including binder
+     bodies when [descend] is true. The walk memoizes physical identity.
+     Past the term budget it answers true, retaining the conversion.
      A binder the pass's own opening would refuse answers true before
      [trigger] or the walk opens it.  Only the outermost binder is checked
      ([admitted] below it): its check covers every binder inside. *)
-  fun may_trigger trigger root =
+  fun may_trigger_with_binders descend trigger root =
     let
       exception Found
       val seen = new_pointer_table ()
@@ -611,17 +611,19 @@ struct
           if SmtPointerTable.mark seen term then
             (visited := !visited + 1;
              if !visited > SmtResource.max_bv_replay_term_nodes orelse
-                (not admitted andalso Term.is_abs term andalso
+                (descend andalso not admitted andalso Term.is_abs term andalso
                  not (scan_may_open SmtResource.max_bv_replay_term_nodes term))
                 orelse trigger term then raise Found
              else if Term.is_comb term then
                (visit admitted (Term.rator term);
                 visit admitted (Term.rand term))
-             else if Term.is_abs term then
+             else if descend andalso Term.is_abs term then
                visit true (#2 (SmtReplayImport.dest_abs_preserving_names term))
              else ())
           else ()
     in (visit false root; false) handle Found => true end
+
+  val may_trigger = may_trigger_with_binders true
 
   (* Where ETA_CONV may rewrite: an abstraction whose body applies
      something to the bound variable. Builds no theorem. *)
@@ -1520,12 +1522,8 @@ struct
     fun cancel_literal_zero_products root =
       let
         val trigger = Option.isSome o literal_zero_product_conv
-        val limit = SmtResource.max_bv_replay_term_nodes
         fun whole term =
-          if Term.is_abs term andalso
-             (not (scan_may_open limit term) orelse
-              not (may_trigger trigger term)) then SOME NONE
-          else NONE
+          if Term.is_abs term then SOME NONE else NONE
         fun cancel term =
           case literal_zero_product_conv term of
             NONE => NONE
@@ -1536,7 +1534,7 @@ struct
                 | SOME next => SOME (Thm.TRANS theorem next)
               end
       in
-        if may_trigger trigger root then
+        if may_trigger_with_binders false trigger root then
           new_shared_rewriter exact_left {whole = whole, node = cancel} root
         else NONE
       end
