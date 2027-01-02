@@ -3915,6 +3915,18 @@ Proof
     smtfloatTheory.smtfp_bits_nan, LET_THM]
 QED
 
+Theorem smtfp_word_fma_nan_addend_max:
+  smtfp_word_fma mode sx (ex : 'w word) (fx : 't word)
+    sy ey fy sz UINT_MAXw UINT_MAXw
+    (widths : ('m # 'p # 'a # 's # 'd # 'c) itself) =
+  (smtfp_nan : ('t,'w) smtfp)
+Proof
+  simp [smtfp_word_fma_def, smtfp_word_fma_fields_def,
+    smtfloatTheory.smtfp_nan_pattern_def,
+    smtfloatTheory.smtfp_bits_nan,
+    wordsTheory.word_T_not_zero, LET_THM]
+QED
+
 Theorem smtfp_word_fma_inf_zero:
   smtfp_word_fma mode sx (UINT_MAXw : 'w word) (0w : 't word)
     sy 0w 0w sz ez fz

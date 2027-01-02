@@ -471,10 +471,14 @@ struct
      for the formats of the operation, and [circuit] is the definition that
      packs the fields that the circuit computes. *)
   type rounded = {law : thm, circuit : thm, widths : formats -> widths}
+  type rounded_shortcut = {rules : thm list, expose : thm}
+  type rounded_exception =
+    {applies : term -> bool, shortcut : rounded_shortcut}
 
   (* [operation] is the operation applied to its operands, floating-point ones
      given by their fields. *)
   fun build_rounded_schema admission expand
+      (shortcut_rules : rounded_shortcut option)
       ({law, circuit, widths} : rounded) formats operation =
     let
       val law = instantiate_widths admission (widths formats) law
@@ -484,12 +488,24 @@ struct
       val (premise, _) = boolSyntax.dest_imp (Thm.concl specialized)
       val premise_theorem = Drule.EQT_ELIM (bossLib.EVAL premise)
       val exact = Thm.SYM (Thm.MP specialized premise_theorem)
+      val result = boolSyntax.rhs (Thm.concl exact)
+      val shortcut = case shortcut_rules of
+          SOME {rules, ...} => Conv.TRY_CONV
+            (Conv.FIRST_CONV (List.map Conv.REWR_CONV rules)) result
+        | NONE => Thm.REFL result
       (* Expose the three result fields without expanding their shared
          producer.  The field-projection conversion below lowers only fields
          demanded by the surrounding Boolean certificate. *)
-      val exposed = simpLib.SIMP_CONV bossLib.pure_ss
-        [circuit, boolTheory.LET_THM, pairTheory.pair_CASE_def,
-         pairTheory.UNCURRY] (boolSyntax.rhs (Thm.concl exact))
+      val exposed =
+        if Term.aconv result (boolSyntax.rhs (Thm.concl shortcut)) then
+          simpLib.SIMP_CONV bossLib.pure_ss
+            [circuit, boolTheory.LET_THM, pairTheory.pair_CASE_def,
+             pairTheory.UNCURRY] result
+        else case shortcut_rules of
+          SOME {expose, ...} => Thm.TRANS shortcut
+            (Conv.REWR_CONV expose
+              (boolSyntax.rhs (Thm.concl shortcut)))
+        | NONE => raise Fail "rounded shortcut changed without a rule"
     in
       case expand of
         NONE => Thm.TRANS exact exposed
@@ -508,7 +524,7 @@ struct
         SOME entry => #theorem entry
       | NONE =>
           let
-            val theorem = build_rounded_schema admission expand rounded
+            val theorem = build_rounded_schema admission expand NONE rounded
               (formats ()) operation
             val _ = cache := {operation = head, theorem = theorem} :: !cache
           in theorem end
@@ -573,7 +589,8 @@ struct
         {Thy = "smtfloat", Name = "smtfp_unpack_rounding"}, raw_mode))
     end
 
-  fun expanded_rounded_representation expand rounded
+  fun rounded_representation_with_exception
+      (exceptional : rounded_exception option) expand rounded
       ({recurse, word_admission, schema_cache, ...} : context) term =
     let
       val (head, arguments) = boolSyntax.strip_comb term
@@ -590,11 +607,27 @@ struct
       val congruence = rebuild head (List.map Lib.fst converted)
       val actual = boolSyntax.rhs (Thm.concl congruence)
       val operation = Term.list_mk_comb (head, List.map Lib.snd converted)
-      val schema = rounded_schema word_admission schema_cache expand rounded
-        (fn () => arithmetic_formats word_admission operation) operation
-      val instantiated = Drule.INST_TY_TERM
-        (Term.match_term (boolSyntax.lhs (Thm.concl schema)) actual) schema
+      val shortcut = case exceptional of
+          SOME {applies, shortcut} =>
+            if applies term then SOME shortcut else NONE
+        | NONE => NONE
+      val instantiated =
+        case shortcut of
+          SOME special =>
+            build_rounded_schema word_admission expand (SOME special)
+              rounded (arithmetic_formats word_admission actual) actual
+        | NONE =>
+          let
+            val schema = rounded_schema word_admission schema_cache expand
+              rounded (fn () => arithmetic_formats word_admission operation)
+              operation
+          in Drule.INST_TY_TERM
+            (Term.match_term (boolSyntax.lhs (Thm.concl schema)) actual)
+            schema end
     in Thm.TRANS congruence instantiated end
+
+  fun expanded_rounded_representation expand rounded =
+    rounded_representation_with_exception NONE expand rounded
 
   val rounded_representation = expanded_rounded_representation NONE
 
@@ -1221,6 +1254,24 @@ struct
     smtfloatWordConvertTheory.smtfp_word_from_bv_fields_def ::
     conversion_definitions
 
+  val fma_exception : rounded_exception =
+    let
+      fun named name tm = head_name tm = SOME ("smtfloat", name)
+      fun applies term =
+        case boolSyntax.strip_comb term of
+          (_, [_, x, y, z]) => named "smtfp_nan" z orelse
+            named "smtfp_pinf" x andalso named "smtfp_pzero" y
+        | _ => false
+    in
+      {applies = applies,
+       shortcut =
+         {rules =
+            [smtfloatWordFmaTheory.smtfp_word_fma_nan_addend_max,
+             smtfloatWordFmaTheory.smtfp_word_fma_inf_zero],
+          expose = prepare_constant_schema
+            smtfloatTheory.smtfp_nan_bits true}}
+    end
+
   (* [definitions] are those of the word helpers that the operation's circuit
      applies and that [common_definitions] does not have. *)
   val producers =
@@ -1254,7 +1305,8 @@ struct
          smtfloatWordFmaTheory.smtfp_word_odd_addsub_def,
          smtfloatWordMulTheory.smtfp_word_multiply_shift_add] @
         rounder_definitions,
-      represent = rounded_representation
+      represent = rounded_representation_with_exception
+        (SOME fma_exception) NONE
         {law = smtfloatWordFmaTheory.smtfp_word_fma_exact,
          circuit = smtfloatWordFmaTheory.smtfp_word_fma_def,
          widths = fma_widths}},
